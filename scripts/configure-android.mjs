@@ -49,7 +49,7 @@ console.log("Updated AndroidManifest.xml cleanly.");
 // 2. Patch app/build.gradle.kts so:
 //    - compileSdk / targetSdk align with installed Android 36 SDK platform
 //    - native jniLibs extract to disk (useLegacyPackaging = true)
-//    - ABI packaging matches our 64-bit targets (arm64-v8a + x86_64) where all 3 proxy cores ship
+//    - ABI packaging matches our Android targets (arm64-v8a + armeabi-v7a + x86_64)
 //    - desktop executables (.exe/.dll) are excluded from APK assets
 let gradle = fs.readFileSync(buildGradlePath, "utf8");
 
@@ -59,7 +59,12 @@ gradle = gradle.replace(/targetSdk\s*=\s*37/, "targetSdk = 36");
 if (!gradle.includes("abiFilters")) {
   gradle = gradle.replace(
     /defaultConfig\s*\{/,
-    `defaultConfig {\n        ndk {\n            abiFilters += listOf("arm64-v8a", "x86_64")\n        }`
+    `defaultConfig {\n        ndk {\n            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")\n        }`
+  );
+} else {
+  gradle = gradle.replace(
+    /abiFilters\s*\+=\s*listOf\([^)]*\)/,
+    'abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")'
   );
 }
 

@@ -10,8 +10,18 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build Windows (x64 NSIS & Portable)
+    name: Build Windows (${{ matrix.arch_label }} NSIS & Portable)
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rust_target: x86_64-pc-windows-msvc
+            core_arch: amd64
+            arch_label: x64
+          - rust_target: aarch64-pc-windows-msvc
+            core_arch: arm64
+            arch_label: arm64
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -23,6 +33,8 @@ jobs:
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -30,24 +42,24 @@ jobs:
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./scripts/fetch-cores.ps1 -Platform windows -Arch amd64
-      - run: pnpm tauri build --bundles nsis
+        run: ./scripts/fetch-cores.ps1 -Platform windows -Arch ${{ matrix.core_arch }}
+      - run: pnpm tauri build --target ${{ matrix.rust_target }} --bundles nsis
       - name: Prepare Artifacts
         shell: pwsh
         run: |
           $ver = "${{ github.ref_name }}".TrimStart("v")
           $out = "artifacts"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
-          Copy-Item "src-tauri\target\release\bundle\nsis\*.exe" $out -Force
+          Copy-Item "src-tauri\target\${{ matrix.rust_target }}\release\bundle\nsis\*.exe" $out -Force
 
           $portableDir = "dist-portable"
           New-Item -ItemType Directory -Force -Path "$portableDir\resources" | Out-Null
-          Copy-Item "src-tauri\target\release\novaproxy.exe" "$portableDir\NovaProxy.exe"
+          Copy-Item "src-tauri\target\${{ matrix.rust_target }}\release\novaproxy.exe" "$portableDir\NovaProxy.exe"
           Copy-Item -Recurse "src-tauri\resources\cores" "$portableDir\resources\cores"
-          Compress-Archive -Path "$portableDir\*" -DestinationPath "$out\NovaProxy-$ver-windows-x64-portable.zip" -Force
+          Compress-Archive -Path "$portableDir\*" -DestinationPath "$out\NovaProxy-$ver-windows-${{ matrix.arch_label }}-portable.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: release-windows
+          name: release-windows-${{ matrix.arch_label }}
           path: artifacts/*
 
   build-macos:
@@ -85,19 +97,34 @@ jobs:
         run: |
           chmod +x scripts/fetch-cores.sh
           ./scripts/fetch-cores.sh --platform macos --arch ${{ matrix.core_arch }}
-      - run: pnpm tauri build --target ${{ matrix.rust_target }} --bundles dmg
+      - run: pnpm tauri build --target ${{ matrix.rust_target }} --bundles dmg,app
       - name: Prepare Artifacts
         run: |
+          ver="${GITHUB_REF_NAME#v}"
           mkdir -p artifacts
           cp src-tauri/target/${{ matrix.rust_target }}/release/bundle/dmg/*.dmg artifacts/
+          tar -czf "artifacts/NovaProxy-${ver}-macos-${{ matrix.arch_label }}.app.tar.gz" \
+            -C "src-tauri/target/${{ matrix.rust_target }}/release/bundle/macos" "NovaProxy.app"
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos-${{ matrix.arch_label }}
           path: artifacts/*
 
-  build-linux:
-    name: Build Linux (deb & AppImage)
-    runs-on: ubuntu-latest
+  build-linux-deb-appimage:
+    name: Build Linux Debian/Ubuntu (${{ matrix.arch_label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            arch_label: amd64
+            core_arch: amd64
+            bundles: "deb,appimage"
+          - os: ubuntu-24.04-arm
+            arch_label: arm64
+            core_arch: arm64
+            bundles: "deb"
     steps:
       - uses: actions/checkout@v4
       - name: Install Linux Tauri Dependencies
@@ -121,23 +148,70 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           chmod +x scripts/fetch-cores.sh
-          ./scripts/fetch-cores.sh --platform linux --arch amd64
+          ./scripts/fetch-cores.sh --platform linux --arch ${{ matrix.core_arch }}
       - name: Build Tauri Bundles
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
-        run: pnpm tauri build --bundles deb,appimage
+        run: pnpm tauri build --bundles ${{ matrix.bundles }}
+      - name: Prepare Artifacts
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          mkdir -p artifacts
+          cp src-tauri/target/release/bundle/deb/*.deb artifacts/
+          if compgen -G "src-tauri/target/release/bundle/appimage/*.AppImage" > /dev/null; then
+            cp src-tauri/target/release/bundle/appimage/*.AppImage artifacts/
+          fi
+          mkdir -p dist-portable/resources
+          cp src-tauri/target/release/novaproxy dist-portable/novaproxy
+          cp -r src-tauri/resources/cores dist-portable/resources/cores
+          tar -czf "artifacts/NovaProxy-${ver}-linux-${{ matrix.arch_label }}-portable.tar.gz" -C dist-portable .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch_label }}
+          path: artifacts/*
+
+  build-linux-rpm:
+    name: Build Linux Rocky/RHEL/Fedora (EL9 RPM)
+    runs-on: ubuntu-latest
+    container: rockylinux:9
+    steps:
+      - name: Install Rocky Linux 9 Tauri Dependencies
+        run: |
+          dnf install -y dnf-plugins-core epel-release
+          dnf config-manager --set-enabled crb
+          dnf install -y webkit2gtk4.1-devel gtk3-devel libayatana-appindicator-gtk3-devel librsvg2-devel openssl-devel rpm-build gcc gcc-c++ curl wget tar gzip unzip python3
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Download Proxy Cores
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          chmod +x scripts/fetch-cores.sh
+          ./scripts/fetch-cores.sh --platform linux --arch amd64
+      - name: Build EL9 RPM Bundle
+        run: pnpm tauri build --bundles rpm
       - name: Prepare Artifacts
         run: |
           mkdir -p artifacts
-          cp src-tauri/target/release/bundle/deb/*.deb artifacts/
-          cp src-tauri/target/release/bundle/appimage/*.AppImage artifacts/
+          cp src-tauri/target/release/bundle/rpm/*.rpm artifacts/
       - uses: actions/upload-artifact@v4
         with:
-          name: release-linux
+          name: release-linux-rpm
           path: artifacts/*
 
   build-android:
-    name: Build Android Universal APK (arm64 + x86_64)
+    name: Build Android Universal APK (arm64 + armv7 + x86_64)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -149,15 +223,21 @@ jobs:
           node-version: 22
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
-      - run: sdkmanager "platforms;android-35" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+      - name: Setup Android SDK Platforms & NDK
+        run: |
+          SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find /usr/local/lib/android/sdk/cmdline-tools -name sdkmanager -type f 2>/dev/null | head -n1)
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -170,11 +250,12 @@ jobs:
           node scripts/configure-android.mjs
           chmod +x scripts/fetch-cores.sh
           ./scripts/fetch-cores.sh --platform android --arch arm64
+          ./scripts/fetch-cores.sh --platform android --arch arm
           ./scripts/fetch-cores.sh --platform android --arch amd64
       - name: Build Android APK
         env:
           NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
-        run: pnpm tauri android build --apk --debug -t aarch64 -t x86_64
+        run: pnpm tauri android build --apk --debug -t aarch64 -t armv7 -t x86_64
       - name: Prepare Artifacts
         run: |
           ver="${GITHUB_REF_NAME#v}"
@@ -188,7 +269,7 @@ jobs:
 
   publish-release:
     name: Publish Multi-Platform GitHub Release
-    needs: [build-windows, build-macos, build-linux, build-android]
+    needs: [build-windows, build-macos, build-linux-deb-appimage, build-linux-rpm, build-android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

@@ -97,8 +97,27 @@ export function getProtocolBadge(protocol: string): {
       return { label: "Mieru", bg: "bg-yellow-500/10", text: "text-yellow-400" };
     case "anytls":
       return { label: "AnyTLS", bg: "bg-violet-500/10", text: "text-violet-400" };
+    case "snell":
+      return { label: "Snell", bg: "bg-amber-500/10", text: "text-amber-400" };
     case "ssh":
       return { label: "SSH", bg: "bg-lime-500/10", text: "text-lime-400" };
+    case "socks5":
+      return { label: "SOCKS5", bg: "bg-slate-500/10", text: "text-slate-400" };
+    case "http":
+      return { label: "HTTP", bg: "bg-zinc-500/10", text: "text-zinc-300" };
+    case "amneziawg":
+    case "awg":
+      return { label: "AWG", bg: "bg-fuchsia-500/10", text: "text-fuchsia-400" };
+    case "trusttunnel":
+      return { label: "TrustTunnel", bg: "bg-sky-500/10", text: "text-sky-300" };
+    case "masque":
+      return { label: "MASQUE", bg: "bg-amber-500/10", text: "text-amber-300" };
+    case "tailscale":
+      return { label: "Tailscale", bg: "bg-blue-500/10", text: "text-blue-300" };
+    case "tor":
+      return { label: "Tor", bg: "bg-purple-500/10", text: "text-purple-300" };
+    case "sudoku":
+      return { label: "Sudoku", bg: "bg-emerald-500/10", text: "text-emerald-300" };
     default:
       return { label: protocol.toUpperCase(), bg: "bg-zinc-500/10", text: "text-zinc-400" };
   }

@@ -76,7 +76,7 @@
   },
   "proxies": {
     "title": "节点列表",
-    "subtitle": "管理 17 种代理协议节点并测试延迟",
+    "subtitle": "管理 23 种代理协议节点并测试延迟",
     "addNode": "添加节点",
     "testAll": "全部测速",
     "testing": "测速中...",
@@ -122,7 +122,13 @@
     "passwordOptional": "密码 (可选)",
     "passwordLabel": "密码",
     "privateKey": "私钥 (Private Key)",
-    "publicKey": "对端公钥 (Peer Public Key)"
+    "publicKey": "对端公钥 (Peer Public Key)",
+    "allProtocols": "全部协议",
+    "nodeUpdated": "节点已更新",
+    "advancedSection": "高级传输 / TLS / 多路复用 / 链式代理",
+    "transportType": "传输协议",
+    "multiplexEnabled": "启用多路复用 (Multiplex)",
+    "dialerProxy": "前置链式代理 (dialer_proxy)"
   },
   "subscriptions": {
     "title": "订阅管理",
@@ -292,6 +298,8 @@
     "languageSwitched": "语言已切换为 {{lang}}",
     "mobileCoreBundledHint": "Android 端核心二进制已安全内置在 jniLibs 沙箱中，随应用发布升级。",
     "mobileSystemManagedHint": "开机自启动、系统代理与 VPN 权限由 Android 系统统一托管。",
-    "platformSummary": "NovaProxy 跨平台客户端 ({{os}}/{{arch}})"
+    "platformSummary": "NovaProxy 跨平台客户端 ({{os}}/{{arch}})",
+    "grantLinuxSetcap": "授予 TUN 网络权限 (setcap)",
+    "grantingLinuxSetcap": "正在授权..."
   }
 }
