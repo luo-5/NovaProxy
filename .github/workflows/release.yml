@@ -244,9 +244,10 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-release-${{ runner.os }}-${{ hashFiles('package.json') }}
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('package.json') }}
           restore-keys: |
-            gradle-release-${{ runner.os }}-
+            gradle-android-${{ runner.os }}-
+            gradle-ci-${{ runner.os }}-
       - name: Setup Android SDK Platforms & NDK
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"

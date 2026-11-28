@@ -130,3 +130,22 @@ if (fs.existsSync(gradlePropsPath)) {
     console.log("Updated gradle.properties cleanly.");
   }
 }
+
+// 4. Prepend Google Maven Central mirror to Gradle Kotlin DSL files to avoid repo.maven.apache.org HTTP 429 rate-limits
+const googleMirrorRepo = 'maven("https://maven-central.storage-download.googleapis.com/maven2")';
+const gradleKtsTargets = [
+  path.join(projectRoot, "src-tauri", "gen", "android", "buildSrc", "build.gradle.kts"),
+  path.join(projectRoot, "src-tauri", "gen", "android", "buildSrc", "settings.gradle.kts"),
+  path.join(projectRoot, "src-tauri", "gen", "android", "build.gradle.kts"),
+  path.join(projectRoot, "src-tauri", "gen", "android", "settings.gradle.kts"),
+];
+for (const targetFile of gradleKtsTargets) {
+  if (!fs.existsSync(targetFile)) continue;
+  let text = fs.readFileSync(targetFile, "utf8");
+  if (text.includes("maven-central.storage-download.googleapis.com")) continue;
+  if (/repositories\s*\{/.test(text)) {
+    text = text.replace(/repositories\s*\{/g, `repositories {\n    ${googleMirrorRepo}`);
+    fs.writeFileSync(targetFile, text, "utf8");
+    console.log(`Added Google Maven mirror to ${path.relative(projectRoot, targetFile)}.`);
+  }
+}

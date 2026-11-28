@@ -134,8 +134,9 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-ci-${{ runner.os }}-${{ hashFiles('package.json') }}
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('package.json') }}
           restore-keys: |
+            gradle-android-${{ runner.os }}-
             gradle-ci-${{ runner.os }}-
 
       - name: Install Android SDK Platforms & NDK
