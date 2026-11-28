@@ -8,7 +8,7 @@ use novaproxy_lib::model::node::{
     TrojanConfig, TrustTunnelConfig, TuicConfig, VlessConfig, VmessConfig, WireGuardConfig,
 };
 use novaproxy_lib::model::routing::{DnsSettings, RoutingSettings, RuleAction, RuleItem, RuleType};
-use novaproxy_lib::model::settings::{AppSettings, RoutingMode};
+use novaproxy_lib::model::settings::{AppSettings, LogLevel, RoutingMode};
 use novaproxy_lib::model::subscription::{GroupType, NodeGroup};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -1803,4 +1803,64 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
     check_core_config(CoreType::Xray, &xray_bin, &xr_path, &temp_dir)
         .await
         .expect("xray check for hy2/udphop/ech/fragment/dialerProxy must pass");
+}
+
+#[test]
+fn test_log_level_mapping_mihomo_singbox_xray() {
+    let nodes = sample_test_nodes();
+    let routing = RoutingSettings::default();
+    let dns = DnsSettings::default();
+
+    for (level, expected_mihomo) in [
+        (LogLevel::Debug, "log-level: debug"),
+        (LogLevel::Warn, "log-level: warning"),
+    ] {
+        let settings = AppSettings {
+            log_level: level,
+            ..Default::default()
+        };
+
+        let mh_cfg = generate_core_config(
+            CoreType::Mihomo,
+            &nodes,
+            &[],
+            &settings,
+            &dns,
+            &routing,
+            Some("node-ss"),
+        )
+        .expect("generate mihomo config");
+        assert!(
+            mh_cfg.contains(expected_mihomo),
+            "expected '{expected_mihomo}' in mihomo config for {level:?}"
+        );
+
+        let sb_cfg = generate_core_config(
+            CoreType::SingBox,
+            &nodes,
+            &[],
+            &settings,
+            &dns,
+            &routing,
+            Some("node-ss"),
+        )
+        .expect("generate singbox config");
+        let sb_json: serde_json::Value =
+            serde_json::from_str(&sb_cfg).expect("singbox config must be valid JSON");
+        assert!(sb_json.get("log").is_some());
+
+        let xr_cfg = generate_core_config(
+            CoreType::Xray,
+            &nodes,
+            &[],
+            &settings,
+            &dns,
+            &routing,
+            Some("node-ss"),
+        )
+        .expect("generate xray config");
+        let xr_json: serde_json::Value =
+            serde_json::from_str(&xr_cfg).expect("xray config must be valid JSON");
+        assert!(xr_json.get("log").is_some());
+    }
 }

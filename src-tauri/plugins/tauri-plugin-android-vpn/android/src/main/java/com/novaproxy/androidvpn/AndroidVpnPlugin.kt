@@ -20,6 +20,7 @@ class StartVpnArgs {
     var mtu: Int = 1500
     var dnsServer: String? = null
     var logFile: String? = null
+    var logLevel: String? = null
 }
 
 @TauriPlugin
@@ -57,6 +58,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                 putExtra(NovaProxyVpnService.EXTRA_MTU, args.mtu)
                 args.dnsServer?.let { putExtra(NovaProxyVpnService.EXTRA_DNS_SERVER, it) }
                 args.logFile?.let { putExtra(NovaProxyVpnService.EXTRA_LOG_FILE, it) }
+                args.logLevel?.let { putExtra(NovaProxyVpnService.EXTRA_LOG_LEVEL, it) }
             }
 
             ContextCompat.startForegroundService(activity, svcIntent)

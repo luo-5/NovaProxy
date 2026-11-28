@@ -17,6 +17,8 @@ pub struct StartVpnOptions {
     pub mtu: u16,
     pub dns_server: Option<String>,
     pub log_file: Option<String>,
+    #[serde(default)]
+    pub log_level: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -21,8 +21,9 @@ pub mod xray_json;
 pub use error::{ParseError, ParseResult};
 pub use subscription::{
     apply_userinfo_to_subscription, deduplicate_nodes, fetch_and_parse_subscription,
-    merge_subscription_nodes, parse_multiline_links, parse_subscription_content,
-    parse_subscription_userinfo, SubscriptionFormat, SubscriptionParseReport, SubscriptionUserInfo,
+    import_local_config_into_db, merge_subscription_nodes, parse_multiline_links,
+    parse_subscription_content, parse_subscription_userinfo, LocalConfigImportResult,
+    SubscriptionFormat, SubscriptionParseReport, SubscriptionUserInfo, LOCAL_CONFIG_URL_PREFIX,
 };
 
 use crate::model::{ProtocolType, ProxyNode};

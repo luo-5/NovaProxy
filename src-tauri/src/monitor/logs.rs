@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tracing::field::{Field, Visit};
 use tracing::Subscriber;
@@ -13,8 +14,26 @@ use tracing_subscriber::layer::{Context, Layer};
 use ts_rs::TS;
 
 pub const DEFAULT_LOG_RING_CAPACITY: usize = 2000;
-const MAX_LOG_FILE_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_ROTATED_ARCHIVES: usize = 4;
+const MAX_LOG_FILE_BYTES: u64 = if cfg!(novaproxy_debug_diagnostics) {
+    10 * 1024 * 1024
+} else {
+    4 * 1024 * 1024
+};
+const MAX_ROTATED_ARCHIVES: usize = if cfg!(novaproxy_debug_diagnostics) {
+    6
+} else {
+    4
+};
+
+static VERBOSE_LOGGING: AtomicBool = AtomicBool::new(cfg!(novaproxy_debug_diagnostics));
+
+pub fn set_verbose_logging(enabled: bool) {
+    VERBOSE_LOGGING.store(enabled, Ordering::Relaxed);
+}
+
+pub fn is_verbose_logging() -> bool {
+    VERBOSE_LOGGING.load(Ordering::Relaxed)
+}
 
 /// Origin stream of a log line
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -319,6 +338,9 @@ impl PersistentLogWriter {
             "{ts_str} [{level_label:<5}] [{src_tag}]{dur_suffix} {}\n",
             entry.message
         );
+        if cfg!(novaproxy_debug_diagnostics) {
+            eprintln!("{}", line.trim_end());
+        }
 
         let wrote_text = if let Some(ref mut w) = g.text_writer {
             if w.write_all(line.as_bytes()).is_ok() {
@@ -643,8 +665,15 @@ impl<S: Subscriber> Layer<S> for NovaTracingLayer {
             tracing::Level::TRACE => LogLevel::Trace,
         };
 
-        // Keep noisy third-party crate debug/info traces out of the user diagnostics stream
-        if !is_ours && matches!(level, LogLevel::Info | LogLevel::Debug | LogLevel::Trace) {
+        let verbose = is_verbose_logging();
+        if !verbose {
+            // Keep noisy third-party crate debug/info traces and our own trace events out of the user diagnostics stream
+            if (!is_ours && matches!(level, LogLevel::Info | LogLevel::Debug | LogLevel::Trace))
+                || (is_ours && matches!(level, LogLevel::Trace))
+            {
+                return;
+            }
+        } else if !is_ours && !matches!(level, LogLevel::Warn | LogLevel::Error) {
             return;
         }
 
@@ -657,12 +686,21 @@ impl<S: Subscriber> Layer<S> for NovaTracingLayer {
             .unwrap_or(target)
             .to_string();
 
-        let body = match (visitor.message, visitor.extra.is_empty()) {
+        let mut body = match (visitor.message, visitor.extra.is_empty()) {
             (Some(msg), true) => msg,
             (Some(msg), false) => format!("{msg} | {}", visitor.extra.join(", ")),
             (None, false) => visitor.extra.join(", "),
             (None, true) => meta.name().to_string(),
         };
+        if verbose && is_ours {
+            if let Some(file) = meta.file() {
+                if let Some(line) = meta.line() {
+                    body.push_str(&format!(" @{file}:{line}"));
+                } else {
+                    body.push_str(&format!(" @{file}"));
+                }
+            }
+        }
 
         self.ring.push_detailed(
             None,
@@ -764,5 +802,16 @@ mod tests {
         assert!(tail.contains("[core::manager] (142ms)"));
         assert!(!tail.contains("secret_pw"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_verbose_logging_toggle() {
+        let original = is_verbose_logging();
+        set_verbose_logging(true);
+        assert!(is_verbose_logging());
+        set_verbose_logging(false);
+        assert!(!is_verbose_logging());
+        set_verbose_logging(original);
+        assert_eq!(is_verbose_logging(), original);
     }
 }
