@@ -132,7 +132,7 @@ pub fn check_wintun_status_with_dirs(
         };
         let can_privilege = elevated
             || service_state == ServiceState::Running
-            || override_cores_dir.map_or(false, has_cap_in_dir)
+            || override_cores_dir.is_some_and(has_cap_in_dir)
             || has_cap_in_dir(bundled_cores_dir);
         let ready = wintun_present && can_privilege;
         let message = if !wintun_present {

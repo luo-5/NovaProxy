@@ -129,6 +129,15 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-ci-${{ runner.os }}-${{ hashFiles('package.json') }}
+          restore-keys: |
+            gradle-ci-${{ runner.os }}-
+
       - name: Install Android SDK Platforms & NDK
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -188,4 +197,9 @@ jobs:
           ./scripts/fetch-cores.sh --platform android --arch arm64
           ./scripts/fetch-cores.sh --platform android --arch arm
           ./scripts/fetch-cores.sh --platform android --arch amd64
-          pnpm tauri android build --apk --debug -t aarch64 -t armv7 -t x86_64
+          for attempt in 1 2 3; do
+            pnpm tauri android build --apk --debug -t aarch64 -t armv7 -t x86_64 && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            echo "Gradle build attempt $attempt failed; retrying in 20s..."
+            sleep 20
+          done

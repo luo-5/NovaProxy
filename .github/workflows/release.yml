@@ -238,6 +238,15 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-release-${{ runner.os }}-${{ hashFiles('package.json') }}
+          restore-keys: |
+            gradle-release-${{ runner.os }}-
       - name: Setup Android SDK Platforms & NDK
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -271,7 +280,13 @@ jobs:
           ./scripts/fetch-cores.sh --platform android --arch arm
           ./scripts/fetch-cores.sh --platform android --arch amd64
       - name: Build Release Android APK
-        run: pnpm tauri android build --apk --debug -t aarch64 -t armv7 -t x86_64
+        run: |
+          for attempt in 1 2 3; do
+            pnpm tauri android build --apk --debug -t aarch64 -t armv7 -t x86_64 && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            echo "Release Android Gradle attempt $attempt failed; retrying in 20s..."
+            sleep 20
+          done
       - name: Package Release Android APK
         run: |
           ver="${GITHUB_REF_NAME#v}"
@@ -281,7 +296,13 @@ jobs:
       - name: Build Debug Diagnostics Android APK
         env:
           NOVAPROXY_DEBUG_DIAGNOSTICS: "1"
-        run: pnpm tauri android build --apk --debug -t aarch64 -t armv7 -t x86_64
+        run: |
+          for attempt in 1 2 3; do
+            pnpm tauri android build --apk --debug -t aarch64 -t armv7 -t x86_64 && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            echo "Debug Android Gradle attempt $attempt failed; retrying in 20s..."
+            sleep 20
+          done
       - name: Package Debug Diagnostics Android APK
         run: |
           ver="${GITHUB_REF_NAME#v}"
