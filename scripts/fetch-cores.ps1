@@ -221,6 +221,24 @@ if (-not $xrAsset) {
     }
 }
 
+if ($Platform -eq "windows") {
+    Write-Host "[4/4] Processing wintun.dll..." -ForegroundColor Yellow
+    $wintunUrl = "https://www.wintun.net/builds/wintun-0.14.1.zip"
+    $wintunArchive = Join-Path $TempDir "wintun-0.14.1.zip"
+    Write-Host "Downloading wintun-0.14.1.zip..."
+    Invoke-WebRequest -Uri $wintunUrl -OutFile $wintunArchive
+    $wintunExtract = Join-Path $TempDir "wintun_extract"
+    New-Item -ItemType Directory -Path $wintunExtract -Force | Out-Null
+    Expand-Archive -Path $wintunArchive -DestinationPath $wintunExtract -Force
+    $wintunSrc = Join-Path $wintunExtract "wintun\bin\$Arch\wintun.dll"
+    if (-not (Test-Path -Path $wintunSrc)) {
+        throw "wintun.dll not found at $wintunSrc"
+    }
+    $wintunDest = Join-Path $TargetDir "wintun.dll"
+    Copy-Item -Path $wintunSrc -Destination $wintunDest -Force
+    Write-Host "  -> Saved $wintunDest" -ForegroundColor Green
+}
+
 if (($Platform -eq "windows") -and ($Arch -eq "amd64")) {
     $lockJson = $lockData | ConvertTo-Json -Depth 4
     Set-Content -Path $LockFile -Value $lockJson -Encoding UTF8

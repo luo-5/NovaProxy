@@ -24,6 +24,7 @@ pub use process::{
     resolve_and_patch_core_ports, JobObject, PortResolution, ProcessError,
 };
 pub use updater::{
-    apply_binary_update_with_rollback, compute_file_sha256, CoreBinaryStatus, CoreLockEntry,
-    CoreUpdateCheckResult, CoreUpdateResult, CoreUpdater, UpdaterError,
+    apply_binary_update_with_rollback, check_app_update, compute_file_sha256, download_wintun_dll,
+    summarize_components_health, AppReleaseCheckResult, ComponentsHealth, CoreBinaryStatus,
+    CoreLockEntry, CoreUpdateCheckResult, CoreUpdateResult, CoreUpdater, UpdaterError,
 };

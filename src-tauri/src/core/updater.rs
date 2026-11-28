@@ -71,11 +71,37 @@ pub struct CoreBinaryStatus {
     pub installed_version: Option<String>,
     pub lock_version: Option<String>,
     pub sha256: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub binary_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct AppReleaseCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_url: String,
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ComponentsHealth {
+    pub cores: Vec<CoreBinaryStatus>,
+    pub wintun: crate::system::WintunStatus,
+    pub missing_components: Vec<String>,
+    pub all_ready: bool,
 }
 
 #[derive(Debug, Deserialize)]
 struct GithubRelease {
     tag_name: String,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
     assets: Vec<GithubAsset>,
 }
 
@@ -350,10 +376,181 @@ fn normalize_version_tag(v: &str) -> String {
     v.trim().trim_start_matches('v').to_ascii_lowercase()
 }
 
+fn is_version_token(token: &str) -> bool {
+    let body = token
+        .strip_prefix('v')
+        .or_else(|| token.strip_prefix('V'))
+        .unwrap_or(token);
+    let core_part = body.split(['-', '+']).next().unwrap_or("");
+    let parts: Vec<&str> = core_part.split('.').collect();
+    parts.len() >= 2
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Extracts a version token (e.g. `1.14.6`, `v1.19.34`, `26.11.9`) from `verify_core_binary_exec` output.
+pub fn extract_semver_token(raw: &str) -> Option<String> {
+    for raw_tok in raw.split_whitespace() {
+        let cleaned = raw_tok.trim_matches(|c: char| {
+            matches!(c, ',' | ';' | ')' | '(' | '[' | ']' | ':' | '"' | '\'')
+        });
+        if is_version_token(cleaned) {
+            return Some(cleaned.to_string());
+        }
+    }
+    None
+}
+
+/// Summarizes component readiness across installed core binaries and OS TUN prerequisites.
+pub fn summarize_components_health(
+    cores: Vec<CoreBinaryStatus>,
+    wintun: crate::system::WintunStatus,
+    os: &str,
+    arch: &str,
+) -> ComponentsHealth {
+    let mut missing_components = Vec::new();
+    let is_android_arm32 =
+        os == "android" && (arch == "arm" || arch == "armv7" || arch == "armeabi-v7a");
+
+    for status in &cores {
+        if !status.installed {
+            if is_android_arm32 && status.core == CoreType::Xray {
+                continue;
+            }
+            missing_components.push(status.core.as_str().to_string());
+        }
+    }
+
+    if os == "windows" && !wintun.wintun_present {
+        missing_components.push("wintun.dll".to_string());
+    }
+
+    let all_ready = missing_components.is_empty();
+    ComponentsHealth {
+        cores,
+        wintun,
+        missing_components,
+        all_ready,
+    }
+}
+
+/// Checks GitHub Releases for a newer version of NovaProxy itself.
+pub async fn check_app_update(proxy_url: Option<&str>) -> Result<AppReleaseCheckResult, UpdaterError> {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let client = build_http_client(proxy_url)?;
+    let url = "https://api.github.com/repos/luo-5/NovaProxy/releases/latest";
+    let release: GithubRelease = client
+        .get(url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+
+    let curr_norm = normalize_version_tag(&current_version);
+    let latest_norm = normalize_version_tag(&release.tag_name);
+    let has_update = match (
+        semver::Version::parse(&curr_norm),
+        semver::Version::parse(&latest_norm),
+    ) {
+        (Ok(curr), Ok(latest)) => latest > curr,
+        _ => curr_norm != latest_norm,
+    };
+
+    let release_url = release.html_url.unwrap_or_else(|| {
+        format!(
+            "https://github.com/luo-5/NovaProxy/releases/tag/{}",
+            release.tag_name
+        )
+    });
+
+    Ok(AppReleaseCheckResult {
+        current_version,
+        latest_version: release.tag_name,
+        has_update,
+        release_url,
+        published_at: release.published_at,
+    })
+}
+
+/// Downloads and atomically installs `wintun.dll` into `target_dir` on Windows.
+pub async fn download_wintun_dll(
+    target_dir: &Path,
+    proxy_url: Option<&str>,
+) -> Result<PathBuf, UpdaterError> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (target_dir, proxy_url);
+        Err(UpdaterError::UnsupportedOnPlatform(
+            "wintun.dll download is only supported on Windows".to_string(),
+        ))
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let arch_sub = match std::env::consts::ARCH {
+            "x86_64" => "amd64",
+            "aarch64" => "arm64",
+            other => {
+                return Err(UpdaterError::UnsupportedOnPlatform(format!(
+                    "Unsupported Windows architecture for wintun.dll: {other}"
+                )));
+            }
+        };
+        let expected_entry = format!("wintun/bin/{arch_sub}/wintun.dll");
+
+        let client = build_http_client(proxy_url)?;
+        let bytes = client
+            .get("https://www.wintun.net/builds/wintun-0.14.1.zip")
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
+        let mut dll_bytes: Option<Vec<u8>> = None;
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i)?;
+            if entry.is_dir() {
+                continue;
+            }
+            let normalized = entry.name().replace('\\', "/");
+            if normalized.eq_ignore_ascii_case(&expected_entry) {
+                let mut buf = Vec::with_capacity(entry.size() as usize);
+                entry.read_to_end(&mut buf)?;
+                dll_bytes = Some(buf);
+                break;
+            }
+        }
+
+        let dll_bytes = dll_bytes
+            .ok_or_else(|| UpdaterError::BinaryMissingInArchive("wintun.dll".to_string()))?;
+        if !dll_bytes.starts_with(b"MZ") {
+            return Err(UpdaterError::Archive(
+                "Downloaded wintun.dll is not a valid PE binary".to_string(),
+            ));
+        }
+
+        std::fs::create_dir_all(target_dir)?;
+        let dest_path = target_dir.join("wintun.dll");
+        let tmp_path = target_dir.join("wintun.dll.tmp");
+        std::fs::write(&tmp_path, &dll_bytes)?;
+        if let Err(err) = std::fs::rename(&tmp_path, &dest_path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(UpdaterError::Io(err));
+        }
+
+        Ok(dest_path)
+    }
+}
+
 /// Manages checking and updating core binaries with lockfile persistence
 pub struct CoreUpdater {
     cores_dir: PathBuf,
     lock_file_path: PathBuf,
+    bundled_cores_dir: Option<PathBuf>,
 }
 
 impl CoreUpdater {
@@ -361,7 +558,13 @@ impl CoreUpdater {
         Self {
             cores_dir: cores_dir.into(),
             lock_file_path: lock_file_path.into(),
+            bundled_cores_dir: None,
         }
+    }
+
+    pub fn with_bundled_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.bundled_cores_dir = Some(dir.into());
+        self
     }
 
     pub fn read_lock_file(&self) -> CoresLockMap {
@@ -406,7 +609,23 @@ impl CoreUpdater {
         })?;
 
         let lock_map = self.read_lock_file();
-        let current_version = lock_map.get(core.as_str()).map(|e| e.version.clone());
+        let mut current_version = lock_map.get(core.as_str()).map(|e| e.version.clone());
+        if current_version.is_none() {
+            let user_bin = self.cores_dir.join(core.binary_name());
+            let fallback_bin = if user_bin.exists() {
+                Some(user_bin)
+            } else {
+                self.bundled_cores_dir
+                    .as_ref()
+                    .map(|d| d.join(core.binary_name()))
+                    .filter(|p| p.exists())
+            };
+            if let Some(bin) = fallback_bin {
+                if let Ok(output) = verify_core_binary_exec(core, &bin).await {
+                    current_version = extract_semver_token(&output);
+                }
+            }
+        }
 
         let has_update = match &current_version {
             Some(curr) => normalize_version_tag(curr) != normalize_version_tag(&release.tag_name),
@@ -432,10 +651,26 @@ impl CoreUpdater {
         let lock_map = self.read_lock_file();
         let mut statuses = Vec::with_capacity(3);
         for core in [CoreType::SingBox, CoreType::Mihomo, CoreType::Xray] {
-            let bin = self.cores_dir.join(core.binary_name());
-            let installed = bin.exists();
-            let installed_version = if installed {
-                verify_core_binary_exec(core, &bin).await.ok()
+            let user_bin = self.cores_dir.join(core.binary_name());
+            let (bin_opt, source) = if user_bin.exists() {
+                (Some(user_bin), Some("user".to_string()))
+            } else if let Some(bundled_dir) = &self.bundled_cores_dir {
+                let bundled_bin = bundled_dir.join(core.binary_name());
+                if bundled_bin.exists() {
+                    (Some(bundled_bin), Some("bundled".to_string()))
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            };
+
+            let installed = bin_opt.is_some();
+            let binary_path = bin_opt
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string());
+            let installed_version = if let Some(bin) = &bin_opt {
+                verify_core_binary_exec(core, bin).await.ok()
             } else {
                 None
             };
@@ -446,6 +681,8 @@ impl CoreUpdater {
                 installed_version,
                 lock_version: lock_entry.map(|e| e.version.clone()),
                 sha256: lock_entry.map(|e| e.sha256.clone()),
+                source,
+                binary_path,
             });
         }
         statuses
@@ -700,5 +937,145 @@ mod tests {
         assert!(build_http_client(None).is_ok());
         assert!(build_http_client(Some("http://127.0.0.1:7890")).is_ok());
         assert!(build_http_client(Some("socks5h://127.0.0.1:7890")).is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_with_bundled_dir_fallback_detection() {
+        let base = std::env::temp_dir().join(format!(
+            "novaproxy_bundled_fallback_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let user_dir = base.join("user");
+        let bundled_dir = base.join("bundled");
+        std::fs::create_dir_all(&user_dir).unwrap();
+        std::fs::create_dir_all(&bundled_dir).unwrap();
+
+        std::fs::write(user_dir.join(CoreType::SingBox.binary_name()), b"user-sb").unwrap();
+        std::fs::write(bundled_dir.join(CoreType::SingBox.binary_name()), b"bundled-sb").unwrap();
+        std::fs::write(bundled_dir.join(CoreType::Mihomo.binary_name()), b"bundled-mihomo")
+            .unwrap();
+
+        let updater =
+            CoreUpdater::new(&user_dir, base.join("cores.lock.json")).with_bundled_dir(&bundled_dir);
+        let statuses = updater.get_installed_statuses().await;
+
+        let sb = statuses
+            .iter()
+            .find(|s| s.core == CoreType::SingBox)
+            .expect("sing-box status");
+        assert!(sb.installed);
+        assert_eq!(sb.source.as_deref(), Some("user"));
+        assert_eq!(
+            sb.binary_path.as_deref(),
+            Some(
+                user_dir
+                    .join(CoreType::SingBox.binary_name())
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+
+        let mihomo = statuses
+            .iter()
+            .find(|s| s.core == CoreType::Mihomo)
+            .expect("mihomo status");
+        assert!(mihomo.installed);
+        assert_eq!(mihomo.source.as_deref(), Some("bundled"));
+        assert_eq!(
+            mihomo.binary_path.as_deref(),
+            Some(
+                bundled_dir
+                    .join(CoreType::Mihomo.binary_name())
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+
+        let xray = statuses
+            .iter()
+            .find(|s| s.core == CoreType::Xray)
+            .expect("xray status");
+        assert!(!xray.installed);
+        assert!(xray.source.is_none());
+        assert!(xray.binary_path.is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_extract_semver_token() {
+        assert_eq!(
+            extract_semver_token("sing-box version 1.14.6"),
+            Some("1.14.6".to_string())
+        );
+        assert_eq!(
+            extract_semver_token("Mihomo Meta v1.19.34 linux amd64 with go1.23.4"),
+            Some("v1.19.34".to_string())
+        );
+        assert_eq!(
+            extract_semver_token("Xray 26.11.9 (Xray, Penetrates Everything.)"),
+            Some("26.11.9".to_string())
+        );
+        assert_eq!(extract_semver_token("no version token"), None);
+    }
+
+    #[test]
+    fn test_summarize_components_health() {
+        let make_core = |core: CoreType, installed: bool| CoreBinaryStatus {
+            core,
+            installed,
+            installed_version: None,
+            lock_version: None,
+            sha256: None,
+            source: None,
+            binary_path: None,
+        };
+        let make_wintun = |wintun_present: bool| crate::system::WintunStatus {
+            elevated: false,
+            wintun_present,
+            wintun_path: None,
+            service_state: crate::system::ServiceState::NotInstalled,
+            ready: false,
+            message: String::new(),
+        };
+
+        let win_health = summarize_components_health(
+            vec![
+                make_core(CoreType::SingBox, true),
+                make_core(CoreType::Mihomo, true),
+                make_core(CoreType::Xray, false),
+            ],
+            make_wintun(false),
+            "windows",
+            "x86_64",
+        );
+        assert!(!win_health.all_ready);
+        assert_eq!(win_health.missing_components, vec!["xray", "wintun.dll"]);
+
+        let android_arm_health = summarize_components_health(
+            vec![
+                make_core(CoreType::SingBox, true),
+                make_core(CoreType::Mihomo, true),
+                make_core(CoreType::Xray, false),
+            ],
+            make_wintun(false),
+            "android",
+            "arm",
+        );
+        assert!(android_arm_health.all_ready);
+        assert!(android_arm_health.missing_components.is_empty());
+
+        let linux_health = summarize_components_health(
+            vec![
+                make_core(CoreType::SingBox, true),
+                make_core(CoreType::Mihomo, true),
+                make_core(CoreType::Xray, true),
+            ],
+            make_wintun(false),
+            "linux",
+            "x86_64",
+        );
+        assert!(linux_health.all_ready);
+        assert!(linux_health.missing_components.is_empty());
     }
 }
