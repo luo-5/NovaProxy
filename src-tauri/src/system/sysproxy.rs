@@ -235,6 +235,22 @@ mod macos_proxy {
         })
     }
 
+    pub fn set_bypass_domains(services: &[String], bypass_str: Option<&str>) {
+        let domains = bypass_str.map(normalize_bypass_domains).unwrap_or_default();
+        for svc in services {
+            let mut cmd = Command::new("networksetup");
+            cmd.arg("-setproxybypassdomains").arg(svc);
+            if domains.is_empty() {
+                cmd.arg("Empty");
+            } else {
+                for domain in &domains {
+                    cmd.arg(domain);
+                }
+            }
+            let _ = cmd.status();
+        }
+    }
+
     pub fn set(server: &str, bypass_str: &str) -> Result<(), SystemError> {
         let services = list_active_services();
         if services.is_empty() {
@@ -244,7 +260,6 @@ mod macos_proxy {
         }
         let (host, port) = split_host_port(server);
         let port_str = port.to_string();
-        let bypass_list = normalize_bypass_domains(bypass_str);
 
         let mut applied_any = false;
         for svc in &services {
@@ -271,15 +286,8 @@ mod macos_proxy {
             if web_ok && state_ok {
                 applied_any = true;
             }
-            if !bypass_list.is_empty() {
-                let mut byp_cmd = Command::new("networksetup");
-                byp_cmd.arg("-setproxybypassdomains").arg(svc);
-                for domain in &bypass_list {
-                    byp_cmd.arg(domain);
-                }
-                let _ = byp_cmd.status();
-            }
         }
+        set_bypass_domains(&services, Some(bypass_str));
         if !applied_any {
             return Err(SystemError::General(
                 "networksetup failed to apply macOS proxy settings (administrator privileges required)".into(),
@@ -1012,6 +1020,10 @@ impl SystemProxyManager {
                 }
             } else {
                 let _ = macos_proxy::clear();
+                macos_proxy::set_bypass_domains(
+                    &macos_proxy::list_active_services(),
+                    snap.bypass.as_deref(),
+                );
             }
         }
         #[cfg(target_os = "linux")]

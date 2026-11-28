@@ -30,6 +30,18 @@ mod win32 {
 
     #[link(name = "advapi32")]
     extern "system" {
+        pub fn RegCreateKeyExW(
+            h_key: Hkey,
+            lp_sub_key: *const u16,
+            reserved: Dword,
+            lp_class: *const u16,
+            dw_options: Dword,
+            sam_desired: Dword,
+            lp_security_attributes: *mut c_void,
+            phk_result: *mut Hkey,
+            lpdw_disposition: *mut Dword,
+        ) -> Long;
+
         pub fn RegOpenKeyExW(
             h_key: Hkey,
             lp_sub_key: *const u16,
@@ -152,20 +164,28 @@ pub fn set_autostart(enabled: bool) -> Result<bool, SystemError> {
         let mut hkey: Hkey = null_mut();
 
         unsafe {
-            let status = RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                subkey.as_ptr(),
-                0,
-                KEY_SET_VALUE | KEY_READ,
-                &mut hkey,
-            );
-            if status != 0 {
-                return Err(SystemError::Registry("RegOpenKeyExW".into(), status as u32));
-            }
-
             let name_wide = to_wide(RUN_KEY_NAME);
 
             if enabled {
+                let mut disposition: Dword = 0;
+                let status = RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    subkey.as_ptr(),
+                    0,
+                    null_mut(),
+                    0,
+                    KEY_SET_VALUE | KEY_READ,
+                    null_mut(),
+                    &mut hkey,
+                    &mut disposition,
+                );
+                if status != 0 {
+                    return Err(SystemError::Registry(
+                        "RegCreateKeyExW".into(),
+                        status as u32,
+                    ));
+                }
+
                 let current_exe = std::env::current_exe()?;
                 let command_line = format!("\"{}\" --minimized", current_exe.to_string_lossy());
                 let val_wide = to_wide(&command_line);
@@ -187,8 +207,17 @@ pub fn set_autostart(enabled: bool) -> Result<bool, SystemError> {
                     ));
                 }
             } else {
-                let _ = RegDeleteValueW(hkey, name_wide.as_ptr());
-                RegCloseKey(hkey);
+                let status = RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    subkey.as_ptr(),
+                    0,
+                    KEY_SET_VALUE | KEY_READ,
+                    &mut hkey,
+                );
+                if status == 0 {
+                    let _ = RegDeleteValueW(hkey, name_wide.as_ptr());
+                    RegCloseKey(hkey);
+                }
             }
         }
         Ok(enabled)
