@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { open as openExternalUrl } from "@tauri-apps/plugin-shell";
 import {
   Power,
   ArrowUp,
@@ -10,8 +11,13 @@ import {
   Radio,
   Server,
   AlertCircle,
+  AlertTriangle,
   ExternalLink,
   Cpu,
+  Download,
+  Sparkles,
+  CheckCircle2,
+  Network,
 } from "lucide-react";
 import { useAppStore } from "../stores/appStore";
 import {
@@ -29,8 +35,15 @@ import {
   onCoreStatusChange,
   getAndroidVpnStatus,
   prepareAndroidVpn,
+  grantTunCapabilities,
+  getComponentsHealth,
+  installCoreUpdate,
+  installWintunDriver,
+  checkAppUpdate,
   logFrontendEvent,
   type AndroidVpnStatus,
+  type AppReleaseCheckResult,
+  type ComponentsHealth,
   type CoreStatusInfo,
 } from "../lib/ipc";
 import { formatSpeed, formatLatency, getProtocolBadge } from "../lib/utils";
@@ -62,6 +75,14 @@ export const Dashboard: React.FC = () => {
   const [isElevated, setIsElevated] = useState<boolean>(false);
   const [androidVpnStatus, setAndroidVpnStatus] = useState<AndroidVpnStatus | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [health, setHealth] = useState<ComponentsHealth | null>(null);
+  const [appUpdate, setAppUpdate] = useState<AppReleaseCheckResult | null>(null);
+  const [downloadingComponents, setDownloadingComponents] = useState<boolean>(false);
+  const [startWarningOpen, setStartWarningOpen] = useState<boolean>(false);
+  const [elevationPrompt, setElevationPrompt] = useState<{
+    open: boolean;
+    autoConnect: boolean;
+  }>({ open: false, autoConnect: false });
   const [currentSpeed, setCurrentSpeed] = useState<{ up: number; down: number }>({
     up: 0,
     down: 0,
@@ -131,6 +152,18 @@ export const Dashboard: React.FC = () => {
 
     void syncDashboardState();
 
+    getComponentsHealth()
+      .then((res) => {
+        if (active) setHealth(res);
+      })
+      .catch(() => {});
+
+    checkAppUpdate()
+      .then((res) => {
+        if (active) setAppUpdate(res);
+      })
+      .catch(() => {});
+
     // Listen for core status transitions (including background failover or tray actions)
     let unlisten: (() => void) | undefined;
     onCoreStatusChange((newStatus) => {
@@ -169,13 +202,37 @@ export const Dashboard: React.FC = () => {
     return () => clearInterval(timer);
   }, [isConnected, addTrafficPoint]);
 
-  // Handle hero connect toggle
-  const handleToggleConnect = async () => {
-    if (busy) return;
+  const isAndroid = platformInfo?.os === "android";
+  const isWindows = !platformInfo || platformInfo.os === "windows";
+  const isLinux = platformInfo?.os === "linux";
+
+  const startCoreNow = async () => {
     setBusy(true);
     setErrorMsg(null);
     try {
-      if (isConnected) {
+      const s = await coreStart();
+      setStatus(s);
+      const running = s.lifecycle.state === "running";
+      setIsConnected(running);
+      if (running) {
+        const snap = await getSysproxyStatus().catch(() => null);
+        if (snap) setSystemProxy(snap.enabled);
+      }
+    } catch (err) {
+      setErrorMsg(String(err));
+      void logFrontendEvent("error", "Dashboard.connect", String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Handle hero connect toggle
+  const handleToggleConnect = async () => {
+    if (busy) return;
+    if (isConnected) {
+      setBusy(true);
+      setErrorMsg(null);
+      try {
         const s = await coreStop();
         setStatus(s);
         setIsConnected(false);
@@ -184,49 +241,28 @@ export const Dashboard: React.FC = () => {
           setAppSettings(freshSettings);
           setSystemProxy(freshSettings.system_proxy);
         }
-      } else {
-        const s = await coreStart();
-        setStatus(s);
-        const running = s.lifecycle.state === "running";
-        setIsConnected(running);
-        if (running) {
-          const snap = await getSysproxyStatus().catch(() => null);
-          if (snap) setSystemProxy(snap.enabled);
-        }
-      }
-    } catch (err) {
+      } catch (err) {
         setErrorMsg(String(err));
         void logFrontendEvent("error", "Dashboard.connect", String(err));
       } finally {
-      setBusy(false);
-    }
-  };
-
-  // Toggle system proxy
-  const handleToggleSysproxy = async () => {
-    try {
-      const target = !systemProxy;
-      const snap = await setSysproxy(target);
-      const freshSettings = await getAppSettings().catch(() => null);
-      if (freshSettings) {
-        setAppSettings(freshSettings);
+        setBusy(false);
       }
-      setSystemProxy(isConnected ? snap.enabled : (freshSettings?.system_proxy ?? target));
-    } catch (err) {
-      setErrorMsg(String(err));
-    }
-  };
-
-  // Toggle TUN mode
-  const handleToggleTun = async () => {
-    const isAndroid = platformInfo?.os === "android";
-    if (!isAndroid && !isElevated && !tunMode) {
-      setErrorMsg(t("dashboard.tunAdminRequired"));
       return;
     }
+
+    const noInterception = isAndroid ? !tunMode : !systemProxy && !tunMode;
+    if (noInterception) {
+      setStartWarningOpen(true);
+      return;
+    }
+
+    await startCoreNow();
+  };
+
+  const activateTunMode = async (autoConnectAfter = false) => {
+    setErrorMsg(null);
     try {
-      const target = !tunMode;
-      if (isAndroid && target) {
+      if (isAndroid) {
         const granted = await prepareAndroidVpn();
         const vpnRes = await getAndroidVpnStatus().catch(() => null);
         if (vpnRes) setAndroidVpnStatus(vpnRes);
@@ -234,21 +270,138 @@ export const Dashboard: React.FC = () => {
           setErrorMsg(t("dashboard.androidVpnNeedsPermission"));
           return;
         }
+        if (appSettings) {
+          const updated = { ...appSettings, tun_mode: true, system_proxy: false };
+          await saveAppSettings(updated);
+          setAppSettings(updated);
+        }
+        setTunMode(true);
+        setSystemProxy(false);
+        if (isConnected || autoConnectAfter) {
+          await startCoreNow();
+        }
+        return;
       }
+
+      if (isLinux && !isElevated) {
+        await grantTunCapabilities();
+        const elevated = await isProcessElevated().catch(() => true);
+        setIsElevated(elevated);
+        void getComponentsHealth().then(setHealth).catch(() => {});
+        if (appSettings) {
+          const updated = { ...appSettings, tun_mode: true, system_proxy: false };
+          await saveAppSettings(updated);
+          setAppSettings(updated);
+        }
+        setTunMode(true);
+        setSystemProxy(false);
+        if (autoConnectAfter && !isConnected) {
+          await startCoreNow();
+        }
+        return;
+      }
+
+      if (!isElevated) {
+        setElevationPrompt({
+          open: true,
+          autoConnect: autoConnectAfter || isConnected,
+        });
+        return;
+      }
+
+      await setSysproxy(false).catch(() => {});
       if (appSettings) {
-        const updated = { ...appSettings, tun_mode: target };
+        const updated = { ...appSettings, tun_mode: true, system_proxy: false };
         await saveAppSettings(updated);
         setAppSettings(updated);
-        setTunMode(target);
-        // If core is running, restart to apply TUN config
-        if (isConnected) {
-          const s = await coreStart();
-          setStatus(s);
-        }
+      }
+      setTunMode(true);
+      setSystemProxy(false);
+      if (isConnected || autoConnectAfter) {
+        await startCoreNow();
       }
     } catch (err) {
       setErrorMsg(String(err));
       void logFrontendEvent("error", "Dashboard.tun", String(err));
+    }
+  };
+
+  const currentTrafficMode: "direct" | "sysproxy" | "tun" = tunMode
+    ? "tun"
+    : !isAndroid && systemProxy
+    ? "sysproxy"
+    : "direct";
+
+  const handleTrafficModeChange = async (mode: "direct" | "sysproxy" | "tun") => {
+    if (mode === currentTrafficMode) return;
+    setErrorMsg(null);
+    try {
+      if (mode === "direct") {
+        const wasTun = tunMode;
+        if (!isAndroid) {
+          await setSysproxy(false).catch(() => {});
+        }
+        if (appSettings) {
+          const updated = { ...appSettings, system_proxy: false, tun_mode: false };
+          await saveAppSettings(updated);
+          setAppSettings(updated);
+        }
+        setSystemProxy(false);
+        setTunMode(false);
+        if (isConnected && wasTun) {
+          const s = await coreStart();
+          setStatus(s);
+        }
+      } else if (mode === "sysproxy") {
+        const wasTun = tunMode;
+        const snap = await setSysproxy(true);
+        if (appSettings) {
+          const updated = { ...appSettings, system_proxy: true, tun_mode: false };
+          await saveAppSettings(updated);
+          setAppSettings(updated);
+        }
+        setTunMode(false);
+        setSystemProxy(isConnected ? snap.enabled : true);
+        if (isConnected && wasTun) {
+          const s = await coreStart();
+          setStatus(s);
+        }
+      } else {
+        await activateTunMode(false);
+      }
+    } catch (err) {
+      setErrorMsg(String(err));
+      void logFrontendEvent("error", "Dashboard.trafficMode", String(err));
+    }
+  };
+
+  const handleDownloadMissingComponents = async () => {
+    if (!health || downloadingComponents) return;
+    setDownloadingComponents(true);
+    setErrorMsg(null);
+    try {
+      const missingCores = health.cores.filter((c) => !c.installed);
+      for (const coreStatus of missingCores) {
+        await installCoreUpdate(coreStatus.core, isConnected);
+      }
+      if (isWindows && !health.wintun.wintun_present) {
+        await installWintunDriver(isConnected);
+      }
+      const refreshed = await getComponentsHealth();
+      setHealth(refreshed);
+    } catch (err) {
+      setErrorMsg(String(err));
+      void logFrontendEvent("error", "Dashboard.downloadComponents", String(err));
+    } finally {
+      setDownloadingComponents(false);
+    }
+  };
+
+  const handleOpenReleaseUrl = async (url: string) => {
+    try {
+      await openExternalUrl(url);
+    } catch {
+      window.open(url, "_blank", "noreferrer");
     }
   };
 
@@ -281,9 +434,6 @@ export const Dashboard: React.FC = () => {
   }, [activeNode]);
 
   const activePort = status?.actual_mixed_port ?? appSettings?.mixed_port ?? 7890;
-  const showSystemProxyCard = platformInfo?.supports_system_proxy ?? true;
-  const isAndroid = platformInfo?.os === "android";
-  const isWindows = !platformInfo || platformInfo.os === "windows";
 
   return (
     <div className="p-4 md:p-8 max-w-5xl mx-auto space-y-6">
@@ -302,6 +452,75 @@ export const Dashboard: React.FC = () => {
           </button>
         </div>
       )}
+
+      {/* Missing Components Banner or App Update Banner */}
+      {health && health.missing_components.length > 0 ? (
+        <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <div>
+              <span className="font-semibold text-amber-300 block">
+                {t("dashboard.missingComponentsTitle")}
+              </span>
+              <span className="text-[11px] text-amber-200/80 font-mono">
+                {health.missing_components.join(", ")}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={downloadingComponents}
+            onClick={handleDownloadMissingComponents}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 font-semibold text-xs transition-colors disabled:opacity-50 shrink-0"
+          >
+            <Download className={`w-3.5 h-3.5 ${downloadingComponents ? "animate-bounce" : ""}`} />
+            <span>
+              {downloadingComponents
+                ? t("dashboard.downloadingComponents")
+                : t("dashboard.downloadMissingComponents")}
+            </span>
+          </button>
+        </div>
+      ) : appUpdate?.has_update ? (
+        <div className="p-4 rounded-2xl bg-primary/10 border border-primary/25 text-foreground text-xs flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Sparkles className="w-4 h-4 text-primary shrink-0" />
+            <div>
+              <span className="font-semibold block">
+                {t("dashboard.appUpdateTitle", { version: `v${appUpdate.latest_version}` })}
+              </span>
+              <span className="text-[11px] text-muted-foreground">
+                {t("dashboard.appUpdateSubtitle", {
+                  current: `v${appUpdate.current_version}`,
+                  latest: `v${appUpdate.latest_version}`,
+                })}
+              </span>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <a
+              href={appUpdate.release_url}
+              target="_blank"
+              rel="noreferrer"
+              onClick={(e) => {
+                e.preventDefault();
+                void handleOpenReleaseUrl(appUpdate.release_url);
+              }}
+              className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>{t("dashboard.viewRelease")}</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => setCurrentTab("settings")}
+              className="px-3 py-1.5 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-medium transition-colors"
+            >
+              {t("dashboard.goToCoreUpdates")}
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {/* Hero Connect Switch & Speed Curves */}
       <div className="bg-card border border-border rounded-2xl p-6 shadow-sm relative overflow-hidden">
@@ -371,8 +590,8 @@ export const Dashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* Control Strip: Routing Mode + System Proxy + TUN Mode */}
-      <div className={`grid grid-cols-1 ${showSystemProxyCard ? "md:grid-cols-3" : "md:grid-cols-2"} gap-4`}>
+      {/* Control Strip: Routing Mode + Unified Traffic Interception Mode */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* 1. Routing Mode */}
         <div className="bg-card border border-border rounded-2xl p-5 shadow-sm space-y-3">
           <div className="flex items-center justify-between">
@@ -417,90 +636,80 @@ export const Dashboard: React.FC = () => {
           </div>
         </div>
 
-        {/* 2. System Proxy (Desktop Only) */}
-        {showSystemProxyCard && (
-          <div className="bg-card border border-border rounded-2xl p-5 shadow-sm flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
-                <Zap className="w-4 h-4" />
-              </div>
-              <div>
-                <span className="text-xs font-semibold block">{t("dashboard.systemProxy")}</span>
-                <span className="text-[11px] text-muted-foreground">{t("dashboard.wininetRegistry")}</span>
-              </div>
+        {/* 2. Unified Traffic Interception Mode */}
+        <div className="bg-card border border-border rounded-2xl p-5 shadow-sm space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Network className="w-4 h-4 text-primary" />
+              <span className="text-xs font-semibold">{t("dashboard.trafficModeTitle")}</span>
             </div>
+            <div className="flex items-center gap-1.5">
+              {!isAndroid && !isElevated && (
+                <span className="text-[10px] bg-amber-500/10 text-amber-500 px-1.5 py-0.5 rounded font-medium">
+                  {isLinux ? "setcap" : "UAC"}
+                </span>
+              )}
+              {isAndroid && androidVpnStatus && (
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
+                    androidVpnStatus.prepared
+                      ? "bg-emerald-500/10 text-emerald-400"
+                      : "bg-amber-500/10 text-amber-500"
+                  }`}
+                >
+                  {androidVpnStatus.prepared
+                    ? t("dashboard.androidVpnPrepared")
+                    : t("dashboard.grantVpnConsent")}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div
+            className={`grid ${
+              isAndroid ? "grid-cols-2" : "grid-cols-3"
+            } gap-1.5 p-1 bg-secondary/50 rounded-xl border border-border/50`}
+          >
             <button
-              onClick={handleToggleSysproxy}
-              className={`w-12 h-6 rounded-full transition-colors relative flex items-center p-0.5 ${
-                systemProxy ? "bg-primary" : "bg-secondary"
+              type="button"
+              onClick={() => void handleTrafficModeChange("direct")}
+              className={`py-1.5 px-2 text-xs font-medium rounded-lg transition-all truncate ${
+                currentTrafficMode === "direct"
+                  ? "bg-primary text-primary-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <span
-                className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                  systemProxy ? "translate-x-6" : "translate-x-0"
-                }`}
-              />
+              {t("dashboard.trafficDirectOnly")}
             </button>
-          </div>
-        )}
 
-        {/* 3. TUN Mode */}
-        <div className="bg-card border border-border rounded-2xl p-5 shadow-sm flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
-              <Shield className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-semibold block">
-                  {isAndroid ? t("dashboard.androidVpnTitle") : t("dashboard.tunMode")}
-                </span>
-                {!isAndroid && isWindows && !isElevated && (
-                  <span className="text-[10px] bg-amber-500/10 text-amber-500 px-1.5 py-0.2 rounded font-medium">
-                    UAC
-                  </span>
-                )}
-                {isAndroid && androidVpnStatus && (
-                  <span
-                    className={`text-[10px] px-1.5 py-0.2 rounded font-medium ${
-                      androidVpnStatus.prepared
-                        ? "bg-emerald-500/10 text-emerald-400"
-                        : "bg-amber-500/10 text-amber-500"
-                    }`}
-                  >
-                    {androidVpnStatus.prepared
-                      ? t("dashboard.androidVpnPrepared")
-                      : t("dashboard.grantVpnConsent")}
-                  </span>
-                )}
-              </div>
-              <span className="text-[11px] text-muted-foreground">
-                {isAndroid ? t("dashboard.androidVpnSubtitle") : t("dashboard.virtualNic")}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {!isAndroid && isWindows && !isElevated && (
+            {!isAndroid && (
               <button
-                onClick={() => requestAdminRelaunch().catch(() => {})}
-                title={t("dashboard.relaunchAdminHint")}
-                className="p-1 rounded-lg bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 text-xs"
+                type="button"
+                onClick={() => void handleTrafficModeChange("sysproxy")}
+                className={`py-1.5 px-2 text-xs font-medium rounded-lg transition-all flex items-center justify-center gap-1 truncate ${
+                  currentTrafficMode === "sysproxy"
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
               >
-                <ExternalLink className="w-3.5 h-3.5" />
+                <Zap className="w-3 h-3 shrink-0" />
+                <span className="truncate">{t("dashboard.systemProxy")}</span>
               </button>
             )}
+
             <button
-              onClick={handleToggleTun}
-              className={`w-12 h-6 rounded-full transition-colors relative flex items-center p-0.5 ${
-                tunMode ? "bg-primary" : "bg-secondary"
+              type="button"
+              onClick={() => void handleTrafficModeChange("tun")}
+              className={`py-1.5 px-2 text-xs font-medium rounded-lg transition-all flex items-center justify-center gap-1 truncate ${
+                currentTrafficMode === "tun"
+                  ? "bg-primary text-primary-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <span
-                className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                  tunMode ? "translate-x-6" : "translate-x-0"
-                }`}
-              />
+              <Shield className="w-3 h-3 shrink-0" />
+              <span className="truncate">
+                {isAndroid ? t("dashboard.androidVpnShort") : t("dashboard.tunVirtualNic")}
+              </span>
             </button>
           </div>
         </div>
@@ -549,41 +758,217 @@ export const Dashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* Core Runtime Status Pill */}
-      {status && (
+      {/* Core Runtime Status Pill & Component Health Pill */}
+      {(status || health) && (
         <div className="bg-secondary/30 border border-border/50 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground">
-          <div className="flex flex-wrap items-center gap-2">
-            <Cpu className="w-4 h-4 text-primary" />
-            <span>
-              {t("dashboard.activeCore")}:{" "}
-              <strong className="text-foreground capitalize font-semibold">
-                {status.active_core ?? appSettings?.preferred_core ?? "sing-box"}
-              </strong>
-            </span>
-            {status.pid && (
-              <span className="font-mono text-[11px] text-muted-foreground/70">
-                (PID: {status.pid})
+          {status ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Cpu className="w-4 h-4 text-primary" />
+              <span>
+                {t("dashboard.activeCore")}:{" "}
+                <strong className="text-foreground capitalize font-semibold">
+                  {status.active_core ?? appSettings?.preferred_core ?? "sing-box"}
+                </strong>
               </span>
+              {status.pid && (
+                <span className="font-mono text-[11px] text-muted-foreground/70">
+                  (PID: {status.pid})
+                </span>
+              )}
+              {status.upstream_core && (
+                <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20 font-medium text-[11px]">
+                  {t("dashboard.multiCoreRelay")}: +{status.upstream_core}
+                  {status.upstream_pid ? ` (PID: ${status.upstream_pid})` : ""}
+                  {status.relay_port ? ` :${status.relay_port}` : ""}
+                </span>
+              )}
+            </div>
+          ) : (
+            <div />
+          )}
+
+          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
+            {status && (
+              <>
+                <span>Mixed Port: {activePort}</span>
+                {status.actual_clash_api_port && (
+                  <span>API: {status.actual_clash_api_port}</span>
+                )}
+                {status.port_reassigned && (
+                  <span className="text-amber-500 font-sans font-medium">
+                    {t("dashboard.portReassigned")}
+                  </span>
+                )}
+              </>
             )}
-            {status.upstream_core && (
-              <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20 font-medium text-[11px]">
-                {t("dashboard.multiCoreRelay")}: +{status.upstream_core}
-                {status.upstream_pid ? ` (PID: ${status.upstream_pid})` : ""}
-                {status.relay_port ? ` :${status.relay_port}` : ""}
-              </span>
+
+            {health && (
+              <button
+                type="button"
+                onClick={() => setCurrentTab("settings")}
+                className={`font-sans text-[11px] px-2.5 py-0.5 rounded-full border font-medium flex items-center gap-1 transition-colors ${
+                  health.missing_components.length > 0
+                    ? "bg-amber-500/10 border-amber-500/30 text-amber-400 hover:bg-amber-500/20"
+                    : appUpdate?.has_update
+                    ? "bg-primary/10 border-primary/30 text-primary hover:bg-primary/20"
+                    : "bg-emerald-500/10 border-emerald-500/20 text-emerald-400 hover:bg-emerald-500/20"
+                }`}
+              >
+                {health.missing_components.length > 0 ? (
+                  <>
+                    <AlertTriangle className="w-3 h-3" />
+                    <span>
+                      {t("dashboard.healthMissingPill", {
+                        count: health.missing_components.length,
+                      })}
+                    </span>
+                  </>
+                ) : appUpdate?.has_update ? (
+                  <>
+                    <Sparkles className="w-3 h-3" />
+                    <span>{t("dashboard.checkUpdatesPill")}</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-3 h-3" />
+                    <span>{t("dashboard.healthReadyPill")}</span>
+                  </>
+                )}
+              </button>
             )}
           </div>
+        </div>
+      )}
 
-          <div className="flex flex-wrap items-center gap-4 font-mono text-[11px]">
-            <span>Mixed Port: {activePort}</span>
-            {status.actual_clash_api_port && (
-              <span>API: {status.actual_clash_api_port}</span>
-            )}
-            {status.port_reassigned && (
-              <span className="text-amber-500 font-sans font-medium">
-                {t("dashboard.portReassigned")}
-              </span>
-            )}
+      {/* Start Service Warning Modal */}
+      {startWarningOpen && (
+        <div className="fixed inset-0 z-50 bg-background/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-card border border-border rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-foreground">
+                  {t("dashboard.startWarningTitle")}
+                </h3>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  {t("dashboard.startWarningDesc", { port: activePort })}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                onClick={async () => {
+                  setStartWarningOpen(false);
+                  if (isAndroid) {
+                    await activateTunMode(true);
+                  } else {
+                    try {
+                      await setSysproxy(true);
+                      if (appSettings) {
+                        const updated = {
+                          ...appSettings,
+                          system_proxy: true,
+                          tun_mode: false,
+                        };
+                        await saveAppSettings(updated);
+                        setAppSettings(updated);
+                      }
+                      setSystemProxy(true);
+                      setTunMode(false);
+                      await startCoreNow();
+                    } catch (err) {
+                      setErrorMsg(String(err));
+                    }
+                  }
+                }}
+                className="w-full py-2.5 px-4 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold transition-colors"
+              >
+                {isAndroid
+                  ? t("dashboard.startWithAndroidVpn")
+                  : t("dashboard.startWithSysproxy")}
+              </button>
+
+              {!isAndroid && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStartWarningOpen(false);
+                    void activateTunMode(true);
+                  }}
+                  className="w-full py-2.5 px-4 rounded-xl bg-secondary hover:bg-secondary/80 text-foreground text-xs font-semibold transition-colors"
+                >
+                  {t("dashboard.startWithTun")}
+                </button>
+              )}
+
+              <div className="flex items-center justify-between pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStartWarningOpen(false);
+                    void startCoreNow();
+                  }}
+                  className="text-xs text-muted-foreground hover:text-foreground underline underline-offset-4"
+                >
+                  {t("dashboard.startDirectPortsOnly")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStartWarningOpen(false)}
+                  className="text-xs text-muted-foreground hover:text-foreground px-2 py-1"
+                >
+                  {t("common.cancel")}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Elevation Prompt Confirmation Modal (Windows/macOS) */}
+      {elevationPrompt.open && (
+        <div className="fixed inset-0 z-50 bg-background/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-card border border-border rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
+                <Shield className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-foreground">
+                  {t("dashboard.elevationModalTitle")}
+                </h3>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  {t("dashboard.elevationModalDesc")}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setElevationPrompt({ open: false, autoConnect: false })}
+                className="px-4 py-2 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors"
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const autoConnect = elevationPrompt.autoConnect;
+                  setElevationPrompt({ open: false, autoConnect: false });
+                  requestAdminRelaunch(true, autoConnect).catch((err) => {
+                    setErrorMsg(String(err));
+                  });
+                }}
+                className="px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 text-xs font-semibold transition-colors"
+              >
+                {t("dashboard.elevationModalConfirm")}
+              </button>
+            </div>
           </div>
         </div>
       )}

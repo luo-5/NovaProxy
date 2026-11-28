@@ -25,7 +25,13 @@
     "none": "无",
     "deepLinkImported": "已导入订阅: {{name}}",
     "clipboardEmpty": "剪贴板为空",
-    "clipboardUnavailable": "剪贴板写入失败或无权限"
+    "clipboardUnavailable": "剪贴板写入失败或无权限",
+    "viewProxies": "查看节点",
+    "dropOverlayTitle": "松开即可导入配置文件",
+    "dropOverlayFormats": "支持格式: {{formats}}",
+    "dropImportSuccess": "已导入 {{file}}: {{nodes}} 个节点，{{groups}} 个分组",
+    "dropIgnoredUnsupported": "已忽略 {{count}} 个不支持的文件",
+    "dropUnsupported": "不支持的文件格式，支持: {{formats}}"
   },
   "nav": {
     "dashboard": "仪表盘",
@@ -72,7 +78,30 @@
     "androidVpnSubtitle": "免 Root 系统 VpnService + hev-socks5-tunnel",
     "androidVpnPrepared": "VPN 系统权限已授权",
     "androidVpnNeedsPermission": "需授权 Android VPN 权限才能接管全机流量",
-    "grantVpnConsent": "授权 VPN 权限"
+    "grantVpnConsent": "授权 VPN 权限",
+    "missingComponentsTitle": "检测到缺失运行组件",
+    "downloadMissingComponents": "下载缺失组件",
+    "downloadingComponents": "正在下载组件...",
+    "appUpdateTitle": "发现新版本 {{version}}",
+    "appUpdateSubtitle": "当前版本 {{current}}，最新版本 {{latest}}",
+    "viewRelease": "查看发布页",
+    "goToCoreUpdates": "前往更新",
+    "trafficModeTitle": "流量接管模式",
+    "trafficDirectOnly": "仅本地端口",
+    "tunVirtualNic": "TUN 虚拟网卡",
+    "androidVpnShort": "Android VPN (TUN)",
+    "healthMissingPill": "缺失 {{count}} 个组件",
+    "checkUpdatesPill": "发现可用更新",
+    "healthReadyPill": "组件完整就绪",
+    "startWarningTitle": "未开启系统代理或 TUN 接管",
+    "startWarningDesc": "当前仅会在本地端口 :{{port}} 监听，浏览器或系统应用不会自动走代理。建议选择一种流量接管方式：",
+    "startWithSysproxy": "开启系统代理并连接",
+    "startWithAndroidVpn": "开启 Android VPN 并连接",
+    "startWithTun": "开启 TUN 并连接",
+    "startDirectPortsOnly": "仅启动本地端口",
+    "elevationModalTitle": "需要管理员权限以启用 TUN",
+    "elevationModalDesc": "即将弹出系统 UAC / 管理员授权窗口并重启客户端，以创建虚拟网卡接管全机流量。",
+    "elevationModalConfirm": "授权并重启"
   },
   "proxies": {
     "title": "节点列表",
@@ -137,6 +166,8 @@
     "updateAll": "一键更新全部",
     "updating": "更新中...",
     "importClipboard": "剪贴板导入",
+    "importLocalFile": "导入本地文件",
+    "localFileBadge": "本地配置",
     "scanQr": "屏幕识码",
     "lastUpdated": "最后更新",
     "usedTraffic": "已用流量",
@@ -241,7 +272,14 @@
     "exportBundle": "导出脱敏诊断包 (.zip)",
     "bundleExported": "脱敏诊断压缩包已保存至: {{path}}",
     "selectLogFile": "选择磁盘日志文件",
-    "emptyFile": "该日志文件暂无内容"
+    "emptyFile": "该日志文件暂无内容",
+    "debugBuildBanner": "当前运行在 DEBUG 调试构建模式下，将输出更详细的诊断追踪信息。",
+    "openLogFolder": "打开日志目录",
+    "logDirOpened": "已打开日志目录: {{path}}",
+    "verboseDiagnostics": "详细诊断模式",
+    "restartCoreForLogLevel": "日志设置已保存，如内核正在运行请重启内核以生效",
+    "effectiveConfigBtn": "查看当前生效配置",
+    "effectiveConfigTitle": "当前生效运行时配置 (已脱敏)"
   },
   "settings": {
     "title": "系统设置",
@@ -300,6 +338,13 @@
     "mobileSystemManagedHint": "开机自启动、系统代理与 VPN 权限由 Android 系统统一托管。",
     "platformSummary": "NovaProxy 跨平台客户端 ({{os}}/{{arch}})",
     "grantLinuxSetcap": "授予 TUN 网络权限 (setcap)",
-    "grantingLinuxSetcap": "正在授权..."
+    "grantingLinuxSetcap": "正在授权...",
+    "checkAllUpdates": "一键检查全部",
+    "checkAllComplete": "检查完成：发现 {{updates}} 个可更新，失败 {{failed}} 个",
+    "downloadNow": "立即下载",
+    "coreSourceBundled": "随包内置",
+    "coreSourceUser": "用户下载",
+    "downloadWintun": "下载 wintun.dll",
+    "downloadingWintun": "正在下载 wintun.dll..."
   }
 }

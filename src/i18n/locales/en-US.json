@@ -25,7 +25,13 @@
     "none": "None",
     "deepLinkImported": "Imported subscription: {{name}}",
     "clipboardEmpty": "Clipboard is empty",
-    "clipboardUnavailable": "Clipboard access failed"
+    "clipboardUnavailable": "Clipboard access failed",
+    "viewProxies": "View Proxies",
+    "dropOverlayTitle": "Drop config files to import",
+    "dropOverlayFormats": "Supported formats: {{formats}}",
+    "dropImportSuccess": "Imported {{file}}: {{nodes}} nodes, {{groups}} groups",
+    "dropIgnoredUnsupported": "{{count}} unsupported skipped",
+    "dropUnsupported": "Unsupported file format. Supported: {{formats}}"
   },
   "nav": {
     "dashboard": "Dashboard",
@@ -72,7 +78,30 @@
     "androidVpnSubtitle": "Non-root VpnService + hev-socks5-tunnel",
     "androidVpnPrepared": "VPN permission granted",
     "androidVpnNeedsPermission": "Grant Android VPN consent to capture device traffic",
-    "grantVpnConsent": "Authorize VPN"
+    "grantVpnConsent": "Authorize VPN",
+    "missingComponentsTitle": "Missing Runtime Components",
+    "downloadMissingComponents": "Download Missing Components",
+    "downloadingComponents": "Downloading components...",
+    "appUpdateTitle": "New Version Available {{version}}",
+    "appUpdateSubtitle": "Current: {{current}} · Latest: {{latest}}",
+    "viewRelease": "View Release",
+    "goToCoreUpdates": "Core Updates",
+    "trafficModeTitle": "Traffic Interception Mode",
+    "trafficDirectOnly": "Direct Ports Only",
+    "tunVirtualNic": "TUN Virtual NIC",
+    "androidVpnShort": "Android VPN (TUN)",
+    "healthMissingPill": "Missing {{count}} components",
+    "checkUpdatesPill": "Check Updates",
+    "healthReadyPill": "Components Ready",
+    "startWarningTitle": "No Traffic Interception Enabled",
+    "startWarningDesc": "Only local port :{{port}} will listen; browsers and apps won't route automatically. Choose an interception mode:",
+    "startWithSysproxy": "Enable System Proxy & Connect",
+    "startWithAndroidVpn": "Enable Android VPN & Connect",
+    "startWithTun": "Enable TUN & Connect",
+    "startDirectPortsOnly": "Start Local Ports Only",
+    "elevationModalTitle": "Administrator Privileges Required for TUN",
+    "elevationModalDesc": "A system UAC / administrator prompt will appear to relaunch NovaProxy with privileges for the TUN virtual NIC.",
+    "elevationModalConfirm": "Relaunch as Admin"
   },
   "proxies": {
     "title": "Proxy Nodes",
@@ -137,6 +166,8 @@
     "updateAll": "Update All",
     "updating": "Updating...",
     "importClipboard": "Import Clipboard",
+    "importLocalFile": "Import Local File",
+    "localFileBadge": "Local File",
     "scanQr": "Scan Screen QR",
     "lastUpdated": "Last Updated",
     "usedTraffic": "Used Traffic",
@@ -241,7 +272,14 @@
     "exportBundle": "Export Diagnostic .zip",
     "bundleExported": "Redacted diagnostic bundle saved to {{path}}",
     "selectLogFile": "Select log file",
-    "emptyFile": "Log file is empty"
+    "emptyFile": "Log file is empty",
+    "debugBuildBanner": "Running a DEBUG build. Extended diagnostic traces are enabled.",
+    "openLogFolder": "Open Log Folder",
+    "logDirOpened": "Opened log directory: {{path}}",
+    "verboseDiagnostics": "Verbose Diagnostics",
+    "restartCoreForLogLevel": "Log settings saved (restart core if running to apply)",
+    "effectiveConfigBtn": "Effective Config (Redacted)",
+    "effectiveConfigTitle": "Effective Runtime Config (Redacted)"
   },
   "settings": {
     "title": "System Settings",
@@ -300,6 +338,13 @@
     "mobileSystemManagedHint": "Autostart, system proxy and permissions are managed by Android OS.",
     "platformSummary": "NovaProxy Cross-Platform ({{os}}/{{arch}})",
     "grantLinuxSetcap": "Grant TUN Capabilities (setcap)",
-    "grantingLinuxSetcap": "Granting..."
+    "grantingLinuxSetcap": "Granting...",
+    "checkAllUpdates": "Check All",
+    "checkAllComplete": "Check complete: {{updates}} updates found, {{failed}} failed",
+    "downloadNow": "Download Now",
+    "coreSourceBundled": "Bundled",
+    "coreSourceUser": "User",
+    "downloadWintun": "Download wintun.dll",
+    "downloadingWintun": "Downloading wintun.dll..."
   }
 }

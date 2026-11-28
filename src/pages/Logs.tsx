@@ -19,6 +19,10 @@ import {
   FileText,
   Sparkles,
   CheckCircle2,
+  FolderOpen,
+  Eye,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react";
 import {
   coreClearLogs,
@@ -29,17 +33,22 @@ import {
   coreStop,
   exportDiagnosticBundle,
   getAppSettings,
+  saveAppSettings,
   getCoreDefaultConfig,
+  getEffectiveRuntimeConfig,
   getLogFiles,
   getTelemetrySummary,
   logFrontendEvent,
   onCoreLog,
   onCoreStatusChange,
+  openLogDirectory,
   readLogFile,
+  type AppSettings,
   type CoreLogEntry,
   type CoreStatusInfo,
   type CoreType,
   type LogFileInfo,
+  type LogLevel,
   type TelemetrySummary,
 } from "../lib/ipc";
 import { formatBytes } from "../lib/utils";
@@ -72,12 +81,19 @@ const DEFAULT_MINIMAL_SINGBOX_CONFIG = JSON.stringify(
 
 export const Logs: React.FC = () => {
   const { t, i18n } = useTranslation();
-  const { setIsConnected } = useAppStore();
+  const { setIsConnected, appSettings, setAppSettings, platformInfo } = useAppStore();
 
   const [status, setStatus] = useState<CoreStatusInfo | null>(null);
   const [logs, setLogs] = useState<CoreLogEntry[]>([]);
   const [selectedCore, setSelectedCore] = useState<CoreType>("sing-box");
   const [mixedPort, setMixedPort] = useState<number>(7890);
+  const [logLevel, setLogLevel] = useState<LogLevel>(appSettings?.log_level ?? "info");
+  const [verboseDiagnostics, setVerboseDiagnostics] = useState<boolean>(
+    appSettings?.verbose_diagnostics ?? false
+  );
+  const [showEffectiveConfig, setShowEffectiveConfig] = useState<boolean>(false);
+  const [effectiveConfigText, setEffectiveConfigText] = useState<string>("");
+  const [loadingEffectiveConfig, setLoadingEffectiveConfig] = useState<boolean>(false);
   const [configText, setConfigText] = useState<string>(DEFAULT_MINIMAL_SINGBOX_CONFIG);
   const [configEdited, setConfigEdited] = useState<boolean>(false);
   const [showConfigEditor, setShowConfigEditor] = useState<boolean>(false);
@@ -151,6 +167,11 @@ export const Logs: React.FC = () => {
         if (preferred) setSelectedCore(preferred);
         const port = s?.actual_mixed_port ?? settings?.mixed_port;
         if (port) setMixedPort(port);
+        if (settings) {
+          setAppSettings(settings);
+          setLogLevel(settings.log_level);
+          setVerboseDiagnostics(Boolean(settings.verbose_diagnostics));
+        }
       })
       .catch(() => {});
 
@@ -202,7 +223,7 @@ export const Logs: React.FC = () => {
         window.clearTimeout(toastTimerRef.current);
       }
     };
-  }, [refreshDiagnostics, setIsConnected]);
+  }, [refreshDiagnostics, setAppSettings, setIsConnected]);
 
   useEffect(() => {
     if (viewMode === "files" && selectedLogFile) {
@@ -305,6 +326,47 @@ export const Logs: React.FC = () => {
     }
   };
 
+  const handlePersistLogSettings = async (partial: Partial<AppSettings>) => {
+    try {
+      const base = appSettings ?? (await getAppSettings());
+      const updated: AppSettings = { ...base, ...partial };
+      const saved = await saveAppSettings(updated);
+      setAppSettings(saved);
+      setLogLevel(saved.log_level);
+      setVerboseDiagnostics(Boolean(saved.verbose_diagnostics));
+      showToast(
+        isRunning ? t("logs.restartCoreForLogLevel") : t("common.success")
+      );
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleOpenLogDirectory = async () => {
+    try {
+      const dir = await openLogDirectory();
+      showToast(t("logs.logDirOpened", { path: dir }));
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleToggleEffectiveConfig = async () => {
+    const next = !showEffectiveConfig;
+    setShowEffectiveConfig(next);
+    if (next) {
+      setLoadingEffectiveConfig(true);
+      try {
+        const cfg = await getEffectiveRuntimeConfig();
+        setEffectiveConfigText(cfg);
+      } catch (err) {
+        setEffectiveConfigText(`Error: ${String(err)}`);
+      } finally {
+        setLoadingEffectiveConfig(false);
+      }
+    }
+  };
+
   const entrySourceCategory = (entry: CoreLogEntry): string => {
     if (entry.stream === "frontend") return "frontend";
     if (entry.core) return entry.core;
@@ -393,7 +455,14 @@ export const Logs: React.FC = () => {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold">{t("logs.title")}</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-xl font-bold">{t("logs.title")}</h2>
+            {platformInfo?.is_debug_build && (
+              <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-400 text-[10px] font-bold uppercase tracking-wider">
+                DEBUG
+              </span>
+            )}
+          </div>
           <p className="text-xs text-muted-foreground">{t("logs.subtitle")}</p>
         </div>
 
@@ -420,6 +489,16 @@ export const Logs: React.FC = () => {
               {status.port_reassigned ? " (auto-switched)" : ""}
             </span>
           )}
+          {!platformInfo?.is_mobile && (
+            <button
+              type="button"
+              onClick={handleOpenLogDirectory}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-secondary hover:bg-secondary/80 text-foreground transition-colors"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span>{t("logs.openLogFolder")}</span>
+            </button>
+          )}
           <button
             type="button"
             disabled={exportingBundle}
@@ -431,6 +510,13 @@ export const Logs: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {platformInfo?.is_debug_build && (
+        <div className="px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-amber-300 text-xs flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>{t("logs.debugBuildBanner")}</span>
+        </div>
+      )}
 
       {/* Telemetry & Optimization Insights Panel */}
       <div className="bg-card border border-border rounded-2xl p-4 md:p-5 shadow-sm space-y-4">
@@ -607,6 +693,53 @@ export const Logs: React.FC = () => {
             <Code2 className="w-3.5 h-3.5" />
             <span>{showConfigEditor ? "Hide Config" : "Edit Config"}</span>
           </button>
+
+          <label className="text-xs text-muted-foreground flex items-center gap-1.5">
+            <span>{t("logs.level")}:</span>
+            <select
+              value={logLevel}
+              onChange={(e) => {
+                const nextLevel = e.target.value as LogLevel;
+                setLogLevel(nextLevel);
+                void handlePersistLogSettings({ log_level: nextLevel });
+              }}
+              className="bg-secondary/70 text-foreground text-xs rounded-xl px-2.5 py-1.5 border border-border focus:outline-none"
+            >
+              <option value="trace">trace</option>
+              <option value="debug">debug</option>
+              <option value="info">info</option>
+              <option value="warn">warn</option>
+              <option value="error">error</option>
+            </select>
+          </label>
+
+          <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none px-2 py-1 rounded-xl bg-secondary/40 border border-border/50">
+            <input
+              type="checkbox"
+              checked={verboseDiagnostics}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setVerboseDiagnostics(checked);
+                void handlePersistLogSettings({ verbose_diagnostics: checked });
+              }}
+              className="rounded border-border text-primary focus:ring-0"
+            />
+            <span>{t("logs.verboseDiagnostics")}</span>
+          </label>
+
+          <button
+            type="button"
+            onClick={handleToggleEffectiveConfig}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-secondary hover:bg-secondary/80 text-foreground transition-colors"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            <span>{t("logs.effectiveConfigBtn")}</span>
+            {showEffectiveConfig ? (
+              <ChevronUp className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5" />
+            )}
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -650,6 +783,32 @@ export const Logs: React.FC = () => {
       {errorMsg && (
         <div className="bg-destructive/10 border border-destructive/20 rounded-2xl p-3 text-xs text-destructive font-mono whitespace-pre-wrap">
           {errorMsg}
+        </div>
+      )}
+
+      {/* Effective Runtime Config (Redacted) Expandable Panel */}
+      {showEffectiveConfig && (
+        <div className="bg-card border border-border rounded-2xl p-4 shadow-sm space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-foreground">
+              {t("logs.effectiveConfigTitle")}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard.writeText(effectiveConfigText);
+                showToast(t("common.copied"));
+              }}
+              className="text-[11px] text-primary hover:underline"
+            >
+              {t("common.copy")}
+            </button>
+          </div>
+          <pre className="w-full max-h-72 overflow-y-auto bg-background border border-border rounded-xl p-3 font-mono text-xs text-foreground/90 whitespace-pre-wrap break-all select-text">
+            {loadingEffectiveConfig
+              ? t("common.loading")
+              : effectiveConfigText || t("logs.emptyFile")}
+          </pre>
         </div>
       )}
 
