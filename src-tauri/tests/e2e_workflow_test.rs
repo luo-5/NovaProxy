@@ -144,6 +144,20 @@ proxy-groups:
 
     // Plan + core binary check for Hy2 (sing-box + mihomo)
     std::fs::create_dir_all(&work_dir).expect("create work_dir");
+    let ruleset_dir = work_dir.join("ruleset");
+    let _ = std::fs::create_dir_all(&ruleset_dir);
+    let _ = std::fs::write(
+        ruleset_dir.join("ads-domain.yaml"),
+        "payload:\n  - '+.example.com'\n",
+    );
+    let _ = std::fs::write(
+        ruleset_dir.join("cn-domain.yaml"),
+        "payload:\n  - '+.example.com'\n",
+    );
+    let _ = std::fs::write(
+        ruleset_dir.join("cn-ip.yaml"),
+        "payload:\n  - '1.1.1.0/24'\n",
+    );
     let hy2_req = mgr
         .plan_start_request(
             Some(CoreType::SingBox),
@@ -166,7 +180,7 @@ proxy-groups:
     atomic_write_file(&hy2_sb_path, hy2_cfg.as_bytes()).expect("write hy2 sing-box config");
     check_core_config(
         CoreType::SingBox,
-        &cores_dir().join("sing-box.exe"),
+        &cores_dir().join(CoreType::SingBox.binary_name()),
         &hy2_sb_path,
         &work_dir,
     )
@@ -194,7 +208,7 @@ proxy-groups:
     atomic_write_file(&hy2_mihomo_path, hy2_yaml.as_bytes()).expect("write hy2 mihomo config");
     check_core_config(
         CoreType::Mihomo,
-        &cores_dir().join("mihomo.exe"),
+        &cores_dir().join(CoreType::Mihomo.binary_name()),
         &hy2_mihomo_path,
         &work_dir,
     )
@@ -228,7 +242,7 @@ proxy-groups:
     atomic_write_file(&vless_sb_path, vless_cfg.as_bytes()).expect("write vless sing-box config");
     check_core_config(
         CoreType::SingBox,
-        &cores_dir().join("sing-box.exe"),
+        &cores_dir().join(CoreType::SingBox.binary_name()),
         &vless_sb_path,
         &work_dir,
     )
@@ -248,20 +262,26 @@ proxy-groups:
     assert!(stopped.pid.is_none());
     let _ = std::fs::remove_dir_all(&work_dir);
 
-    // 5. Capture WinINet baseline, run one non-destructive toggle+restore cycle,
+    // 5. Capture OS proxy baseline, run one non-destructive toggle+restore cycle,
     //    and ensure original state is identically restored.
     let baseline = SystemProxyManager::query_current().expect("capture baseline sysproxy");
     let proxy_mgr = SystemProxyManager::new();
-    let mid = proxy_mgr
-        .set_proxy("127.0.0.1:39180", Some("<local>;localhost;127.*"))
-        .expect("enable temporary test proxy");
-    assert!(mid.enabled);
-    assert_eq!(mid.server.as_deref(), Some("127.0.0.1:39180"));
-    proxy_mgr
-        .restore_original()
-        .expect("restore original sysproxy baseline");
-    let restored = SystemProxyManager::query_current().expect("capture restored sysproxy");
-    assert_eq!(restored.enabled, baseline.enabled);
-    assert_eq!(restored.server, baseline.server);
-    assert_eq!(restored.bypass, baseline.bypass);
+    match proxy_mgr.set_proxy("127.0.0.1:39180", Some("<local>;localhost;127.*")) {
+        Ok(mid) => {
+            assert!(mid.enabled);
+            assert_eq!(mid.server.as_deref(), Some("127.0.0.1:39180"));
+            proxy_mgr
+                .restore_original()
+                .expect("restore original sysproxy baseline");
+            let restored = SystemProxyManager::query_current().expect("capture restored sysproxy");
+            assert_eq!(restored.enabled, baseline.enabled);
+            assert_eq!(restored.server, baseline.server);
+            assert_eq!(restored.bypass, baseline.bypass);
+        }
+        Err(e) if cfg!(target_os = "macos") => {
+            eprintln!("Skipping live macOS networksetup assertion in unprivileged CI: {e}");
+            let _ = proxy_mgr.restore_original();
+        }
+        Err(e) => panic!("enable temporary test proxy: {e}"),
+    }
 }

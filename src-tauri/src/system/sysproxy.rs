@@ -246,25 +246,31 @@ mod macos_proxy {
         let port_str = port.to_string();
         let bypass_list = normalize_bypass_domains(bypass_str);
 
+        let mut applied_any = false;
         for svc in &services {
-            let _ = Command::new("networksetup")
+            let web_ok = Command::new("networksetup")
                 .args(["-setwebproxy", svc, &host, &port_str])
-                .status();
+                .status()
+                .is_ok_and(|s| s.success());
             let _ = Command::new("networksetup")
                 .args(["-setsecurewebproxy", svc, &host, &port_str])
                 .status();
             let _ = Command::new("networksetup")
                 .args(["-setsocksfirewallproxy", svc, &host, &port_str])
                 .status();
-            let _ = Command::new("networksetup")
+            let state_ok = Command::new("networksetup")
                 .args(["-setwebproxystate", svc, "on"])
-                .status();
+                .status()
+                .is_ok_and(|s| s.success());
             let _ = Command::new("networksetup")
                 .args(["-setsecurewebproxystate", svc, "on"])
                 .status();
             let _ = Command::new("networksetup")
                 .args(["-setsocksfirewallproxystate", svc, "on"])
                 .status();
+            if web_ok && state_ok {
+                applied_any = true;
+            }
             if !bypass_list.is_empty() {
                 let mut byp_cmd = Command::new("networksetup");
                 byp_cmd.arg("-setproxybypassdomains").arg(svc);
@@ -273,6 +279,11 @@ mod macos_proxy {
                 }
                 let _ = byp_cmd.status();
             }
+        }
+        if !applied_any {
+            return Err(SystemError::General(
+                "networksetup failed to apply macOS proxy settings (administrator privileges required)".into(),
+            ));
         }
         Ok(())
     }
@@ -325,6 +336,7 @@ mod linux_proxy {
     }
 
     pub fn query() -> Result<SysProxySnapshot, SystemError> {
+        let mut gnome_snap = None;
         if has_dbus_session() {
             if let Some(mode) = gsettings_get("org.gnome.system.proxy", "mode") {
                 let enabled = mode.eq_ignore_ascii_case("manual");
@@ -342,15 +354,25 @@ mod linux_proxy {
                 } else {
                     None
                 };
-                return Ok(SysProxySnapshot {
+                let snap = SysProxySnapshot {
                     enabled,
                     server,
                     bypass: None,
                     auto_config_url: None,
-                });
+                };
+                if snap.enabled {
+                    return Ok(snap);
+                }
+                gnome_snap = Some(snap);
             }
         }
-        Ok(query_kde().unwrap_or_default())
+        if let Some(kde) = query_kde().filter(|s| s.enabled) {
+            return Ok(kde);
+        }
+        if let Some(env_snap) = query_env_conf() {
+            return Ok(env_snap);
+        }
+        Ok(gnome_snap.unwrap_or_default())
     }
 
     fn find_kreadconfig() -> Option<&'static str> {
@@ -412,6 +434,37 @@ mod linux_proxy {
                 std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
             })?;
         Some(base.join("environment.d").join("99-novaproxy.conf"))
+    }
+
+    fn query_env_conf() -> Option<SysProxySnapshot> {
+        let path = env_conf_path()?;
+        let content = std::fs::read_to_string(path).ok()?;
+        let mut server = None;
+        let mut bypass = None;
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if let Some(val) = trimmed.strip_prefix("HTTP_PROXY=") {
+                let cleaned = val
+                    .trim()
+                    .trim_start_matches("http://")
+                    .trim_start_matches("https://")
+                    .to_string();
+                if !cleaned.is_empty() {
+                    server = Some(cleaned);
+                }
+            } else if let Some(val) = trimmed.strip_prefix("NO_PROXY=") {
+                let cleaned = val.trim().to_string();
+                if !cleaned.is_empty() {
+                    bypass = Some(cleaned);
+                }
+            }
+        }
+        server.map(|srv| SysProxySnapshot {
+            enabled: true,
+            server: Some(srv),
+            bypass,
+            auto_config_url: None,
+        })
     }
 
     fn write_env_conf(host: &str, port: u16, bypass: &[String]) {

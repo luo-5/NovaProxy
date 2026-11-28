@@ -176,4 +176,4 @@
     - Android：扩展至 `arm64-v8a`、`armeabi-v7a`、`x86_64` 三架构，`AndroidManifest.xml` 补齐 `FOREGROUND_SERVICE_SPECIAL_USE` 与 `foregroundServiceType="specialUse"` 适配 Android 14+，`fetch-cores.sh`/`.ps1` 对缺失官方 32 位 `android:arm` 包的 Xray 优雅降级处理。
   - **前端管理与 CI/CD 全流程打通**：
     - `AddNodeModal.tsx` 支持「新建 + 编辑」双模式及全 23 种协议配置、折叠式 Transport/TLS/Reality/Multiplex/Chain 面板；`Proxies.tsx` 支持节点行内编辑与 23 协议筛选，前后端 283 条 i18n 键值 100% 对等。
-    - `.github/workflows/{ci,release}.yml`：解决 Linux `python3` 参数过长、`ANDROID_HOME` 在 `$GITHUB_ENV` 丢失等问题，新增 Windows `ARM64`（NSIS + 便携 ZIP）、Ubuntu `24.04-arm` `.deb` 以及 `rockylinux:9` EL9 `.rpm` 构建矩阵。
+    - `.github/workflows/{ci,release}.yml`：解决 Linux `python3` 参数过长、`ANDROID_HOME` 在 `$GITHUB_ENV` 丢失以及 `e2e_workflow_test` 跨平台后缀问题，新增 Windows `ARM64`（NSIS + 便携 ZIP）、Ubuntu `22.04`/`24.04-arm` 多架构 `.deb` + `.rpm` + `.AppImage` 全套发布构建矩阵。

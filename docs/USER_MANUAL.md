@@ -20,8 +20,8 @@
   - 解压至任意不含中文与特殊字符的文件夹；
   - 直接双击 `NovaProxy.exe` 即可运行，所有配置及数据库存放在用户本地目录。
 - **Linux 多发行版安装包**：
-  - **Ubuntu / Debian**：安装 `.deb` 或直接赋予可执行权限运行 `.AppImage` / 便携 `.tar.gz`（支持 `amd64` 与 `arm64`）。
-  - **Rocky Linux 9 / RHEL / Fedora**：通过 `sudo dnf install ./NovaProxy-*.rpm` 安装 EL9 RPM 包。
+  - **Ubuntu / Debian**：安装 `.deb`（`amd64` / `arm64`）。
+  - **Fedora / RHEL / Rocky Linux**：Fedora 与 EL10+ 可直接 `sudo dnf install ./NovaProxy-*.rpm`；Rocky Linux 9 / RHEL 9 推荐使用自包含所有运行库的 `.AppImage` 或便携 `.tar.gz`。
 - **macOS & Android 版本**：
   - macOS 端提供 `.dmg` 与 `.app.tar.gz`（Apple Silicon `arm64` & Intel `x64`）；
   - Android 端提供 `NovaProxy-0.0.2-android-universal.apk`（全量封装 `arm64-v8a` + `armeabi-v7a` + `x86_64` 三架构 JNI 内核与 `NovaProxyVpnService` 全局 TUN 接管）。

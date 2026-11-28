@@ -31,7 +31,7 @@
 - **Multi-Architecture & Multi-Distro 4-Platform Compatibility (Windows · macOS · Linux · Android)**:
   - **Windows (`x64` & `ARM64`)**: Registry + WinINet (`InternetSetOptionW`) system proxy with baseline recovery, Job Object child tracking (`KILL_ON_JOB_CLOSE`), Wintun TUN, `NotifyAddrChange` listener, UAC elevation, NSIS installer, and portable ZIP.
   - **macOS (`arm64` & `x64`)**: `networksetup` system proxy, LaunchAgents autostart, `osascript` admin prompts, `utun` support, and Apple Silicon + Intel `.dmg` / `.app.tar.gz` bundles.
-  - **Linux Multi-Distro (`x64` & `arm64`)**: Supports **Ubuntu / Debian** (`.deb`, `.AppImage`), **Rocky Linux / RHEL / Fedora** (EL9 `.rpm`), and universal portable `.tar.gz`; GNOME/KDE (`gsettings` / `kwriteconfig`) + systemd `environment.d` proxy sync, `pkexec setcap` passwordless `CAP_NET_ADMIN` TUN capability granting, XDG autostart & `.desktop` deep links, `spectacle`/Wayland QR capture, and Wayland/NVIDIA `WEBKIT_DISABLE_DMABUF_RENDERER=1` stability guard.
+  - **Linux Multi-Distro (`x64` & `arm64`)**: Official packages cover **Ubuntu / Debian** (`.deb`), **Fedora / RHEL 10+ / Rocky Linux 10+** (`.rpm` on `x86_64` & `aarch64`), universal self-contained **`.AppImage`** (compatible with **Rocky Linux 9 / RHEL 9**), and portable `.tar.gz`; GNOME/KDE (`gsettings` / `kwriteconfig`) + systemd `environment.d` proxy sync, `pkexec setcap` passwordless `CAP_NET_ADMIN` TUN capability granting, XDG autostart & `.desktop` deep links, `spectacle`/Wayland QR capture, and Wayland/NVIDIA `WEBKIT_DISABLE_DMABUF_RENDERER=1` stability guard.
   - **Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`)**: Native `NovaProxyVpnService` (`specialUse` FGS) + `hev-socks5-tunnel` JNI forwarding, W^X-compliant `nativeLibraryDir` core loading, and responsive mobile bottom navigation.
 - **23 Open-Source Proxy & VPN Protocols + Advanced Extensions**:
   - **Mainstream & Classic**: VLESS (XTLS / Reality / Vision / PQ Encryption), VMess, Trojan (incl. `trojan-go://`), Shadowsocks (incl. SS2022 & obfs/v2ray-plugin), ShadowsocksR, SOCKS5, HTTP / HTTPS
@@ -102,7 +102,7 @@ flowchart TD
 - **四端多架构与 Linux 多发行版全兼容**：
   - **Windows（`x64` & `ARM64`）**：注册表 + WinINet 广播与基线还原、Job Object 进程托管、Wintun TUN、`NotifyAddrChange` 监听与 UAC 提权，提供 NSIS 安装包与便携 ZIP。
   - **macOS（`arm64` & `x64`）**：`networksetup` 系统代理、LaunchAgents 自启、`osascript` 提权、`utun` 支持，同步分发 Apple Silicon 与 Intel `.dmg`。
-  - **Linux 多发行版（`x64` & `arm64`）**：官方打包覆盖 **Ubuntu / Debian**（`.deb` / `.AppImage`）、**Rocky Linux / RHEL / Fedora**（EL9 `.rpm`）与便携 `.tar.gz`；兼容 GNOME / KDE 系统代理与 `~/.config/environment.d` 环境变量同步，支持 `pkexec setcap` 一键授予 `CAP_NET_ADMIN` 免密码启用 TUN，Wayland/NVIDIA 下自动防护 DMABUF 白屏。
+  - **Linux 多发行版（`x64` & `arm64`）**：官方打包覆盖 **Ubuntu / Debian**（`.deb`）、**Fedora / RHEL 10+ / Rocky Linux 10+**（`x86_64` & `aarch64` `.rpm`）、自包含通用 **`.AppImage`**（免依赖兼容 **Rocky Linux 9 / RHEL 9**）与便携 `.tar.gz`；兼容 GNOME / KDE 系统代理与 `~/.config/environment.d` 环境变量同步，支持 `pkexec setcap` 一键授予 `CAP_NET_ADMIN` 免密码启用 TUN，Wayland/NVIDIA 下自动防护 DMABUF 白屏。
   - **Android（`arm64-v8a` / `armeabi-v7a` / `x86_64`）**：原生 `NovaProxyVpnService`（`specialUse` 前台服务）+ `hev-socks5-tunnel` JNI 隧道转发、W^X 合规 `nativeLibraryDir` 内核加载与移动端响应式底栏。
 - **23 种主流与前沿开源协议全覆盖**：
   - 经典与通用：VMess, VLESS (Reality / Vision / PQ 加密), Trojan (`trojan-go://`), Shadowsocks, ShadowsocksR, SOCKS5, HTTP
