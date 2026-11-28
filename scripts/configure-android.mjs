@@ -46,6 +46,34 @@ for (const scheme of intentSchemes) {
 fs.writeFileSync(manifestPath, manifest, "utf8");
 console.log("Updated AndroidManifest.xml cleanly.");
 
+// 1B. Copy NovaProxy brand launcher & adaptive icons into Android res/
+const resDir = path.join(androidAppDir, "src", "main", "res");
+const androidIconsSrc = path.join(projectRoot, "scripts", "android-icons");
+if (fs.existsSync(androidIconsSrc)) {
+  const densities = ["mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"];
+  for (const d of densities) {
+    const srcDensityDir = path.join(androidIconsSrc, `mipmap-${d}`);
+    const dstDensityDir = path.join(resDir, `mipmap-${d}`);
+    if (!fs.existsSync(srcDensityDir)) continue;
+    fs.mkdirSync(dstDensityDir, { recursive: true });
+    for (const fname of ["ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"]) {
+      const srcFile = path.join(srcDensityDir, fname);
+      if (fs.existsSync(srcFile)) {
+        fs.copyFileSync(srcFile, path.join(dstDensityDir, fname));
+      }
+    }
+  }
+  const valuesDir = path.join(resDir, "values");
+  fs.mkdirSync(valuesDir, { recursive: true });
+  const bgXmlPath = path.join(valuesDir, "ic_launcher_background.xml");
+  fs.writeFileSync(
+    bgXmlPath,
+    '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0F172A</color>\n</resources>\n',
+    "utf8"
+  );
+  console.log("Copied NovaProxy brand icons to Android res/.");
+}
+
 // 2. Patch app/build.gradle.kts so:
 //    - compileSdk / targetSdk align with installed Android 36 SDK platform
 //    - native jniLibs extract to disk (useLegacyPackaging = true)

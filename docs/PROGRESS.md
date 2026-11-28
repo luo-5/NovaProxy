@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P9 全部完成 + **P10 开源协议全栈扩展（17 → 23 种）、Linux 多发行版与全架构跨平台兼容深化（Ubuntu/Debian/Rocky Linux 9/Windows x64+ARM64/macOS/Android 3-ABI）** 已完成并通过双机协同验证
-- **当前执行模型**：Antigravity（Windows 主控架构师 + 香橙派 3B 四 Worker 并行交付，覆盖协议解析、三内核真机静态验证、Linux 发行版打包、CI/CD 修复与全栈回归）
-- **下一动作**：已全面同步至 `v0.0.2`，推送 `master` 与 Tag `v0.0.2` 触发 GitHub Actions 产出 Windows (`x64`/`arm64`)、macOS (`arm64`/`x64`)、Linux (`.deb`/`.AppImage`/`.rpm`/`.tar.gz`) 与 Android (`universal.apk`) 全平台构建
-- **版本产物**：NovaProxy v0.0.2（23 种开源协议全兼容与多发行版发布版）
+- **当前阶段**：P0 ~ P10 全部完成 + **P11（`v0.0.3`）：一键提权无缝交接、全新全平台品牌图标、全平台 Debug 详细日志发行版、全局拖拽本地配置导入、流量接管模式左右互斥切换、启动引导与主页组件缺失/更新管理** 已完成并验证
+- **当前执行模型**：Antigravity（Windows 主控架构师 + 香橙派 3B 三路 Gemini Worker 并行交付）
+- **下一动作**：已全面同步至 `v0.0.3`，推送 `master` 与 Tag `v0.0.3` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台正式版与 Debug 详细日志版**
+- **版本产物**：NovaProxy v0.0.3（正式版 + 全平台 Debug 详细日志诊断版）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---

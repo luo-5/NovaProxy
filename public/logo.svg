@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="48" y1="32" x2="464" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F172A" />
+      <stop offset="55%" stop-color="#111C3A" />
+      <stop offset="100%" stop-color="#0B2942" />
+    </linearGradient>
+    <linearGradient id="shieldStroke" x1="96" y1="64" x2="416" y2="448" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.95" />
+      <stop offset="50%" stop-color="#22D3EE" stop-opacity="0.85" />
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0.95" />
+    </linearGradient>
+    <linearGradient id="shieldFill" x1="120" y1="88" x2="392" y2="430" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E3A8A" stop-opacity="0.52" />
+      <stop offset="100%" stop-color="#065F46" stop-opacity="0.35" />
+    </linearGradient>
+    <linearGradient id="boltGrad" x1="156" y1="152" x2="360" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC" />
+      <stop offset="50%" stop-color="#22D3EE" />
+      <stop offset="100%" stop-color="#34D399" />
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded squircle app base -->
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bgGrad)" />
+  <rect x="28" y="28" width="456" height="456" rx="108" stroke="#38BDF8" stroke-opacity="0.18" stroke-width="4" />
+
+  <!-- Outer protective shield -->
+  <path
+    d="M256 78L392 128V246C392 332 333 398 256 434C179 398 120 332 120 246V128L256 78Z"
+    fill="url(#shieldFill)"
+    stroke="url(#shieldStroke)"
+    stroke-width="18"
+    stroke-linejoin="round"
+  />
+
+  <!-- Stylized N routing circuit -->
+  <path
+    d="M180 336V180L332 332V176"
+    stroke="url(#boltGrad)"
+    stroke-width="34"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Terminal nodes -->
+  <circle cx="180" cy="336" r="20" fill="#38BDF8" />
+  <circle cx="332" cy="176" r="20" fill="#34D399" />
+  <circle cx="332" cy="176" r="8" fill="#ECFDF5" />
+</svg>

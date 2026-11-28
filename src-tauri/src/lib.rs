@@ -9,15 +9,18 @@ pub mod system;
 
 use commands::{enqueue_deep_link_subscription, AppState};
 use core::{CoreEventSink, CoreManager, CoreStatusInfo};
-use monitor::{CoreLogEntry, HealthMonitor, NovaTracingLayer, PersistentLogWriter};
+use model::LogLevel;
+use monitor::{
+    set_verbose_logging, CoreLogEntry, HealthMonitor, NovaTracingLayer, PersistentLogWriter,
+};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use storage::Database;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use system::{
-    acquire_single_instance_or_forward, extract_deep_link_from_args,
-    register_url_schemes_with_options, SingleInstanceGuard, SingleInstanceOutcome,
+    acquire_single_instance_with_retry, can_use_tun_on_host, extract_deep_link_from_args,
+    has_cli_flag, register_url_schemes_with_options, SingleInstanceGuard, SingleInstanceOutcome,
 };
 use system::{NetworkChangeListener, SystemProxyManager};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -48,8 +51,48 @@ struct RuntimeHandles {
     health_monitor: Arc<HealthMonitor>,
     net_listener: Arc<NetworkChangeListener>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    _single_instance: Option<SingleInstanceGuard>,
+    single_instance: parking_lot::Mutex<Option<SingleInstanceGuard>>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    app_data_dir: PathBuf,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    deep_link_handle: Arc<OnceLock<AppHandle>>,
     shutdown_done: AtomicBool,
+}
+
+pub(crate) fn release_single_instance_lock(app: &AppHandle) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(handles) = app.try_state::<RuntimeHandles>() {
+        if let Some(guard) = handles.single_instance.lock().as_ref() {
+            guard.release_lock();
+        }
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = app;
+}
+
+pub(crate) fn reacquire_single_instance_lock(app: &AppHandle) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(handles) = app.try_state::<RuntimeHandles>() {
+        let mut slot = handles.single_instance.lock();
+        let needs_reacquire = slot.as_ref().map(|g| g.listen_port() == 0).unwrap_or(true);
+        if needs_reacquire {
+            let cb_handle = handles.deep_link_handle.clone();
+            if let Ok(SingleInstanceOutcome::Primary(guard)) = acquire_single_instance_with_retry(
+                &handles.app_data_dir,
+                None,
+                false,
+                move |incoming_uri| {
+                    if let Some(app) = cb_handle.get() {
+                        handle_incoming_deep_link(app, incoming_uri);
+                    }
+                },
+            ) {
+                *slot = Some(guard);
+            }
+        }
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = app;
 }
 
 static PANIC_SYSPROXY: OnceLock<SystemProxyManager> = OnceLock::new();
@@ -102,7 +145,7 @@ fn perform_graceful_shutdown(app: &AppHandle) {
         handles.health_monitor.stop();
         handles.net_listener.stop();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        if let Some(ref guard) = handles._single_instance {
+        if let Some(ref guard) = *handles.single_instance.lock() {
             guard.shutdown();
         }
     }
@@ -164,18 +207,33 @@ pub fn run() {
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let initial_deep_link = extract_deep_link_from_args(std::env::args());
+    let (initial_deep_link, is_elevated_relaunch, enable_tun_flag, auto_connect_flag) = {
+        let args: Vec<String> = std::env::args().collect();
+        (
+            extract_deep_link_from_args(&args),
+            has_cli_flag(&args, "--elevated-relaunch"),
+            has_cli_flag(&args, "--enable-tun"),
+            has_cli_flag(&args, "--auto-connect"),
+        )
+    };
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    let initial_deep_link: Option<String> = None;
+    let (initial_deep_link, is_elevated_relaunch, enable_tun_flag, auto_connect_flag): (
+        Option<String>,
+        bool,
+        bool,
+        bool,
+    ) = (None, false, false, false);
+    let _ = is_elevated_relaunch;
 
     let deferred_app_handle: Arc<OnceLock<AppHandle>> = Arc::new(OnceLock::new());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let callback_handle = deferred_app_handle.clone();
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let single_instance_guard = match acquire_single_instance_or_forward(
+    let single_instance_guard = match acquire_single_instance_with_retry(
         &desktop_data_dir,
         initial_deep_link.as_deref(),
+        is_elevated_relaunch,
         move |incoming_uri| {
             if let Some(app) = callback_handle.get() {
                 handle_incoming_deep_link(app, incoming_uri);
@@ -201,7 +259,9 @@ pub fn run() {
     let app_data_setup_opt: Option<PathBuf> = None;
 
     let initial_link_setup = initial_deep_link;
-    let handle_slot = deferred_app_handle;
+    let handle_slot = deferred_app_handle.clone();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let deep_link_slot = deferred_app_handle;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let mut guard_slot = single_instance_guard;
 
@@ -233,6 +293,26 @@ pub fn run() {
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             core_manager.set_override_cores_dir(app_data_dir.join("cores"));
+
+            #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(unused_mut))]
+            let mut loaded_settings = db.get_app_settings().unwrap_or_default();
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if enable_tun_flag
+                && (can_use_tun_on_host(&core_manager.cores_dir())
+                    || can_use_tun_on_host(&core_manager.effective_updater_cores_dir()))
+            {
+                loaded_settings.tun_mode = true;
+                loaded_settings.system_proxy = false;
+                let _ = db.save_app_settings(&loaded_settings);
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let _ = enable_tun_flag;
+
+            set_verbose_logging(
+                cfg!(novaproxy_debug_diagnostics)
+                    || loaded_settings.verbose_diagnostics
+                    || matches!(loaded_settings.log_level, LogLevel::Debug | LogLevel::Trace),
+            );
 
             // Initialize persistent rolling log files + tracing layer before starting monitors
             let log_dir = app_data_dir.join("logs");
@@ -281,9 +361,25 @@ pub fn run() {
                     .item(&quit_i)
                     .build()?;
 
-                let _tray = TrayIconBuilder::new()
-                    .menu(&menu)
-                    .tooltip("NovaProxy")
+                let mut tray_builder = TrayIconBuilder::new().menu(&menu).tooltip(
+                    if cfg!(novaproxy_debug_diagnostics) {
+                        "NovaProxy [DEBUG]"
+                    } else {
+                        "NovaProxy"
+                    },
+                );
+                if let Some(icon) = app.default_window_icon().cloned().or_else(|| {
+                    image::load_from_memory(include_bytes!("../icons/tray.png"))
+                        .ok()
+                        .map(|img| {
+                            let rgba = img.to_rgba8();
+                            let (w, h) = rgba.dimensions();
+                            tauri::image::Image::new_owned(rgba.into_raw(), w, h)
+                        })
+                }) {
+                    tray_builder = tray_builder.icon(icon);
+                }
+                let _tray = tray_builder
                     .on_menu_event(|app, event| match event.id().as_ref() {
                         "quit" => {
                             perform_graceful_shutdown(app);
@@ -322,6 +418,15 @@ pub fn run() {
                     .build(app)?;
             }
 
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if cfg!(novaproxy_debug_diagnostics) {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.set_title("NovaProxy [DEBUG]");
+                }
+            }
+
+            let app_data_dir_for_handles = app_data_dir.clone();
+            let _ = &app_data_dir_for_handles;
             app.manage(AppState {
                 db,
                 core_manager,
@@ -333,11 +438,24 @@ pub fn run() {
                 health_monitor,
                 net_listener,
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                _single_instance: guard_slot.take(),
+                single_instance: parking_lot::Mutex::new(guard_slot.take()),
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                app_data_dir: app_data_dir_for_handles,
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                deep_link_handle: deep_link_slot,
                 shutdown_done: AtomicBool::new(false),
             });
 
             let _ = handle_slot.set(app.handle().clone());
+
+            if auto_connect_flag {
+                let auto_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                    let state = auto_app.state::<AppState>();
+                    let _ = commands::core_start(auto_app.clone(), state, None).await;
+                });
+            }
 
             if let Some(uri) = initial_link_setup {
                 let app_handle = app.handle().clone();
@@ -368,6 +486,8 @@ pub fn run() {
             commands::get_telemetry_summary,
             commands::get_log_files,
             commands::read_log_file,
+            commands::open_log_directory,
+            commands::get_effective_runtime_config,
             commands::log_frontend_event,
             commands::export_diagnostic_bundle,
             commands::prepare_android_vpn,
@@ -376,6 +496,8 @@ pub fn run() {
             commands::export_node_link,
             commands::parse_subscription_text,
             commands::import_clipboard_nodes,
+            commands::import_config_file,
+            commands::import_config_content,
             commands::list_groups,
             commands::list_nodes,
             commands::upsert_node,
@@ -419,6 +541,9 @@ pub fn run() {
             commands::get_core_versions,
             commands::check_core_update,
             commands::install_core_update,
+            commands::get_components_health,
+            commands::install_wintun_driver,
+            commands::check_app_update,
             commands::check_database_integrity,
             commands::backup_database,
             commands::export_diagnostics_report,

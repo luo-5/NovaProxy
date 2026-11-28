@@ -69,7 +69,11 @@ pub struct SingleInstanceGuard {
 
 impl SingleInstanceGuard {
     pub fn listen_port(&self) -> u16 {
-        self.inner.lock().as_ref().map(|g| g.listen_port).unwrap_or(0)
+        self.inner
+            .lock()
+            .as_ref()
+            .map(|g| g.listen_port)
+            .unwrap_or(0)
     }
 
     pub fn shutdown(&self) {
@@ -289,15 +293,40 @@ pub fn acquire_single_instance_with_retry<F>(
 where
     F: Fn(Option<String>) + Send + Sync + 'static,
 {
+    #[cfg(target_os = "windows")]
+    let mutex_name = INSTANCE_MUTEX_NAME;
+    #[cfg(not(target_os = "windows"))]
+    let mutex_name = "";
+    acquire_single_instance_with_mutex_name(
+        app_data_dir,
+        deep_link,
+        wait_for_handoff,
+        mutex_name,
+        on_message,
+    )
+}
+
+fn acquire_single_instance_with_mutex_name<F>(
+    app_data_dir: &Path,
+    deep_link: Option<&str>,
+    wait_for_handoff: bool,
+    mutex_name: &str,
+    on_message: F,
+) -> Result<SingleInstanceOutcome, SystemError>
+where
+    F: Fn(Option<String>) + Send + Sync + 'static,
+{
     let endpoint_file = app_data_dir.join(INSTANCE_IPC_FILENAME);
     let max_retries = if wait_for_handoff { 20 } else { 0 };
+    #[cfg(not(target_os = "windows"))]
+    let _ = mutex_name;
 
     #[cfg(target_os = "windows")]
     let mutex_handle: isize = {
         use super::sysproxy::win32::to_wide;
         const ERROR_ALREADY_EXISTS: u32 = 183;
 
-        let wide_name = to_wide(INSTANCE_MUTEX_NAME);
+        let wide_name = to_wide(mutex_name);
         let mut acquired = 0isize;
         for attempt in 0..=max_retries {
             let handle = unsafe { CreateMutexW(null_mut(), 0, wide_name.as_ptr()) };
@@ -783,12 +812,12 @@ mod tests {
 
     #[test]
     fn test_release_lock_allows_reacquire() {
-        let dir = std::env::temp_dir().join(format!(
-            "novaproxy_release_lock_test_{}",
-            uuid::Uuid::new_v4()
-        ));
-        let outcome1 = acquire_single_instance_or_forward(&dir, None, |_| {})
-            .expect("first single-instance acquire");
+        let test_id = uuid::Uuid::new_v4();
+        let dir = std::env::temp_dir().join(format!("novaproxy_release_lock_test_{test_id}"));
+        let test_mutex = format!(r"Local\NovaProxy_Test_Mutex_{test_id}");
+        let outcome1 =
+            acquire_single_instance_with_mutex_name(&dir, None, false, &test_mutex, |_| {})
+                .expect("first single-instance acquire");
         let guard1 = match outcome1 {
             SingleInstanceOutcome::Primary(g) => g,
             SingleInstanceOutcome::ForwardedToExisting => {
@@ -800,8 +829,9 @@ mod tests {
         guard1.release_lock();
         assert_eq!(guard1.listen_port(), 0);
 
-        let outcome2 = acquire_single_instance_or_forward(&dir, None, |_| {})
-            .expect("second single-instance acquire after release_lock");
+        let outcome2 =
+            acquire_single_instance_with_mutex_name(&dir, None, false, &test_mutex, |_| {})
+                .expect("second single-instance acquire after release_lock");
         assert!(matches!(outcome2, SingleInstanceOutcome::Primary(_)));
         drop(outcome2);
 

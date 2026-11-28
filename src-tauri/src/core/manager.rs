@@ -287,6 +287,26 @@ impl CoreManager {
         &self.work_dir
     }
 
+    fn inject_cores_env(&self, cmd: &mut tokio::process::Command) {
+        #[cfg(target_os = "windows")]
+        {
+            let mut dirs = Vec::new();
+            if let Some(ref ov) = *self.override_cores_dir.read() {
+                dirs.push(ov.clone());
+            }
+            dirs.push(self.cores_dir());
+            if let Some(existing) = std::env::var_os("PATH") {
+                let existing_paths: Vec<PathBuf> = std::env::split_paths(&existing).collect();
+                dirs.extend(existing_paths);
+            }
+            if let Ok(joined) = std::env::join_paths(dirs) {
+                cmd.env("PATH", joined);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = cmd;
+    }
+
     pub fn capabilities(&self) -> &CoreCapabilitiesRegistry {
         &self.capabilities
     }
@@ -794,6 +814,7 @@ impl CoreManager {
 
         if let Some((up_core, up_bin, up_cfg_path, relay_p)) = prepared_upstream {
             let mut up_cmd = build_core_run_command(up_core, &up_bin, &up_cfg_path, &self.work_dir);
+            self.inject_cores_env(&mut up_cmd);
             let mut up_proc = match up_cmd.spawn() {
                 Ok(c) => c,
                 Err(e) => {
@@ -841,6 +862,7 @@ impl CoreManager {
         }
 
         let mut cmd = build_core_run_command(core, &binary_path, &config_path, &self.work_dir);
+        self.inject_cores_env(&mut cmd);
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {

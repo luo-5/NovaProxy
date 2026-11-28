@@ -5,7 +5,7 @@
 **Next-Generation Cross-Platform Multi-Core VPN & Proxy Orchestrator**  
 下一代全平台多内核 VPN / 代理客户端（Windows · macOS · Linux · Android）
 
-[![Version](https://img.shields.io/badge/Version-v0.0.2-emerald.svg)](releases)
+[![Version](https://img.shields.io/badge/Version-v0.0.3-emerald.svg)](releases)
 [![Rust](https://img.shields.io/badge/Rust-1.80+-orange.svg?logo=rust)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2.1-24C8D8.svg?logo=tauri)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-18-61DAFB.svg?logo=react)](https://react.dev/)
@@ -50,9 +50,12 @@
 - **Self-Healing Supervisor & Atomic Disaster Recovery**:
   - Process group / Job Object isolation prevents orphan core processes; exponential backoff recovery (`[1s, 2s, 4s]`, max 3 retries in 60s) and cooldown-protected active health failover.
   - UUID staging files + fsync + atomic rename, SQLite `PRAGMA integrity_check` + `VACUUM INTO` hot backups.
-- **Deep Link & Multi-Format Subscription Engine**:
-  - One-click import via `novaproxy://install-config?url=...` and `clash://install-config?url=...`.
+- **Deep Link, Drag-and-Drop & Multi-Format Subscription Engine**:
+  - One-click import via `novaproxy://install-config?url=...` and `clash://install-config?url=...`, plus **global window drag-and-drop & file picker** for local `.yaml`, `.yml`, `.json`, `.conf`, and `.txt` profiles.
   - Parses Base64, Clash YAML (with strategy groups), sing-box JSON (`outbounds` + `endpoints`), **Xray JSON** (`outbounds`), SIP008, and **WireGuard / AmneziaWG** `.conf` INI with fingerprint deduplication.
+- **Debug Diagnostics Builds & One-Click Privilege/Component Management**:
+  - Publishes dedicated **`debug` diagnostics artifacts** across **Windows, macOS, Linux, and Android** (`NOVAPROXY_DEBUG_DIAGNOSTICS=1` / `--features debug-diagnostics`) with verbose tracing, larger rotating logs (`10 MiB x 6`), live log-level switching, and redacted config/bundle export.
+  - Seamless one-click elevation handoff (single-instance lock release + `--elevated-relaunch`), bundled/user core fallback detection, and in-app `wintun.dll` / core downloader from the Dashboard.
 
 ### Architecture
 
@@ -121,9 +124,12 @@ flowchart TD
 - **崩溃自愈、健康故障转移与原子容灾**：
   - 60 秒滑动窗口指数退避自愈守护 + 冷却防抖动的健康自动 Failover。
   - 临时 UUID 文件 + `sync_all` + 原子重命名，配合 SQLite `PRAGMA integrity_check` 与 `VACUUM INTO` 热备。
-- **深层链接与多格式订阅引擎**：
-  - 支持 `novaproxy://install-config?url=...` 与 `clash://install-config?url=...` 单实例唤醒导入。
+- **深层链接、全局拖拽导入与多格式订阅引擎**：
+  - 支持 `novaproxy://install-config?url=...` 与 `clash://install-config?url=...` 单实例唤醒导入，并支持**全局窗口拖拽或文件选择导入**本地 `.yaml` / `.yml` / `.json` / `.conf` / `.txt` 配置文件。
   - 智能解析 Base64、Clash YAML（含智能策略组）、sing-box JSON（`outbounds` + `endpoints`）、**Xray JSON**、SIP008、**WireGuard / AmneziaWG** `.conf` INI 并按指纹增量同步去重。
+- **全平台 Debug 详细日志版与一站式提权/组件管理**：
+  - 针对 **Windows / macOS / Linux / Android** 同步发布专属 **Debug 详细日志版本**（默认 Debug 级别、10 MiB × 6 滚动日志、控制台/终端追踪、日志目录一键直达与脱敏生效配置查看）。
+  - 支持单实例锁无缝交接的一键弹窗提权（自动重开并启用 TUN）、系统代理与 TUN 左右互斥切换、新手启动未开接管提醒，以及主页直接检测并一键下载缺失内核或 `wintun.dll`。
 
 ---
 

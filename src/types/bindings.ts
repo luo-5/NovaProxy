@@ -76,7 +76,7 @@ export type RoutingMode = "rule" | "global" | "direct";
 
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error";
 
-export type AppSettings = { mixed_port: number, socks_port: number | null, http_port: number | null, clash_api_port: number, clash_api_secret: string | null, allow_lan: boolean, ipv6: boolean, log_level: LogLevel, routing_mode: RoutingMode, preferred_core: CoreType | null, tun_mode: boolean, system_proxy: boolean, active_node_id: string | null, auto_port_fallback: boolean, register_clash_scheme: boolean, language: string, theme: string, verbose_diagnostics?: boolean, };
+export type AppSettings = { mixed_port: number, socks_port: number | null, http_port: number | null, clash_api_port: number, clash_api_secret: string | null, allow_lan: boolean, ipv6: boolean, log_level: LogLevel, routing_mode: RoutingMode, preferred_core: CoreType | null, tun_mode: boolean, system_proxy: boolean, active_node_id: string | null, auto_port_fallback: boolean, register_clash_scheme: boolean, verbose_diagnostics: boolean, language: string, theme: string, };
 
 export type LogStream = "stdout" | "stderr" | "system" | "app" | "frontend";
 
@@ -116,11 +116,15 @@ export type CoreSelection = { core: CoreType, reason: SelectionReason, matched_r
 
 export type CoreLockEntry = { version: string, sha256: string, url: string, };
 
-export type CoreBinaryStatus = { core: CoreType, installed: boolean, installed_version: string | null, lock_version: string | null, sha256: string | null, source?: string | null, binary_path?: string | null, };
+export type CoreBinaryStatus = { core: CoreType, installed: boolean, installed_version: string | null, lock_version: string | null, sha256: string | null, source: string | null, binary_path: string | null, };
 
 export type CoreUpdateCheckResult = { core: CoreType, current_version: string | null, latest_version: string, has_update: boolean, download_url: string, asset_name: string, };
 
 export type CoreUpdateResult = { core: CoreType, previous_version: string | null, new_version: string, sha256: string, };
+
+export type AppReleaseCheckResult = { current_version: string, latest_version: string, has_update: boolean, release_url: string, published_at: string | null, };
+
+export type ComponentsHealth = { cores: Array<CoreBinaryStatus>, wintun: WintunStatus, missing_components: Array<string>, all_ready: boolean, };
 
 export type LatencyTestMode = "tcp" | "url";
 
@@ -131,6 +135,8 @@ export type SubscriptionFormat = "plain_links" | "base64_links" | "clash_yaml" |
 export type SubscriptionParseReport = { format: SubscriptionFormat, nodes: Array<ProxyNode>, groups: Array<NodeGroup>, warnings: Array<string>, };
 
 export type SubscriptionUserInfo = { upload: number | null, download: number | null, total: number | null, expire: number | null, update_interval_mins: number | null, home_url: string | null, };
+
+export type LocalConfigImportResult = { subscription: Subscription, report: SubscriptionParseReport, replaced_existing: boolean, };
 
 export type RuleType = "domain" | "domain_suffix" | "domain_keyword" | "domain_regex" | "ip_cidr" | "process_name" | "port" | "geo_site" | "geo_ip";
 
@@ -144,7 +150,7 @@ export type DnsStrategy = "prefer_ipv4" | "prefer_ipv6" | "ipv4_only" | "ipv6_on
 
 export type DnsSettings = { enabled: boolean, fake_ip: boolean, fake_ip_range: string, domestic_dns: Array<string>, remote_dns: Array<string>, fallback_dns: Array<string>, strategy: DnsStrategy, disable_ipv6: boolean, };
 
-export type PlatformInfo = { os: string, arch: string, is_mobile: boolean, supports_system_proxy: boolean, supports_autostart: boolean, supports_tray: boolean, supports_screen_qr: boolean, supports_core_update: boolean, supports_tun: boolean, distro: string | null, supports_linux_setcap: boolean, is_debug_build?: boolean, build_channel?: string, };
+export type PlatformInfo = { os: string, arch: string, is_mobile: boolean, supports_system_proxy: boolean, supports_autostart: boolean, supports_tray: boolean, supports_screen_qr: boolean, supports_core_update: boolean, supports_tun: boolean, distro: string | null, supports_linux_setcap: boolean, is_debug_build: boolean, build_channel: string, };
 
 export type SysProxySnapshot = { enabled: boolean, server: string | null, bypass: string | null, auto_config_url: string | null, };
 
@@ -155,10 +161,4 @@ export type WintunStatus = { elevated: boolean, wintun_present: boolean, wintun_
 export type UrlSchemeStatus = { novaproxy_registered: boolean, clash_registered_to_us: boolean, };
 
 export type TunSettings = { enabled: boolean, interface_name: string, address: string, auto_route: boolean, strict_route: boolean, stack: string, mtu: number, };
-
-export type AppReleaseCheckResult = { current_version: string, latest_version: string, has_update: boolean, release_url: string, published_at: string | null };
-
-export type ComponentsHealth = { cores: Array<CoreBinaryStatus>, wintun: WintunStatus, missing_components: Array<string>, all_ready: boolean };
-
-export type LocalConfigImportResult = { subscription: Subscription, report: SubscriptionParseReport, replaced_existing: boolean };
 

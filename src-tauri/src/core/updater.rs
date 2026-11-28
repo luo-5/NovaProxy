@@ -436,7 +436,9 @@ pub fn summarize_components_health(
 }
 
 /// Checks GitHub Releases for a newer version of NovaProxy itself.
-pub async fn check_app_update(proxy_url: Option<&str>) -> Result<AppReleaseCheckResult, UpdaterError> {
+pub async fn check_app_update(
+    proxy_url: Option<&str>,
+) -> Result<AppReleaseCheckResult, UpdaterError> {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
     let client = build_http_client(proxy_url)?;
     let url = "https://api.github.com/repos/luo-5/NovaProxy/releases/latest";
@@ -666,9 +668,7 @@ impl CoreUpdater {
             };
 
             let installed = bin_opt.is_some();
-            let binary_path = bin_opt
-                .as_ref()
-                .map(|p| p.to_string_lossy().to_string());
+            let binary_path = bin_opt.as_ref().map(|p| p.to_string_lossy().to_string());
             let installed_version = if let Some(bin) = &bin_opt {
                 verify_core_binary_exec(core, bin).await.ok()
             } else {
@@ -951,12 +951,19 @@ mod tests {
         std::fs::create_dir_all(&bundled_dir).unwrap();
 
         std::fs::write(user_dir.join(CoreType::SingBox.binary_name()), b"user-sb").unwrap();
-        std::fs::write(bundled_dir.join(CoreType::SingBox.binary_name()), b"bundled-sb").unwrap();
-        std::fs::write(bundled_dir.join(CoreType::Mihomo.binary_name()), b"bundled-mihomo")
-            .unwrap();
+        std::fs::write(
+            bundled_dir.join(CoreType::SingBox.binary_name()),
+            b"bundled-sb",
+        )
+        .unwrap();
+        std::fs::write(
+            bundled_dir.join(CoreType::Mihomo.binary_name()),
+            b"bundled-mihomo",
+        )
+        .unwrap();
 
-        let updater =
-            CoreUpdater::new(&user_dir, base.join("cores.lock.json")).with_bundled_dir(&bundled_dir);
+        let updater = CoreUpdater::new(&user_dir, base.join("cores.lock.json"))
+            .with_bundled_dir(&bundled_dir);
         let statuses = updater.get_installed_statuses().await;
 
         let sb = statuses

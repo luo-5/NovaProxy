@@ -294,7 +294,10 @@ mod tests {
             std::fs::write(bundled.join("wintun.dll"), b"bundled").unwrap();
             let status = check_wintun_status_with_dirs(&bundled, Some(&override_dir));
             assert!(status.wintun_present);
-            let expected = override_dir.join("wintun.dll").to_string_lossy().to_string();
+            let expected = override_dir
+                .join("wintun.dll")
+                .to_string_lossy()
+                .to_string();
             assert_eq!(status.wintun_path.as_deref(), Some(expected.as_str()));
         }
 

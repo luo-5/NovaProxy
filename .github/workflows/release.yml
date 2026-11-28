@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build Windows (${{ matrix.arch_label }} NSIS & Portable)
+    name: Build Windows (${{ matrix.arch_label }} NSIS, Portable & Debug)
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -38,13 +38,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      - name: Download Proxy Cores
+      - name: Download Proxy Cores & Wintun
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/fetch-cores.ps1 -Platform windows -Arch ${{ matrix.core_arch }}
-      - run: pnpm tauri build --target ${{ matrix.rust_target }} --bundles nsis
-      - name: Prepare Artifacts
+      - name: Build Release NSIS & Binary
+        run: pnpm tauri build --target ${{ matrix.rust_target }} --bundles nsis
+      - name: Package Release Artifacts
         shell: pwsh
         run: |
           $ver = "${{ github.ref_name }}".TrimStart("v")
@@ -57,13 +58,33 @@ jobs:
           Copy-Item "src-tauri\target\${{ matrix.rust_target }}\release\novaproxy.exe" "$portableDir\NovaProxy.exe"
           Copy-Item -Recurse "src-tauri\resources\cores" "$portableDir\resources\cores"
           Compress-Archive -Path "$portableDir\*" -DestinationPath "$out\NovaProxy-$ver-windows-${{ matrix.arch_label }}-portable.zip" -Force
+      - name: Build Debug Diagnostics Binary
+        shell: pwsh
+        env:
+          NOVAPROXY_DEBUG_DIAGNOSTICS: "1"
+        run: pnpm tauri build --target ${{ matrix.rust_target }} --no-bundle
+      - name: Package Debug Diagnostics Artifact
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart("v")
+          $debugDir = "dist-debug-portable"
+          New-Item -ItemType Directory -Force -Path "$debugDir\resources" | Out-Null
+          Copy-Item "src-tauri\target\${{ matrix.rust_target }}\release\novaproxy.exe" "$debugDir\NovaProxy-Debug.exe"
+          Copy-Item -Recurse "src-tauri\resources\cores" "$debugDir\resources\cores"
+          @"
+NovaProxy $ver Debug Diagnostics Build (Windows ${{ matrix.arch_label }})
+- Console window + RUST_BACKTRACE=1 enabled automatically.
+- Default log level: DEBUG (up to 10 MiB x 6 rotated logs in %LOCALAPPDATA%\NovaProxy\logs\).
+- Run NovaProxy-Debug.exe directly to capture live terminal + disk diagnostics.
+"@ | Set-Content -Path "$debugDir\DEBUG_README.txt" -Encoding UTF8
+          Compress-Archive -Path "$debugDir\*" -DestinationPath "artifacts\NovaProxy-$ver-windows-${{ matrix.arch_label }}-debug-portable.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows-${{ matrix.arch_label }}
           path: artifacts/*
 
   build-macos:
-    name: Build macOS (${{ matrix.arch_label }})
+    name: Build macOS (${{ matrix.arch_label }} Release & Debug)
     runs-on: macos-latest
     strategy:
       fail-fast: false
@@ -97,13 +118,23 @@ jobs:
         run: |
           chmod +x scripts/fetch-cores.sh
           ./scripts/fetch-cores.sh --platform macos --arch ${{ matrix.core_arch }}
-      - run: pnpm tauri build --target ${{ matrix.rust_target }} --bundles dmg,app
-      - name: Prepare Artifacts
+      - name: Build Release App & DMG
+        run: pnpm tauri build --target ${{ matrix.rust_target }} --bundles dmg,app
+      - name: Package Release Artifacts
         run: |
           ver="${GITHUB_REF_NAME#v}"
           mkdir -p artifacts
           cp src-tauri/target/${{ matrix.rust_target }}/release/bundle/dmg/*.dmg artifacts/
           tar -czf "artifacts/NovaProxy-${ver}-macos-${{ matrix.arch_label }}.app.tar.gz" \
+            -C "src-tauri/target/${{ matrix.rust_target }}/release/bundle/macos" "NovaProxy.app"
+      - name: Build Debug Diagnostics App
+        env:
+          NOVAPROXY_DEBUG_DIAGNOSTICS: "1"
+        run: pnpm tauri build --target ${{ matrix.rust_target }} --bundles app
+      - name: Package Debug Diagnostics Artifact
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          tar -czf "artifacts/NovaProxy-${ver}-macos-${{ matrix.arch_label }}-debug.app.tar.gz" \
             -C "src-tauri/target/${{ matrix.rust_target }}/release/bundle/macos" "NovaProxy.app"
       - uses: actions/upload-artifact@v4
         with:
@@ -111,7 +142,7 @@ jobs:
           path: artifacts/*
 
   build-linux:
-    name: Build Linux DEB/RPM/AppImage (${{ matrix.arch_label }})
+    name: Build Linux (${{ matrix.arch_label }} Release & Debug)
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -149,11 +180,11 @@ jobs:
         run: |
           chmod +x scripts/fetch-cores.sh
           ./scripts/fetch-cores.sh --platform linux --arch ${{ matrix.core_arch }}
-      - name: Build Tauri Bundles
+      - name: Build Release Tauri Bundles
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
         run: pnpm tauri build --bundles ${{ matrix.bundles }}
-      - name: Prepare Artifacts
+      - name: Package Release Artifacts
         run: |
           ver="${GITHUB_REF_NAME#v}"
           mkdir -p artifacts
@@ -168,13 +199,30 @@ jobs:
           cp src-tauri/target/release/novaproxy dist-portable/novaproxy
           cp -r src-tauri/resources/cores dist-portable/resources/cores
           tar -czf "artifacts/NovaProxy-${ver}-linux-${{ matrix.arch_label }}-portable.tar.gz" -C dist-portable .
+      - name: Build Debug Diagnostics Binary
+        env:
+          NOVAPROXY_DEBUG_DIAGNOSTICS: "1"
+        run: pnpm tauri build --no-bundle
+      - name: Package Debug Diagnostics Artifact
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          mkdir -p dist-debug-portable/resources
+          cp src-tauri/target/release/novaproxy dist-debug-portable/novaproxy-debug
+          chmod +x dist-debug-portable/novaproxy-debug
+          cp -r src-tauri/resources/cores dist-debug-portable/resources/cores
+          cat > dist-debug-portable/DEBUG_README.txt <<EOF
+NovaProxy ${ver} Debug Diagnostics Build (Linux ${{ matrix.arch_label }})
+- Run ./novaproxy-debug in terminal to view verbose stdout/stderr logs & RUST_BACKTRACE=1.
+- Persistent logs: ~/.local/share/NovaProxy/logs/ (up to 10 MiB x 6 files).
+EOF
+          tar -czf "artifacts/NovaProxy-${ver}-linux-${{ matrix.arch_label }}-debug-portable.tar.gz" -C dist-debug-portable .
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux-${{ matrix.arch_label }}
           path: artifacts/*
 
   build-android:
-    name: Build Android Universal APK (arm64 + armv7 + x86_64)
+    name: Build Android Universal APK (Release & Debug)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -222,14 +270,23 @@ jobs:
           ./scripts/fetch-cores.sh --platform android --arch arm64
           ./scripts/fetch-cores.sh --platform android --arch arm
           ./scripts/fetch-cores.sh --platform android --arch amd64
-      - name: Build Android APK
+      - name: Build Release Android APK
         run: pnpm tauri android build --apk --debug -t aarch64 -t armv7 -t x86_64
-      - name: Prepare Artifacts
+      - name: Package Release Android APK
         run: |
           ver="${GITHUB_REF_NAME#v}"
           mkdir -p artifacts
           apk_file=$(find src-tauri/gen/android/app/build/outputs/apk/universal -name "*.apk" | head -n1)
           cp "$apk_file" "artifacts/NovaProxy-${ver}-android-universal.apk"
+      - name: Build Debug Diagnostics Android APK
+        env:
+          NOVAPROXY_DEBUG_DIAGNOSTICS: "1"
+        run: pnpm tauri android build --apk --debug -t aarch64 -t armv7 -t x86_64
+      - name: Package Debug Diagnostics Android APK
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          apk_file=$(find src-tauri/gen/android/app/build/outputs/apk/universal -name "*.apk" | head -n1)
+          cp "$apk_file" "artifacts/NovaProxy-${ver}-android-universal-debug.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: release-android

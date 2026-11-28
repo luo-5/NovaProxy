@@ -2,8 +2,10 @@
 //! Thin bridge between frontend requests and backend services.
 
 use crate::core::{
-    default_minimal_singbox_config, CoreBinaryStatus, CoreLifecycleState, CoreManager,
-    CoreStartRequest, CoreStatusInfo, CoreUpdateCheckResult, CoreUpdateResult, CoreUpdater,
+    check_app_update as fetch_app_release_update, default_minimal_singbox_config,
+    download_wintun_dll, summarize_components_health, AppReleaseCheckResult, ComponentsHealth,
+    CoreBinaryStatus, CoreLifecycleState, CoreManager, CoreStartRequest, CoreStatusInfo,
+    CoreUpdateCheckResult, CoreUpdateResult, CoreUpdater,
 };
 use crate::model::{
     AppSettings, CoreType, DnsSettings, LogLevel, NodeGroup, ProxyNode, RoutingSettings, RuleItem,
@@ -11,21 +13,23 @@ use crate::model::{
 };
 use crate::monitor::{
     close_clash_connection, fetch_clash_connections, fetch_clash_traffic, list_log_files,
-    read_log_file_tail, sanitize_log_message, test_nodes_batch, test_single_node_latency,
-    CoreLogEntry, DiagnosticBundleResult, LatencyTestMode, LogFileInfo, LogStream,
-    TelemetrySummary, DEFAULT_LATENCY_TEST_URL, DEFAULT_TCP_TIMEOUT_MS, DEFAULT_URL_TIMEOUT_MS,
+    read_log_file_tail, sanitize_log_message, set_verbose_logging, test_nodes_batch,
+    test_single_node_latency, CoreLogEntry, DiagnosticBundleResult, LatencyTestMode, LogFileInfo,
+    LogStream, TelemetrySummary, DEFAULT_LATENCY_TEST_URL, DEFAULT_TCP_TIMEOUT_MS,
+    DEFAULT_URL_TIMEOUT_MS,
 };
 use crate::parser::base64::decode_base64_permissive;
 use crate::parser::qrcode::{
     decode_qr_from_image_bytes, decode_qr_from_screen, encode_node_qr_svg,
 };
 use crate::parser::{
-    apply_userinfo_to_subscription, fetch_and_parse_subscription, node_to_share_link,
-    parse_share_link, parse_subscription_content, SubscriptionParseReport,
+    apply_userinfo_to_subscription, fetch_and_parse_subscription, import_local_config_into_db,
+    node_to_share_link, parse_share_link, parse_subscription_content, LocalConfigImportResult,
+    SubscriptionParseReport,
 };
 use crate::storage::Database;
 use crate::system::{
-    check_wintun_status as probe_wintun_status, detect_platform_info,
+    check_wintun_status_with_dirs, detect_platform_info,
     get_url_scheme_status as probe_url_scheme_status, grant_linux_tun_capabilities,
     is_autostart_enabled, is_elevated, parse_deep_link, query_service_state, relaunch_as_admin,
     set_autostart, set_clash_url_scheme as apply_clash_url_scheme, PlatformInfo, ServiceState,
@@ -159,12 +163,20 @@ fn sync_android_vpn_after_start(
                 .to_string_lossy()
                 .to_string(),
         );
+        let effective_log_level = if cfg!(novaproxy_debug_diagnostics)
+            && !matches!(settings.log_level, LogLevel::Trace)
+        {
+            "debug".to_string()
+        } else {
+            settings.log_level.as_str().to_string()
+        };
         vpn.start_vpn(tauri_plugin_android_vpn::StartVpnOptions {
             mixed_port: port,
             ipv6: settings.ipv6,
             mtu: 8500,
             dns_server,
             log_file,
+            log_level: Some(effective_log_level),
         })?;
     }
     #[cfg(not(target_os = "android"))]
@@ -318,6 +330,51 @@ pub fn import_clipboard_nodes(
 }
 
 #[tauri::command]
+pub fn import_config_file(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<LocalConfigImportResult, String> {
+    let p = std::path::Path::new(&path);
+    let meta = std::fs::metadata(p).map_err(|e| format!("Failed to inspect config file: {e}"))?;
+    if !meta.is_file() {
+        return Err("Dropped item is not a regular file".to_string());
+    }
+    if meta.len() > 10 * 1024 * 1024 {
+        return Err("Local config file exceeds maximum size of 10 MiB".to_string());
+    }
+    let content =
+        std::fs::read_to_string(p).map_err(|e| format!("Failed to read config file: {e}"))?;
+    let res = import_local_config_into_db(&state.db, &path, &content)?;
+    state.core_manager.mark_config_dirty();
+    tracing::info!(
+        target: "novaproxy::import",
+        "Imported local config file '{}' ({} nodes, replaced={})",
+        res.subscription.name,
+        res.report.nodes.len(),
+        res.replaced_existing
+    );
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn import_config_content(
+    state: State<'_, AppState>,
+    file_name: String,
+    content: String,
+) -> Result<LocalConfigImportResult, String> {
+    let res = import_local_config_into_db(&state.db, &file_name, &content)?;
+    state.core_manager.mark_config_dirty();
+    tracing::info!(
+        target: "novaproxy::import",
+        "Imported local config content '{}' ({} nodes, replaced={})",
+        res.subscription.name,
+        res.report.nodes.len(),
+        res.replaced_existing
+    );
+    Ok(res)
+}
+
+#[tauri::command]
 pub fn list_groups(state: State<'_, AppState>) -> Result<Vec<NodeGroup>, String> {
     state.db.list_groups().map_err(|e| e.to_string())
 }
@@ -394,6 +451,13 @@ pub async fn refresh_subscription(
         .get_subscription(&id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Subscription not found: {id}"))?;
+
+    if sub.url.starts_with(crate::parser::LOCAL_CONFIG_URL_PREFIX) {
+        return Err(
+            "Local imported config cannot be refreshed online; drag or select a local file to update it."
+                .to_string(),
+        );
+    }
 
     let local_port = state
         .core_manager
@@ -620,8 +684,39 @@ pub fn is_process_elevated() -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn request_admin_relaunch() -> Result<(), String> {
-    relaunch_as_admin(&[]).map_err(|e| e.to_string())
+pub async fn request_admin_relaunch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enable_tun: Option<bool>,
+    auto_connect: Option<bool>,
+) -> Result<(), String> {
+    stop_android_vpn_if_active(&app);
+    let _ = state.core_manager.stop().await;
+    if state.sysproxy_manager.is_active() {
+        let _ = state.sysproxy_manager.restore_original();
+    }
+
+    crate::release_single_instance_lock(&app);
+
+    let mut args = vec!["--elevated-relaunch"];
+    if enable_tun.unwrap_or(false) {
+        args.push("--enable-tun");
+    }
+    if auto_connect.unwrap_or(false) {
+        args.push("--auto-connect");
+    }
+
+    if let Err(err) = relaunch_as_admin(&args) {
+        crate::reacquire_single_instance_lock(&app);
+        return Err(err.to_string());
+    }
+
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        app_handle.exit(0);
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -690,6 +785,11 @@ pub fn save_app_settings(
         .db
         .save_app_settings(&settings)
         .map_err(|e| e.to_string())?;
+    set_verbose_logging(
+        cfg!(novaproxy_debug_diagnostics)
+            || settings.verbose_diagnostics
+            || matches!(settings.log_level, LogLevel::Debug | LogLevel::Trace),
+    );
     state.core_manager.mark_config_dirty();
     Ok(settings)
 }
@@ -933,6 +1033,16 @@ fn build_core_updater(state: &AppState) -> CoreUpdater {
     }
 
     CoreUpdater::new(state.core_manager.effective_updater_cores_dir(), lock_path)
+        .with_bundled_dir(state.core_manager.cores_dir())
+}
+
+fn current_wintun_status(state: &AppState) -> WintunStatus {
+    let bundled = state.core_manager.cores_dir();
+    let override_dir = state.core_manager.effective_updater_cores_dir();
+    check_wintun_status_with_dirs(
+        &bundled,
+        (override_dir != bundled).then_some(override_dir.as_path()),
+    )
 }
 
 fn resolve_updater_proxy_url(state: &AppState, use_proxy: Option<bool>) -> Option<String> {
@@ -957,7 +1067,7 @@ pub fn get_service_status() -> Result<ServiceState, String> {
 
 #[tauri::command]
 pub fn check_wintun_status(state: State<'_, AppState>) -> WintunStatus {
-    probe_wintun_status(&state.core_manager.cores_dir())
+    current_wintun_status(&state)
 }
 
 #[tauri::command]
@@ -968,7 +1078,44 @@ pub fn grant_tun_capabilities(state: State<'_, AppState>) -> Result<WintunStatus
     if override_dir != cores_dir && override_dir.exists() {
         let _ = grant_linux_tun_capabilities(&override_dir);
     }
-    Ok(probe_wintun_status(&cores_dir))
+    Ok(current_wintun_status(&state))
+}
+
+#[tauri::command]
+pub async fn get_components_health(state: State<'_, AppState>) -> Result<ComponentsHealth, String> {
+    let updater = build_core_updater(&state);
+    let cores = updater.get_installed_statuses().await;
+    let wintun = current_wintun_status(&state);
+    Ok(summarize_components_health(
+        cores,
+        wintun,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    ))
+}
+
+#[tauri::command]
+pub async fn install_wintun_driver(
+    state: State<'_, AppState>,
+    use_proxy: Option<bool>,
+) -> Result<WintunStatus, String> {
+    let target_dir = state.core_manager.effective_updater_cores_dir();
+    let proxy_url = resolve_updater_proxy_url(&state, use_proxy);
+    download_wintun_dll(&target_dir, proxy_url.as_deref())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(current_wintun_status(&state))
+}
+
+#[tauri::command]
+pub async fn check_app_update(
+    state: State<'_, AppState>,
+    use_proxy: Option<bool>,
+) -> Result<AppReleaseCheckResult, String> {
+    let proxy_url = resolve_updater_proxy_url(&state, use_proxy);
+    fetch_app_release_update(proxy_url.as_deref())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1108,6 +1255,55 @@ pub fn read_log_file(
 }
 
 #[tauri::command]
+pub fn open_log_directory(state: State<'_, AppState>) -> Result<String, String> {
+    let log_dir = state
+        .core_manager
+        .logs_buffer()
+        .log_dir()
+        .unwrap_or_else(|| state.app_data_dir.join("logs"));
+    std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
+    let dir_str = log_dir.to_string_lossy().to_string();
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&log_dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(dir_str)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&log_dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(dir_str)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&log_dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(dir_str)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        Err(format!(
+            "Open folder is not supported on mobile (logs at: {dir_str})"
+        ))
+    }
+}
+
+#[tauri::command]
+pub fn get_effective_runtime_config(state: State<'_, AppState>) -> Result<String, String> {
+    let planned = plan_core_request_from_db(&state, None, None, None, None, None)?;
+    let raw = planned.config_json.unwrap_or_default();
+    Ok(sanitize_log_message(&raw))
+}
+
+#[tauri::command]
 pub fn log_frontend_event(
     state: State<'_, AppState>,
     level: LogLevel,
@@ -1208,6 +1404,15 @@ pub fn export_diagnostic_bundle(
             .map_err(|e| e.to_string())?;
         zip.write_all(diag_json.as_bytes())
             .map_err(|e| e.to_string())?;
+
+        if let Ok(planned) = plan_core_request_from_db(&state, None, None, None, None, None) {
+            if let Some(cfg) = planned.config_json {
+                let sanitized_cfg = sanitize_log_message(&cfg);
+                if zip.start_file("effective_config.txt", opts).is_ok() {
+                    let _ = zip.write_all(sanitized_cfg.as_bytes());
+                }
+            }
+        }
 
         let log_dir = state
             .core_manager

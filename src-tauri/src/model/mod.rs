@@ -12,16 +12,18 @@ pub use settings::*;
 pub use subscription::*;
 
 use crate::core::{
-    CapabilityRule, CoreBinaryStatus, CoreCapabilities, CoreLifecycleState, CoreLockEntry,
-    CoreSelection, CoreStartRequest, CoreStatusInfo, CoreUpdateCheckResult, CoreUpdateResult,
-    SelectionReason,
+    AppReleaseCheckResult, CapabilityRule, ComponentsHealth, CoreBinaryStatus, CoreCapabilities,
+    CoreLifecycleState, CoreLockEntry, CoreSelection, CoreStartRequest, CoreStatusInfo,
+    CoreUpdateCheckResult, CoreUpdateResult, SelectionReason,
 };
 use crate::monitor::{
     CoreLogEntry, CoreStartSample, CrashSample, DiagnosticBundleResult, FrontendErrorSample,
     InsightSeverity, LatencyTestMode, LogFileInfo, LogStream, OptimizationInsight,
     ProtocolLatencyStats, TelemetrySummary, TrafficSnapshot,
 };
-use crate::parser::{SubscriptionFormat, SubscriptionParseReport, SubscriptionUserInfo};
+use crate::parser::{
+    LocalConfigImportResult, SubscriptionFormat, SubscriptionParseReport, SubscriptionUserInfo,
+};
 use crate::system::{
     PlatformInfo, ServiceState, SysProxySnapshot, TunSettings, UrlSchemeStatus, WintunStatus,
 };
@@ -91,11 +93,14 @@ pub fn generate_typescript_bindings() -> String {
         CoreBinaryStatus::decl(),
         CoreUpdateCheckResult::decl(),
         CoreUpdateResult::decl(),
+        AppReleaseCheckResult::decl(),
+        ComponentsHealth::decl(),
         LatencyTestMode::decl(),
         TrafficSnapshot::decl(),
         SubscriptionFormat::decl(),
         SubscriptionParseReport::decl(),
         SubscriptionUserInfo::decl(),
+        LocalConfigImportResult::decl(),
         RuleType::decl(),
         RuleAction::decl(),
         RuleItem::decl(),
