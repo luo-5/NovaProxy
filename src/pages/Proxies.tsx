@@ -13,6 +13,7 @@ import {
   CheckSquare,
   Square,
   Layers,
+  Pencil,
 } from "lucide-react";
 import { useAppStore } from "../stores/appStore";
 import {
@@ -31,7 +32,7 @@ import {
 } from "../lib/ipc";
 import { formatLatency, getProtocolBadge } from "../lib/utils";
 import { computeVirtualGridWindow, getNodeCapabilityHints } from "../lib/listHelpers";
-import { AddNodeModal } from "../components/AddNodeModal";
+import { AddNodeModal, ALL_PROTOCOLS } from "../components/AddNodeModal";
 import { QrCodeModal } from "../components/QrCodeModal";
 
 const CARD_ROW_HEIGHT = 108; // h-[96px] card + 12px gap-3
@@ -59,6 +60,7 @@ export const Proxies: React.FC = () => {
   // Selection & Modals
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
+  const [editNode, setEditNode] = useState<ProxyNode | null>(null);
   const [qrNode, setQrNode] = useState<ProxyNode | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -439,7 +441,7 @@ export const Proxies: React.FC = () => {
 
       {/* Search & Filter Toolbar */}
       <div className="bg-card border border-border rounded-2xl p-4 shadow-sm space-y-3">
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
           {/* Search Input */}
           <div className="relative md:col-span-2">
             <Search className="w-4 h-4 absolute left-3 top-2.5 text-muted-foreground" />
@@ -464,6 +466,22 @@ export const Proxies: React.FC = () => {
               {subscriptions.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Protocol Filter (All 23 protocols) */}
+          <div>
+            <select
+              value={selectedProtocol}
+              onChange={(e) => setSelectedProtocol(e.target.value)}
+              className="w-full px-3 py-1.5 rounded-xl bg-secondary/50 border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+            >
+              <option value="all">{t("proxies.allProtocols")}</option>
+              {ALL_PROTOCOLS.map((p) => (
+                <option key={p.value} value={p.value}>
+                  {p.label}
                 </option>
               ))}
             </select>
@@ -610,7 +628,9 @@ export const Proxies: React.FC = () => {
                     ? -1
                     : null
                 );
-                const hints = getNodeCapabilityHints(node);
+                const hints = getNodeCapabilityHints(
+                  node as unknown as Parameters<typeof getNodeCapabilityHints>[0]
+                );
 
                 return (
                   <div
@@ -674,6 +694,16 @@ export const Proxies: React.FC = () => {
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
+                              setEditNode(node);
+                            }}
+                            title={t("proxies.editNode")}
+                            className="p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
                               setQrNode(node);
                             }}
                             title={t("proxies.showQr")}
@@ -728,13 +758,19 @@ export const Proxies: React.FC = () => {
         </div>
       )}
 
-      {/* Add Node Modal */}
+      {/* Add / Edit Node Modal */}
       <AddNodeModal
-        isOpen={isAddOpen}
-        onClose={() => setIsAddOpen(false)}
+        isOpen={isAddOpen || Boolean(editNode)}
+        editNode={editNode}
+        existingNodes={nodes}
+        onClose={() => {
+          setIsAddOpen(false);
+          setEditNode(null);
+        }}
         onSuccess={() => {
+          const wasEdit = Boolean(editNode);
           fetchAll();
-          showToast("Node added successfully");
+          showToast(wasEdit ? t("proxies.nodeUpdated") : t("common.success"));
         }}
       />
 

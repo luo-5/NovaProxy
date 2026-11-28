@@ -3,7 +3,7 @@
 param(
     [ValidateSet("windows", "linux", "macos", "android")]
     [string]$Platform = "windows",
-    [ValidateSet("amd64", "arm64")]
+    [ValidateSet("amd64", "arm64", "arm")]
     [string]$Arch = "amd64",
     [string]$TargetDir,
     [string]$LockFile
@@ -17,7 +17,11 @@ $projectRoot = (Get-Item -Path $scriptDir).Parent.FullName
 
 if (-not $TargetDir) {
     if ($Platform -eq "android") {
-        $abi = if ($Arch -eq "arm64") { "arm64-v8a" } else { "x86_64" }
+        $abi = switch ($Arch) {
+            "arm64" { "arm64-v8a" }
+            "arm"   { "armeabi-v7a" }
+            default { "x86_64" }
+        }
         $TargetDir = Join-Path $projectRoot "src-tauri\gen\android\app\src\main\jniLibs\$abi"
     } else {
         $TargetDir = Join-Path $projectRoot "src-tauri\resources\cores"
@@ -132,12 +136,13 @@ Write-Host "[2/3] Processing mihomo..." -ForegroundColor Yellow
 $mihomoRelease = Get-LatestGitHubRelease -Repo "MetaCubeX/mihomo"
 $miPatterns = switch ("$Platform`:$Arch") {
     "windows:amd64" { @("^mihomo-windows-amd64-compatible-v.*\.zip$", "^mihomo-windows-amd64-v.*\.zip$") }
-    "windows:arm64" { @("^mihomo-windows-arm64-v.*\.zip$") }
+    "windows:arm64" { @("^mihomo-windows-arm64-v.*\.zip$", "^mihomo-windows-arm64-.*\.zip$") }
     "macos:arm64"   { @("^mihomo-darwin-arm64-v.*\.gz$") }
     "macos:amd64"   { @("^mihomo-darwin-amd64-compatible-v.*\.gz$", "^mihomo-darwin-amd64-v1\.1.*\.gz$") }
     "linux:amd64"   { @("^mihomo-linux-amd64-compatible-v.*\.gz$", "^mihomo-linux-amd64-v1\.1.*\.gz$") }
     "linux:arm64"   { @("^mihomo-linux-arm64-v.*\.gz$") }
     "android:arm64" { @("^mihomo-android-arm64-v8-v.*\.gz$") }
+    "android:arm"   { @("^mihomo-android-armv7-.*\.gz$") }
     "android:amd64" { @("^mihomo-android-amd64-v.*\.gz$") }
 }
 $miAsset = $null
@@ -182,31 +187,37 @@ $xrExact = switch ("$Platform`:$Arch") {
     "linux:amd64"   { "Xray-linux-64.zip" }
     "linux:arm64"   { "Xray-linux-arm64-v8a.zip" }
     "android:arm64" { "Xray-android-arm64-v8a.zip" }
+    "android:arm"   { "Xray-android-arm.zip" }
     "android:amd64" { "Xray-android-amd64.zip" }
 }
 $xrAsset = $xrayRelease.assets | Where-Object { $_.name -eq $xrExact } | Select-Object -First 1
 if (-not $xrAsset) {
-    throw "No Xray asset matched $xrExact"
-}
-$xrArchive = Join-Path $TempDir $xrAsset.name
-Write-Host "Downloading $($xrAsset.name)..."
-Invoke-WebRequest -Uri $xrAsset.browser_download_url -OutFile $xrArchive
-$xrExtract = Join-Path $TempDir "xr_extract"
-New-Item -ItemType Directory -Path $xrExtract -Force | Out-Null
-Expand-Archive -Path $xrArchive -DestinationPath $xrExtract -Force
-$xrSrcName = if ($Platform -eq "windows") { "xray.exe" } else { "xray" }
-$xrBin = Get-ChildItem -Path $xrExtract -Filter $xrSrcName -Recurse | Select-Object -First 1
-if (-not $xrBin) {
-    throw "Executable $xrSrcName not found in $($xrAsset.name)"
-}
-$xrDest = Join-Path $TargetDir (Get-OutputBinaryName "xray")
-Copy-Item -Path $xrBin.FullName -Destination $xrDest -Force
-Write-Host "  -> Saved $xrDest ($($xrayRelease.tag_name))" -ForegroundColor Green
-if (($Platform -eq "windows") -and ($Arch -eq "amd64")) {
-    $lockData["xray"] = @{
-        version = $xrayRelease.tag_name
-        sha256  = (Get-FileHash -Path $xrDest -Algorithm SHA256).Hash
-        url     = $xrAsset.browser_download_url
+    if (($Platform -eq "android") -and ($Arch -eq "arm")) {
+        Write-Warning "No Xray asset matched $xrExact for android/arm; skipping."
+    } else {
+        throw "No Xray asset matched $xrExact"
+    }
+} else {
+    $xrArchive = Join-Path $TempDir $xrAsset.name
+    Write-Host "Downloading $($xrAsset.name)..."
+    Invoke-WebRequest -Uri $xrAsset.browser_download_url -OutFile $xrArchive
+    $xrExtract = Join-Path $TempDir "xr_extract"
+    New-Item -ItemType Directory -Path $xrExtract -Force | Out-Null
+    Expand-Archive -Path $xrArchive -DestinationPath $xrExtract -Force
+    $xrSrcName = if ($Platform -eq "windows") { "xray.exe" } else { "xray" }
+    $xrBin = Get-ChildItem -Path $xrExtract -Filter $xrSrcName -Recurse | Select-Object -First 1
+    if (-not $xrBin) {
+        throw "Executable $xrSrcName not found in $($xrAsset.name)"
+    }
+    $xrDest = Join-Path $TargetDir (Get-OutputBinaryName "xray")
+    Copy-Item -Path $xrBin.FullName -Destination $xrDest -Force
+    Write-Host "  -> Saved $xrDest ($($xrayRelease.tag_name))" -ForegroundColor Green
+    if (($Platform -eq "windows") -and ($Arch -eq "amd64")) {
+        $lockData["xray"] = @{
+            version = $xrayRelease.tag_name
+            sha256  = (Get-FileHash -Path $xrDest -Algorithm SHA256).Hash
+            url     = $xrAsset.browser_download_url
+        }
     }
 }
 

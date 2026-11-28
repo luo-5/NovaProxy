@@ -32,6 +32,11 @@ $env:CXX_x86_64_linux_android = Join-Path $ndkBin "x86_64-linux-android24-clang+
 $env:AR_x86_64_linux_android = Join-Path $ndkBin "llvm-ar.exe"
 $env:CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER = $env:CC_x86_64_linux_android
 
+$env:CC_armv7_linux_androideabi = Join-Path $ndkBin "armv7a-linux-androideabi24-clang.cmd"
+$env:CXX_armv7_linux_androideabi = Join-Path $ndkBin "armv7a-linux-androideabi24-clang++.cmd"
+$env:AR_armv7_linux_androideabi = Join-Path $ndkBin "llvm-ar.exe"
+$env:CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER = $env:CC_armv7_linux_androideabi
+
 Write-Host "=== 1. Building Frontend Bundle ===" -ForegroundColor Cyan
 pnpm build
 
@@ -44,8 +49,9 @@ Write-Host "=== 3. Applying NovaProxy Android Manifest & Gradle Configuration ==
 node scripts/configure-android.mjs
 
 if (-not $SkipCoreDownload) {
-    Write-Host "=== 4. Fetching Android Proxy Cores (arm64 + x86_64) ===" -ForegroundColor Cyan
+    Write-Host "=== 4. Fetching Android Proxy Cores (arm64 + arm + x86_64) ===" -ForegroundColor Cyan
     ./scripts/fetch-cores.ps1 -Platform android -Arch arm64
+    ./scripts/fetch-cores.ps1 -Platform android -Arch arm
     ./scripts/fetch-cores.ps1 -Platform android -Arch amd64
 }
 
@@ -56,14 +62,17 @@ Write-Host "=== 5. Cross-Compiling Rust Android Libraries ($profileDir) ===" -Fo
 Push-Location src-tauri
 try {
     cargo build --target aarch64-linux-android --lib @cargoFlags; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    cargo build --target armv7-linux-androideabi --lib @cargoFlags; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     cargo build --target x86_64-linux-android --lib @cargoFlags; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally {
     Pop-Location
 }
 
 New-Item -ItemType Directory -Force -Path "src-tauri\gen\android\app\src\main\jniLibs\arm64-v8a" | Out-Null
+New-Item -ItemType Directory -Force -Path "src-tauri\gen\android\app\src\main\jniLibs\armeabi-v7a" | Out-Null
 New-Item -ItemType Directory -Force -Path "src-tauri\gen\android\app\src\main\jniLibs\x86_64" | Out-Null
 Copy-Item "$($env:CARGO_TARGET_DIR)\aarch64-linux-android\$profileDir\libnovaproxy_lib.so" "src-tauri\gen\android\app\src\main\jniLibs\arm64-v8a\libnovaproxy_lib.so" -Force
+Copy-Item "$($env:CARGO_TARGET_DIR)\armv7-linux-androideabi\$profileDir\libnovaproxy_lib.so" "src-tauri\gen\android\app\src\main\jniLibs\armeabi-v7a\libnovaproxy_lib.so" -Force
 Copy-Item "$($env:CARGO_TARGET_DIR)\x86_64-linux-android\$profileDir\libnovaproxy_lib.so" "src-tauri\gen\android\app\src\main\jniLibs\x86_64\libnovaproxy_lib.so" -Force
 
 $gradleTask = if ($Release) { "assembleUniversalRelease" } else { "assembleUniversalDebug" }
@@ -73,11 +82,12 @@ Write-Host "=== 6. Assembling Universal APK ($gradleTask) ===" -ForegroundColor 
 Push-Location src-tauri\gen\android
 try {
     .\gradlew.bat $gradleTask `
-        "-PabiList=arm64-v8a,x86_64" `
-        "-ParchList=arm64,x86_64" `
-        "-PtargetList=aarch64,x86_64" `
+        "-PabiList=arm64-v8a,armeabi-v7a,x86_64" `
+        "-ParchList=arm64,arm,x86_64" `
+        "-PtargetList=aarch64,armv7,x86_64" `
         "-x" "rustBuildUniversal$capProf" `
         "-x" "rustBuildArm64$capProf" `
+        "-x" "rustBuildArm$capProf" `
         "-x" "rustBuildX86_64$capProf"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally {

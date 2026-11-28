@@ -33,6 +33,7 @@ import {
   checkCoreUpdate,
   installCoreUpdate,
   checkWintunStatus,
+  grantTunCapabilities,
   getServiceStatus,
   getUrlSchemeStatus,
   setClashUrlScheme,
@@ -69,6 +70,7 @@ export const Settings: React.FC = () => {
   const [installingCore, setInstallingCore] = useState<CoreType | null>(null);
   const [updateViaProxy, setUpdateViaProxy] = useState<boolean>(true);
   const [wintunStatus, setWintunStatus] = useState<WintunStatus | null>(null);
+  const [grantingSetcap, setGrantingSetcap] = useState<boolean>(false);
   const [serviceState, setServiceState] = useState<ServiceState>("not_installed");
   const [urlSchemeStatus, setUrlSchemeStatus] = useState<UrlSchemeStatus | null>(null);
 
@@ -249,6 +251,21 @@ export const Settings: React.FC = () => {
       );
     } catch (err) {
       showToast(String(err));
+    }
+  };
+
+  const handleGrantLinuxSetcap = async () => {
+    if (grantingSetcap) return;
+    setGrantingSetcap(true);
+    try {
+      const status = await grantTunCapabilities();
+      setWintunStatus(status);
+      showToast(status.message || t("common.success"));
+      await refreshSystemReadiness();
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setGrantingSetcap(false);
     }
   };
 
@@ -459,6 +476,11 @@ export const Settings: React.FC = () => {
                       wintun.dll: {wintunStatus?.wintun_present ? "OK" : "Missing"}
                     </span>
                   )}
+                  {platformInfo?.os === "linux" && platformInfo?.distro && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-secondary font-mono text-muted-foreground">
+                      {platformInfo.distro}
+                    </span>
+                  )}
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-secondary font-mono text-muted-foreground">
                     Service: {serviceState}
                   </span>
@@ -467,14 +489,32 @@ export const Settings: React.FC = () => {
                   {wintunStatus?.message ?? t("common.loading")}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => refreshSystemReadiness().catch(() => {})}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>{t("common.refresh")}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {(platformInfo?.supports_linux_setcap || platformInfo?.os === "linux") &&
+                  !wintunStatus?.ready && (
+                    <button
+                      type="button"
+                      disabled={grantingSetcap}
+                      onClick={handleGrantLinuxSetcap}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-medium transition-colors disabled:opacity-50"
+                    >
+                      <Shield className="w-3.5 h-3.5" />
+                      <span>
+                        {grantingSetcap
+                          ? t("settings.grantingLinuxSetcap")
+                          : t("settings.grantLinuxSetcap")}
+                      </span>
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => refreshSystemReadiness().catch(() => {})}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>{t("common.refresh")}</span>
+                </button>
+              </div>
             </div>
 
             {/* URL Scheme Registration */}

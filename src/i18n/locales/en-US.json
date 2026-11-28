@@ -76,7 +76,7 @@
   },
   "proxies": {
     "title": "Proxy Nodes",
-    "subtitle": "Manage and test 17 proxy protocol nodes",
+    "subtitle": "Manage and test 23 proxy protocol nodes",
     "addNode": "Add Node",
     "testAll": "Test All",
     "testing": "Testing...",
@@ -122,7 +122,13 @@
     "passwordOptional": "Password (Optional)",
     "passwordLabel": "Password",
     "privateKey": "Private Key",
-    "publicKey": "Peer Public Key"
+    "publicKey": "Peer Public Key",
+    "allProtocols": "All Protocols",
+    "nodeUpdated": "Node updated",
+    "advancedSection": "Advanced Transport / TLS / Multiplex / Chain",
+    "transportType": "Transport Type",
+    "multiplexEnabled": "Enable Multiplex",
+    "dialerProxy": "Chain Proxy (dialer_proxy)"
   },
   "subscriptions": {
     "title": "Subscriptions",
@@ -292,6 +298,8 @@
     "languageSwitched": "Language switched to {{lang}}",
     "mobileCoreBundledHint": "Core binaries on Android are packaged securely inside jniLibs and managed with app updates.",
     "mobileSystemManagedHint": "Autostart, system proxy and permissions are managed by Android OS.",
-    "platformSummary": "NovaProxy Cross-Platform ({{os}}/{{arch}})"
+    "platformSummary": "NovaProxy Cross-Platform ({{os}}/{{arch}})",
+    "grantLinuxSetcap": "Grant TUN Capabilities (setcap)",
+    "grantingLinuxSetcap": "Granting..."
   }
 }
