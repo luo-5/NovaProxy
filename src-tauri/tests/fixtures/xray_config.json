@@ -1,0 +1,202 @@
+{
+  "log": {
+    "loglevel": "warning"
+  },
+  "outbounds": [
+    {
+      "tag": "vless-reality",
+      "protocol": "vless",
+      "settings": {
+        "vnext": [
+          {
+            "address": "xr.example.com",
+            "port": 443,
+            "users": [
+              {
+                "id": "55555555-6666-7777-8888-999999999999",
+                "encryption": "none",
+                "flow": "xtls-rprx-vision"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "reality",
+        "realitySettings": {
+          "serverName": "www.example.com",
+          "fingerprint": "chrome",
+          "publicKey": "XrayRealityPubKey0000000000000000000000000",
+          "shortId": "0a1b2c3d",
+          "spiderX": "/"
+        }
+      }
+    },
+    {
+      "tag": "vmess-ws",
+      "protocol": "vmess",
+      "settings": {
+        "vnext": [
+          {
+            "address": "xv.example.com",
+            "port": 443,
+            "users": [
+              {
+                "id": "66666666-7777-8888-9999-000000000000",
+                "alterId": 0,
+                "security": "auto"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "ws",
+        "security": "tls",
+        "tlsSettings": {
+          "serverName": "xv.example.com",
+          "allowInsecure": false,
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "fingerprint": "firefox"
+        },
+        "wsSettings": {
+          "path": "/vmess-ws",
+          "headers": {
+            "Host": "cdn.example.com"
+          }
+        }
+      }
+    },
+    {
+      "tag": "trojan-grpc",
+      "protocol": "trojan",
+      "settings": {
+        "servers": [
+          {
+            "address": "xt.example.com",
+            "port": 443,
+            "password": "xray-trojan-pass"
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "grpc",
+        "security": "tls",
+        "tlsSettings": {
+          "serverName": "xt.example.com"
+        },
+        "grpcSettings": {
+          "serviceName": "trojan-grpc-svc",
+          "multiMode": true
+        }
+      }
+    },
+    {
+      "tag": "ss-out",
+      "protocol": "shadowsocks",
+      "settings": {
+        "servers": [
+          {
+            "address": "xs.example.com",
+            "port": 8388,
+            "method": "aes-256-gcm",
+            "password": "xray-ss-pass"
+          }
+        ]
+      }
+    },
+    {
+      "tag": "wg-out",
+      "protocol": "wireguard",
+      "settings": {
+        "secretKey": "XrayWgPrivKeyBase64==",
+        "address": [
+          "10.0.0.2/32"
+        ],
+        "mtu": 1280,
+        "reserved": [
+          7,
+          8,
+          9
+        ],
+        "peers": [
+          {
+            "publicKey": "XrayWgPubKeyBase64==",
+            "endpoint": "xw.example.com:51820"
+          }
+        ]
+      }
+    },
+    {
+      "tag": "hy2-out",
+      "protocol": "hysteria",
+      "settings": {
+        "version": 2,
+        "address": "xh.example.com",
+        "port": 443
+      },
+      "streamSettings": {
+        "network": "hysteria",
+        "security": "tls",
+        "tlsSettings": {
+          "serverName": "xh.example.com",
+          "alpn": [
+            "h3"
+          ]
+        },
+        "hysteriaSettings": {
+          "version": 2,
+          "auth": "xray-hy2-pass"
+        }
+      }
+    },
+    {
+      "tag": "socks-out",
+      "protocol": "socks",
+      "settings": {
+        "servers": [
+          {
+            "address": "xk.example.com",
+            "port": 1080,
+            "users": [
+              {
+                "user": "suser",
+                "pass": "spass"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "tag": "http-out",
+      "protocol": "http",
+      "settings": {
+        "servers": [
+          {
+            "address": "xp.example.com",
+            "port": 8080,
+            "users": [
+              {
+                "user": "huser",
+                "pass": "hpass"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "tag": "direct",
+      "protocol": "freedom"
+    },
+    {
+      "tag": "block",
+      "protocol": "blackhole"
+    }
+  ]
+}

@@ -1,0 +1,90 @@
+mixed-port: 7890
+mode: rule
+
+proxies:
+  - name: "TrustTunnel-Clash"
+    type: trusttunnel
+    server: tt.example.com
+    port: 443
+    username: tt-user
+    password: "tt-pass"
+    quic: true
+    health-check: true
+    sni: tt.example.com
+
+  - name: "Masque-Clash"
+    type: masque
+    server: masque.example.com
+    port: 443
+    private-key: "MasquePrivKeyBase64=="
+    public-key: "MasquePubKeyBase64=="
+    ip: 172.16.0.2
+    mtu: 1280
+
+  - name: "Sudoku-Clash"
+    type: sudoku
+    server: sudoku.example.com
+    port: 8443
+    key: "sudoku-secret"
+    aead-method: chacha20-poly1305
+    padding-min: 5
+    padding-max: 15
+    table-type: prefer_ascii
+
+  - name: "AWG-Clash"
+    type: wireguard
+    server: awg.example.com
+    port: 51820
+    private-key: "AwgPrivKeyBase64=="
+    public-key: "AwgPubKeyBase64=="
+    ip: 10.8.0.2
+    mtu: 1280
+    amnezia-wg-option:
+      jc: 4
+      jmin: 40
+      jmax: 70
+      s1: 15
+      s2: 18
+      h1: 1
+      h2: 2
+      h3: 3
+      h4: 4
+
+  - name: "SS-ShadowTLS-Clash"
+    type: ss
+    server: stls.example.com
+    port: 443
+    cipher: 2022-blake3-aes-128-gcm
+    password: "inner-ss-pass"
+    plugin: shadow-tls
+    client-fingerprint: chrome
+    plugin-opts:
+      host: cloud.example.com
+      password: "stls-pass"
+      version: 3
+
+  - name: "VLESS-XHTTP-Clash"
+    type: vless
+    server: xh.example.com
+    port: 443
+    uuid: "33333333-4444-5555-6666-777777777777"
+    network: xhttp
+    tls: true
+    servername: xh.example.com
+    encryption: "mlkem768x25519plus.native.0rtt.dummykey"
+    xhttp-opts:
+      path: /xh
+      host: xh.example.com
+      mode: auto
+    ech-opts:
+      enable: true
+      config: "AEn+DQBFKwAgACABWIHUGj4u+PIggYXcR5JF0gYk3dCRioBW8uJq9H4mKAAIAAEAAQABAAMAAAAAAA=="
+    smux:
+      enabled: true
+      protocol: h2mux
+      max-connections: 4
+      padding: true
+      brutal-opts:
+        enabled: true
+        up: 100
+        down: 200

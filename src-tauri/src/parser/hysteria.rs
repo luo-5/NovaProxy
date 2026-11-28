@@ -121,6 +121,7 @@ pub fn parse_v1(uri: &str) -> ParseResult<ProxyNode> {
         dialer_proxy: None,
         preferred_core: None,
         sort_order: 0,
+        multiplex: None,
     })
 }
 
@@ -307,6 +308,7 @@ pub fn parse_v2(uri: &str) -> ParseResult<ProxyNode> {
         dialer_proxy: None,
         preferred_core: None,
         sort_order: 0,
+        multiplex: None,
     })
 }
 

@@ -1,4 +1,4 @@
-use crate::model::{RealityConfig, TlsConfig, TransportConfig};
+use crate::model::{MultiplexConfig, RealityConfig, TlsConfig, TransportConfig};
 use crate::parser::error::{ParseError, ParseResult};
 use std::collections::BTreeMap;
 use url::Url;
@@ -88,6 +88,39 @@ pub fn parse_query_map(url: &Url) -> BTreeMap<String, String> {
         map.insert(k.into_owned(), v.into_owned());
     }
     map
+}
+
+/// Returns a copy of `params` with all keys lower-cased (for case-insensitive lookups)
+pub fn lowercase_keys(params: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    params
+        .iter()
+        .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
+        .collect()
+}
+
+/// Percent-decodes a URI component, falling back to the raw text on invalid UTF-8
+pub fn decode_component(raw: &str) -> String {
+    urlencoding::decode(raw)
+        .map(|s| s.into_owned())
+        .unwrap_or_else(|_| raw.to_string())
+}
+
+/// Returns the decoded `user[:password]` userinfo secret of a URL (if non-empty)
+pub fn url_secret(url: &Url) -> Option<String> {
+    let user = decode_component(url.username());
+    let secret = match url.password() {
+        Some(p) => format!("{user}:{}", decode_component(p)),
+        None => user,
+    };
+    Some(secret).filter(|s| !s.is_empty())
+}
+
+/// Splits a comma-separated list into trimmed, non-empty items
+pub fn split_csv(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// Parses a raw query string (`a=1&b=2`) into a map of decoded keys and values
@@ -343,7 +376,11 @@ pub fn parse_v2ray_transport_and_tls(
             fingerprint,
             reality,
             ech_config: params.get("ech").filter(|s| !s.is_empty()).cloned(),
-            fragment: None,
+            fragment: if parse_bool_flag(params.get("fragment")) {
+                Some(true)
+            } else {
+                None
+            },
         })
     } else {
         None
@@ -569,9 +606,65 @@ pub fn append_v2ray_transport_and_tls_params(
                     }
                 }
             }
+            if tls_cfg.fragment == Some(true) {
+                pairs.push(("fragment", "1".to_string()));
+            }
         }
         _ => {
             pairs.push(("security", "none".to_string()));
         }
+    }
+}
+
+/// Parses `mux=1&muxProtocol=h2mux&muxMax=4&muxMin=2&muxPadding=1&brutalUp=100&brutalDown=200`
+/// query parameters into a `MultiplexConfig` (returns `None` unless `mux` is truthy)
+pub fn parse_multiplex_params(params: &BTreeMap<String, String>) -> Option<MultiplexConfig> {
+    if !parse_bool_flag(params.get("mux")) {
+        return None;
+    }
+    let get_u32 = |key: &str| params.get(key).and_then(|v| v.trim().parse::<u32>().ok());
+    let protocol = params
+        .get("muxProtocol")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "h2mux".to_string());
+    Some(MultiplexConfig {
+        enabled: true,
+        protocol,
+        max_connections: get_u32("muxMax"),
+        min_streams: get_u32("muxMin"),
+        padding: parse_bool_flag(params.get("muxPadding")),
+        brutal_up_mbps: get_u32("brutalUp"),
+        brutal_down_mbps: get_u32("brutalDown"),
+    })
+}
+
+/// Appends multiplex query parameters (inverse of `parse_multiplex_params`)
+pub fn append_multiplex_params(
+    pairs: &mut Vec<(&'static str, String)>,
+    multiplex: &Option<MultiplexConfig>,
+) {
+    let Some(mux) = multiplex else {
+        return;
+    };
+    if !mux.enabled {
+        return;
+    }
+    pairs.push(("mux", "1".to_string()));
+    pairs.push(("muxProtocol", mux.protocol.clone()));
+    if let Some(v) = mux.max_connections {
+        pairs.push(("muxMax", v.to_string()));
+    }
+    if let Some(v) = mux.min_streams {
+        pairs.push(("muxMin", v.to_string()));
+    }
+    if mux.padding {
+        pairs.push(("muxPadding", "1".to_string()));
+    }
+    if let Some(v) = mux.brutal_up_mbps {
+        pairs.push(("brutalUp", v.to_string()));
+    }
+    if let Some(v) = mux.brutal_down_mbps {
+        pairs.push(("brutalDown", v.to_string()));
     }
 }

@@ -8,23 +8,39 @@ use ts_rs::TS;
 
 /// Default data-driven capability matrix JSON (can be hot-reloaded at runtime)
 pub const DEFAULT_CAPABILITIES_JSON: &str = r#"{
-  "version": "2026.11.1",
+  "version": "2026.11.2",
   "rules": [
+    {
+      "id": "vless-xhttp-transport",
+      "protocol": "vless",
+      "transports": ["xhttp"],
+      "default_core": "xray",
+      "supported_cores": ["xray", "mihomo"],
+      "notes": "VLESS over XHTTP: Xray-core preferred, mihomo supports xhttp as well"
+    },
     {
       "id": "vless-xray-exclusive-transports",
       "protocol": "vless",
-      "transports": ["xhttp", "mkcp"],
+      "transports": ["mkcp"],
       "default_core": "xray",
       "supported_cores": ["xray"],
-      "notes": "VLESS over XHTTP or mKCP requires Xray-core"
+      "notes": "VLESS over mKCP requires Xray-core"
+    },
+    {
+      "id": "vmess-xhttp-transport",
+      "protocol": "vmess",
+      "transports": ["xhttp"],
+      "default_core": "xray",
+      "supported_cores": ["xray", "mihomo"],
+      "notes": "VMess over XHTTP: Xray-core preferred, mihomo supports xhttp as well"
     },
     {
       "id": "vmess-xray-exclusive-transports",
       "protocol": "vmess",
-      "transports": ["xhttp", "mkcp"],
+      "transports": ["mkcp"],
       "default_core": "xray",
       "supported_cores": ["xray"],
-      "notes": "VMess over XHTTP or mKCP requires Xray-core"
+      "notes": "VMess over mKCP requires Xray-core"
     },
     {
       "id": "vless-http-quic-transports",
@@ -103,7 +119,7 @@ pub const DEFAULT_CAPABILITIES_JSON: &str = r#"{
       "protocol": "hysteria2",
       "transports": [],
       "default_core": "sing-box",
-      "supported_cores": ["sing-box", "mihomo"],
+      "supported_cores": ["sing-box", "mihomo", "xray"],
       "notes": "Hysteria2 QUIC protocol"
     },
     {
@@ -135,7 +151,7 @@ pub const DEFAULT_CAPABILITIES_JSON: &str = r#"{
       "protocol": "shadowtls",
       "transports": [],
       "default_core": "sing-box",
-      "supported_cores": ["sing-box"],
+      "supported_cores": ["sing-box", "mihomo"],
       "notes": "ShadowTLS v3"
     },
     {
@@ -185,6 +201,54 @@ pub const DEFAULT_CAPABILITIES_JSON: &str = r#"{
       "default_core": "sing-box",
       "supported_cores": ["sing-box", "mihomo", "xray"],
       "notes": "HTTP/HTTPS proxy outbound"
+    },
+    {
+      "id": "amneziawg-general",
+      "protocol": "amneziawg",
+      "transports": [],
+      "default_core": "mihomo",
+      "supported_cores": ["mihomo"],
+      "notes": "AmneziaWG obfuscated WireGuard supported by mihomo"
+    },
+    {
+      "id": "trusttunnel-general",
+      "protocol": "trusttunnel",
+      "transports": [],
+      "default_core": "mihomo",
+      "supported_cores": ["mihomo"],
+      "notes": "TrustTunnel supported by mihomo"
+    },
+    {
+      "id": "masque-general",
+      "protocol": "masque",
+      "transports": [],
+      "default_core": "mihomo",
+      "supported_cores": ["mihomo"],
+      "notes": "MASQUE (HTTP/3 CONNECT-IP) supported by mihomo"
+    },
+    {
+      "id": "sudoku-general",
+      "protocol": "sudoku",
+      "transports": [],
+      "default_core": "mihomo",
+      "supported_cores": ["mihomo"],
+      "notes": "Sudoku protocol supported by mihomo"
+    },
+    {
+      "id": "tailscale-general",
+      "protocol": "tailscale",
+      "transports": [],
+      "default_core": "sing-box",
+      "supported_cores": ["sing-box"],
+      "notes": "Tailscale endpoint supported by sing-box"
+    },
+    {
+      "id": "tor-general",
+      "protocol": "tor",
+      "transports": [],
+      "default_core": "sing-box",
+      "supported_cores": ["sing-box"],
+      "notes": "Embedded Tor outbound supported by sing-box"
     }
   ]
 }"#;
@@ -468,6 +532,7 @@ mod tests {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 0,
+            multiplex: None,
         }
     }
 
@@ -495,7 +560,8 @@ mod tests {
             .select_core_for_node(&vless_xhttp, None, &all_cores)
             .unwrap();
         assert_eq!(sel_xhttp.core, CoreType::Xray);
-        assert_eq!(sel_xhttp.matched_rule_id, "vless-xray-exclusive-transports");
+        assert_eq!(sel_xhttp.matched_rule_id, "vless-xhttp-transport");
+        assert!(sel_xhttp.supported_cores.contains(&CoreType::Mihomo));
 
         // 3. VLESS over mKCP -> Xray
         let vless_mkcp = make_vless_node(Some(TransportConfig::Mkcp {
@@ -586,6 +652,33 @@ mod tests {
                 primary_unavailable: CoreType::SingBox
             }
         );
+    }
+
+    #[test]
+    fn test_new_protocol_rules() {
+        let table = CoreCapabilities::default_table();
+        assert_eq!(table.version, "2026.11.2");
+        let cases = [
+            (ProtocolType::AmneziaWg, CoreType::Mihomo),
+            (ProtocolType::TrustTunnel, CoreType::Mihomo),
+            (ProtocolType::Masque, CoreType::Mihomo),
+            (ProtocolType::Sudoku, CoreType::Mihomo),
+            (ProtocolType::Tailscale, CoreType::SingBox),
+            (ProtocolType::Tor, CoreType::SingBox),
+        ];
+        for (proto, core) in cases {
+            let rule = table.find_rule(proto, TransportKind::Tcp).unwrap();
+            assert_eq!(rule.default_core, core);
+            assert_eq!(rule.supported_cores, vec![core]);
+        }
+        let mkcp = table
+            .find_rule(ProtocolType::Vmess, TransportKind::Mkcp)
+            .unwrap();
+        assert_eq!(mkcp.supported_cores, vec![CoreType::Xray]);
+        let hy2 = table
+            .find_rule(ProtocolType::Hysteria2, TransportKind::Tcp)
+            .unwrap();
+        assert!(hy2.supported_cores.contains(&CoreType::Xray));
     }
 
     #[test]

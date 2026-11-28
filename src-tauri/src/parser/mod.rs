@@ -16,6 +16,7 @@ pub mod uri_common;
 pub mod vless;
 pub mod vmess;
 pub mod wireguard;
+pub mod xray_json;
 
 pub use error::{ParseError, ParseResult};
 pub use subscription::{
@@ -29,7 +30,8 @@ use crate::model::{ProtocolType, ProxyNode};
 /// Parses a single proxy share link (`vmess://`, `vless://`, `trojan://`, `ss://`, `ssr://`,
 /// `hysteria://`/`hy://`, `hysteria2://`/`hy2://`, `tuic://`, `wireguard://`/`wg://`, `anytls://`,
 /// `shadowtls://`, `naive+https://`/`naive+quic://`, `snell://`, `mieru://`, `ssh://`,
-/// `socks5://`/`socks://`, `http://`/`https://`) into a `ProxyNode`.
+/// `socks5://`/`socks://`, `http://`/`https://`, `awg://`, `masque://`, `trusttunnel://`,
+/// `tailscale://`/`headscale://`, `tor://`, `sudoku://`, `trojan-go://`) into a `ProxyNode`.
 pub fn parse_share_link(uri: &str) -> ParseResult<ProxyNode> {
     let trimmed = base64::strip_bom_and_trim(uri);
     if trimmed.is_empty() {
@@ -48,7 +50,7 @@ pub fn parse_share_link(uri: &str) -> ParseResult<ProxyNode> {
     match scheme.as_str() {
         "vmess" => vmess::parse(trimmed),
         "vless" => vless::parse(trimmed),
-        "trojan" => trojan::parse(trimmed),
+        "trojan" | "trojan-go" => trojan::parse(trimmed),
         "ss" => ss::parse(trimmed),
         "ssr" => ssr::parse(trimmed),
         "hysteria" | "hy" => hysteria::parse_v1(trimmed),
@@ -63,6 +65,12 @@ pub fn parse_share_link(uri: &str) -> ParseResult<ProxyNode> {
         "ssh" => extra_uris::parse_ssh(trimmed),
         "socks5" | "socks5h" | "socks" => extra_uris::parse_socks5(trimmed),
         "http" | "https" => extra_uris::parse_http(trimmed),
+        "awg" | "amneziawg" => wireguard::parse_awg(trimmed),
+        "masque" => extra_uris::parse_masque(trimmed),
+        "trusttunnel" => extra_uris::parse_trusttunnel(trimmed),
+        "tailscale" | "headscale" => extra_uris::parse_tailscale(trimmed),
+        "tor" => extra_uris::parse_tor(trimmed),
+        "sudoku" => extra_uris::parse_sudoku(trimmed),
         other => Err(ParseError::UnsupportedScheme(format!("{other}://"))),
     }
 }
@@ -87,5 +95,11 @@ pub fn node_to_share_link(node: &ProxyNode) -> ParseResult<String> {
         ProtocolType::Ssh => extra_uris::to_uri_ssh(node),
         ProtocolType::Socks5 => extra_uris::to_uri_socks5(node),
         ProtocolType::Http => extra_uris::to_uri_http(node),
+        ProtocolType::AmneziaWg => wireguard::to_uri_awg(node),
+        ProtocolType::TrustTunnel => extra_uris::to_uri_trusttunnel(node),
+        ProtocolType::Masque => extra_uris::to_uri_masque(node),
+        ProtocolType::Tailscale => extra_uris::to_uri_tailscale(node),
+        ProtocolType::Tor => extra_uris::to_uri_tor(node),
+        ProtocolType::Sudoku => extra_uris::to_uri_sudoku(node),
     }
 }

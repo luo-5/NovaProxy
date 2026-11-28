@@ -1,8 +1,9 @@
 use crate::model::{
-    AnyTlsConfig, GroupType, HttpConfig, Hysteria2Config, HysteriaConfig, MieruConfig, NodeGroup,
-    ProtocolConfig, ProtocolType, ProxyNode, RealityConfig, ShadowTlsConfig, ShadowsocksConfig,
-    ShadowsocksRConfig, SnellConfig, Socks5Config, SshConfig, TlsConfig, TransportConfig,
-    TrojanConfig, TuicConfig, VlessConfig, VmessConfig, WireGuardConfig,
+    AmneziaWgConfig, AnyTlsConfig, GroupType, HttpConfig, Hysteria2Config, HysteriaConfig,
+    MasqueConfig, MieruConfig, MultiplexConfig, NodeGroup, ProtocolConfig, ProtocolType,
+    ProxyNode, RealityConfig, ShadowTlsConfig, ShadowsocksConfig, ShadowsocksRConfig,
+    SnellConfig, Socks5Config, SshConfig, SudokuConfig, TlsConfig, TransportConfig, TrojanConfig,
+    TrustTunnelConfig, TuicConfig, VlessConfig, VmessConfig, WireGuardConfig,
 };
 use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::uri_common::normalize_host;
@@ -117,6 +118,14 @@ fn parse_clash_tls(map: &serde_yaml::Mapping, default_enabled: bool) -> Option<T
         })
     });
 
+    let ech_config = get_submap(map, "ech-opts").and_then(|o| {
+        if get_bool(o, "enable").unwrap_or(true) {
+            get_string(o, "config")
+        } else {
+            None
+        }
+    });
+
     Some(TlsConfig {
         enabled: true,
         server_name,
@@ -124,9 +133,53 @@ fn parse_clash_tls(map: &serde_yaml::Mapping, default_enabled: bool) -> Option<T
         alpn,
         fingerprint,
         reality,
-        ech_config: None,
+        ech_config,
         fragment: None,
     })
+}
+
+/// Parses the Mihomo `smux:` block (`enabled`, `protocol`, `max-connections`, `min-streams`,
+/// `padding`, `brutal-opts`) into a `MultiplexConfig`
+fn parse_clash_smux(map: &serde_yaml::Mapping) -> Option<MultiplexConfig> {
+    let opts = get_submap(map, "smux")?;
+    if !get_bool(opts, "enabled").unwrap_or(false) {
+        return None;
+    }
+    let brutal = get_submap(opts, "brutal-opts").filter(|b| get_bool(b, "enabled").unwrap_or(false));
+    Some(MultiplexConfig {
+        enabled: true,
+        protocol: get_string(opts, "protocol")
+            .map(|p| p.to_ascii_lowercase())
+            .unwrap_or_else(|| "h2mux".to_string()),
+        max_connections: get_u32_mbps(opts, "max-connections"),
+        min_streams: get_u32_mbps(opts, "min-streams"),
+        padding: get_bool(opts, "padding").unwrap_or(false),
+        brutal_up_mbps: brutal.and_then(|b| get_u32_mbps(b, "up")),
+        brutal_down_mbps: brutal.and_then(|b| get_u32_mbps(b, "down")),
+    })
+}
+
+/// Builds `[ip/32, ipv6/128]` local addresses from Mihomo `ip` / `ipv6` keys (WireGuard-like)
+fn parse_clash_local_addresses(map: &serde_yaml::Mapping) -> Vec<String> {
+    let mut local_address = Vec::new();
+    if let Some(ip) = get_string(map, "ip") {
+        local_address.push(if ip.contains('/') {
+            ip
+        } else {
+            format!("{ip}/32")
+        });
+    }
+    if let Some(ipv6) = get_string(map, "ipv6") {
+        local_address.push(if ipv6.contains('/') {
+            ipv6
+        } else {
+            format!("{ipv6}/128")
+        });
+    }
+    if local_address.is_empty() {
+        local_address.push("10.0.0.2/32".to_string());
+    }
+    local_address
 }
 
 fn parse_clash_transport(map: &serde_yaml::Mapping) -> Option<TransportConfig> {
@@ -230,6 +283,17 @@ fn parse_clash_transport(map: &serde_yaml::Mapping) -> Option<TransportConfig> {
                 http_path: path,
             })
         }
+        "xhttp" | "splithttp" => {
+            let opts = get_submap(map, "xhttp-opts");
+            Some(TransportConfig::Xhttp {
+                host: opts.and_then(|o| get_string(o, "host")),
+                path: opts
+                    .and_then(|o| get_string(o, "path"))
+                    .unwrap_or_else(|| "/".to_string()),
+                mode: opts.and_then(|o| get_string(o, "mode")),
+                extra: None,
+            })
+        }
         _ => None,
     }
 }
@@ -286,6 +350,7 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
 
     let name = get_string(map, "name").unwrap_or_else(|| format!("{server}:{port}"));
     let dialer_proxy = get_string(map, "dialer-proxy");
+    let multiplex = parse_clash_smux(map);
 
     let (protocol, settings, tls, transport) = match proxy_type.as_str() {
         "ss" | "shadowsocks" => {
@@ -306,6 +371,42 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
                 parts.join(";")
             });
             let uot = get_bool(map, "udp-over-tcp");
+            let is_shadow_tls = plugin
+                .as_deref()
+                .is_some_and(|p| matches!(p, "shadow-tls" | "shadowtls"));
+            if is_shadow_tls {
+                // Mihomo models ShadowTLS as an `ss` entry with `plugin: shadow-tls`; keep the
+                // inner Shadowsocks credentials so the node can be re-emitted faithfully.
+                let opts = get_submap(map, "plugin-opts");
+                let st_password = opts.and_then(|o| get_string(o, "password")).unwrap_or_default();
+                let st_version = opts
+                    .and_then(|o| get_u16(o, "version"))
+                    .and_then(|v| u8::try_from(v).ok())
+                    .unwrap_or(3);
+                let st_tls = TlsConfig {
+                    enabled: true,
+                    server_name: opts.and_then(|o| get_string(o, "host")),
+                    insecure: get_bool(map, "skip-cert-verify").unwrap_or(false),
+                    alpn: opts.map(|o| get_string_vec(o, "alpn")).unwrap_or_default(),
+                    fingerprint: get_string(map, "client-fingerprint")
+                        .or_else(|| opts.and_then(|o| get_string(o, "client-fingerprint"))),
+                    reality: None,
+                    ech_config: None,
+                    fragment: None,
+                };
+                (
+                    ProtocolType::ShadowTls,
+                    ProtocolConfig::ShadowTls(ShadowTlsConfig {
+                        version: st_version,
+                        password: st_password,
+                        inner_protocol: Some("shadowsocks".to_string()),
+                        inner_method: Some(method),
+                        inner_password: Some(password),
+                    }),
+                    Some(st_tls),
+                    None,
+                )
+            } else {
             (
                 ProtocolType::Shadowsocks,
                 ProtocolConfig::Shadowsocks(ShadowsocksConfig {
@@ -318,6 +419,7 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
                 None,
                 None,
             )
+            }
         }
         "ssr" => {
             let method = get_string(map, "cipher").ok_or(ParseError::MissingField("cipher"))?;
@@ -373,7 +475,8 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
                 ProtocolConfig::Vless(VlessConfig {
                     uuid,
                     flow,
-                    encryption: "none".to_string(),
+                    encryption: get_string(map, "encryption")
+                        .unwrap_or_else(|| "none".to_string()),
                     packet_encoding: get_string(map, "packet-encoding"),
                 }),
                 tls,
@@ -457,24 +560,7 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
             let public_key = get_string(map, "public-key")
                 .or_else(|| first_wg_peer.and_then(|p| get_string(p, "public-key")))
                 .ok_or(ParseError::MissingField("public-key"))?;
-            let mut local_address = Vec::new();
-            if let Some(ip) = get_string(map, "ip") {
-                local_address.push(if ip.contains('/') {
-                    ip
-                } else {
-                    format!("{ip}/32")
-                });
-            }
-            if let Some(ipv6) = get_string(map, "ipv6") {
-                local_address.push(if ipv6.contains('/') {
-                    ipv6
-                } else {
-                    format!("{ipv6}/128")
-                });
-            }
-            if local_address.is_empty() {
-                local_address.push("10.0.0.2/32".to_string());
-            }
+            let local_address = parse_clash_local_addresses(map);
             let preshared_key = get_string(map, "pre-shared-key")
                 .or_else(|| get_string(map, "preshared-key"))
                 .or_else(|| {
@@ -484,16 +570,93 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
                 });
             let reserved = parse_clash_wireguard_reserved(map)
                 .or_else(|| first_wg_peer.and_then(parse_clash_wireguard_reserved));
+            if let Some(awg) = get_submap(map, "amnezia-wg-option") {
+                let h = |key: &str| get_u32_mbps(awg, key);
+                (
+                    ProtocolType::AmneziaWg,
+                    ProtocolConfig::AmneziaWg(AmneziaWgConfig {
+                        private_key,
+                        public_key,
+                        preshared_key,
+                        local_address,
+                        reserved,
+                        mtu: get_u16(map, "mtu"),
+                        jc: get_u16(awg, "jc"),
+                        jmin: get_u16(awg, "jmin"),
+                        jmax: get_u16(awg, "jmax"),
+                        s1: get_u16(awg, "s1"),
+                        s2: get_u16(awg, "s2"),
+                        h1: h("h1"),
+                        h2: h("h2"),
+                        h3: h("h3"),
+                        h4: h("h4"),
+                    }),
+                    None,
+                    None,
+                )
+            } else {
+                (
+                    ProtocolType::WireGuard,
+                    ProtocolConfig::WireGuard(WireGuardConfig {
+                        private_key,
+                        public_key,
+                        preshared_key,
+                        local_address,
+                        reserved,
+                        mtu: get_u16(map, "mtu"),
+                        workers: None,
+                    }),
+                    None,
+                    None,
+                )
+            }
+        }
+        "trusttunnel" => {
+            let username =
+                get_string(map, "username").ok_or(ParseError::MissingField("username"))?;
+            let password = get_string(map, "password").unwrap_or_default();
+            let tls = parse_clash_tls(map, true);
             (
-                ProtocolType::WireGuard,
-                ProtocolConfig::WireGuard(WireGuardConfig {
+                ProtocolType::TrustTunnel,
+                ProtocolConfig::TrustTunnel(TrustTunnelConfig {
+                    username,
+                    password,
+                    quic: get_bool(map, "quic").unwrap_or(false),
+                    health_check: get_bool(map, "health-check"),
+                }),
+                tls,
+                None,
+            )
+        }
+        "masque" => {
+            let private_key =
+                get_string(map, "private-key").ok_or(ParseError::MissingField("private-key"))?;
+            let public_key =
+                get_string(map, "public-key").ok_or(ParseError::MissingField("public-key"))?;
+            (
+                ProtocolType::Masque,
+                ProtocolConfig::Masque(MasqueConfig {
                     private_key,
                     public_key,
-                    preshared_key,
-                    local_address,
-                    reserved,
+                    local_address: parse_clash_local_addresses(map),
                     mtu: get_u16(map, "mtu"),
-                    workers: None,
+                    congestion_control: get_string(map, "congestion-controller")
+                        .or_else(|| get_string(map, "congestion-control")),
+                }),
+                None,
+                None,
+            )
+        }
+        "sudoku" => {
+            let key = get_string(map, "key").ok_or(ParseError::MissingField("key"))?;
+            (
+                ProtocolType::Sudoku,
+                ProtocolConfig::Sudoku(SudokuConfig {
+                    key,
+                    aead_method: get_string(map, "aead-method"),
+                    padding_min: get_u64(map, "padding-min").and_then(|v| u8::try_from(v).ok()),
+                    padding_max: get_u64(map, "padding-max").and_then(|v| u8::try_from(v).ok()),
+                    table_type: get_string(map, "table-type"),
                 }),
                 None,
                 None,
@@ -629,6 +792,7 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
         dialer_proxy,
         preferred_core: None,
         sort_order,
+        multiplex,
     })
 }
 

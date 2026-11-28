@@ -1,6 +1,6 @@
 use novaproxy_lib::model::{
-    ProtocolConfig, ProtocolType, ProxyNode, ShadowsocksRConfig, TlsConfig, TransportConfig,
-    VmessConfig,
+    MultiplexConfig, ProtocolConfig, ProtocolType, ProxyNode, ShadowsocksRConfig, TlsConfig,
+    TransportConfig, VmessConfig,
 };
 use novaproxy_lib::parser::base64::encode_base64_standard;
 use novaproxy_lib::parser::qrcode::{
@@ -18,6 +18,11 @@ const CLASH_YAML_FIXTURE: &str = include_str!("fixtures/clash_subscription.yaml"
 const SINGBOX_JSON_FIXTURE: &str = include_str!("fixtures/singbox_subscription.json");
 const SIP008_JSON_FIXTURE: &str = include_str!("fixtures/sip008_subscription.json");
 const WIREGUARD_CONF_FIXTURE: &str = include_str!("fixtures/wireguard_sample.conf");
+const NEW_PROTOCOL_LINKS_FIXTURE: &str = include_str!("fixtures/new_protocol_links.txt");
+const AMNEZIAWG_CONF_FIXTURE: &str = include_str!("fixtures/amneziawg_sample.conf");
+const CLASH_NEW_TYPES_FIXTURE: &str = include_str!("fixtures/clash_new_types.yaml");
+const SINGBOX_ENDPOINTS_FIXTURE: &str = include_str!("fixtures/singbox_endpoints.json");
+const XRAY_CONFIG_FIXTURE: &str = include_str!("fixtures/xray_config.json");
 
 fn assert_node_roundtrip(node: &ProxyNode) {
     let uri = node_to_share_link(node).expect("serialize node to URI");
@@ -95,6 +100,7 @@ fn test_vmess_five_samples_and_roundtrip() {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 0,
+            multiplex: None,
         },
         // 2. IPv6 + WebSocket + TLS
         ProxyNode {
@@ -138,6 +144,7 @@ fn test_vmess_five_samples_and_roundtrip() {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 1,
+            multiplex: None,
         },
         // 3. gRPC multi-mode + TLS
         ProxyNode {
@@ -175,6 +182,7 @@ fn test_vmess_five_samples_and_roundtrip() {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 2,
+            multiplex: None,
         },
         // 4. mKCP + seed + no TLS
         ProxyNode {
@@ -207,6 +215,7 @@ fn test_vmess_five_samples_and_roundtrip() {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 3,
+            multiplex: None,
         },
         // 5. HTTPUpgrade + minimal fields
         ProxyNode {
@@ -235,6 +244,7 @@ fn test_vmess_five_samples_and_roundtrip() {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 4,
+            multiplex: None,
         },
     ];
 
@@ -335,6 +345,7 @@ fn test_ssr_five_samples_and_roundtrip() {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: idx as i32,
+            multiplex: None,
         };
         assert_node_roundtrip(&node);
     }
@@ -432,6 +443,7 @@ fn test_subscription_userinfo_and_incremental_sync_preserves_custom_name_and_ord
         expire: None,
         home_url: None,
         sort_order: 0,
+        multiplex: None,
     };
     db.upsert_subscription(&sub).unwrap();
 
@@ -555,6 +567,7 @@ async fn test_fetch_and_parse_subscription_http_headers_and_retry() {
         expire: None,
         home_url: None,
         sort_order: 0,
+        multiplex: None,
     };
 
     let (report, user_info) = fetch_and_parse_subscription(&sub, None, 5, 3)
@@ -786,5 +799,504 @@ proxies:
             assert_eq!(c.reserved, Some([12, 34, 56]));
         }
         other => panic!("expected WireGuard, got {other:?}"),
+    }
+}
+
+fn node_by_name<'a>(nodes: &'a [ProxyNode], name: &str) -> &'a ProxyNode {
+    nodes
+        .iter()
+        .find(|n| n.name == name)
+        .unwrap_or_else(|| panic!("node '{name}' not found"))
+}
+
+fn expected_mux(
+    protocol: &str,
+    max_connections: Option<u32>,
+    min_streams: Option<u32>,
+    padding: bool,
+    brutal: Option<(u32, u32)>,
+) -> MultiplexConfig {
+    MultiplexConfig {
+        enabled: true,
+        protocol: protocol.to_string(),
+        max_connections,
+        min_streams,
+        padding,
+        brutal_up_mbps: brutal.map(|b| b.0),
+        brutal_down_mbps: brutal.map(|b| b.1),
+    }
+}
+
+#[test]
+fn test_new_protocol_share_links_fixture_roundtrip() {
+    let report =
+        parse_subscription_content(NEW_PROTOCOL_LINKS_FIXTURE).expect("parse new protocol links");
+    assert_eq!(report.format, SubscriptionFormat::PlainLinks);
+    assert!(
+        report.warnings.is_empty(),
+        "unexpected warnings: {:?}",
+        report.warnings
+    );
+    assert_eq!(report.nodes.len(), 13);
+
+    for node in &report.nodes {
+        assert_node_roundtrip(node);
+        // Serialized links must be re-parseable into an identical node (fingerprint-wise)
+        let uri = node_to_share_link(node).expect("serialize");
+        let again = parse_share_link(&uri).expect("reparse");
+        assert_eq!(again.settings, node.settings, "settings mismatch for {uri}");
+        assert_eq!(again.multiplex, node.multiplex, "multiplex mismatch for {uri}");
+        assert_eq!(again.tls, node.tls, "tls mismatch for {uri}");
+    }
+
+    let protocols: Vec<ProtocolType> = report.nodes.iter().map(|n| n.protocol).collect();
+    for expected in [
+        ProtocolType::AmneziaWg,
+        ProtocolType::Masque,
+        ProtocolType::TrustTunnel,
+        ProtocolType::Tailscale,
+        ProtocolType::Tor,
+        ProtocolType::Sudoku,
+    ] {
+        assert!(protocols.contains(&expected), "missing {expected}");
+    }
+
+    // AmneziaWG share link
+    match &node_by_name(&report.nodes, "AmneziaWG-01").settings {
+        ProtocolConfig::AmneziaWg(c) => {
+            assert_eq!(c.jc, Some(4));
+            assert_eq!((c.jmin, c.jmax), (Some(40), Some(70)));
+            assert_eq!((c.s1, c.s2), (Some(15), Some(18)));
+            assert_eq!(c.h4, Some(1234567894));
+            assert_eq!(c.reserved, Some([1, 2, 3]));
+            assert_eq!(c.mtu, Some(1280));
+            assert!(c.preshared_key.is_some());
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+
+    // MASQUE
+    match &node_by_name(&report.nodes, "MASQUE-01").settings {
+        ProtocolConfig::Masque(c) => {
+            assert_eq!(c.local_address.len(), 2);
+            assert_eq!(c.congestion_control.as_deref(), Some("bbr"));
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+
+    // TrustTunnel
+    let tt = node_by_name(&report.nodes, "TrustTunnel-01");
+    match &tt.settings {
+        ProtocolConfig::TrustTunnel(c) => {
+            assert_eq!(c.password, "tt@pass");
+            assert!(c.quic);
+            assert_eq!(c.health_check, Some(true));
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+    assert_eq!(tt.tls.as_ref().and_then(|t| t.server_name.as_deref()), Some("tt1.example.com"));
+
+    // Headscale: default port 443 and derived control URL
+    let hs = node_by_name(&report.nodes, "Headscale-02");
+    assert_eq!(hs.protocol, ProtocolType::Tailscale);
+    assert_eq!(hs.port, 443);
+    match &hs.settings {
+        ProtocolConfig::Tailscale(c) => {
+            assert_eq!(c.control_url.as_deref(), Some("https://hs.example.com:443"));
+            assert_eq!(c.auth_key.as_deref(), Some("hs-preauth-key"));
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+
+    // Tor defaults and custom settings
+    let tor_default = node_by_name(&report.nodes, "Tor-Default-01");
+    assert_eq!(tor_default.server, "127.0.0.1");
+    assert_eq!(tor_default.port, 9050);
+    match &node_by_name(&report.nodes, "Tor-Custom-02").settings {
+        ProtocolConfig::Tor(c) => {
+            assert_eq!(c.executable_path.as_deref(), Some("/usr/bin/tor"));
+            assert_eq!(c.extra_args, vec!["--quiet".to_string(), "--SocksPort".to_string()]);
+            assert_eq!(c.torrc.get("ExitNodes").map(String::as_str), Some("{us}"));
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+
+    // Sudoku
+    match &node_by_name(&report.nodes, "Sudoku-01").settings {
+        ProtocolConfig::Sudoku(c) => {
+            assert_eq!(c.key, "sudoku-secret-key");
+            assert_eq!(c.aead_method.as_deref(), Some("chacha20-poly1305"));
+            assert_eq!((c.padding_min, c.padding_max), (Some(5), Some(15)));
+            assert_eq!(c.table_type.as_deref(), Some("prefer_ascii"));
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+    assert_eq!(node_by_name(&report.nodes, "Sudoku-01").port, 8443);
+
+    // trojan-go:// -> Trojan + WS transport
+    let tg = node_by_name(&report.nodes, "Trojan-Go-WS-01");
+    assert_eq!(tg.protocol, ProtocolType::Trojan);
+    match &tg.transport {
+        Some(TransportConfig::Ws { path, host, .. }) => {
+            assert_eq!(path, "/go-ws");
+            assert_eq!(host.as_deref(), Some("cdn.example.com"));
+        }
+        other => panic!("unexpected transport: {other:?}"),
+    }
+    assert_eq!(tg.tls.as_ref().and_then(|t| t.server_name.as_deref()), Some("tg1.example.com"));
+}
+
+#[test]
+fn test_fragment_and_multiplex_params_roundtrip() {
+    let report =
+        parse_subscription_content(NEW_PROTOCOL_LINKS_FIXTURE).expect("parse new protocol links");
+
+    let vless = node_by_name(&report.nodes, "VLESS-Mux-Fragment-01");
+    assert_eq!(vless.tls.as_ref().and_then(|t| t.fragment), Some(true));
+    assert_eq!(
+        vless.multiplex,
+        Some(expected_mux("h2mux", Some(4), None, true, Some((100, 200))))
+    );
+    let uri = node_to_share_link(vless).expect("vless uri");
+    assert!(uri.contains("fragment=1") && uri.contains("mux=1") && uri.contains("brutalUp=100"));
+
+    let trojan = node_by_name(&report.nodes, "Trojan-Mux-01");
+    assert_eq!(trojan.tls.as_ref().and_then(|t| t.fragment), Some(true));
+    assert_eq!(
+        trojan.multiplex,
+        Some(expected_mux("smux", Some(8), None, false, None))
+    );
+
+    let ss = node_by_name(&report.nodes, "SS-Mux-01");
+    assert_eq!(
+        ss.multiplex,
+        Some(expected_mux("yamux", Some(2), None, false, None))
+    );
+
+    // VMess with mux/fragment falls back to the Xray URL style so no option is lost
+    let vmess = node_by_name(&report.nodes, "VMess-Mux-Fragment-01");
+    assert_eq!(vmess.tls.as_ref().and_then(|t| t.fragment), Some(true));
+    assert_eq!(
+        vmess.multiplex,
+        Some(expected_mux("smux", Some(8), None, false, None))
+    );
+    let vmess_uri = node_to_share_link(vmess).expect("vmess uri");
+    assert!(vmess_uri.starts_with("vmess://11111111-1111-1111-1111-111111111202@"));
+
+    // Fingerprints must distinguish mux / fragment variants of otherwise identical nodes
+    let mut plain = vless.clone();
+    plain.multiplex = None;
+    assert_ne!(plain.compute_fingerprint(), vless.compute_fingerprint());
+    let mut no_frag = vless.clone();
+    if let Some(tls) = no_frag.tls.as_mut() {
+        tls.fragment = None;
+    }
+    assert_ne!(no_frag.compute_fingerprint(), vless.compute_fingerprint());
+}
+
+#[test]
+fn test_amneziawg_conf_and_wireguard_conf_stay_distinct() {
+    let node = parse_share_link(AMNEZIAWG_CONF_FIXTURE).expect("parse awg conf");
+    assert_eq!(node.protocol, ProtocolType::AmneziaWg);
+    assert_eq!(node.name, "AmneziaWG 配置文件示例 01");
+    assert_eq!(node.server, "awg-conf.example.com");
+    assert_eq!(node.port, 51820);
+    match &node.settings {
+        ProtocolConfig::AmneziaWg(c) => {
+            assert_eq!(c.jc, Some(4));
+            assert_eq!((c.jmin, c.jmax), (Some(40), Some(70)));
+            assert_eq!((c.s1, c.s2), (Some(15), Some(18)));
+            assert_eq!(
+                (c.h1, c.h2, c.h3, c.h4),
+                (
+                    Some(1234567891),
+                    Some(1234567892),
+                    Some(1234567893),
+                    Some(1234567894)
+                )
+            );
+            assert_eq!(c.mtu, Some(1280));
+            assert_eq!(c.local_address.len(), 2);
+            assert!(c.preshared_key.is_some());
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+    assert_node_roundtrip(&node);
+
+    let uri = node_to_share_link(&node).expect("awg uri");
+    assert!(uri.starts_with("awg://"));
+    let reparsed = parse_share_link(&uri).expect("reparse awg uri");
+    assert_eq!(reparsed.settings, node.settings);
+
+    let report = parse_subscription_content(AMNEZIAWG_CONF_FIXTURE).expect("awg subscription");
+    assert_eq!(report.format, SubscriptionFormat::WireGuardConf);
+    assert_eq!(report.nodes.len(), 1);
+    assert_eq!(report.nodes[0].protocol, ProtocolType::AmneziaWg);
+
+    let plain_wg = parse_share_link(WIREGUARD_CONF_FIXTURE).expect("parse plain wg conf");
+    assert_eq!(plain_wg.protocol, ProtocolType::WireGuard);
+}
+
+#[test]
+fn test_clash_yaml_new_types() {
+    let report = parse_subscription_content(CLASH_NEW_TYPES_FIXTURE).expect("parse clash new types");
+    assert_eq!(report.format, SubscriptionFormat::ClashYaml);
+    assert!(
+        report.warnings.is_empty(),
+        "unexpected warnings: {:?}",
+        report.warnings
+    );
+    assert_eq!(report.nodes.len(), 6);
+
+    let tt = node_by_name(&report.nodes, "TrustTunnel-Clash");
+    match &tt.settings {
+        ProtocolConfig::TrustTunnel(c) => {
+            assert_eq!((c.username.as_str(), c.password.as_str()), ("tt-user", "tt-pass"));
+            assert!(c.quic);
+            assert_eq!(c.health_check, Some(true));
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+    assert_eq!(tt.tls.as_ref().and_then(|t| t.server_name.as_deref()), Some("tt.example.com"));
+
+    match &node_by_name(&report.nodes, "Masque-Clash").settings {
+        ProtocolConfig::Masque(c) => {
+            assert_eq!(c.local_address, vec!["172.16.0.2/32".to_string()]);
+            assert_eq!(c.mtu, Some(1280));
+            assert_eq!(c.public_key, "MasquePubKeyBase64==");
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+
+    match &node_by_name(&report.nodes, "Sudoku-Clash").settings {
+        ProtocolConfig::Sudoku(c) => {
+            assert_eq!(c.key, "sudoku-secret");
+            assert_eq!(c.aead_method.as_deref(), Some("chacha20-poly1305"));
+            assert_eq!((c.padding_min, c.padding_max), (Some(5), Some(15)));
+            assert_eq!(c.table_type.as_deref(), Some("prefer_ascii"));
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+
+    let awg = node_by_name(&report.nodes, "AWG-Clash");
+    assert_eq!(awg.protocol, ProtocolType::AmneziaWg);
+    match &awg.settings {
+        ProtocolConfig::AmneziaWg(c) => {
+            assert_eq!(c.jc, Some(4));
+            assert_eq!((c.jmin, c.jmax, c.s1, c.s2), (Some(40), Some(70), Some(15), Some(18)));
+            assert_eq!((c.h1, c.h2, c.h3, c.h4), (Some(1), Some(2), Some(3), Some(4)));
+            assert_eq!(c.mtu, Some(1280));
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+
+    // ss + plugin: shadow-tls keeps inner Shadowsocks credentials
+    let stls = node_by_name(&report.nodes, "SS-ShadowTLS-Clash");
+    assert_eq!(stls.protocol, ProtocolType::ShadowTls);
+    match &stls.settings {
+        ProtocolConfig::ShadowTls(c) => {
+            assert_eq!(c.version, 3);
+            assert_eq!(c.password, "stls-pass");
+            assert_eq!(c.inner_protocol.as_deref(), Some("shadowsocks"));
+            assert_eq!(c.inner_method.as_deref(), Some("2022-blake3-aes-128-gcm"));
+            assert_eq!(c.inner_password.as_deref(), Some("inner-ss-pass"));
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+    let stls_tls = stls.tls.as_ref().expect("shadow-tls tls");
+    assert_eq!(stls_tls.server_name.as_deref(), Some("cloud.example.com"));
+    assert_eq!(stls_tls.fingerprint.as_deref(), Some("chrome"));
+
+    // VLESS with xhttp-opts, encryption, ech-opts and smux
+    let vless = node_by_name(&report.nodes, "VLESS-XHTTP-Clash");
+    match &vless.transport {
+        Some(TransportConfig::Xhttp { path, host, mode, .. }) => {
+            assert_eq!(path, "/xh");
+            assert_eq!(host.as_deref(), Some("xh.example.com"));
+            assert_eq!(mode.as_deref(), Some("auto"));
+        }
+        other => panic!("unexpected transport: {other:?}"),
+    }
+    match &vless.settings {
+        ProtocolConfig::Vless(c) => {
+            assert_eq!(c.encryption, "mlkem768x25519plus.native.0rtt.dummykey");
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+    assert!(vless
+        .tls
+        .as_ref()
+        .and_then(|t| t.ech_config.as_deref())
+        .is_some_and(|e| e.starts_with("AEn+DQBF")));
+    assert_eq!(
+        vless.multiplex,
+        Some(expected_mux("h2mux", Some(4), None, true, Some((100, 200))))
+    );
+}
+
+#[test]
+fn test_singbox_endpoints_tor_multiplex_and_ech() {
+    let report =
+        parse_subscription_content(SINGBOX_ENDPOINTS_FIXTURE).expect("parse sing-box endpoints");
+    assert_eq!(report.format, SubscriptionFormat::SingBoxOrSip008Json);
+    assert!(
+        report.warnings.is_empty(),
+        "unexpected warnings: {:?}",
+        report.warnings
+    );
+    assert_eq!(report.nodes.len(), 5);
+
+    let vless = node_by_name(&report.nodes, "vless-mux-ech");
+    let vless_tls = vless.tls.as_ref().expect("vless tls");
+    let ech = vless_tls.ech_config.as_deref().expect("ech array joined");
+    assert!(ech.contains("BEGIN ECH CONFIGS") && ech.contains('\n'));
+    assert_eq!(vless_tls.fragment, Some(true));
+    assert_eq!(
+        vless.multiplex,
+        Some(expected_mux("h2mux", Some(4), Some(2), true, Some((100, 200))))
+    );
+
+    let trojan = node_by_name(&report.nodes, "trojan-ech-string");
+    assert_eq!(
+        trojan.tls.as_ref().and_then(|t| t.ech_config.as_deref()),
+        Some("AEn+DQBFKwAgACABWIHU")
+    );
+
+    let tor = node_by_name(&report.nodes, "tor-out");
+    assert_eq!(tor.protocol, ProtocolType::Tor);
+    assert_eq!((tor.server.as_str(), tor.port), ("127.0.0.1", 9050));
+    match &tor.settings {
+        ProtocolConfig::Tor(c) => {
+            assert_eq!(c.executable_path.as_deref(), Some("/usr/bin/tor"));
+            assert_eq!(c.extra_args, vec!["--quiet".to_string()]);
+            assert_eq!(c.torrc.get("ExitNodes").map(String::as_str), Some("{us}"));
+            assert_eq!(c.torrc.get("SocksPort").map(String::as_str), Some("9050"));
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+    assert_node_roundtrip(tor);
+
+    let wg = node_by_name(&report.nodes, "wg-endpoint");
+    assert_eq!(wg.protocol, ProtocolType::WireGuard);
+    assert_eq!((wg.server.as_str(), wg.port), ("wg-ep.example.com", 51820));
+    match &wg.settings {
+        ProtocolConfig::WireGuard(c) => {
+            assert_eq!(c.public_key, "EpPubKeyBase64==");
+            assert_eq!(c.preshared_key.as_deref(), Some("EpPskBase64=="));
+            assert_eq!(c.local_address.len(), 2);
+            assert_eq!(c.reserved, Some([1, 2, 3]));
+            assert_eq!(c.mtu, Some(1408));
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+
+    let ts = node_by_name(&report.nodes, "ts-endpoint");
+    assert_eq!(ts.protocol, ProtocolType::Tailscale);
+    assert_eq!((ts.server.as_str(), ts.port), ("hs.example.com", 443));
+    match &ts.settings {
+        ProtocolConfig::Tailscale(c) => {
+            assert_eq!(c.auth_key.as_deref(), Some("tskey-auth-xyz"));
+            assert_eq!(c.control_url.as_deref(), Some("https://hs.example.com"));
+            assert!(c.ephemeral && c.accept_routes);
+            assert_eq!(c.exit_node.as_deref(), Some("100.64.0.1"));
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+    assert_node_roundtrip(ts);
+}
+
+#[test]
+fn test_xray_native_json_outbounds() {
+    let report = parse_subscription_content(XRAY_CONFIG_FIXTURE).expect("parse xray json");
+    assert_eq!(report.format, SubscriptionFormat::SingBoxOrSip008Json);
+    assert!(
+        report.warnings.is_empty(),
+        "unexpected warnings: {:?}",
+        report.warnings
+    );
+    // freedom / blackhole outbounds are skipped
+    assert_eq!(report.nodes.len(), 8);
+
+    let reality = node_by_name(&report.nodes, "vless-reality");
+    assert_eq!(reality.protocol, ProtocolType::Vless);
+    let reality_tls = reality.tls.as_ref().expect("reality tls");
+    assert_eq!(reality_tls.server_name.as_deref(), Some("www.example.com"));
+    assert_eq!(reality_tls.fingerprint.as_deref(), Some("chrome"));
+    let r = reality_tls.reality.as_ref().expect("reality cfg");
+    assert_eq!(r.short_id, "0a1b2c3d");
+    assert_eq!(r.spider_x.as_deref(), Some("/"));
+    match &reality.settings {
+        ProtocolConfig::Vless(c) => {
+            assert_eq!(c.flow.as_deref(), Some("xtls-rprx-vision"));
+            assert_eq!(c.encryption, "none");
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+
+    let vmess = node_by_name(&report.nodes, "vmess-ws");
+    assert_eq!(vmess.protocol, ProtocolType::Vmess);
+    match &vmess.transport {
+        Some(TransportConfig::Ws { path, host, .. }) => {
+            assert_eq!(path, "/vmess-ws");
+            assert_eq!(host.as_deref(), Some("cdn.example.com"));
+        }
+        other => panic!("unexpected transport: {other:?}"),
+    }
+    assert_eq!(
+        vmess.tls.as_ref().map(|t| t.alpn.clone()),
+        Some(vec!["h2".to_string(), "http/1.1".to_string()])
+    );
+
+    let trojan = node_by_name(&report.nodes, "trojan-grpc");
+    assert_eq!(trojan.protocol, ProtocolType::Trojan);
+    match &trojan.transport {
+        Some(TransportConfig::Grpc { service_name, multi_mode, .. }) => {
+            assert_eq!(service_name, "trojan-grpc-svc");
+            assert!(*multi_mode);
+        }
+        other => panic!("unexpected transport: {other:?}"),
+    }
+
+    let ss = node_by_name(&report.nodes, "ss-out");
+    match &ss.settings {
+        ProtocolConfig::Shadowsocks(c) => {
+            assert_eq!((c.method.as_str(), c.password.as_str()), ("aes-256-gcm", "xray-ss-pass"));
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+
+    let wg = node_by_name(&report.nodes, "wg-out");
+    assert_eq!((wg.server.as_str(), wg.port), ("xw.example.com", 51820));
+    match &wg.settings {
+        ProtocolConfig::WireGuard(c) => {
+            assert_eq!(c.private_key, "XrayWgPrivKeyBase64==");
+            assert_eq!(c.reserved, Some([7, 8, 9]));
+            assert_eq!(c.mtu, Some(1280));
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+
+    let hy2 = node_by_name(&report.nodes, "hy2-out");
+    assert_eq!(hy2.protocol, ProtocolType::Hysteria2);
+    match &hy2.settings {
+        ProtocolConfig::Hysteria2(c) => assert_eq!(c.password, "xray-hy2-pass"),
+        other => panic!("unexpected settings: {other:?}"),
+    }
+    assert!(hy2.transport.is_none());
+
+    let socks = node_by_name(&report.nodes, "socks-out");
+    match &socks.settings {
+        ProtocolConfig::Socks5(c) => {
+            assert_eq!(c.username.as_deref(), Some("suser"));
+            assert_eq!(c.password.as_deref(), Some("spass"));
+        }
+        other => panic!("unexpected settings: {other:?}"),
+    }
+    let http = node_by_name(&report.nodes, "http-out");
+    assert_eq!(http.protocol, ProtocolType::Http);
+    assert_eq!(http.port, 8080);
+
+    for node in &report.nodes {
+        assert_node_roundtrip(node);
     }
 }

@@ -76,6 +76,12 @@ pub enum ProtocolType {
     Ssh,
     Socks5,
     Http,
+    AmneziaWg,
+    TrustTunnel,
+    Masque,
+    Tailscale,
+    Tor,
+    Sudoku,
 }
 
 impl ProtocolType {
@@ -98,6 +104,12 @@ impl ProtocolType {
             ProtocolType::Ssh => "ssh",
             ProtocolType::Socks5 => "socks5",
             ProtocolType::Http => "http",
+            ProtocolType::AmneziaWg => "amneziawg",
+            ProtocolType::TrustTunnel => "trusttunnel",
+            ProtocolType::Masque => "masque",
+            ProtocolType::Tailscale => "tailscale",
+            ProtocolType::Tor => "tor",
+            ProtocolType::Sudoku => "sudoku",
         }
     }
 }
@@ -489,6 +501,117 @@ pub struct HttpConfig {
     pub headers: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AmneziaWgConfig {
+    pub private_key: String,
+    pub public_key: String,
+    #[serde(default)]
+    pub preshared_key: Option<String>,
+    pub local_address: Vec<String>,
+    #[serde(default)]
+    pub reserved: Option<[u8; 3]>,
+    #[serde(default)]
+    pub mtu: Option<u16>,
+    #[serde(default)]
+    pub jc: Option<u16>,
+    #[serde(default)]
+    pub jmin: Option<u16>,
+    #[serde(default)]
+    pub jmax: Option<u16>,
+    #[serde(default)]
+    pub s1: Option<u16>,
+    #[serde(default)]
+    pub s2: Option<u16>,
+    #[serde(default)]
+    pub h1: Option<u32>,
+    #[serde(default)]
+    pub h2: Option<u32>,
+    #[serde(default)]
+    pub h3: Option<u32>,
+    #[serde(default)]
+    pub h4: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TrustTunnelConfig {
+    pub username: String,
+    pub password: String,
+    #[serde(default)]
+    pub quic: bool,
+    #[serde(default)]
+    pub health_check: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MasqueConfig {
+    pub private_key: String,
+    pub public_key: String,
+    pub local_address: Vec<String>,
+    #[serde(default)]
+    pub mtu: Option<u16>,
+    #[serde(default)]
+    pub congestion_control: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TailscaleConfig {
+    #[serde(default)]
+    pub auth_key: Option<String>,
+    #[serde(default)]
+    pub control_url: Option<String>,
+    #[serde(default)]
+    pub ephemeral: bool,
+    #[serde(default)]
+    pub exit_node: Option<String>,
+    #[serde(default)]
+    pub accept_routes: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TorConfig {
+    #[serde(default)]
+    pub executable_path: Option<String>,
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+    #[serde(default)]
+    pub torrc: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SudokuConfig {
+    pub key: String,
+    #[serde(default)]
+    pub aead_method: Option<String>,
+    #[serde(default)]
+    pub padding_min: Option<u8>,
+    #[serde(default)]
+    pub padding_max: Option<u8>,
+    #[serde(default)]
+    pub table_type: Option<String>,
+}
+
+/// Stream multiplexing (smux / yamux / h2mux) settings shared by all outbound protocols
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MultiplexConfig {
+    pub enabled: bool,
+    #[serde(default = "default_mux_protocol")]
+    pub protocol: String,
+    #[serde(default)]
+    pub max_connections: Option<u32>,
+    #[serde(default)]
+    pub min_streams: Option<u32>,
+    #[serde(default)]
+    pub padding: bool,
+    #[serde(default)]
+    pub brutal_up_mbps: Option<u32>,
+    #[serde(default)]
+    pub brutal_down_mbps: Option<u32>,
+}
+
+fn default_mux_protocol() -> String {
+    "h2mux".to_string()
+}
+
 /// Protocol-specific settings payload
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -510,6 +633,12 @@ pub enum ProtocolConfig {
     Ssh(SshConfig),
     Socks5(Socks5Config),
     Http(HttpConfig),
+    AmneziaWg(AmneziaWgConfig),
+    TrustTunnel(TrustTunnelConfig),
+    Masque(MasqueConfig),
+    Tailscale(TailscaleConfig),
+    Tor(TorConfig),
+    Sudoku(SudokuConfig),
 }
 
 impl ProtocolConfig {
@@ -551,6 +680,16 @@ impl ProtocolConfig {
                 c.username.as_deref().unwrap_or(""),
                 c.password.as_deref().unwrap_or("")
             ),
+            ProtocolConfig::AmneziaWg(c) => format!("{}:{}", c.private_key, c.public_key),
+            ProtocolConfig::TrustTunnel(c) => format!("{}:{}", c.username, c.password),
+            ProtocolConfig::Masque(c) => format!("{}:{}", c.private_key, c.public_key),
+            ProtocolConfig::Tailscale(c) => format!(
+                "{}:{}",
+                c.auth_key.as_deref().unwrap_or(""),
+                c.control_url.as_deref().unwrap_or("")
+            ),
+            ProtocolConfig::Tor(c) => c.executable_path.clone().unwrap_or_default(),
+            ProtocolConfig::Sudoku(c) => c.key.clone(),
         }
     }
 }
@@ -581,6 +720,8 @@ pub struct ProxyNode {
     pub preferred_core: Option<CoreType>,
     #[serde(default)]
     pub sort_order: i32,
+    #[serde(default)]
+    pub multiplex: Option<MultiplexConfig>,
 }
 
 impl ProxyNode {
@@ -714,6 +855,44 @@ impl ProxyNode {
                     hasher.update(b":pbk=");
                     hasher.update(reality.public_key.trim().as_bytes());
                 }
+                if tls.fragment == Some(true) {
+                    hasher.update(b":frag");
+                }
+                if let Some(ech) = &tls.ech_config {
+                    let ech = ech.trim();
+                    if !ech.is_empty() {
+                        hasher.update(b":ech=");
+                        hasher.update(ech.as_bytes());
+                    }
+                }
+            }
+        }
+
+        if let ProtocolConfig::AmneziaWg(awg) = &self.settings {
+            hasher.update(
+                format!(
+                    ":awg={:?},{:?},{:?},{:?},{:?},{:?},{:?},{:?},{:?}",
+                    awg.jc, awg.jmin, awg.jmax, awg.s1, awg.s2, awg.h1, awg.h2, awg.h3, awg.h4
+                )
+                .as_bytes(),
+            );
+        }
+
+        if let Some(mux) = &self.multiplex {
+            if mux.enabled {
+                hasher.update(b":mux=");
+                hasher.update(mux.protocol.trim().to_ascii_lowercase().as_bytes());
+                hasher.update(
+                    format!(
+                        ",{:?},{:?},{},{:?},{:?}",
+                        mux.max_connections,
+                        mux.min_streams,
+                        mux.padding,
+                        mux.brutal_up_mbps,
+                        mux.brutal_down_mbps
+                    )
+                    .as_bytes(),
+                );
             }
         }
 

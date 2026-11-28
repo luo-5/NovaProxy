@@ -2,8 +2,8 @@ use crate::model::{ProtocolConfig, ProtocolType, ProxyNode, ShadowsocksConfig};
 use crate::parser::base64::{decode_base64_to_string, encode_base64_url_nopad};
 use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::uri_common::{
-    encode_query_pairs, encode_remarks, format_host_for_uri, parse_bool_flag, parse_host_port,
-    parse_raw_query_map,
+    append_multiplex_params, encode_query_pairs, encode_remarks, format_host_for_uri,
+    parse_bool_flag, parse_host_port, parse_multiplex_params, parse_raw_query_map,
 };
 use uuid::Uuid;
 
@@ -88,6 +88,8 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
         None
     };
 
+    let multiplex = parse_multiplex_params(&params);
+
     let name = match frag_opt {
         Some(frag) => {
             let decoded = urlencoding::decode(frag)
@@ -124,6 +126,7 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
         dialer_proxy: None,
         preferred_core: None,
         sort_order: 0,
+        multiplex,
     })
 }
 
@@ -156,6 +159,7 @@ pub fn to_uri(node: &ProxyNode) -> ParseResult<String> {
     if let Some(true) = ss.uot {
         pairs.push(("uot", "1".to_string()));
     }
+    append_multiplex_params(&mut pairs, &node.multiplex);
 
     let query = encode_query_pairs(&pairs);
     if query.is_empty() {

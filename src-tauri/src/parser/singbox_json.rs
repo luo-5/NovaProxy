@@ -1,20 +1,21 @@
 use crate::model::{
     AnyTlsConfig, HttpConfig, Hysteria2Config, HysteriaConfig, NaiveConfig, ProtocolConfig,
     ProtocolType, ProxyNode, RealityConfig, ShadowTlsConfig, ShadowsocksConfig, ShadowsocksRConfig,
-    Socks5Config, SshConfig, TlsConfig, TransportConfig, TrojanConfig, TuicConfig, VlessConfig,
-    VmessConfig, WireGuardConfig,
+    Socks5Config, SshConfig, TailscaleConfig, TlsConfig, TorConfig, TransportConfig, TrojanConfig,
+    TuicConfig, VlessConfig, VmessConfig, WireGuardConfig,
 };
+use crate::model::MultiplexConfig;
 use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::uri_common::normalize_host;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-fn j_str<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+pub(crate) fn j_str<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     obj.get(key).and_then(Value::as_str)
 }
 
-fn j_string(obj: &Map<String, Value>, key: &str) -> Option<String> {
+pub(crate) fn j_string(obj: &Map<String, Value>, key: &str) -> Option<String> {
     match obj.get(key)? {
         Value::String(s) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
         Value::Number(n) => Some(n.to_string()),
@@ -23,7 +24,7 @@ fn j_string(obj: &Map<String, Value>, key: &str) -> Option<String> {
     }
 }
 
-fn j_u16(obj: &Map<String, Value>, key: &str) -> Option<u16> {
+pub(crate) fn j_u16(obj: &Map<String, Value>, key: &str) -> Option<u16> {
     match obj.get(key)? {
         Value::Number(n) => n.as_u64().and_then(|v| u16::try_from(v).ok()),
         Value::String(s) => s.trim().parse::<u16>().ok(),
@@ -31,7 +32,7 @@ fn j_u16(obj: &Map<String, Value>, key: &str) -> Option<u16> {
     }
 }
 
-fn j_u32(obj: &Map<String, Value>, key: &str) -> Option<u32> {
+pub(crate) fn j_u32(obj: &Map<String, Value>, key: &str) -> Option<u32> {
     match obj.get(key)? {
         Value::Number(n) => n.as_u64().and_then(|v| u32::try_from(v).ok()),
         Value::String(s) => s.trim().parse::<u32>().ok(),
@@ -39,7 +40,7 @@ fn j_u32(obj: &Map<String, Value>, key: &str) -> Option<u32> {
     }
 }
 
-fn j_bool(obj: &Map<String, Value>, key: &str) -> Option<bool> {
+pub(crate) fn j_bool(obj: &Map<String, Value>, key: &str) -> Option<bool> {
     match obj.get(key)? {
         Value::Bool(b) => Some(*b),
         Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
@@ -51,7 +52,7 @@ fn j_bool(obj: &Map<String, Value>, key: &str) -> Option<bool> {
     }
 }
 
-fn j_string_vec(obj: &Map<String, Value>, key: &str) -> Vec<String> {
+pub(crate) fn j_string_vec(obj: &Map<String, Value>, key: &str) -> Vec<String> {
     match obj.get(key) {
         Some(Value::Array(arr)) => arr
             .iter()
@@ -94,6 +95,38 @@ fn parse_sb_tls(obj: &Map<String, Value>) -> Option<TlsConfig> {
             })
         });
 
+    // `tls.ech` may be an object (`{enabled, config: [..] | "..."}`), a bare array of PEM lines,
+    // or a bare string.
+    let join_lines = |arr: &[Value]| -> Option<String> {
+        let lines: Vec<&str> = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    };
+    let ech_config = tls_obj.get("ech").and_then(|ech| match ech {
+        Value::String(s) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+        Value::Array(arr) => join_lines(arr),
+        Value::Object(o) => {
+            if !j_bool(o, "enabled").unwrap_or(true) {
+                return None;
+            }
+            match o.get("config") {
+                Some(Value::String(s)) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+                Some(Value::Array(arr)) => join_lines(arr),
+                _ => None,
+            }
+        }
+        _ => None,
+    });
+    let fragment = if j_bool(tls_obj, "fragment") == Some(true) {
+        Some(true)
+    } else {
+        None
+    };
+
     Some(TlsConfig {
         enabled: true,
         server_name,
@@ -101,9 +134,49 @@ fn parse_sb_tls(obj: &Map<String, Value>) -> Option<TlsConfig> {
         alpn,
         fingerprint,
         reality,
-        ech_config: None,
-        fragment: None,
+        ech_config,
+        fragment,
     })
+}
+
+fn parse_sb_multiplex(obj: &Map<String, Value>) -> Option<MultiplexConfig> {
+    let mux = obj.get("multiplex")?.as_object()?;
+    if !j_bool(mux, "enabled").unwrap_or(false) {
+        return None;
+    }
+    let brutal = mux
+        .get("brutal")
+        .and_then(Value::as_object)
+        .filter(|b| j_bool(b, "enabled").unwrap_or(false));
+    Some(MultiplexConfig {
+        enabled: true,
+        protocol: j_string(mux, "protocol")
+            .map(|p| p.to_ascii_lowercase())
+            .unwrap_or_else(|| "h2mux".to_string()),
+        max_connections: j_u32(mux, "max_connections"),
+        min_streams: j_u32(mux, "min_streams"),
+        padding: j_bool(mux, "padding").unwrap_or(false),
+        brutal_up_mbps: brutal.and_then(|b| j_u32(b, "up_mbps")),
+        brutal_down_mbps: brutal.and_then(|b| j_u32(b, "down_mbps")),
+    })
+}
+
+fn j_reserved(obj: &Map<String, Value>) -> Option<[u8; 3]> {
+    let arr = obj.get("reserved")?.as_array()?;
+    if arr.len() < 3 {
+        return None;
+    }
+    let byte = |i: usize| arr[i].as_u64().and_then(|v| u8::try_from(v).ok());
+    Some([byte(0)?, byte(1)?, byte(2)?])
+}
+
+fn j_scalar_to_string(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
 }
 
 fn parse_sb_transport(obj: &Map<String, Value>) -> Option<TransportConfig> {
@@ -172,31 +245,64 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
     }
 
     let parse_inner = || -> ParseResult<ProxyNode> {
-        let raw_server = j_string(obj, "server").ok_or(ParseError::MissingField("server"))?;
-        let server = normalize_host(&raw_server);
-        let server_ports = j_string_vec(obj, "server_ports");
-        let fallback_hy2_port = if ob_type == "hysteria2" {
-            server_ports
-                .first()
-                .and_then(|spec| {
-                    spec.split(&[':', '-'][..])
-                        .next()
-                        .and_then(|s| s.trim().parse::<u16>().ok())
-                })
-                .or(Some(443))
+        // New-style sing-box `wireguard` endpoints carry their remote in `peers[0]`
+        let first_peer = if ob_type == "wireguard" {
+            obj.get("peers")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(Value::as_object)
         } else {
             None
         };
-        let port = j_u16(obj, "server_port")
-            .or_else(|| j_u16(obj, "port"))
-            .or(fallback_hy2_port)
-            .filter(|&p| p > 0)
-            .ok_or_else(|| ParseError::InvalidPort("missing server_port".to_string()))?;
+        let server_ports = j_string_vec(obj, "server_ports");
+        let (server, port) = if ob_type == "tor" {
+            // The embedded Tor outbound has no remote server; expose its local SOCKS endpoint
+            ("127.0.0.1".to_string(), 9050u16)
+        } else if ob_type == "tailscale" {
+            let control = j_string(obj, "control_url").and_then(|u| url::Url::parse(&u).ok());
+            let host = control
+                .as_ref()
+                .and_then(|u| u.host_str().map(normalize_host))
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| "controlplane.tailscale.com".to_string());
+            let port = control
+                .as_ref()
+                .and_then(|u| u.port_or_known_default())
+                .unwrap_or(443);
+            (host, port)
+        } else {
+            let raw_server = j_string(obj, "server")
+                .or_else(|| first_peer.and_then(|p| j_string(p, "address")))
+                .or_else(|| first_peer.and_then(|p| j_string(p, "server")))
+                .ok_or(ParseError::MissingField("server"))?;
+            let server = normalize_host(&raw_server);
+            let fallback_hy2_port = if ob_type == "hysteria2" {
+                server_ports
+                    .first()
+                    .and_then(|spec| {
+                        spec.split(&[':', '-'][..])
+                            .next()
+                            .and_then(|s| s.trim().parse::<u16>().ok())
+                    })
+                    .or(Some(443))
+            } else {
+                None
+            };
+            let port = j_u16(obj, "server_port")
+                .or_else(|| j_u16(obj, "port"))
+                .or_else(|| first_peer.and_then(|p| j_u16(p, "port")))
+                .or_else(|| first_peer.and_then(|p| j_u16(p, "server_port")))
+                .or(fallback_hy2_port)
+                .filter(|&p| p > 0)
+                .ok_or_else(|| ParseError::InvalidPort("missing server_port".to_string()))?;
+            (server, port)
+        };
 
         let name = j_string(obj, "tag").unwrap_or_else(|| format!("{server}:{port}"));
         let dialer_proxy = j_string(obj, "detour");
         let tls = parse_sb_tls(obj);
         let transport = parse_sb_transport(obj);
+        let multiplex = parse_sb_multiplex(obj);
 
         let (protocol, settings) = match ob_type.as_str() {
             "shadowsocks" => (
@@ -324,19 +430,52 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
                     private_key: j_string(obj, "private_key")
                         .ok_or(ParseError::MissingField("private_key"))?,
                     public_key: j_string(obj, "peer_public_key")
+                        .or_else(|| first_peer.and_then(|p| j_string(p, "public_key")))
                         .ok_or(ParseError::MissingField("peer_public_key"))?,
-                    preshared_key: j_string(obj, "pre_shared_key"),
+                    preshared_key: j_string(obj, "pre_shared_key")
+                        .or_else(|| first_peer.and_then(|p| j_string(p, "pre_shared_key"))),
                     local_address: {
-                        let addrs = j_string_vec(obj, "local_address");
+                        let mut addrs = j_string_vec(obj, "local_address");
+                        if addrs.is_empty() {
+                            addrs = j_string_vec(obj, "address");
+                        }
                         if addrs.is_empty() {
                             vec!["10.0.0.2/32".to_string()]
                         } else {
                             addrs
                         }
                     },
-                    reserved: None,
+                    reserved: j_reserved(obj).or_else(|| first_peer.and_then(j_reserved)),
                     mtu: j_u16(obj, "mtu"),
                     workers: j_u16(obj, "workers").map(|v| v as u8),
+                }),
+            ),
+            "tailscale" => (
+                ProtocolType::Tailscale,
+                ProtocolConfig::Tailscale(TailscaleConfig {
+                    auth_key: j_string(obj, "auth_key"),
+                    control_url: j_string(obj, "control_url"),
+                    ephemeral: j_bool(obj, "ephemeral").unwrap_or(false),
+                    exit_node: j_string(obj, "exit_node"),
+                    accept_routes: j_bool(obj, "accept_routes").unwrap_or(false),
+                }),
+            ),
+            "tor" => (
+                ProtocolType::Tor,
+                ProtocolConfig::Tor(TorConfig {
+                    executable_path: j_string(obj, "executable_path"),
+                    extra_args: j_string_vec(obj, "extra_args"),
+                    torrc: obj
+                        .get("torrc")
+                        .and_then(Value::as_object)
+                        .map(|m| {
+                            m.iter()
+                                .filter_map(|(k, v)| {
+                                    j_scalar_to_string(v).map(|val| (k.clone(), val))
+                                })
+                                .collect::<BTreeMap<String, String>>()
+                        })
+                        .unwrap_or_default(),
                 }),
             ),
             "anytls" => (
@@ -417,6 +556,7 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
             dialer_proxy,
             preferred_core: None,
             sort_order,
+            multiplex,
         })
     };
 
@@ -436,10 +576,22 @@ pub fn parse_json_subscription(json_text: &str) -> ParseResult<(Vec<ProxyNode>, 
         .as_object()
         .ok_or_else(|| ParseError::InvalidUri("JSON root is not an object".to_string()))?;
 
-    if let Some(outbounds) = obj.get("outbounds").and_then(Value::as_array) {
+    // Xray / V2Ray native config (`outbounds[].protocol` + `settings` + `streamSettings`)
+    if crate::parser::xray_json::looks_like_xray_config(obj) {
+        return crate::parser::xray_json::parse_xray_config(obj);
+    }
+
+    let outbounds = obj.get("outbounds").and_then(Value::as_array);
+    let endpoints = obj.get("endpoints").and_then(Value::as_array);
+    if outbounds.is_some() || endpoints.is_some() {
         let mut nodes = Vec::new();
         let mut warnings = Vec::new();
-        for (idx, item) in outbounds.iter().enumerate() {
+        let items = outbounds
+            .into_iter()
+            .flatten()
+            .map(|v| ("outbound", v))
+            .chain(endpoints.into_iter().flatten().map(|v| ("endpoint", v)));
+        for (idx, (kind, item)) in items.enumerate() {
             let Some(ob_map) = item.as_object() else {
                 continue;
             };
@@ -448,7 +600,7 @@ pub fn parse_json_subscription(json_text: &str) -> ParseResult<(Vec<ProxyNode>, 
                     Ok(node) => nodes.push(node),
                     Err(e) => {
                         let tag = j_string(ob_map, "tag").unwrap_or_else(|| format!("#{idx}"));
-                        warnings.push(format!("skipped sing-box outbound '{tag}': {e}"));
+                        warnings.push(format!("skipped sing-box {kind} '{tag}': {e}"));
                     }
                 }
             }
@@ -468,7 +620,8 @@ pub fn parse_json_subscription(json_text: &str) -> ParseResult<(Vec<ProxyNode>, 
     }
 
     Err(ParseError::InvalidUri(
-        "JSON document contains neither 'outbounds' (sing-box) nor 'servers' (SIP008)".to_string(),
+        "JSON document contains neither 'outbounds'/'endpoints' (sing-box/Xray) nor 'servers' (SIP008)"
+            .to_string(),
     ))
 }
 
@@ -541,6 +694,7 @@ pub fn parse_sip008_servers(servers: &[Value]) -> ParseResult<(Vec<ProxyNode>, V
                 dialer_proxy: None,
                 preferred_core: None,
                 sort_order: idx as i32,
+                multiplex: None,
             })
         };
 

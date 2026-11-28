@@ -1,8 +1,8 @@
 use crate::model::{ProtocolConfig, ProtocolType, ProxyNode, VlessConfig};
 use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::uri_common::{
-    append_v2ray_transport_and_tls_params, encode_query_pairs, encode_remarks, extract_remarks,
-    extract_url_host_port, format_host_for_uri, parse_query_map, parse_v2ray_transport_and_tls,
+    append_multiplex_params, append_v2ray_transport_and_tls_params, encode_query_pairs, encode_remarks, extract_remarks,
+    extract_url_host_port, format_host_for_uri, parse_multiplex_params, parse_query_map, parse_v2ray_transport_and_tls,
 };
 use url::Url;
 use uuid::Uuid;
@@ -26,6 +26,7 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
     let params = parse_query_map(&url);
     let (transport, tls) = parse_v2ray_transport_and_tls(&params, false);
     let name = extract_remarks(&url, &server, port);
+    let multiplex = parse_multiplex_params(&params);
 
     let flow = params
         .get("flow")
@@ -64,6 +65,7 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
         dialer_proxy: None,
         preferred_core: None,
         sort_order: 0,
+        multiplex,
     })
 }
 
@@ -98,6 +100,7 @@ pub fn to_uri(node: &ProxyNode) -> ParseResult<String> {
     }
 
     append_v2ray_transport_and_tls_params(&mut pairs, &node.transport, &node.tls, false);
+    append_multiplex_params(&mut pairs, &node.multiplex);
 
     let query = encode_query_pairs(&pairs);
     let user = urlencoding::encode(&vless.uuid);

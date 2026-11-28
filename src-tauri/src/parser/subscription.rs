@@ -128,6 +128,15 @@ fn looks_like_share_link_line(line: &str) -> bool {
         || lower.starts_with("socks://")
         || lower.starts_with("http://")
         || lower.starts_with("https://")
+        || lower.starts_with("awg://")
+        || lower.starts_with("amneziawg://")
+        || lower.starts_with("masque://")
+        || lower.starts_with("trusttunnel://")
+        || lower.starts_with("tailscale://")
+        || lower.starts_with("headscale://")
+        || lower.starts_with("tor://")
+        || lower.starts_with("sudoku://")
+        || lower.starts_with("trojan-go://")
 }
 
 /// Parses multi-line plain share links with fault tolerance

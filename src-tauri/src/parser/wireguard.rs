@@ -1,8 +1,8 @@
-use crate::model::{ProtocolConfig, ProtocolType, ProxyNode, WireGuardConfig};
+use crate::model::{AmneziaWgConfig, ProtocolConfig, ProtocolType, ProxyNode, WireGuardConfig};
 use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::uri_common::{
     encode_query_pairs, encode_remarks, extract_remarks, extract_url_host_port,
-    format_host_for_uri, parse_host_port, parse_query_map,
+    format_host_for_uri, lowercase_keys, parse_host_port, parse_query_map, split_csv, url_secret,
 };
 use url::Url;
 use uuid::Uuid;
@@ -17,6 +17,208 @@ fn parse_reserved_bytes(raw: &str) -> Option<[u8; 3]> {
     } else {
         None
     }
+}
+
+/// AmneziaWG obfuscation parameters (`Jc`, `Jmin`, `Jmax`, `S1`, `S2`, `H1`..`H4`)
+#[derive(Debug, Default, Clone)]
+struct AwgFields {
+    jc: Option<u16>,
+    jmin: Option<u16>,
+    jmax: Option<u16>,
+    s1: Option<u16>,
+    s2: Option<u16>,
+    h1: Option<u32>,
+    h2: Option<u32>,
+    h3: Option<u32>,
+    h4: Option<u32>,
+    /// True once any AmneziaWG-specific key has been seen (even if its value failed to parse)
+    present: bool,
+}
+
+impl AwgFields {
+    /// Records `key` (already lower-cased) if it is an AmneziaWG key; returns whether it was one
+    fn set(&mut self, key: &str, val: &str) -> bool {
+        let val = val.trim();
+        match key {
+            "jc" => self.jc = val.parse().ok(),
+            "jmin" => self.jmin = val.parse().ok(),
+            "jmax" => self.jmax = val.parse().ok(),
+            "s1" => self.s1 = val.parse().ok(),
+            "s2" => self.s2 = val.parse().ok(),
+            "h1" => self.h1 = val.parse().ok(),
+            "h2" => self.h2 = val.parse().ok(),
+            "h3" => self.h3 = val.parse().ok(),
+            "h4" => self.h4 = val.parse().ok(),
+            _ => return false,
+        }
+        self.present = true;
+        true
+    }
+
+    fn into_config(
+        self,
+        private_key: String,
+        public_key: String,
+        preshared_key: Option<String>,
+        local_address: Vec<String>,
+        reserved: Option<[u8; 3]>,
+        mtu: Option<u16>,
+    ) -> AmneziaWgConfig {
+        AmneziaWgConfig {
+            private_key,
+            public_key,
+            preshared_key,
+            local_address,
+            reserved,
+            mtu,
+            jc: self.jc,
+            jmin: self.jmin,
+            jmax: self.jmax,
+            s1: self.s1,
+            s2: self.s2,
+            h1: self.h1,
+            h2: self.h2,
+            h3: self.h3,
+            h4: self.h4,
+        }
+    }
+}
+
+/// Parses an `awg://` / `amneziawg://` share link:
+/// `awg://<privateKey>@host:port?publicKey=..&address=..&mtu=..&reserved=1,2,3&psk=..&jc=..&jmin=..
+/// &jmax=..&s1=..&s2=..&h1=..&h2=..&h3=..&h4=..#name`
+pub fn parse_awg(uri: &str) -> ParseResult<ProxyNode> {
+    let trimmed = uri.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("awg://") && !lower.starts_with("amneziawg://") {
+        return Err(ParseError::UnsupportedScheme(trimmed.to_string()));
+    }
+
+    let url = Url::parse(trimmed).map_err(|e| ParseError::InvalidUri(e.to_string()))?;
+    let (server, port) = extract_url_host_port(&url, Some(51820))?;
+    let params = lowercase_keys(&parse_query_map(&url));
+    let name = extract_remarks(&url, &server, port);
+
+    let private_key = url_secret(&url)
+        .or_else(|| params.get("privatekey").cloned())
+        .or_else(|| params.get("private_key").cloned())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or(ParseError::MissingField("private_key"))?;
+
+    let public_key = params
+        .get("publickey")
+        .or_else(|| params.get("public_key"))
+        .or_else(|| params.get("peer_public_key"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or(ParseError::MissingField("publickey"))?;
+
+    let preshared_key = params
+        .get("psk")
+        .or_else(|| params.get("presharedkey"))
+        .or_else(|| params.get("preshared_key"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let local_address = params
+        .get("address")
+        .or_else(|| params.get("ip"))
+        .map(|a| split_csv(a))
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| vec!["10.0.0.2/32".to_string()]);
+
+    let reserved = params.get("reserved").and_then(|r| parse_reserved_bytes(r));
+    let mtu = params.get("mtu").and_then(|m| m.trim().parse::<u16>().ok());
+
+    let mut awg = AwgFields::default();
+    for (k, v) in &params {
+        awg.set(k, v);
+    }
+
+    Ok(ProxyNode {
+        id: Uuid::new_v4().to_string(),
+        name,
+        server,
+        port,
+        protocol: ProtocolType::AmneziaWg,
+        tls: None,
+        transport: None,
+        settings: ProtocolConfig::AmneziaWg(awg.into_config(
+            private_key,
+            public_key,
+            preshared_key,
+            local_address,
+            reserved,
+            mtu,
+        )),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 0,
+        multiplex: None,
+    })
+}
+
+/// Serializes a `ProxyNode` of type `AmneziaWg` into an `awg://` URI
+pub fn to_uri_awg(node: &ProxyNode) -> ParseResult<String> {
+    let awg = match &node.settings {
+        ProtocolConfig::AmneziaWg(c) => c,
+        _ => {
+            return Err(ParseError::InvalidUri(
+                "node is not an AmneziaWG node".to_string(),
+            ))
+        }
+    };
+
+    let mut pairs: Vec<(&'static str, String)> = Vec::new();
+    pairs.push(("publicKey", awg.public_key.clone()));
+    if let Some(ref psk) = awg.preshared_key {
+        pairs.push(("psk", psk.clone()));
+    }
+    if !awg.local_address.is_empty() {
+        pairs.push(("address", awg.local_address.join(",")));
+    }
+    if let Some(res) = awg.reserved {
+        pairs.push(("reserved", format!("{},{},{}", res[0], res[1], res[2])));
+    }
+    if let Some(v) = awg.mtu {
+        pairs.push(("mtu", v.to_string()));
+    }
+    let u16_params: [(&'static str, Option<u16>); 5] = [
+        ("jc", awg.jc),
+        ("jmin", awg.jmin),
+        ("jmax", awg.jmax),
+        ("s1", awg.s1),
+        ("s2", awg.s2),
+    ];
+    for (k, v) in u16_params {
+        if let Some(v) = v {
+            pairs.push((k, v.to_string()));
+        }
+    }
+    let u32_params: [(&'static str, Option<u32>); 4] = [
+        ("h1", awg.h1),
+        ("h2", awg.h2),
+        ("h3", awg.h3),
+        ("h4", awg.h4),
+    ];
+    for (k, v) in u32_params {
+        if let Some(v) = v {
+            pairs.push((k, v.to_string()));
+        }
+    }
+
+    let query = encode_query_pairs(&pairs);
+    let user = urlencoding::encode(&awg.private_key);
+    let host = format_host_for_uri(&node.server);
+    let remarks = encode_remarks(&node.name);
+    Ok(format!(
+        "awg://{user}@{host}:{}?{query}#{remarks}",
+        node.port
+    ))
 }
 
 /// Parses a `wireguard://` or `wg://` share link (or a WireGuard `.conf` INI block) into a `ProxyNode`
@@ -107,6 +309,7 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
         dialer_proxy: None,
         preferred_core: None,
         sort_order: 0,
+        multiplex: None,
     })
 }
 
@@ -120,6 +323,7 @@ pub fn parse_wg_conf(conf: &str) -> ParseResult<ProxyNode> {
     let mut reserved = None;
     let mut endpoint = String::new();
     let mut name = None;
+    let mut awg = AwgFields::default();
 
     for raw_line in conf.lines() {
         let line = raw_line.trim();
@@ -154,7 +358,9 @@ pub fn parse_wg_conf(conf: &str) -> ParseResult<ProxyNode> {
                 "mtu" => mtu = val.parse::<u16>().ok(),
                 "reserved" => reserved = parse_reserved_bytes(val),
                 "endpoint" => endpoint = val.to_string(),
-                _ => {}
+                other => {
+                    awg.set(other, val);
+                }
             }
         }
     }
@@ -175,6 +381,33 @@ pub fn parse_wg_conf(conf: &str) -> ParseResult<ProxyNode> {
     }
 
     let node_name = name.unwrap_or_else(|| format!("{}:{}", format_host_for_uri(&server), port));
+
+    if awg.present {
+        return Ok(ProxyNode {
+            id: Uuid::new_v4().to_string(),
+            name: node_name,
+            server,
+            port,
+            protocol: ProtocolType::AmneziaWg,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::AmneziaWg(awg.into_config(
+                private_key,
+                public_key,
+                preshared_key,
+                local_address,
+                reserved,
+                mtu,
+            )),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+        });
+    }
 
     Ok(ProxyNode {
         id: Uuid::new_v4().to_string(),
@@ -199,6 +432,7 @@ pub fn parse_wg_conf(conf: &str) -> ParseResult<ProxyNode> {
         dialer_proxy: None,
         preferred_core: None,
         sort_order: 0,
+        multiplex: None,
     })
 }
 

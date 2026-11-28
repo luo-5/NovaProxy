@@ -1,0 +1,108 @@
+{
+  "endpoints": [
+    {
+      "type": "wireguard",
+      "tag": "wg-endpoint",
+      "address": [
+        "10.0.0.2/32",
+        "fd00::2/128"
+      ],
+      "private_key": "EpPrivKeyBase64==",
+      "mtu": 1408,
+      "peers": [
+        {
+          "address": "wg-ep.example.com",
+          "port": 51820,
+          "public_key": "EpPubKeyBase64==",
+          "pre_shared_key": "EpPskBase64==",
+          "allowed_ips": [
+            "0.0.0.0/0"
+          ],
+          "reserved": [
+            1,
+            2,
+            3
+          ]
+        }
+      ]
+    },
+    {
+      "type": "tailscale",
+      "tag": "ts-endpoint",
+      "auth_key": "tskey-auth-xyz",
+      "control_url": "https://hs.example.com",
+      "ephemeral": true,
+      "exit_node": "100.64.0.1",
+      "accept_routes": true
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "vless",
+      "tag": "vless-mux-ech",
+      "server": "v.example.com",
+      "server_port": 443,
+      "uuid": "44444444-5555-6666-7777-888888888888",
+      "tls": {
+        "enabled": true,
+        "server_name": "v.example.com",
+        "fragment": true,
+        "ech": {
+          "enabled": true,
+          "config": [
+            "-----BEGIN ECH CONFIGS-----",
+            "AEn+DQBFKwAgACABWIHU",
+            "-----END ECH CONFIGS-----"
+          ]
+        }
+      },
+      "multiplex": {
+        "enabled": true,
+        "protocol": "h2mux",
+        "max_connections": 4,
+        "min_streams": 2,
+        "padding": true,
+        "brutal": {
+          "enabled": true,
+          "up_mbps": 100,
+          "down_mbps": 200
+        }
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "trojan-ech-string",
+      "server": "t.example.com",
+      "server_port": 443,
+      "password": "trojan-pass",
+      "tls": {
+        "enabled": true,
+        "server_name": "t.example.com",
+        "ech": "AEn+DQBFKwAgACABWIHU"
+      }
+    },
+    {
+      "type": "tor",
+      "tag": "tor-out",
+      "executable_path": "/usr/bin/tor",
+      "extra_args": [
+        "--quiet"
+      ],
+      "torrc": {
+        "ExitNodes": "{us}",
+        "SocksPort": 9050
+      }
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    },
+    {
+      "type": "selector",
+      "tag": "select",
+      "outbounds": [
+        "vless-mux-ech"
+      ]
+    }
+  ]
+}

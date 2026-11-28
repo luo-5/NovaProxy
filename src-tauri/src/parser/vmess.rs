@@ -4,8 +4,10 @@ use crate::model::{
 use crate::parser::base64::{decode_base64_to_string, encode_base64_standard};
 use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::uri_common::{
-    extract_remarks, extract_url_host_port, normalize_host, parse_host_port, parse_query_map,
-    parse_raw_query_map, parse_v2ray_transport_and_tls,
+    append_multiplex_params, append_v2ray_transport_and_tls_params, encode_query_pairs,
+    encode_remarks, extract_remarks, extract_url_host_port, format_host_for_uri, normalize_host,
+    parse_host_port, parse_multiplex_params, parse_query_map, parse_raw_query_map,
+    parse_v2ray_transport_and_tls,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -206,6 +208,7 @@ fn parse_vmess_json(json_str: &str) -> ParseResult<ProxyNode> {
         dialer_proxy: None,
         preferred_core: None,
         sort_order: 0,
+        multiplex: None,
     })
 }
 
@@ -307,6 +310,7 @@ fn parse_shadowrocket_vmess(decoded: &str, query_part: Option<&str>) -> ParseRes
         dialer_proxy: None,
         preferred_core: None,
         sort_order: 0,
+        multiplex: parse_multiplex_params(&params),
     })
 }
 
@@ -357,6 +361,7 @@ fn parse_url_style_vmess(uri: &str) -> ParseResult<ProxyNode> {
         dialer_proxy: None,
         preferred_core: None,
         sort_order: 0,
+        multiplex: parse_multiplex_params(&params),
     })
 }
 
@@ -370,6 +375,31 @@ pub fn to_uri(node: &ProxyNode) -> ParseResult<String> {
             ))
         }
     };
+
+    // The v2rayN base64-JSON format cannot carry multiplex or TLS fragment options, so nodes using
+    // them are serialized in the Xray URL style (`vmess://uuid@host:port?...`) instead.
+    let needs_url_style = node.multiplex.as_ref().is_some_and(|m| m.enabled)
+        || node
+            .tls
+            .as_ref()
+            .is_some_and(|t| t.enabled && t.fragment == Some(true));
+    if needs_url_style {
+        let mut pairs: Vec<(&'static str, String)> = Vec::new();
+        pairs.push(("encryption", vmess.security.clone()));
+        if vmess.alter_id != 0 {
+            pairs.push(("aid", vmess.alter_id.to_string()));
+        }
+        append_v2ray_transport_and_tls_params(&mut pairs, &node.transport, &node.tls, false);
+        append_multiplex_params(&mut pairs, &node.multiplex);
+        let query = encode_query_pairs(&pairs);
+        return Ok(format!(
+            "vmess://{}@{}:{}?{query}#{}",
+            urlencoding::encode(&vmess.uuid),
+            format_host_for_uri(&node.server),
+            node.port,
+            encode_remarks(&node.name)
+        ));
+    }
 
     let mut net = "tcp".to_string();
     let mut header_type = "none".to_string();
