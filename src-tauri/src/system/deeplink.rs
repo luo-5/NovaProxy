@@ -50,54 +50,76 @@ pub enum SingleInstanceOutcome {
     ForwardedToExisting,
 }
 
-/// RAII guard for the primary single-instance lock and local IPC listener.
-pub struct SingleInstanceGuard {
+struct GuardInner {
     #[cfg(target_os = "windows")]
     mutex_handle: isize,
     #[cfg(all(unix, not(target_os = "android")))]
     lock_file: Option<File>,
     #[cfg(all(unix, not(target_os = "android")))]
     lock_path: PathBuf,
-    endpoint_file: PathBuf,
     running: Arc<AtomicBool>,
     listen_port: u16,
 }
 
+/// RAII guard for the primary single-instance lock and local IPC listener.
+pub struct SingleInstanceGuard {
+    inner: parking_lot::Mutex<Option<GuardInner>>,
+    endpoint_file: PathBuf,
+}
+
 impl SingleInstanceGuard {
     pub fn listen_port(&self) -> u16 {
-        self.listen_port
+        self.inner.lock().as_ref().map(|g| g.listen_port).unwrap_or(0)
     }
 
     pub fn shutdown(&self) {
-        self.running.store(false, Ordering::SeqCst);
+        if let Some(guard) = self.inner.lock().as_ref() {
+            guard.running.store(false, Ordering::SeqCst);
+            let _ = TcpStream::connect_timeout(
+                &SocketAddr::from(([127, 0, 0, 1], guard.listen_port)),
+                Duration::from_millis(80),
+            );
+            let _ = std::fs::remove_file(&self.endpoint_file);
+        }
+    }
+
+    /// Shuts down the IPC listener, removes the endpoint file, and releases the OS single-instance lock
+    /// so an elevated child process can take ownership cleanly.
+    pub fn release_lock(&self) {
+        #[allow(unused_mut)]
+        let Some(mut guard) = self.inner.lock().take() else {
+            return;
+        };
+        guard.running.store(false, Ordering::SeqCst);
         let _ = TcpStream::connect_timeout(
-            &SocketAddr::from(([127, 0, 0, 1], self.listen_port)),
+            &SocketAddr::from(([127, 0, 0, 1], guard.listen_port)),
             Duration::from_millis(80),
         );
         let _ = std::fs::remove_file(&self.endpoint_file);
+
+        #[cfg(target_os = "windows")]
+        if guard.mutex_handle != 0 {
+            unsafe {
+                CloseHandle(guard.mutex_handle as *mut std::ffi::c_void);
+            }
+            guard.mutex_handle = 0;
+        }
+
+        #[cfg(all(unix, not(target_os = "android")))]
+        {
+            if let Some(f) = guard.lock_file.take() {
+                unsafe {
+                    libc::flock(f.as_raw_fd(), libc::LOCK_UN);
+                }
+            }
+            let _ = std::fs::remove_file(&guard.lock_path);
+        }
     }
 }
 
 impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
-        self.shutdown();
-
-        #[cfg(target_os = "windows")]
-        if self.mutex_handle != 0 {
-            unsafe {
-                CloseHandle(self.mutex_handle as *mut std::ffi::c_void);
-            }
-        }
-
-        #[cfg(all(unix, not(target_os = "android")))]
-        {
-            if let Some(f) = self.lock_file.take() {
-                unsafe {
-                    libc::flock(f.as_raw_fd(), libc::LOCK_UN);
-                }
-            }
-            let _ = std::fs::remove_file(&self.lock_path);
-        }
+        self.release_lock();
     }
 }
 
@@ -143,6 +165,15 @@ pub fn parse_deep_link(uri: &str) -> Option<DeepLinkAction> {
         subscription_url: u,
         name,
     })
+}
+
+/// Returns true if any CLI argument after `arg[0]` exactly matches `flag`.
+pub fn has_cli_flag<I, S>(args: I, flag: &str) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().skip(1).any(|arg| arg.as_ref() == flag)
 }
 
 /// Extracts the first deep-link CLI argument (`novaproxy://...` or `clash://...`).
@@ -247,6 +278,99 @@ pub fn forward_to_ipc_endpoint(endpoint_file: &Path, deep_link: Option<&str>) ->
 }
 
 /// Acquires a desktop single-instance lock or forwards the invocation to the live primary instance.
+/// When `wait_for_handoff` is true and an existing lock is held, retries up to 20 times (150ms apart)
+/// before forwarding/returning `ForwardedToExisting`.
+pub fn acquire_single_instance_with_retry<F>(
+    app_data_dir: &Path,
+    deep_link: Option<&str>,
+    wait_for_handoff: bool,
+    on_message: F,
+) -> Result<SingleInstanceOutcome, SystemError>
+where
+    F: Fn(Option<String>) + Send + Sync + 'static,
+{
+    let endpoint_file = app_data_dir.join(INSTANCE_IPC_FILENAME);
+    let max_retries = if wait_for_handoff { 20 } else { 0 };
+
+    #[cfg(target_os = "windows")]
+    let mutex_handle: isize = {
+        use super::sysproxy::win32::to_wide;
+        const ERROR_ALREADY_EXISTS: u32 = 183;
+
+        let wide_name = to_wide(INSTANCE_MUTEX_NAME);
+        let mut acquired = 0isize;
+        for attempt in 0..=max_retries {
+            let handle = unsafe { CreateMutexW(null_mut(), 0, wide_name.as_ptr()) };
+            if !handle.is_null() {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_ALREADY_EXISTS {
+                    unsafe {
+                        CloseHandle(handle);
+                    }
+                    if attempt < max_retries {
+                        std::thread::sleep(Duration::from_millis(150));
+                        continue;
+                    }
+                    let _ = forward_to_ipc_endpoint(&endpoint_file, deep_link);
+                    return Ok(SingleInstanceOutcome::ForwardedToExisting);
+                }
+            }
+            acquired = handle as isize;
+            break;
+        }
+        acquired
+    };
+
+    #[cfg(all(unix, not(target_os = "android")))]
+    let (lock_file, lock_path) = {
+        std::fs::create_dir_all(app_data_dir)?;
+        let lp = app_data_dir.join("novaproxy.lock");
+        let mut acquired_file = None;
+        for attempt in 0..=max_retries {
+            let f = std::fs::OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(false)
+                .open(&lp)?;
+            let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc != 0 {
+                drop(f);
+                if attempt < max_retries {
+                    std::thread::sleep(Duration::from_millis(150));
+                    continue;
+                }
+                let _ = forward_to_ipc_endpoint(&endpoint_file, deep_link);
+                return Ok(SingleInstanceOutcome::ForwardedToExisting);
+            }
+            acquired_file = Some(f);
+            break;
+        }
+        (acquired_file, lp)
+    };
+
+    #[cfg(not(any(target_os = "windows", all(unix, not(target_os = "android")))))]
+    let _ = (deep_link, max_retries);
+
+    let running = Arc::new(AtomicBool::new(true));
+    let listen_port = start_ipc_listener(&endpoint_file, running.clone(), on_message)?;
+
+    Ok(SingleInstanceOutcome::Primary(SingleInstanceGuard {
+        inner: parking_lot::Mutex::new(Some(GuardInner {
+            #[cfg(target_os = "windows")]
+            mutex_handle,
+            #[cfg(all(unix, not(target_os = "android")))]
+            lock_file,
+            #[cfg(all(unix, not(target_os = "android")))]
+            lock_path,
+            running,
+            listen_port,
+        })),
+        endpoint_file,
+    }))
+}
+
+/// Acquires a desktop single-instance lock or forwards the invocation to the live primary instance.
 pub fn acquire_single_instance_or_forward<F>(
     app_data_dir: &Path,
     deep_link: Option<&str>,
@@ -255,64 +379,7 @@ pub fn acquire_single_instance_or_forward<F>(
 where
     F: Fn(Option<String>) + Send + Sync + 'static,
 {
-    let endpoint_file = app_data_dir.join(INSTANCE_IPC_FILENAME);
-    let _ = deep_link;
-
-    #[cfg(target_os = "windows")]
-    let mutex_handle: isize = {
-        use super::sysproxy::win32::to_wide;
-        const ERROR_ALREADY_EXISTS: u32 = 183;
-
-        let wide_name = to_wide(INSTANCE_MUTEX_NAME);
-        let handle = unsafe { CreateMutexW(null_mut(), 0, wide_name.as_ptr()) };
-        if !handle.is_null() {
-            let err = unsafe { GetLastError() };
-            if err == ERROR_ALREADY_EXISTS {
-                let forwarded = forward_to_ipc_endpoint(&endpoint_file, deep_link);
-                unsafe {
-                    CloseHandle(handle);
-                }
-                if forwarded {
-                    return Ok(SingleInstanceOutcome::ForwardedToExisting);
-                }
-                return Ok(SingleInstanceOutcome::ForwardedToExisting);
-            }
-        }
-        handle as isize
-    };
-
-    #[cfg(all(unix, not(target_os = "android")))]
-    let (lock_file, lock_path) = {
-        std::fs::create_dir_all(app_data_dir)?;
-        let lp = app_data_dir.join("novaproxy.lock");
-        let f = std::fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&lp)?;
-        let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc != 0 {
-            let _ = forward_to_ipc_endpoint(&endpoint_file, deep_link);
-            return Ok(SingleInstanceOutcome::ForwardedToExisting);
-        }
-        (Some(f), lp)
-    };
-
-    let running = Arc::new(AtomicBool::new(true));
-    let listen_port = start_ipc_listener(&endpoint_file, running.clone(), on_message)?;
-
-    Ok(SingleInstanceOutcome::Primary(SingleInstanceGuard {
-        #[cfg(target_os = "windows")]
-        mutex_handle,
-        #[cfg(all(unix, not(target_os = "android")))]
-        lock_file,
-        #[cfg(all(unix, not(target_os = "android")))]
-        lock_path,
-        endpoint_file,
-        running,
-        listen_port,
-    }))
+    acquire_single_instance_with_retry(app_data_dir, deep_link, false, on_message)
 }
 
 #[cfg(target_os = "linux")]
@@ -693,6 +760,51 @@ mod tests {
         );
 
         running.store(false, Ordering::SeqCst);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_has_cli_flag() {
+        let args = vec![
+            "novaproxy.exe",
+            "--elevated",
+            "--minimized",
+            "novaproxy://install-config?url=https://example.com",
+        ];
+        assert!(has_cli_flag(&args, "--elevated"));
+        assert!(has_cli_flag(&args, "--minimized"));
+        assert!(!has_cli_flag(&args, "--elevate"));
+        assert!(!has_cli_flag(&args, "novaproxy.exe"));
+
+        let arg0_only = vec!["--elevated", "--other"];
+        assert!(!has_cli_flag(&arg0_only, "--elevated"));
+        assert!(has_cli_flag(&arg0_only, "--other"));
+    }
+
+    #[test]
+    fn test_release_lock_allows_reacquire() {
+        let dir = std::env::temp_dir().join(format!(
+            "novaproxy_release_lock_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let outcome1 = acquire_single_instance_or_forward(&dir, None, |_| {})
+            .expect("first single-instance acquire");
+        let guard1 = match outcome1 {
+            SingleInstanceOutcome::Primary(g) => g,
+            SingleInstanceOutcome::ForwardedToExisting => {
+                panic!("expected primary outcome for first acquire")
+            }
+        };
+        assert!(guard1.listen_port() > 0);
+
+        guard1.release_lock();
+        assert_eq!(guard1.listen_port(), 0);
+
+        let outcome2 = acquire_single_instance_or_forward(&dir, None, |_| {})
+            .expect("second single-instance acquire after release_lock");
+        assert!(matches!(outcome2, SingleInstanceOutcome::Primary(_)));
+        drop(outcome2);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

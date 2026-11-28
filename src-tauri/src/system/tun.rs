@@ -69,13 +69,25 @@ pub struct WintunStatus {
 
 /// Inspects OS privilege / TUN driver readiness for the active platform.
 pub fn check_wintun_status(cores_dir: &Path) -> WintunStatus {
+    check_wintun_status_with_dirs(cores_dir, None)
+}
+
+/// Inspects OS privilege / TUN driver readiness across both `override_cores_dir` and `bundled_cores_dir`.
+pub fn check_wintun_status_with_dirs(
+    bundled_cores_dir: &Path,
+    override_cores_dir: Option<&Path>,
+) -> WintunStatus {
     let elevated = is_elevated();
     let service_state = query_service_state().unwrap_or(ServiceState::NotInstalled);
 
     #[cfg(target_os = "windows")]
     {
         let can_privilege = elevated || service_state == ServiceState::Running;
-        let mut candidates = vec![cores_dir.join("wintun.dll")];
+        let mut candidates = Vec::new();
+        if let Some(override_dir) = override_cores_dir {
+            candidates.push(override_dir.join("wintun.dll"));
+        }
+        candidates.push(bundled_cores_dir.join("wintun.dll"));
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 candidates.push(dir.join("wintun.dll"));
@@ -114,10 +126,14 @@ pub fn check_wintun_status(cores_dir: &Path) -> WintunStatus {
     {
         let tun_dev = Path::new("/dev/net/tun");
         let wintun_present = tun_dev.exists();
+        let has_cap_in_dir = |dir: &Path| {
+            linux_binary_has_cap_net_admin(&dir.join("sing-box"))
+                || linux_binary_has_cap_net_admin(&dir.join("mihomo"))
+        };
         let can_privilege = elevated
             || service_state == ServiceState::Running
-            || linux_binary_has_cap_net_admin(&cores_dir.join("sing-box"))
-            || linux_binary_has_cap_net_admin(&cores_dir.join("mihomo"));
+            || override_cores_dir.map_or(false, has_cap_in_dir)
+            || has_cap_in_dir(bundled_cores_dir);
         let ready = wintun_present && can_privilege;
         let message = if !wintun_present {
             "/dev/net/tun kernel device not found (modprobe tun)".to_string()
@@ -139,7 +155,7 @@ pub fn check_wintun_status(cores_dir: &Path) -> WintunStatus {
 
     #[cfg(target_os = "macos")]
     {
-        let _ = cores_dir;
+        let _ = (bundled_cores_dir, override_cores_dir);
         let can_privilege = elevated || service_state == ServiceState::Running;
         let message = if can_privilege {
             "macOS utun prerequisites satisfied".to_string()
@@ -158,7 +174,7 @@ pub fn check_wintun_status(cores_dir: &Path) -> WintunStatus {
 
     #[cfg(target_os = "android")]
     {
-        let _ = (cores_dir, elevated);
+        let _ = (bundled_cores_dir, override_cores_dir, elevated);
         WintunStatus {
             elevated: true,
             wintun_present: true,
@@ -178,7 +194,7 @@ pub fn check_wintun_status(cores_dir: &Path) -> WintunStatus {
         target_os = "android"
     )))]
     {
-        let _ = cores_dir;
+        let _ = (bundled_cores_dir, override_cores_dir);
         WintunStatus {
             elevated,
             wintun_present: false,
@@ -262,5 +278,32 @@ mod tests {
             .unwrap_or("")
             .ends_with("wintun.dll"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_check_wintun_status_with_dirs_override() {
+        let base = std::env::temp_dir().join("novaproxy_test_wintun_dirs");
+        let bundled = base.join("bundled");
+        let override_dir = base.join("override");
+        let _ = std::fs::create_dir_all(&bundled);
+        let _ = std::fs::create_dir_all(&override_dir);
+
+        #[cfg(target_os = "windows")]
+        {
+            std::fs::write(override_dir.join("wintun.dll"), b"override").unwrap();
+            std::fs::write(bundled.join("wintun.dll"), b"bundled").unwrap();
+            let status = check_wintun_status_with_dirs(&bundled, Some(&override_dir));
+            assert!(status.wintun_present);
+            let expected = override_dir.join("wintun.dll").to_string_lossy().to_string();
+            assert_eq!(status.wintun_path.as_deref(), Some(expected.as_str()));
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let status = check_wintun_status_with_dirs(&bundled, Some(&override_dir));
+            assert!(!status.message.is_empty());
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
