@@ -9,6 +9,7 @@ import {
   Trash2,
   Calendar,
   HardDrive,
+  FileUp,
 } from "lucide-react";
 import {
   getAppSettings,
@@ -17,6 +18,7 @@ import {
   deleteSubscription,
   refreshSubscription,
   importClipboardNodes,
+  importConfigContent,
   scanScreenQr,
   upsertSubscription,
   type Subscription,
@@ -36,6 +38,7 @@ export const Subscriptions: React.FC = () => {
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const fetchSubs = async () => {
     try {
@@ -175,6 +178,31 @@ export const Subscriptions: React.FC = () => {
     }
   };
 
+  // Import from local file(s)
+  const handleLocalFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    if (files.length === 0) return;
+    let totalNodes = 0;
+    let importedFiles = 0;
+    try {
+      for (const file of files) {
+        const text = await file.text();
+        const res = await importConfigContent(file.name, text);
+        totalNodes += res.report.nodes.length;
+        importedFiles += 1;
+      }
+      if (importedFiles > 0) {
+        window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
+        window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
+        await fetchSubs();
+        showToast(t("subscriptions.importSuccess", { count: totalNodes }));
+      }
+    } catch (err) {
+      showToast(t("subscriptions.importFailed", { err: String(err) }));
+    }
+  };
+
   // Toggle subscription enabled
   const handleToggleSubEnabled = async (sub: Subscription) => {
     try {
@@ -205,6 +233,23 @@ export const Subscriptions: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".yaml,.yml,.json,.conf,.txt"
+            multiple
+            onChange={handleLocalFileChange}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-secondary text-secondary-foreground text-xs font-medium rounded-xl hover:bg-secondary/80 transition-colors"
+          >
+            <FileUp className="w-3.5 h-3.5" />
+            <span>{t("subscriptions.importLocalFile")}</span>
+          </button>
+
           <button
             onClick={handleImportClipboard}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-secondary text-secondary-foreground text-xs font-medium rounded-xl hover:bg-secondary/80 transition-colors"
@@ -268,6 +313,8 @@ export const Subscriptions: React.FC = () => {
             const expireDate = sub.expire
               ? new Date(sub.expire * 1000).toLocaleDateString()
               : null;
+            const isLocalFile = sub.url.startsWith("local://");
+            const displayUrl = isLocalFile ? sub.url.replace(/^local:\/\//, "") : sub.url;
 
             return (
               <div
@@ -280,11 +327,18 @@ export const Subscriptions: React.FC = () => {
                       <Rss className="w-5 h-5" />
                     </div>
                     <div className="min-w-0">
-                      <h4 className="font-semibold text-sm truncate" title={sub.name}>
-                        {sub.name}
-                      </h4>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <h4 className="font-semibold text-sm truncate" title={sub.name}>
+                          {sub.name}
+                        </h4>
+                        {isLocalFile && (
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/10 text-sky-400 border border-sky-500/20 font-medium shrink-0">
+                            {t("subscriptions.localFileBadge")}
+                          </span>
+                        )}
+                      </div>
                       <p className="text-[11px] text-muted-foreground font-mono truncate max-w-[220px]">
-                        {sub.url}
+                        {displayUrl}
                       </p>
                     </div>
                   </div>
@@ -352,8 +406,14 @@ export const Subscriptions: React.FC = () => {
                   <div className="flex items-center gap-1">
                     <button
                       disabled={isUpdating}
-                      onClick={() => handleRefreshSub(sub.id)}
-                      title="Update Subscription"
+                      onClick={() => {
+                        if (isLocalFile) {
+                          fileInputRef.current?.click();
+                        } else {
+                          void handleRefreshSub(sub.id);
+                        }
+                      }}
+                      title={isLocalFile ? t("subscriptions.importLocalFile") : "Update Subscription"}
                       className="p-1.5 rounded-lg bg-secondary/60 hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${isUpdating ? "animate-spin text-primary" : ""}`} />

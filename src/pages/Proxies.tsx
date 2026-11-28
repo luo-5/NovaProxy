@@ -14,6 +14,7 @@ import {
   Square,
   Layers,
   Pencil,
+  FileUp,
 } from "lucide-react";
 import { useAppStore } from "../stores/appStore";
 import {
@@ -25,6 +26,7 @@ import {
   testNodeLatency,
   testAllNodesLatency,
   exportNodeLink,
+  importConfigContent,
   type LatencyTestMode,
   type NodeGroup,
   type ProxyNode,
@@ -64,6 +66,7 @@ export const Proxies: React.FC = () => {
   const [qrNode, setQrNode] = useState<ProxyNode | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Virtual Scroll State
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -92,12 +95,14 @@ export const Proxies: React.FC = () => {
 
   useEffect(() => {
     fetchAll();
-    const onSubsUpdated = () => {
+    const onUpdated = () => {
       fetchAll();
     };
-    window.addEventListener("novaproxy:subscriptions-updated", onSubsUpdated);
+    window.addEventListener("novaproxy:subscriptions-updated", onUpdated);
+    window.addEventListener("novaproxy:nodes-updated", onUpdated);
     return () => {
-      window.removeEventListener("novaproxy:subscriptions-updated", onSubsUpdated);
+      window.removeEventListener("novaproxy:subscriptions-updated", onUpdated);
+      window.removeEventListener("novaproxy:nodes-updated", onUpdated);
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
@@ -128,6 +133,30 @@ export const Proxies: React.FC = () => {
       setToastMsg(null);
       toastTimerRef.current = null;
     }, 2500);
+  };
+
+  const handleLocalFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    if (files.length === 0) return;
+    let totalNodes = 0;
+    let importedFiles = 0;
+    try {
+      for (const file of files) {
+        const text = await file.text();
+        const res = await importConfigContent(file.name, text);
+        totalNodes += res.report.nodes.length;
+        importedFiles += 1;
+      }
+      if (importedFiles > 0) {
+        window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
+        window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
+        await fetchAll();
+        showToast(t("subscriptions.importSuccess", { count: totalNodes }));
+      }
+    } catch (err) {
+      showToast(t("subscriptions.importFailed", { err: String(err) }));
+    }
   };
 
   // Select active node
@@ -427,6 +456,23 @@ export const Proxies: React.FC = () => {
           >
             <Zap className={`w-3.5 h-3.5 text-amber-500 ${testingAll ? "animate-spin" : ""}`} />
             <span>{testingAll ? t("proxies.testing") : t("proxies.testAll")}</span>
+          </button>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".yaml,.yml,.json,.conf,.txt"
+            multiple
+            onChange={handleLocalFileChange}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-secondary text-secondary-foreground text-xs font-medium rounded-xl hover:bg-secondary/80 transition-colors"
+          >
+            <FileUp className="w-3.5 h-3.5" />
+            <span>{t("subscriptions.importLocalFile")}</span>
           </button>
 
           <button

@@ -1,5 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { FileUp, AlertTriangle } from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
 import { Dashboard } from "./pages/Dashboard";
 import { Proxies } from "./pages/Proxies";
@@ -12,21 +14,240 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useAppStore } from "./stores/appStore";
 import {
   getPlatformInfo,
+  importConfigContent,
+  importConfigFile,
   logFrontendEvent,
   onDeepLinkImport,
   refreshSubscription,
 } from "./lib/ipc";
 
+const SUPPORTED_CONFIG_EXTS = [".yaml", ".yml", ".json", ".conf", ".txt"];
+
+function isSupportedConfigFile(name: string): boolean {
+  const lower = name.toLowerCase();
+  return SUPPORTED_CONFIG_EXTS.some((ext) => lower.endsWith(ext));
+}
+
+function getFileBasename(path: string): string {
+  const parts = path.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
+
+interface DropToastState {
+  kind: "success" | "warn";
+  message: string;
+}
+
 export const App: React.FC = () => {
   const { t } = useTranslation();
   const { currentTab, setCurrentTab, setPlatformInfo } = useAppStore();
   const [deepLinkNotice, setDeepLinkNotice] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState<boolean>(false);
+  const [dropToast, setDropToast] = useState<DropToastState | null>(null);
+  const dropToastTimerRef = useRef<number | null>(null);
+
+  const showDropToast = useCallback((toast: DropToastState) => {
+    setDropToast(toast);
+    if (dropToastTimerRef.current !== null) {
+      window.clearTimeout(dropToastTimerRef.current);
+    }
+    dropToastTimerRef.current = window.setTimeout(() => {
+      setDropToast(null);
+      dropToastTimerRef.current = null;
+    }, 6000);
+  }, []);
+
+  const handleImportPaths = useCallback(
+    async (paths: string[]) => {
+      const supported = paths.filter(isSupportedConfigFile);
+      const unsupportedCount = paths.length - supported.length;
+      if (supported.length === 0) {
+        if (paths.length > 0) {
+          showDropToast({
+            kind: "warn",
+            message: t("common.dropUnsupported", {
+              formats: SUPPORTED_CONFIG_EXTS.join(", "),
+              defaultValue: `Unsupported file format. Supported: ${SUPPORTED_CONFIG_EXTS.join(", ")}`,
+            }),
+          });
+        }
+        return;
+      }
+
+      let totalNodes = 0;
+      let totalGroups = 0;
+      const importedNames: string[] = [];
+      const errors: string[] = [];
+
+      for (const filePath of supported) {
+        const fileName = getFileBasename(filePath);
+        try {
+          const res = await importConfigFile(filePath);
+          totalNodes += res.report.nodes.length;
+          totalGroups += res.report.groups.length;
+          importedNames.push(fileName);
+        } catch (err) {
+          errors.push(`${fileName}: ${String(err)}`);
+          void logFrontendEvent("warn", "drag-drop", `Import ${fileName} failed: ${String(err)}`);
+        }
+      }
+
+      if (importedNames.length > 0) {
+        window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
+        window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
+        const summary = t("common.dropImportSuccess", {
+          file: importedNames.join(", "),
+          nodes: totalNodes,
+          groups: totalGroups,
+          defaultValue: `Imported ${importedNames.join(", ")}: ${totalNodes} nodes, ${totalGroups} groups`,
+        });
+        const extra =
+          unsupportedCount > 0
+            ? ` (${t("common.dropIgnoredUnsupported", {
+                count: unsupportedCount,
+                defaultValue: `${unsupportedCount} unsupported skipped`,
+              })})`
+            : "";
+        showDropToast({ kind: "success", message: `${summary}${extra}` });
+      } else if (errors.length > 0) {
+        showDropToast({ kind: "warn", message: errors[0] });
+      }
+    },
+    [showDropToast, t]
+  );
+
+  const handleImportFiles = useCallback(
+    async (files: File[]) => {
+      const supported = files.filter((f) => isSupportedConfigFile(f.name));
+      const unsupportedCount = files.length - supported.length;
+      if (supported.length === 0) {
+        if (files.length > 0) {
+          showDropToast({
+            kind: "warn",
+            message: t("common.dropUnsupported", {
+              formats: SUPPORTED_CONFIG_EXTS.join(", "),
+              defaultValue: `Unsupported file format. Supported: ${SUPPORTED_CONFIG_EXTS.join(", ")}`,
+            }),
+          });
+        }
+        return;
+      }
+
+      let totalNodes = 0;
+      let totalGroups = 0;
+      const importedNames: string[] = [];
+      const errors: string[] = [];
+
+      for (const file of supported) {
+        try {
+          const content = await file.text();
+          const res = await importConfigContent(file.name, content);
+          totalNodes += res.report.nodes.length;
+          totalGroups += res.report.groups.length;
+          importedNames.push(file.name);
+        } catch (err) {
+          errors.push(`${file.name}: ${String(err)}`);
+          void logFrontendEvent("warn", "drag-drop", `Import ${file.name} failed: ${String(err)}`);
+        }
+      }
+
+      if (importedNames.length > 0) {
+        window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
+        window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
+        const summary = t("common.dropImportSuccess", {
+          file: importedNames.join(", "),
+          nodes: totalNodes,
+          groups: totalGroups,
+          defaultValue: `Imported ${importedNames.join(", ")}: ${totalNodes} nodes, ${totalGroups} groups`,
+        });
+        const extra =
+          unsupportedCount > 0
+            ? ` (${t("common.dropIgnoredUnsupported", {
+                count: unsupportedCount,
+                defaultValue: `${unsupportedCount} unsupported skipped`,
+              })})`
+            : "";
+        showDropToast({ kind: "success", message: `${summary}${extra}` });
+      } else if (errors.length > 0) {
+        showDropToast({ kind: "warn", message: errors[0] });
+      }
+    },
+    [showDropToast, t]
+  );
 
   useEffect(() => {
     getPlatformInfo()
       .then(setPlatformInfo)
       .catch(() => undefined);
   }, [setPlatformInfo]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlistenDragDrop: (() => void) | undefined;
+
+    try {
+      const webview = getCurrentWebview();
+      webview
+        .onDragDropEvent((event) => {
+          if (disposed) return;
+          const payload = event.payload;
+          if (payload.type === "enter" || payload.type === "over") {
+            setIsDragging(true);
+          } else if (payload.type === "leave") {
+            setIsDragging(false);
+          } else if (payload.type === "drop") {
+            setIsDragging(false);
+            if ("paths" in payload && Array.isArray(payload.paths)) {
+              void handleImportPaths(payload.paths);
+            }
+          }
+        })
+        .then((fn) => {
+          if (disposed) fn();
+          else unlistenDragDrop = fn;
+        })
+        .catch(() => undefined);
+    } catch {
+      // Non-Tauri environment fallback uses HTML5 drag events below
+    }
+
+    const onDragOver = (e: DragEvent) => {
+      if (e.dataTransfer?.types?.includes("Files")) {
+        e.preventDefault();
+        setIsDragging(true);
+      }
+    };
+    const onDragLeave = (e: DragEvent) => {
+      if (e.relatedTarget === null) {
+        setIsDragging(false);
+      }
+    };
+    const onDrop = (e: DragEvent) => {
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      if (files.length > 0) {
+        e.preventDefault();
+        setIsDragging(false);
+        void handleImportFiles(files);
+      } else {
+        setIsDragging(false);
+      }
+    };
+
+    window.addEventListener("dragover", onDragOver);
+    window.addEventListener("dragleave", onDragLeave);
+    window.addEventListener("drop", onDrop);
+
+    return () => {
+      disposed = true;
+      if (unlistenDragDrop) unlistenDragDrop();
+      window.removeEventListener("dragover", onDragOver);
+      window.removeEventListener("dragleave", onDragLeave);
+      window.removeEventListener("drop", onDrop);
+      if (dropToastTimerRef.current !== null) {
+        window.clearTimeout(dropToastTimerRef.current);
+      }
+    };
+  }, [handleImportFiles, handleImportPaths]);
 
   useEffect(() => {
     let disposed = false;
@@ -87,6 +308,37 @@ export const App: React.FC = () => {
               </button>
             </div>
           )}
+          {dropToast && (
+            <div
+              className={`fixed top-4 right-4 z-50 flex items-center gap-3 px-4 py-2.5 rounded-xl border text-xs font-medium shadow-xl backdrop-blur-md max-w-md ${
+                dropToast.kind === "success"
+                  ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
+                  : "bg-amber-500/15 border-amber-500/30 text-amber-400"
+              }`}
+            >
+              {dropToast.kind === "warn" && <AlertTriangle className="w-4 h-4 shrink-0" />}
+              <span className="break-words">{dropToast.message}</span>
+              {dropToast.kind === "success" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCurrentTab("proxies");
+                    setDropToast(null);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 font-semibold shrink-0 transition-colors"
+                >
+                  {t("common.viewProxies")}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setDropToast(null)}
+                className="opacity-70 hover:opacity-100 px-1 shrink-0"
+              >
+                ×
+              </button>
+            </div>
+          )}
           {currentTab === "dashboard" && <Dashboard />}
           {currentTab === "proxies" && <Proxies />}
           {currentTab === "subscriptions" && <Subscriptions />}
@@ -95,6 +347,24 @@ export const App: React.FC = () => {
           {currentTab === "logs" && <Logs />}
           {currentTab === "settings" && <Settings />}
         </main>
+
+        {isDragging && (
+          <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-md flex items-center justify-center p-6 pointer-events-none">
+            <div className="border-2 border-dashed border-primary/60 bg-card/90 rounded-3xl px-10 py-12 text-center shadow-2xl max-w-md w-full space-y-3">
+              <div className="w-14 h-14 rounded-2xl bg-primary/15 text-primary flex items-center justify-center mx-auto">
+                <FileUp className="w-7 h-7" />
+              </div>
+              <h3 className="text-base font-bold text-foreground">
+                {t("common.dropOverlayTitle")}
+              </h3>
+              <p className="text-xs text-muted-foreground">
+                {t("common.dropOverlayFormats", {
+                  formats: SUPPORTED_CONFIG_EXTS.join("  ·  "),
+                })}
+              </p>
+            </div>
+          </div>
+        )}
       </div>
     </ErrorBoundary>
   );

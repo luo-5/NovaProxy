@@ -8,7 +8,6 @@ import {
   Activity,
   Terminal,
   Settings as SettingsIcon,
-  ShieldCheck,
 } from "lucide-react";
 import { useAppStore, NavTab } from "../stores/appStore";
 import { getAppVersion } from "../lib/ipc";
@@ -16,7 +15,7 @@ import { getAppVersion } from "../lib/ipc";
 export const Sidebar: React.FC = () => {
   const { t } = useTranslation();
   const { currentTab, setCurrentTab, isConnected, appSettings, platformInfo } = useAppStore();
-  const [appVersion, setAppVersion] = useState<string>("0.0.2");
+  const [appVersion, setAppVersion] = useState<string>("0.0.3");
 
   useEffect(() => {
     getAppVersion()
@@ -67,13 +66,22 @@ export const Sidebar: React.FC = () => {
       <aside className="hidden md:flex w-56 bg-card border-r border-border flex-col justify-between p-3 select-none shrink-0">
         <div>
           <div className="flex items-center gap-2.5 px-3 py-4 mb-2">
-            <div className="w-8 h-8 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary font-bold shadow-sm">
-              <ShieldCheck className="w-5 h-5 text-primary" />
-            </div>
-            <div>
-              <h1 className="font-bold text-sm leading-none text-foreground tracking-wide">
-                NovaProxy
-              </h1>
+            <img
+              src="/logo.svg"
+              alt="NovaProxy"
+              className="w-8 h-8 rounded-xl shadow-sm shrink-0"
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h1 className="font-bold text-sm leading-none text-foreground tracking-wide">
+                  NovaProxy
+                </h1>
+                {platformInfo?.is_debug_build && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-400 text-[9px] font-bold uppercase tracking-wider leading-none">
+                    DEBUG
+                  </span>
+                )}
+              </div>
               <span className="text-[11px] text-muted-foreground">
                 v{appVersion} {platformInfo ? `· ${platformInfo.os}` : "Multi-Core"}
               </span>

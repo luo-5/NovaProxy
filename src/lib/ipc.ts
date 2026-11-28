@@ -1,7 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AppReleaseCheckResult,
   AppSettings,
+  ComponentsHealth,
   CoreBinaryStatus,
   CoreLogEntry,
   CoreStartRequest,
@@ -12,6 +14,7 @@ import type {
   DiagnosticBundleResult,
   DnsSettings,
   LatencyTestMode,
+  LocalConfigImportResult,
   LogFileInfo,
   LogLevel,
   NodeGroup,
@@ -31,8 +34,10 @@ import type {
 export type {
   AmneziaWgConfig,
   AnyTlsConfig,
+  AppReleaseCheckResult,
   AppSettings,
   CapabilityRule,
+  ComponentsHealth,
   CoreBinaryStatus,
   CoreCapabilities,
   CoreLifecycleState,
@@ -56,6 +61,7 @@ export type {
   InsightSeverity,
   LatencyRecord,
   LatencyTestMode,
+  LocalConfigImportResult,
   LogFileInfo,
   LogLevel,
   LogStream,
@@ -309,8 +315,14 @@ export async function isProcessElevated(): Promise<boolean> {
   return await invoke<boolean>("is_process_elevated");
 }
 
-export async function requestAdminRelaunch(): Promise<void> {
-  return await invoke<void>("request_admin_relaunch");
+export async function requestAdminRelaunch(
+  enableTun?: boolean,
+  autoConnect?: boolean
+): Promise<void> {
+  return await invoke<void>("request_admin_relaunch", {
+    enableTun,
+    autoConnect,
+  });
 }
 
 export async function getAutostartStatus(): Promise<boolean> {
@@ -511,6 +523,46 @@ export async function installCoreUpdate(
     useProxy,
     expectedSha256,
   });
+}
+
+export async function getComponentsHealth(): Promise<ComponentsHealth> {
+  return await invoke<ComponentsHealth>("get_components_health");
+}
+
+export async function installWintunDriver(
+  useProxy?: boolean
+): Promise<WintunStatus> {
+  return await invoke<WintunStatus>("install_wintun_driver", { useProxy });
+}
+
+export async function checkAppUpdate(
+  useProxy?: boolean
+): Promise<AppReleaseCheckResult> {
+  return await invoke<AppReleaseCheckResult>("check_app_update", { useProxy });
+}
+
+export async function importConfigFile(
+  path: string
+): Promise<LocalConfigImportResult> {
+  return await invoke<LocalConfigImportResult>("import_config_file", { path });
+}
+
+export async function importConfigContent(
+  fileName: string,
+  content: string
+): Promise<LocalConfigImportResult> {
+  return await invoke<LocalConfigImportResult>("import_config_content", {
+    fileName,
+    content,
+  });
+}
+
+export async function openLogDirectory(): Promise<string> {
+  return await invoke<string>("open_log_directory");
+}
+
+export async function getEffectiveRuntimeConfig(): Promise<string> {
+  return await invoke<string>("get_effective_runtime_config");
 }
 
 export function onDeepLinkImport(

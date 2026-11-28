@@ -33,6 +33,7 @@ import {
   checkCoreUpdate,
   installCoreUpdate,
   checkWintunStatus,
+  installWintunDriver,
   grantTunCapabilities,
   getServiceStatus,
   getUrlSchemeStatus,
@@ -50,7 +51,7 @@ export const Settings: React.FC = () => {
   const { t, i18n } = useTranslation();
   const { theme, setTheme, appSettings, setAppSettings, platformInfo } = useAppStore();
 
-  const [version, setVersion] = useState<string>("0.0.2");
+  const [version, setVersion] = useState<string>("0.0.3");
   const [autostart, setAutostart] = useState<boolean>(false);
   const [isElevated, setIsElevated] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -70,6 +71,8 @@ export const Settings: React.FC = () => {
   const [installingCore, setInstallingCore] = useState<CoreType | null>(null);
   const [updateViaProxy, setUpdateViaProxy] = useState<boolean>(true);
   const [wintunStatus, setWintunStatus] = useState<WintunStatus | null>(null);
+  const [installingWintun, setInstallingWintun] = useState<boolean>(false);
+  const [checkingAllCores, setCheckingAllCores] = useState<boolean>(false);
   const [grantingSetcap, setGrantingSetcap] = useState<boolean>(false);
   const [serviceState, setServiceState] = useState<ServiceState>("not_installed");
   const [urlSchemeStatus, setUrlSchemeStatus] = useState<UrlSchemeStatus | null>(null);
@@ -90,7 +93,7 @@ export const Settings: React.FC = () => {
   useEffect(() => {
     getAppVersion()
       .then((ver) => setVersion(ver))
-      .catch(() => setVersion("0.0.2"));
+      .catch(() => setVersion("0.0.3"));
 
     getAutostartStatus()
       .then(setAutostart)
@@ -229,6 +232,47 @@ export const Settings: React.FC = () => {
       showToast(String(err));
     } finally {
       setInstallingCore(null);
+    }
+  };
+
+  const handleCheckAllCores = async () => {
+    if (checkingAllCores || checkingCore || installingCore || coreStatuses.length === 0) return;
+    setCheckingAllCores(true);
+    let updatesFound = 0;
+    let failedCount = 0;
+    try {
+      for (const cs of coreStatuses) {
+        try {
+          const res = await checkCoreUpdate(cs.core, updateViaProxy);
+          setUpdateChecks((prev) => ({ ...prev, [cs.core]: res }));
+          if (res.has_update) updatesFound += 1;
+        } catch {
+          failedCount += 1;
+        }
+      }
+      showToast(
+        t("settings.checkAllComplete", {
+          updates: updatesFound,
+          failed: failedCount,
+        })
+      );
+    } finally {
+      setCheckingAllCores(false);
+    }
+  };
+
+  const handleInstallWintun = async () => {
+    if (installingWintun) return;
+    setInstallingWintun(true);
+    try {
+      const status = await installWintunDriver(updateViaProxy);
+      setWintunStatus(status);
+      showToast(status.message || t("common.success"));
+      await refreshSystemReadiness();
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setInstallingWintun(false);
     }
   };
 
@@ -448,7 +492,9 @@ export const Settings: React.FC = () => {
 
               {!isElevated && (
                 <button
-                  onClick={() => requestAdminRelaunch().catch(() => {})}
+                  onClick={() =>
+                    requestAdminRelaunch().catch((err) => showToast(String(err)))
+                  }
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 text-xs font-medium transition-colors"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
@@ -490,6 +536,23 @@ export const Settings: React.FC = () => {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {(!platformInfo || platformInfo.os === "windows") &&
+                  wintunStatus &&
+                  !wintunStatus.wintun_present && (
+                    <button
+                      type="button"
+                      disabled={installingWintun}
+                      onClick={handleInstallWintun}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-medium transition-colors disabled:opacity-50"
+                    >
+                      <Download className={`w-3.5 h-3.5 ${installingWintun ? "animate-bounce" : ""}`} />
+                      <span>
+                        {installingWintun
+                          ? t("settings.downloadingWintun")
+                          : t("settings.downloadWintun")}
+                      </span>
+                    </button>
+                  )}
                 {(platformInfo?.supports_linux_setcap || platformInfo?.os === "linux") &&
                   !wintunStatus?.ready && (
                     <button
@@ -563,15 +626,26 @@ export const Settings: React.FC = () => {
           </h3>
 
           {(platformInfo?.supports_core_update ?? true) && (
-            <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={updateViaProxy}
-                onChange={(e) => setUpdateViaProxy(e.target.checked)}
-                className="rounded border-border text-primary focus:ring-0"
-              />
-              <span>{t("settings.updateViaProxy")}</span>
-            </label>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={updateViaProxy}
+                  onChange={(e) => setUpdateViaProxy(e.target.checked)}
+                  className="rounded border-border text-primary focus:ring-0"
+                />
+                <span>{t("settings.updateViaProxy")}</span>
+              </label>
+              <button
+                type="button"
+                disabled={Boolean(checkingAllCores || checkingCore || installingCore || coreStatuses.length === 0)}
+                onClick={handleCheckAllCores}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingAllCores ? "animate-spin" : ""}`} />
+                <span>{t("settings.checkAllUpdates")}</span>
+              </button>
+            </div>
           )}
         </div>
 
@@ -604,6 +678,15 @@ export const Settings: React.FC = () => {
                     >
                       {cs.installed ? t("settings.installed") : t("settings.missing")}
                     </span>
+                    {cs.installed && cs.source && (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-secondary font-medium text-muted-foreground">
+                        {cs.source === "bundled"
+                          ? t("settings.coreSourceBundled")
+                          : cs.source === "user"
+                          ? t("settings.coreSourceUser")
+                          : cs.source}
+                      </span>
+                    )}
                     <span className="font-mono text-[11px] text-foreground">
                       {cs.installed_version ?? cs.lock_version ?? "unknown"}
                     </span>
@@ -634,7 +717,7 @@ export const Settings: React.FC = () => {
 
                   <button
                     type="button"
-                    disabled={Boolean(checkingCore || installingCore)}
+                    disabled={Boolean(checkingAllCores || checkingCore || installingCore)}
                     onClick={() => handleCheckCoreUpdate(cs.core)}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors disabled:opacity-50"
                   >
@@ -642,16 +725,28 @@ export const Settings: React.FC = () => {
                     <span>{t("settings.checkUpdate")}</span>
                   </button>
 
-                  {checkRes?.has_update && (
+                  {!cs.installed ? (
                     <button
                       type="button"
-                      disabled={Boolean(checkingCore || installingCore)}
+                      disabled={Boolean(checkingAllCores || checkingCore || installingCore)}
                       onClick={() => handleInstallCoreUpdate(cs.core)}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-medium transition-colors disabled:opacity-50"
                     >
                       <Download className={`w-3.5 h-3.5 ${isInstalling ? "animate-bounce" : ""}`} />
-                      <span>{t("settings.installUpdate")}</span>
+                      <span>{t("settings.downloadNow")}</span>
                     </button>
+                  ) : (
+                    checkRes?.has_update && (
+                      <button
+                        type="button"
+                        disabled={Boolean(checkingAllCores || checkingCore || installingCore)}
+                        onClick={() => handleInstallCoreUpdate(cs.core)}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-medium transition-colors disabled:opacity-50"
+                      >
+                        <Download className={`w-3.5 h-3.5 ${isInstalling ? "animate-bounce" : ""}`} />
+                        <span>{t("settings.installUpdate")}</span>
+                      </button>
+                    )
                   )}
                 </div>
               </div>
