@@ -507,3 +507,181 @@ pub fn apply_userinfo_to_subscription(sub: &mut Subscription, info: &Subscriptio
         sub.home_url = info.home_url.clone();
     }
 }
+
+pub const LOCAL_CONFIG_URL_PREFIX: &str = "local://";
+const MAX_LOCAL_CONFIG_BYTES: usize = 10 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct LocalConfigImportResult {
+    pub subscription: Subscription,
+    pub report: SubscriptionParseReport,
+    pub replaced_existing: bool,
+}
+
+fn strip_config_extension(name: &str) -> &str {
+    let lower = name.to_ascii_lowercase();
+    for ext in [".yaml", ".yml", ".json", ".conf", ".txt"] {
+        if lower.ends_with(ext) && name.len() > ext.len() {
+            return &name[..name.len() - ext.len()];
+        }
+    }
+    name
+}
+
+/// Imports a local configuration file (Clash YAML, sing-box/SIP008 JSON, WireGuard .conf,
+/// share links, or base64 links) into the database as a `local://` subscription.
+pub fn import_local_config_into_db(
+    db: &crate::storage::Database,
+    file_name: &str,
+    content: &str,
+) -> Result<LocalConfigImportResult, String> {
+    if content.trim().is_empty() {
+        return Err("Local config content is empty".to_string());
+    }
+    if content.len() > MAX_LOCAL_CONFIG_BYTES {
+        return Err(format!(
+            "Local config exceeds maximum allowed size of {} MiB",
+            MAX_LOCAL_CONFIG_BYTES / (1024 * 1024)
+        ));
+    }
+
+    let clean_name = std::path::Path::new(file_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("imported-config.yaml")
+        .to_string();
+
+    let mut report = parse_subscription_content(content).map_err(|e| e.to_string())?;
+    if report.nodes.is_empty() {
+        return Err("No valid proxy nodes were found in the local config".to_string());
+    }
+
+    let local_url = format!("{LOCAL_CONFIG_URL_PREFIX}{clean_name}");
+    let display_name = strip_config_extension(&clean_name).trim();
+    let display_name = if display_name.is_empty() {
+        clean_name.clone()
+    } else {
+        display_name.to_string()
+    };
+
+    let existing_subs = db.list_subscriptions().map_err(|e| e.to_string())?;
+    let existing = existing_subs.into_iter().find(|s| s.url == local_url);
+    let now = Utc::now().timestamp();
+
+    let (sub, replaced_existing) = match existing {
+        Some(mut prev) => {
+            prev.name = display_name;
+            prev.enabled = true;
+            prev.updated_at = Some(now);
+            (prev, true)
+        }
+        None => (
+            Subscription {
+                id: format!("sub-local-{}", uuid::Uuid::new_v4()),
+                name: display_name,
+                url: local_url,
+                enabled: true,
+                user_agent: None,
+                update_interval_mins: None,
+                use_proxy: false,
+                updated_at: Some(now),
+                upload: None,
+                download: None,
+                total: None,
+                expire: None,
+                home_url: None,
+                sort_order: 0,
+            },
+            false,
+        ),
+    };
+
+    db.upsert_subscription(&sub).map_err(|e| e.to_string())?;
+
+    let parsed_nodes = report.nodes.clone();
+    let synced_nodes = db
+        .sync_subscription_nodes(&sub.id, report.nodes)
+        .map_err(|e| e.to_string())?;
+
+    report.groups = db
+        .sync_groups(Some(&sub.id), &parsed_nodes, &synced_nodes, report.groups)
+        .map_err(|e| e.to_string())?;
+    report.nodes = synced_nodes;
+
+    let mut settings = db.get_app_settings().map_err(|e| e.to_string())?;
+    if settings.active_node_id.is_none() && !report.nodes.is_empty() {
+        settings.active_node_id = Some(report.nodes[0].id.clone());
+        db.save_app_settings(&settings).map_err(|e| e.to_string())?;
+    }
+
+    Ok(LocalConfigImportResult {
+        subscription: sub,
+        report,
+        replaced_existing,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_import_local_clash_yaml_and_overwrite() {
+        let db = crate::storage::Database::open_in_memory().expect("open in-memory db");
+
+        let yaml_v1 = r#"
+proxies:
+  - name: "HK-01"
+    type: ss
+    server: hk1.example.invalid
+    port: 8388
+    cipher: aes-256-gcm
+    password: "pass1"
+proxy-groups:
+  - name: "Auto"
+    type: url-test
+    proxies:
+      - "HK-01"
+"#;
+
+        let res1 = import_local_config_into_db(&db, "/tmp/my-provider.yaml", yaml_v1)
+            .expect("initial local import");
+        assert!(!res1.replaced_existing);
+        assert!(res1.subscription.id.starts_with("sub-local-"));
+        assert_eq!(res1.subscription.url, "local://my-provider.yaml");
+        assert_eq!(res1.subscription.name, "my-provider");
+        assert_eq!(res1.report.nodes.len(), 1);
+        assert_eq!(res1.report.groups.len(), 1);
+
+        let settings = db.get_app_settings().expect("get settings");
+        assert_eq!(
+            settings.active_node_id.as_deref(),
+            Some(res1.report.nodes[0].id.as_str())
+        );
+
+        let yaml_v2 = r#"
+proxies:
+  - name: "HK-01"
+    type: ss
+    server: hk1.example.invalid
+    port: 8388
+    cipher: aes-256-gcm
+    password: "pass1"
+  - name: "JP-02"
+    type: ss
+    server: jp2.example.invalid
+    port: 8388
+    cipher: aes-256-gcm
+    password: "pass2"
+"#;
+
+        let res2 = import_local_config_into_db(&db, "my-provider.yaml", yaml_v2)
+            .expect("overwrite local import");
+        assert!(res2.replaced_existing);
+        assert_eq!(res2.subscription.id, res1.subscription.id);
+        assert_eq!(res2.report.nodes.len(), 2);
+        assert_eq!(db.list_subscriptions().expect("list subs").len(), 1);
+    }
+}

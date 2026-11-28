@@ -33,6 +33,10 @@ pub struct PlatformInfo {
     pub supports_tun: bool,
     pub distro: Option<String>,
     pub supports_linux_setcap: bool,
+    #[serde(default)]
+    pub is_debug_build: bool,
+    #[serde(default)]
+    pub build_channel: String,
 }
 
 fn detect_distro() -> Option<String> {
@@ -52,6 +56,7 @@ fn detect_distro() -> Option<String> {
 }
 
 pub fn detect_platform_info() -> PlatformInfo {
+    let is_debug_build = cfg!(any(debug_assertions, novaproxy_debug_diagnostics));
     PlatformInfo {
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
@@ -72,5 +77,11 @@ pub fn detect_platform_info() -> PlatformInfo {
         supports_tun: true,
         distro: detect_distro(),
         supports_linux_setcap: cfg!(target_os = "linux"),
+        is_debug_build,
+        build_channel: if is_debug_build {
+            "debug".to_string()
+        } else {
+            "release".to_string()
+        },
     }
 }

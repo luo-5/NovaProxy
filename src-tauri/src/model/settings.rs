@@ -60,6 +60,8 @@ pub struct AppSettings {
     pub auto_port_fallback: bool,
     #[serde(default)]
     pub register_clash_scheme: bool,
+    #[serde(default)]
+    pub verbose_diagnostics: bool,
     pub language: String,
     pub theme: String,
 }
@@ -74,7 +76,11 @@ impl Default for AppSettings {
             clash_api_secret: None,
             allow_lan: false,
             ipv6: true,
-            log_level: LogLevel::Info,
+            log_level: if cfg!(novaproxy_debug_diagnostics) {
+                LogLevel::Debug
+            } else {
+                LogLevel::Info
+            },
             routing_mode: RoutingMode::Rule,
             preferred_core: None,
             tun_mode: false,
@@ -82,6 +88,7 @@ impl Default for AppSettings {
             active_node_id: None,
             auto_port_fallback: true,
             register_clash_scheme: false,
+            verbose_diagnostics: cfg!(novaproxy_debug_diagnostics),
             language: "zh-CN".to_string(),
             theme: "dark".to_string(),
         }

@@ -25,6 +25,17 @@ class NovaProxyVpnService : VpnService() {
         const val EXTRA_MTU = "mtu"
         const val EXTRA_DNS_SERVER = "dns_server"
         const val EXTRA_LOG_FILE = "log_file"
+        const val EXTRA_LOG_LEVEL = "log_level"
+
+        private fun normalizeLogLevel(raw: String?): String {
+            return when (raw?.trim()?.lowercase()) {
+                "trace", "debug" -> "debug"
+                "info" -> "info"
+                "warn", "warning" -> "warn"
+                "error" -> "error"
+                else -> "warn"
+            }
+        }
 
         private const val TAG = "NovaProxyVpnService"
         private const val CHANNEL_ID = "novaproxy_vpn_channel"
@@ -65,9 +76,10 @@ class NovaProxyVpnService : VpnService() {
         val dnsServer = intent?.getStringExtra(EXTRA_DNS_SERVER) ?: "1.1.1.1"
         val logFile = intent?.getStringExtra(EXTRA_LOG_FILE)
             ?: File(filesDir, "logs/hev-tunnel.log").absolutePath
+        val logLevel = normalizeLogLevel(intent?.getStringExtra(EXTRA_LOG_LEVEL))
 
         promoteForeground(mixedPort)
-        startTunnel(mixedPort, ipv6, mtu, dnsServer, logFile)
+        startTunnel(mixedPort, ipv6, mtu, dnsServer, logFile, logLevel)
         return START_STICKY
     }
 
@@ -126,7 +138,8 @@ class NovaProxyVpnService : VpnService() {
         ipv6: Boolean,
         mtu: Int,
         dnsServer: String,
-        logFilePath: String
+        logFilePath: String,
+        logLevel: String
     ) {
         stopTunnel()
 
@@ -184,7 +197,7 @@ class NovaProxyVpnService : VpnService() {
                 appendLine("  connect-timeout: 5000")
                 appendLine("  read-write-timeout: 60000")
                 appendLine("  log-file: '$logFilePath'")
-                appendLine("  log-level: 'warn'")
+                appendLine("  log-level: '$logLevel'")
             }
 
             val cfgFile = File(filesDir, "hev-socks5-tunnel.yml")

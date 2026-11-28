@@ -69,7 +69,15 @@ pub fn generate_mihomo_config(
             crate::model::settings::RoutingMode::Rule => "rule",
         }
     ));
-    out.push_str(&format!("log-level: {}\n", settings.log_level.as_str()));
+    let mihomo_log_level = match settings.log_level {
+        crate::model::settings::LogLevel::Trace | crate::model::settings::LogLevel::Debug => {
+            "debug"
+        }
+        crate::model::settings::LogLevel::Info => "info",
+        crate::model::settings::LogLevel::Warn => "warning",
+        crate::model::settings::LogLevel::Error => "error",
+    };
+    out.push_str(&format!("log-level: {mihomo_log_level}\n"));
     out.push_str(&format!("ipv6: {}\n", settings.ipv6));
     out.push_str(&format!(
         "external-controller: 127.0.0.1:{}\n",
