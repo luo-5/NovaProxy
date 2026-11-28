@@ -31,6 +31,24 @@ pub struct PlatformInfo {
     pub supports_screen_qr: bool,
     pub supports_core_update: bool,
     pub supports_tun: bool,
+    pub distro: Option<String>,
+    pub supports_linux_setcap: bool,
+}
+
+fn detect_distro() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let raw = std::fs::read_to_string("/etc/os-release").ok()?;
+        raw.lines().find_map(|l| {
+            l.strip_prefix("PRETTY_NAME=")
+                .map(|v| v.trim().trim_matches('"').to_string())
+                .filter(|v| !v.is_empty())
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
 }
 
 pub fn detect_platform_info() -> PlatformInfo {
@@ -52,5 +70,7 @@ pub fn detect_platform_info() -> PlatformInfo {
         supports_screen_qr: cfg!(not(any(target_os = "android", target_os = "ios"))),
         supports_core_update: cfg!(not(any(target_os = "android", target_os = "ios"))),
         supports_tun: true,
+        distro: detect_distro(),
+        supports_linux_setcap: cfg!(target_os = "linux"),
     }
 }

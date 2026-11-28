@@ -119,7 +119,6 @@ pub(crate) mod win32 {
             cb_data: Dword,
         ) -> Long;
 
-        #[allow(dead_code)]
         pub fn RegDeleteValueW(h_key: Hkey, lp_value_name: *const u16) -> Long;
 
         pub fn RegCloseKey(h_key: Hkey) -> Long;
@@ -351,13 +350,92 @@ mod linux_proxy {
                 });
             }
         }
-        Ok(SysProxySnapshot::default())
+        Ok(query_kde().unwrap_or_default())
+    }
+
+    fn find_kreadconfig() -> Option<&'static str> {
+        ["kreadconfig6", "kreadconfig5"]
+            .into_iter()
+            .find(|bin| Command::new(bin).arg("--version").output().is_ok())
+    }
+
+    fn kread(bin: &str, key: &str) -> Option<String> {
+        let out = Command::new(bin)
+            .args(["--file", "kioslaverc", "--group", "Proxy Settings", "--key", key])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (!v.is_empty()).then_some(v)
+    }
+
+    /// Normalizes KDE proxy values (`http://host:port`, `socks://host:port`, `host port`).
+    fn kde_value_to_server(v: &str) -> Option<String> {
+        let rest = v.split_once("://").map(|(_, r)| r).unwrap_or(v).trim();
+        let rest = rest.replace(' ', ":");
+        (!rest.is_empty()).then_some(rest)
+    }
+
+    fn query_kde() -> Option<SysProxySnapshot> {
+        let bin = find_kreadconfig()?;
+        let enabled = kread(bin, "ProxyType").as_deref() == Some("1");
+        let server = if enabled {
+            kread(bin, "httpProxy")
+                .or_else(|| kread(bin, "socksProxy"))
+                .and_then(|v| kde_value_to_server(&v))
+        } else {
+            None
+        };
+        let bypass = kread(bin, "NoProxyFor");
+        Some(SysProxySnapshot {
+            enabled,
+            server,
+            bypass,
+            auto_config_url: None,
+        })
+    }
+
+    fn env_conf_path() -> Option<std::path::PathBuf> {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+            })?;
+        Some(base.join("environment.d").join("99-novaproxy.conf"))
+    }
+
+    fn write_env_conf(host: &str, port: u16, bypass: &[String]) {
+        let Some(path) = env_conf_path() else {
+            return;
+        };
+        if let Some(dir) = path.parent() {
+            if std::fs::create_dir_all(dir).is_err() {
+                return;
+            }
+        }
+        let http = format!("http://{host}:{port}");
+        let socks = format!("socks5://{host}:{port}");
+        let no_proxy = bypass.join(",");
+        let content = format!(
+            "HTTP_PROXY={http}\nHTTPS_PROXY={http}\nALL_PROXY={socks}\nNO_PROXY={no_proxy}\nhttp_proxy={http}\nhttps_proxy={http}\nall_proxy={socks}\nno_proxy={no_proxy}\n"
+        );
+        let _ = std::fs::write(path, content);
+    }
+
+    fn remove_env_conf() {
+        if let Some(path) = env_conf_path() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     pub fn set(server: &str, bypass_str: &str) -> Result<(), SystemError> {
         let (host, port) = split_host_port(server);
         let port_str = port.to_string();
         let bypass = normalize_bypass_domains(bypass_str);
+        write_env_conf(&host, port, &bypass);
 
         if has_dbus_session() {
             let formatted_ignore = format!(
@@ -457,6 +535,7 @@ mod linux_proxy {
     }
 
     pub fn clear() -> Result<(), SystemError> {
+        remove_env_conf();
         if has_dbus_session() {
             let _ = Command::new("gsettings")
                 .args(["set", "org.gnome.system.proxy", "mode", "none"])
@@ -484,6 +563,7 @@ mod linux_proxy {
 pub struct SystemProxyManager {
     baseline: Arc<parking_lot::Mutex<Option<SysProxySnapshot>>>,
     is_active: Arc<AtomicBool>,
+    last_applied: Arc<parking_lot::Mutex<Option<(String, Option<String>)>>>,
 }
 
 impl Default for SystemProxyManager {
@@ -497,6 +577,7 @@ impl SystemProxyManager {
         Self {
             baseline: Arc::new(parking_lot::Mutex::new(None)),
             is_active: Arc::new(AtomicBool::new(false)),
+            last_applied: Arc::new(parking_lot::Mutex::new(None)),
         }
     }
 
@@ -716,6 +797,7 @@ impl SystemProxyManager {
             let _ = (server, bypass_str);
         }
 
+        *self.last_applied.lock() = Some((server.to_string(), custom_bypass.map(str::to_string)));
         self.is_active.store(true, Ordering::SeqCst);
         Self::query_current()
     }
@@ -764,6 +846,7 @@ impl SystemProxyManager {
             linux_proxy::clear()?;
         }
 
+        *self.last_applied.lock() = None;
         self.is_active.store(false, Ordering::SeqCst);
         Self::query_current()
     }
@@ -817,6 +900,8 @@ impl SystemProxyManager {
                             w_val.as_ptr() as *const u8,
                             (w_val.len() * 2) as Dword,
                         );
+                    } else {
+                        RegDeleteValueW(hkey, to_wide("ProxyServer").as_ptr());
                     }
 
                     if let Some(ref byp) = snap.bypass {
@@ -830,6 +915,23 @@ impl SystemProxyManager {
                             w_val.as_ptr() as *const u8,
                             (w_val.len() * 2) as Dword,
                         );
+                    } else {
+                        RegDeleteValueW(hkey, to_wide("ProxyOverride").as_ptr());
+                    }
+
+                    if let Some(ref url) = snap.auto_config_url {
+                        let w_key = to_wide("AutoConfigURL");
+                        let w_val = to_wide(url);
+                        RegSetValueExW(
+                            hkey,
+                            w_key.as_ptr(),
+                            0,
+                            REG_SZ,
+                            w_val.as_ptr() as *const u8,
+                            (w_val.len() * 2) as Dword,
+                        );
+                    } else {
+                        RegDeleteValueW(hkey, to_wide("AutoConfigURL").as_ptr());
                     }
 
                     RegCloseKey(hkey);
@@ -861,8 +963,29 @@ impl SystemProxyManager {
             }
         }
 
+        *self.last_applied.lock() = None;
         self.is_active.store(snap.enabled, Ordering::SeqCst);
         Ok(())
+    }
+
+    /// Re-applies the last proxy configuration (e.g. after a Wi-Fi/ethernet switch).
+    pub fn reapply_active(&self) -> Result<(), SystemError> {
+        if !self.is_active() {
+            return Ok(());
+        }
+        let last = self.last_applied.lock().clone();
+        #[cfg(target_os = "windows")]
+        {
+            let _ = last;
+            Self::refresh_wininet()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            if let Some((server, bypass)) = last {
+                self.set_proxy(&server, bypass.as_deref())?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -877,8 +1000,10 @@ impl Drop for SystemProxyManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "windows")]
     use std::sync::Mutex;
 
+    #[cfg(target_os = "windows")]
     static SYSPROXY_TEST_MUTEX: Mutex<()> = Mutex::new(());
 
     #[test]
@@ -897,7 +1022,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn test_system_proxy_query_and_cycle() {
-        let _guard = SYSPROXY_TEST_MUTEX.lock().unwrap();
+        let _guard = SYSPROXY_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let initial = SystemProxyManager::query_current().expect("query initial system proxy");
 
         let manager = SystemProxyManager::new();
@@ -920,7 +1045,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn test_restore_original_noop_when_inactive_without_baseline() {
-        let _guard = SYSPROXY_TEST_MUTEX.lock().unwrap();
+        let _guard = SYSPROXY_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let initial = SystemProxyManager::query_current().expect("query initial system proxy");
 
         let external = SystemProxyManager::new();

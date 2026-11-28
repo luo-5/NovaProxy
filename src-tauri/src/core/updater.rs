@@ -250,6 +250,9 @@ fn select_platform_asset(core: CoreType, assets: &[GithubAsset]) -> Option<&Gith
         (CoreType::SingBox, "android", "aarch64") => assets
             .iter()
             .find(|a| a.name.starts_with("sing-box-") && a.name.ends_with("-android-arm64.tar.gz")),
+        (CoreType::SingBox, "android", "arm") => assets
+            .iter()
+            .find(|a| a.name.starts_with("sing-box-") && a.name.ends_with("-android-arm.tar.gz")),
         (CoreType::SingBox, "android", "x86_64") => assets
             .iter()
             .find(|a| a.name.starts_with("sing-box-") && a.name.ends_with("-android-amd64.tar.gz")),
@@ -307,6 +310,9 @@ fn select_platform_asset(core: CoreType, assets: &[GithubAsset]) -> Option<&Gith
         (CoreType::Mihomo, "android", "aarch64") => assets
             .iter()
             .find(|a| a.name.starts_with("mihomo-android-arm64-v8-") && a.name.ends_with(".gz")),
+        (CoreType::Mihomo, "android", "arm") => assets
+            .iter()
+            .find(|a| a.name.starts_with("mihomo-android-armv7-") && a.name.ends_with(".gz")),
         (CoreType::Mihomo, "android", "x86_64") => assets
             .iter()
             .find(|a| a.name.starts_with("mihomo-android-amd64-") && a.name.ends_with(".gz")),
