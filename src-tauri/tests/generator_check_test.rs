@@ -28,6 +28,19 @@ fn locate_core(core: CoreType) -> PathBuf {
     bundled
 }
 
+fn seed_mihomo_test_rulesets(work_dir: &std::path::Path) {
+    let ruleset_dir = work_dir.join("ruleset");
+    let _ = std::fs::create_dir_all(&ruleset_dir);
+    let domain_payload = "payload:\n  - '+.example.com'\n";
+    let ip_payload = "payload:\n  - '1.1.1.0/24'\n";
+    for name in ["ads-domain.yaml", "cn-domain.yaml", "geosite-openai.yaml"] {
+        let _ = std::fs::write(ruleset_dir.join(name), domain_payload);
+    }
+    for name in ["cn-ip.yaml", "geoip-telegram.yaml"] {
+        let _ = std::fs::write(ruleset_dir.join(name), ip_payload);
+    }
+}
+
 fn sample_test_nodes() -> Vec<ProxyNode> {
     vec![
         // 1. Shadowsocks 2022
@@ -598,6 +611,7 @@ async fn test_mihomo_config_generation_and_binary_check() {
 
     let temp_dir = std::env::temp_dir().join("novaproxy_test_mihomo_check");
     std::fs::create_dir_all(&temp_dir).unwrap();
+    seed_mihomo_test_rulesets(&temp_dir);
 
     let nodes = sample_test_nodes();
     let groups = vec![NodeGroup {
@@ -821,6 +835,7 @@ async fn test_hysteria2_port_hopping_all_transports_and_naive_check() {
 
     let temp_dir = std::env::temp_dir().join("novaproxy_test_hy2_transports");
     std::fs::create_dir_all(&temp_dir).unwrap();
+    seed_mihomo_test_rulesets(&temp_dir);
 
     // Hysteria2 with port hopping (ports + hop_interval)
     let hy2_hop = ProxyNode {
@@ -1094,6 +1109,7 @@ async fn test_routing_modes_fakeip_custom_geosite_geoip_and_unsupported_error_gu
 
     let temp_dir = std::env::temp_dir().join("novaproxy_test_routing_guard");
     std::fs::create_dir_all(&temp_dir).unwrap();
+    seed_mihomo_test_rulesets(&temp_dir);
 
     let nodes = sample_test_nodes();
     let settings = AppSettings {
@@ -1225,10 +1241,7 @@ async fn test_routing_modes_fakeip_custom_geosite_geoip_and_unsupported_error_gu
         &rule_routing,
         Some("node-ssr"),
     );
-    assert!(
-        xr_ssr_err.is_err(),
-        "xray must reject SSR as active node"
-    );
+    assert!(xr_ssr_err.is_err(), "xray must reject SSR as active node");
 }
 
 #[tokio::test]
@@ -1241,6 +1254,7 @@ async fn test_mihomo_ss_obfs_map_duplicate_multiline_names_and_singbox_port_rang
 
     let temp_dir = std::env::temp_dir().join("novaproxy_test_fixes_regressions");
     std::fs::create_dir_all(&temp_dir).unwrap();
+    seed_mihomo_test_rulesets(&temp_dir);
 
     let ss_obfs_a = ProxyNode {
         id: "dup-ss-11111111".to_string(),
@@ -1361,6 +1375,7 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
 
     let temp_dir = std::env::temp_dir().join("novaproxy_test_new_protocols_check");
     std::fs::create_dir_all(&temp_dir).unwrap();
+    seed_mihomo_test_rulesets(&temp_dir);
 
     let mux_cfg = Some(MultiplexConfig {
         enabled: true,
@@ -1680,7 +1695,11 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
     let routing = RoutingSettings::default();
 
     // 1. sing-box: Tailscale + Tor + Multiplex/Brutal + ECH + Fragment + cache_file + CDN rule_set
-    let sb_nodes = vec![node_vless_mux_ech.clone(), node_tailscale.clone(), node_tor.clone()];
+    let sb_nodes = vec![
+        node_vless_mux_ech.clone(),
+        node_tailscale.clone(),
+        node_tor.clone(),
+    ];
     let sb_cfg = generate_core_config(
         CoreType::SingBox,
         &sb_nodes,

@@ -478,7 +478,7 @@ pub async fn check_core_config(
         }
     }
 
-    let output = tokio::time::timeout(Duration::from_secs(10), cmd.output())
+    let output = tokio::time::timeout(Duration::from_secs(30), cmd.output())
         .await
         .map_err(|_| ProcessError::ConfigCheckTimeout(core))??;
 

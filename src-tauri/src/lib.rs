@@ -413,6 +413,7 @@ pub fn run() {
             commands::close_core_connection,
             commands::get_service_status,
             commands::check_wintun_status,
+            commands::grant_tun_capabilities,
             commands::get_url_scheme_status,
             commands::set_clash_url_scheme,
             commands::get_core_versions,

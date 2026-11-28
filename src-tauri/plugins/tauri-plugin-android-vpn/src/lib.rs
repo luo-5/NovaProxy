@@ -1,10 +1,10 @@
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "android")]
+use tauri::plugin::PluginHandle;
 use tauri::{
     plugin::{Builder, TauriPlugin},
     AppHandle, Manager, Runtime,
 };
-#[cfg(target_os = "android")]
-use tauri::plugin::PluginHandle;
 
 #[cfg(target_os = "android")]
 const PLUGIN_IDENTIFIER: &str = "com.novaproxy.androidvpn";

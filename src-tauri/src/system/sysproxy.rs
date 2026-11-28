@@ -361,7 +361,14 @@ mod linux_proxy {
 
     fn kread(bin: &str, key: &str) -> Option<String> {
         let out = Command::new(bin)
-            .args(["--file", "kioslaverc", "--group", "Proxy Settings", "--key", key])
+            .args([
+                "--file",
+                "kioslaverc",
+                "--group",
+                "Proxy Settings",
+                "--key",
+                key,
+            ])
             .output()
             .ok()?;
         if !out.status.success() {
@@ -558,12 +565,14 @@ mod linux_proxy {
     }
 }
 
+type AppliedProxyTarget = (String, Option<String>);
+
 /// Global system proxy manager holding recorded baseline settings
 #[derive(Clone)]
 pub struct SystemProxyManager {
     baseline: Arc<parking_lot::Mutex<Option<SysProxySnapshot>>>,
     is_active: Arc<AtomicBool>,
-    last_applied: Arc<parking_lot::Mutex<Option<(String, Option<String>)>>>,
+    last_applied: Arc<parking_lot::Mutex<Option<AppliedProxyTarget>>>,
 }
 
 impl Default for SystemProxyManager {
@@ -1022,7 +1031,9 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn test_system_proxy_query_and_cycle() {
-        let _guard = SYSPROXY_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = SYSPROXY_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let initial = SystemProxyManager::query_current().expect("query initial system proxy");
 
         let manager = SystemProxyManager::new();
@@ -1045,7 +1056,9 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn test_restore_original_noop_when_inactive_without_baseline() {
-        let _guard = SYSPROXY_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = SYSPROXY_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let initial = SystemProxyManager::query_current().expect("query initial system proxy");
 
         let external = SystemProxyManager::new();

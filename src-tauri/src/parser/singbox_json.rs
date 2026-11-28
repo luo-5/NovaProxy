@@ -1,10 +1,10 @@
+use crate::model::MultiplexConfig;
 use crate::model::{
     AnyTlsConfig, HttpConfig, Hysteria2Config, HysteriaConfig, NaiveConfig, ProtocolConfig,
     ProtocolType, ProxyNode, RealityConfig, ShadowTlsConfig, ShadowsocksConfig, ShadowsocksRConfig,
     Socks5Config, SshConfig, TailscaleConfig, TlsConfig, TorConfig, TransportConfig, TrojanConfig,
     TuicConfig, VlessConfig, VmessConfig, WireGuardConfig,
 };
-use crate::model::MultiplexConfig;
 use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::uri_common::normalize_host;
 use serde_json::{Map, Value};

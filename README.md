@@ -5,7 +5,7 @@
 **Next-Generation Cross-Platform Multi-Core VPN & Proxy Orchestrator**  
 下一代全平台多内核 VPN / 代理客户端（Windows · macOS · Linux · Android）
 
-[![Version](https://img.shields.io/badge/Version-v0.0.1-emerald.svg)](releases)
+[![Version](https://img.shields.io/badge/Version-v0.0.2-emerald.svg)](releases)
 [![Rust](https://img.shields.io/badge/Rust-1.80+-orange.svg?logo=rust)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2.1-24C8D8.svg?logo=tauri)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-18-61DAFB.svg?logo=react)](https://react.dev/)
@@ -24,22 +24,23 @@
 
 ### Overview
 
-**NovaProxy** is a cross-platform multi-core proxy and VPN orchestrator built with **Tauri 2**, **Rust**, **Kotlin** (Android `VpnService`), and **React 18**. It orchestrates three industry-standard core binaries—**sing-box** (primary engine), **mihomo** (Clash.Meta), and **Xray-core**—across **Windows**, **macOS**, **Linux**, and **Android**, providing seamless routing, zero-downtime switching, persistent diagnostics/telemetry, and full protocol coverage across 17 modern proxy protocols.
+**NovaProxy** is a cross-platform multi-core proxy and VPN orchestrator built with **Tauri 2**, **Rust**, **Kotlin** (Android `VpnService`), and **React 18**. It orchestrates three industry-standard core binaries—**sing-box** (primary engine), **mihomo** (Clash.Meta), and **Xray-core**—across **Windows**, **macOS**, **Linux**, and **Android**, providing seamless routing, zero-downtime switching, persistent diagnostics/telemetry, and full protocol coverage across **23 modern open-source proxy & VPN protocols**.
 
 ### Key Features
 
-- **4-Platform Compatibility (Windows · macOS · Linux · Android)**:
-  - **Windows**: Registry + WinINet (`InternetSetOptionW`) system proxy with baseline recovery, Job Object child tracking (`KILL_ON_JOB_CLOSE`), Wintun TUN, `NotifyAddrChange` listener, and UAC elevation.
-  - **macOS**: `networksetup` system proxy, LaunchAgents autostart, `osascript` admin prompts, `utun` support, and Apple Silicon (`arm64`) + Intel (`x64`) builds.
-  - **Linux**: GNOME/KDE (`gsettings` / `kwriteconfig`) proxy control, XDG autostart & `.desktop` deep links, `pkexec` elevation, `/dev/net/tun` support, and `.deb` / `.AppImage` bundles.
-  - **Android**: Native `NovaProxyVpnService` + `hev-socks5-tunnel` JNI forwarding (`arm64-v8a` & `x86_64`), W^X-compliant `nativeLibraryDir` core loading, and responsive mobile bottom navigation.
-- **17 Proxy Protocols Supported**:
-  - VLESS (XTLS / Reality / Vision), VMess, Trojan, Shadowsocks, ShadowsocksR
-  - Hysteria, Hysteria 2 (port hopping), TUIC v5, WireGuard
-  - ShadowTLS v3, NaiveProxy, Snell v4, Mieru, AnyTLS, SSH Tunnel, SOCKS5, HTTP
+- **Multi-Architecture & Multi-Distro 4-Platform Compatibility (Windows · macOS · Linux · Android)**:
+  - **Windows (`x64` & `ARM64`)**: Registry + WinINet (`InternetSetOptionW`) system proxy with baseline recovery, Job Object child tracking (`KILL_ON_JOB_CLOSE`), Wintun TUN, `NotifyAddrChange` listener, UAC elevation, NSIS installer, and portable ZIP.
+  - **macOS (`arm64` & `x64`)**: `networksetup` system proxy, LaunchAgents autostart, `osascript` admin prompts, `utun` support, and Apple Silicon + Intel `.dmg` / `.app.tar.gz` bundles.
+  - **Linux Multi-Distro (`x64` & `arm64`)**: Supports **Ubuntu / Debian** (`.deb`, `.AppImage`), **Rocky Linux / RHEL / Fedora** (EL9 `.rpm`), and universal portable `.tar.gz`; GNOME/KDE (`gsettings` / `kwriteconfig`) + systemd `environment.d` proxy sync, `pkexec setcap` passwordless `CAP_NET_ADMIN` TUN capability granting, XDG autostart & `.desktop` deep links, `spectacle`/Wayland QR capture, and Wayland/NVIDIA `WEBKIT_DISABLE_DMABUF_RENDERER=1` stability guard.
+  - **Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`)**: Native `NovaProxyVpnService` (`specialUse` FGS) + `hev-socks5-tunnel` JNI forwarding, W^X-compliant `nativeLibraryDir` core loading, and responsive mobile bottom navigation.
+- **23 Open-Source Proxy & VPN Protocols + Advanced Extensions**:
+  - **Mainstream & Classic**: VLESS (XTLS / Reality / Vision / PQ Encryption), VMess, Trojan (incl. `trojan-go://`), Shadowsocks (incl. SS2022 & obfs/v2ray-plugin), ShadowsocksR, SOCKS5, HTTP / HTTPS
+  - **Modern QUIC / WireGuard & Anti-Censorship**: Hysteria, Hysteria 2 (port hopping + Xray `udphop`), TUIC v5, WireGuard, **AmneziaWG** (`Jc`/`Jmin`/`Jmax`/`S1`/`S2`/`H1`–`H4` obfuscation), **MASQUE** (HTTP/3 proxy), **TrustTunnel**, **Sudoku**
+  - **Stealth, Mesh & Overlay**: ShadowTLS v3 (sing-box + mihomo), NaiveProxy, Snell v4, Mieru, AnyTLS, SSH Tunnel, **Tailscale / Headscale**, **Tor**
+  - **Transport & TLS Capabilities**: All 8 transports (incl. XHTTP on Xray & mihomo, mKCP, gRPC, HTTPUpgrade, WS, QUIC), Multiplex (`h2mux`/`smux`/`yamux` + Brutal), ECH (Encrypted Client Hello), and TLS Fragment (`fragment` / Xray `finalmask`).
 - **Multi-Core Orchestration & Relay**:
-  - Automatically routes protocols to their optimal engine (e.g., sing-box for Reality/WireGuard/TUN, Xray for mKCP/XHTTP, mihomo for SSR/Snell/Mieru).
-  - Multi-tier local relay support (e.g. Xray upstream SOCKS relay chained into sing-box routing) with automatic port conflict fallback.
+  - Automatically routes protocols to their optimal engine (e.g., sing-box for Reality/Tailscale/Tor/TUN, Xray for mKCP/XHTTP/Hysteria2 udphop, mihomo for AmneziaWG/MASQUE/TrustTunnel/Sudoku/SSR/Snell/Mieru).
+  - Multi-tier local relay support (e.g. Xray or mihomo upstream SOCKS relay chained into sing-box routing) with automatic port conflict fallback.
 - **Zero-Downtime Hot-Switching & Real Availability Probes**:
   - Dynamic active node switching via local Clash REST API (`PUT /proxies/{group}`) in **< 5ms** without tearing down active TCP connections.
   - Supports both concurrent TCP ping and real end-to-end SOCKS5 URL delay probing (compatible with UDP/QUIC protocols like Hysteria 2, TUIC, and WireGuard).
@@ -51,7 +52,7 @@
   - UUID staging files + fsync + atomic rename, SQLite `PRAGMA integrity_check` + `VACUUM INTO` hot backups.
 - **Deep Link & Multi-Format Subscription Engine**:
   - One-click import via `novaproxy://install-config?url=...` and `clash://install-config?url=...`.
-  - Parses Base64, Clash YAML (with strategy groups), sing-box JSON, SIP008, and WireGuard INI with fingerprint deduplication.
+  - Parses Base64, Clash YAML (with strategy groups), sing-box JSON (`outbounds` + `endpoints`), **Xray JSON** (`outbounds`), SIP008, and **WireGuard / AmneziaWG** `.conf` INI with fingerprint deduplication.
 
 ### Architecture
 
@@ -94,22 +95,23 @@ flowchart TD
 
 ### 项目简介
 
-**NovaProxy** 是一款跨平台全兼容（**Windows / macOS / Linux / Android**）的下一代高可用多内核代理与 VPN 客户端，基于 **Tauri 2**、**Rust**、**Kotlin**（Android `VpnService`）和 **React 18** 构建。通过协同调度 **sing-box**（主控引擎）、**mihomo**（Clash.Meta）与 **Xray-core** 三大业界标杆内核，支持全部 17 种现代代理协议，并内置全链路滚动持久化日志与性能遥测优化分析系统。
+**NovaProxy** 是一款跨平台全兼容（**Windows · macOS · Linux 多发行版 · Android 全三架构**）的下一代高可用多内核代理与 VPN 客户端，基于 **Tauri 2**、**Rust**、**Kotlin**（Android `VpnService`）和 **React 18** 构建。通过协同调度 **sing-box**（主控引擎）、**mihomo**（Clash.Meta）与 **Xray-core** 三大业界标杆内核，支持全部 **23 种开源代理/VPN 协议**，并内置全链路滚动持久化日志与性能遥测优化分析系统。
 
 ### 核心特性
 
-- **四端全兼容架构（Windows · macOS · Linux · Android）**：
-  - **Windows**：注册表 + WinINet 广播与基线还原、Job Object 进程托管、Wintun TUN、`NotifyAddrChange` 监听与 UAC 提权。
-  - **macOS**：`networksetup` 系统代理、LaunchAgents 自启、`osascript` 提权、`utun` 支持，支持 Apple Silicon (`arm64`) 与 Intel (`x64`)。
-  - **Linux**：GNOME/KDE 系统代理、XDG 自启与桌面快捷链接、`pkexec` 提权、`/dev/net/tun` 支持，打包 `.deb` 与 `.AppImage`。
-  - **Android**：原生 `NovaProxyVpnService` + `hev-socks5-tunnel` JNI 隧道转发（`arm64-v8a` & `x86_64`）、符合 W^X 规范的 `nativeLibraryDir` 内核加载与移动端响应式底栏。
-- **17 种主流与前沿协议全覆盖**：
-  - 经典与通用：VMess, VLESS (Reality / Vision), Trojan, Shadowsocks, ShadowsocksR, SOCKS5, HTTP
-  - UDP 性能与下一代：Hysteria, Hysteria 2 (支持端口跳跃), TUIC v5, WireGuard
-  - 混淆与防封锁：ShadowTLS v3, NaiveProxy, Snell v4, Mieru, AnyTLS, SSH Tunnel
+- **四端多架构与 Linux 多发行版全兼容**：
+  - **Windows（`x64` & `ARM64`）**：注册表 + WinINet 广播与基线还原、Job Object 进程托管、Wintun TUN、`NotifyAddrChange` 监听与 UAC 提权，提供 NSIS 安装包与便携 ZIP。
+  - **macOS（`arm64` & `x64`）**：`networksetup` 系统代理、LaunchAgents 自启、`osascript` 提权、`utun` 支持，同步分发 Apple Silicon 与 Intel `.dmg`。
+  - **Linux 多发行版（`x64` & `arm64`）**：官方打包覆盖 **Ubuntu / Debian**（`.deb` / `.AppImage`）、**Rocky Linux / RHEL / Fedora**（EL9 `.rpm`）与便携 `.tar.gz`；兼容 GNOME / KDE 系统代理与 `~/.config/environment.d` 环境变量同步，支持 `pkexec setcap` 一键授予 `CAP_NET_ADMIN` 免密码启用 TUN，Wayland/NVIDIA 下自动防护 DMABUF 白屏。
+  - **Android（`arm64-v8a` / `armeabi-v7a` / `x86_64`）**：原生 `NovaProxyVpnService`（`specialUse` 前台服务）+ `hev-socks5-tunnel` JNI 隧道转发、W^X 合规 `nativeLibraryDir` 内核加载与移动端响应式底栏。
+- **23 种主流与前沿开源协议全覆盖**：
+  - 经典与通用：VMess, VLESS (Reality / Vision / PQ 加密), Trojan (`trojan-go://`), Shadowsocks, ShadowsocksR, SOCKS5, HTTP
+  - QUIC / 混淆 WG 与新一代传输：Hysteria, Hysteria 2 (端口跳跃 + Xray `udphop`), TUIC v5, WireGuard, **AmneziaWG**, **MASQUE**, **TrustTunnel**, **Sudoku**
+  - 隐蔽隧道与组网：ShadowTLS v3, NaiveProxy, Snell v4, Mieru, AnyTLS, SSH Tunnel, **Tailscale / Headscale**, **Tor**
+  - 高级传输特性：全 8 种传输层（XHTTP 同时兼容 Xray 与 mihomo）、Multiplex 多路复用（`h2mux`/`smux`/`yamux` + Brutal）、ECH 与 TLS Fragment 分片。
 - **多内核智能选核与中继协同**：
-  - 协议能力矩阵自动推荐最优内核（sing-box 负责 Reality/WireGuard/TUN，Xray 负责 mKCP/XHTTP，mihomo 负责 SSR/Snell/Mieru/复杂策略组）。
-  - 支持本地双层级联中继（如 Xray 作为前置 SOCKS5 桥接接入 sing-box 主分流引擎），端口冲突自动顺延。
+  - 协议能力矩阵自动推荐最优内核（sing-box 负责 Reality / WireGuard / Tailscale / Tor / TUN，Xray 负责 mKCP / XHTTP / Hy2 udphop，mihomo 负责 AmneziaWG / MASQUE / TrustTunnel / Sudoku / SSR / Snell / Mieru）。
+  - 支持本地双层级联中继（Xray 或 mihomo 前置桥接接入 sing-box 主分流引擎），端口冲突自动顺延。
 - **零停机热切换与真实可用性测速**：
   - 节点切换优先经由本地 Clash REST API（`PUT /proxies/{group}`）**< 5ms** 内存换线，不断开已有长连接。
   - 同时支持并发 TCP Ping 与真实代理 SOCKS5 URL 端到端 204 测速（完整覆盖 Hysteria 2 / TUIC / WireGuard 等 UDP 协议）。
@@ -121,15 +123,15 @@ flowchart TD
   - 临时 UUID 文件 + `sync_all` + 原子重命名，配合 SQLite `PRAGMA integrity_check` 与 `VACUUM INTO` 热备。
 - **深层链接与多格式订阅引擎**：
   - 支持 `novaproxy://install-config?url=...` 与 `clash://install-config?url=...` 单实例唤醒导入。
-  - 智能解析 Base64、Clash YAML（含智能策略组）、sing-box JSON、SIP008、WireGuard INI 并按指纹增量同步去重。
+  - 智能解析 Base64、Clash YAML（含智能策略组）、sing-box JSON（`outbounds` + `endpoints`）、**Xray JSON**、SIP008、**WireGuard / AmneziaWG** `.conf` INI 并按指纹增量同步去重。
 
 ---
 
 ## 🛠️ 构建与开发指南 (Build & Development)
 
 ### 系统要求
-- **桌面支持**：Windows 10/11 (x64)、macOS 12+ (arm64/x64)、Linux (Ubuntu 22.04+ / Debian / Arch 等 x64)
-- **移动支持**：Android 7.0+ (API 24+, `arm64-v8a` / `x86_64`)
+- **桌面支持**：Windows 10/11 (`x64` / `ARM64`)、macOS 12+ (`arm64` / `x64`)、Linux（Ubuntu 22.04+ / Debian 12+ `.deb`、`.AppImage`，Rocky Linux 9 / RHEL / Fedora `.rpm` 等 `x64` / `arm64`）
+- **移动支持**：Android 7.0+ (API 24+, `arm64-v8a` / `armeabi-v7a` / `x86_64`)
 - **Node.js**：>= 20.0 (推荐 Node 22+) & **pnpm** >= 9.0
 - **Rust**：>= 1.80（Android 交叉构建需额外添加 `aarch64-linux-android` 与 `x86_64-linux-android` target 以及 Android SDK/NDK 28）
 
@@ -175,7 +177,7 @@ cargo test -- --test-threads=4
 
 ### 5. 打包桌面端与 Android APK
 ```powershell
-# Windows 构建 NSIS 安装包 (产物: src-tauri/target/release/bundle/nsis/NovaProxy_0.0.1_x64-setup.exe)
+# Windows 构建 NSIS 安装包 (产物: src-tauri/target/release/bundle/nsis/NovaProxy_0.0.2_x64-setup.exe)
 pnpm tauri build --bundles nsis
 
 # Android 构建通用 APK (arm64-v8a + x86_64)

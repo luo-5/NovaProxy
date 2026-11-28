@@ -128,11 +128,23 @@ export function getNodeCapabilityHints(node: ProxyNode): NodeCapabilityHints {
   if (
     node.protocol === "shadowsocksr" ||
     node.protocol === "snell" ||
-    node.protocol === "mieru"
+    node.protocol === "mieru" ||
+    node.protocol === "amneziawg" ||
+    node.protocol === "trusttunnel" ||
+    node.protocol === "masque" ||
+    node.protocol === "sudoku"
   ) {
     return {
       hoppingPorts,
       engineLabel: "Mihomo",
+      isRelayRequired: false,
+    };
+  }
+
+  if (node.protocol === "tailscale" || node.protocol === "tor") {
+    return {
+      hoppingPorts,
+      engineLabel: "sing-box",
       isRelayRequired: false,
     };
   }

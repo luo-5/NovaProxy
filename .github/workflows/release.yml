@@ -177,9 +177,9 @@ jobs:
     steps:
       - name: Install Rocky Linux 9 Tauri Dependencies
         run: |
-          dnf install -y dnf-plugins-core epel-release
+          dnf install -y --allowerasing dnf-plugins-core epel-release
           dnf config-manager --set-enabled crb
-          dnf install -y webkit2gtk4.1-devel gtk3-devel libayatana-appindicator-gtk3-devel librsvg2-devel openssl-devel rpm-build gcc gcc-c++ curl wget tar gzip unzip python3
+          dnf install -y --allowerasing webkit2gtk4.1-devel gtk3-devel libayatana-appindicator-gtk3-devel librsvg2-devel openssl-devel pkgconf-pkg-config rpm-build gcc gcc-c++ make git file which findutils patchelf curl wget tar gzip unzip python3
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
         with:
@@ -229,12 +229,20 @@ jobs:
           java-version: 17
       - name: Setup Android SDK Platforms & NDK
         run: |
-          SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER=$(find /usr/local/lib/android/sdk/cmdline-tools -name sdkmanager -type f 2>/dev/null | head -n1)
+            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n1)
           fi
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platforms;android-35" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          NDK_ROOT="$SDK_ROOT/ndk/28.2.13676358"
+          {
+            echo "ANDROID_HOME=$SDK_ROOT"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT"
+            echo "NDK_HOME=$NDK_ROOT"
+            echo "ANDROID_NDK_HOME=$NDK_ROOT"
+          } >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
@@ -244,7 +252,6 @@ jobs:
       - name: Initialize & Fetch Android Cores
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
         run: |
           pnpm tauri android init --ci --skip-targets-install
           node scripts/configure-android.mjs
@@ -253,8 +260,6 @@ jobs:
           ./scripts/fetch-cores.sh --platform android --arch arm
           ./scripts/fetch-cores.sh --platform android --arch amd64
       - name: Build Android APK
-        env:
-          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
         run: pnpm tauri android build --apk --debug -t aarch64 -t armv7 -t x86_64
       - name: Prepare Artifacts
         run: |

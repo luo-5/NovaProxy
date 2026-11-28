@@ -443,7 +443,6 @@ fn test_subscription_userinfo_and_incremental_sync_preserves_custom_name_and_ord
         expire: None,
         home_url: None,
         sort_order: 0,
-        multiplex: None,
     };
     db.upsert_subscription(&sub).unwrap();
 
@@ -567,7 +566,6 @@ async fn test_fetch_and_parse_subscription_http_headers_and_retry() {
         expire: None,
         home_url: None,
         sort_order: 0,
-        multiplex: None,
     };
 
     let (report, user_info) = fetch_and_parse_subscription(&sub, None, 5, 3)
@@ -845,7 +843,10 @@ fn test_new_protocol_share_links_fixture_roundtrip() {
         let uri = node_to_share_link(node).expect("serialize");
         let again = parse_share_link(&uri).expect("reparse");
         assert_eq!(again.settings, node.settings, "settings mismatch for {uri}");
-        assert_eq!(again.multiplex, node.multiplex, "multiplex mismatch for {uri}");
+        assert_eq!(
+            again.multiplex, node.multiplex,
+            "multiplex mismatch for {uri}"
+        );
         assert_eq!(again.tls, node.tls, "tls mismatch for {uri}");
     }
 
@@ -894,7 +895,10 @@ fn test_new_protocol_share_links_fixture_roundtrip() {
         }
         other => panic!("unexpected settings: {other:?}"),
     }
-    assert_eq!(tt.tls.as_ref().and_then(|t| t.server_name.as_deref()), Some("tt1.example.com"));
+    assert_eq!(
+        tt.tls.as_ref().and_then(|t| t.server_name.as_deref()),
+        Some("tt1.example.com")
+    );
 
     // Headscale: default port 443 and derived control URL
     let hs = node_by_name(&report.nodes, "Headscale-02");
@@ -915,7 +919,10 @@ fn test_new_protocol_share_links_fixture_roundtrip() {
     match &node_by_name(&report.nodes, "Tor-Custom-02").settings {
         ProtocolConfig::Tor(c) => {
             assert_eq!(c.executable_path.as_deref(), Some("/usr/bin/tor"));
-            assert_eq!(c.extra_args, vec!["--quiet".to_string(), "--SocksPort".to_string()]);
+            assert_eq!(
+                c.extra_args,
+                vec!["--quiet".to_string(), "--SocksPort".to_string()]
+            );
             assert_eq!(c.torrc.get("ExitNodes").map(String::as_str), Some("{us}"));
         }
         other => panic!("unexpected settings: {other:?}"),
@@ -943,7 +950,10 @@ fn test_new_protocol_share_links_fixture_roundtrip() {
         }
         other => panic!("unexpected transport: {other:?}"),
     }
-    assert_eq!(tg.tls.as_ref().and_then(|t| t.server_name.as_deref()), Some("tg1.example.com"));
+    assert_eq!(
+        tg.tls.as_ref().and_then(|t| t.server_name.as_deref()),
+        Some("tg1.example.com")
+    );
 }
 
 #[test]
@@ -1039,7 +1049,8 @@ fn test_amneziawg_conf_and_wireguard_conf_stay_distinct() {
 
 #[test]
 fn test_clash_yaml_new_types() {
-    let report = parse_subscription_content(CLASH_NEW_TYPES_FIXTURE).expect("parse clash new types");
+    let report =
+        parse_subscription_content(CLASH_NEW_TYPES_FIXTURE).expect("parse clash new types");
     assert_eq!(report.format, SubscriptionFormat::ClashYaml);
     assert!(
         report.warnings.is_empty(),
@@ -1051,13 +1062,19 @@ fn test_clash_yaml_new_types() {
     let tt = node_by_name(&report.nodes, "TrustTunnel-Clash");
     match &tt.settings {
         ProtocolConfig::TrustTunnel(c) => {
-            assert_eq!((c.username.as_str(), c.password.as_str()), ("tt-user", "tt-pass"));
+            assert_eq!(
+                (c.username.as_str(), c.password.as_str()),
+                ("tt-user", "tt-pass")
+            );
             assert!(c.quic);
             assert_eq!(c.health_check, Some(true));
         }
         other => panic!("unexpected settings: {other:?}"),
     }
-    assert_eq!(tt.tls.as_ref().and_then(|t| t.server_name.as_deref()), Some("tt.example.com"));
+    assert_eq!(
+        tt.tls.as_ref().and_then(|t| t.server_name.as_deref()),
+        Some("tt.example.com")
+    );
 
     match &node_by_name(&report.nodes, "Masque-Clash").settings {
         ProtocolConfig::Masque(c) => {
@@ -1083,8 +1100,14 @@ fn test_clash_yaml_new_types() {
     match &awg.settings {
         ProtocolConfig::AmneziaWg(c) => {
             assert_eq!(c.jc, Some(4));
-            assert_eq!((c.jmin, c.jmax, c.s1, c.s2), (Some(40), Some(70), Some(15), Some(18)));
-            assert_eq!((c.h1, c.h2, c.h3, c.h4), (Some(1), Some(2), Some(3), Some(4)));
+            assert_eq!(
+                (c.jmin, c.jmax, c.s1, c.s2),
+                (Some(40), Some(70), Some(15), Some(18))
+            );
+            assert_eq!(
+                (c.h1, c.h2, c.h3, c.h4),
+                (Some(1), Some(2), Some(3), Some(4))
+            );
             assert_eq!(c.mtu, Some(1280));
         }
         other => panic!("unexpected settings: {other:?}"),
@@ -1110,7 +1133,9 @@ fn test_clash_yaml_new_types() {
     // VLESS with xhttp-opts, encryption, ech-opts and smux
     let vless = node_by_name(&report.nodes, "VLESS-XHTTP-Clash");
     match &vless.transport {
-        Some(TransportConfig::Xhttp { path, host, mode, .. }) => {
+        Some(TransportConfig::Xhttp {
+            path, host, mode, ..
+        }) => {
             assert_eq!(path, "/xh");
             assert_eq!(host.as_deref(), Some("xh.example.com"));
             assert_eq!(mode.as_deref(), Some("auto"));
@@ -1153,7 +1178,13 @@ fn test_singbox_endpoints_tor_multiplex_and_ech() {
     assert_eq!(vless_tls.fragment, Some(true));
     assert_eq!(
         vless.multiplex,
-        Some(expected_mux("h2mux", Some(4), Some(2), true, Some((100, 200))))
+        Some(expected_mux(
+            "h2mux",
+            Some(4),
+            Some(2),
+            true,
+            Some((100, 200))
+        ))
     );
 
     let trojan = node_by_name(&report.nodes, "trojan-ech-string");
@@ -1250,7 +1281,11 @@ fn test_xray_native_json_outbounds() {
     let trojan = node_by_name(&report.nodes, "trojan-grpc");
     assert_eq!(trojan.protocol, ProtocolType::Trojan);
     match &trojan.transport {
-        Some(TransportConfig::Grpc { service_name, multi_mode, .. }) => {
+        Some(TransportConfig::Grpc {
+            service_name,
+            multi_mode,
+            ..
+        }) => {
             assert_eq!(service_name, "trojan-grpc-svc");
             assert!(*multi_mode);
         }
@@ -1260,7 +1295,10 @@ fn test_xray_native_json_outbounds() {
     let ss = node_by_name(&report.nodes, "ss-out");
     match &ss.settings {
         ProtocolConfig::Shadowsocks(c) => {
-            assert_eq!((c.method.as_str(), c.password.as_str()), ("aes-256-gcm", "xray-ss-pass"));
+            assert_eq!(
+                (c.method.as_str(), c.password.as_str()),
+                ("aes-256-gcm", "xray-ss-pass")
+            );
         }
         other => panic!("unexpected settings: {other:?}"),
     }

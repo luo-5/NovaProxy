@@ -50,7 +50,7 @@ export const Settings: React.FC = () => {
   const { t, i18n } = useTranslation();
   const { theme, setTheme, appSettings, setAppSettings, platformInfo } = useAppStore();
 
-  const [version, setVersion] = useState<string>("0.0.1");
+  const [version, setVersion] = useState<string>("0.0.2");
   const [autostart, setAutostart] = useState<boolean>(false);
   const [isElevated, setIsElevated] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -90,7 +90,7 @@ export const Settings: React.FC = () => {
   useEffect(() => {
     getAppVersion()
       .then((ver) => setVersion(ver))
-      .catch(() => setVersion("0.0.1"));
+      .catch(() => setVersion("0.0.2"));
 
     getAutostartStatus()
       .then(setAutostart)

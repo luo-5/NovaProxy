@@ -4,7 +4,7 @@
 //! for `vless`, `vmess`, `trojan`, `shadowsocks`, `wireguard`, `hysteria` (v2), `socks` and `http`.
 
 use crate::model::{
-    Hysteria2Config, HttpConfig, ProtocolConfig, ProtocolType, ProxyNode, RealityConfig,
+    HttpConfig, Hysteria2Config, ProtocolConfig, ProtocolType, ProxyNode, RealityConfig,
     ShadowsocksConfig, Socks5Config, TlsConfig, TransportConfig, TrojanConfig, VlessConfig,
     VmessConfig, WireGuardConfig,
 };
@@ -38,9 +38,7 @@ pub fn looks_like_xray_config(root: &Map<String, Value>) -> bool {
 }
 
 /// Parses all proxy outbounds of an Xray / V2Ray config
-pub fn parse_xray_config(
-    root: &Map<String, Value>,
-) -> ParseResult<(Vec<ProxyNode>, Vec<String>)> {
+pub fn parse_xray_config(root: &Map<String, Value>) -> ParseResult<(Vec<ProxyNode>, Vec<String>)> {
     let outbounds = root
         .get("outbounds")
         .and_then(Value::as_array)
@@ -118,9 +116,7 @@ fn parse_stream_transport(stream: &Map<String, Value>) -> Option<TransportConfig
                 service_name: opts
                     .and_then(|o| j_string(o, "serviceName"))
                     .unwrap_or_default(),
-                multi_mode: opts
-                    .and_then(|o| j_bool(o, "multiMode"))
-                    .unwrap_or(false),
+                multi_mode: opts.and_then(|o| j_bool(o, "multiMode")).unwrap_or(false),
                 authority: opts.and_then(|o| j_string(o, "authority")),
             })
         }
@@ -147,7 +143,8 @@ fn parse_stream_transport(stream: &Map<String, Value>) -> Option<TransportConfig
             })
         }
         "xhttp" | "splithttp" => {
-            let opts = obj_at(stream, "xhttpSettings").or_else(|| obj_at(stream, "splithttpSettings"));
+            let opts =
+                obj_at(stream, "xhttpSettings").or_else(|| obj_at(stream, "splithttpSettings"));
             Some(TransportConfig::Xhttp {
                 host: opts.and_then(|o| j_string(o, "host")),
                 path: opts
@@ -172,9 +169,7 @@ fn parse_stream_transport(stream: &Map<String, Value>) -> Option<TransportConfig
                 tti: opts.and_then(|o| j_u16(o, "tti")),
                 uplink_capacity: opts.and_then(|o| j_u16(o, "uplinkCapacity")),
                 downlink_capacity: opts.and_then(|o| j_u16(o, "downlinkCapacity")),
-                congestion: opts
-                    .and_then(|o| j_bool(o, "congestion"))
-                    .unwrap_or(false),
+                congestion: opts.and_then(|o| j_bool(o, "congestion")).unwrap_or(false),
             })
         }
         "quic" => {
@@ -321,8 +316,7 @@ fn parse_xray_inner(
                 ProtocolConfig::Vless(VlessConfig {
                     uuid: j_string(user, "id").ok_or(ParseError::MissingField("id"))?,
                     flow: j_string(user, "flow"),
-                    encryption: j_string(user, "encryption")
-                        .unwrap_or_else(|| "none".to_string()),
+                    encryption: j_string(user, "encryption").unwrap_or_else(|| "none".to_string()),
                     packet_encoding: None,
                 }),
             )
@@ -384,7 +378,8 @@ fn parse_xray_inner(
         }
         "wireguard" => {
             let peer = first_obj(settings, "peers").ok_or(ParseError::MissingField("peers"))?;
-            let endpoint = j_string(peer, "endpoint").ok_or(ParseError::MissingField("endpoint"))?;
+            let endpoint =
+                j_string(peer, "endpoint").ok_or(ParseError::MissingField("endpoint"))?;
             let (server, port) = parse_host_port(&endpoint)?;
             let reserved = settings
                 .get("reserved")

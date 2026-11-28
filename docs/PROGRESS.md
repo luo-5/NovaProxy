@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P8 全部完成 + **P9 四端跨平台兼容（Windows / macOS / Linux / Android APK）与全链路持久化日志/性能遥测诊断系统** 已完成并完成双端实测验证
-- **当前执行模型**：Antigravity (全平台跨端兼容架构、Android VpnService + hev-socks5-tunnel 原生插件、持久化滚动日志、性能遥测与优化洞察台)
-- **下一动作**：桌面端可直接运行 `novaproxy.exe` 或打包；Android 端可直接安装 `app-universal-debug.apk`；打 Tag `v*` 即可触发 GitHub Actions 产出 Windows / macOS / Linux / Android 全四平台安装包
-- **版本产物**：NovaProxy v0.0.1（开源首发版本；已实测生成并验证 Windows `novaproxy.exe` 与 Android `app-universal-debug.apk`）
+- **当前阶段**：P0 ~ P9 全部完成 + **P10 开源协议全栈扩展（17 → 23 种）、Linux 多发行版与全架构跨平台兼容深化（Ubuntu/Debian/Rocky Linux 9/Windows x64+ARM64/macOS/Android 3-ABI）** 已完成并通过双机协同验证
+- **当前执行模型**：Antigravity（Windows 主控架构师 + 香橙派 3B 四 Worker 并行交付，覆盖协议解析、三内核真机静态验证、Linux 发行版打包、CI/CD 修复与全栈回归）
+- **下一动作**：已全面同步至 `v0.0.2`，推送 `master` 与 Tag `v0.0.2` 触发 GitHub Actions 产出 Windows (`x64`/`arm64`)、macOS (`arm64`/`x64`)、Linux (`.deb`/`.AppImage`/`.rpm`/`.tar.gz`) 与 Android (`universal.apk`) 全平台构建
+- **版本产物**：NovaProxy v0.0.2（23 种开源协议全兼容与多发行版发布版）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
@@ -160,3 +160,20 @@
 - `scripts/fetch-cores.ps1` 仍保留用于下载各平台官方核心二进制，Windows GNU 环境编译需保证 WinLibs MinGW-w64 与 Rust `.cargo/bin` 在 `PATH` 中，并通过 `$env:CARGO_TARGET_DIR` 指定 ASCII 构建目录以兼容非 ASCII 工作区路径。
 - 本机实际运行与实测覆盖 Windows x86_64（全部 83 项 Rust 测试、10 项 Vitest、`novaproxy.exe` 启动与日志落盘/退出清理）以及 Android NDK `arm64-v8a` + `x86_64`（交叉编译与 `app-universal-debug.apk` 打包）；macOS `.dmg` 与 Linux `.deb`/`.AppImage` 构建及运行依赖 GitHub Actions 对应 runner 或真实目标设备进一步集成验证。
 - Android 实机安装运行（真机/模拟器上的 `VpnService` 系统授权弹窗与隧道流量端到端转发）受限于当前无连接 Android 设备尚未真机运行调试，已通过 NDK 编译、APK 静态剖析（`aapt2`）与插件服务/JNI manifest 验证，可在真机/模拟器安装 `app-universal-debug.apk` 后进一步测试。
+
+---
+
+### 阶段 P10：协议全栈扩展（17 → 23 种）与多发行版/全架构跨平台深化兼容 - 【已完成】
+- **2026-11-28 P10 双机协同大规模扩展与 CI 修复**：
+  - **23 种开源协议与高级传输特性全栈贯通**：
+    - `model/node.rs` 新增 6 种原生协议：`AmneziaWg`、`MASQUE`、`TrustTunnel`、`Tailscale/Headscale`、`Tor`、`Sudoku`，以及 `MultiplexConfig`、`TlsConfig.ech_config`、`TlsConfig.fragment` 与 VLESS PQ Encryption。
+    - `parser/` 支持 `awg://`、`masque://`、`trusttunnel://`、`tailscale://`/`headscale://`、`tor://`、`sudoku://`、`trojan-go://`、`mux=1`、`fragment=1`、AmneziaWG `.conf` 段落、Clash YAML `xhttp`/`shadow-tls`/`smux`/`ech-opts`、sing-box `endpoints` 以及全新 `parser/xray_json.rs`（Xray JSON 订阅直导）。
+    - `generator/{singbox,mihomo,xray,routing,mod}.rs` 对接真实内核最新版本能力：`sing-box 1.14.x` 支持 `tor`、`tailscale` endpoints、`multiplex`+`brutal`、`tls.ech`/`tls.fragment`；`mihomo 1.19.x` 支持 `amnezia-wg-option`、`trusttunnel`、`masque`、`sudoku`、`shadow-tls`、`vless xhttp`、`smux`、`ech-opts`、`geox-url` 与按需 CDN `rule-providers`；`Xray 26.x` 支持原生 `hysteria` v2（含 `udphop`）、`echConfigList` 与 `finalmask` TLS Fragment。
+    - `core/capabilities.rs` 升级能力表至 `v2026.11.2`，支持将 mihomo 独占协议（AmneziaWG/MASQUE/TrustTunnel/Sudoku）与 Xray/sing-box 能力自动选核及 SOCKS5 级联中继；`monitor/{health,latency}.rs` 将 mihomo/xray 专属节点正确分发到对应后端探活与测速。
+  - **Windows / macOS / Linux 多发行版 / Android 三架构深度兼容**：
+    - `system/elevation.rs` & `tun.rs` & `Settings.tsx`：修复 Linux 条件编译错误，新增 `CAP_NET_ADMIN` 探测与 `pkexec setcap` 一键授予 TUN 权限，Linux 下支持 `/etc/os-release` 发行版识别并在 UI 展示。
+    - `system/sysproxy.rs` & `network.rs` & `main.rs`：修复 Windows 基线恢复 `RegDeleteValueW` 残留并串行化测试锁；Linux 代理支持 GNOME `gsettings` + KDE `kreadconfig`/`kwriteconfig` + systemd `~/.config/environment.d/99-novaproxy.conf` 并在网络切换时自动 `reapply_active()`；Linux Wayland/NVIDIA 下启动自动注入 `WEBKIT_DISABLE_DMABUF_RENDERER=1` 防止白屏；`qrcode.rs` 增加 KDE `spectacle` 截屏回退。
+    - Android：扩展至 `arm64-v8a`、`armeabi-v7a`、`x86_64` 三架构，`AndroidManifest.xml` 补齐 `FOREGROUND_SERVICE_SPECIAL_USE` 与 `foregroundServiceType="specialUse"` 适配 Android 14+，`fetch-cores.sh`/`.ps1` 对缺失官方 32 位 `android:arm` 包的 Xray 优雅降级处理。
+  - **前端管理与 CI/CD 全流程打通**：
+    - `AddNodeModal.tsx` 支持「新建 + 编辑」双模式及全 23 种协议配置、折叠式 Transport/TLS/Reality/Multiplex/Chain 面板；`Proxies.tsx` 支持节点行内编辑与 23 协议筛选，前后端 283 条 i18n 键值 100% 对等。
+    - `.github/workflows/{ci,release}.yml`：解决 Linux `python3` 参数过长、`ANDROID_HOME` 在 `$GITHUB_ENV` 丢失等问题，新增 Windows `ARM64`（NSIS + 便携 ZIP）、Ubuntu `24.04-arm` `.deb` 以及 `rockylinux:9` EL9 `.rpm` 构建矩阵。

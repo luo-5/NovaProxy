@@ -2,9 +2,9 @@
 
 #[cfg(target_os = "linux")]
 use super::elevation::can_use_tun_on_host;
+use super::elevation::is_elevated;
 #[cfg(target_os = "linux")]
 use super::elevation::linux_binary_has_cap_net_admin;
-use super::elevation::is_elevated;
 use super::service::{query_service_state, ServiceState};
 use super::sysproxy::SystemError;
 use serde::{Deserialize, Serialize};

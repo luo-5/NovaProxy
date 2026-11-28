@@ -15,10 +15,8 @@ import type {
   LogFileInfo,
   LogLevel,
   NodeGroup,
-  PlatformInfo as BindingsPlatformInfo,
-  ProtocolConfig as BindingsProtocolConfig,
-  ProtocolType as BindingsProtocolType,
-  ProxyNode as BindingsProxyNode,
+  PlatformInfo,
+  ProxyNode,
   RoutingSettings,
   RuleItem,
   ServiceState,
@@ -31,6 +29,8 @@ import type {
 } from "../types/bindings";
 
 export type {
+  AmneziaWgConfig,
+  AnyTlsConfig,
   AppSettings,
   CapabilityRule,
   CoreBinaryStatus,
@@ -50,130 +50,61 @@ export type {
   DnsStrategy,
   FrontendErrorSample,
   GroupType,
+  HttpConfig,
+  Hysteria2Config,
+  HysteriaConfig,
   InsightSeverity,
   LatencyRecord,
   LatencyTestMode,
   LogFileInfo,
   LogLevel,
   LogStream,
+  MasqueConfig,
+  MieruConfig,
+  MultiplexConfig,
+  NaiveConfig,
   NodeGroup,
   OptimizationInsight,
+  PlatformInfo,
+  ProtocolConfig,
   ProtocolLatencyStats,
+  ProtocolType,
+  ProxyNode,
+  RealityConfig,
   RoutingMode,
   RoutingSettings,
   RuleAction,
   RuleItem,
   RuleType,
   ServiceState,
+  ShadowTlsConfig,
+  ShadowsocksConfig,
+  ShadowsocksRConfig,
+  SnellConfig,
+  Socks5Config,
+  SshConfig,
   Subscription,
   SubscriptionFormat,
   SubscriptionParseReport,
   SubscriptionUserInfo,
+  SudokuConfig,
   SysProxySnapshot,
+  TailscaleConfig,
   TelemetrySummary,
   TlsConfig,
+  TorConfig,
   TrafficSnapshot,
   TransportConfig,
   TransportKind,
+  TrustTunnelConfig,
   TunSettings,
+  TuicConfig,
   UrlSchemeStatus,
+  VlessConfig,
+  VmessConfig,
   WintunStatus,
+  WireGuardConfig,
 } from "../types/bindings";
-
-export type NewProtocolType =
-  | "amneziawg"
-  | "trusttunnel"
-  | "masque"
-  | "tailscale"
-  | "tor"
-  | "sudoku";
-
-export type ProtocolType = BindingsProtocolType | NewProtocolType;
-
-export interface AmneziaWgConfig {
-  private_key: string;
-  public_key: string;
-  preshared_key: string | null;
-  local_address: Array<string>;
-  reserved: [number, number, number] | null;
-  mtu: number | null;
-  jc: number | null;
-  jmin: number | null;
-  jmax: number | null;
-  s1: number | null;
-  s2: number | null;
-  h1: number | null;
-  h2: number | null;
-  h3: number | null;
-  h4: number | null;
-}
-
-export interface TrustTunnelConfig {
-  username: string;
-  password: string;
-  quic: boolean;
-  health_check: boolean | null;
-}
-
-export interface MasqueConfig {
-  private_key: string;
-  public_key: string;
-  local_address: Array<string>;
-  mtu: number | null;
-  congestion_control: string | null;
-}
-
-export interface TailscaleConfig {
-  auth_key: string | null;
-  control_url: string | null;
-  ephemeral: boolean;
-  exit_node: string | null;
-  accept_routes: boolean;
-}
-
-export interface TorConfig {
-  executable_path: string | null;
-  extra_args: Array<string>;
-  torrc: { [key in string]?: string };
-}
-
-export interface SudokuConfig {
-  key: string;
-  aead_method: string | null;
-  padding_min: number | null;
-  padding_max: number | null;
-  table_type: string | null;
-}
-
-export type ProtocolConfig =
-  | BindingsProtocolConfig
-  | ({ kind: "amneziawg" } & AmneziaWgConfig)
-  | ({ kind: "trusttunnel" } & TrustTunnelConfig)
-  | ({ kind: "masque" } & MasqueConfig)
-  | ({ kind: "tailscale" } & TailscaleConfig)
-  | ({ kind: "tor" } & TorConfig)
-  | ({ kind: "sudoku" } & SudokuConfig);
-
-export interface MultiplexConfig {
-  enabled: boolean;
-  protocol: string;
-  max_connections: number | null;
-  min_streams: number | null;
-  padding: boolean;
-  brutal_up_mbps: number | null;
-  brutal_down_mbps: number | null;
-}
-
-export type ProxyNode = Omit<BindingsProxyNode, "protocol" | "settings"> & {
-  protocol: ProtocolType;
-  settings: ProtocolConfig;
-  multiplex?: MultiplexConfig | null;
-};
-
-export type PlatformInfo = BindingsPlatformInfo & {
-  distro?: string | null;
-  supports_linux_setcap?: boolean;
-};
 
 export interface AndroidVpnStatus {
   running: boolean;

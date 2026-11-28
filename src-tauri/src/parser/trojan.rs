@@ -1,8 +1,9 @@
 use crate::model::{ProtocolConfig, ProtocolType, ProxyNode, TrojanConfig};
 use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::uri_common::{
-    append_multiplex_params, append_v2ray_transport_and_tls_params, encode_query_pairs, encode_remarks, extract_remarks,
-    extract_url_host_port, format_host_for_uri, parse_multiplex_params, parse_query_map, parse_v2ray_transport_and_tls,
+    append_multiplex_params, append_v2ray_transport_and_tls_params, encode_query_pairs,
+    encode_remarks, extract_remarks, extract_url_host_port, format_host_for_uri,
+    parse_multiplex_params, parse_query_map, parse_v2ray_transport_and_tls,
 };
 use url::Url;
 use uuid::Uuid;

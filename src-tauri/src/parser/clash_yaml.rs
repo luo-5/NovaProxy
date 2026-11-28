@@ -1,8 +1,8 @@
 use crate::model::{
     AmneziaWgConfig, AnyTlsConfig, GroupType, HttpConfig, Hysteria2Config, HysteriaConfig,
-    MasqueConfig, MieruConfig, MultiplexConfig, NodeGroup, ProtocolConfig, ProtocolType,
-    ProxyNode, RealityConfig, ShadowTlsConfig, ShadowsocksConfig, ShadowsocksRConfig,
-    SnellConfig, Socks5Config, SshConfig, SudokuConfig, TlsConfig, TransportConfig, TrojanConfig,
+    MasqueConfig, MieruConfig, MultiplexConfig, NodeGroup, ProtocolConfig, ProtocolType, ProxyNode,
+    RealityConfig, ShadowTlsConfig, ShadowsocksConfig, ShadowsocksRConfig, SnellConfig,
+    Socks5Config, SshConfig, SudokuConfig, TlsConfig, TransportConfig, TrojanConfig,
     TrustTunnelConfig, TuicConfig, VlessConfig, VmessConfig, WireGuardConfig,
 };
 use crate::parser::error::{ParseError, ParseResult};
@@ -145,7 +145,8 @@ fn parse_clash_smux(map: &serde_yaml::Mapping) -> Option<MultiplexConfig> {
     if !get_bool(opts, "enabled").unwrap_or(false) {
         return None;
     }
-    let brutal = get_submap(opts, "brutal-opts").filter(|b| get_bool(b, "enabled").unwrap_or(false));
+    let brutal =
+        get_submap(opts, "brutal-opts").filter(|b| get_bool(b, "enabled").unwrap_or(false));
     Some(MultiplexConfig {
         enabled: true,
         protocol: get_string(opts, "protocol")
@@ -378,7 +379,9 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
                 // Mihomo models ShadowTLS as an `ss` entry with `plugin: shadow-tls`; keep the
                 // inner Shadowsocks credentials so the node can be re-emitted faithfully.
                 let opts = get_submap(map, "plugin-opts");
-                let st_password = opts.and_then(|o| get_string(o, "password")).unwrap_or_default();
+                let st_password = opts
+                    .and_then(|o| get_string(o, "password"))
+                    .unwrap_or_default();
                 let st_version = opts
                     .and_then(|o| get_u16(o, "version"))
                     .and_then(|v| u8::try_from(v).ok())
@@ -407,18 +410,18 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
                     None,
                 )
             } else {
-            (
-                ProtocolType::Shadowsocks,
-                ProtocolConfig::Shadowsocks(ShadowsocksConfig {
-                    method,
-                    password,
-                    plugin,
-                    plugin_opts: plugin_opts.filter(|s| !s.is_empty()),
-                    uot,
-                }),
-                None,
-                None,
-            )
+                (
+                    ProtocolType::Shadowsocks,
+                    ProtocolConfig::Shadowsocks(ShadowsocksConfig {
+                        method,
+                        password,
+                        plugin,
+                        plugin_opts: plugin_opts.filter(|s| !s.is_empty()),
+                        uot,
+                    }),
+                    None,
+                    None,
+                )
             }
         }
         "ssr" => {
@@ -475,8 +478,7 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
                 ProtocolConfig::Vless(VlessConfig {
                     uuid,
                     flow,
-                    encryption: get_string(map, "encryption")
-                        .unwrap_or_else(|| "none".to_string()),
+                    encryption: get_string(map, "encryption").unwrap_or_else(|| "none".to_string()),
                     packet_encoding: get_string(map, "packet-encoding"),
                 }),
                 tls,

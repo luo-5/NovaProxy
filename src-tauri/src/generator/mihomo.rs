@@ -80,6 +80,10 @@ pub fn generate_mihomo_config(
             out.push_str(&format!("secret: \"{}\"\n", escape_yaml(secret)));
         }
     }
+    out.push_str("geox-url:\n");
+    out.push_str("  geoip: \"https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat\"\n");
+    out.push_str("  geosite: \"https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat\"\n");
+    out.push_str("  mmdb: \"https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb\"\n");
 
     if settings.tun_mode {
         out.push_str("tun:\n");
@@ -122,7 +126,12 @@ pub fn generate_mihomo_config(
     let mut valid_id_to_name: HashMap<String, String> = HashMap::new();
     let valid_supported_ids: HashSet<String> = nodes
         .iter()
-        .filter(|n| !matches!(n.settings, ProtocolConfig::Tailscale(_) | ProtocolConfig::Tor(_)))
+        .filter(|n| {
+            !matches!(
+                n.settings,
+                ProtocolConfig::Tailscale(_) | ProtocolConfig::Tor(_)
+            )
+        })
         .map(|n| n.id.clone())
         .collect();
 

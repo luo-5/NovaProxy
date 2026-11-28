@@ -181,10 +181,7 @@ fn resolve_xray_dialer_proxy(
     if valid_tags.contains(dialer) {
         return Some(dialer.to_string());
     }
-    name_to_tag
-        .get(dialer)
-        .filter(|t| *t != &node.id)
-        .cloned()
+    name_to_tag.get(dialer).filter(|t| *t != &node.id).cloned()
 }
 
 fn compile_xray_outbound(

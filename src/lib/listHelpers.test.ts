@@ -30,6 +30,7 @@ function makeBaseNode(overrides: Partial<ProxyNode>): ProxyNode {
     latency: null,
     dialer_proxy: null,
     preferred_core: null,
+    multiplex: null,
     sort_order: 0,
     ...overrides,
   };

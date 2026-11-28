@@ -95,6 +95,20 @@ async fn test_tun_mode_config_generation_and_binary_check() {
 
     let temp_dir = std::env::temp_dir().join("novaproxy_test_tun_check");
     std::fs::create_dir_all(&temp_dir).unwrap();
+    let ruleset_dir = temp_dir.join("ruleset");
+    let _ = std::fs::create_dir_all(&ruleset_dir);
+    let _ = std::fs::write(
+        ruleset_dir.join("ads-domain.yaml"),
+        "payload:\n  - '+.example.com'\n",
+    );
+    let _ = std::fs::write(
+        ruleset_dir.join("cn-domain.yaml"),
+        "payload:\n  - '+.example.com'\n",
+    );
+    let _ = std::fs::write(
+        ruleset_dir.join("cn-ip.yaml"),
+        "payload:\n  - '1.1.1.0/24'\n",
+    );
 
     let dummy_node = ProxyNode {
         id: "ss-tun".to_string(),

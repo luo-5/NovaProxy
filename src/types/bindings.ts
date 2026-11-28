@@ -2,7 +2,7 @@
 
 export type CoreType = "sing-box" | "mihomo" | "xray";
 
-export type ProtocolType = "shadowsocks" | "shadowsocksr" | "vmess" | "vless" | "trojan" | "hysteria" | "hysteria2" | "tuic" | "wireguard" | "anytls" | "shadowtls" | "naive" | "snell" | "mieru" | "ssh" | "socks5" | "http";
+export type ProtocolType = "shadowsocks" | "shadowsocksr" | "vmess" | "vless" | "trojan" | "hysteria" | "hysteria2" | "tuic" | "wireguard" | "anytls" | "shadowtls" | "naive" | "snell" | "mieru" | "ssh" | "socks5" | "http" | "amneziawg" | "trusttunnel" | "masque" | "tailscale" | "tor" | "sudoku";
 
 export type TransportKind = "tcp" | "ws" | "grpc" | "http" | "httpupgrade" | "xhttp" | "mkcp" | "quic";
 
@@ -46,9 +46,23 @@ export type Socks5Config = { username: string | null, password: string | null, u
 
 export type HttpConfig = { username: string | null, password: string | null, headers: { [key in string]?: string }, };
 
-export type ProtocolConfig = { "kind": "shadowsocks" } & ShadowsocksConfig | { "kind": "shadowsocksr" } & ShadowsocksRConfig | { "kind": "vmess" } & VmessConfig | { "kind": "vless" } & VlessConfig | { "kind": "trojan" } & TrojanConfig | { "kind": "hysteria" } & HysteriaConfig | { "kind": "hysteria2" } & Hysteria2Config | { "kind": "tuic" } & TuicConfig | { "kind": "wireguard" } & WireGuardConfig | { "kind": "anytls" } & AnyTlsConfig | { "kind": "shadowtls" } & ShadowTlsConfig | { "kind": "naive" } & NaiveConfig | { "kind": "snell" } & SnellConfig | { "kind": "mieru" } & MieruConfig | { "kind": "ssh" } & SshConfig | { "kind": "socks5" } & Socks5Config | { "kind": "http" } & HttpConfig;
+export type AmneziaWgConfig = { private_key: string, public_key: string, preshared_key: string | null, local_address: Array<string>, reserved: [number, number, number] | null, mtu: number | null, jc: number | null, jmin: number | null, jmax: number | null, s1: number | null, s2: number | null, h1: number | null, h2: number | null, h3: number | null, h4: number | null, };
 
-export type ProxyNode = { id: string, name: string, server: string, port: number, protocol: ProtocolType, tls: TlsConfig | null, transport: TransportConfig | null, settings: ProtocolConfig, subscription_id: string | null, group_id: string | null, latency: number | null, dialer_proxy: string | null, preferred_core: CoreType | null, sort_order: number, };
+export type TrustTunnelConfig = { username: string, password: string, quic: boolean, health_check: boolean | null, };
+
+export type MasqueConfig = { private_key: string, public_key: string, local_address: Array<string>, mtu: number | null, congestion_control: string | null, };
+
+export type TailscaleConfig = { auth_key: string | null, control_url: string | null, ephemeral: boolean, exit_node: string | null, accept_routes: boolean, };
+
+export type TorConfig = { executable_path: string | null, extra_args: Array<string>, torrc: { [key in string]?: string }, };
+
+export type SudokuConfig = { key: string, aead_method: string | null, padding_min: number | null, padding_max: number | null, table_type: string | null, };
+
+export type MultiplexConfig = { enabled: boolean, protocol: string, max_connections: number | null, min_streams: number | null, padding: boolean, brutal_up_mbps: number | null, brutal_down_mbps: number | null, };
+
+export type ProtocolConfig = { "kind": "shadowsocks" } & ShadowsocksConfig | { "kind": "shadowsocksr" } & ShadowsocksRConfig | { "kind": "vmess" } & VmessConfig | { "kind": "vless" } & VlessConfig | { "kind": "trojan" } & TrojanConfig | { "kind": "hysteria" } & HysteriaConfig | { "kind": "hysteria2" } & Hysteria2Config | { "kind": "tuic" } & TuicConfig | { "kind": "wireguard" } & WireGuardConfig | { "kind": "anytls" } & AnyTlsConfig | { "kind": "shadowtls" } & ShadowTlsConfig | { "kind": "naive" } & NaiveConfig | { "kind": "snell" } & SnellConfig | { "kind": "mieru" } & MieruConfig | { "kind": "ssh" } & SshConfig | { "kind": "socks5" } & Socks5Config | { "kind": "http" } & HttpConfig | { "kind": "amneziawg" } & AmneziaWgConfig | { "kind": "trusttunnel" } & TrustTunnelConfig | { "kind": "masque" } & MasqueConfig | { "kind": "tailscale" } & TailscaleConfig | { "kind": "tor" } & TorConfig | { "kind": "sudoku" } & SudokuConfig;
+
+export type ProxyNode = { id: string, name: string, server: string, port: number, protocol: ProtocolType, tls: TlsConfig | null, transport: TransportConfig | null, settings: ProtocolConfig, subscription_id: string | null, group_id: string | null, latency: number | null, dialer_proxy: string | null, preferred_core: CoreType | null, sort_order: number, multiplex: MultiplexConfig | null, };
 
 export type Subscription = { id: string, name: string, url: string, enabled: boolean, user_agent: string | null, update_interval_mins: number | null, use_proxy: boolean, updated_at: number | null, upload: number | null, download: number | null, total: number | null, expire: number | null, home_url: string | null, sort_order: number, };
 
@@ -130,7 +144,7 @@ export type DnsStrategy = "prefer_ipv4" | "prefer_ipv6" | "ipv4_only" | "ipv6_on
 
 export type DnsSettings = { enabled: boolean, fake_ip: boolean, fake_ip_range: string, domestic_dns: Array<string>, remote_dns: Array<string>, fallback_dns: Array<string>, strategy: DnsStrategy, disable_ipv6: boolean, };
 
-export type PlatformInfo = { os: string, arch: string, is_mobile: boolean, supports_system_proxy: boolean, supports_autostart: boolean, supports_tray: boolean, supports_screen_qr: boolean, supports_core_update: boolean, supports_tun: boolean, };
+export type PlatformInfo = { os: string, arch: string, is_mobile: boolean, supports_system_proxy: boolean, supports_autostart: boolean, supports_tray: boolean, supports_screen_qr: boolean, supports_core_update: boolean, supports_tun: boolean, distro: string | null, supports_linux_setcap: boolean, };
 
 export type SysProxySnapshot = { enabled: boolean, server: string | null, bypass: string | null, auto_config_url: string | null, };
 

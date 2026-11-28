@@ -1,16 +1,15 @@
 use crate::model::{
-    AnyTlsConfig, HttpConfig, MasqueConfig, MieruConfig, NaiveConfig, ProtocolConfig,
-    ProtocolType, ProxyNode, ShadowTlsConfig, SnellConfig, Socks5Config, SshConfig, SudokuConfig,
+    AnyTlsConfig, HttpConfig, MasqueConfig, MieruConfig, NaiveConfig, ProtocolConfig, ProtocolType,
+    ProxyNode, ShadowTlsConfig, SnellConfig, Socks5Config, SshConfig, SudokuConfig,
     TailscaleConfig, TlsConfig, TorConfig, TrustTunnelConfig,
 };
 use crate::parser::base64::decode_base64_to_string;
 use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::uri_common::{
     append_multiplex_params, append_v2ray_transport_and_tls_params, decode_component,
-    encode_query_pairs, encode_remarks, format_host_for_uri, extract_remarks,
-    extract_url_host_port, lowercase_keys, parse_bool_flag, parse_host_port,
-    parse_multiplex_params, parse_query_map, parse_raw_query_map, parse_v2ray_transport_and_tls,
-    split_csv, url_secret,
+    encode_query_pairs, encode_remarks, extract_remarks, extract_url_host_port,
+    format_host_for_uri, lowercase_keys, parse_bool_flag, parse_host_port, parse_multiplex_params,
+    parse_query_map, parse_raw_query_map, parse_v2ray_transport_and_tls, split_csv, url_secret,
 };
 use std::collections::BTreeMap;
 use url::Url;
@@ -823,9 +822,8 @@ pub fn parse_tailscale(uri: &str) -> ParseResult<ProxyNode> {
     let params = lowercase_keys(&parse_query_map(&url));
     let name = extract_remarks(&url, &server, port);
 
-    let auth_key = url_secret(&url).or_else(|| {
-        first_param(&params, &["authkey", "auth_key"]).map(|s| s.trim().to_string())
-    });
+    let auth_key = url_secret(&url)
+        .or_else(|| first_param(&params, &["authkey", "auth_key"]).map(|s| s.trim().to_string()));
     let control_url = first_param(&params, &["control_url", "controlurl", "control-url"])
         .map(|s| s.trim().to_string())
         .or_else(|| {
@@ -913,7 +911,10 @@ pub fn parse_tor(uri: &str) -> ParseResult<ProxyNode> {
         if authority.contains("]:") {
             parse_host_port(authority)?
         } else {
-            (crate::parser::uri_common::normalize_host(authority), 9050u16)
+            (
+                crate::parser::uri_common::normalize_host(authority),
+                9050u16,
+            )
         }
     } else if authority.contains(':') {
         parse_host_port(authority)?

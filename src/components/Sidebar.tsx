@@ -16,7 +16,7 @@ import { getAppVersion } from "../lib/ipc";
 export const Sidebar: React.FC = () => {
   const { t } = useTranslation();
   const { currentTab, setCurrentTab, isConnected, appSettings, platformInfo } = useAppStore();
-  const [appVersion, setAppVersion] = useState<string>("0.0.1");
+  const [appVersion, setAppVersion] = useState<string>("0.0.2");
 
   useEffect(() => {
     getAppVersion()

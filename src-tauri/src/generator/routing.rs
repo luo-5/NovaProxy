@@ -290,32 +290,96 @@ pub fn generate_mihomo_rules_yaml_with_options(
 ) -> String {
     let mut out = String::new();
 
+    let mut extra_geosite_tags = BTreeSet::new();
+    let mut extra_geoip_tags = BTreeSet::new();
+    if routing.mode == RoutingMode::Rule {
+        for item in &routing.custom_rules {
+            let clean_pat = item.pattern.trim();
+            if !item.enabled || clean_pat.is_empty() {
+                continue;
+            }
+            match item.rule_type {
+                RuleType::GeoSite => {
+                    extra_geosite_tags.insert(normalize_geosite_tag(clean_pat));
+                }
+                RuleType::GeoIp => {
+                    extra_geoip_tags.insert(normalize_geoip_tag(clean_pat));
+                }
+                _ => {}
+            }
+        }
+    }
+
     // 1. rule-providers (when in Rule mode)
-    if routing.mode == RoutingMode::Rule && (routing.ads_block || routing.cn_direct) {
+    if routing.mode == RoutingMode::Rule
+        && (routing.ads_block
+            || routing.cn_direct
+            || !extra_geosite_tags.is_empty()
+            || !extra_geoip_tags.is_empty())
+    {
         out.push_str("rule-providers:\n");
+        let mut emitted_providers = BTreeSet::new();
         if routing.ads_block {
+            emitted_providers.insert("ads-domain".to_string());
             out.push_str("  ads-domain:\n");
             out.push_str("    type: http\n");
             out.push_str("    behavior: domain\n");
             out.push_str("    format: yaml\n");
-            out.push_str("    url: https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/reject.txt\n");
+            out.push_str("    url: https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/reject.txt\n");
             out.push_str("    path: ./ruleset/ads-domain.yaml\n");
             out.push_str("    interval: 86400\n");
         }
         if routing.cn_direct {
+            emitted_providers.insert("cn-domain".to_string());
             out.push_str("  cn-domain:\n");
             out.push_str("    type: http\n");
             out.push_str("    behavior: domain\n");
             out.push_str("    format: yaml\n");
-            out.push_str("    url: https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/direct.txt\n");
+            out.push_str("    url: https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/direct.txt\n");
             out.push_str("    path: ./ruleset/cn-domain.yaml\n");
             out.push_str("    interval: 86400\n");
+            emitted_providers.insert("cn-ip".to_string());
             out.push_str("  cn-ip:\n");
             out.push_str("    type: http\n");
             out.push_str("    behavior: ipcidr\n");
             out.push_str("    format: yaml\n");
-            out.push_str("    url: https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/cncidr.txt\n");
+            out.push_str("    url: https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/cncidr.txt\n");
             out.push_str("    path: ./ruleset/cn-ip.yaml\n");
+            out.push_str("    interval: 86400\n");
+        }
+        for tag in &extra_geosite_tags {
+            if !emitted_providers.insert(tag.clone()) {
+                continue;
+            }
+            let name = tag.strip_prefix("geosite-").unwrap_or(tag);
+            let file_name = if tag == "geosite-ads" {
+                "category-ads-all"
+            } else {
+                name
+            };
+            out.push_str(&format!("  {tag}:\n"));
+            out.push_str("    type: http\n");
+            out.push_str("    behavior: domain\n");
+            out.push_str("    format: yaml\n");
+            out.push_str(&format!(
+                "    url: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/{file_name}.yaml\n"
+            ));
+            out.push_str(&format!("    path: ./ruleset/{tag}.yaml\n"));
+            out.push_str("    interval: 86400\n");
+        }
+        for tag in &extra_geoip_tags {
+            if !emitted_providers.insert(tag.clone()) {
+                continue;
+            }
+            let name = tag.strip_prefix("geoip-").unwrap_or(tag);
+            out.push_str(&format!("  {tag}:\n"));
+            out.push_str("    type: http\n");
+            out.push_str("    behavior: ipcidr\n");
+            out.push_str("    format: yaml\n");
+            out.push_str(&format!(
+                "    url: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/{name}.yaml\n"
+            ));
+            out.push_str(&format!("    path: ./ruleset/{tag}.yaml\n"));
             out.push_str("    interval: 86400\n");
         }
     }
@@ -388,10 +452,16 @@ pub fn generate_mihomo_rules_yaml_with_options(
                         }
                         lines
                     }
-                    RuleType::GeoSite => format!("  - GEOSITE,{},{}\n", clean_pat, target),
-                    RuleType::GeoIp => {
-                        format!("  - GEOIP,{},{},no-resolve\n", clean_pat, target)
-                    }
+                    RuleType::GeoSite => format!(
+                        "  - RULE-SET,{},{}\n",
+                        normalize_geosite_tag(clean_pat),
+                        target
+                    ),
+                    RuleType::GeoIp => format!(
+                        "  - RULE-SET,{},{},no-resolve\n",
+                        normalize_geoip_tag(clean_pat),
+                        target
+                    ),
                 };
                 out.push_str(&line);
             }

@@ -26,10 +26,10 @@ use crate::parser::{
 use crate::storage::Database;
 use crate::system::{
     check_wintun_status as probe_wintun_status, detect_platform_info,
-    get_url_scheme_status as probe_url_scheme_status, is_autostart_enabled, is_elevated,
-    parse_deep_link, query_service_state, relaunch_as_admin, set_autostart,
-    set_clash_url_scheme as apply_clash_url_scheme, PlatformInfo, ServiceState, SysProxySnapshot,
-    SystemProxyManager, UrlSchemeStatus, WintunStatus,
+    get_url_scheme_status as probe_url_scheme_status, grant_linux_tun_capabilities,
+    is_autostart_enabled, is_elevated, parse_deep_link, query_service_state, relaunch_as_admin,
+    set_autostart, set_clash_url_scheme as apply_clash_url_scheme, PlatformInfo, ServiceState,
+    SysProxySnapshot, SystemProxyManager, UrlSchemeStatus, WintunStatus,
 };
 use std::io::Write;
 use std::path::PathBuf;
@@ -958,6 +958,17 @@ pub fn get_service_status() -> Result<ServiceState, String> {
 #[tauri::command]
 pub fn check_wintun_status(state: State<'_, AppState>) -> WintunStatus {
     probe_wintun_status(&state.core_manager.cores_dir())
+}
+
+#[tauri::command]
+pub fn grant_tun_capabilities(state: State<'_, AppState>) -> Result<WintunStatus, String> {
+    let cores_dir = state.core_manager.cores_dir();
+    grant_linux_tun_capabilities(&cores_dir).map_err(|e| e.to_string())?;
+    let override_dir = state.core_manager.effective_updater_cores_dir();
+    if override_dir != cores_dir && override_dir.exists() {
+        let _ = grant_linux_tun_capabilities(&override_dir);
+    }
+    Ok(probe_wintun_status(&cores_dir))
 }
 
 #[tauri::command]

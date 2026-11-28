@@ -5,13 +5,13 @@
 //! - Android: No root required (VpnService uses OS VPN consent dialog)
 
 use super::sysproxy::SystemError;
-use std::path::Path;
-#[cfg(target_os = "linux")]
-use std::os::unix::ffi::OsStrExt;
-#[cfg(target_os = "linux")]
-use std::path::PathBuf;
 #[cfg(target_os = "windows")]
 use std::ffi::c_void;
+#[cfg(target_os = "linux")]
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 #[cfg(target_os = "windows")]
 use std::ptr::{null, null_mut};
 

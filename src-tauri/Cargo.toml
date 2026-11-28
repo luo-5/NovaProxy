@@ -1,6 +1,6 @@
 [package]
 name = "novaproxy"
-version = "0.0.1"
+version = "0.0.2"
 description = "High-performance cross-platform multi-core VPN client"
 authors = ["NovaProxy Team"]
 license = "MIT"
