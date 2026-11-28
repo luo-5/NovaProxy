@@ -1,5 +1,9 @@
 //! Cross-platform TUN mode readiness inspection and settings
 
+#[cfg(target_os = "linux")]
+use super::elevation::can_use_tun_on_host;
+#[cfg(target_os = "linux")]
+use super::elevation::linux_binary_has_cap_net_admin;
 use super::elevation::is_elevated;
 use super::service::{query_service_state, ServiceState};
 use super::sysproxy::SystemError;
@@ -33,7 +37,7 @@ impl Default for TunSettings {
     }
 }
 
-fn default_tun_interface_name() -> String {
+pub fn default_tun_interface_name() -> String {
     #[cfg(target_os = "macos")]
     {
         "utun9".to_string()
@@ -108,10 +112,12 @@ pub fn check_wintun_status(cores_dir: &Path) -> WintunStatus {
 
     #[cfg(target_os = "linux")]
     {
-        let _ = cores_dir;
         let tun_dev = Path::new("/dev/net/tun");
         let wintun_present = tun_dev.exists();
-        let can_privilege = elevated || service_state == ServiceState::Running;
+        let can_privilege = elevated
+            || service_state == ServiceState::Running
+            || linux_binary_has_cap_net_admin(&cores_dir.join("sing-box"))
+            || linux_binary_has_cap_net_admin(&cores_dir.join("mihomo"));
         let ready = wintun_present && can_privilege;
         let message = if !wintun_present {
             "/dev/net/tun kernel device not found (modprobe tun)".to_string()
@@ -186,7 +192,23 @@ pub fn check_wintun_status(cores_dir: &Path) -> WintunStatus {
 
 /// Verifies that the host process has privileges required for TUN virtual adapters
 pub fn verify_tun_prerequisites() -> Result<(), SystemError> {
-    if !is_elevated() {
+    verify_tun_impl(is_elevated())
+}
+
+/// Like [`verify_tun_prerequisites`] but also accepts Linux file capabilities on core binaries.
+pub fn verify_tun_prerequisites_with_cores(cores_dir: &Path) -> Result<(), SystemError> {
+    #[cfg(target_os = "linux")]
+    let ok = can_use_tun_on_host(cores_dir);
+    #[cfg(not(target_os = "linux"))]
+    let ok = {
+        let _ = cores_dir;
+        is_elevated()
+    };
+    verify_tun_impl(ok)
+}
+
+fn verify_tun_impl(privileged: bool) -> Result<(), SystemError> {
+    if !privileged {
         #[cfg(target_os = "windows")]
         return Err(SystemError::General(
             "TUN mode requires Administrator privileges on Windows. Please relaunch NovaProxy as Administrator.".to_string(),

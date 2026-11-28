@@ -5,6 +5,11 @@
 //! - Android: No root required (VpnService uses OS VPN consent dialog)
 
 use super::sysproxy::SystemError;
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::os::unix::ffi::OsStrExt;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 #[cfg(target_os = "windows")]
 use std::ffi::c_void;
 #[cfg(target_os = "windows")]
@@ -97,6 +102,98 @@ pub fn linux_has_cap_net_admin() -> bool {
     false
 }
 
+/// Returns true when the given binary exists and carries a `cap_net_admin` file capability.
+pub fn linux_binary_has_cap_net_admin(bin_path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if !bin_path.is_file() {
+            return false;
+        }
+        // security.capability xattr (VFS cap v2/v3): le32 magic, then permitted[0] (bits 0-31).
+        if let Ok(c_path) = std::ffi::CString::new(bin_path.as_os_str().as_bytes()) {
+            let name = std::ffi::CString::new("security.capability").unwrap_or_default();
+            let mut buf = [0u8; 64];
+            // SAFETY: pointers are valid NUL-terminated strings / a writable buffer of given size.
+            let n = unsafe {
+                libc::getxattr(
+                    c_path.as_ptr(),
+                    name.as_ptr(),
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.len(),
+                )
+            };
+            if n >= 12 {
+                let permitted0 = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
+                return permitted0 & (1u32 << 12) != 0;
+            }
+        }
+        std::process::Command::new("getcap")
+            .arg(bin_path)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains("cap_net_admin"))
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = bin_path;
+        false
+    }
+}
+
+/// Grants file capabilities to existing sing-box / mihomo binaries via pkexec + setcap so
+/// normal desktop users can enable TUN without running the GUI as root.
+pub fn grant_linux_tun_capabilities(cores_dir: &Path) -> Result<(), SystemError> {
+    #[cfg(target_os = "linux")]
+    {
+        let bins: Vec<PathBuf> = ["sing-box", "mihomo"]
+            .iter()
+            .map(|n| cores_dir.join(n))
+            .filter(|p| p.is_file())
+            .collect();
+        if bins.is_empty() {
+            return Err(SystemError::General(format!(
+                "No sing-box or mihomo binary found in {}",
+                cores_dir.display()
+            )));
+        }
+        let status = std::process::Command::new("pkexec")
+            .arg("sh")
+            .arg("-c")
+            .arg("for f in \"$@\"; do setcap cap_net_admin,cap_net_raw,cap_net_bind_service=+eip \"$f\" || exit 1; done")
+            .arg("--")
+            .args(&bins)
+            .status()?;
+        if !status.success() {
+            return Err(SystemError::General(
+                "pkexec setcap failed or authorization was cancelled".into(),
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cores_dir;
+        Err(SystemError::General(
+            "Linux capability grant is not applicable on this OS".into(),
+        ))
+    }
+}
+
+/// Whether the host can create TUN devices (root/admin, or on Linux file caps on core binaries).
+pub fn can_use_tun_on_host(cores_dir: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        is_elevated()
+            || linux_binary_has_cap_net_admin(&cores_dir.join("sing-box"))
+            || linux_binary_has_cap_net_admin(&cores_dir.join("mihomo"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cores_dir;
+        is_elevated()
+    }
+}
+
 /// Checks whether the current process has OS privileges needed for TUN virtual adapters
 pub fn is_elevated() -> bool {
     #[cfg(target_os = "windows")]
@@ -129,8 +226,7 @@ pub fn is_elevated() -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        unsafe { libc::geteuid() == 0 }
-        || linux_has_cap_net_admin()
+        (unsafe { libc::geteuid() == 0 }) || linux_has_cap_net_admin()
     }
     #[cfg(target_os = "android")]
     {

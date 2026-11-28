@@ -17,7 +17,7 @@
             </intent-filter>
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="VPN tunnel forwarding via hev-socks5-tunnel" />
+                android:value="vpn_proxy_tunnel" />
         </service>
     </application>
 </manifest>

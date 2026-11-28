@@ -198,6 +198,12 @@ impl NetworkChangeListener {
                                     "Network default interface IP change detected"
                                 );
                                 last_ip = current_ip;
+                                #[cfg(not(target_os = "android"))]
+                                {
+                                    if listener.sysproxy.is_active() {
+                                        let _ = listener.sysproxy.reapply_active();
+                                    }
+                                }
                             }
                         }
                     }

@@ -108,7 +108,8 @@ pub fn decode_qr_from_screen() -> ParseResult<Vec<String>> {
     {
         let tmp = std::env::temp_dir().join(format!("novaproxy_qr_{}.png", uuid::Uuid::new_v4()));
         let tmp_str = tmp.to_string_lossy().to_string();
-        let candidates: [(&str, Vec<&str>); 4] = [
+        let candidates: [(&str, Vec<&str>); 5] = [
+            ("spectacle", vec!["-b", "-n", "-o", &tmp_str]),
             ("grim", vec![&tmp_str]),
             ("gnome-screenshot", vec!["-f", &tmp_str]),
             ("scrot", vec![&tmp_str]),
