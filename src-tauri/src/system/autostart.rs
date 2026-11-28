@@ -13,7 +13,32 @@ use std::path::PathBuf;
 use std::ptr::null_mut;
 
 #[cfg(target_os = "windows")]
-const RUN_KEY_NAME: &str = "NovaProxy";
+const RUN_KEY_NAME: &str = if cfg!(novaproxy_debug_diagnostics) {
+    "NovaProxy-Debug"
+} else {
+    "NovaProxy"
+};
+
+#[cfg(target_os = "macos")]
+const MACOS_PLIST_LABEL: &str = if cfg!(novaproxy_debug_diagnostics) {
+    "com.novaproxy.app.debug"
+} else {
+    "com.novaproxy.app"
+};
+
+#[cfg(target_os = "linux")]
+const LINUX_AUTOSTART_FILENAME: &str = if cfg!(novaproxy_debug_diagnostics) {
+    "novaproxy-debug.desktop"
+} else {
+    "novaproxy.desktop"
+};
+
+#[cfg(target_os = "linux")]
+const LINUX_AUTOSTART_NAME: &str = if cfg!(novaproxy_debug_diagnostics) {
+    "NovaProxy Debug"
+} else {
+    "NovaProxy"
+};
 
 #[cfg(target_os = "windows")]
 mod win32 {
@@ -85,14 +110,14 @@ fn macos_plist_path() -> Result<PathBuf, SystemError> {
     Ok(home
         .join("Library")
         .join("LaunchAgents")
-        .join("com.novaproxy.app.plist"))
+        .join(format!("{MACOS_PLIST_LABEL}.plist")))
 }
 
 #[cfg(target_os = "linux")]
 fn linux_desktop_entry_path() -> Result<PathBuf, SystemError> {
     let config_dir = dirs::config_dir()
         .ok_or_else(|| SystemError::General("Cannot determine XDG config directory".into()))?;
-    Ok(config_dir.join("autostart").join("novaproxy.desktop"))
+    Ok(config_dir.join("autostart").join(LINUX_AUTOSTART_FILENAME))
 }
 
 /// Checks whether autostart is currently enabled for NovaProxy
@@ -241,7 +266,7 @@ pub fn set_autostart(enabled: bool) -> Result<bool, SystemError> {
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.novaproxy.app</string>
+  <string>{MACOS_PLIST_LABEL}</string>
   <key>ProgramArguments</key>
   <array>
     <string>{exe_escaped}</string>
@@ -271,12 +296,13 @@ pub fn set_autostart(enabled: bool) -> Result<bool, SystemError> {
                 "[Desktop Entry]\n\
                  Type=Application\n\
                  Version=1.0\n\
-                 Name=NovaProxy\n\
+                 Name={}\n\
                  Comment=High-performance multi-core VPN client\n\
                  Exec=\"{}\" --minimized\n\
                  Terminal=false\n\
                  StartupNotify=false\n\
                  X-GNOME-Autostart-enabled=true\n",
+                LINUX_AUTOSTART_NAME,
                 current_exe.to_string_lossy()
             );
             std::fs::write(&entry_path, desktop)?;

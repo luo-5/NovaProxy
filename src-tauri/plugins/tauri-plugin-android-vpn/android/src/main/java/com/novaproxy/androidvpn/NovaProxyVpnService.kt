@@ -83,12 +83,16 @@ class NovaProxyVpnService : VpnService() {
         return START_STICKY
     }
 
+    private fun resolveAppLabel(): String =
+        applicationInfo.loadLabel(packageManager).toString().ifBlank { "NovaProxy" }
+
     private fun promoteForeground(mixedPort: Int) {
+        val appLabel = resolveAppLabel()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "NovaProxy VPN",
+                "$appLabel VPN",
                 NotificationManager.IMPORTANCE_LOW
             )
             nm?.createNotificationChannel(channel)
@@ -113,7 +117,7 @@ class NovaProxyVpnService : VpnService() {
         } else {
             android.R.drawable.sym_def_app_icon
         }
-        builder.setContentTitle("NovaProxy")
+        builder.setContentTitle(appLabel)
             .setContentText("VPN active via 127.0.0.1:$mixedPort")
             .setSmallIcon(iconRes)
             .setOngoing(true)
@@ -144,8 +148,9 @@ class NovaProxyVpnService : VpnService() {
         stopTunnel()
 
         try {
+            val appLabel = resolveAppLabel()
             val builder = Builder()
-                .setSession("NovaProxy")
+                .setSession(appLabel)
                 .setMtu(mtu)
                 .addAddress("172.19.0.1", 30)
                 .addRoute("0.0.0.0", 0)

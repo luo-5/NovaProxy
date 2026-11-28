@@ -1,0 +1,19 @@
+{
+  "$schema": "https://raw.githubusercontent.com/tauri-apps/tauri/dev/crates/tauri-cli/schema.json",
+  "productName": "NovaProxy-Debug",
+  "mainBinaryName": "novaproxy-debug",
+  "identifier": "com.novaproxy.app.debug",
+  "app": {
+    "windows": [
+      {
+        "title": "NovaProxy [DEBUG]",
+        "width": 1080,
+        "height": 720,
+        "minWidth": 850,
+        "minHeight": 600,
+        "center": true,
+        "resizable": true
+      }
+    ]
+  }
+}

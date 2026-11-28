@@ -11,6 +11,8 @@ fn tun_bypass_processes() -> &'static [&'static str] {
         &[
             "NovaProxy.exe",
             "novaproxy.exe",
+            "NovaProxy-Debug.exe",
+            "novaproxy-debug.exe",
             "sing-box.exe",
             "mihomo.exe",
             "xray.exe",
@@ -18,7 +20,15 @@ fn tun_bypass_processes() -> &'static [&'static str] {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        &["NovaProxy", "novaproxy", "sing-box", "mihomo", "xray"]
+        &[
+            "NovaProxy",
+            "novaproxy",
+            "NovaProxy-Debug",
+            "novaproxy-debug",
+            "sing-box",
+            "mihomo",
+            "xray",
+        ]
     }
 }
 
@@ -626,5 +636,20 @@ mod tests {
 
         let xray = generate_xray_routing(&routing, "proxy-out");
         assert!(xray.get("rules").is_some());
+    }
+
+    #[test]
+    fn test_tun_bypass_processes_include_debug_binaries() {
+        let procs = tun_bypass_processes();
+        #[cfg(target_os = "windows")]
+        {
+            assert!(procs.contains(&"NovaProxy-Debug.exe"));
+            assert!(procs.contains(&"novaproxy-debug.exe"));
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert!(procs.contains(&"NovaProxy-Debug"));
+            assert!(procs.contains(&"novaproxy-debug"));
+        }
     }
 }

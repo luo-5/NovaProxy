@@ -193,12 +193,18 @@ fn resolve_cores_dir(app: &tauri::App) -> PathBuf {
         .join("cores")
 }
 
+const APP_DATA_DIR_NAME: &str = if cfg!(novaproxy_debug_diagnostics) {
+    "NovaProxy-Debug"
+} else {
+    "NovaProxy"
+};
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let desktop_data_dir = dirs::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
-        .join("NovaProxy");
+        .join(APP_DATA_DIR_NAME);
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Err(err) = std::fs::create_dir_all(&desktop_data_dir) {
@@ -275,7 +281,7 @@ pub fn run() {
                     .path()
                     .app_local_data_dir()
                     .or_else(|_| app.path().app_data_dir())
-                    .unwrap_or_else(|_| std::env::temp_dir().join("NovaProxy")),
+                    .unwrap_or_else(|_| std::env::temp_dir().join(APP_DATA_DIR_NAME)),
             };
             std::fs::create_dir_all(&app_data_dir)?;
 
@@ -330,7 +336,7 @@ pub fn run() {
             core_manager.set_event_sink(sink);
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            {
+            if !cfg!(novaproxy_debug_diagnostics) {
                 let register_clash = db
                     .get_app_settings()
                     .map(|s| s.register_clash_scheme)

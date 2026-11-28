@@ -24,7 +24,11 @@ use url::Url;
 const FOCUS_COMMAND: &str = "__NOVAPROXY_FOCUS__";
 pub const INSTANCE_IPC_FILENAME: &str = "instance_ipc.json";
 #[cfg(target_os = "windows")]
-const INSTANCE_MUTEX_NAME: &str = r"Local\NovaProxy_SingleInstance_Mutex_v1";
+const INSTANCE_MUTEX_NAME: &str = if cfg!(novaproxy_debug_diagnostics) {
+    r"Local\NovaProxy_Debug_SingleInstance_Mutex_v1"
+} else {
+    r"Local\NovaProxy_SingleInstance_Mutex_v1"
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeepLinkAction {
@@ -412,8 +416,22 @@ where
 }
 
 #[cfg(target_os = "linux")]
+const LINUX_DESKTOP_FILENAME: &str = if cfg!(novaproxy_debug_diagnostics) {
+    "novaproxy-debug.desktop"
+} else {
+    "novaproxy.desktop"
+};
+
+#[cfg(target_os = "linux")]
+const LINUX_DESKTOP_NAME: &str = if cfg!(novaproxy_debug_diagnostics) {
+    "NovaProxy Debug"
+} else {
+    "NovaProxy"
+};
+
+#[cfg(target_os = "linux")]
 fn linux_desktop_scheme_path() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|d| d.join("applications").join("novaproxy.desktop"))
+    dirs::data_local_dir().map(|d| d.join("applications").join(LINUX_DESKTOP_FILENAME))
 }
 
 #[cfg(target_os = "linux")]
@@ -434,22 +452,27 @@ fn sync_linux_desktop_entry(include_clash: bool) -> Result<(), SystemError> {
         "[Desktop Entry]\n\
          Type=Application\n\
          Version=1.0\n\
-         Name=NovaProxy\n\
+         Name={}\n\
          Comment=High-performance multi-core VPN client\n\
          Exec=\"{}\" %u\n\
          Terminal=false\n\
          Categories=Network;\n\
          MimeType={}\n",
+        LINUX_DESKTOP_NAME,
         exe.to_string_lossy(),
         mimes
     );
     std::fs::write(&path, content)?;
     let _ = std::process::Command::new("xdg-mime")
-        .args(["default", "novaproxy.desktop", "x-scheme-handler/novaproxy"])
+        .args([
+            "default",
+            LINUX_DESKTOP_FILENAME,
+            "x-scheme-handler/novaproxy",
+        ])
         .status();
     if include_clash {
         let _ = std::process::Command::new("xdg-mime")
-            .args(["default", "novaproxy.desktop", "x-scheme-handler/clash"])
+            .args(["default", LINUX_DESKTOP_FILENAME, "x-scheme-handler/clash"])
             .status();
     }
     Ok(())

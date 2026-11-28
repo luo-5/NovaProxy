@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P10 全部完成 + **P11（`v0.0.3`）：一键提权无缝交接、全新全平台品牌图标、全平台 Debug 详细日志发行版、全局拖拽本地配置导入、流量接管模式左右互斥切换、启动引导与主页组件缺失/更新管理** 已完成并验证
-- **当前执行模型**：Antigravity（Windows 主控架构师 + 香橙派 3B 三路 Gemini Worker 并行交付）
-- **下一动作**：已全面同步至 `v0.0.3`，推送 `master` 与 Tag `v0.0.3` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台正式版与 Debug 详细日志版**
-- **版本产物**：NovaProxy v0.0.3（正式版 + 全平台 Debug 详细日志诊断版）
+- **当前阶段**：P0 ~ P11 全部完成 + **P12（`v0.0.4`）：全平台（Windows NSIS `.exe`、macOS `.dmg`、Linux `.deb`/`.rpm`/`.AppImage`、Android `.apk`）可与正式版并存直接安装的 Debug 详细日志发行版** 已完成并验证
+- **当前执行模型**：Antigravity
+- **下一动作**：已全面同步至 `v0.0.4`，推送 `master` 与 Tag `v0.0.4` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台并存正式版与直装 Debug 详细日志版**
+- **版本产物**：NovaProxy v0.0.4（正式版 + 全平台并存直装 `NovaProxy-Debug` 详细日志诊断版）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
@@ -177,3 +177,9 @@
   - **前端管理与 CI/CD 全流程打通**：
     - `AddNodeModal.tsx` 支持「新建 + 编辑」双模式及全 23 种协议配置、折叠式 Transport/TLS/Reality/Multiplex/Chain 面板；`Proxies.tsx` 支持节点行内编辑与 23 协议筛选，前后端 283 条 i18n 键值 100% 对等。
     - `.github/workflows/{ci,release}.yml`：解决 Linux `python3` 参数过长、`ANDROID_HOME` 在 `$GITHUB_ENV` 丢失以及 `e2e_workflow_test` 跨平台后缀问题，新增 Windows `ARM64`（NSIS + 便携 ZIP）、Ubuntu `22.04`/`24.04-arm` 多架构 `.deb` + `.rpm` + `.AppImage` 全套发布构建矩阵。
+
+### 阶段 P12：全平台并存直装 Debug 详细日志版（`v0.0.4`）- 【已完成】
+- **2026-11-28 P12 全平台 Debug 安装包与状态隔离**：
+  - **桌面端并存 Overlay 与运行时隔离**：新增 `src-tauri/tauri.debug.conf.json`（`productName: "NovaProxy-Debug"`、`mainBinaryName: "novaproxy-debug"`、`identifier: "com.novaproxy.app.debug"`）；在 `lib.rs`、`system/deeplink.rs`、`system/autostart.rs`、`generator/routing.rs` 中将 Debug 数据目录（`NovaProxy-Debug`）、单实例互斥锁、开机自启项、Linux `.desktop` 与 TUN 放行进程名完全与正式版隔离，并禁止 Debug 版抢占正式版 URL Scheme。
+  - **Android 端并存构建**：`scripts/configure-android.mjs` 支持 `--debug-flavor`（切换 `applicationId` 至 `com.novaproxy.app.debug`、`app_name` 至 `NovaProxy Debug` 并保持 JNI `namespace` 与显式 `MainActivity` 完整不破坏），`NovaProxyVpnService.kt` 动态读取应用标签用于前台通知与 VPN 会话名。
+  - **四平台 Release 工作流升级**：`.github/workflows/release.yml` 为 Windows（NSIS `.exe` + 便携 ZIP）、macOS（`.dmg` + `.app.tar.gz`）、Linux（`.deb` / `.rpm` / `.AppImage` + 便携包）与 Android（`.apk`）全部产出可与正式版并存直接安装的 `NovaProxy-Debug` 包，并加入 Linux `.deb`/`.rpm` 文件冲突扫描与 Android `aapt2` 双包名自动化校验。

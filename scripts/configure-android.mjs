@@ -8,6 +8,12 @@ const projectRoot = path.resolve(__dirname, "..");
 const androidAppDir = path.join(projectRoot, "src-tauri", "gen", "android", "app");
 const manifestPath = path.join(androidAppDir, "src", "main", "AndroidManifest.xml");
 const buildGradlePath = path.join(androidAppDir, "build.gradle.kts");
+const stringsXmlPath = path.join(androidAppDir, "src", "main", "res", "values", "strings.xml");
+
+const isDebugFlavor = process.argv.includes("--debug-flavor");
+const targetAppId = isDebugFlavor ? "com.novaproxy.app.debug" : "com.novaproxy.app";
+const targetAppName = isDebugFlavor ? "NovaProxy Debug" : "NovaProxy";
+const targetActivityTitle = isDebugFlavor ? "NovaProxy [DEBUG]" : "NovaProxy";
 
 if (!fs.existsSync(manifestPath) || !fs.existsSync(buildGradlePath)) {
   console.error("Android project not initialized yet. Run `pnpm tauri android init` first.");
@@ -43,8 +49,27 @@ for (const scheme of intentSchemes) {
   }
 }
 
+manifest = manifest.replace(
+  /android:name="\.MainActivity"/g,
+  'android:name="com.novaproxy.app.MainActivity"'
+);
+
 fs.writeFileSync(manifestPath, manifest, "utf8");
 console.log("Updated AndroidManifest.xml cleanly.");
+
+if (fs.existsSync(stringsXmlPath)) {
+  let stringsXml = fs.readFileSync(stringsXmlPath, "utf8");
+  stringsXml = stringsXml.replace(
+    /<string name="app_name">[^<]*<\/string>/,
+    `<string name="app_name">${targetAppName}</string>`
+  );
+  stringsXml = stringsXml.replace(
+    /<string name="main_activity_title">[^<]*<\/string>/,
+    `<string name="main_activity_title">${targetActivityTitle}</string>`
+  );
+  fs.writeFileSync(stringsXmlPath, stringsXml, "utf8");
+  console.log(`Updated strings.xml for ${isDebugFlavor ? "debug" : "release"} flavor.`);
+}
 
 // 1B. Copy NovaProxy brand launcher & adaptive icons into Android res/
 const resDir = path.join(androidAppDir, "src", "main", "res");
@@ -83,6 +108,7 @@ let gradle = fs.readFileSync(buildGradlePath, "utf8");
 
 gradle = gradle.replace(/compileSdk\s*=\s*37/, "compileSdk = 36");
 gradle = gradle.replace(/targetSdk\s*=\s*37/, "targetSdk = 36");
+gradle = gradle.replace(/applicationId\s*=\s*"[^"]+"/, `applicationId = "${targetAppId}"`);
 
 if (!gradle.includes("abiFilters")) {
   gradle = gradle.replace(
