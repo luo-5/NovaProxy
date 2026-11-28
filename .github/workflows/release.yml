@@ -71,12 +71,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$debugDir\resources" | Out-Null
           Copy-Item "src-tauri\target\${{ matrix.rust_target }}\release\novaproxy.exe" "$debugDir\NovaProxy-Debug.exe"
           Copy-Item -Recurse "src-tauri\resources\cores" "$debugDir\resources\cores"
-          @"
-NovaProxy $ver Debug Diagnostics Build (Windows ${{ matrix.arch_label }})
-- Console window + RUST_BACKTRACE=1 enabled automatically.
-- Default log level: DEBUG (up to 10 MiB x 6 rotated logs in %LOCALAPPDATA%\NovaProxy\logs\).
-- Run NovaProxy-Debug.exe directly to capture live terminal + disk diagnostics.
-"@ | Set-Content -Path "$debugDir\DEBUG_README.txt" -Encoding UTF8
+          @(
+            "NovaProxy $ver Debug Diagnostics Build (Windows ${{ matrix.arch_label }})"
+            "- Console window + RUST_BACKTRACE=1 enabled automatically."
+            "- Default log level: DEBUG (up to 10 MiB x 6 rotated logs in %LOCALAPPDATA%\NovaProxy\logs\)."
+            "- Run NovaProxy-Debug.exe directly to capture live terminal + disk diagnostics."
+          ) | Set-Content -Path "$debugDir\DEBUG_README.txt" -Encoding UTF8
           Compress-Archive -Path "$debugDir\*" -DestinationPath "artifacts\NovaProxy-$ver-windows-${{ matrix.arch_label }}-debug-portable.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
@@ -210,11 +210,11 @@ NovaProxy $ver Debug Diagnostics Build (Windows ${{ matrix.arch_label }})
           cp src-tauri/target/release/novaproxy dist-debug-portable/novaproxy-debug
           chmod +x dist-debug-portable/novaproxy-debug
           cp -r src-tauri/resources/cores dist-debug-portable/resources/cores
-          cat > dist-debug-portable/DEBUG_README.txt <<EOF
-NovaProxy ${ver} Debug Diagnostics Build (Linux ${{ matrix.arch_label }})
-- Run ./novaproxy-debug in terminal to view verbose stdout/stderr logs & RUST_BACKTRACE=1.
-- Persistent logs: ~/.local/share/NovaProxy/logs/ (up to 10 MiB x 6 files).
-EOF
+          printf '%s\n' \
+            "NovaProxy ${ver} Debug Diagnostics Build (Linux ${{ matrix.arch_label }})" \
+            "- Run ./novaproxy-debug in terminal to view verbose stdout/stderr logs & RUST_BACKTRACE=1." \
+            "- Persistent logs: ~/.local/share/NovaProxy/logs/ (up to 10 MiB x 6 files)." \
+            > dist-debug-portable/DEBUG_README.txt
           tar -czf "artifacts/NovaProxy-${ver}-linux-${{ matrix.arch_label }}-debug-portable.tar.gz" -C dist-debug-portable .
       - uses: actions/upload-artifact@v4
         with:
