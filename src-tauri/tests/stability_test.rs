@@ -79,6 +79,7 @@ fn test_database_integrity_and_backup_operations() {
         dialer_proxy: None,
         preferred_core: None,
         sort_order: 0,
+        multiplex: None,
     };
     db.upsert_node(&node).expect("Insert node");
 
@@ -141,6 +142,7 @@ async fn test_health_monitor_failover_integration() {
         dialer_proxy: None,
         preferred_core: None,
         sort_order: 0,
+        multiplex: None,
     };
 
     let node2 = ProxyNode {
@@ -163,6 +165,7 @@ async fn test_health_monitor_failover_integration() {
         dialer_proxy: None,
         preferred_core: None,
         sort_order: 1,
+        multiplex: None,
     };
 
     db.upsert_node(&node1).unwrap();

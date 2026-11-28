@@ -1283,6 +1283,7 @@ mod tests {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 0,
+            multiplex: None,
         };
 
         let ssr_node = ProxyNode {
@@ -1307,6 +1308,7 @@ mod tests {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 1,
+            multiplex: None,
         };
 
         let settings = AppSettings::default();
@@ -1478,7 +1480,11 @@ mod tests {
             fake_ip: false,
             ..Default::default()
         };
-        let routing = RoutingSettings::default();
+        let routing = RoutingSettings {
+            ads_block: false,
+            cn_direct: false,
+            ..Default::default()
+        };
 
         let xhttp_node = ProxyNode {
             id: "relay-live-xhttp".to_string(),
@@ -1509,6 +1515,7 @@ mod tests {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 0,
+            multiplex: None,
         };
 
         let req = mgr

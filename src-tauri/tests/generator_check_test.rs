@@ -1,10 +1,11 @@
 use novaproxy_lib::core::process::check_core_config;
 use novaproxy_lib::generator::{generate_core_config, generate_multi_core_relay};
 use novaproxy_lib::model::node::{
-    AnyTlsConfig, CoreType, HttpConfig, Hysteria2Config, HysteriaConfig, MieruConfig, NaiveConfig,
-    ProtocolConfig, ProtocolType, ProxyNode, RealityConfig, ShadowTlsConfig, ShadowsocksConfig,
-    ShadowsocksRConfig, SnellConfig, Socks5Config, SshConfig, TlsConfig, TransportConfig,
-    TrojanConfig, TuicConfig, VlessConfig, VmessConfig, WireGuardConfig,
+    AmneziaWgConfig, AnyTlsConfig, CoreType, HttpConfig, Hysteria2Config, HysteriaConfig,
+    MasqueConfig, MieruConfig, MultiplexConfig, NaiveConfig, ProtocolConfig, ProtocolType,
+    ProxyNode, RealityConfig, ShadowTlsConfig, ShadowsocksConfig, ShadowsocksRConfig, SnellConfig,
+    Socks5Config, SshConfig, SudokuConfig, TailscaleConfig, TlsConfig, TorConfig, TransportConfig,
+    TrojanConfig, TrustTunnelConfig, TuicConfig, VlessConfig, VmessConfig, WireGuardConfig,
 };
 use novaproxy_lib::model::routing::{DnsSettings, RoutingSettings, RuleAction, RuleItem, RuleType};
 use novaproxy_lib::model::settings::{AppSettings, RoutingMode};
@@ -13,10 +14,18 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 fn locate_core(core: CoreType) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let bundled = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("resources")
         .join("cores")
-        .join(core.binary_name())
+        .join(core.binary_name());
+    if bundled.exists() {
+        return bundled;
+    }
+    let fallback = PathBuf::from("/data/projects/cores-arm64").join(core.binary_name());
+    if fallback.exists() {
+        return fallback;
+    }
+    bundled
 }
 
 fn sample_test_nodes() -> Vec<ProxyNode> {
@@ -43,6 +52,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 0,
+            multiplex: None,
         },
         // 2. ShadowsocksR (for mihomo)
         ProxyNode {
@@ -67,6 +77,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 1,
+            multiplex: None,
         },
         // 3. VMess + WS + TLS
         ProxyNode {
@@ -106,6 +117,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 2,
+            multiplex: None,
         },
         // 4. VLESS + REALITY + Vision
         ProxyNode {
@@ -141,6 +153,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 3,
+            multiplex: None,
         },
         // 5. Trojan + gRPC
         ProxyNode {
@@ -173,6 +186,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 4,
+            multiplex: None,
         },
         // 6. Hysteria v1
         ProxyNode {
@@ -208,6 +222,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 5,
+            multiplex: None,
         },
         // 7. Hysteria 2
         ProxyNode {
@@ -242,6 +257,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 6,
+            multiplex: None,
         },
         // 8. TUIC
         ProxyNode {
@@ -275,6 +291,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 7,
+            multiplex: None,
         },
         // 9. WireGuard
         ProxyNode {
@@ -300,6 +317,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 8,
+            multiplex: None,
         },
         // 10. AnyTLS
         ProxyNode {
@@ -331,6 +349,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 9,
+            multiplex: None,
         },
         // 11. Snell (for mihomo)
         ProxyNode {
@@ -353,6 +372,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 10,
+            multiplex: None,
         },
         // 12. Mieru (for mihomo)
         ProxyNode {
@@ -376,6 +396,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 11,
+            multiplex: None,
         },
         // 13. SSH
         ProxyNode {
@@ -401,6 +422,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 12,
+            multiplex: None,
         },
         // 14. SOCKS5
         ProxyNode {
@@ -422,8 +444,9 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 13,
+            multiplex: None,
         },
-        // 15. ShadowTLS v3 (sing-box)
+        // 15. ShadowTLS v3 (sing-box + mihomo)
         ProxyNode {
             id: "node-shadowtls".to_string(),
             name: "ShadowTLS-Node".to_string(),
@@ -454,6 +477,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 14,
+            multiplex: None,
         },
         // 16. HTTP/HTTPS outbound proxy
         ProxyNode {
@@ -484,6 +508,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 15,
+            multiplex: None,
         },
     ]
 }
@@ -667,6 +692,7 @@ async fn test_xray_config_generation_and_binary_check() {
         dialer_proxy: None,
         preferred_core: None,
         sort_order: 0,
+        multiplex: None,
     };
 
     let settings = AppSettings {
@@ -745,6 +771,7 @@ async fn test_multi_core_relay_cooperative_generation() {
         dialer_proxy: None,
         preferred_core: Some(CoreType::Xray),
         sort_order: 0,
+        multiplex: None,
     };
 
     let settings = AppSettings::default();
@@ -828,6 +855,7 @@ async fn test_hysteria2_port_hopping_all_transports_and_naive_check() {
         dialer_proxy: None,
         preferred_core: None,
         sort_order: 0,
+        multiplex: None,
     };
 
     // Transports shared across sing-box + mihomo + xray
@@ -862,6 +890,7 @@ async fn test_hysteria2_port_hopping_all_transports_and_naive_check() {
         dialer_proxy: None,
         preferred_core: None,
         sort_order: 1,
+        multiplex: None,
     };
 
     let t_tcp_http = make_vmess(
@@ -1032,6 +1061,7 @@ async fn test_hysteria2_port_hopping_all_transports_and_naive_check() {
         dialer_proxy: None,
         preferred_core: None,
         sort_order: 0,
+        multiplex: None,
     };
     let naive_cfg = generate_core_config(
         CoreType::SingBox,
@@ -1155,7 +1185,8 @@ async fn test_routing_modes_fakeip_custom_geosite_geoip_and_unsupported_error_gu
         "sing-box must reject SSR as active node instead of emitting direct"
     );
 
-    let mh_st_err = generate_core_config(
+    // ShadowTLS is now supported in mihomo
+    let mh_st_ok = generate_core_config(
         CoreType::Mihomo,
         &nodes,
         &[],
@@ -1165,11 +1196,12 @@ async fn test_routing_modes_fakeip_custom_geosite_geoip_and_unsupported_error_gu
         Some("node-shadowtls"),
     );
     assert!(
-        mh_st_err.is_err(),
-        "mihomo must reject ShadowTLS as active node"
+        mh_st_ok.is_ok(),
+        "mihomo must support ShadowTLS as active node"
     );
 
-    let xr_hy2_err = generate_core_config(
+    // Hysteria2 is now supported in xray
+    let xr_hy2_ok = generate_core_config(
         CoreType::Xray,
         &nodes,
         &[],
@@ -1179,8 +1211,23 @@ async fn test_routing_modes_fakeip_custom_geosite_geoip_and_unsupported_error_gu
         Some("node-hy2"),
     );
     assert!(
-        xr_hy2_err.is_err(),
-        "xray must reject Hysteria2 as active node"
+        xr_hy2_ok.is_ok(),
+        "xray must support Hysteria2 as active node"
+    );
+
+    // Xray still rejects SSR as active node
+    let xr_ssr_err = generate_core_config(
+        CoreType::Xray,
+        &nodes,
+        &[],
+        &settings,
+        &dns,
+        &rule_routing,
+        Some("node-ssr"),
+    );
+    assert!(
+        xr_ssr_err.is_err(),
+        "xray must reject SSR as active node"
     );
 }
 
@@ -1216,6 +1263,7 @@ async fn test_mihomo_ss_obfs_map_duplicate_multiline_names_and_singbox_port_rang
         dialer_proxy: Some("missing-dialer-id".to_string()),
         preferred_core: None,
         sort_order: 0,
+        multiplex: None,
     };
     let ss_obfs_b = ProxyNode {
         id: "dup-ss-22222222".to_string(),
@@ -1300,4 +1348,440 @@ async fn test_mihomo_ss_obfs_map_duplicate_multiline_names_and_singbox_port_rang
     check_core_config(CoreType::SingBox, &sb_bin, &sb_path, &temp_dir)
         .await
         .expect("sing-box check must accept normalized port_range 8000:9000");
+}
+
+#[tokio::test]
+async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
+    let sb_bin = locate_core(CoreType::SingBox);
+    let mh_bin = locate_core(CoreType::Mihomo);
+    let xray_bin = locate_core(CoreType::Xray);
+    if !sb_bin.exists() || !mh_bin.exists() || !xray_bin.exists() {
+        return;
+    }
+
+    let temp_dir = std::env::temp_dir().join("novaproxy_test_new_protocols_check");
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let mux_cfg = Some(MultiplexConfig {
+        enabled: true,
+        protocol: "h2mux".to_string(),
+        max_connections: Some(4),
+        min_streams: Some(2),
+        padding: true,
+        brutal_up_mbps: Some(100),
+        brutal_down_mbps: Some(200),
+    });
+
+    let node_vless_mux_ech = ProxyNode {
+        id: "node-vless-mux-ech".to_string(),
+        name: "VLESS-Mux-ECH-Frag".to_string(),
+        server: "example.invalid".to_string(),
+        port: 443,
+        protocol: ProtocolType::Vless,
+        tls: Some(TlsConfig {
+            enabled: true,
+            server_name: Some("example.invalid".to_string()),
+            insecure: false,
+            alpn: vec!["h2".to_string()],
+            fingerprint: Some("chrome".to_string()),
+            reality: None,
+            ech_config: Some("AEn+DQBFKwAgACABWIHU".to_string()),
+            fragment: Some(true),
+        }),
+        transport: Some(TransportConfig::Ws {
+            path: "/ws".to_string(),
+            host: Some("example.invalid".to_string()),
+            headers: BTreeMap::new(),
+            max_early_data: None,
+            early_data_header_name: None,
+        }),
+        settings: ProtocolConfig::Vless(VlessConfig {
+            uuid: "00000000-0000-0000-0000-000000000010".to_string(),
+            flow: None,
+            encryption: "none".to_string(),
+            packet_encoding: None,
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 0,
+        multiplex: mux_cfg.clone(),
+    };
+
+    let node_tailscale = ProxyNode {
+        id: "node-tailscale".to_string(),
+        name: "Tailscale-EP".to_string(),
+        server: "100.64.0.1".to_string(),
+        port: 0,
+        protocol: ProtocolType::Tailscale,
+        tls: None,
+        transport: None,
+        settings: ProtocolConfig::Tailscale(TailscaleConfig {
+            auth_key: Some("tskey-auth-xyz".to_string()),
+            control_url: Some("https://hs.example.invalid".to_string()),
+            ephemeral: true,
+            exit_node: Some("100.64.0.1".to_string()),
+            accept_routes: true,
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 1,
+        multiplex: None,
+    };
+
+    let node_tor = ProxyNode {
+        id: "node-tor".to_string(),
+        name: "Tor-Out".to_string(),
+        server: "127.0.0.1".to_string(),
+        port: 9050,
+        protocol: ProtocolType::Tor,
+        tls: None,
+        transport: None,
+        settings: ProtocolConfig::Tor(TorConfig {
+            executable_path: Some("/usr/bin/tor".to_string()),
+            extra_args: vec!["--quiet".to_string()],
+            torrc: BTreeMap::from([("ExitNodes".to_string(), "{us}".to_string())]),
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 2,
+        multiplex: None,
+    };
+
+    let node_awg = ProxyNode {
+        id: "node-awg".to_string(),
+        name: "AWG-Node".to_string(),
+        server: "example.invalid".to_string(),
+        port: 51820,
+        protocol: ProtocolType::AmneziaWg,
+        tls: None,
+        transport: None,
+        settings: ProtocolConfig::AmneziaWg(AmneziaWgConfig {
+            private_key: "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=".to_string(),
+            public_key: "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI=".to_string(),
+            preshared_key: None,
+            local_address: vec!["10.8.0.2/32".to_string()],
+            reserved: None,
+            mtu: Some(1280),
+            jc: Some(4),
+            jmin: Some(40),
+            jmax: Some(70),
+            s1: Some(15),
+            s2: Some(18),
+            h1: Some(1),
+            h2: Some(2),
+            h3: Some(3),
+            h4: Some(4),
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 3,
+        multiplex: None,
+    };
+
+    let node_trusttunnel = ProxyNode {
+        id: "node-tt".to_string(),
+        name: "TrustTunnel-Node".to_string(),
+        server: "example.invalid".to_string(),
+        port: 443,
+        protocol: ProtocolType::TrustTunnel,
+        tls: Some(TlsConfig {
+            enabled: true,
+            server_name: Some("example.invalid".to_string()),
+            insecure: false,
+            alpn: vec!["h3".to_string()],
+            fingerprint: Some("chrome".to_string()),
+            reality: None,
+            ech_config: None,
+            fragment: None,
+        }),
+        transport: None,
+        settings: ProtocolConfig::TrustTunnel(TrustTunnelConfig {
+            username: "tt-user".to_string(),
+            password: "tt-pass".to_string(),
+            quic: true,
+            health_check: Some(true),
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 4,
+        multiplex: None,
+    };
+
+    let node_masque = ProxyNode {
+        id: "node-masque".to_string(),
+        name: "Masque-Node".to_string(),
+        server: "example.invalid".to_string(),
+        port: 443,
+        protocol: ProtocolType::Masque,
+        tls: None,
+        transport: None,
+        settings: ProtocolConfig::Masque(MasqueConfig {
+            private_key: "MHcCAQEEIHzM3ZxGqyAoQFML5Fg6kKiNmflwC/X+5NU4/4EqYVAeoAoGCCqGSM49AwEHoUQDQgAE8r1lRsn8nydB/i1WeVoOktRyE4V90GyC10du/d9dtUwCXoQTKSzfRTDTnFnW4LbIOMbf9ARJps5iYfLv9qKkug==".to_string(),
+            public_key: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE8r1lRsn8nydB/i1WeVoOktRyE4V90GyC10du/d9dtUwCXoQTKSzfRTDTnFnW4LbIOMbf9ARJps5iYfLv9qKkug==".to_string(),
+            local_address: vec!["172.16.0.2/32".to_string()],
+            mtu: Some(1280),
+            congestion_control: Some("bbr".to_string()),
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 5,
+        multiplex: None,
+    };
+
+    let node_sudoku = ProxyNode {
+        id: "node-sudoku".to_string(),
+        name: "Sudoku-Node".to_string(),
+        server: "example.invalid".to_string(),
+        port: 8443,
+        protocol: ProtocolType::Sudoku,
+        tls: None,
+        transport: None,
+        settings: ProtocolConfig::Sudoku(SudokuConfig {
+            key: "sudoku-secret".to_string(),
+            aead_method: Some("chacha20-poly1305".to_string()),
+            padding_min: Some(5),
+            padding_max: Some(15),
+            table_type: Some("prefer_ascii".to_string()),
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 6,
+        multiplex: None,
+    };
+
+    let node_shadowtls = ProxyNode {
+        id: "node-stls-mh".to_string(),
+        name: "ShadowTLS-Mihomo".to_string(),
+        server: "example.invalid".to_string(),
+        port: 443,
+        protocol: ProtocolType::ShadowTls,
+        tls: Some(TlsConfig {
+            enabled: true,
+            server_name: Some("gateway.icloud.com".to_string()),
+            insecure: false,
+            alpn: vec![],
+            fingerprint: Some("chrome".to_string()),
+            reality: None,
+            ech_config: None,
+            fragment: None,
+        }),
+        transport: None,
+        settings: ProtocolConfig::ShadowTls(ShadowTlsConfig {
+            version: 3,
+            password: "shadowtls_secret_pass".to_string(),
+            inner_protocol: Some("shadowsocks".to_string()),
+            inner_method: Some("2022-blake3-aes-128-gcm".to_string()),
+            inner_password: Some("YWJjZGVmZ2hpamtsbW5vcA==".to_string()),
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 7,
+        multiplex: None,
+    };
+
+    let node_vless_xhttp_mh = ProxyNode {
+        id: "node-vless-xhttp-mh".to_string(),
+        name: "VLESS-XHTTP-Mihomo".to_string(),
+        server: "example.invalid".to_string(),
+        port: 443,
+        protocol: ProtocolType::Vless,
+        tls: Some(TlsConfig {
+            enabled: true,
+            server_name: Some("example.invalid".to_string()),
+            insecure: false,
+            alpn: vec![],
+            fingerprint: Some("chrome".to_string()),
+            reality: None,
+            ech_config: Some("AEn+DQBFKwAgACABWIHU".to_string()),
+            fragment: None,
+        }),
+        transport: Some(TransportConfig::Xhttp {
+            host: Some("example.invalid".to_string()),
+            path: "/xh".to_string(),
+            mode: Some("auto".to_string()),
+            extra: None,
+        }),
+        settings: ProtocolConfig::Vless(VlessConfig {
+            uuid: "00000000-0000-0000-0000-000000000020".to_string(),
+            flow: None,
+            encryption: "none".to_string(),
+            packet_encoding: None,
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 8,
+        multiplex: mux_cfg,
+    };
+
+    let node_hy2_xray = ProxyNode {
+        id: "node-hy2-xray".to_string(),
+        name: "Hy2-Xray-Hop".to_string(),
+        server: "example.invalid".to_string(),
+        port: 443,
+        protocol: ProtocolType::Hysteria2,
+        tls: Some(TlsConfig {
+            enabled: true,
+            server_name: Some("example.invalid".to_string()),
+            insecure: false,
+            alpn: vec!["h3".to_string()],
+            fingerprint: None,
+            reality: None,
+            ech_config: Some("AEn+DQBFKwAgACABWIHU".to_string()),
+            fragment: None,
+        }),
+        transport: None,
+        settings: ProtocolConfig::Hysteria2(Hysteria2Config {
+            password: "xray-hy2-pass".to_string(),
+            up_mbps: Some(50),
+            down_mbps: Some(100),
+            obfs_type: None,
+            obfs_password: None,
+            ports: Some("20000-50000".to_string()),
+            hop_interval: Some(30),
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: Some("direct".to_string()),
+        preferred_core: None,
+        sort_order: 9,
+        multiplex: None,
+    };
+
+    let settings = AppSettings::default();
+    let dns = DnsSettings::default();
+    let routing = RoutingSettings::default();
+
+    // 1. sing-box: Tailscale + Tor + Multiplex/Brutal + ECH + Fragment + cache_file + CDN rule_set
+    let sb_nodes = vec![node_vless_mux_ech.clone(), node_tailscale.clone(), node_tor.clone()];
+    let sb_cfg = generate_core_config(
+        CoreType::SingBox,
+        &sb_nodes,
+        &[],
+        &settings,
+        &dns,
+        &routing,
+        Some("node-vless-mux-ech"),
+    )
+    .expect("generate sing-box new protocols");
+    assert!(sb_cfg.contains("\"type\": \"tailscale\""));
+    assert!(sb_cfg.contains("\"type\": \"tor\""));
+    assert!(sb_cfg.contains("\"multiplex\""));
+    assert!(sb_cfg.contains("\"brutal\""));
+    assert!(sb_cfg.contains("\"ech\""));
+    assert!(sb_cfg.contains("\"fragment\": true"));
+    assert!(sb_cfg.contains("\"cache_file\""));
+    assert!(!sb_cfg.contains("download_detour"));
+    assert!(sb_cfg.contains("testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing"));
+    let sb_path = temp_dir.join("sb_new_protocols.json");
+    std::fs::write(&sb_path, sb_cfg.as_bytes()).unwrap();
+    check_core_config(CoreType::SingBox, &sb_bin, &sb_path, &temp_dir)
+        .await
+        .expect("sing-box check for tailscale/tor/multiplex/ech/fragment must pass");
+
+    // 2. mihomo: AWG + TrustTunnel + Masque + Sudoku + ShadowTLS + XHTTP + ECH + SMUX
+    let mh_nodes = vec![
+        node_awg,
+        node_trusttunnel,
+        node_masque,
+        node_sudoku,
+        node_shadowtls,
+        node_vless_xhttp_mh,
+    ];
+    let mh_cfg = generate_core_config(
+        CoreType::Mihomo,
+        &mh_nodes,
+        &[],
+        &settings,
+        &dns,
+        &routing,
+        Some("node-awg"),
+    )
+    .expect("generate mihomo new protocols");
+    assert!(mh_cfg.contains("amnezia-wg-option:"));
+    assert!(mh_cfg.contains("type: trusttunnel"));
+    assert!(mh_cfg.contains("type: masque"));
+    assert!(mh_cfg.contains("type: sudoku"));
+    assert!(mh_cfg.contains("plugin: shadow-tls"));
+    assert!(mh_cfg.contains("network: xhttp"));
+    assert!(mh_cfg.contains("ech-opts:"));
+    assert!(mh_cfg.contains("smux:"));
+    assert!(mh_cfg.contains("brutal-opts:"));
+    let mh_path = temp_dir.join("mh_new_protocols.yaml");
+    std::fs::write(&mh_path, mh_cfg.as_bytes()).unwrap();
+    check_core_config(CoreType::Mihomo, &mh_bin, &mh_path, &temp_dir)
+        .await
+        .expect("mihomo -t for awg/trusttunnel/masque/sudoku/shadowtls/xhttp/ech/smux must pass");
+
+    // Mihomo rejects Tailscale/Tor as active node
+    assert!(generate_core_config(
+        CoreType::Mihomo,
+        std::slice::from_ref(&node_tailscale),
+        &[],
+        &settings,
+        &dns,
+        &routing,
+        Some("node-tailscale"),
+    )
+    .is_err());
+    assert!(generate_core_config(
+        CoreType::Mihomo,
+        std::slice::from_ref(&node_tor),
+        &[],
+        &settings,
+        &dns,
+        &routing,
+        Some("node-tor"),
+    )
+    .is_err());
+
+    // 3. xray: Hysteria2 + udphop + ECH + Fragment + dialerProxy
+    let xr_nodes = vec![node_hy2_xray, node_vless_mux_ech];
+    let xr_cfg = generate_core_config(
+        CoreType::Xray,
+        &xr_nodes,
+        &[],
+        &settings,
+        &dns,
+        &routing,
+        Some("node-hy2-xray"),
+    )
+    .expect("generate xray hy2/fragment/ech/dialer");
+    assert!(xr_cfg.contains("\"protocol\": \"hysteria\""));
+    assert!(xr_cfg.contains("\"udphop\""));
+    assert!(xr_cfg.contains("\"echConfigList\""));
+    assert!(xr_cfg.contains("\"finalmask\""));
+    assert!(xr_cfg.contains("\"dialerProxy\": \"direct\""));
+    let xr_path = temp_dir.join("xray_new_protocols.json");
+    std::fs::write(&xr_path, xr_cfg.as_bytes()).unwrap();
+    check_core_config(CoreType::Xray, &xray_bin, &xr_path, &temp_dir)
+        .await
+        .expect("xray check for hy2/udphop/ech/fragment/dialerProxy must pass");
 }

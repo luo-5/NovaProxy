@@ -49,7 +49,10 @@ pub fn generate_singbox_config(
     root.insert(
         "experimental".to_string(),
         json!({
-            "clash_api": clash_api
+            "clash_api": clash_api,
+            "cache_file": {
+                "enabled": true
+            }
         }),
     );
 
@@ -76,7 +79,7 @@ pub fn generate_singbox_config(
         inbounds.push(json!({
             "type": "tun",
             "tag": "tun-in",
-            "interface_name": "NovaProxy-TUN",
+            "interface_name": crate::system::TunSettings::default().interface_name,
             "address": tun_addrs,
             "auto_route": true,
             "strict_route": true,
@@ -131,6 +134,10 @@ pub fn generate_singbox_config(
                 ProtocolConfig::ShadowsocksR(_)
                     | ProtocolConfig::Snell(_)
                     | ProtocolConfig::Mieru(_)
+                    | ProtocolConfig::AmneziaWg(_)
+                    | ProtocolConfig::TrustTunnel(_)
+                    | ProtocolConfig::Masque(_)
+                    | ProtocolConfig::Sudoku(_)
             )
         })
         .map(|n| n.id.clone())
@@ -170,6 +177,35 @@ pub fn generate_singbox_config(
                 "peers": peers,
                 "mtu": wg.mtu.unwrap_or(1408)
             });
+            apply_detour_if_any(&mut ep, node, &runnable_tags, &name_to_tag);
+            endpoints.push(ep);
+            all_proxy_tags.push(node.id.clone());
+        } else if let ProtocolConfig::Tailscale(ts) = &node.settings {
+            if !seen_tags.insert(node.id.clone()) {
+                continue;
+            }
+            let mut ep = json!({
+                "type": "tailscale",
+                "tag": node.id,
+                "state_directory": format!("ts-{}", node.id),
+                "ephemeral": ts.ephemeral,
+                "accept_routes": ts.accept_routes
+            });
+            if let Some(auth_key) = &ts.auth_key {
+                if !auth_key.trim().is_empty() {
+                    ep["auth_key"] = Value::String(auth_key.trim().to_string());
+                }
+            }
+            if let Some(control_url) = &ts.control_url {
+                if !control_url.trim().is_empty() {
+                    ep["control_url"] = Value::String(control_url.trim().to_string());
+                }
+            }
+            if let Some(exit_node) = &ts.exit_node {
+                if !exit_node.trim().is_empty() {
+                    ep["exit_node"] = Value::String(exit_node.trim().to_string());
+                }
+            }
             apply_detour_if_any(&mut ep, node, &runnable_tags, &name_to_tag);
             endpoints.push(ep);
             all_proxy_tags.push(node.id.clone());
@@ -343,6 +379,7 @@ fn compile_singbox_outbound(
                 ob["udp_over_tcp"] = json!(true);
             }
             apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
+            apply_singbox_multiplex_if_any(&mut ob, node);
             list.push(ob);
         }
         ProtocolConfig::ShadowsocksR(_) => {
@@ -369,6 +406,7 @@ fn compile_singbox_outbound(
                 }
             }
             apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
+            apply_singbox_multiplex_if_any(&mut ob, node);
             list.push(ob);
         }
         ProtocolConfig::Vless(vl) => {
@@ -379,6 +417,10 @@ fn compile_singbox_outbound(
                 "server_port": node.port,
                 "uuid": vl.uuid
             });
+            let is_vision = vl
+                .flow
+                .as_deref()
+                .is_some_and(|f| f.to_ascii_lowercase().contains("vision"));
             if let Some(flow) = &vl.flow {
                 if !flow.is_empty() {
                     ob["flow"] = json!(flow);
@@ -395,6 +437,9 @@ fn compile_singbox_outbound(
                 }
             }
             apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
+            if !is_vision {
+                apply_singbox_multiplex_if_any(&mut ob, node);
+            }
             list.push(ob);
         }
         ProtocolConfig::Trojan(tr) => {
@@ -418,6 +463,7 @@ fn compile_singbox_outbound(
                 }
             }
             apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
+            apply_singbox_multiplex_if_any(&mut ob, node);
             list.push(ob);
         }
         ProtocolConfig::Hysteria(hy) => {
@@ -699,12 +745,80 @@ fn compile_singbox_outbound(
             apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
             list.push(ob);
         }
-        ProtocolConfig::Snell(_) | ProtocolConfig::Mieru(_) | ProtocolConfig::WireGuard(_) => {
+        ProtocolConfig::Tor(tor) => {
+            let mut ob = json!({
+                "type": "tor",
+                "tag": tag
+            });
+            if let Some(exe) = &tor.executable_path {
+                if !exe.trim().is_empty() {
+                    ob["executable_path"] = json!(exe.trim());
+                }
+            }
+            if !tor.extra_args.is_empty() {
+                ob["extra_args"] = json!(tor.extra_args);
+            }
+            if !tor.torrc.is_empty() {
+                ob["torrc"] = json!(tor.torrc);
+            }
+            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
+            list.push(ob);
+        }
+        ProtocolConfig::Snell(_)
+        | ProtocolConfig::Mieru(_)
+        | ProtocolConfig::WireGuard(_)
+        | ProtocolConfig::AmneziaWg(_)
+        | ProtocolConfig::TrustTunnel(_)
+        | ProtocolConfig::Masque(_)
+        | ProtocolConfig::Sudoku(_)
+        | ProtocolConfig::Tailscale(_) => {
             return None;
         }
     }
 
     Some((list, tag))
+}
+
+fn apply_singbox_multiplex_if_any(ob: &mut Value, node: &ProxyNode) {
+    let Some(mux) = &node.multiplex else {
+        return;
+    };
+    if !mux.enabled {
+        return;
+    }
+    let proto = if mux.protocol.trim().is_empty() {
+        "h2mux"
+    } else {
+        mux.protocol.trim()
+    };
+    let mut m_obj = json!({
+        "enabled": true,
+        "protocol": proto
+    });
+    if let Some(mc) = mux.max_connections {
+        if mc > 0 {
+            m_obj["max_connections"] = json!(mc);
+        }
+    }
+    if let Some(ms) = mux.min_streams {
+        if ms > 0 {
+            m_obj["min_streams"] = json!(ms);
+        }
+    }
+    if mux.padding {
+        m_obj["padding"] = json!(true);
+    }
+    if mux.brutal_up_mbps.is_some() || mux.brutal_down_mbps.is_some() {
+        let mut brutal = json!({ "enabled": true });
+        if let Some(up) = mux.brutal_up_mbps {
+            brutal["up_mbps"] = json!(up);
+        }
+        if let Some(down) = mux.brutal_down_mbps {
+            brutal["down_mbps"] = json!(down);
+        }
+        m_obj["brutal"] = brutal;
+    }
+    ob["multiplex"] = m_obj;
 }
 
 fn apply_detour_if_any(
@@ -767,6 +881,35 @@ fn compile_singbox_tls_opts(tls: &TlsConfig, allow_utls: bool) -> Value {
             "public_key": public_key,
             "short_id": short_id
         });
+    }
+
+    if let Some(ech) = &tls.ech_config {
+        let trimmed = ech.trim();
+        if !trimmed.is_empty() {
+            let lines: Vec<String> = if trimmed.contains("-----BEGIN") {
+                trimmed
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(ToString::to_string)
+                    .collect()
+            } else {
+                vec![
+                    "-----BEGIN ECH CONFIGS-----".to_string(),
+                    trimmed.to_string(),
+                    "-----END ECH CONFIGS-----".to_string(),
+                ]
+            };
+            obj["ech"] = json!({
+                "enabled": true,
+                "config": lines
+            });
+        }
+    }
+
+    if tls.fragment == Some(true) {
+        obj["fragment"] = json!(true);
+        obj["fragment_fallback_delay"] = json!("500ms");
     }
 
     obj
@@ -883,6 +1026,7 @@ mod tests {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 0,
+            multiplex: None,
         };
 
         let node_wg = ProxyNode {
@@ -908,6 +1052,7 @@ mod tests {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 1,
+            multiplex: None,
         };
 
         let settings = AppSettings::default();

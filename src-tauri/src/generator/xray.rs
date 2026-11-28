@@ -5,6 +5,7 @@ use crate::model::node::{ProtocolConfig, ProxyNode, RealityConfig, TransportConf
 use crate::model::routing::RoutingSettings;
 use crate::model::settings::AppSettings;
 use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -78,6 +79,17 @@ pub fn generate_xray_config(
 
     // 3. Outbounds section
     let mut outbounds = Vec::new();
+    let valid_tags: HashSet<String> = nodes
+        .iter()
+        .filter(|n| is_xray_supported(n))
+        .map(|n| n.id.clone())
+        .chain(std::iter::once("direct".to_string()))
+        .collect();
+    let name_to_tag: HashMap<String, String> = nodes
+        .iter()
+        .filter(|n| valid_tags.contains(&n.id))
+        .map(|n| (n.name.trim().to_string(), n.id.clone()))
+        .collect();
 
     // Determine target active node tag
     let primary_node = active_node_id
@@ -87,7 +99,9 @@ pub fn generate_xray_config(
     let mut primary_tag = primary_node.map(|n| n.id.as_str()).unwrap_or("direct");
 
     if let Some(target_node) = primary_node {
-        if let Some(ob) = compile_xray_outbound(target_node, &target_node.id) {
+        if let Some(ob) =
+            compile_xray_outbound(target_node, &target_node.id, &valid_tags, &name_to_tag)
+        {
             outbounds.push(ob);
         } else if routing.mode != crate::model::settings::RoutingMode::Direct {
             return Err(XrayGeneratorError::InvalidNodeConfig(
@@ -105,7 +119,7 @@ pub fn generate_xray_config(
     // Add remaining nodes as alternate outbounds
     for node in nodes {
         if primary_node.map(|p| p.id.as_str()) != Some(&node.id) {
-            if let Some(ob) = compile_xray_outbound(node, &node.id) {
+            if let Some(ob) = compile_xray_outbound(node, &node.id, &valid_tags, &name_to_tag) {
                 outbounds.push(ob);
             }
         }
@@ -135,13 +149,54 @@ pub fn generate_xray_config(
     Ok(formatted)
 }
 
-fn compile_xray_outbound(node: &ProxyNode, tag: &str) -> Option<Value> {
+fn is_xray_supported(node: &ProxyNode) -> bool {
     if matches!(
         node.transport_kind(),
         crate::model::node::TransportKind::Http | crate::model::node::TransportKind::Quic
     ) {
+        return false;
+    }
+    matches!(
+        node.settings,
+        ProtocolConfig::Vless(_)
+            | ProtocolConfig::Vmess(_)
+            | ProtocolConfig::Trojan(_)
+            | ProtocolConfig::Shadowsocks(_)
+            | ProtocolConfig::Hysteria2(_)
+            | ProtocolConfig::WireGuard(_)
+            | ProtocolConfig::Socks5(_)
+            | ProtocolConfig::Http(_)
+    )
+}
+
+fn resolve_xray_dialer_proxy(
+    node: &ProxyNode,
+    valid_tags: &HashSet<String>,
+    name_to_tag: &HashMap<String, String>,
+) -> Option<String> {
+    let dialer = node.dialer_proxy.as_deref()?.trim();
+    if dialer.is_empty() || dialer == node.id {
         return None;
     }
+    if valid_tags.contains(dialer) {
+        return Some(dialer.to_string());
+    }
+    name_to_tag
+        .get(dialer)
+        .filter(|t| *t != &node.id)
+        .cloned()
+}
+
+fn compile_xray_outbound(
+    node: &ProxyNode,
+    tag: &str,
+    valid_tags: &HashSet<String>,
+    name_to_tag: &HashMap<String, String>,
+) -> Option<Value> {
+    if !is_xray_supported(node) {
+        return None;
+    }
+    let dialer = resolve_xray_dialer_proxy(node, valid_tags, name_to_tag);
 
     match &node.settings {
         ProtocolConfig::Vless(vl) => {
@@ -169,7 +224,7 @@ fn compile_xray_outbound(node: &ProxyNode, tag: &str) -> Option<Value> {
                 }
             });
 
-            ob["streamSettings"] = compile_xray_stream_settings(node);
+            ob["streamSettings"] = compile_xray_stream_settings(node, dialer.as_deref());
             Some(ob)
         }
         ProtocolConfig::Vmess(vm) => {
@@ -193,7 +248,7 @@ fn compile_xray_outbound(node: &ProxyNode, tag: &str) -> Option<Value> {
                 }
             });
 
-            ob["streamSettings"] = compile_xray_stream_settings(node);
+            ob["streamSettings"] = compile_xray_stream_settings(node, dialer.as_deref());
             Some(ob)
         }
         ProtocolConfig::Trojan(tr) => {
@@ -211,11 +266,11 @@ fn compile_xray_outbound(node: &ProxyNode, tag: &str) -> Option<Value> {
                 }
             });
 
-            ob["streamSettings"] = compile_xray_stream_settings(node);
+            ob["streamSettings"] = compile_xray_stream_settings(node, dialer.as_deref());
             Some(ob)
         }
         ProtocolConfig::Shadowsocks(ss) => {
-            let ob = json!({
+            let mut ob = json!({
                 "tag": tag,
                 "protocol": "shadowsocks",
                 "settings": {
@@ -230,6 +285,83 @@ fn compile_xray_outbound(node: &ProxyNode, tag: &str) -> Option<Value> {
                     ]
                 }
             });
+            if let Some(dp) = dialer {
+                ob["streamSettings"] = json!({
+                    "sockopt": { "dialerProxy": dp }
+                });
+            }
+            Some(ob)
+        }
+        ProtocolConfig::Hysteria2(hy2) => {
+            let mut tls_settings = json!({
+                "serverName": node
+                    .tls
+                    .as_ref()
+                    .and_then(|t| t.server_name.as_deref())
+                    .unwrap_or(&node.server),
+                "allowInsecure": node.tls.as_ref().is_some_and(|t| t.insecure)
+            });
+            if let Some(tls) = &node.tls {
+                if !tls.alpn.is_empty() {
+                    tls_settings["alpn"] = json!(tls.alpn);
+                } else {
+                    tls_settings["alpn"] = json!(["h3"]);
+                }
+                if let Some(fp) = &tls.fingerprint {
+                    tls_settings["fingerprint"] = json!(fp);
+                }
+                if let Some(ech) = &tls.ech_config {
+                    if !ech.trim().is_empty() {
+                        tls_settings["echConfigList"] = json!(ech.trim());
+                    }
+                }
+            } else {
+                tls_settings["alpn"] = json!(["h3"]);
+            }
+
+            let mut hy_settings = json!({
+                "version": 2,
+                "auth": hy2.password
+            });
+            if let Some(ports_raw) = &hy2.ports {
+                let normalized = ports_raw
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(|p| p.replace(':', "-"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                if !normalized.is_empty() {
+                    let mut hop = json!({ "port": normalized });
+                    if let Some(interval) = hy2.hop_interval {
+                        if interval > 0 {
+                            hop["interval"] = json!(interval);
+                        }
+                    }
+                    hy_settings["udphop"] = hop;
+                }
+            }
+
+            let mut stream = json!({
+                "network": "hysteria",
+                "security": "tls",
+                "tlsSettings": tls_settings,
+                "hysteriaSettings": hy_settings
+            });
+            if let Some(dp) = dialer {
+                stream["sockopt"] = json!({ "dialerProxy": dp });
+            }
+
+            let ob = json!({
+                "tag": tag,
+                "protocol": "hysteria",
+                "settings": {
+                    "version": 2,
+                    "address": node.server,
+                    "port": node.port
+                },
+                "streamSettings": stream
+            });
             Some(ob)
         }
         ProtocolConfig::WireGuard(wg) => {
@@ -241,7 +373,7 @@ fn compile_xray_outbound(node: &ProxyNode, tag: &str) -> Option<Value> {
                 peer_obj["preSharedKey"] = json!(psk);
             }
 
-            let ob = json!({
+            let mut ob = json!({
                 "tag": tag,
                 "protocol": "wireguard",
                 "settings": {
@@ -251,6 +383,11 @@ fn compile_xray_outbound(node: &ProxyNode, tag: &str) -> Option<Value> {
                     "mtu": wg.mtu.unwrap_or(1408)
                 }
             });
+            if let Some(dp) = dialer {
+                ob["streamSettings"] = json!({
+                    "sockopt": { "dialerProxy": dp }
+                });
+            }
             Some(ob)
         }
         ProtocolConfig::Socks5(s5) => {
@@ -262,13 +399,18 @@ fn compile_xray_outbound(node: &ProxyNode, tag: &str) -> Option<Value> {
                 server_obj["users"] = json!([{ "user": u, "pass": p }]);
             }
 
-            let ob = json!({
+            let mut ob = json!({
                 "tag": tag,
                 "protocol": "socks",
                 "settings": {
                     "servers": [ server_obj ]
                 }
             });
+            if let Some(dp) = dialer {
+                ob["streamSettings"] = json!({
+                    "sockopt": { "dialerProxy": dp }
+                });
+            }
             Some(ob)
         }
         ProtocolConfig::Http(http) => {
@@ -288,7 +430,11 @@ fn compile_xray_outbound(node: &ProxyNode, tag: &str) -> Option<Value> {
                 }
             });
             if node.tls.as_ref().is_some_and(|t| t.enabled) {
-                ob["streamSettings"] = compile_xray_stream_settings(node);
+                ob["streamSettings"] = compile_xray_stream_settings(node, dialer.as_deref());
+            } else if let Some(dp) = dialer {
+                ob["streamSettings"] = json!({
+                    "sockopt": { "dialerProxy": dp }
+                });
             }
             Some(ob)
         }
@@ -296,7 +442,7 @@ fn compile_xray_outbound(node: &ProxyNode, tag: &str) -> Option<Value> {
     }
 }
 
-fn compile_xray_stream_settings(node: &ProxyNode) -> Value {
+fn compile_xray_stream_settings(node: &ProxyNode, dialer_proxy: Option<&str>) -> Value {
     let mut stream = Map::new();
 
     let network_str = match node.transport_kind() {
@@ -346,7 +492,29 @@ fn compile_xray_stream_settings(node: &ProxyNode) -> Value {
                 if let Some(fp) = &tls.fingerprint {
                     tls_settings["fingerprint"] = json!(fp);
                 }
+                if let Some(ech) = &tls.ech_config {
+                    if !ech.trim().is_empty() {
+                        tls_settings["echConfigList"] = json!(ech.trim());
+                    }
+                }
                 stream.insert("tlsSettings".to_string(), tls_settings);
+            }
+            if tls.fragment == Some(true) {
+                stream.insert(
+                    "finalmask".to_string(),
+                    json!({
+                        "tcp": [
+                            {
+                                "type": "fragment",
+                                "settings": {
+                                    "packets": "tlshello",
+                                    "length": "100-200",
+                                    "interval": "10-20"
+                                }
+                            }
+                        ]
+                    }),
+                );
             }
         } else {
             stream.insert("security".to_string(), json!("none"));
@@ -481,6 +649,10 @@ fn compile_xray_stream_settings(node: &ProxyNode) -> Value {
         }
     }
 
+    if let Some(dp) = dialer_proxy {
+        stream.insert("sockopt".to_string(), json!({ "dialerProxy": dp }));
+    }
+
     Value::Object(stream)
 }
 
@@ -529,6 +701,7 @@ mod tests {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 0,
+            multiplex: None,
         };
 
         let settings = AppSettings::default();

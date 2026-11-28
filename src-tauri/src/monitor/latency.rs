@@ -822,6 +822,7 @@ mod tests {
             dialer_proxy: None,
             preferred_core: Some(CoreType::SingBox),
             sort_order: 0,
+            multiplex: None,
         };
 
         let test_url = format!("http://127.0.0.1:{http_port}/generate_204");

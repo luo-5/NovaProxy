@@ -955,6 +955,7 @@ mod tests {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 1,
+            multiplex: None,
         }
     }
 

@@ -72,7 +72,16 @@ fn test_autostart_and_elevation_checks() {
 #[test]
 fn test_tun_settings_model() {
     let tun = TunSettings::default();
-    assert_eq!(tun.interface_name, "NovaProxy-TUN");
+    let expected_ifname = if cfg!(target_os = "macos") {
+        "utun9"
+    } else if cfg!(target_os = "linux") {
+        "novaproxy0"
+    } else if cfg!(target_os = "android") {
+        "tun0"
+    } else {
+        "NovaProxy-TUN"
+    };
+    assert_eq!(tun.interface_name, expected_ifname);
     assert_eq!(tun.address, "172.19.0.1/30");
     assert!(tun.auto_route);
     assert!(tun.strict_route);
@@ -108,6 +117,7 @@ async fn test_tun_mode_config_generation_and_binary_check() {
         dialer_proxy: None,
         preferred_core: None,
         sort_order: 0,
+        multiplex: None,
     };
 
     let settings = AppSettings {
@@ -118,6 +128,7 @@ async fn test_tun_mode_config_generation_and_binary_check() {
 
     let dns = DnsSettings::default();
     let routing = RoutingSettings::default();
+    let expected_ifname = TunSettings::default().interface_name;
 
     // 1. Check sing-box with TUN mode enabled
     if sb_bin.exists() {
@@ -133,7 +144,7 @@ async fn test_tun_mode_config_generation_and_binary_check() {
         .expect("generate singbox with tun");
 
         assert!(sb_cfg.contains("\"type\": \"tun\""));
-        assert!(sb_cfg.contains("\"interface_name\": \"NovaProxy-TUN\""));
+        assert!(sb_cfg.contains(&format!("\"interface_name\": \"{expected_ifname}\"")));
 
         let sb_path = temp_dir.join("sb_tun.json");
         std::fs::write(&sb_path, sb_cfg.as_bytes()).unwrap();
@@ -157,7 +168,7 @@ async fn test_tun_mode_config_generation_and_binary_check() {
         .expect("generate mihomo with tun");
 
         assert!(mihomo_cfg.contains("tun:"));
-        assert!(mihomo_cfg.contains("device: NovaProxy-TUN"));
+        assert!(mihomo_cfg.contains(&format!("device: {expected_ifname}")));
 
         let mihomo_path = temp_dir.join("mihomo_tun.yaml");
         std::fs::write(&mihomo_path, mihomo_cfg.as_bytes()).unwrap();

@@ -5,13 +5,22 @@ use crate::model::settings::RoutingMode;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-const TUN_BYPASS_PROCESSES: &[&str] = &[
-    "NovaProxy.exe",
-    "novaproxy.exe",
-    "sing-box.exe",
-    "mihomo.exe",
-    "xray.exe",
-];
+fn tun_bypass_processes() -> &'static [&'static str] {
+    #[cfg(target_os = "windows")]
+    {
+        &[
+            "NovaProxy.exe",
+            "novaproxy.exe",
+            "sing-box.exe",
+            "mihomo.exe",
+            "xray.exe",
+        ]
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        &["NovaProxy", "novaproxy", "sing-box", "mihomo", "xray"]
+    }
+}
 
 fn normalize_geosite_tag(pattern: &str) -> String {
     let cleaned = pattern
@@ -50,7 +59,7 @@ pub fn generate_singbox_route_with_options(
 
     if tun_mode && routing.mode != RoutingMode::Direct {
         rules.push(json!({
-            "process_name": TUN_BYPASS_PROCESSES,
+            "process_name": tun_bypass_processes(),
             "outbound": "direct"
         }));
     }
@@ -107,8 +116,7 @@ pub fn generate_singbox_route_with_options(
                     "type": "remote",
                     "tag": "geosite-ads",
                     "format": "binary",
-                    "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",
-                    "download_detour": proxy_tag,
+                    "url": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/category-ads-all.srs",
                     "update_interval": "24h"
                 }));
             }
@@ -124,8 +132,7 @@ pub fn generate_singbox_route_with_options(
                     "type": "remote",
                     "tag": "geosite-cn",
                     "format": "binary",
-                    "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
-                    "download_detour": proxy_tag,
+                    "url": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/cn.srs",
                     "update_interval": "24h"
                 }));
                 registered_tags.insert("geoip-cn".to_string());
@@ -133,8 +140,7 @@ pub fn generate_singbox_route_with_options(
                     "type": "remote",
                     "tag": "geoip-cn",
                     "format": "binary",
-                    "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
-                    "download_detour": proxy_tag,
+                    "url": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geoip/cn.srs",
                     "update_interval": "24h"
                 }));
             }
@@ -144,16 +150,16 @@ pub fn generate_singbox_route_with_options(
                     continue;
                 }
                 let url = if tag == "geosite-ads" {
-                    "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs".to_string()
+                    "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/category-ads-all.srs".to_string()
                 } else {
-                    format!("https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/{tag}.srs")
+                    let name = tag.strip_prefix("geosite-").unwrap_or(&tag);
+                    format!("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/{name}.srs")
                 };
                 rule_sets.push(json!({
                     "type": "remote",
                     "tag": tag,
                     "format": "binary",
                     "url": url,
-                    "download_detour": proxy_tag,
                     "update_interval": "24h"
                 }));
             }
@@ -161,12 +167,12 @@ pub fn generate_singbox_route_with_options(
                 if !registered_tags.insert(tag.clone()) {
                     continue;
                 }
+                let name = tag.strip_prefix("geoip-").unwrap_or(&tag);
                 rule_sets.push(json!({
                     "type": "remote",
                     "tag": tag,
                     "format": "binary",
-                    "url": format!("https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/{tag}.srs"),
-                    "download_detour": proxy_tag,
+                    "url": format!("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geoip/{name}.srs"),
                     "update_interval": "24h"
                 }));
             }
@@ -317,7 +323,7 @@ pub fn generate_mihomo_rules_yaml_with_options(
     // 2. rules
     out.push_str("rules:\n");
     if tun_mode && routing.mode != RoutingMode::Direct {
-        for proc_name in TUN_BYPASS_PROCESSES {
+        for proc_name in tun_bypass_processes() {
             out.push_str(&format!("  - PROCESS-NAME,{proc_name},DIRECT\n"));
         }
     }

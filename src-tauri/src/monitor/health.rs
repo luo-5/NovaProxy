@@ -420,6 +420,7 @@ mod tests {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 0,
+            multiplex: None,
         };
 
         let node2 = ProxyNode {
@@ -442,6 +443,7 @@ mod tests {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 1,
+            multiplex: None,
         };
 
         db.upsert_node(&node1).unwrap();
@@ -503,6 +505,7 @@ mod tests {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 0,
+            multiplex: None,
         };
         let mut node2 = node1.clone();
         node2.id = "flap-2".into();

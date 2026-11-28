@@ -2,7 +2,9 @@
 
 use crate::generator::dns::generate_mihomo_dns_yaml_for_routing;
 use crate::generator::routing::generate_mihomo_rules_yaml_with_options;
-use crate::model::node::{ProtocolConfig, ProxyNode, RealityConfig, TlsConfig, TransportConfig};
+use crate::model::node::{
+    MultiplexConfig, ProtocolConfig, ProxyNode, RealityConfig, TlsConfig, TransportConfig,
+};
 use crate::model::routing::{DnsSettings, RoutingSettings};
 use crate::model::settings::{AppSettings, RoutingMode};
 use crate::model::subscription::{GroupType, NodeGroup};
@@ -83,7 +85,10 @@ pub fn generate_mihomo_config(
         out.push_str("tun:\n");
         out.push_str("  enable: true\n");
         out.push_str("  stack: system\n");
-        out.push_str("  device: NovaProxy-TUN\n");
+        out.push_str(&format!(
+            "  device: {}\n",
+            crate::system::TunSettings::default().interface_name
+        ));
         out.push_str("  auto-route: true\n");
         out.push_str("  auto-detect-interface: true\n");
         out.push_str("  dns-hijack:\n");
@@ -117,7 +122,7 @@ pub fn generate_mihomo_config(
     let mut valid_id_to_name: HashMap<String, String> = HashMap::new();
     let valid_supported_ids: HashSet<String> = nodes
         .iter()
-        .filter(|n| !matches!(n.settings, ProtocolConfig::ShadowTls(_)))
+        .filter(|n| !matches!(n.settings, ProtocolConfig::Tailscale(_) | ProtocolConfig::Tor(_)))
         .map(|n| n.id.clone())
         .collect();
 
@@ -307,6 +312,7 @@ fn compile_mihomo_proxy_yaml(
                     }
                 }
             }
+            append_mihomo_smux_yaml(&mut s, node.multiplex.as_ref());
         }
         ProtocolConfig::ShadowsocksR(ssr) => {
             s.push_str("    type: ssr\n");
@@ -337,20 +343,32 @@ fn compile_mihomo_proxy_yaml(
             s.push_str("    udp: true\n");
             append_mihomo_tls_yaml(&mut s, node.tls.as_ref(), &node.server);
             append_mihomo_transport_yaml(&mut s, node.transport.as_ref());
+            append_mihomo_smux_yaml(&mut s, node.multiplex.as_ref());
         }
         ProtocolConfig::Vless(vl) => {
             s.push_str("    type: vless\n");
             s.push_str(&format!("    server: \"{}\"\n", escape_yaml(&node.server)));
             s.push_str(&format!("    port: {}\n", node.port));
             s.push_str(&format!("    uuid: {}\n", vl.uuid));
+            let is_vision = vl
+                .flow
+                .as_deref()
+                .is_some_and(|f| f.to_ascii_lowercase().contains("vision"));
             if let Some(flow) = &vl.flow {
                 if !flow.is_empty() {
                     s.push_str(&format!("    flow: {}\n", flow));
                 }
             }
+            let enc = vl.encryption.trim();
+            if !enc.is_empty() && !enc.eq_ignore_ascii_case("none") {
+                s.push_str(&format!("    encryption: \"{}\"\n", escape_yaml(enc)));
+            }
             s.push_str("    udp: true\n");
             append_mihomo_tls_yaml(&mut s, node.tls.as_ref(), &node.server);
             append_mihomo_transport_yaml(&mut s, node.transport.as_ref());
+            if !is_vision {
+                append_mihomo_smux_yaml(&mut s, node.multiplex.as_ref());
+            }
         }
         ProtocolConfig::Trojan(tr) => {
             s.push_str("    type: trojan\n");
@@ -363,6 +381,7 @@ fn compile_mihomo_proxy_yaml(
             s.push_str("    udp: true\n");
             append_mihomo_tls_fields(&mut s, node.tls.as_ref(), &node.server, true);
             append_mihomo_transport_yaml(&mut s, node.transport.as_ref());
+            append_mihomo_smux_yaml(&mut s, node.multiplex.as_ref());
         }
         ProtocolConfig::Hysteria(hy) => {
             s.push_str("    type: hysteria\n");
@@ -463,36 +482,69 @@ fn compile_mihomo_proxy_yaml(
             append_mihomo_tls_fields(&mut s, node.tls.as_ref(), &node.server, true);
         }
         ProtocolConfig::WireGuard(wg) => {
-            s.push_str("    type: wireguard\n");
-            s.push_str(&format!("    server: \"{}\"\n", escape_yaml(&node.server)));
-            s.push_str(&format!("    port: {}\n", node.port));
-            let ipv4 = wg
-                .local_address
-                .iter()
-                .find(|a| !a.contains(':'))
-                .and_then(|a| a.split('/').next())
-                .unwrap_or("10.0.0.2");
-            s.push_str(&format!("    ip: {}\n", ipv4));
-            if let Some(ipv6) = wg
-                .local_address
-                .iter()
-                .find(|a| a.contains(':'))
-                .and_then(|a| a.split('/').next())
-            {
-                s.push_str(&format!("    ipv6: {}\n", ipv6));
+            append_mihomo_wireguard_base(
+                &mut s,
+                &node.server,
+                node.port,
+                &wg.local_address,
+                &wg.private_key,
+                &wg.public_key,
+                wg.preshared_key.as_deref(),
+                wg.reserved,
+                wg.mtu,
+            );
+        }
+        ProtocolConfig::AmneziaWg(awg) => {
+            append_mihomo_wireguard_base(
+                &mut s,
+                &node.server,
+                node.port,
+                &awg.local_address,
+                &awg.private_key,
+                &awg.public_key,
+                awg.preshared_key.as_deref(),
+                awg.reserved,
+                awg.mtu,
+            );
+            let has_awg_opts = awg.jc.is_some()
+                || awg.jmin.is_some()
+                || awg.jmax.is_some()
+                || awg.s1.is_some()
+                || awg.s2.is_some()
+                || awg.h1.is_some()
+                || awg.h2.is_some()
+                || awg.h3.is_some()
+                || awg.h4.is_some();
+            if has_awg_opts {
+                s.push_str("    amnezia-wg-option:\n");
+                if let Some(v) = awg.jc {
+                    s.push_str(&format!("      jc: {v}\n"));
+                }
+                if let Some(v) = awg.jmin {
+                    s.push_str(&format!("      jmin: {v}\n"));
+                }
+                if let Some(v) = awg.jmax {
+                    s.push_str(&format!("      jmax: {v}\n"));
+                }
+                if let Some(v) = awg.s1 {
+                    s.push_str(&format!("      s1: {v}\n"));
+                }
+                if let Some(v) = awg.s2 {
+                    s.push_str(&format!("      s2: {v}\n"));
+                }
+                if let Some(v) = awg.h1 {
+                    s.push_str(&format!("      h1: {v}\n"));
+                }
+                if let Some(v) = awg.h2 {
+                    s.push_str(&format!("      h2: {v}\n"));
+                }
+                if let Some(v) = awg.h3 {
+                    s.push_str(&format!("      h3: {v}\n"));
+                }
+                if let Some(v) = awg.h4 {
+                    s.push_str(&format!("      h4: {v}\n"));
+                }
             }
-            s.push_str(&format!("    private-key: {}\n", wg.private_key));
-            s.push_str(&format!("    public-key: {}\n", wg.public_key));
-            if let Some(psk) = &wg.preshared_key {
-                s.push_str(&format!("    preshared-key: {}\n", psk));
-            }
-            if let Some(res) = wg.reserved {
-                s.push_str(&format!("    reserved: {:?}\n", res));
-            }
-            if let Some(mtu) = wg.mtu {
-                s.push_str(&format!("    mtu: {}\n", mtu));
-            }
-            s.push_str("    udp: true\n");
         }
         ProtocolConfig::AnyTls(atls) => {
             s.push_str("    type: anytls\n");
@@ -632,8 +684,124 @@ fn compile_mihomo_proxy_yaml(
                 }
             }
         }
-        ProtocolConfig::ShadowTls(_) => {
-            // Mihomo doesn't support standalone raw shadow-tls outbound
+        ProtocolConfig::ShadowTls(stls) => {
+            let inner_method = stls
+                .inner_method
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .unwrap_or("aes-128-gcm");
+            let inner_pass = stls
+                .inner_password
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .unwrap_or(&stls.password);
+            let host = node
+                .tls
+                .as_ref()
+                .and_then(|t| t.server_name.as_deref())
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .unwrap_or(&node.server);
+
+            s.push_str("    type: ss\n");
+            s.push_str(&format!("    server: \"{}\"\n", escape_yaml(&node.server)));
+            s.push_str(&format!("    port: {}\n", node.port));
+            s.push_str(&format!("    cipher: {}\n", inner_method));
+            s.push_str(&format!("    password: \"{}\"\n", escape_yaml(inner_pass)));
+            s.push_str("    udp: true\n");
+            s.push_str("    plugin: shadow-tls\n");
+            if let Some(fp) = node.tls.as_ref().and_then(|t| t.fingerprint.as_deref()) {
+                if !fp.trim().is_empty() {
+                    s.push_str(&format!("    client-fingerprint: {}\n", fp.trim()));
+                }
+            }
+            s.push_str("    plugin-opts:\n");
+            s.push_str(&format!("      host: \"{}\"\n", escape_yaml(host)));
+            s.push_str(&format!(
+                "      password: \"{}\"\n",
+                escape_yaml(&stls.password)
+            ));
+            s.push_str(&format!("      version: {}\n", stls.version));
+        }
+        ProtocolConfig::TrustTunnel(tt) => {
+            s.push_str("    type: trusttunnel\n");
+            s.push_str(&format!("    server: \"{}\"\n", escape_yaml(&node.server)));
+            s.push_str(&format!("    port: {}\n", node.port));
+            s.push_str(&format!(
+                "    username: \"{}\"\n",
+                escape_yaml(&tt.username)
+            ));
+            s.push_str(&format!(
+                "    password: \"{}\"\n",
+                escape_yaml(&tt.password)
+            ));
+            s.push_str(&format!("    quic: {}\n", tt.quic));
+            if let Some(hc) = tt.health_check {
+                s.push_str(&format!("    health-check: {}\n", hc));
+            }
+            append_mihomo_tls_fields(&mut s, node.tls.as_ref(), &node.server, true);
+        }
+        ProtocolConfig::Masque(mq) => {
+            s.push_str("    type: masque\n");
+            s.push_str(&format!("    server: \"{}\"\n", escape_yaml(&node.server)));
+            s.push_str(&format!("    port: {}\n", node.port));
+            s.push_str(&format!(
+                "    private-key: \"{}\"\n",
+                escape_yaml(&mq.private_key)
+            ));
+            s.push_str(&format!(
+                "    public-key: \"{}\"\n",
+                escape_yaml(&mq.public_key)
+            ));
+            let ipv4 = mq
+                .local_address
+                .iter()
+                .find(|a| !a.contains(':'))
+                .and_then(|a| a.split('/').next())
+                .unwrap_or("172.16.0.2");
+            s.push_str(&format!("    ip: {}\n", ipv4));
+            if let Some(ipv6) = mq
+                .local_address
+                .iter()
+                .find(|a| a.contains(':'))
+                .and_then(|a| a.split('/').next())
+            {
+                s.push_str(&format!("    ipv6: {}\n", ipv6));
+            }
+            if let Some(mtu) = mq.mtu {
+                s.push_str(&format!("    mtu: {}\n", mtu));
+            }
+            s.push_str("    udp: true\n");
+            if let Some(cc) = &mq.congestion_control {
+                if !cc.trim().is_empty() {
+                    s.push_str(&format!("    congestion-controller: {}\n", cc.trim()));
+                }
+            }
+        }
+        ProtocolConfig::Sudoku(sk) => {
+            s.push_str("    type: sudoku\n");
+            s.push_str(&format!("    server: \"{}\"\n", escape_yaml(&node.server)));
+            s.push_str(&format!("    port: {}\n", node.port));
+            s.push_str(&format!("    key: \"{}\"\n", escape_yaml(&sk.key)));
+            if let Some(aead) = &sk.aead_method {
+                if !aead.trim().is_empty() {
+                    s.push_str(&format!("    aead-method: {}\n", aead.trim()));
+                }
+            }
+            if let Some(pmin) = sk.padding_min {
+                s.push_str(&format!("    padding-min: {}\n", pmin));
+            }
+            if let Some(pmax) = sk.padding_max {
+                s.push_str(&format!("    padding-max: {}\n", pmax));
+            }
+            if let Some(tt) = &sk.table_type {
+                if !tt.trim().is_empty() {
+                    s.push_str(&format!("    table-type: {}\n", tt.trim()));
+                }
+            }
+        }
+        ProtocolConfig::Tailscale(_) | ProtocolConfig::Tor(_) => {
             return None;
         }
     }
@@ -713,6 +881,94 @@ fn append_mihomo_tls_fields(
         ));
         s.push_str(&format!("      short-id: \"{}\"\n", escape_yaml(short_id)));
     }
+    if let Some(ech) = &tls.ech_config {
+        let trimmed = ech.trim();
+        if !trimmed.is_empty() {
+            s.push_str("    ech-opts:\n");
+            s.push_str("      enable: true\n");
+            s.push_str(&format!("      config: \"{}\"\n", escape_yaml(trimmed)));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_mihomo_wireguard_base(
+    s: &mut String,
+    server: &str,
+    port: u16,
+    local_address: &[String],
+    private_key: &str,
+    public_key: &str,
+    preshared_key: Option<&str>,
+    reserved: Option<[u8; 3]>,
+    mtu: Option<u16>,
+) {
+    s.push_str("    type: wireguard\n");
+    s.push_str(&format!("    server: \"{}\"\n", escape_yaml(server)));
+    s.push_str(&format!("    port: {}\n", port));
+    let ipv4 = local_address
+        .iter()
+        .find(|a| !a.contains(':'))
+        .and_then(|a| a.split('/').next())
+        .unwrap_or("10.0.0.2");
+    s.push_str(&format!("    ip: {}\n", ipv4));
+    if let Some(ipv6) = local_address
+        .iter()
+        .find(|a| a.contains(':'))
+        .and_then(|a| a.split('/').next())
+    {
+        s.push_str(&format!("    ipv6: {}\n", ipv6));
+    }
+    s.push_str(&format!("    private-key: {}\n", private_key));
+    s.push_str(&format!("    public-key: {}\n", public_key));
+    if let Some(psk) = preshared_key {
+        s.push_str(&format!("    preshared-key: {}\n", psk));
+    }
+    if let Some(res) = reserved {
+        s.push_str(&format!("    reserved: {:?}\n", res));
+    }
+    if let Some(mtu) = mtu {
+        s.push_str(&format!("    mtu: {}\n", mtu));
+    }
+    s.push_str("    udp: true\n");
+}
+
+fn append_mihomo_smux_yaml(s: &mut String, multiplex: Option<&MultiplexConfig>) {
+    let Some(mux) = multiplex else { return };
+    if !mux.enabled {
+        return;
+    }
+    let proto = if mux.protocol.trim().is_empty() {
+        "h2mux"
+    } else {
+        mux.protocol.trim()
+    };
+    s.push_str("    smux:\n");
+    s.push_str("      enabled: true\n");
+    s.push_str(&format!("      protocol: {}\n", proto));
+    if let Some(mc) = mux.max_connections {
+        if mc > 0 {
+            s.push_str(&format!("      max-connections: {}\n", mc));
+        }
+    }
+    if let Some(ms) = mux.min_streams {
+        if ms > 0 {
+            s.push_str(&format!("      min-streams: {}\n", ms));
+        }
+    }
+    if mux.padding {
+        s.push_str("      padding: true\n");
+    }
+    if mux.brutal_up_mbps.is_some() || mux.brutal_down_mbps.is_some() {
+        s.push_str("      brutal-opts:\n");
+        s.push_str("        enabled: true\n");
+        if let Some(up) = mux.brutal_up_mbps {
+            s.push_str(&format!("        up: {}\n", up));
+        }
+        if let Some(down) = mux.brutal_down_mbps {
+            s.push_str(&format!("        down: {}\n", down));
+        }
+    }
 }
 
 fn append_mihomo_transport_yaml(s: &mut String, transport: Option<&TransportConfig>) {
@@ -772,6 +1028,23 @@ fn append_mihomo_transport_yaml(s: &mut String, transport: Option<&TransportConf
             s.push_str(&format!("      path: \"{}\"\n", escape_yaml(path)));
             if let Some(h) = host {
                 s.push_str(&format!("      host: \"{}\"\n", escape_yaml(h)));
+            }
+        }
+        TransportConfig::Xhttp {
+            host, path, mode, ..
+        } => {
+            s.push_str("    network: xhttp\n");
+            s.push_str("    xhttp-opts:\n");
+            s.push_str(&format!("      path: \"{}\"\n", escape_yaml(path)));
+            if let Some(h) = host {
+                if !h.trim().is_empty() {
+                    s.push_str(&format!("      host: \"{}\"\n", escape_yaml(h.trim())));
+                }
+            }
+            if let Some(m) = mode {
+                if !m.trim().is_empty() {
+                    s.push_str(&format!("      mode: {}\n", m.trim()));
+                }
             }
         }
         TransportConfig::Tcp {
@@ -859,6 +1132,7 @@ mod tests {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 0,
+            multiplex: None,
         };
 
         let node_ssr = ProxyNode {
@@ -883,6 +1157,7 @@ mod tests {
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 1,
+            multiplex: None,
         };
 
         let settings = AppSettings::default();

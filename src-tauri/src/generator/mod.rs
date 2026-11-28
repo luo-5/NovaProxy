@@ -144,6 +144,7 @@ pub fn generate_multi_core_relay(
         dialer_proxy: upstream_node.dialer_proxy.clone(),
         preferred_core: Some(primary_core),
         sort_order: upstream_node.sort_order,
+        multiplex: None,
     };
 
     let mut merged_nodes = all_nodes.to_vec();
