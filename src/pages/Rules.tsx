@@ -25,6 +25,7 @@ import {
 } from "../lib/ipc";
 import { reorderItemsById, reorderItemsByIndex } from "../lib/listHelpers";
 import { AddRuleModal } from "../components/AddRuleModal";
+import { MobileHeaderActions } from "../components/MobileHeaderActions";
 
 export const Rules: React.FC = () => {
   const { t } = useTranslation();
@@ -172,25 +173,40 @@ export const Rules: React.FC = () => {
   };
 
   return (
-    <div className="p-4 md:p-8 max-w-5xl mx-auto space-y-6">
+    <div className="p-3.5 md:p-8 max-w-5xl mx-auto space-y-4 md:space-y-6">
+      <MobileHeaderActions>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab("routing");
+            setIsAddOpen(true);
+          }}
+          className="icon-hit-expand flex items-center gap-1 px-2.5 h-8 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:bg-primary/90 transition-colors shadow-sm"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span>{t("rules.addRule")}</span>
+        </button>
+      </MobileHeaderActions>
+
       {/* Toast Notification */}
       {toastMsg && (
-        <div className="fixed bottom-6 right-6 z-50 px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium animate-in fade-in slide-in-from-bottom-2">
+        <div className="fixed bottom-16 md:bottom-6 right-4 md:right-6 z-50 px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium animate-in fade-in slide-in-from-bottom-2">
           {toastMsg}
         </div>
       )}
 
       {/* Header & Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
+      <div className="flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between gap-3 md:gap-4">
+        <div className="hidden md:block">
           <h2 className="text-xl font-bold">{t("rules.title")}</h2>
           <p className="text-xs text-muted-foreground">{t("rules.subtitle")}</p>
         </div>
 
-        <div className="flex items-center gap-1.5 p-1 bg-secondary/60 rounded-xl border border-border/50">
+        <div className="grid grid-cols-2 w-full md:inline-flex md:w-auto items-center gap-1.5 p-1 bg-secondary/60 rounded-xl border border-border/50">
           <button
+            type="button"
             onClick={() => setActiveTab("routing")}
-            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all ${
+            className={`min-h-[40px] md:min-h-0 px-3 py-1.5 text-xs font-medium rounded-lg transition-all text-center ${
               activeTab === "routing"
                 ? "bg-primary text-primary-foreground shadow-sm"
                 : "text-muted-foreground hover:text-foreground"
@@ -199,8 +215,9 @@ export const Rules: React.FC = () => {
             {t("rules.tabRouting")}
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab("dns")}
-            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all ${
+            className={`min-h-[40px] md:min-h-0 px-3 py-1.5 text-xs font-medium rounded-lg transition-all text-center ${
               activeTab === "dns"
                 ? "bg-primary text-primary-foreground shadow-sm"
                 : "text-muted-foreground hover:text-foreground"
@@ -212,35 +229,36 @@ export const Rules: React.FC = () => {
       </div>
 
       {activeTab === "routing" ? (
-        <div className="space-y-6">
+        <div className="space-y-4 md:space-y-6">
           {/* Built-in Presets Card */}
           {routingSettings && (
-            <div className="bg-card border border-border rounded-2xl p-6 shadow-sm space-y-4">
+            <div className="bg-card border border-border rounded-2xl p-4 md:p-6 shadow-sm space-y-3 md:space-y-4">
               <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
                 <Sliders className="w-4 h-4 text-primary" />
                 <span>{t("rules.systemRules")}</span>
               </h3>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 md:gap-4">
                 {/* 1. Bypass Private IPs */}
-                <div
+                <button
+                  type="button"
                   onClick={() => handleToggleBuiltin("private_direct")}
-                  className={`p-4 rounded-xl border cursor-pointer select-none transition-all flex items-start justify-between ${
+                  className={`min-h-[48px] md:min-h-0 w-full text-left px-3.5 py-2.5 md:p-4 rounded-xl border cursor-pointer select-none transition-all flex items-center md:items-start justify-between gap-3 ${
                     routingSettings.private_direct
                       ? "bg-primary/5 border-primary/40 ring-1 ring-primary/20"
                       : "bg-secondary/30 border-border opacity-70"
                   }`}
                 >
-                  <div className="space-y-1">
-                    <span className="text-xs font-semibold block text-foreground">
+                  <div className="min-w-0 space-y-0.5 md:space-y-1">
+                    <span className="text-xs font-semibold block text-foreground truncate md:whitespace-normal">
                       {t("rules.privateIpBypass")}
                     </span>
-                    <span className="text-[11px] text-muted-foreground block">
+                    <span className="text-[11px] text-muted-foreground hidden md:block">
                       {t("rules.privateIpDesc")}
                     </span>
                   </div>
                   <div
-                    className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 mt-0.5 ${
+                    className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 md:mt-0.5 ${
                       routingSettings.private_direct
                         ? "bg-primary text-primary-foreground"
                         : "bg-secondary border border-border"
@@ -248,27 +266,28 @@ export const Rules: React.FC = () => {
                   >
                     {routingSettings.private_direct && <Check className="w-3.5 h-3.5" />}
                   </div>
-                </div>
+                </button>
 
                 {/* 2. Direct Mainland */}
-                <div
+                <button
+                  type="button"
                   onClick={() => handleToggleBuiltin("cn_direct")}
-                  className={`p-4 rounded-xl border cursor-pointer select-none transition-all flex items-start justify-between ${
+                  className={`min-h-[48px] md:min-h-0 w-full text-left px-3.5 py-2.5 md:p-4 rounded-xl border cursor-pointer select-none transition-all flex items-center md:items-start justify-between gap-3 ${
                     routingSettings.cn_direct
                       ? "bg-primary/5 border-primary/40 ring-1 ring-primary/20"
                       : "bg-secondary/30 border-border opacity-70"
                   }`}
                 >
-                  <div className="space-y-1">
-                    <span className="text-xs font-semibold block text-foreground">
+                  <div className="min-w-0 space-y-0.5 md:space-y-1">
+                    <span className="text-xs font-semibold block text-foreground truncate md:whitespace-normal">
                       {t("rules.mainlandDirect")}
                     </span>
-                    <span className="text-[11px] text-muted-foreground block">
+                    <span className="text-[11px] text-muted-foreground hidden md:block">
                       {t("rules.mainlandDirectDesc")}
                     </span>
                   </div>
                   <div
-                    className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 mt-0.5 ${
+                    className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 md:mt-0.5 ${
                       routingSettings.cn_direct
                         ? "bg-primary text-primary-foreground"
                         : "bg-secondary border border-border"
@@ -276,27 +295,28 @@ export const Rules: React.FC = () => {
                   >
                     {routingSettings.cn_direct && <Check className="w-3.5 h-3.5" />}
                   </div>
-                </div>
+                </button>
 
                 {/* 3. Block Ads */}
-                <div
+                <button
+                  type="button"
                   onClick={() => handleToggleBuiltin("ads_block")}
-                  className={`p-4 rounded-xl border cursor-pointer select-none transition-all flex items-start justify-between ${
+                  className={`min-h-[48px] md:min-h-0 w-full text-left px-3.5 py-2.5 md:p-4 rounded-xl border cursor-pointer select-none transition-all flex items-center md:items-start justify-between gap-3 ${
                     routingSettings.ads_block
                       ? "bg-primary/5 border-primary/40 ring-1 ring-primary/20"
                       : "bg-secondary/30 border-border opacity-70"
                   }`}
                 >
-                  <div className="space-y-1">
-                    <span className="text-xs font-semibold block text-foreground">
+                  <div className="min-w-0 space-y-0.5 md:space-y-1">
+                    <span className="text-xs font-semibold block text-foreground truncate md:whitespace-normal">
                       {t("rules.adBlock")}
                     </span>
-                    <span className="text-[11px] text-muted-foreground block">
+                    <span className="text-[11px] text-muted-foreground hidden md:block">
                       {t("rules.adBlockDesc")}
                     </span>
                   </div>
                   <div
-                    className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 mt-0.5 ${
+                    className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 md:mt-0.5 ${
                       routingSettings.ads_block
                         ? "bg-primary text-primary-foreground"
                         : "bg-secondary border border-border"
@@ -304,22 +324,23 @@ export const Rules: React.FC = () => {
                   >
                     {routingSettings.ads_block && <Check className="w-3.5 h-3.5" />}
                   </div>
-                </div>
+                </button>
               </div>
             </div>
           )}
 
           {/* Custom Rules List */}
-          <div className="bg-card border border-border rounded-2xl p-6 shadow-sm space-y-4">
-            <div className="flex items-center justify-between">
+          <div className="bg-card border border-border rounded-2xl p-4 md:p-6 shadow-sm space-y-3 md:space-y-4">
+            <div className="flex items-center justify-between gap-3">
               <div>
                 <h3 className="font-semibold text-sm">{t("rules.customRules")}</h3>
                 <p className="text-xs text-muted-foreground">{t("rules.customRulesHint")}</p>
               </div>
 
               <button
+                type="button"
                 onClick={() => setIsAddOpen(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-primary text-primary-foreground text-xs font-medium rounded-xl hover:bg-primary/90 transition-colors shadow-sm"
+                className="hidden md:flex items-center gap-1.5 px-3 py-1.5 bg-primary text-primary-foreground text-xs font-medium rounded-xl hover:bg-primary/90 transition-colors shadow-sm"
               >
                 <Plus className="w-4 h-4" />
                 <span>{t("rules.addRule")}</span>
@@ -371,7 +392,7 @@ export const Rules: React.FC = () => {
                         setDraggingId(null);
                         setDragOverId(null);
                       }}
-                      className={`p-3 bg-secondary/30 border rounded-xl flex items-center justify-between gap-4 text-xs group transition-all ${
+                      className={`p-3 bg-secondary/30 border rounded-xl flex flex-col md:flex-row md:items-center md:justify-between gap-2 md:gap-4 text-xs group transition-all ${
                         isDragging
                           ? "opacity-50 border-primary/50"
                           : isDragOver
@@ -379,9 +400,9 @@ export const Rules: React.FC = () => {
                           : "border-border/60 hover:border-primary/40"
                       }`}
                     >
-                      <div className="flex items-center gap-3 min-w-0">
-                        {/* Drag handle & accessible up/down buttons */}
-                        <div className="flex items-center gap-1 text-muted-foreground">
+                      <div className="flex items-center gap-2 md:gap-3 min-w-0">
+                        {/* Drag handle & accessible up/down buttons (desktop) */}
+                        <div className="hidden md:flex items-center gap-1 text-muted-foreground">
                           <span
                             title={t("rules.dragHint", { defaultValue: "拖拽调整优先级顺序" })}
                             className="cursor-grab active:cursor-grabbing p-1 hover:text-foreground"
@@ -389,6 +410,7 @@ export const Rules: React.FC = () => {
                             <GripVertical className="w-3.5 h-3.5" />
                           </span>
                           <button
+                            type="button"
                             disabled={idx === 0}
                             onClick={() => handleMoveRule(idx, "up")}
                             className="p-1 hover:text-foreground disabled:opacity-30"
@@ -396,6 +418,7 @@ export const Rules: React.FC = () => {
                             <ArrowUp className="w-3.5 h-3.5" />
                           </button>
                           <button
+                            type="button"
                             disabled={idx === rules.length - 1}
                             onClick={() => handleMoveRule(idx, "down")}
                             className="p-1 hover:text-foreground disabled:opacity-30"
@@ -415,19 +438,43 @@ export const Rules: React.FC = () => {
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-3 shrink-0">
+                      <div className="flex items-center justify-between md:justify-end gap-2 md:gap-3 shrink-0">
                         {/* Action Badge */}
                         <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border capitalize ${actionStyle}`}>
                           {actionType}
                         </span>
 
-                        {/* Delete button */}
-                        <button
-                          onClick={() => handleDeleteRule(rule.id)}
-                          className="p-1 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="flex items-center gap-1">
+                          {/* Mobile up/down controls */}
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => handleMoveRule(idx, "up")}
+                            aria-label="Move up"
+                            className="md:hidden touch-target min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/60 disabled:opacity-30"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === rules.length - 1}
+                            onClick={() => handleMoveRule(idx, "down")}
+                            aria-label="Move down"
+                            className="md:hidden touch-target min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/60 disabled:opacity-30"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+
+                          {/* Delete button */}
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteRule(rule.id)}
+                            aria-label={t("common.delete")}
+                            className="touch-target min-w-[44px] min-h-[44px] md:min-w-0 md:min-h-0 flex items-center justify-center md:p-1 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -439,15 +486,15 @@ export const Rules: React.FC = () => {
       ) : (
         /* DNS & Anti-Leak Tab */
         dnsSettings && (
-          <div className="bg-card border border-border rounded-2xl p-6 shadow-sm space-y-6">
+          <div className="bg-card border border-border rounded-2xl p-4 md:p-6 shadow-sm space-y-4 md:space-y-6">
             <h3 className="font-semibold text-sm flex items-center gap-2">
               <Database className="w-4 h-4 text-primary" />
               <span>{t("rules.dnsTitle")}</span>
             </h3>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 md:gap-4">
               <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1">
+                <label className="block text-xs font-medium text-muted-foreground mb-1.5 md:mb-1">
                   {t("rules.dnsStrategy")}
                 </label>
                 <select
@@ -455,7 +502,7 @@ export const Rules: React.FC = () => {
                   onChange={(e) =>
                     handleSaveDns({ strategy: e.target.value as DnsStrategy })
                   }
-                  className="w-full px-3 py-2 rounded-xl bg-secondary/50 border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="w-full min-h-[44px] md:min-h-0 px-3 py-2 rounded-xl bg-secondary/50 border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary"
                 >
                   <option value="prefer_ipv4">Prefer IPv4 (Recommended)</option>
                   <option value="ipv4_only">IPv4 Only</option>
@@ -465,7 +512,7 @@ export const Rules: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1">
+                <label className="block text-xs font-medium text-muted-foreground mb-1.5 md:mb-1">
                   {t("rules.domesticDns")}
                 </label>
                 <input
@@ -479,12 +526,12 @@ export const Rules: React.FC = () => {
                     }
                   }}
                   placeholder="223.5.5.5, 119.29.29.29"
-                  className="w-full px-3 py-2 rounded-xl bg-secondary/50 border border-border text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="w-full min-h-[44px] md:min-h-0 px-3 py-2 rounded-xl bg-secondary/50 border border-border text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
                 />
               </div>
 
               <div className="md:col-span-2">
-                <label className="block text-xs font-medium text-muted-foreground mb-1">
+                <label className="block text-xs font-medium text-muted-foreground mb-1.5 md:mb-1">
                   {t("rules.remoteDns")}
                 </label>
                 <input
@@ -498,30 +545,36 @@ export const Rules: React.FC = () => {
                     }
                   }}
                   placeholder="https://1.1.1.1/dns-query, https://dns.google/dns-query"
-                  className="w-full px-3 py-2 rounded-xl bg-secondary/50 border border-border text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="w-full min-h-[44px] md:min-h-0 px-3 py-2 rounded-xl bg-secondary/50 border border-border text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
                 />
               </div>
             </div>
 
             {/* Fake-IP Switch */}
-            <div className="p-4 rounded-xl bg-secondary/30 border border-border flex items-center justify-between">
-              <div>
+            <div className="p-3.5 md:p-4 min-h-[48px] rounded-xl bg-secondary/30 border border-border flex items-center justify-between gap-3">
+              <div className="min-w-0">
                 <span className="text-xs font-semibold block">{t("rules.fakeIp")}</span>
                 <span className="text-[11px] text-muted-foreground">
                   Address Range: {dnsSettings.fake_ip_range}
                 </span>
               </div>
               <button
+                type="button"
                 onClick={() => handleSaveDns({ fake_ip: !dnsSettings.fake_ip })}
-                className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 ${
-                  dnsSettings.fake_ip ? "bg-primary" : "bg-secondary"
-                }`}
+                aria-label={t("rules.fakeIp")}
+                className="min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-end shrink-0"
               >
                 <span
-                  className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                    dnsSettings.fake_ip ? "translate-x-5" : "translate-x-0"
+                  className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 ${
+                    dnsSettings.fake_ip ? "bg-primary" : "bg-secondary"
                   }`}
-                />
+                >
+                  <span
+                    className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                      dnsSettings.fake_ip ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </span>
               </button>
             </div>
           </div>
@@ -534,7 +587,7 @@ export const Rules: React.FC = () => {
         onClose={() => setIsAddOpen(false)}
         onSuccess={() => {
           fetchAll();
-          showToast("Rule added successfully");
+          showToast(t("rules.ruleAdded"));
         }}
       />
     </div>

@@ -163,7 +163,18 @@
     "advancedSection": "高级传输 / TLS / 多路复用 / 链式代理",
     "transportType": "传输协议",
     "multiplexEnabled": "启用多路复用 (Multiplex)",
-    "dialerProxy": "前置链式代理 (dialer_proxy)"
+    "dialerProxy": "前置链式代理 (dialer_proxy)",
+    "quickImportTitle": "添加或导入节点",
+    "importFromClipboard": "从剪贴板一键导入",
+    "importFromClipboardDesc": "自动识别分享链接或订阅文本",
+    "manualOrLink": "手动添加 / 粘贴链接",
+    "manualOrLinkDesc": "支持 23 种协议配置与单条链接解析",
+    "importLocalFileDesc": "导入 Clash YAML / sing-box JSON / 节点文本",
+    "moreActions": "节点操作",
+    "batchManage": "多选批量管理",
+    "exitBatchManage": "退出多选",
+    "deleteNodeTitle": "删除节点",
+    "batchDeleteTitle": "批量删除节点"
   },
   "subscriptions": {
     "title": "订阅管理",
@@ -186,6 +197,9 @@
     "userAgent": "自定义 User-Agent",
     "updateInterval": "自动更新周期 (分钟)",
     "deleteSubConfirm": "确定删除该订阅及其关联的所有节点吗？",
+    "deleteSubTitle": "删除订阅",
+    "subAdded": "订阅已添加并开始后台拉取",
+    "trafficUsage": "已用流量",
     "importSuccess": "成功导入 {{count}} 个节点！",
     "subUpdatedCount": "更新成功！已解析 {{count}} 个节点。",
     "subUpdateFailed": "更新失败: {{err}}",
@@ -224,6 +238,7 @@
     "tabRouting": "分流策略",
     "tabDns": "DNS",
     "routingSaved": "分流配置已保存",
+    "ruleAdded": "分流规则已添加",
     "ruleDeleted": "规则已删除",
     "dnsSaved": "DNS 设置已保存",
     "dnsRequiredError": "请至少填写一个有效的 DNS 服务器地址",
@@ -248,7 +263,11 @@
     "duration": "持续时间",
     "closeConn": "断开",
     "connectionClosed": "已断开该连接",
-    "allConnectionsClosed": "已断开全部连接"
+    "allConnectionsClosed": "已断开全部连接",
+    "notConnectedTitle": "代理服务未启动",
+    "notConnectedDesc": "请先在仪表盘启动服务，即可实时监控网络会话",
+    "noActiveTitle": "暂无活跃连接",
+    "noActiveDesc": "当应用产生网络请求时，连接记录会实时展示在这里"
   },
   "logs": {
     "title": "日志与遥测诊断台",
@@ -285,7 +304,12 @@
     "verboseDiagnostics": "详细诊断模式",
     "restartCoreForLogLevel": "日志设置已保存，如内核正在运行请重启内核以生效",
     "effectiveConfigBtn": "查看当前生效配置",
-    "effectiveConfigTitle": "当前生效运行时配置 (已脱敏)"
+    "effectiveConfigTitle": "当前生效运行时配置 (已脱敏)",
+    "telemetryCollapseTitle": "性能遥测与健康洞察",
+    "controlsCollapseTitle": "内核控制与配置查看",
+    "tapLineCopied": "已复制该条日志",
+    "showAllLogs": "展开全部 {{count}} 条日志",
+    "showingRecentLogs": "当前仅展示最新 {{shown}} / {{total}} 条以保持流畅"
   },
   "settings": {
     "title": "系统设置",
@@ -352,6 +376,8 @@
     "coreSourceBundled": "随包内置",
     "coreSourceUser": "用户下载",
     "downloadWintun": "下载 wintun.dll",
-    "downloadingWintun": "正在下载 wintun.dll..."
+    "downloadingWintun": "正在下载 wintun.dll...",
+    "mobilePlatformCardTitle": "Android 系统托管状态",
+    "mobileVpnEngineSummary": "Android 免 Root VpnService + hev-socks5-tunnel 已就绪（内核随包内置）"
   }
 }

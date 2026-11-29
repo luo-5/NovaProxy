@@ -19,9 +19,6 @@ export default defineConfig({
           if (!id.includes("node_modules")) {
             return undefined;
           }
-          if (id.includes("recharts") || id.includes("d3-") || id.includes("victory-vendor")) {
-            return "charts";
-          }
           if (id.includes("lucide-react")) {
             return "icons";
           }

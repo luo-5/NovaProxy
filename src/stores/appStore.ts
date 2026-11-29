@@ -56,6 +56,45 @@ interface AppState {
   setPlatformInfo: (info: PlatformInfo) => void;
 }
 
+declare global {
+  interface Window {
+    NovaAndroidTheme?: {
+      setLightTheme?: (isLight: boolean) => void;
+    };
+  }
+}
+
+function getInitialTheme(): "dark" | "light" {
+  try {
+    if (typeof localStorage !== "undefined") {
+      return localStorage.getItem("novaproxy-theme") === "light" ? "light" : "dark";
+    }
+  } catch {
+    // ignore
+  }
+  return "dark";
+}
+
+function applyThemeToDocument(theme: "dark" | "light") {
+  if (typeof document !== "undefined") {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+  }
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem("novaproxy-theme", theme);
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof window !== "undefined") {
+      window.NovaAndroidTheme?.setLightTheme?.(theme === "light");
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export const useAppStore = create<AppState>((set) => ({
   currentTab: "dashboard",
   setCurrentTab: (tab) => set({ currentTab: tab }),
@@ -72,13 +111,9 @@ export const useAppStore = create<AppState>((set) => ({
   routingMode: "rule",
   setRoutingMode: (mode) => set({ routingMode: mode }),
 
-  theme: "dark",
+  theme: getInitialTheme(),
   setTheme: (theme) => {
-    if (theme === "dark") {
-      document.documentElement.classList.add("dark");
-    } else {
-      document.documentElement.classList.remove("dark");
-    }
+    applyThemeToDocument(theme);
     set({ theme });
   },
 

@@ -13,6 +13,7 @@ import { Settings } from "./pages/Settings";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useAppStore } from "./stores/appStore";
 import {
+  getAppSettings,
   getPlatformInfo,
   importConfigContent,
   importConfigFile,
@@ -20,6 +21,7 @@ import {
   onDeepLinkImport,
   refreshSubscription,
 } from "./lib/ipc";
+import { syncTabBackHistory } from "./lib/mobileBackStack";
 
 const SUPPORTED_CONFIG_EXTS = [".yaml", ".yml", ".json", ".conf", ".txt"];
 
@@ -40,7 +42,7 @@ interface DropToastState {
 
 export const App: React.FC = () => {
   const { t } = useTranslation();
-  const { currentTab, setCurrentTab, setPlatformInfo } = useAppStore();
+  const { currentTab, setCurrentTab, setPlatformInfo, setAppSettings, setTheme } = useAppStore();
   const [deepLinkNotice, setDeepLinkNotice] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [dropToast, setDropToast] = useState<DropToastState | null>(null);
@@ -51,7 +53,8 @@ export const App: React.FC = () => {
     if (mainRef.current) {
       mainRef.current.scrollTop = 0;
     }
-  }, [currentTab]);
+    syncTabBackHistory(currentTab, () => setCurrentTab("dashboard"));
+  }, [currentTab, setCurrentTab]);
 
   const showDropToast = useCallback((toast: DropToastState) => {
     setDropToast(toast);
@@ -186,7 +189,13 @@ export const App: React.FC = () => {
     getPlatformInfo()
       .then(setPlatformInfo)
       .catch(() => undefined);
-  }, [setPlatformInfo]);
+    getAppSettings()
+      .then((s) => {
+        setAppSettings(s);
+        setTheme(s.theme === "light" ? "light" : "dark");
+      })
+      .catch(() => undefined);
+  }, [setPlatformInfo, setAppSettings, setTheme]);
 
   useEffect(() => {
     let disposed = false;
@@ -302,7 +311,7 @@ export const App: React.FC = () => {
     <ErrorBoundary>
       <div className="flex flex-col md:flex-row h-[100dvh] w-screen bg-background text-foreground overflow-hidden relative">
         <Sidebar />
-        <main ref={mainRef} className="flex-1 overflow-y-auto min-w-0">
+        <main ref={mainRef} className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain min-w-0">
           {deepLinkNotice && (
             <div className="fixed top-4 right-4 z-50 flex items-center gap-3 px-4 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-medium shadow-lg backdrop-blur-md">
               <span>{deepLinkNotice}</span>

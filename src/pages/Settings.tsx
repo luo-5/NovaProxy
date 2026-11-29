@@ -185,6 +185,57 @@ export const Settings: React.FC = () => {
     );
   };
 
+  const handleThemeChange = async (nextTheme: "dark" | "light") => {
+    if (theme === nextTheme) return;
+    setTheme(nextTheme);
+    if (appSettings) {
+      try {
+        const saved = await saveAppSettings({ ...appSettings, theme: nextTheme });
+        setAppSettings(saved);
+      } catch (err) {
+        showToast(String(err));
+      }
+    }
+  };
+
+  const handleVerifyDb = async () => {
+    try {
+      const ok = await checkDatabaseIntegrity();
+      if (ok) {
+        showToast(t("settings.dbIntegrityOk", "Database integrity check: PASSED. All tables and indices are healthy."));
+      } else {
+        showToast(t("settings.dbIntegrityFail", "Database integrity check returned errors."));
+      }
+    } catch (e) {
+      showToast(`Error: ${String(e)}`);
+    }
+  };
+
+  const handleCopyDiagnostics = async () => {
+    try {
+      const report = await exportDiagnosticsReport();
+      const jsonStr = JSON.stringify(report, null, 2);
+      await navigator.clipboard.writeText(jsonStr);
+      showToast(t("settings.diagnosticsCopied", "Sanitized diagnostics report copied to clipboard."));
+    } catch (e) {
+      showToast(`Error: ${String(e)}`);
+    }
+  };
+
+  const handleExportBundle = async () => {
+    try {
+      const res = await exportDiagnosticBundle();
+      showToast(
+        t("logs.bundleExported", {
+          path: res.path,
+          defaultValue: `Diagnostic bundle saved to ${res.path}`,
+        })
+      );
+    } catch (e) {
+      showToast(`Error: ${String(e)}`);
+    }
+  };
+
   const handleCheckCoreUpdate = async (core: CoreType) => {
     if (checkingCore || installingCore) return;
     setCheckingCore(core);
@@ -314,7 +365,7 @@ export const Settings: React.FC = () => {
   };
 
   return (
-    <div className="p-4 md:p-8 max-w-5xl mx-auto space-y-6">
+    <div className="p-3.5 md:p-8 max-w-5xl mx-auto space-y-4 md:space-y-6">
       {/* Toast Notification */}
       {toastMsg && (
         <div className="fixed bottom-16 md:bottom-6 right-4 md:right-6 z-50 px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium animate-in fade-in slide-in-from-bottom-2">
@@ -322,10 +373,301 @@ export const Settings: React.FC = () => {
         </div>
       )}
 
-      <div>
+      <div className="hidden md:flex flex-col">
         <h2 className="text-xl font-bold">{t("settings.title")}</h2>
         <p className="text-xs text-muted-foreground">{t("settings.subtitle")}</p>
       </div>
+
+      {/* Mobile Native Grouped List Layout */}
+      <div className="md:hidden space-y-4">
+        {/* 1. Core & Network */}
+        <div>
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-1 mb-1.5">
+            {t("settings.coreSettings")}
+          </h3>
+          <div className="bg-card border border-border rounded-2xl divide-y divide-border/60 overflow-hidden">
+            <div className="px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3">
+              <label className="text-xs font-medium text-foreground shrink-0">
+                {t("settings.preferredCore")}
+              </label>
+              <select
+                value={preferredCore}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  const core = raw === "" ? null : (raw as CoreType);
+                  setPreferredCore(raw === "" ? "" : (raw as CoreType));
+                  handleSaveSettings({ preferred_core: core });
+                }}
+                className="min-h-[40px] max-w-[180px] px-2.5 py-1.5 rounded-xl bg-secondary/50 border border-border text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+              >
+                <option value="">{t("settings.preferredCoreAuto")}</option>
+                <option value="sing-box">sing-box 1.14</option>
+                <option value="mihomo">Mihomo 1.19 (Clash.Meta)</option>
+                <option value="xray">Xray-core 26.10</option>
+              </select>
+            </div>
+
+            <div className="px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3">
+              <label className="text-xs font-medium text-foreground">
+                {t("settings.mixedPort")}
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                value={mixedPortText}
+                onChange={(e) => setMixedPortText(e.target.value)}
+                onBlur={() => commitPortField("mixed_port")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.currentTarget.blur();
+                  }
+                }}
+                className="w-24 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-secondary/50 border border-border text-xs font-mono text-right focus:outline-none focus:ring-1 focus:ring-primary"
+              />
+            </div>
+
+            <div className="px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3">
+              <label className="text-xs font-medium text-foreground">
+                {t("settings.clashApiPort")}
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                value={clashApiPortText}
+                onChange={(e) => setClashApiPortText(e.target.value)}
+                onBlur={() => commitPortField("clash_api_port")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.currentTarget.blur();
+                  }
+                }}
+                className="w-24 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-secondary/50 border border-border text-xs font-mono text-right focus:outline-none focus:ring-1 focus:ring-primary"
+              />
+            </div>
+
+            <label className="px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3 cursor-pointer select-none">
+              <span className="text-xs font-medium text-foreground">{t("settings.allowLan")}</span>
+              <input
+                type="checkbox"
+                checked={allowLan}
+                onChange={(e) => {
+                  setAllowLan(e.target.checked);
+                  handleSaveSettings({ allow_lan: e.target.checked });
+                }}
+                className="w-4 h-4 rounded border-border text-primary focus:ring-0"
+              />
+            </label>
+
+            <label className="px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3 cursor-pointer select-none">
+              <span className="text-xs font-medium text-foreground">{t("settings.autoPortFallback")}</span>
+              <input
+                type="checkbox"
+                checked={autoPortFallback}
+                onChange={(e) => {
+                  setAutoPortFallback(e.target.checked);
+                  handleSaveSettings({ auto_port_fallback: e.target.checked });
+                }}
+                className="w-4 h-4 rounded border-border text-primary focus:ring-0"
+              />
+            </label>
+          </div>
+        </div>
+
+        {/* 2. Platform Status (Android merged card vs narrow desktop) */}
+        {platformInfo?.is_mobile ? (
+          <div>
+            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-1 mb-1.5">
+              {t("settings.mobilePlatformCardTitle")}
+            </h3>
+            <div className="bg-card border border-border rounded-2xl divide-y divide-border/60 overflow-hidden">
+              <div className="px-3.5 py-3 min-h-[48px] flex items-start gap-2.5">
+                <Shield className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                <div className="space-y-1 min-w-0">
+                  <p className="text-xs font-medium text-foreground">
+                    {t("settings.mobileVpnEngineSummary")}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("settings.mobileSystemManagedHint")}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div>
+            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-1 mb-1.5">
+              {t("settings.systemSettings")}
+            </h3>
+            <div className="bg-card border border-border rounded-2xl divide-y divide-border/60 overflow-hidden">
+              {(platformInfo?.supports_autostart ?? true) && (
+                <div className="px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3">
+                  <span className="text-xs font-medium text-foreground">{t("settings.autostart")}</span>
+                  <button
+                    type="button"
+                    onClick={handleToggleAutostart}
+                    className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 ${
+                      autostart ? "bg-primary" : "bg-secondary"
+                    }`}
+                  >
+                    <span
+                      className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                        autostart ? "translate-x-5" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
+              <div className="px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3">
+                <span className="text-xs font-medium text-foreground">{t("settings.tunReadinessTitle")}</span>
+                <span
+                  className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
+                    wintunStatus?.ready
+                      ? "bg-emerald-500/10 text-emerald-400"
+                      : "bg-amber-500/10 text-amber-500"
+                  }`}
+                >
+                  {wintunStatus?.ready ? t("settings.tunReady") : t("settings.tunNeedsElevation")}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 3. Appearance & Language */}
+        <div>
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-1 mb-1.5">
+            {t("settings.appearance")}
+          </h3>
+          <div className="bg-card border border-border rounded-2xl divide-y divide-border/60 overflow-hidden">
+            <div className="px-3.5 py-2 min-h-[48px] flex items-center justify-between gap-3">
+              <span className="text-xs font-medium text-foreground">{t("settings.theme")}</span>
+              <div className="flex items-center gap-1 p-1 bg-secondary rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => void handleThemeChange("dark")}
+                  className={`min-h-[36px] flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg transition-all ${
+                    theme === "dark"
+                      ? "bg-primary text-primary-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Moon className="w-3.5 h-3.5" />
+                  <span>{t("settings.darkTheme")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleThemeChange("light")}
+                  className={`min-h-[36px] flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg transition-all ${
+                    theme === "light"
+                      ? "bg-primary text-primary-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Sun className="w-3.5 h-3.5" />
+                  <span>{t("settings.lightTheme")}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="px-3.5 py-2 min-h-[48px] flex items-center justify-between gap-3">
+              <span className="text-xs font-medium text-foreground">{t("settings.language")}</span>
+              <div className="flex items-center gap-1 p-1 bg-secondary rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => handleLanguageChange("zh-CN")}
+                  className={`min-h-[36px] px-2.5 py-1 text-xs rounded-lg transition-all ${
+                    i18n.language === "zh-CN"
+                      ? "bg-primary text-primary-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  中文
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleLanguageChange("en-US")}
+                  className={`min-h-[36px] px-2.5 py-1 text-xs rounded-lg transition-all ${
+                    i18n.language === "en-US"
+                      ? "bg-primary text-primary-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  EN
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* 4. Diagnostics */}
+        <div>
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-1 mb-1.5">
+            {t("settings.diagnosticsTitle", "Diagnostics & Disaster Recovery")}
+          </h3>
+          <div className="bg-card border border-border rounded-2xl divide-y divide-border/60 overflow-hidden">
+            <button
+              type="button"
+              onClick={handleVerifyDb}
+              className="w-full px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3 text-xs font-medium text-foreground hover:bg-secondary/50 transition-colors text-left"
+            >
+              <span className="flex items-center gap-2.5">
+                <Check className="w-4 h-4 text-emerald-500 shrink-0" />
+                <span>{t("settings.verifyDbIntegrity", "Verify SQLite Integrity")}</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyDiagnostics}
+              className="w-full px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3 text-xs font-medium text-foreground hover:bg-secondary/50 transition-colors text-left"
+            >
+              <span className="flex items-center gap-2.5">
+                <Copy className="w-4 h-4 text-primary shrink-0" />
+                <span>{t("settings.exportDiagnostics", "Copy Diagnostics Report")}</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportBundle}
+              className="w-full px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3 text-xs font-medium text-foreground hover:bg-secondary/50 transition-colors text-left"
+            >
+              <span className="flex items-center gap-2.5">
+                <Download className="w-4 h-4 text-primary shrink-0" />
+                <span>{t("logs.exportBundle", "Export Diagnostic .zip")}</span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* 5. About */}
+        <div>
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-1 mb-1.5">
+            {t("settings.about")}
+          </h3>
+          <div className="bg-card border border-border rounded-2xl divide-y divide-border/60 overflow-hidden">
+            <div className="px-3.5 py-3 min-h-[48px] flex items-center justify-between gap-3 text-xs">
+              <div className="min-w-0">
+                <p className="font-semibold text-foreground truncate">
+                  {t("settings.platformSummary", {
+                    os: platformInfo?.os ?? "desktop",
+                    arch: platformInfo?.arch ?? "x86_64",
+                  })}
+                </p>
+                <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
+                  sing-box 1.14 · mihomo 1.19 · Xray 26.10
+                </p>
+              </div>
+              <span className="font-mono text-xs px-2.5 py-1 rounded-xl bg-secondary text-foreground shrink-0">
+                v{version}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Desktop Layout (100% intact) */}
+      <div className="hidden md:block space-y-6">
 
       {/* 1. Core & Network Configuration */}
       <div className="bg-card border border-border rounded-2xl p-6 shadow-sm space-y-5">
@@ -434,11 +776,10 @@ export const Settings: React.FC = () => {
         </h3>
 
         {platformInfo?.is_mobile ? (
-          <div className="p-4 rounded-xl bg-secondary/30 border border-border text-xs text-muted-foreground space-y-2">
-            <p>{t("settings.mobileSystemManagedHint")}</p>
-            <p className="text-[11px] font-mono text-foreground/80">
-              {wintunStatus?.message ?? "Android VpnService + hev-socks5-tunnel"}
-            </p>
+          <div className="p-4 rounded-xl bg-secondary/30 border border-border text-xs text-muted-foreground space-y-1.5">
+            <p className="font-semibold text-foreground">{t("settings.mobilePlatformCardTitle")}</p>
+            <p className="text-foreground/85">{t("settings.mobileVpnEngineSummary")}</p>
+            <p className="text-[11px] text-muted-foreground">{t("settings.mobileSystemManagedHint")}</p>
           </div>
         ) : (
           <div className="space-y-3">
@@ -766,7 +1107,7 @@ export const Settings: React.FC = () => {
         </h3>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="p-4 rounded-xl bg-secondary/30 border border-border flex items-center justify-between">
+          <div className="p-4 rounded-xl bg-secondary/30 border border-border flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               {theme === "dark" ? (
                 <Moon className="w-5 h-5 text-indigo-400" />
@@ -775,15 +1116,37 @@ export const Settings: React.FC = () => {
               )}
               <div>
                 <span className="text-xs font-semibold block">{t("settings.theme")}</span>
-                <span className="text-[11px] text-muted-foreground capitalize">{theme}</span>
+                <span className="text-[11px] text-muted-foreground">
+                  {theme === "dark" ? t("settings.darkTheme") : t("settings.lightTheme")}
+                </span>
               </div>
             </div>
-            <button
-              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-              className="px-3 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors"
-            >
-              Toggle
-            </button>
+            <div className="flex items-center gap-1 p-1 bg-secondary rounded-xl">
+              <button
+                type="button"
+                onClick={() => void handleThemeChange("dark")}
+                className={`flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg transition-all ${
+                  theme === "dark"
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Moon className="w-3.5 h-3.5" />
+                <span>{t("settings.darkTheme")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleThemeChange("light")}
+                className={`flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg transition-all ${
+                  theme === "light"
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Sun className="w-3.5 h-3.5" />
+                <span>{t("settings.lightTheme")}</span>
+              </button>
+            </div>
           </div>
 
           <div className="p-4 rounded-xl bg-secondary/30 border border-border flex items-center justify-between">
@@ -831,18 +1194,8 @@ export const Settings: React.FC = () => {
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
           <button
-            onClick={async () => {
-              try {
-                const ok = await checkDatabaseIntegrity();
-                if (ok) {
-                  showToast(t("settings.dbIntegrityOk", "Database integrity check: PASSED. All tables and indices are healthy."));
-                } else {
-                  showToast(t("settings.dbIntegrityFail", "Database integrity check returned errors."));
-                }
-              } catch (e) {
-                showToast(`Error: ${String(e)}`);
-              }
-            }}
+            type="button"
+            onClick={handleVerifyDb}
             className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-border hover:bg-secondary text-xs font-medium transition-all"
           >
             <Check className="w-4 h-4 text-emerald-500" />
@@ -850,16 +1203,8 @@ export const Settings: React.FC = () => {
           </button>
 
           <button
-            onClick={async () => {
-              try {
-                const report = await exportDiagnosticsReport();
-                const jsonStr = JSON.stringify(report, null, 2);
-                await navigator.clipboard.writeText(jsonStr);
-                showToast(t("settings.diagnosticsCopied", "Sanitized diagnostics report copied to clipboard."));
-              } catch (e) {
-                showToast(`Error: ${String(e)}`);
-              }
-            }}
+            type="button"
+            onClick={handleCopyDiagnostics}
             className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-border hover:bg-secondary text-xs font-medium transition-all"
           >
             <Copy className="w-4 h-4 text-primary" />
@@ -867,19 +1212,8 @@ export const Settings: React.FC = () => {
           </button>
 
           <button
-            onClick={async () => {
-              try {
-                const res = await exportDiagnosticBundle();
-                showToast(
-                  t("logs.bundleExported", {
-                    path: res.path,
-                    defaultValue: `Diagnostic bundle saved to ${res.path}`,
-                  })
-                );
-              } catch (e) {
-                showToast(`Error: ${String(e)}`);
-              }
-            }}
+            type="button"
+            onClick={handleExportBundle}
             className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-border hover:bg-secondary text-xs font-medium transition-all"
           >
             <Download className="w-4 h-4 text-primary" />
@@ -911,6 +1245,7 @@ export const Settings: React.FC = () => {
             v{version}
           </span>
         </div>
+      </div>
       </div>
     </div>
   );

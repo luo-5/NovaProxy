@@ -18,6 +18,7 @@ import {
   Sparkles,
   CheckCircle2,
   Network,
+  RefreshCw,
 } from "lucide-react";
 import { useAppStore } from "../stores/appStore";
 import {
@@ -53,6 +54,7 @@ import {
 import { formatSpeed, formatLatency, getProtocolBadge } from "../lib/utils";
 import { SpeedChart } from "../components/SpeedChart";
 import { QuickNodeSheet } from "../components/QuickNodeSheet";
+import { MobileSheet } from "../components/MobileSheet";
 
 export const Dashboard: React.FC = () => {
   const { t } = useTranslation();
@@ -697,14 +699,14 @@ export const Dashboard: React.FC = () => {
             </div>
 
             {/* Speed Curve Chart */}
-            <div className="bg-secondary/20 border border-border/40 rounded-xl px-2 py-1.5 md:p-2">
-              <SpeedChart data={trafficHistory} heightClassName="h-24 md:h-44" />
+            <div className="bg-secondary/20 border border-border/40 rounded-xl px-2 py-1 md:p-2">
+              <SpeedChart data={trafficHistory} heightClassName="h-20 md:h-44" />
             </div>
           </div>
         </div>
       </div>
 
-      {/* Active Node Quick-Switch Card */}
+      {/* Active Node Quick-Switch Card (v2rayNG left status bar + inline quick ping) */}
       <div
         role="button"
         tabIndex={0}
@@ -715,8 +717,18 @@ export const Dashboard: React.FC = () => {
             setNodeSheetOpen(true);
           }
         }}
-        className="bg-card border border-border hover:border-primary/40 rounded-2xl p-3.5 md:p-5 shadow-sm flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] transition-all"
+        className="relative overflow-hidden bg-card border border-border hover:border-primary/40 rounded-2xl p-3.5 pl-4 md:p-5 md:pl-5 shadow-sm flex items-center justify-between gap-2.5 cursor-pointer active:scale-[0.99] transition-all"
       >
+        <span
+          aria-hidden="true"
+          className={`absolute left-0 top-2.5 bottom-2.5 w-[3px] rounded-r-full transition-colors ${
+            isConnected
+              ? "bg-emerald-500"
+              : activeNode
+              ? "bg-primary"
+              : "bg-border"
+          }`}
+        />
         <div className="flex items-center gap-2.5 md:gap-3 min-w-0 flex-1">
           <div className="w-9 h-9 md:w-10 md:h-10 shrink-0 rounded-xl bg-secondary flex items-center justify-center text-foreground">
             <Server className="w-4 h-4 md:w-5 md:h-5" />
@@ -741,15 +753,28 @@ export const Dashboard: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1.5 md:gap-2 shrink-0">
-          {latencyBadge && (
-            <span
-              className={`text-[11px] px-2 py-1 rounded-lg font-mono border whitespace-nowrap shrink-0 ${latencyBadge.badgeClass}`}
+          {activeNode && latencyBadge && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleQuickTestLatency(activeNode.id);
+              }}
+              disabled={testingNodeIds.has(activeNode.id)}
+              aria-label={t("proxies.latency")}
+              className={`inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-lg font-mono tabular-nums border whitespace-nowrap shrink-0 transition-opacity hover:opacity-80 disabled:opacity-60 ${latencyBadge.badgeClass}`}
             >
-              {latencyBadge.text}
-            </span>
+              <RefreshCw
+                className={`w-2.5 h-2.5 shrink-0 ${
+                  testingNodeIds.has(activeNode.id) ? "animate-spin" : "opacity-60"
+                }`}
+                aria-hidden="true"
+              />
+              <span>{latencyBadge.text}</span>
+            </button>
           )}
           <span className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium whitespace-nowrap shrink-0 transition-colors">
-            <ArrowLeftRight className="w-3.5 h-3.5 text-primary shrink-0" />
+            <ArrowLeftRight className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />
             <span>{t("dashboard.switchNode")}</span>
           </span>
         </div>
@@ -963,138 +988,133 @@ export const Dashboard: React.FC = () => {
         }}
       />
 
-      {/* Start Service Warning Modal */}
-      {startWarningOpen && (
-        <div className="fixed inset-0 z-50 bg-background/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-card border border-border rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="text-sm font-bold text-foreground">
-                  {t("dashboard.startWarningTitle")}
-                </h3>
-                <p className="text-xs text-muted-foreground leading-relaxed">
-                  {t("dashboard.startWarningDesc", { port: activePort })}
-                </p>
-              </div>
-            </div>
+      {/* Start Service Warning Sheet */}
+      <MobileSheet
+        isOpen={startWarningOpen}
+        onClose={() => setStartWarningOpen(false)}
+        title={t("dashboard.startWarningTitle")}
+        icon={
+          <span className="w-7 h-7 rounded-lg bg-amber-500/15 text-amber-500 flex items-center justify-center">
+            <AlertTriangle className="w-4 h-4" />
+          </span>
+        }
+        size="md"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-muted-foreground leading-relaxed">
+            {t("dashboard.startWarningDesc", { port: activePort })}
+          </p>
 
-            <div className="flex flex-col gap-2 pt-1">
-              <button
-                type="button"
-                onClick={async () => {
-                  setStartWarningOpen(false);
-                  if (isAndroid) {
-                    await activateTunMode(true);
-                  } else {
-                    try {
-                      await setSysproxy(true);
-                      if (appSettings) {
-                        const updated = {
-                          ...appSettings,
-                          system_proxy: true,
-                          tun_mode: false,
-                        };
-                        await saveAppSettings(updated);
-                        setAppSettings(updated);
-                      }
-                      setSystemProxy(true);
-                      setTunMode(false);
-                      await startCoreNow();
-                    } catch (err) {
-                      setErrorMsg(String(err));
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                setStartWarningOpen(false);
+                if (isAndroid) {
+                  await activateTunMode(true);
+                } else {
+                  try {
+                    await setSysproxy(true);
+                    if (appSettings) {
+                      const updated = {
+                        ...appSettings,
+                        system_proxy: true,
+                        tun_mode: false,
+                      };
+                      await saveAppSettings(updated);
+                      setAppSettings(updated);
                     }
+                    setSystemProxy(true);
+                    setTunMode(false);
+                    await startCoreNow();
+                  } catch (err) {
+                    setErrorMsg(String(err));
                   }
-                }}
-                className="w-full py-2.5 px-4 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold transition-colors"
-              >
-                {isAndroid
-                  ? t("dashboard.startWithAndroidVpn")
-                  : t("dashboard.startWithSysproxy")}
-              </button>
+                }
+              }}
+              className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold transition-colors"
+            >
+              {isAndroid
+                ? t("dashboard.startWithAndroidVpn")
+                : t("dashboard.startWithSysproxy")}
+            </button>
 
-              {!isAndroid && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStartWarningOpen(false);
-                    void activateTunMode(true);
-                  }}
-                  className="w-full py-2.5 px-4 rounded-xl bg-secondary hover:bg-secondary/80 text-foreground text-xs font-semibold transition-colors"
-                >
-                  {t("dashboard.startWithTun")}
-                </button>
-              )}
-
-              <div className="flex items-center justify-between pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStartWarningOpen(false);
-                    void startCoreNow();
-                  }}
-                  className="text-xs text-muted-foreground hover:text-foreground underline underline-offset-4"
-                >
-                  {t("dashboard.startDirectPortsOnly")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setStartWarningOpen(false)}
-                  className="text-xs text-muted-foreground hover:text-foreground px-2 py-1"
-                >
-                  {t("common.cancel")}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Elevation Prompt Confirmation Modal (Windows/macOS) */}
-      {elevationPrompt.open && (
-        <div className="fixed inset-0 z-50 bg-background/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-card border border-border rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
-                <Shield className="w-5 h-5" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="text-sm font-bold text-foreground">
-                  {t("dashboard.elevationModalTitle")}
-                </h3>
-                <p className="text-xs text-muted-foreground leading-relaxed">
-                  {t("dashboard.elevationModalDesc")}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setElevationPrompt({ open: false, autoConnect: false })}
-                className="px-4 py-2 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors"
-              >
-                {t("common.cancel")}
-              </button>
+            {!isAndroid && (
               <button
                 type="button"
                 onClick={() => {
-                  const autoConnect = elevationPrompt.autoConnect;
-                  setElevationPrompt({ open: false, autoConnect: false });
-                  requestAdminRelaunch(true, autoConnect).catch((err) => {
-                    setErrorMsg(String(err));
-                  });
+                  setStartWarningOpen(false);
+                  void activateTunMode(true);
                 }}
-                className="px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 text-xs font-semibold transition-colors"
+                className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-secondary hover:bg-secondary/80 text-foreground text-xs font-semibold transition-colors"
               >
-                {t("dashboard.elevationModalConfirm")}
+                {t("dashboard.startWithTun")}
+              </button>
+            )}
+
+            <div className="flex items-center justify-between pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setStartWarningOpen(false);
+                  void startCoreNow();
+                }}
+                className="min-h-[36px] text-xs text-muted-foreground hover:text-foreground underline underline-offset-4"
+              >
+                {t("dashboard.startDirectPortsOnly")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setStartWarningOpen(false)}
+                className="min-h-[36px] text-xs text-muted-foreground hover:text-foreground px-2 py-1"
+              >
+                {t("common.cancel")}
               </button>
             </div>
           </div>
         </div>
-      )}
+      </MobileSheet>
+
+      {/* Elevation Prompt Confirmation Sheet (Windows/macOS) */}
+      <MobileSheet
+        isOpen={elevationPrompt.open}
+        onClose={() => setElevationPrompt({ open: false, autoConnect: false })}
+        title={t("dashboard.elevationModalTitle")}
+        icon={
+          <span className="w-7 h-7 rounded-lg bg-amber-500/15 text-amber-500 flex items-center justify-center">
+            <Shield className="w-4 h-4" />
+          </span>
+        }
+        size="md"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setElevationPrompt({ open: false, autoConnect: false })}
+              className="min-h-[44px] md:min-h-[36px] px-4 py-2 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors"
+            >
+              {t("common.cancel")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const autoConnect = elevationPrompt.autoConnect;
+                setElevationPrompt({ open: false, autoConnect: false });
+                requestAdminRelaunch(true, autoConnect).catch((err) => {
+                  setErrorMsg(String(err));
+                });
+              }}
+              className="min-h-[44px] md:min-h-[36px] px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 text-xs font-semibold transition-colors"
+            >
+              {t("dashboard.elevationModalConfirm")}
+            </button>
+          </div>
+        }
+      >
+        <p className="text-xs text-muted-foreground leading-relaxed">
+          {t("dashboard.elevationModalDesc")}
+        </p>
+      </MobileSheet>
     </div>
   );
 };

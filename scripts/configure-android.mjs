@@ -89,12 +89,42 @@ if (fs.existsSync(mainActivityPath)) {
 import android.graphics.Color
 import android.os.Bundle
 import android.view.View
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 class MainActivity : TauriActivity() {
+  override val handleBackNavigation: Boolean = false
+
+  private fun applySystemBarColors(isLight: Boolean) {
+    val contentBg = Color.parseColor(if (isLight) "#F4F7FA" else "#0B1120")
+    val statusBg = Color.parseColor(if (isLight) "#FFFFFF" else "#0B1120")
+    val navBg = Color.parseColor(if (isLight) "#F4F7FA" else "#0B1120")
+    findViewById<View>(android.R.id.content)?.setBackgroundColor(contentBg)
+    window.decorView.setBackgroundColor(contentBg)
+    @Suppress("DEPRECATION")
+    window.statusBarColor = statusBg
+    @Suppress("DEPRECATION")
+    window.navigationBarColor = navBg
+    val controller = WindowInsetsControllerCompat(window, window.decorView)
+    controller.isAppearanceLightStatusBars = isLight
+    controller.isAppearanceLightNavigationBars = isLight
+  }
+
+  private inner class ThemeBridge {
+    @JavascriptInterface
+    fun setLightTheme(isLight: Boolean) {
+      runOnUiThread {
+        applySystemBarColors(isLight)
+      }
+    }
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.dark(Color.parseColor("#0B1120")),
@@ -103,7 +133,7 @@ class MainActivity : TauriActivity() {
     super.onCreate(savedInstanceState)
     val contentView = findViewById<View>(android.R.id.content)
     contentView?.let { view ->
-      view.setBackgroundColor(Color.parseColor("#0B1120"))
+      applySystemBarColors(false)
       ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
         val bars = insets.getInsets(
           WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
@@ -113,6 +143,22 @@ class MainActivity : TauriActivity() {
       }
       ViewCompat.requestApplyInsets(view)
     }
+  }
+
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    webView.addJavascriptInterface(ThemeBridge(), "NovaAndroidTheme")
+    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() {
+        webView.evaluateJavascript(
+          "(function(){ try { return window.__novaHandleAndroidBack ? window.__novaHandleAndroidBack() : false; } catch (e) { return false; } })()"
+        ) { result ->
+          if (result != "true") {
+            moveTaskToBack(true)
+          }
+        }
+      }
+    })
   }
 }
 `;

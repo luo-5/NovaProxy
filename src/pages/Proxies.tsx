@@ -15,6 +15,10 @@ import {
   Layers,
   Pencil,
   FileUp,
+  Clipboard,
+  MoreVertical,
+  ArrowUpDown,
+  X,
 } from "lucide-react";
 import { useAppStore } from "../stores/appStore";
 import {
@@ -27,6 +31,7 @@ import {
   testAllNodesLatency,
   exportNodeLink,
   importConfigContent,
+  importClipboardNodes,
   type LatencyTestMode,
   type NodeGroup,
   type ProxyNode,
@@ -36,12 +41,17 @@ import { formatLatency, getProtocolBadge } from "../lib/utils";
 import { computeVirtualGridWindow, getNodeCapabilityHints } from "../lib/listHelpers";
 import { AddNodeModal, ALL_PROTOCOLS } from "../components/AddNodeModal";
 import { QrCodeModal } from "../components/QrCodeModal";
+import { MobileHeaderActions } from "../components/MobileHeaderActions";
+import { ConfirmSheet, MobileSheet } from "../components/MobileSheet";
 
 const CARD_ROW_HEIGHT = 108; // h-[96px] card + 12px gap-3
 
+type SortOrderMode = "order" | "latency" | "name";
+const SORT_CYCLE: SortOrderMode[] = ["order", "latency", "name"];
+
 export const Proxies: React.FC = () => {
   const { t } = useTranslation();
-  const { activeNode, setActiveNode } = useAppStore();
+  const { activeNode, setActiveNode, isConnected } = useAppStore();
 
   const [nodes, setNodes] = useState<ProxyNode[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
@@ -57,18 +67,23 @@ export const Proxies: React.FC = () => {
   const [selectedSubId, setSelectedSubId] = useState<string>("all");
   const [selectedGroupId, setSelectedGroupId] = useState<string>("all");
   const [selectedProtocol, setSelectedProtocol] = useState<string>("all");
-  const [sortBy, setSortBy] = useState<"order" | "latency" | "name">("order");
+  const [sortBy, setSortBy] = useState<SortOrderMode>("order");
 
-  // Selection & Modals
+  // Selection, Mobile Sheets & Modals
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [mobileBatchMode, setMobileBatchMode] = useState<boolean>(false);
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
+  const [isQuickImportOpen, setIsQuickImportOpen] = useState<boolean>(false);
+  const [actionNode, setActionNode] = useState<ProxyNode | null>(null);
+  const [pendingDeleteNode, setPendingDeleteNode] = useState<ProxyNode | null>(null);
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState<boolean>(false);
   const [editNode, setEditNode] = useState<ProxyNode | null>(null);
   const [qrNode, setQrNode] = useState<ProxyNode | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Virtual Scroll State
+  // Desktop Virtual Scroll State
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState<number>(0);
   const [viewportHeight, setViewportHeight] = useState<number>(520);
@@ -159,6 +174,24 @@ export const Proxies: React.FC = () => {
     }
   };
 
+  const handleImportClipboard = async () => {
+    setIsQuickImportOpen(false);
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) {
+        showToast(t("common.clipboardEmpty"));
+        return;
+      }
+      const report = await importClipboardNodes(text);
+      window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
+      window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
+      await fetchAll();
+      showToast(t("subscriptions.importSuccess", { count: report.nodes.length }));
+    } catch (err) {
+      showToast(t("subscriptions.importFailed", { err: String(err) }));
+    }
+  };
+
   // Select active node
   const handleSelectActive = async (node: ProxyNode) => {
     try {
@@ -206,7 +239,7 @@ export const Proxies: React.FC = () => {
 
   // Test all nodes latency
   const handleTestAll = async () => {
-    if (testingAll) return;
+    if (testingAll || nodes.length === 0) return;
     setTestingAll(true);
     try {
       const results = await testAllNodesLatency(testMode);
@@ -239,8 +272,7 @@ export const Proxies: React.FC = () => {
   };
 
   // Copy share link
-  const handleCopyLink = async (e: React.MouseEvent, node: ProxyNode) => {
-    e.stopPropagation();
+  const copyShareLink = async (node: ProxyNode) => {
     try {
       const link = await exportNodeLink(node);
       await navigator.clipboard.writeText(link);
@@ -250,10 +282,13 @@ export const Proxies: React.FC = () => {
     }
   };
 
-  // Delete single node
-  const handleDeleteNode = async (e: React.MouseEvent, id: string) => {
+  const handleCopyLink = async (e: React.MouseEvent, node: ProxyNode) => {
     e.stopPropagation();
-    if (!window.confirm(t("proxies.deleteConfirm"))) return;
+    await copyShareLink(node);
+  };
+
+  // Delete single node (confirmed via ConfirmSheet)
+  const executeDeleteNode = async (id: string) => {
     try {
       await deleteNode(id);
       setNodes((prev) => prev.filter((n) => n.id !== id));
@@ -270,15 +305,15 @@ export const Proxies: React.FC = () => {
       showToast(t("proxies.nodeDeleted"));
     } catch (err) {
       showToast(String(err));
+    } finally {
+      setPendingDeleteNode(null);
     }
   };
 
-  // Batch delete selected
-  const handleBatchDelete = async () => {
-    if (selectedIds.size === 0) return;
-    if (
-      !window.confirm(t("proxies.batchDeleteConfirm", { count: selectedIds.size }))
-    ) {
+  // Batch delete selected (confirmed via ConfirmSheet)
+  const executeBatchDelete = async () => {
+    if (selectedIds.size === 0) {
+      setBatchDeleteOpen(false);
       return;
     }
     const deleted = new Set<string>();
@@ -294,6 +329,8 @@ export const Proxies: React.FC = () => {
       listGroups().then(setGroups).catch(() => {});
     }
     setSelectedIds(new Set());
+    setMobileBatchMode(false);
+    setBatchDeleteOpen(false);
     showToast(t("proxies.batchDeleted"));
   };
 
@@ -378,7 +415,7 @@ export const Proxies: React.FC = () => {
     [filteredNodes, virtualWindow.startIndex, virtualWindow.endIndex]
   );
 
-  // Reset scroll offset when filters shrink list past current scroll position
+  // Reset desktop virtual scroll offset when filters shrink list past current scroll position
   useEffect(() => {
     const totalRows = Math.ceil(filteredNodes.length / Math.max(1, gridColumns));
     if (scrollContainerRef.current && scrollTop > 0 && totalRows * CARD_ROW_HEIGHT < scrollTop) {
@@ -404,17 +441,86 @@ export const Proxies: React.FC = () => {
     }
   };
 
+  const cycleSortBy = () => {
+    const idx = SORT_CYCLE.indexOf(sortBy);
+    setSortBy(SORT_CYCLE[(idx + 1) % SORT_CYCLE.length]);
+  };
+
+  const sortShortLabel =
+    sortBy === "latency"
+      ? t("proxies.latency")
+      : sortBy === "name"
+      ? "A-Z"
+      : t("common.all");
+
+  const hasActiveFilters =
+    selectedSubId !== "all" || selectedGroupId !== "all" || selectedProtocol !== "all";
+
+  const clearAllChipFilters = () => {
+    setSelectedSubId("all");
+    setSelectedGroupId("all");
+    setSelectedProtocol("all");
+  };
+
   return (
-    <div className="p-4 md:p-8 max-w-5xl mx-auto space-y-6">
+    <div className="p-3 md:p-8 max-w-5xl mx-auto space-y-2.5 md:space-y-6 pb-8 md:pb-8">
+      {/* Hidden local config file input shared by desktop & mobile quick import */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".yaml,.yml,.json,.conf,.txt"
+        multiple
+        onChange={handleLocalFileChange}
+        className="hidden"
+      />
+
+      {/* Mobile Top App Bar Context Actions */}
+      <MobileHeaderActions>
+        {mobileBatchMode ? (
+          <button
+            type="button"
+            onClick={() => {
+              setMobileBatchMode(false);
+              setSelectedIds(new Set());
+            }}
+            className="icon-hit-expand px-2.5 h-8 rounded-lg bg-secondary text-foreground text-xs font-medium"
+          >
+            {t("proxies.exitBatchManage")}
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              disabled={testingAll || nodes.length === 0}
+              onClick={handleTestAll}
+              aria-label={t("proxies.testAll")}
+              title={t("proxies.testAll")}
+              className="icon-hit-expand inline-flex items-center justify-center w-8 h-8 rounded-lg text-amber-500 hover:bg-secondary/80 disabled:opacity-40 transition-colors"
+            >
+              <Zap className={`w-4 h-4 ${testingAll ? "animate-spin" : ""}`} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsQuickImportOpen(true)}
+              aria-label={t("proxies.addNode")}
+              title={t("proxies.addNode")}
+              className="icon-hit-expand inline-flex items-center justify-center w-8 h-8 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors shadow-sm"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+          </>
+        )}
+      </MobileHeaderActions>
+
       {/* Toast Notification */}
       {toastMsg && (
-        <div className="fixed bottom-6 right-6 z-50 px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium animate-in fade-in slide-in-from-bottom-2">
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 md:left-auto md:translate-x-0 md:bottom-6 md:right-6 z-50 px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium max-w-[90vw] truncate">
           {toastMsg}
         </div>
       )}
 
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      {/* Desktop Header (hidden on mobile; title lives in Top App Bar) */}
+      <div className="hidden md:flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold">{t("proxies.title")}</h2>
           <p className="text-xs text-muted-foreground">{t("proxies.subtitle")}</p>
@@ -450,6 +556,7 @@ export const Proxies: React.FC = () => {
           </div>
 
           <button
+            type="button"
             disabled={testingAll || nodes.length === 0}
             onClick={handleTestAll}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-secondary text-secondary-foreground text-xs font-medium rounded-xl hover:bg-secondary/80 transition-colors disabled:opacity-50"
@@ -458,14 +565,6 @@ export const Proxies: React.FC = () => {
             <span>{testingAll ? t("proxies.testing") : t("proxies.testAll")}</span>
           </button>
 
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".yaml,.yml,.json,.conf,.txt"
-            multiple
-            onChange={handleLocalFileChange}
-            className="hidden"
-          />
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
@@ -476,6 +575,7 @@ export const Proxies: React.FC = () => {
           </button>
 
           <button
+            type="button"
             onClick={() => setIsAddOpen(true)}
             className="flex items-center gap-1.5 px-3.5 py-1.5 bg-primary text-primary-foreground text-xs font-medium rounded-xl hover:bg-primary/90 transition-colors shadow-sm"
           >
@@ -485,8 +585,158 @@ export const Proxies: React.FC = () => {
         </div>
       </div>
 
-      {/* Search & Filter Toolbar */}
-      <div className="bg-card border border-border rounded-2xl p-4 shadow-sm space-y-3">
+      {/* Mobile Compact 2-Row Utility Bar */}
+      <div className="md:hidden space-y-2">
+        {/* Row 1: Search + TCP/URL toggle + Sort Cycle + Batch Toggle */}
+        <div className="flex items-center gap-1.5">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t("proxies.searchPlaceholder")}
+              className="w-full h-9 pl-8 pr-7 rounded-xl bg-card border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                aria-label={t("common.close")}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setTestMode((m) => (m === "url" ? "tcp" : "url"))}
+            title={testMode === "url" ? t("proxies.testModeUrlHint") : t("proxies.testModeTcpHint")}
+            className="h-9 px-2.5 rounded-xl bg-card border border-border text-[11px] font-mono font-semibold text-foreground shrink-0 active:bg-secondary"
+          >
+            {testMode === "url" ? "URL" : "TCP"}
+          </button>
+
+          <button
+            type="button"
+            onClick={cycleSortBy}
+            title={
+              sortBy === "latency"
+                ? t("proxies.sortLatency")
+                : sortBy === "name"
+                ? t("proxies.sortName")
+                : t("proxies.sortOrder")
+            }
+            className={`h-9 px-2.5 rounded-xl border text-[11px] font-medium inline-flex items-center gap-1 shrink-0 transition-colors ${
+              sortBy !== "order"
+                ? "bg-primary/10 border-primary/40 text-primary"
+                : "bg-card border-border text-muted-foreground"
+            }`}
+          >
+            <ArrowUpDown className="w-3.5 h-3.5" />
+            <span>{sortShortLabel}</span>
+          </button>
+
+          {nodes.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setMobileBatchMode((v) => {
+                  if (v) setSelectedIds(new Set());
+                  return !v;
+                });
+              }}
+              aria-label={mobileBatchMode ? t("proxies.exitBatchManage") : t("proxies.batchManage")}
+              title={mobileBatchMode ? t("proxies.exitBatchManage") : t("proxies.batchManage")}
+              className={`h-9 w-9 rounded-xl border inline-flex items-center justify-center shrink-0 transition-colors ${
+                mobileBatchMode
+                  ? "bg-primary/15 border-primary text-primary"
+                  : "bg-card border-border text-muted-foreground"
+              }`}
+            >
+              <CheckSquare className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {/* Row 2: Single Horizontal Scrollable Filter Chip Strip */}
+        <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden pb-0.5">
+          <button
+            type="button"
+            onClick={clearAllChipFilters}
+            className={`h-7 px-2.5 rounded-lg text-[11px] font-medium shrink-0 transition-colors ${
+              !hasActiveFilters
+                ? "bg-primary text-primary-foreground shadow-sm"
+                : "bg-card border border-border text-muted-foreground"
+            }`}
+          >
+            {t("common.all")} ({nodes.length})
+          </button>
+
+          {subscriptions.map((sub) => (
+            <button
+              key={`sub-${sub.id}`}
+              type="button"
+              onClick={() =>
+                setSelectedSubId((curr) => (curr === sub.id ? "all" : sub.id))
+              }
+              className={`h-7 px-2.5 rounded-lg text-[11px] font-medium shrink-0 transition-colors ${
+                selectedSubId === sub.id
+                  ? "bg-primary text-primary-foreground shadow-sm"
+                  : "bg-card border border-border text-muted-foreground"
+              }`}
+            >
+              {sub.name}
+            </button>
+          ))}
+
+          {groups.map((grp) => (
+            <button
+              key={`grp-${grp.id}`}
+              type="button"
+              onClick={() =>
+                setSelectedGroupId((curr) => (curr === grp.id ? "all" : grp.id))
+              }
+              className={`h-7 px-2.5 rounded-lg text-[11px] font-medium shrink-0 inline-flex items-center gap-1 transition-colors ${
+                selectedGroupId === grp.id
+                  ? "bg-primary text-primary-foreground shadow-sm"
+                  : "bg-card border border-border text-muted-foreground"
+              }`}
+            >
+              <Layers className="w-3 h-3 opacity-75" />
+              <span>{grp.name}</span>
+              <span className="text-[10px] opacity-70 font-mono">
+                {grp.node_ids.length}
+              </span>
+            </button>
+          ))}
+
+          {availableProtocols.map((p) => {
+            const count = nodes.filter((n) => n.protocol.toLowerCase() === p).length;
+            const badge = getProtocolBadge(p);
+            const active = selectedProtocol === p;
+            return (
+              <button
+                key={`proto-${p}`}
+                type="button"
+                onClick={() => setSelectedProtocol((curr) => (curr === p ? "all" : p))}
+                className={`h-7 px-2.5 rounded-lg text-[11px] font-medium shrink-0 transition-colors ${
+                  active
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : `${badge.bg} ${badge.text}`
+                }`}
+              >
+                {badge.label} ({count})
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Desktop Search & Filter Toolbar (100% preserved) */}
+      <div className="hidden md:block bg-card border border-border rounded-2xl p-4 shadow-sm space-y-3">
         <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
           {/* Search Input */}
           <div className="relative md:col-span-2">
@@ -537,7 +787,7 @@ export const Proxies: React.FC = () => {
           <div>
             <select
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as "order" | "latency" | "name")}
+              onChange={(e) => setSortBy(e.target.value as SortOrderMode)}
               className="w-full px-3 py-1.5 rounded-xl bg-secondary/50 border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary"
             >
               <option value="order">{t("proxies.sortOrder")}</option>
@@ -588,6 +838,7 @@ export const Proxies: React.FC = () => {
         {/* Protocol Filter Pills */}
         <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/50">
           <button
+            type="button"
             onClick={() => setSelectedProtocol("all")}
             className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all ${
               selectedProtocol === "all"
@@ -603,6 +854,7 @@ export const Proxies: React.FC = () => {
             return (
               <button
                 key={p}
+                type="button"
                 onClick={() => setSelectedProtocol(p)}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all ${
                   selectedProtocol === p
@@ -617,22 +869,23 @@ export const Proxies: React.FC = () => {
         </div>
       </div>
 
-      {/* Batch Action Bar if any selected */}
-      {selectedIds.size > 0 && (
-        <div className="bg-secondary/60 border border-border rounded-xl px-4 py-2.5 flex items-center justify-between text-xs animate-in fade-in">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={selectAll}
-              className="flex items-center gap-1.5 font-semibold text-primary hover:underline"
-            >
-              <CheckSquare className="w-4 h-4" />
-              <span>{t("proxies.selectedCount", { count: selectedIds.size })}</span>
-            </button>
-          </div>
+      {/* Batch Action Bar if any selected (or active mobile batch mode) */}
+      {(selectedIds.size > 0 || mobileBatchMode) && (
+        <div className="bg-secondary/70 border border-border rounded-xl px-3 md:px-4 py-2 flex items-center justify-between gap-2 text-xs">
+          <button
+            type="button"
+            onClick={selectAll}
+            className="min-h-[36px] flex items-center gap-1.5 font-semibold text-primary hover:underline"
+          >
+            <CheckSquare className="w-4 h-4 shrink-0" />
+            <span>{t("proxies.selectedCount", { count: selectedIds.size })}</span>
+          </button>
           <div className="flex items-center gap-2">
             <button
-              onClick={handleBatchDelete}
-              className="flex items-center gap-1 px-3 py-1 bg-destructive/10 text-destructive rounded-lg hover:bg-destructive/20 font-medium transition-colors"
+              type="button"
+              disabled={selectedIds.size === 0}
+              onClick={() => setBatchDeleteOpen(true)}
+              className="min-h-[36px] flex items-center gap-1 px-3 py-1 bg-destructive/10 text-destructive rounded-lg hover:bg-destructive/20 font-medium transition-colors disabled:opacity-40"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>{t("proxies.deleteBatch")}</span>
@@ -647,161 +900,493 @@ export const Proxies: React.FC = () => {
           {t("common.loading")}
         </div>
       ) : filteredNodes.length === 0 ? (
-        <div className="bg-card border border-border rounded-2xl p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
-          <Server className="w-12 h-12 stroke-[1.5] mb-3 text-muted-foreground/60" />
-          <p className="text-sm font-medium">{t("proxies.noNodes")}</p>
+        <div className="bg-card border border-border rounded-2xl p-10 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
+          <Server className="w-10 h-10 md:w-12 md:h-12 stroke-[1.5] mb-3 text-muted-foreground/60" />
+          <p className="text-sm font-medium text-foreground">{t("proxies.noNodes")}</p>
           <p className="text-xs text-muted-foreground/80 mt-1 max-w-sm">
             {t("proxies.noNodesHint")}
           </p>
         </div>
       ) : (
-        <div
-          ref={scrollContainerRef}
-          onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-          className="h-[calc(100vh-340px)] min-h-[340px] overflow-y-auto pr-1"
-        >
-          <div style={{ paddingTop: virtualWindow.paddingTop, paddingBottom: virtualWindow.paddingBottom }}>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {visibleNodes.map((node) => {
-                const isActive = activeNode?.id === node.id;
-                const isSelected = selectedIds.has(node.id);
-                const isTesting = testingIds.has(node.id);
-                const badge = getProtocolBadge(node.protocol);
-                const lat = formatLatency(
-                  node.latency !== null
-                    ? node.latency
-                    : failedIds.has(node.id)
-                    ? -1
-                    : null
-                );
-                const hints = getNodeCapabilityHints(
-                  node as unknown as Parameters<typeof getNodeCapabilityHints>[0]
-                );
+        <>
+          {/* Mobile High-Density v2rayNG Card List (Natural page flow, zero nested scroll trap) */}
+          <div className="md:hidden space-y-1.5">
+            {filteredNodes.map((node) => {
+              const isActive = activeNode?.id === node.id;
+              const isSelected = selectedIds.has(node.id);
+              const isTesting = testingIds.has(node.id);
+              const badge = getProtocolBadge(node.protocol);
+              const lat = formatLatency(
+                node.latency !== null
+                  ? node.latency
+                  : failedIds.has(node.id)
+                  ? -1
+                  : null
+              );
+              const hints = getNodeCapabilityHints(
+                node as unknown as Parameters<typeof getNodeCapabilityHints>[0]
+              );
+              const accentBarClass = isActive
+                ? isConnected
+                  ? "bg-emerald-500"
+                  : "bg-primary"
+                : "bg-transparent";
 
-                return (
-                  <div
-                    key={node.id}
-                    onClick={() => handleSelectActive(node)}
-                    className={`h-[96px] p-3.5 rounded-2xl border transition-all cursor-pointer select-none relative group flex flex-col justify-between ${
-                      isActive
-                        ? "bg-primary/5 border-primary shadow-sm ring-1 ring-primary/30"
-                        : "bg-card border-border hover:border-primary/50 hover:shadow-sm"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleSelect(node.id);
-                          }}
-                          className="text-muted-foreground hover:text-foreground shrink-0"
-                        >
-                          {isSelected ? (
-                            <CheckSquare className="w-4 h-4 text-primary" />
-                          ) : (
-                            <Square className="w-4 h-4 text-muted-foreground/40 group-hover:text-muted-foreground" />
-                          )}
-                        </div>
+              return (
+                <div
+                  key={node.id}
+                  onClick={() =>
+                    mobileBatchMode ? toggleSelect(node.id) : handleSelectActive(node)
+                  }
+                  className={`relative overflow-hidden rounded-xl border transition-colors select-none pl-3 pr-1.5 py-2 min-h-[64px] flex items-center gap-2 ${
+                    isActive
+                      ? "bg-primary/5 border-primary/60 shadow-sm"
+                      : "bg-card border-border/85 active:bg-secondary/40"
+                  }`}
+                >
+                  {/* 3px v2rayNG Left Status Accent Bar */}
+                  <span
+                    aria-hidden="true"
+                    className={`absolute left-0 top-0 bottom-0 w-[3px] ${accentBarClass}`}
+                  />
 
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          {isActive && (
-                            <span
-                              title="Active"
-                              className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-primary text-primary-foreground shrink-0"
-                            >
-                              <Check className="w-2.5 h-2.5" />
-                            </span>
-                          )}
-                          <span className="font-semibold text-xs truncate" title={node.name}>
-                            {node.name}
-                          </span>
+                  {/* Batch Mode Checkbox (hidden in normal mode to preserve name width) */}
+                  {mobileBatchMode && (
+                    <div className="shrink-0 pl-0.5 text-muted-foreground">
+                      {isSelected ? (
+                        <CheckSquare className="w-4 h-4 text-primary" />
+                      ) : (
+                        <Square className="w-4 h-4 text-muted-foreground/50" />
+                      )}
+                    </div>
+                  )}
+
+                  {/* 2-Line High-Density Content */}
+                  <div className="min-w-0 flex-1 space-y-1">
+                    {/* Line 1: Full Name + Protocol Pill + Latency Pill */}
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        {isActive && (
                           <span
-                            className={`text-[10px] px-2 py-0.5 rounded-full font-medium shrink-0 ${badge.bg} ${badge.text}`}
+                            className={`inline-flex items-center justify-center w-3.5 h-3.5 rounded-full shrink-0 ${
+                              isConnected
+                                ? "bg-emerald-500 text-white"
+                                : "bg-primary text-primary-foreground"
+                            }`}
                           >
-                            {badge.label}
+                            <Check className="w-2.5 h-2.5" />
                           </span>
-                        </div>
+                        )}
+                        <span className="font-semibold text-xs text-foreground truncate">
+                          {node.name}
+                        </span>
                       </div>
 
-                      {/* Latency badge */}
                       <div className="flex items-center gap-1 shrink-0">
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded-md font-medium leading-none ${badge.bg} ${badge.text}`}
+                        >
+                          {badge.label}
+                        </span>
                         <button
+                          type="button"
                           onClick={(e) => handleTestLatency(e, node.id)}
-                          className={`text-[11px] px-2 py-0.5 rounded-lg border font-mono transition-all flex items-center gap-1 ${lat.badgeClass}`}
+                          aria-label={t("proxies.latency")}
+                          className={`min-h-[26px] px-1.5 py-0.5 rounded-md border font-mono text-[11px] leading-none inline-flex items-center gap-1 ${lat.badgeClass}`}
                         >
                           <RefreshCw
-                            className={`w-2.5 h-2.5 ${isTesting ? "animate-spin text-primary" : "opacity-60"}`}
+                            className={`w-2.5 h-2.5 ${
+                              isTesting ? "animate-spin text-primary" : "opacity-60"
+                            }`}
                           />
                           <span>{lat.text}</span>
                         </button>
                       </div>
                     </div>
 
-                    {/* Bottom Meta Row: server:port + badges + action icons */}
-                    <div className="flex items-center justify-between gap-2 pl-6 min-w-0">
+                    {/* Line 2: server:port + capability hints */}
+                    <div className="flex items-center justify-between gap-1.5 min-w-0">
                       <p className="text-[11px] text-muted-foreground font-mono truncate min-w-0">
                         {node.server}:{node.port}
                       </p>
-                      <div className="flex items-center gap-1 shrink-0">
-                        {hints.hoppingPorts && (
-                          <span
-                            title={`Hysteria2 Port Hopping: ${hints.hoppingPorts}`}
-                            className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-500/10 text-amber-500 border border-amber-500/20 font-mono"
-                          >
-                            :{hints.hoppingPorts}
-                          </span>
-                        )}
-                        {hints.engineLabel && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/20 font-medium">
-                            {hints.isRelayRequired ? `${hints.engineLabel} Relay` : hints.engineLabel}
-                          </span>
-                        )}
-                        <div className="flex items-center opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity ml-0.5">
-                          <button
+                      {(hints.hoppingPorts || hints.engineLabel) && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          {hints.hoppingPorts && (
+                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-500 border border-amber-500/20 font-mono leading-none">
+                              :{hints.hoppingPorts}
+                            </span>
+                          )}
+                          {hints.engineLabel && (
+                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 font-medium leading-none">
+                              {hints.isRelayRequired
+                                ? `${hints.engineLabel} Relay`
+                                : hints.engineLabel}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Single 44px Touch Action Menu Button */}
+                  {!mobileBatchMode && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setActionNode(node);
+                      }}
+                      aria-label={t("proxies.moreActions")}
+                      className="touch-target w-9 h-9 -mr-0.5 rounded-lg inline-flex items-center justify-center text-muted-foreground hover:text-foreground active:bg-secondary shrink-0"
+                    >
+                      <MoreVertical className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop Virtualized 2-Column Grid (100% preserved) */}
+          <div
+            ref={scrollContainerRef}
+            onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+            className="hidden md:block h-[calc(100vh-340px)] min-h-[340px] overflow-y-auto pr-1"
+          >
+            <div style={{ paddingTop: virtualWindow.paddingTop, paddingBottom: virtualWindow.paddingBottom }}>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {visibleNodes.map((node) => {
+                  const isActive = activeNode?.id === node.id;
+                  const isSelected = selectedIds.has(node.id);
+                  const isTesting = testingIds.has(node.id);
+                  const badge = getProtocolBadge(node.protocol);
+                  const lat = formatLatency(
+                    node.latency !== null
+                      ? node.latency
+                      : failedIds.has(node.id)
+                      ? -1
+                      : null
+                  );
+                  const hints = getNodeCapabilityHints(
+                    node as unknown as Parameters<typeof getNodeCapabilityHints>[0]
+                  );
+
+                  return (
+                    <div
+                      key={node.id}
+                      onClick={() => handleSelectActive(node)}
+                      className={`h-[96px] p-3.5 rounded-2xl border transition-all cursor-pointer select-none relative group flex flex-col justify-between ${
+                        isActive
+                          ? "bg-primary/5 border-primary shadow-sm ring-1 ring-primary/30"
+                          : "bg-card border-border hover:border-primary/50 hover:shadow-sm"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
                             onClick={(e) => {
                               e.stopPropagation();
-                              setEditNode(node);
+                              toggleSelect(node.id);
                             }}
-                            title={t("proxies.editNode")}
-                            className="p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary"
+                            className="text-muted-foreground hover:text-foreground shrink-0"
                           >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
+                            {isSelected ? (
+                              <CheckSquare className="w-4 h-4 text-primary" />
+                            ) : (
+                              <Square className="w-4 h-4 text-muted-foreground/40 group-hover:text-muted-foreground" />
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {isActive && (
+                              <span
+                                title="Active"
+                                className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-primary text-primary-foreground shrink-0"
+                              >
+                                <Check className="w-2.5 h-2.5" />
+                              </span>
+                            )}
+                            <span className="font-semibold text-xs truncate" title={node.name}>
+                              {node.name}
+                            </span>
+                            <span
+                              className={`text-[10px] px-2 py-0.5 rounded-full font-medium shrink-0 ${badge.bg} ${badge.text}`}
+                            >
+                              {badge.label}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Latency badge */}
+                        <div className="flex items-center gap-1 shrink-0">
                           <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setQrNode(node);
-                            }}
-                            title={t("proxies.showQr")}
-                            className="p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary"
+                            type="button"
+                            onClick={(e) => handleTestLatency(e, node.id)}
+                            className={`text-[11px] px-2 py-0.5 rounded-lg border font-mono transition-all flex items-center gap-1 ${lat.badgeClass}`}
                           >
-                            <QrCode className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={(e) => handleCopyLink(e, node)}
-                            title={t("proxies.copyLink")}
-                            className="p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary"
-                          >
-                            <Copy className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={(e) => handleDeleteNode(e, node.id)}
-                            title={t("proxies.deleteNode")}
-                            className="p-1 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <RefreshCw
+                              className={`w-2.5 h-2.5 ${isTesting ? "animate-spin text-primary" : "opacity-60"}`}
+                            />
+                            <span>{lat.text}</span>
                           </button>
                         </div>
                       </div>
+
+                      {/* Bottom Meta Row: server:port + badges + action icons */}
+                      <div className="flex items-center justify-between gap-2 pl-6 min-w-0">
+                        <p className="text-[11px] text-muted-foreground font-mono truncate min-w-0">
+                          {node.server}:{node.port}
+                        </p>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {hints.hoppingPorts && (
+                            <span
+                              title={`Hysteria2 Port Hopping: ${hints.hoppingPorts}`}
+                              className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-500/10 text-amber-500 border border-amber-500/20 font-mono"
+                            >
+                              :{hints.hoppingPorts}
+                            </span>
+                          )}
+                          {hints.engineLabel && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/20 font-medium">
+                              {hints.isRelayRequired ? `${hints.engineLabel} Relay` : hints.engineLabel}
+                            </span>
+                          )}
+                          <div className="flex items-center opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity ml-0.5">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditNode(node);
+                              }}
+                              title={t("proxies.editNode")}
+                              className="p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setQrNode(node);
+                              }}
+                              title={t("proxies.showQr")}
+                              className="p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary"
+                            >
+                              <QrCode className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => handleCopyLink(e, node)}
+                              title={t("proxies.copyLink")}
+                              className="p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPendingDeleteNode(node);
+                              }}
+                              title={t("proxies.deleteNode")}
+                              className="p-1 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
           </div>
-        </div>
+        </>
       )}
+
+      {/* Mobile Quick Import Bottom Sheet */}
+      <MobileSheet
+        isOpen={isQuickImportOpen}
+        onClose={() => setIsQuickImportOpen(false)}
+        title={t("proxies.quickImportTitle")}
+        size="sm"
+        bodyClassName="p-2.5"
+      >
+        <div className="space-y-1.5">
+          <button
+            type="button"
+            onClick={handleImportClipboard}
+            className="w-full min-h-[52px] px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-left hover:bg-secondary/70 active:bg-secondary transition-colors"
+          >
+            <span className="w-9 h-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+              <Clipboard className="w-4 h-4" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-semibold text-foreground">
+                {t("proxies.importFromClipboard")}
+              </span>
+              <span className="block text-[11px] text-muted-foreground truncate">
+                {t("proxies.importFromClipboardDesc")}
+              </span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsQuickImportOpen(false);
+              setIsAddOpen(true);
+            }}
+            className="w-full min-h-[52px] px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-left hover:bg-secondary/70 active:bg-secondary transition-colors"
+          >
+            <span className="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0">
+              <Plus className="w-4 h-4" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-semibold text-foreground">
+                {t("proxies.manualOrLink")}
+              </span>
+              <span className="block text-[11px] text-muted-foreground truncate">
+                {t("proxies.manualOrLinkDesc")}
+              </span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsQuickImportOpen(false);
+              fileInputRef.current?.click();
+            }}
+            className="w-full min-h-[52px] px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-left hover:bg-secondary/70 active:bg-secondary transition-colors"
+          >
+            <span className="w-9 h-9 rounded-xl bg-amber-500/10 text-amber-500 flex items-center justify-center shrink-0">
+              <FileUp className="w-4 h-4" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-semibold text-foreground">
+                {t("subscriptions.importLocalFile")}
+              </span>
+              <span className="block text-[11px] text-muted-foreground truncate">
+                {t("proxies.importLocalFileDesc")}
+              </span>
+            </span>
+          </button>
+        </div>
+      </MobileSheet>
+
+      {/* Mobile Node Action Bottom Sheet */}
+      <MobileSheet
+        isOpen={Boolean(actionNode)}
+        onClose={() => setActionNode(null)}
+        title={actionNode?.name ?? t("proxies.moreActions")}
+        subtitle={actionNode ? `${actionNode.server}:${actionNode.port}` : undefined}
+        size="sm"
+        bodyClassName="p-2.5"
+      >
+        {actionNode && (
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={() => {
+                const target = actionNode;
+                setActionNode(null);
+                setEditNode(target);
+              }}
+              className="w-full min-h-[46px] px-3.5 rounded-xl flex items-center gap-3 text-xs font-medium text-foreground hover:bg-secondary/70 active:bg-secondary transition-colors"
+            >
+              <Pencil className="w-4 h-4 text-muted-foreground" />
+              <span>{t("proxies.editNode")}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const target = actionNode;
+                setActionNode(null);
+                setQrNode(target);
+              }}
+              className="w-full min-h-[46px] px-3.5 rounded-xl flex items-center gap-3 text-xs font-medium text-foreground hover:bg-secondary/70 active:bg-secondary transition-colors"
+            >
+              <QrCode className="w-4 h-4 text-muted-foreground" />
+              <span>{t("proxies.showQr")}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const target = actionNode;
+                setActionNode(null);
+                void copyShareLink(target);
+              }}
+              className="w-full min-h-[46px] px-3.5 rounded-xl flex items-center gap-3 text-xs font-medium text-foreground hover:bg-secondary/70 active:bg-secondary transition-colors"
+            >
+              <Copy className="w-4 h-4 text-muted-foreground" />
+              <span>{t("proxies.copyLink")}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const target = actionNode;
+                setActionNode(null);
+                setMobileBatchMode(true);
+                setSelectedIds(new Set([target.id]));
+              }}
+              className="w-full min-h-[46px] px-3.5 rounded-xl flex items-center gap-3 text-xs font-medium text-foreground hover:bg-secondary/70 active:bg-secondary transition-colors"
+            >
+              <CheckSquare className="w-4 h-4 text-muted-foreground" />
+              <span>{t("proxies.batchManage")}</span>
+            </button>
+
+            <div className="my-1 border-t border-border/60" />
+
+            <button
+              type="button"
+              onClick={() => {
+                const target = actionNode;
+                setActionNode(null);
+                setPendingDeleteNode(target);
+              }}
+              className="w-full min-h-[46px] px-3.5 rounded-xl flex items-center gap-3 text-xs font-medium text-destructive hover:bg-destructive/10 active:bg-destructive/15 transition-colors"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>{t("proxies.deleteNode")}</span>
+            </button>
+          </div>
+        )}
+      </MobileSheet>
+
+      {/* Single Node Delete Confirm Sheet */}
+      <ConfirmSheet
+        isOpen={Boolean(pendingDeleteNode)}
+        title={t("proxies.deleteNodeTitle")}
+        description={
+          pendingDeleteNode
+            ? `${t("proxies.deleteConfirm")} (${pendingDeleteNode.name})`
+            : t("proxies.deleteConfirm")
+        }
+        confirmLabel={t("common.delete")}
+        destructive
+        onCancel={() => setPendingDeleteNode(null)}
+        onConfirm={async () => {
+          if (pendingDeleteNode) {
+            await executeDeleteNode(pendingDeleteNode.id);
+          }
+        }}
+      />
+
+      {/* Batch Delete Confirm Sheet */}
+      <ConfirmSheet
+        isOpen={batchDeleteOpen}
+        title={t("proxies.batchDeleteTitle")}
+        description={t("proxies.batchDeleteConfirm", { count: selectedIds.size })}
+        confirmLabel={t("proxies.deleteBatch")}
+        destructive
+        onCancel={() => setBatchDeleteOpen(false)}
+        onConfirm={executeBatchDelete}
+      />
 
       {/* Add / Edit Node Modal */}
       <AddNodeModal

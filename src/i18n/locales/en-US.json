@@ -163,7 +163,18 @@
     "advancedSection": "Advanced Transport / TLS / Multiplex / Chain",
     "transportType": "Transport Type",
     "multiplexEnabled": "Enable Multiplex",
-    "dialerProxy": "Chain Proxy (dialer_proxy)"
+    "dialerProxy": "Chain Proxy (dialer_proxy)",
+    "quickImportTitle": "Add or Import Nodes",
+    "importFromClipboard": "Import from Clipboard",
+    "importFromClipboardDesc": "Auto-parse share links or subscription text",
+    "manualOrLink": "Manual / Paste Share Link",
+    "manualOrLinkDesc": "Configure 23 protocols or parse a single link",
+    "importLocalFileDesc": "Import Clash YAML / sing-box JSON / links",
+    "moreActions": "Node Actions",
+    "batchManage": "Batch Select",
+    "exitBatchManage": "Done",
+    "deleteNodeTitle": "Delete Node",
+    "batchDeleteTitle": "Delete Selected Nodes"
   },
   "subscriptions": {
     "title": "Subscriptions",
@@ -186,6 +197,9 @@
     "userAgent": "Custom User-Agent",
     "updateInterval": "Update Interval (mins)",
     "deleteSubConfirm": "Are you sure you want to delete this subscription and all its nodes?",
+    "deleteSubTitle": "Delete Subscription",
+    "subAdded": "Subscription added",
+    "trafficUsage": "Traffic Usage",
     "importSuccess": "Successfully imported {{count}} nodes!",
     "subUpdatedCount": "Updated! {{count}} nodes parsed.",
     "subUpdateFailed": "Update failed: {{err}}",
@@ -224,6 +238,7 @@
     "tabRouting": "Split Routing",
     "tabDns": "DNS",
     "routingSaved": "Routing settings saved",
+    "ruleAdded": "Routing rule added",
     "ruleDeleted": "Rule deleted",
     "dnsSaved": "DNS settings saved",
     "dnsRequiredError": "Please provide at least one valid DNS server",
@@ -248,7 +263,11 @@
     "duration": "Duration",
     "closeConn": "Close",
     "connectionClosed": "Connection closed",
-    "allConnectionsClosed": "All connections closed"
+    "allConnectionsClosed": "All connections closed",
+    "notConnectedTitle": "Service Not Connected",
+    "notConnectedDesc": "Start the core service on Dashboard to track real-time connections.",
+    "noActiveTitle": "No Active Connections",
+    "noActiveDesc": "Connections will appear here as network traffic routes through the client."
   },
   "logs": {
     "title": "Logs & Telemetry Diagnostics",
@@ -285,7 +304,12 @@
     "verboseDiagnostics": "Verbose Diagnostics",
     "restartCoreForLogLevel": "Log settings saved (restart core if running to apply)",
     "effectiveConfigBtn": "Effective Config (Redacted)",
-    "effectiveConfigTitle": "Effective Runtime Config (Redacted)"
+    "effectiveConfigTitle": "Effective Runtime Config (Redacted)",
+    "telemetryCollapseTitle": "Telemetry & Insights",
+    "controlsCollapseTitle": "Core Controls & Config",
+    "tapLineCopied": "Log line copied",
+    "showAllLogs": "Show all {{count}} logs",
+    "showingRecentLogs": "Showing latest {{shown}} of {{total}} for smooth scrolling"
   },
   "settings": {
     "title": "System Settings",
@@ -352,6 +376,8 @@
     "coreSourceBundled": "Bundled",
     "coreSourceUser": "User",
     "downloadWintun": "Download wintun.dll",
-    "downloadingWintun": "Downloading wintun.dll..."
+    "downloadingWintun": "Downloading wintun.dll...",
+    "mobilePlatformCardTitle": "Android System Integration",
+    "mobileVpnEngineSummary": "Non-root Android VpnService + hev-socks5-tunnel ready (bundled cores)"
   }
 }

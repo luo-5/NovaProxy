@@ -1,10 +1,22 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN" class="dark">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/logo.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>NovaProxy</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("novaproxy-theme");
+          var isLight = saved === "light";
+          document.documentElement.classList.toggle("dark", !isLight);
+          if (window.NovaAndroidTheme && typeof window.NovaAndroidTheme.setLightTheme === "function") {
+            window.NovaAndroidTheme.setLightTheme(isLight);
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body class="bg-background text-foreground antialiased select-none">
     <div id="root"></div>

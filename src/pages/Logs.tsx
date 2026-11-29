@@ -53,6 +53,8 @@ import {
 } from "../lib/ipc";
 import { formatBytes } from "../lib/utils";
 import { useAppStore } from "../stores/appStore";
+import { MobileHeaderActions } from "../components/MobileHeaderActions";
+import { MobileSheet } from "../components/MobileSheet";
 
 const DEFAULT_MINIMAL_SINGBOX_CONFIG = JSON.stringify(
   {
@@ -116,6 +118,18 @@ export const Logs: React.FC = () => {
   const [diskFileContent, setDiskFileContent] = useState<string>("");
   const [loadingDiagnostics, setLoadingDiagnostics] = useState<boolean>(false);
   const [exportingBundle, setExportingBundle] = useState<boolean>(false);
+  const [showAllLogs, setShowAllLogs] = useState<boolean>(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth < 768 : false
+  );
+
+  useEffect(() => {
+    const handleResize = () => {
+      setIsMobileViewport(window.innerWidth < 768);
+    };
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
 
   const logBottomRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -398,22 +412,37 @@ export const Logs: React.FC = () => {
     });
   }, [logs, levelFilter, sourceFilter, searchQuery]);
 
+  const formatLogLine = (l: CoreLogEntry): string => {
+    const tag = l.source ?? l.core ?? l.stream;
+    const dur = l.duration_ms != null ? ` (${l.duration_ms}ms)` : "";
+    return `[${new Date(l.timestamp).toLocaleTimeString()}] [${l.level.toUpperCase()}] [${tag}]${dur} ${l.message}`;
+  };
+
   const handleCopyLogs = () => {
     const text =
       viewMode === "files"
         ? diskFileContent
-        : filteredLogs
-            .map((l) => {
-              const tag = l.source ?? l.core ?? l.stream;
-              const dur = l.duration_ms != null ? ` (${l.duration_ms}ms)` : "";
-              return `[${new Date(l.timestamp).toLocaleTimeString()}] [${l.level.toUpperCase()}] [${tag}]${dur} ${l.message}`;
-            })
-            .join("\n");
+        : filteredLogs.map(formatLogLine).join("\n");
     navigator.clipboard.writeText(text).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     });
   };
+
+  const handleCopySingleLog = (entry: CoreLogEntry) => {
+    const selection = window.getSelection()?.toString();
+    if (selection) return;
+    void navigator.clipboard.writeText(formatLogLine(entry)).then(() => {
+      showToast(t("logs.tapLineCopied"));
+    });
+  };
+
+  const isMobile = isMobileViewport || Boolean(platformInfo?.is_mobile);
+  const MOBILE_LOG_CAP = 300;
+  const isLogsCapped = isMobile && !showAllLogs && filteredLogs.length > MOBILE_LOG_CAP;
+  const displayedLogs = isLogsCapped
+    ? filteredLogs.slice(filteredLogs.length - MOBILE_LOG_CAP)
+    : filteredLogs;
 
   const lifecycleState = status?.lifecycle.state ?? "stopped";
   const isRunning = lifecycleState === "running";
@@ -444,16 +473,316 @@ export const Logs: React.FC = () => {
     }
   };
 
+  const telemetryBody = (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Activity className="w-4 h-4 text-primary" />
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground">
+            {t("logs.telemetryTitle")}
+          </h3>
+          {telemetry && (
+            <span className="text-[11px] font-mono text-muted-foreground">
+              ({telemetry.os}/{telemetry.arch})
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => void refreshDiagnostics()}
+          className="flex items-center gap-1.5 px-2.5 min-h-[36px] md:min-h-0 py-1 rounded-xl bg-secondary hover:bg-secondary/80 text-xs text-muted-foreground hover:text-foreground transition-colors"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loadingDiagnostics ? "animate-spin" : ""}`} />
+          <span>{t("common.refresh")}</span>
+        </button>
+      </div>
+
+      {/* Metrics Strip */}
+      <div className="grid grid-cols-2 md:grid-cols-6 gap-2.5 text-xs">
+        <div className="p-3 rounded-xl bg-secondary/40 border border-border/50">
+          <span className="text-[11px] text-muted-foreground block">{t("logs.avgStartMs")}</span>
+          <span className="text-sm font-bold font-mono text-foreground">
+            {telemetry?.avg_core_start_ms ?? 0} ms
+          </span>
+        </div>
+        <div className="p-3 rounded-xl bg-secondary/40 border border-border/50">
+          <span className="text-[11px] text-muted-foreground block">{t("logs.crashCount")}</span>
+          <span
+            className={`text-sm font-bold font-mono ${
+              (telemetry?.crash_count ?? 0) > 0 ? "text-destructive" : "text-foreground"
+            }`}
+          >
+            {telemetry?.crash_count ?? 0}
+          </span>
+        </div>
+        <div className="p-3 rounded-xl bg-secondary/40 border border-border/50">
+          <span className="text-[11px] text-muted-foreground block">{t("logs.failoverCount")}</span>
+          <span className="text-sm font-bold font-mono text-foreground">
+            {telemetry?.failover_count ?? 0}
+          </span>
+        </div>
+        <div className="p-3 rounded-xl bg-secondary/40 border border-border/50">
+          <span className="text-[11px] text-muted-foreground block">{t("logs.netChanges")}</span>
+          <span className="text-sm font-bold font-mono text-foreground">
+            {telemetry?.network_change_count ?? 0}
+          </span>
+        </div>
+        <div className="p-3 rounded-xl bg-secondary/40 border border-border/50">
+          <span className="text-[11px] text-muted-foreground block">{t("logs.subRefreshStats")}</span>
+          <span className="text-sm font-bold font-mono text-foreground">
+            {telemetry?.subscription_refresh_count ?? 0} /{" "}
+            <span className={(telemetry?.subscription_fail_count ?? 0) > 0 ? "text-amber-500 dark:text-amber-400" : ""}>
+              {telemetry?.subscription_fail_count ?? 0} err
+            </span>
+          </span>
+        </div>
+        <div className="p-3 rounded-xl bg-secondary/40 border border-border/50">
+          <span className="text-[11px] text-muted-foreground block">{t("logs.logStorage")}</span>
+          <span className="text-sm font-bold font-mono text-foreground">
+            {formatBytes(telemetry?.total_log_bytes ?? 0)}
+          </span>
+        </div>
+      </div>
+
+      {/* Optimization Insights */}
+      {telemetry && telemetry.insights.length > 0 ? (
+        <div className="space-y-2">
+          {telemetry.insights.map((ins) => (
+            <div
+              key={ins.code}
+              className={`p-3 rounded-xl border text-xs flex flex-col gap-1 ${insightSeverityClass(ins.severity)}`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold">
+                  {ins.severity === "info" ? (
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>{isZh ? ins.title_zh : ins.title_en}</span>
+                </div>
+                <span className="font-mono text-[11px] opacity-80">{ins.metric}</span>
+              </div>
+              <p className="text-[11px] opacity-90 leading-relaxed">
+                {isZh ? ins.suggestion_zh : ins.suggestion_en}
+              </p>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-500/5 border border-emerald-500/20 text-xs text-emerald-600 dark:text-emerald-400">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{t("logs.noInsights")}</span>
+        </div>
+      )}
+
+      {/* Protocol Latency Breakdown */}
+      {telemetry && telemetry.latency_by_protocol.length > 0 && (
+        <div className="space-y-1.5 pt-1">
+          <span className="text-[11px] font-medium text-muted-foreground">
+            {t("logs.protocolStatsTitle")}
+          </span>
+          <div className="flex flex-wrap gap-2">
+            {telemetry.latency_by_protocol.map((p) => (
+              <div
+                key={p.protocol}
+                className="px-2.5 py-1.5 rounded-xl bg-secondary/40 border border-border/50 text-[11px] font-mono flex items-center gap-2"
+              >
+                <span className="font-semibold uppercase text-foreground">{p.protocol}</span>
+                <span className="text-emerald-600 dark:text-emerald-400">
+                  {p.successes} {t("logs.protoSuccess")}
+                </span>
+                {p.timeouts > 0 && (
+                  <span className="text-amber-600 dark:text-amber-400">
+                    {p.timeouts} {t("logs.protoTimeouts")}
+                  </span>
+                )}
+                <span className="text-muted-foreground">avg {p.avg_ms}ms</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  const controlsBody = (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center gap-2.5 md:gap-3">
+        <label className="text-xs text-muted-foreground flex items-center gap-1.5">
+          <span>Core:</span>
+          <select
+            value={selectedCore}
+            onChange={(e) => {
+              setSelectedCore(e.target.value as CoreType);
+              setConfigEdited(false);
+            }}
+            className="bg-secondary/70 text-foreground text-xs rounded-xl px-2.5 py-1.5 min-h-[38px] md:min-h-0 border border-border focus:outline-none"
+          >
+            <option value="sing-box">sing-box</option>
+            <option value="mihomo">mihomo</option>
+            <option value="xray">xray</option>
+          </select>
+        </label>
+
+        <label className="text-xs text-muted-foreground flex items-center gap-1.5">
+          <span>Port:</span>
+          <input
+            type="number"
+            min={1}
+            max={65535}
+            value={mixedPort}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              if (Number.isInteger(v) && v >= 1 && v <= 65535) {
+                setMixedPort(v);
+              }
+            }}
+            className="w-20 bg-secondary/70 text-foreground text-xs font-mono rounded-xl px-2 py-1.5 min-h-[38px] md:min-h-0 border border-border focus:outline-none"
+          />
+        </label>
+
+        <button
+          type="button"
+          onClick={() => setShowConfigEditor(!showConfigEditor)}
+          className="flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] md:min-h-0 rounded-xl text-xs bg-secondary hover:bg-secondary/80 text-foreground transition-colors"
+        >
+          <Code2 className="w-3.5 h-3.5" />
+          <span>{showConfigEditor ? "Hide Config" : "Edit Config"}</span>
+        </button>
+
+        <label className="text-xs text-muted-foreground flex items-center gap-1.5">
+          <span>{t("logs.level")}:</span>
+          <select
+            value={logLevel}
+            onChange={(e) => {
+              const nextLevel = e.target.value as LogLevel;
+              setLogLevel(nextLevel);
+              void handlePersistLogSettings({ log_level: nextLevel });
+            }}
+            className="bg-secondary/70 text-foreground text-xs rounded-xl px-2.5 py-1.5 min-h-[38px] md:min-h-0 border border-border focus:outline-none"
+          >
+            <option value="trace">trace</option>
+            <option value="debug">debug</option>
+            <option value="info">info</option>
+            <option value="warn">warn</option>
+            <option value="error">error</option>
+          </select>
+        </label>
+
+        <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none px-2.5 py-1.5 min-h-[38px] md:min-h-0 md:py-1 rounded-xl bg-secondary/40 border border-border/50">
+          <input
+            type="checkbox"
+            checked={verboseDiagnostics}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              setVerboseDiagnostics(checked);
+              void handlePersistLogSettings({ verbose_diagnostics: checked });
+            }}
+            className="rounded border-border text-primary focus:ring-0"
+          />
+          <span>{t("logs.verboseDiagnostics")}</span>
+        </label>
+
+        <button
+          type="button"
+          onClick={handleToggleEffectiveConfig}
+          className="flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] md:min-h-0 rounded-xl text-xs bg-secondary hover:bg-secondary/80 text-foreground transition-colors"
+        >
+          <Eye className="w-3.5 h-3.5" />
+          <span>{t("logs.effectiveConfigBtn")}</span>
+          {showEffectiveConfig ? (
+            <ChevronUp className="w-3.5 h-3.5" />
+          ) : (
+            <ChevronDown className="w-3.5 h-3.5" />
+          )}
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          disabled={busy || isRunning}
+          onClick={handleStart}
+          className="flex items-center gap-1.5 px-3 py-1.5 min-h-[40px] md:min-h-0 rounded-xl text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white transition-colors"
+        >
+          <Play className="w-3.5 h-3.5" />
+          <span>Start</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={busy || !isRunning}
+          onClick={handleStop}
+          className="flex items-center gap-1.5 px-3 py-1.5 min-h-[40px] md:min-h-0 rounded-xl text-xs font-medium bg-red-600 hover:bg-red-500 disabled:opacity-40 text-white transition-colors"
+        >
+          <Square className="w-3.5 h-3.5" />
+          <span>Stop</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={handleRestart}
+          className="flex items-center gap-1.5 px-3 py-1.5 min-h-[40px] md:min-h-0 rounded-xl text-xs font-medium bg-primary hover:bg-primary/90 disabled:opacity-40 text-primary-foreground transition-colors"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          <span>Restart</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleClearLogs}
+          className="flex items-center gap-1.5 px-2.5 py-1.5 min-h-[40px] md:min-h-0 rounded-xl text-xs font-medium bg-secondary hover:bg-secondary/80 text-muted-foreground hover:text-foreground transition-colors"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+          <span>Clear</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  const mobileLevelChips = [
+    { value: "all", label: "ALL" },
+    { value: "error", label: "ERR" },
+    { value: "warn", label: "WARN" },
+    { value: "info", label: "INFO" },
+    { value: "debug", label: "DBG" },
+  ] as const;
+
   return (
-    <div className="p-4 md:p-8 max-w-5xl mx-auto space-y-5">
+    <div className="p-3 md:p-8 max-w-5xl mx-auto space-y-3 md:space-y-5">
+      <MobileHeaderActions>
+        <button
+          type="button"
+          disabled={exportingBundle}
+          onClick={handleExportBundle}
+          aria-label={t("logs.exportBundle")}
+          title={t("logs.exportBundle")}
+          className="icon-hit-expand inline-flex items-center gap-1 px-2.5 h-8 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:bg-primary/90 disabled:opacity-50 transition-colors shadow-sm"
+        >
+          <Download className={`w-3.5 h-3.5 shrink-0 ${exportingBundle ? "animate-bounce" : ""}`} />
+          <span>.zip</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleClearLogs}
+          aria-label={t("logs.clear")}
+          title={t("logs.clear")}
+          className="icon-hit-expand inline-flex items-center justify-center w-8 h-8 rounded-lg bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+        >
+          <Trash2 className="w-4 h-4" />
+        </button>
+      </MobileHeaderActions>
+
       {toastMsg && (
-        <div className="fixed bottom-16 md:bottom-6 right-4 md:right-6 z-50 max-w-md px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium break-all">
+        <div className="fixed bottom-20 md:bottom-6 right-4 md:right-6 z-50 max-w-md px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium break-all">
           {toastMsg}
         </div>
       )}
 
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      {/* Header (Desktop) */}
+      <div className="hidden md:flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
             <h2 className="text-xl font-bold">{t("logs.title")}</h2>
@@ -518,267 +847,77 @@ export const Logs: React.FC = () => {
         </div>
       )}
 
-      {/* Telemetry & Optimization Insights Panel */}
-      <div className="bg-card border border-border rounded-2xl p-4 md:p-5 shadow-sm space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Activity className="w-4 h-4 text-primary" />
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground">
-              {t("logs.telemetryTitle")}
-            </h3>
-            {telemetry && (
-              <span className="text-[11px] font-mono text-muted-foreground">
-                ({telemetry.os}/{telemetry.arch})
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => void refreshDiagnostics()}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-secondary hover:bg-secondary/80 text-xs text-muted-foreground hover:text-foreground transition-colors"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingDiagnostics ? "animate-spin" : ""}`} />
-            <span>{t("common.refresh")}</span>
-          </button>
-        </div>
+      {/* Telemetry & Optimization Insights Panel (Desktop expanded, Mobile collapsible) */}
+      <div className="hidden md:block bg-card border border-border rounded-2xl p-5 shadow-sm">
+        {telemetryBody}
+      </div>
 
-        {/* Metrics Strip */}
-        <div className="grid grid-cols-2 md:grid-cols-6 gap-2.5 text-xs">
-          <div className="p-3 rounded-xl bg-secondary/40 border border-border/50">
-            <span className="text-[11px] text-muted-foreground block">{t("logs.avgStartMs")}</span>
-            <span className="text-sm font-bold font-mono text-foreground">
-              {telemetry?.avg_core_start_ms ?? 0} ms
+      <details className="md:hidden group bg-card border border-border rounded-2xl shadow-sm overflow-hidden">
+        <summary className="list-none cursor-pointer min-h-[44px] px-3.5 py-2.5 flex items-center justify-between gap-2 select-none">
+          <div className="flex items-center gap-2 min-w-0">
+            <Activity className="w-4 h-4 text-primary shrink-0" />
+            <span className="text-xs font-semibold text-foreground truncate">
+              {t("logs.telemetryCollapseTitle")}
             </span>
           </div>
-          <div className="p-3 rounded-xl bg-secondary/40 border border-border/50">
-            <span className="text-[11px] text-muted-foreground block">{t("logs.crashCount")}</span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {telemetry && (
+              <>
+                <span className="px-1.5 py-0.5 rounded bg-secondary text-[10px] font-mono text-muted-foreground">
+                  {telemetry.avg_core_start_ms}ms
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                    telemetry.crash_count > 0
+                      ? "bg-destructive/15 text-destructive"
+                      : "bg-secondary text-muted-foreground"
+                  }`}
+                >
+                  {telemetry.crash_count} err
+                </span>
+              </>
+            )}
+            <ChevronDown className="w-4 h-4 text-muted-foreground transition-transform group-open:rotate-180" />
+          </div>
+        </summary>
+        <div className="px-3.5 pb-3.5 pt-2 border-t border-border/60">
+          {telemetryBody}
+        </div>
+      </details>
+
+      {/* Control Bar (Desktop expanded, Mobile collapsible) */}
+      <div className="hidden md:block bg-card border border-border rounded-2xl p-4 shadow-sm">
+        {controlsBody}
+      </div>
+
+      <details className="md:hidden group bg-card border border-border rounded-2xl shadow-sm overflow-hidden">
+        <summary className="list-none cursor-pointer min-h-[44px] px-3.5 py-2.5 flex items-center justify-between gap-2 select-none">
+          <div className="flex items-center gap-2 min-w-0">
+            <Code2 className="w-4 h-4 text-primary shrink-0" />
+            <span className="text-xs font-semibold text-foreground truncate">
+              {t("logs.controlsCollapseTitle")}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="px-1.5 py-0.5 rounded bg-secondary text-[10px] font-mono text-foreground">
+              {selectedCore}
+            </span>
             <span
-              className={`text-sm font-bold font-mono ${
-                (telemetry?.crash_count ?? 0) > 0 ? "text-red-400" : "text-foreground"
+              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                isRunning
+                  ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                  : "bg-secondary text-muted-foreground"
               }`}
             >
-              {telemetry?.crash_count ?? 0}
+              {lifecycleState}
             </span>
+            <ChevronDown className="w-4 h-4 text-muted-foreground transition-transform group-open:rotate-180" />
           </div>
-          <div className="p-3 rounded-xl bg-secondary/40 border border-border/50">
-            <span className="text-[11px] text-muted-foreground block">{t("logs.failoverCount")}</span>
-            <span className="text-sm font-bold font-mono text-foreground">
-              {telemetry?.failover_count ?? 0}
-            </span>
-          </div>
-          <div className="p-3 rounded-xl bg-secondary/40 border border-border/50">
-            <span className="text-[11px] text-muted-foreground block">{t("logs.netChanges")}</span>
-            <span className="text-sm font-bold font-mono text-foreground">
-              {telemetry?.network_change_count ?? 0}
-            </span>
-          </div>
-          <div className="p-3 rounded-xl bg-secondary/40 border border-border/50">
-            <span className="text-[11px] text-muted-foreground block">{t("logs.subRefreshStats")}</span>
-            <span className="text-sm font-bold font-mono text-foreground">
-              {telemetry?.subscription_refresh_count ?? 0} /{" "}
-              <span className={(telemetry?.subscription_fail_count ?? 0) > 0 ? "text-amber-400" : ""}>
-                {telemetry?.subscription_fail_count ?? 0} err
-              </span>
-            </span>
-          </div>
-          <div className="p-3 rounded-xl bg-secondary/40 border border-border/50">
-            <span className="text-[11px] text-muted-foreground block">{t("logs.logStorage")}</span>
-            <span className="text-sm font-bold font-mono text-foreground">
-              {formatBytes(telemetry?.total_log_bytes ?? 0)}
-            </span>
-          </div>
+        </summary>
+        <div className="px-3.5 pb-3.5 pt-2.5 border-t border-border/60">
+          {controlsBody}
         </div>
-
-        {/* Optimization Insights */}
-        {telemetry && telemetry.insights.length > 0 ? (
-          <div className="space-y-2">
-            {telemetry.insights.map((ins) => (
-              <div
-                key={ins.code}
-                className={`p-3 rounded-xl border text-xs flex flex-col gap-1 ${insightSeverityClass(ins.severity)}`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 font-semibold">
-                    {ins.severity === "info" ? (
-                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                    ) : (
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    )}
-                    <span>{isZh ? ins.title_zh : ins.title_en}</span>
-                  </div>
-                  <span className="font-mono text-[11px] opacity-80">{ins.metric}</span>
-                </div>
-                <p className="text-[11px] opacity-90 leading-relaxed">
-                  {isZh ? ins.suggestion_zh : ins.suggestion_en}
-                </p>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-500/5 border border-emerald-500/20 text-xs text-emerald-400">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{t("logs.noInsights")}</span>
-          </div>
-        )}
-
-        {/* Protocol Latency Breakdown */}
-        {telemetry && telemetry.latency_by_protocol.length > 0 && (
-          <div className="space-y-1.5 pt-1">
-            <span className="text-[11px] font-medium text-muted-foreground">
-              {t("logs.protocolStatsTitle")}
-            </span>
-            <div className="flex flex-wrap gap-2">
-              {telemetry.latency_by_protocol.map((p) => (
-                <div
-                  key={p.protocol}
-                  className="px-2.5 py-1.5 rounded-xl bg-secondary/40 border border-border/50 text-[11px] font-mono flex items-center gap-2"
-                >
-                  <span className="font-semibold uppercase text-foreground">{p.protocol}</span>
-                  <span className="text-emerald-400">
-                    {p.successes} {t("logs.protoSuccess")}
-                  </span>
-                  {p.timeouts > 0 && (
-                    <span className="text-amber-400">
-                      {p.timeouts} {t("logs.protoTimeouts")}
-                    </span>
-                  )}
-                  <span className="text-muted-foreground">avg {p.avg_ms}ms</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Control Bar */}
-      <div className="bg-card border border-border rounded-2xl p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <label className="text-xs text-muted-foreground flex items-center gap-1.5">
-            <span>Core:</span>
-            <select
-              value={selectedCore}
-              onChange={(e) => {
-                setSelectedCore(e.target.value as CoreType);
-                setConfigEdited(false);
-              }}
-              className="bg-secondary/70 text-foreground text-xs rounded-xl px-2.5 py-1.5 border border-border focus:outline-none"
-            >
-              <option value="sing-box">sing-box</option>
-              <option value="mihomo">mihomo</option>
-              <option value="xray">xray</option>
-            </select>
-          </label>
-
-          <label className="text-xs text-muted-foreground flex items-center gap-1.5">
-            <span>Port:</span>
-            <input
-              type="number"
-              min={1}
-              max={65535}
-              value={mixedPort}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (Number.isInteger(v) && v >= 1 && v <= 65535) {
-                  setMixedPort(v);
-                }
-              }}
-              className="w-20 bg-secondary/70 text-foreground text-xs font-mono rounded-xl px-2 py-1.5 border border-border focus:outline-none"
-            />
-          </label>
-
-          <button
-            onClick={() => setShowConfigEditor(!showConfigEditor)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-secondary hover:bg-secondary/80 text-foreground transition-colors"
-          >
-            <Code2 className="w-3.5 h-3.5" />
-            <span>{showConfigEditor ? "Hide Config" : "Edit Config"}</span>
-          </button>
-
-          <label className="text-xs text-muted-foreground flex items-center gap-1.5">
-            <span>{t("logs.level")}:</span>
-            <select
-              value={logLevel}
-              onChange={(e) => {
-                const nextLevel = e.target.value as LogLevel;
-                setLogLevel(nextLevel);
-                void handlePersistLogSettings({ log_level: nextLevel });
-              }}
-              className="bg-secondary/70 text-foreground text-xs rounded-xl px-2.5 py-1.5 border border-border focus:outline-none"
-            >
-              <option value="trace">trace</option>
-              <option value="debug">debug</option>
-              <option value="info">info</option>
-              <option value="warn">warn</option>
-              <option value="error">error</option>
-            </select>
-          </label>
-
-          <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none px-2 py-1 rounded-xl bg-secondary/40 border border-border/50">
-            <input
-              type="checkbox"
-              checked={verboseDiagnostics}
-              onChange={(e) => {
-                const checked = e.target.checked;
-                setVerboseDiagnostics(checked);
-                void handlePersistLogSettings({ verbose_diagnostics: checked });
-              }}
-              className="rounded border-border text-primary focus:ring-0"
-            />
-            <span>{t("logs.verboseDiagnostics")}</span>
-          </label>
-
-          <button
-            type="button"
-            onClick={handleToggleEffectiveConfig}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-secondary hover:bg-secondary/80 text-foreground transition-colors"
-          >
-            <Eye className="w-3.5 h-3.5" />
-            <span>{t("logs.effectiveConfigBtn")}</span>
-            {showEffectiveConfig ? (
-              <ChevronUp className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronDown className="w-3.5 h-3.5" />
-            )}
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            disabled={busy || isRunning}
-            onClick={handleStart}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white transition-colors"
-          >
-            <Play className="w-3.5 h-3.5" />
-            <span>Start</span>
-          </button>
-
-          <button
-            disabled={busy || !isRunning}
-            onClick={handleStop}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-red-600 hover:bg-red-500 disabled:opacity-40 text-white transition-colors"
-          >
-            <Square className="w-3.5 h-3.5" />
-            <span>Stop</span>
-          </button>
-
-          <button
-            disabled={busy}
-            onClick={handleRestart}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-primary hover:bg-primary/90 disabled:opacity-40 text-primary-foreground transition-colors"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Restart</span>
-          </button>
-
-          <button
-            onClick={handleClearLogs}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-secondary hover:bg-secondary/80 text-muted-foreground hover:text-foreground transition-colors"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Clear</span>
-          </button>
-        </div>
-      </div>
+      </details>
 
       {errorMsg && (
         <div className="bg-destructive/10 border border-destructive/20 rounded-2xl p-3 text-xs text-destructive font-mono whitespace-pre-wrap">
@@ -786,31 +925,32 @@ export const Logs: React.FC = () => {
         </div>
       )}
 
-      {/* Effective Runtime Config (Redacted) Expandable Panel */}
-      {showEffectiveConfig && (
-        <div className="bg-card border border-border rounded-2xl p-4 shadow-sm space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-foreground">
-              {t("logs.effectiveConfigTitle")}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                void navigator.clipboard.writeText(effectiveConfigText);
-                showToast(t("common.copied"));
-              }}
-              className="text-[11px] text-primary hover:underline"
-            >
-              {t("common.copy")}
-            </button>
-          </div>
-          <pre className="w-full max-h-72 overflow-y-auto bg-background border border-border rounded-xl p-3 font-mono text-xs text-foreground/90 whitespace-pre-wrap break-all select-text">
-            {loadingEffectiveConfig
-              ? t("common.loading")
-              : effectiveConfigText || t("logs.emptyFile")}
-          </pre>
-        </div>
-      )}
+      {/* Effective Runtime Config (Redacted) Sheet */}
+      <MobileSheet
+        isOpen={showEffectiveConfig}
+        onClose={() => setShowEffectiveConfig(false)}
+        title={t("logs.effectiveConfigTitle")}
+        size="lg"
+        fullHeightOnMobile
+        headerActions={
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard.writeText(effectiveConfigText);
+              showToast(t("common.copied"));
+            }}
+            className="min-h-[36px] px-2.5 py-1 rounded-lg bg-secondary hover:bg-secondary/80 text-xs font-medium text-primary"
+          >
+            {t("common.copy")}
+          </button>
+        }
+      >
+        <pre className="w-full overflow-x-auto bg-background border border-border rounded-xl p-3 font-mono text-xs text-foreground/90 whitespace-pre-wrap break-all select-text">
+          {loadingEffectiveConfig
+            ? t("common.loading")
+            : effectiveConfigText || t("logs.emptyFile")}
+        </pre>
+      </MobileSheet>
 
       {/* Minimal Config Editor */}
       {showConfigEditor && (
@@ -843,14 +983,14 @@ export const Logs: React.FC = () => {
       )}
 
       {/* Filter and Stream Toolbar */}
-      <div className="bg-card border border-border rounded-2xl p-3 shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+      <div className="bg-card border border-border rounded-2xl p-3 shadow-sm flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between gap-2.5 md:gap-3 text-xs">
+        <div className="flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 flex-1 md:min-w-[240px]">
           {/* Mode Switch: Live vs Saved Files */}
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-secondary/60 border border-border/50">
+          <div className="grid grid-cols-2 md:flex items-center gap-1 p-1 rounded-xl bg-secondary/60 border border-border/50">
             <button
               type="button"
               onClick={() => setViewMode("live")}
-              className={`px-2.5 py-1 rounded-lg font-medium transition-all ${
+              className={`min-h-[36px] md:min-h-0 px-2.5 py-1 rounded-lg font-medium transition-all ${
                 viewMode === "live"
                   ? "bg-primary text-primary-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground"
@@ -861,7 +1001,7 @@ export const Logs: React.FC = () => {
             <button
               type="button"
               onClick={() => setViewMode("files")}
-              className={`px-2.5 py-1 rounded-lg font-medium transition-all ${
+              className={`min-h-[36px] md:min-h-0 px-2.5 py-1 rounded-lg font-medium transition-all ${
                 viewMode === "files"
                   ? "bg-primary text-primary-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground"
@@ -873,21 +1013,39 @@ export const Logs: React.FC = () => {
 
           {viewMode === "live" ? (
             <>
-              <div className="relative flex-1 min-w-[160px]">
-                <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-muted-foreground" />
+              <div className="relative w-full md:flex-1 md:min-w-[160px]">
+                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={t("logs.searchPlaceholder")}
-                  className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-secondary/50 border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="w-full pl-8 pr-3 min-h-[38px] md:min-h-0 py-1.5 rounded-xl bg-secondary/50 border border-border text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
                 />
+              </div>
+
+              {/* Mobile quick level chips */}
+              <div className="flex md:hidden items-center gap-1 overflow-x-auto pb-0.5">
+                {mobileLevelChips.map((chip) => (
+                  <button
+                    key={chip.value}
+                    type="button"
+                    onClick={() => setLevelFilter(chip.value)}
+                    className={`shrink-0 min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold transition-colors ${
+                      levelFilter === chip.value
+                        ? "bg-primary text-primary-foreground shadow-sm"
+                        : "bg-secondary/60 text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
               </div>
 
               <select
                 value={sourceFilter}
                 onChange={(e) => setSourceFilter(e.target.value)}
-                className="bg-secondary/70 text-foreground text-xs rounded-xl px-2.5 py-1.5 border border-border focus:outline-none"
+                className="hidden md:block bg-secondary/70 text-foreground text-xs rounded-xl px-2.5 py-1.5 border border-border focus:outline-none"
               >
                 <option value="all">{t("logs.allSources")}</option>
                 <option value="cores">All Cores</option>
@@ -902,7 +1060,7 @@ export const Logs: React.FC = () => {
               <select
                 value={levelFilter}
                 onChange={(e) => setLevelFilter(e.target.value)}
-                className="bg-secondary/70 text-foreground text-xs rounded-xl px-2.5 py-1.5 border border-border focus:outline-none"
+                className="hidden md:block bg-secondary/70 text-foreground text-xs rounded-xl px-2.5 py-1.5 border border-border focus:outline-none"
               >
                 <option value="all">All Levels</option>
                 <option value="info">Info</option>
@@ -913,11 +1071,11 @@ export const Logs: React.FC = () => {
             </>
           ) : (
             <div className="flex flex-wrap items-center gap-2 flex-1">
-              <FileText className="w-3.5 h-3.5 text-primary" />
+              <FileText className="w-3.5 h-3.5 text-primary shrink-0" />
               <select
                 value={selectedLogFile}
                 onChange={(e) => setSelectedLogFile(e.target.value)}
-                className="bg-secondary/70 text-foreground text-xs font-mono rounded-xl px-2.5 py-1.5 border border-border focus:outline-none"
+                className="flex-1 md:flex-initial min-w-0 bg-secondary/70 text-foreground text-xs font-mono rounded-xl px-2.5 py-1.5 min-h-[38px] md:min-h-0 border border-border focus:outline-none"
               >
                 {logFiles.length === 0 ? (
                   <option value="">{t("logs.emptyFile")}</option>
@@ -936,7 +1094,7 @@ export const Logs: React.FC = () => {
                     void readLogFile(selectedLogFile, 500).then(setDiskFileContent);
                   }
                 }}
-                className="px-2.5 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium"
+                className="px-2.5 py-1.5 min-h-[38px] md:min-h-0 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium"
               >
                 {t("common.refresh")}
               </button>
@@ -947,8 +1105,9 @@ export const Logs: React.FC = () => {
         <div className="flex items-center gap-2">
           {viewMode === "live" && (
             <button
+              type="button"
               onClick={() => setAutoScroll(!autoScroll)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-medium transition-colors ${
+              className={`flex-1 md:flex-initial flex items-center justify-center gap-1.5 px-3 py-1.5 min-h-[40px] md:min-h-0 rounded-xl font-medium transition-colors ${
                 autoScroll
                   ? "bg-primary/10 text-primary"
                   : "bg-secondary text-muted-foreground hover:text-foreground"
@@ -964,8 +1123,9 @@ export const Logs: React.FC = () => {
           )}
 
           <button
+            type="button"
             onClick={handleCopyLogs}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-muted-foreground hover:text-foreground font-medium transition-colors"
+            className="flex-1 md:flex-initial flex items-center justify-center gap-1.5 px-3 py-1.5 min-h-[40px] md:min-h-0 rounded-xl bg-secondary hover:bg-secondary/80 text-muted-foreground hover:text-foreground font-medium transition-colors"
           >
             {copied ? (
               <Check className="w-3.5 h-3.5 text-emerald-500" />
@@ -979,50 +1139,73 @@ export const Logs: React.FC = () => {
 
       {/* Console Display */}
       {viewMode === "live" ? (
-        <div className="bg-card border border-border rounded-2xl p-4 md:p-5 font-mono text-xs h-96 overflow-y-auto space-y-1.5 select-text shadow-sm">
+        <div className="bg-card border border-border rounded-2xl p-3 md:p-5 font-mono text-xs h-[58dvh] md:h-96 overflow-y-auto space-y-2 md:space-y-1.5 select-text shadow-sm">
           <div className="flex items-center justify-between text-primary font-sans font-medium pb-2 mb-2 border-b border-border/60">
             <div className="flex items-center gap-2">
-              <Terminal className="w-4 h-4" />
+              <Terminal className="w-4 h-4 shrink-0" />
               <span>Unified Log Console ({filteredLogs.length} events)</span>
             </div>
             {telemetry?.log_dir && (
-              <span className="text-[10px] font-mono text-muted-foreground truncate max-w-xs">
+              <span className="hidden md:inline text-[10px] font-mono text-muted-foreground truncate max-w-xs">
                 {telemetry.log_dir}
               </span>
             )}
           </div>
+
+          {isLogsCapped && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-secondary/60 border border-border/60 font-sans text-[11px] text-muted-foreground">
+              <span>
+                {t("logs.showingRecentLogs", {
+                  shown: MOBILE_LOG_CAP,
+                  total: filteredLogs.length,
+                })}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAllLogs(true)}
+                className="text-primary font-medium hover:underline min-h-[32px] px-1.5"
+              >
+                {t("logs.showAllLogs", { count: filteredLogs.length })}
+              </button>
+            </div>
+          )}
 
           {filteredLogs.length === 0 ? (
             <p className="text-muted-foreground/60">
               [System] Console ready. Core stdout/stderr, Rust subsystem traces, and UI errors stream here in real time.
             </p>
           ) : (
-            filteredLogs.map((entry) => {
+            displayedLogs.map((entry) => {
               const sourceTag = entry.source ?? entry.core ?? entry.stream;
               return (
                 <div
                   key={entry.seq}
-                  className="flex items-start gap-2 leading-relaxed break-all"
+                  onClick={() => handleCopySingleLog(entry)}
+                  className="flex flex-col md:flex-row md:items-baseline gap-0.5 md:gap-2 leading-relaxed cursor-pointer active:bg-secondary/40 rounded px-1 -mx-1 transition-colors"
                 >
-                  <span className="text-muted-foreground/60 shrink-0 font-mono text-[11px]">
-                    {new Date(entry.timestamp).toLocaleTimeString()}
-                  </span>
-                  <span
-                    className={`px-1.5 py-0.2 rounded text-[10px] uppercase border shrink-0 font-sans font-semibold ${levelBadgeClass(
-                      entry.level
-                    )}`}
-                  >
-                    {entry.level}
-                  </span>
-                  <span className="px-1.5 py-0.2 rounded text-[10px] bg-secondary text-muted-foreground shrink-0 font-mono">
-                    {sourceTag}
-                  </span>
-                  {entry.duration_ms != null && (
-                    <span className="text-[10px] text-sky-400 shrink-0 font-mono">
-                      {entry.duration_ms}ms
+                  <div className="flex items-center flex-wrap gap-1.5 md:contents">
+                    <span className="text-muted-foreground/60 shrink-0 font-mono text-[10px] md:text-[11px]">
+                      {new Date(entry.timestamp).toLocaleTimeString()}
                     </span>
-                  )}
-                  <span className="text-foreground/90 font-mono text-xs">{entry.message}</span>
+                    <span
+                      className={`px-1.5 py-0.2 rounded text-[10px] uppercase border shrink-0 font-sans font-semibold ${levelBadgeClass(
+                        entry.level
+                      )}`}
+                    >
+                      {entry.level}
+                    </span>
+                    <span className="px-1.5 py-0.2 rounded text-[10px] bg-secondary text-muted-foreground shrink-0 font-mono">
+                      {sourceTag}
+                    </span>
+                    {entry.duration_ms != null && (
+                      <span className="text-[10px] text-sky-600 dark:text-sky-400 shrink-0 font-mono">
+                        {entry.duration_ms}ms
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-foreground/90 font-mono text-[11px] md:text-xs leading-snug md:leading-relaxed [overflow-wrap:anywhere] break-words">
+                    {entry.message}
+                  </span>
                 </div>
               );
             })
@@ -1030,8 +1213,8 @@ export const Logs: React.FC = () => {
           <div ref={logBottomRef} />
         </div>
       ) : (
-        <div className="bg-card border border-border rounded-2xl p-4 md:p-5 font-mono text-xs h-96 overflow-y-auto select-text shadow-sm">
-          <pre className="whitespace-pre-wrap break-all text-foreground/90 leading-relaxed">
+        <div className="bg-card border border-border rounded-2xl p-3 md:p-5 font-mono text-xs h-[58dvh] md:h-96 overflow-y-auto select-text shadow-sm">
+          <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] break-words text-foreground/90 leading-relaxed">
             {diskFileContent || t("logs.emptyFile")}
           </pre>
         </div>
