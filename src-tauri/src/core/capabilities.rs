@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;
 use thiserror::Error;
+#[cfg(test)]
 use ts_rs::TS;
 
 /// Default data-driven capability matrix JSON (can be hot-reloaded at runtime)
@@ -274,7 +275,8 @@ pub enum CapabilityError {
 }
 
 /// Single rule in the data-driven capability table
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct CapabilityRule {
     pub id: String,
     pub protocol: ProtocolType,
@@ -287,14 +289,16 @@ pub struct CapabilityRule {
 }
 
 /// Complete capability table schema
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct CoreCapabilities {
     pub version: String,
     pub rules: Vec<CapabilityRule>,
 }
 
 /// Reason why a particular core was chosen
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SelectionReason {
     DefaultForProtocol,
@@ -304,7 +308,8 @@ pub enum SelectionReason {
 }
 
 /// Result of automatic core selection for a proxy node
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct CoreSelection {
     pub core: CoreType,
     pub reason: SelectionReason,
@@ -427,21 +432,13 @@ impl CoreCapabilities {
         }
 
         // Standard automatic selection:
-        // Prefer Xray-core for REALITY nodes because modern Xray 25+/26+ REALITY servers
-        // enforce post-quantum key-share (X25519MLKEM768) & strict ClientHello validation
-        // that sing-box/mihomo can fail with "reality verification failed".
-        let has_reality = node
-            .tls
-            .as_ref()
-            .is_some_and(|t| t.enabled && t.reality.is_some());
-        let target_default = if has_reality
-            && rule.supported_cores.contains(&CoreType::Xray)
-            && is_available(CoreType::Xray)
-        {
-            CoreType::Xray
-        } else {
-            rule.default_core
-        };
+        // Use the protocol rule's native `default_core` (typically `sing-box`, whose 1.14.x uTLS
+        // REALITY client handles standard VLESS/Trojan REALITY natively in a single process).
+        // This avoids launching an unnecessary dual-core (`sing-box` + `xray`, ~118 MB RSS) relay
+        // when Xray happens to be installed. Protocols that genuinely require Xray (`xhttp`,
+        // `mkcp`) match their dedicated rules above, and users can still pin `preferred_core =
+        // Xray` on individual nodes if a niche server requires Xray-only REALITY extensions.
+        let target_default = rule.default_core;
 
         if is_available(target_default) {
             return Ok(CoreSelection {
@@ -565,7 +562,8 @@ mod tests {
         assert_eq!(sel.core, CoreType::SingBox);
         assert_eq!(sel.reason, SelectionReason::DefaultForProtocol);
 
-        // 1b. VLESS + REALITY -> prefers Xray-core automatically for full X25519MLKEM768 compatibility
+        // 1b. Standard VLESS + REALITY over TCP -> runs natively on single-core sing-box to avoid
+        // dual-core relay overhead; explicit `preferred_core = Xray` still selects Xray when needed.
         let mut vless_reality = make_vless_node(None);
         vless_reality.tls = Some(crate::model::TlsConfig {
             enabled: true,
@@ -580,12 +578,16 @@ mod tests {
         let sel_reality = reg
             .select_core_for_node(&vless_reality, None, &all_cores)
             .unwrap();
-        assert_eq!(sel_reality.core, CoreType::Xray);
-        // Falls back to sing-box when Xray is unavailable (e.g. 32-bit Android armv7)
-        let sel_reality_no_xray = reg
-            .select_core_for_node(&vless_reality, None, &[CoreType::SingBox, CoreType::Mihomo])
+        assert_eq!(sel_reality.core, CoreType::SingBox);
+        assert_eq!(sel_reality.reason, SelectionReason::DefaultForProtocol);
+        let sel_reality_explicit_xray = reg
+            .select_core_for_node(&vless_reality, Some(CoreType::Xray), &all_cores)
             .unwrap();
-        assert_eq!(sel_reality_no_xray.core, CoreType::SingBox);
+        assert_eq!(sel_reality_explicit_xray.core, CoreType::Xray);
+        assert_eq!(
+            sel_reality_explicit_xray.reason,
+            SelectionReason::UserPreferred
+        );
 
         // 2. VLESS over XHTTP -> Xray (specific transport rule overrides general VLESS rule)
         let vless_xhttp = make_vless_node(Some(TransportConfig::Xhttp {

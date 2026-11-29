@@ -1369,9 +1369,6 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
     let sb_bin = locate_core(CoreType::SingBox);
     let mh_bin = locate_core(CoreType::Mihomo);
     let xray_bin = locate_core(CoreType::Xray);
-    if !sb_bin.exists() || !mh_bin.exists() || !xray_bin.exists() {
-        return;
-    }
 
     let temp_dir = std::env::temp_dir().join("novaproxy_test_new_protocols_check");
     std::fs::create_dir_all(&temp_dir).unwrap();
@@ -1719,11 +1716,35 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
     assert!(sb_cfg.contains("\"cache_file\""));
     assert!(!sb_cfg.contains("download_detour"));
     assert!(sb_cfg.contains("testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing"));
-    let sb_path = temp_dir.join("sb_new_protocols.json");
-    std::fs::write(&sb_path, sb_cfg.as_bytes()).unwrap();
-    check_core_config(CoreType::SingBox, &sb_bin, &sb_path, &temp_dir)
-        .await
-        .expect("sing-box check for tailscale/tor/multiplex/ech/fragment must pass");
+
+    if sb_bin.exists() {
+        let sb_ver_out = std::process::Command::new(&sb_bin)
+            .arg("version")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default();
+        let has_tailscale_tag = sb_ver_out.contains("with_tailscale");
+        let sb_check_cfg = if has_tailscale_tag {
+            sb_cfg
+        } else {
+            generate_core_config(
+                CoreType::SingBox,
+                &[node_vless_mux_ech.clone(), node_tor.clone()],
+                &[],
+                &settings,
+                &dns,
+                &routing,
+                Some("node-vless-mux-ech"),
+            )
+            .expect("generate sing-box trimmed-tag config")
+        };
+        let sb_path = temp_dir.join("sb_new_protocols.json");
+        std::fs::write(&sb_path, sb_check_cfg.as_bytes()).unwrap();
+        check_core_config(CoreType::SingBox, &sb_bin, &sb_path, &temp_dir)
+            .await
+            .expect("sing-box check for tor/multiplex/ech/fragment must pass");
+    }
 
     // 2. mihomo: AWG + TrustTunnel + Masque + Sudoku + ShadowTLS + XHTTP + ECH + SMUX
     let mh_nodes = vec![
@@ -1753,11 +1774,15 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
     assert!(mh_cfg.contains("ech-opts:"));
     assert!(mh_cfg.contains("smux:"));
     assert!(mh_cfg.contains("brutal-opts:"));
-    let mh_path = temp_dir.join("mh_new_protocols.yaml");
-    std::fs::write(&mh_path, mh_cfg.as_bytes()).unwrap();
-    check_core_config(CoreType::Mihomo, &mh_bin, &mh_path, &temp_dir)
-        .await
-        .expect("mihomo -t for awg/trusttunnel/masque/sudoku/shadowtls/xhttp/ech/smux must pass");
+    if mh_bin.exists() {
+        let mh_path = temp_dir.join("mh_new_protocols.yaml");
+        std::fs::write(&mh_path, mh_cfg.as_bytes()).unwrap();
+        check_core_config(CoreType::Mihomo, &mh_bin, &mh_path, &temp_dir)
+            .await
+            .expect(
+                "mihomo -t for awg/trusttunnel/masque/sudoku/shadowtls/xhttp/ech/smux must pass",
+            );
+    }
 
     // Mihomo rejects Tailscale/Tor as active node
     assert!(generate_core_config(
@@ -1798,11 +1823,13 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
     assert!(xr_cfg.contains("\"echConfigList\""));
     assert!(xr_cfg.contains("\"finalmask\""));
     assert!(xr_cfg.contains("\"dialerProxy\": \"direct\""));
-    let xr_path = temp_dir.join("xray_new_protocols.json");
-    std::fs::write(&xr_path, xr_cfg.as_bytes()).unwrap();
-    check_core_config(CoreType::Xray, &xray_bin, &xr_path, &temp_dir)
-        .await
-        .expect("xray check for hy2/udphop/ech/fragment/dialerProxy must pass");
+    if xray_bin.exists() {
+        let xr_path = temp_dir.join("xray_new_protocols.json");
+        std::fs::write(&xr_path, xr_cfg.as_bytes()).unwrap();
+        check_core_config(CoreType::Xray, &xray_bin, &xr_path, &temp_dir)
+            .await
+            .expect("xray check for hy2/udphop/ech/fragment/dialerProxy must pass");
+    }
 }
 
 #[test]

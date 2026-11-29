@@ -187,12 +187,33 @@ proxy-groups:
     .await
     .expect("sing-box binary check for hy2");
 
-    let hy2_mihomo_req = mgr
-        .plan_start_request(
-            Some(CoreType::Mihomo),
-            None,
-            None,
-            None,
+    let mihomo_bin = cores_dir().join(CoreType::Mihomo.binary_name());
+    if mihomo_bin.exists() {
+        let hy2_mihomo_req = mgr
+            .plan_start_request(
+                Some(CoreType::Mihomo),
+                None,
+                None,
+                None,
+                &saved_nodes,
+                &saved_groups,
+                &settings,
+                &dns,
+                &routing,
+                Some(&hy2_node.id),
+            )
+            .expect("plan hy2 mihomo request");
+        let hy2_yaml = hy2_mihomo_req.config_json.as_ref().expect("mihomo yaml");
+        assert!(hy2_yaml.contains("ports: \"20000-30000\""));
+        assert!(hy2_yaml.contains("hop-interval: 30"));
+        let hy2_mihomo_path = work_dir.join("hy2_mihomo.yaml");
+        atomic_write_file(&hy2_mihomo_path, hy2_yaml.as_bytes()).expect("write hy2 mihomo config");
+        check_core_config(CoreType::Mihomo, &mihomo_bin, &hy2_mihomo_path, &work_dir)
+            .await
+            .expect("mihomo check for hy2");
+    } else {
+        let hy2_yaml = novaproxy_lib::generator::generate_core_config(
+            CoreType::Mihomo,
             &saved_nodes,
             &saved_groups,
             &settings,
@@ -200,20 +221,10 @@ proxy-groups:
             &routing,
             Some(&hy2_node.id),
         )
-        .expect("plan hy2 mihomo request");
-    let hy2_yaml = hy2_mihomo_req.config_json.as_ref().expect("mihomo yaml");
-    assert!(hy2_yaml.contains("ports: \"20000-30000\""));
-    assert!(hy2_yaml.contains("hop-interval: 30"));
-    let hy2_mihomo_path = work_dir.join("hy2_mihomo.yaml");
-    atomic_write_file(&hy2_mihomo_path, hy2_yaml.as_bytes()).expect("write hy2 mihomo config");
-    check_core_config(
-        CoreType::Mihomo,
-        &cores_dir().join(CoreType::Mihomo.binary_name()),
-        &hy2_mihomo_path,
-        &work_dir,
-    )
-    .await
-    .expect("mihomo check for hy2");
+        .expect("generate hy2 mihomo config");
+        assert!(hy2_yaml.contains("ports: \"20000-30000\""));
+        assert!(hy2_yaml.contains("hop-interval: 30"));
+    }
 
     // Start Hy2 live core
     let st_hy2 = mgr.start(hy2_req).await.expect("start Hy2 live core");

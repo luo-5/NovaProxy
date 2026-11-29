@@ -1,9 +1,11 @@
 use crate::model::settings::RoutingMode;
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use ts_rs::TS;
 
 /// Rule matching condition type
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum RuleType {
     Domain,
@@ -49,7 +51,8 @@ impl RuleType {
 }
 
 /// Action to execute when a rule matches
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 #[serde(tag = "type", content = "target", rename_all = "lowercase")]
 pub enum RuleAction {
     Proxy,
@@ -79,7 +82,8 @@ impl RuleAction {
 }
 
 /// Individual customizable routing rule
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct RuleItem {
     pub id: String,
     #[serde(default = "default_true")]
@@ -98,7 +102,8 @@ fn default_true() -> bool {
 }
 
 /// Application-wide routing settings
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct RoutingSettings {
     #[serde(default)]
     pub mode: RoutingMode,
@@ -132,7 +137,8 @@ impl Default for RoutingSettings {
 }
 
 /// DNS domain resolution IP preference strategy
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum DnsStrategy {
     #[default]
@@ -154,7 +160,8 @@ impl DnsStrategy {
 }
 
 /// Global DNS configuration settings
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct DnsSettings {
     #[serde(default = "default_true")]
     pub enabled: bool,

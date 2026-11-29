@@ -17,6 +17,7 @@ import {
 } from "../lib/ipc";
 import { formatBytes } from "../lib/utils";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
+import { usePageVisibility } from "../hooks/usePageVisibility";
 
 function formatConnDuration(startIso?: string): string {
   if (!startIso) return "";
@@ -35,6 +36,7 @@ function formatConnDuration(startIso?: string): string {
 export const Connections: React.FC = () => {
   const { t } = useTranslation();
   const { isConnected } = useAppStore();
+  const isPageVisible = usePageVisibility();
 
   const [connections, setConnections] = useState<ConnectionItem[]>([]);
   const [downloadTotal, setDownloadTotal] = useState<number>(0);
@@ -57,21 +59,36 @@ export const Connections: React.FC = () => {
       setConnections([]);
       return;
     }
+    if (!isPageVisible) {
+      return;
+    }
+
+    let cancelled = false;
+    let inFlight = false;
 
     const fetchConns = () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
       getCoreConnections()
         .then((report) => {
+          if (cancelled) return;
           setConnections(report.connections || []);
           setDownloadTotal(report.downloadTotal || 0);
           setUploadTotal(report.uploadTotal || 0);
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
     };
 
     fetchConns();
     const interval = setInterval(fetchConns, 1500);
-    return () => clearInterval(interval);
-  }, [isConnected]);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [isConnected, isPageVisible]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);

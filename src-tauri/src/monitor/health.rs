@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
+#[cfg(test)]
 use ts_rs::TS;
 
 #[derive(Debug, Error)]
@@ -30,7 +31,8 @@ pub enum HealthError {
     General(String),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct HealthCheckResult {
     pub node_id: String,
     pub node_name: String,
@@ -39,7 +41,8 @@ pub struct HealthCheckResult {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct FailoverEvent {
     pub previous_node_id: String,
     pub previous_node_name: String,

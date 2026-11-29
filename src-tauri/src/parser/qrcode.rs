@@ -1,9 +1,11 @@
 use crate::model::ProxyNode;
 use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::node_to_share_link;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use image::{DynamicImage, GrayImage};
 use qrcode::render::svg;
 use qrcode::QrCode;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use rqrr::PreparedImage;
 
 /// Encodes an arbitrary string (e.g. a share link) into an SVG QR code string
@@ -29,6 +31,7 @@ pub fn encode_node_qr_svg(node: &ProxyNode) -> ParseResult<String> {
 }
 
 /// Encodes a string into a PNG image buffer containing the QR code (useful for round-trip tests and file export)
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn encode_qr_png_bytes(content: &str) -> ParseResult<Vec<u8>> {
     let trimmed = content.trim();
     if trimmed.is_empty() {
@@ -49,13 +52,25 @@ pub fn encode_qr_png_bytes(content: &str) -> ParseResult<Vec<u8>> {
 
 /// Decodes all QR code payloads found in an image byte buffer (PNG, JPEG, BMP, WebP)
 pub fn decode_qr_from_image_bytes(image_bytes: &[u8]) -> ParseResult<Vec<String>> {
-    let img = image::load_from_memory(image_bytes)
-        .map_err(|e| ParseError::QrCode(format!("failed to load image: {e}")))?;
-    let gray = img.to_luma8();
-    decode_qr_from_gray_image(gray)
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let img = image::load_from_memory(image_bytes)
+            .map_err(|e| ParseError::QrCode(format!("failed to load image: {e}")))?;
+        let gray = img.to_luma8();
+        decode_qr_from_gray_image(gray)
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = image_bytes;
+        Err(ParseError::QrCode(
+            "Image QR decoding is only bundled on desktop platforms; please paste a share link or subscription URL"
+                .to_string(),
+        ))
+    }
 }
 
 /// Decodes all QR code payloads found in an 8-bit grayscale image
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn decode_qr_from_gray_image(gray: GrayImage) -> ParseResult<Vec<String>> {
     let mut prepared = PreparedImage::prepare(gray);
     let grids = prepared.detect_grids();

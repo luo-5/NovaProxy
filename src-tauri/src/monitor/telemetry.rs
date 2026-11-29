@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
+#[cfg(test)]
 use ts_rs::TS;
 
 const MAX_START_SAMPLES: usize = 64;
@@ -12,60 +13,65 @@ const MAX_FAILOVER_SAMPLES: usize = 32;
 const MAX_CRASH_SAMPLES: usize = 32;
 const MAX_FRONTEND_ERRORS: usize = 64;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct CoreStartSample {
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub timestamp: i64,
     pub core: CoreType,
     pub upstream_core: Option<CoreType>,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub config_gen_ms: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub port_resolve_ms: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub spawn_ms: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub total_ms: u64,
     pub port_reassigned: bool,
     pub success: bool,
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct ProtocolLatencyStats {
     pub protocol: String,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub total: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub successes: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub timeouts: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub avg_ms: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub max_ms: u64,
     pub last_error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct FrontendErrorSample {
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub timestamp: i64,
     pub level: LogLevel,
     pub component: String,
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct CrashSample {
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub timestamp: i64,
     pub core: CoreType,
     pub exit_code: Option<i32>,
     pub reason: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum InsightSeverity {
     Info,
@@ -73,7 +79,8 @@ pub enum InsightSeverity {
     Critical,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct OptimizationInsight {
     pub code: String,
     pub severity: InsightSeverity,
@@ -84,30 +91,31 @@ pub struct OptimizationInsight {
     pub suggestion_en: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct TelemetrySummary {
     pub os: String,
     pub arch: String,
     pub log_dir: String,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub total_log_bytes: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub total_core_starts: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub avg_core_start_ms: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub max_core_start_ms: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub port_reassigned_count: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub failover_count: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub crash_count: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub network_change_count: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub subscription_refresh_count: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub subscription_fail_count: u64,
     pub recent_starts: Vec<CoreStartSample>,
     pub latency_by_protocol: Vec<ProtocolLatencyStats>,

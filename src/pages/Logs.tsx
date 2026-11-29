@@ -55,6 +55,7 @@ import { formatBytes } from "../lib/utils";
 import { useAppStore } from "../stores/appStore";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { MobileSheet } from "../components/MobileSheet";
+import { usePageVisibility } from "../hooks/usePageVisibility";
 
 const DEFAULT_MINIMAL_SINGBOX_CONFIG = JSON.stringify(
   {
@@ -131,8 +132,42 @@ export const Logs: React.FC = () => {
     return () => window.removeEventListener("resize", handleResize);
   }, []);
 
+  const isPageVisible = usePageVisibility();
+  const isPageVisibleRef = useRef<boolean>(isPageVisible);
+  isPageVisibleRef.current = isPageVisible;
+
   const logBottomRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const pendingLogsRef = useRef<CoreLogEntry[]>([]);
+  const seenSeqRef = useRef<Set<number>>(new Set());
+  const flushTimerRef = useRef<number | null>(null);
+
+  const flushPendingLogs = useCallback(() => {
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    if (pendingLogsRef.current.length === 0) return;
+    const batch = pendingLogsRef.current;
+    pendingLogsRef.current = [];
+    setLogs((prev) => {
+      const next = prev.length === 0 ? batch : [...prev, ...batch];
+      if (next.length > 1000) {
+        const trimmed = next.slice(next.length - 1000);
+        const kept = new Set<number>();
+        for (const item of trimmed) kept.add(item.seq);
+        seenSeqRef.current = kept;
+        return trimmed;
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (isPageVisible) {
+      flushPendingLogs();
+    }
+  }, [isPageVisible, flushPendingLogs]);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -190,7 +225,13 @@ export const Logs: React.FC = () => {
       .catch(() => {});
 
     coreLogs(undefined, 500)
-      .then((entries) => setLogs(entries))
+      .then((entries) => {
+        const seen = new Set<number>();
+        for (const item of entries) seen.add(item.seq);
+        seenSeqRef.current = seen;
+        pendingLogsRef.current = [];
+        setLogs(entries);
+      })
       .catch(() => {});
 
     getCoreDefaultConfig(7890)
@@ -205,13 +246,16 @@ export const Logs: React.FC = () => {
     let unlistenStatus: (() => void) | undefined;
 
     onCoreLog((entry) => {
-      setLogs((prev) => {
-        if (prev.some((existing) => existing.seq === entry.seq)) {
-          return prev;
-        }
-        const next = [...prev, entry];
-        return next.length > 1000 ? next.slice(next.length - 1000) : next;
-      });
+      if (seenSeqRef.current.has(entry.seq)) return;
+      seenSeqRef.current.add(entry.seq);
+      pendingLogsRef.current.push(entry);
+      if (pendingLogsRef.current.length > 1000) {
+        pendingLogsRef.current.splice(0, pendingLogsRef.current.length - 1000);
+      }
+      if (!isPageVisibleRef.current) return;
+      if (flushTimerRef.current === null) {
+        flushTimerRef.current = window.setTimeout(flushPendingLogs, 150);
+      }
     })
       .then((fn) => {
         unlistenLog = fn;
@@ -233,11 +277,15 @@ export const Logs: React.FC = () => {
     return () => {
       if (unlistenLog) unlistenLog();
       if (unlistenStatus) unlistenStatus();
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
     };
-  }, [refreshDiagnostics, setAppSettings, setIsConnected]);
+  }, [refreshDiagnostics, setAppSettings, setIsConnected, flushPendingLogs]);
 
   useEffect(() => {
     if (viewMode === "files" && selectedLogFile) {
@@ -248,10 +296,10 @@ export const Logs: React.FC = () => {
   }, [viewMode, selectedLogFile]);
 
   useEffect(() => {
-    if (autoScroll && viewMode === "live") {
-      logBottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (autoScroll && viewMode === "live" && isPageVisible) {
+      logBottomRef.current?.scrollIntoView({ behavior: "auto" });
     }
-  }, [logs, autoScroll, viewMode]);
+  }, [logs, autoScroll, viewMode, isPageVisible]);
 
   const handleStart = async () => {
     setBusy(true);
@@ -313,6 +361,8 @@ export const Logs: React.FC = () => {
   };
 
   const handleClearLogs = async () => {
+    pendingLogsRef.current = [];
+    seenSeqRef.current.clear();
     try {
       await coreClearLogs();
       setLogs([]);

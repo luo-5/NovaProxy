@@ -1,10 +1,12 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+#[cfg(test)]
 use ts_rs::TS;
 
 /// Supported proxy core engines
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub enum CoreType {
     #[serde(rename = "sing-box")]
     SingBox,
@@ -56,7 +58,8 @@ impl std::fmt::Display for CoreType {
 }
 
 /// Supported proxy protocols
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "lowercase")]
 pub enum ProtocolType {
     Shadowsocks,
@@ -121,7 +124,8 @@ impl std::fmt::Display for ProtocolType {
 }
 
 /// Transport layer kind for capability matching
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "lowercase")]
 pub enum TransportKind {
     Tcp,
@@ -135,7 +139,8 @@ pub enum TransportKind {
 }
 
 /// Transport layer configuration
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum TransportConfig {
     Tcp {
@@ -231,7 +236,8 @@ impl TransportConfig {
 }
 
 /// REALITY TLS configuration
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct RealityConfig {
     pub public_key: String,
     #[serde(default)]
@@ -241,7 +247,8 @@ pub struct RealityConfig {
 }
 
 /// TLS / REALITY security configuration
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct TlsConfig {
     pub enabled: bool,
     #[serde(default)]
@@ -260,7 +267,8 @@ pub struct TlsConfig {
     pub fragment: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct ShadowsocksConfig {
     pub method: String,
     pub password: String,
@@ -272,7 +280,8 @@ pub struct ShadowsocksConfig {
     pub uot: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct ShadowsocksRConfig {
     pub method: String,
     pub password: String,
@@ -284,7 +293,8 @@ pub struct ShadowsocksRConfig {
     pub obfs_param: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct VmessConfig {
     pub uuid: String,
     #[serde(default)]
@@ -303,7 +313,8 @@ fn default_vmess_security() -> String {
     "auto".to_string()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct VlessConfig {
     pub uuid: String,
     #[serde(default)]
@@ -318,12 +329,14 @@ fn default_vless_encryption() -> String {
     "none".to_string()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct TrojanConfig {
     pub password: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct HysteriaConfig {
     #[serde(default)]
     pub auth_str: Option<String>,
@@ -334,16 +347,17 @@ pub struct HysteriaConfig {
     #[serde(default)]
     pub obfs: Option<String>,
     #[serde(default)]
-    #[ts(type = "number | null")]
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub recv_window_conn: Option<u64>,
     #[serde(default)]
-    #[ts(type = "number | null")]
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub recv_window: Option<u64>,
     #[serde(default)]
     pub disable_mtu_discovery: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct Hysteria2Config {
     pub password: String,
     #[serde(default)]
@@ -360,7 +374,8 @@ pub struct Hysteria2Config {
     pub hop_interval: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct TuicConfig {
     pub uuid: String,
     pub password: String,
@@ -374,7 +389,8 @@ pub struct TuicConfig {
     pub heartbeat: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct WireGuardConfig {
     pub private_key: String,
     pub public_key: String,
@@ -389,7 +405,8 @@ pub struct WireGuardConfig {
     pub workers: Option<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct AnyTlsConfig {
     pub password: String,
     #[serde(default)]
@@ -400,7 +417,8 @@ pub struct AnyTlsConfig {
     pub min_idle_session: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct ShadowTlsConfig {
     #[serde(default = "default_shadowtls_version")]
     pub version: u8,
@@ -417,7 +435,8 @@ fn default_shadowtls_version() -> u8 {
     3
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct NaiveConfig {
     pub username: String,
     pub password: String,
@@ -429,7 +448,8 @@ pub struct NaiveConfig {
     pub quic: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct SnellConfig {
     pub psk: String,
     #[serde(default = "default_snell_version")]
@@ -444,7 +464,8 @@ fn default_snell_version() -> u8 {
     4
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct MieruConfig {
     pub username: String,
     pub password: String,
@@ -460,7 +481,8 @@ fn default_mieru_transport() -> String {
     "TCP".to_string()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct SshConfig {
     pub user: String,
     #[serde(default)]
@@ -477,7 +499,8 @@ pub struct SshConfig {
     pub client_version: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct Socks5Config {
     #[serde(default)]
     pub username: Option<String>,
@@ -491,7 +514,8 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct HttpConfig {
     #[serde(default)]
     pub username: Option<String>,
@@ -501,7 +525,8 @@ pub struct HttpConfig {
     pub headers: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct AmneziaWgConfig {
     pub private_key: String,
     pub public_key: String,
@@ -532,7 +557,8 @@ pub struct AmneziaWgConfig {
     pub h4: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct TrustTunnelConfig {
     pub username: String,
     pub password: String,
@@ -542,7 +568,8 @@ pub struct TrustTunnelConfig {
     pub health_check: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct MasqueConfig {
     pub private_key: String,
     pub public_key: String,
@@ -553,7 +580,8 @@ pub struct MasqueConfig {
     pub congestion_control: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct TailscaleConfig {
     #[serde(default)]
     pub auth_key: Option<String>,
@@ -567,7 +595,8 @@ pub struct TailscaleConfig {
     pub accept_routes: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct TorConfig {
     #[serde(default)]
     pub executable_path: Option<String>,
@@ -577,7 +606,8 @@ pub struct TorConfig {
     pub torrc: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct SudokuConfig {
     pub key: String,
     #[serde(default)]
@@ -591,7 +621,8 @@ pub struct SudokuConfig {
 }
 
 /// Stream multiplexing (smux / yamux / h2mux) settings shared by all outbound protocols
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct MultiplexConfig {
     pub enabled: bool,
     #[serde(default = "default_mux_protocol")]
@@ -613,7 +644,8 @@ fn default_mux_protocol() -> String {
 }
 
 /// Protocol-specific settings payload
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum ProtocolConfig {
     Shadowsocks(ShadowsocksConfig),
@@ -695,7 +727,8 @@ impl ProtocolConfig {
 }
 
 /// Unified intermediate proxy node representation
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct ProxyNode {
     pub id: String,
     pub name: String,
@@ -712,7 +745,7 @@ pub struct ProxyNode {
     #[serde(default)]
     pub group_id: Option<String>,
     #[serde(default)]
-    #[ts(type = "number | null")]
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub latency: Option<i64>,
     #[serde(default)]
     pub dialer_proxy: Option<String>,

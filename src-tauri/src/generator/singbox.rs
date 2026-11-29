@@ -863,7 +863,17 @@ fn compile_singbox_tls_opts(tls: &TlsConfig, allow_utls: bool) -> Value {
     }
 
     if allow_utls {
-        if let Some(fp) = &tls.fingerprint {
+        let explicit_fp = tls
+            .fingerprint
+            .as_deref()
+            .map(str::trim)
+            .filter(|fp| !fp.is_empty());
+        let effective_fp = explicit_fp.or(if tls.reality.is_some() {
+            Some("chrome")
+        } else {
+            None
+        });
+        if let Some(fp) = effective_fp {
             obj["utls"] = json!({
                 "enabled": true,
                 "fingerprint": fp

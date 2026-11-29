@@ -1,14 +1,17 @@
 use crate::core::process::{configure_command_no_window, ensure_executable};
 use crate::model::CoreType;
 use flate2::read::GzDecoder;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::process::Command;
+#[cfg(test)]
 use ts_rs::TS;
 
 #[derive(Debug, Error)]
@@ -37,7 +40,8 @@ pub enum UpdaterError {
     VerificationFailedRolledBack { core: CoreType, reason: String },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct CoreLockEntry {
     pub version: String,
     pub sha256: String,
@@ -46,7 +50,8 @@ pub struct CoreLockEntry {
 
 pub type CoresLockMap = BTreeMap<String, CoreLockEntry>;
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct CoreUpdateCheckResult {
     pub core: CoreType,
     pub current_version: Option<String>,
@@ -56,7 +61,8 @@ pub struct CoreUpdateCheckResult {
     pub asset_name: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct CoreUpdateResult {
     pub core: CoreType,
     pub previous_version: Option<String>,
@@ -64,7 +70,8 @@ pub struct CoreUpdateResult {
     pub sha256: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct CoreBinaryStatus {
     pub core: CoreType,
     pub installed: bool,
@@ -77,7 +84,8 @@ pub struct CoreBinaryStatus {
     pub binary_path: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct AppReleaseCheckResult {
     pub current_version: String,
     pub latest_version: String,
@@ -86,7 +94,8 @@ pub struct AppReleaseCheckResult {
     pub published_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct ComponentsHealth {
     pub cores: Vec<CoreBinaryStatus>,
     pub wintun: crate::system::WintunStatus,
@@ -139,6 +148,80 @@ pub fn compute_file_sha256(path: &Path) -> Result<String, UpdaterError> {
         hasher.update(&buf[..n]);
     }
     Ok(hex::encode_upper(hasher.finalize()))
+}
+
+/// Cached version output keyed by `(canonical_path, file_len, modified_secs)` to avoid
+/// repeatedly spawning 3 Go binaries on every Dashboard mount.
+type VersionCacheMap = HashMap<PathBuf, (u64, u64, String)>;
+static VERSION_PROBE_CACHE: OnceLock<Mutex<VersionCacheMap>> = OnceLock::new();
+
+fn version_cache() -> &'static Mutex<VersionCacheMap> {
+    VERSION_PROBE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn binary_cache_key(path: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Some((meta.len(), mtime))
+}
+
+/// Cached variant of `verify_core_binary_exec` for fast status/health probes.
+pub async fn verify_core_binary_exec_cached(
+    core: CoreType,
+    binary_path: &Path,
+) -> Result<String, String> {
+    if let Some((len, mtime)) = binary_cache_key(binary_path) {
+        if let Some((c_len, c_mtime, c_ver)) = version_cache().lock().get(binary_path) {
+            if *c_len == len && *c_mtime == mtime {
+                return Ok(c_ver.clone());
+            }
+        }
+        let ver = verify_core_binary_exec(core, binary_path).await?;
+        version_cache()
+            .lock()
+            .insert(binary_path.to_path_buf(), (len, mtime, ver.clone()));
+        return Ok(ver);
+    }
+    verify_core_binary_exec(core, binary_path).await
+}
+
+/// Parses an official release checksum file (`.dgst` for Xray, `SHA256SUMS` / `checksums.txt` for sing-box/mihomo)
+/// and extracts the expected 64-char hex SHA-256 digest for `asset_name`.
+pub fn parse_release_checksum_for_asset(text: &str, asset_name: &str) -> Option<String> {
+    let target = asset_name.trim().to_ascii_lowercase();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Xray `.dgst` format: `SHA2-256= <64-hex>` or `SHA256= <64-hex>`
+        if let Some((lhs, rhs)) = trimmed.split_once('=') {
+            let key = lhs.trim().to_ascii_uppercase();
+            if key == "SHA2-256" || key == "SHA256" {
+                let candidate = rhs.trim();
+                if candidate.len() == 64 && candidate.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return Some(candidate.to_ascii_uppercase());
+                }
+            }
+        }
+        // Standard sha256sum format: `<64-hex>  <filename>`
+        let mut parts = trimmed.split_whitespace();
+        if let (Some(hash), Some(fname)) = (parts.next(), parts.next()) {
+            let cleaned_fname = fname.trim_start_matches('*').to_ascii_lowercase();
+            if hash.len() == 64
+                && hash.chars().all(|c| c.is_ascii_hexdigit())
+                && (cleaned_fname == target || cleaned_fname.ends_with(&format!("/{target}")))
+            {
+                return Some(hash.to_ascii_uppercase());
+            }
+        }
+    }
+    None
 }
 
 /// Verifies that a core binary executes its version flag (`version` / `-v`) and returns the version output
@@ -403,23 +486,21 @@ pub fn extract_semver_token(raw: &str) -> Option<String> {
 }
 
 /// Summarizes component readiness across installed core binaries and OS TUN prerequisites.
+/// `sing-box` is the sole mandatory primary core across all platforms (`mihomo` and `xray`
+/// are optional / on-demand cores so lean packages stay small without raising false missing-core alarms).
 pub fn summarize_components_health(
     cores: Vec<CoreBinaryStatus>,
     wintun: crate::system::WintunStatus,
     os: &str,
-    arch: &str,
+    _arch: &str,
 ) -> ComponentsHealth {
     let mut missing_components = Vec::new();
-    let is_android_arm32 =
-        os == "android" && (arch == "arm" || arch == "armv7" || arch == "armeabi-v7a");
 
-    for status in &cores {
-        if !status.installed {
-            if is_android_arm32 && status.core == CoreType::Xray {
-                continue;
-            }
-            missing_components.push(status.core.as_str().to_string());
-        }
+    let singbox_installed = cores
+        .iter()
+        .any(|s| s.core == CoreType::SingBox && s.installed);
+    if !singbox_installed {
+        missing_components.push(CoreType::SingBox.as_str().to_string());
     }
 
     if os == "windows" && !wintun.wintun_present {
@@ -649,47 +730,59 @@ impl CoreUpdater {
     }
 
     /// Queries actual executable versions on disk alongside `cores.lock.json` metadata.
+    /// Probes all 3 cores concurrently using the metadata-keyed version cache so Dashboard
+    /// cold start avoids spawning sequential Go subprocesses.
     pub async fn get_installed_statuses(&self) -> Vec<CoreBinaryStatus> {
         let lock_map = self.read_lock_file();
-        let mut statuses = Vec::with_capacity(3);
-        for core in [CoreType::SingBox, CoreType::Mihomo, CoreType::Xray] {
+
+        let probe_one = |core: CoreType| {
             let user_bin = self.cores_dir.join(core.binary_name());
-            let (bin_opt, source) = if user_bin.exists() {
-                (Some(user_bin), Some("user".to_string()))
-            } else if let Some(bundled_dir) = &self.bundled_cores_dir {
-                let bundled_bin = bundled_dir.join(core.binary_name());
-                if bundled_bin.exists() {
-                    (Some(bundled_bin), Some("bundled".to_string()))
+            let bundled_bin = self
+                .bundled_cores_dir
+                .as_ref()
+                .map(|d| d.join(core.binary_name()));
+            let lock_entry = lock_map.get(core.as_str()).cloned();
+            async move {
+                let (bin_opt, source) = if user_bin.exists() {
+                    (Some(user_bin), Some("user".to_string()))
+                } else if let Some(b) = bundled_bin.filter(|p| p.exists()) {
+                    (Some(b), Some("bundled".to_string()))
                 } else {
                     (None, None)
-                }
-            } else {
-                (None, None)
-            };
+                };
 
-            let installed = bin_opt.is_some();
-            let binary_path = bin_opt.as_ref().map(|p| p.to_string_lossy().to_string());
-            let installed_version = if let Some(bin) = &bin_opt {
-                verify_core_binary_exec(core, bin).await.ok()
-            } else {
-                None
-            };
-            let lock_entry = lock_map.get(core.as_str());
-            statuses.push(CoreBinaryStatus {
-                core,
-                installed,
-                installed_version,
-                lock_version: lock_entry.map(|e| e.version.clone()),
-                sha256: lock_entry.map(|e| e.sha256.clone()),
-                source,
-                binary_path,
-            });
-        }
-        statuses
+                let installed = bin_opt.is_some();
+                let binary_path = bin_opt.as_ref().map(|p| p.to_string_lossy().to_string());
+                let installed_version = if let Some(bin) = &bin_opt {
+                    verify_core_binary_exec_cached(core, bin).await.ok()
+                } else {
+                    None
+                };
+
+                CoreBinaryStatus {
+                    core,
+                    installed,
+                    installed_version,
+                    lock_version: lock_entry.as_ref().map(|e| e.version.clone()),
+                    sha256: lock_entry.as_ref().map(|e| e.sha256.clone()),
+                    source,
+                    binary_path,
+                }
+            }
+        };
+
+        let (sb, mi, xr) = tokio::join!(
+            probe_one(CoreType::SingBox),
+            probe_one(CoreType::Mihomo),
+            probe_one(CoreType::Xray)
+        );
+        vec![sb, mi, xr]
     }
 
     /// Downloads & extracts a candidate binary update to temp staging BEFORE stopping the live core
     /// (allowing the download itself to traverse the currently running local proxy).
+    /// When the upstream GitHub Release publishes an official checksum asset (`.dgst` / `SHA256SUMS`),
+    /// the downloaded archive is strictly verified against that SHA-256 digest before extraction.
     pub async fn download_core_candidate(
         &self,
         core: CoreType,
@@ -706,21 +799,89 @@ impl CoreUpdater {
 
         #[cfg(not(target_os = "android"))]
         {
-            let check = self.check_for_update(core, proxy_url).await?;
             let client = build_http_client(proxy_url)?;
-
-            let bytes = client
-                .get(&check.download_url)
+            let api_url = format!(
+                "https://api.github.com/repos/{}/releases/latest",
+                github_repo_for_core(core)
+            );
+            let release: GithubRelease = client
+                .get(&api_url)
                 .send()
                 .await?
                 .error_for_status()?
-                .bytes()
+                .json()
                 .await?;
+
+            let asset = select_platform_asset(core, &release.assets).ok_or_else(|| {
+                UpdaterError::AssetNotFound {
+                    core,
+                    tag: release.tag_name.clone(),
+                }
+            })?;
+
+            // Look up official checksum sidecar in the same GitHub Release (e.g. Xray `.dgst`, `checksums.txt`, `sha256sums`)
+            let dgst_exact = format!("{}.dgst", asset.name);
+            let checksum_asset = release.assets.iter().find(|a| {
+                a.name.eq_ignore_ascii_case(&dgst_exact)
+                    || a.name.to_ascii_lowercase().contains("sha256")
+                    || a.name.to_ascii_lowercase().contains("checksum")
+            });
+
+            let expected_archive_sha256 = if let Some(cs_asset) = checksum_asset {
+                match client.get(&cs_asset.browser_download_url).send().await {
+                    Ok(resp) if resp.status().is_success() => resp
+                        .text()
+                        .await
+                        .ok()
+                        .and_then(|txt| parse_release_checksum_for_asset(&txt, &asset.name)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+
+            // Download official asset first; if direct GitHub fails and we have an official SHA-256 digest,
+            // fall back safely to mirror because integrity is cryptographically pinned by SHA-256.
+            let download_bytes = match client
+                .get(&asset.browser_download_url)
+                .send()
+                .await
+                .and_then(|r| r.error_for_status())
+            {
+                Ok(resp) => resp.bytes().await?,
+                Err(primary_err) => {
+                    if expected_archive_sha256.is_some() {
+                        let mirror_url =
+                            format!("https://ghfast.top/{}", asset.browser_download_url);
+                        client
+                            .get(&mirror_url)
+                            .send()
+                            .await
+                            .map_err(|_| primary_err)?
+                            .error_for_status()?
+                            .bytes()
+                            .await?
+                    } else {
+                        return Err(UpdaterError::Http(primary_err));
+                    }
+                }
+            };
 
             let temp_dir = std::env::temp_dir().join("novaproxy_updater");
             std::fs::create_dir_all(&temp_dir)?;
-            let archive_path = temp_dir.join(&check.asset_name);
-            std::fs::write(&archive_path, &bytes)?;
+            let archive_path = temp_dir.join(&asset.name);
+            std::fs::write(&archive_path, &download_bytes)?;
+
+            if let Some(expected_hex) = expected_archive_sha256 {
+                let actual_hex = compute_file_sha256(&archive_path)?;
+                if !actual_hex.eq_ignore_ascii_case(&expected_hex) {
+                    let _ = std::fs::remove_file(&archive_path);
+                    return Err(UpdaterError::ChecksumMismatch {
+                        expected: expected_hex,
+                        actual: actual_hex,
+                    });
+                }
+            }
 
             let ext_suffix = if cfg!(target_os = "windows") {
                 ".exe"
@@ -732,6 +893,23 @@ impl CoreUpdater {
             extract_binary_from_archive(&archive_path, core, &candidate_path)?;
             ensure_executable(&candidate_path);
             let _ = std::fs::remove_file(&archive_path);
+
+            let lock_map = self.read_lock_file();
+            let current_version = lock_map.get(core.as_str()).map(|e| e.version.clone());
+            let has_update = match &current_version {
+                Some(curr) => {
+                    normalize_version_tag(curr) != normalize_version_tag(&release.tag_name)
+                }
+                None => true,
+            };
+            let check = CoreUpdateCheckResult {
+                core,
+                current_version,
+                latest_version: release.tag_name,
+                has_update,
+                download_url: asset.browser_download_url.clone(),
+                asset_name: asset.name.clone(),
+            };
             Ok((check, candidate_path))
         }
     }
@@ -1046,10 +1224,11 @@ mod tests {
             message: String::new(),
         };
 
+        // On lean Windows installs, missing optional xray does NOT fail readiness; missing wintun.dll does.
         let win_health = summarize_components_health(
             vec![
                 make_core(CoreType::SingBox, true),
-                make_core(CoreType::Mihomo, true),
+                make_core(CoreType::Mihomo, false),
                 make_core(CoreType::Xray, false),
             ],
             make_wintun(false),
@@ -1057,12 +1236,25 @@ mod tests {
             "x86_64",
         );
         assert!(!win_health.all_ready);
-        assert_eq!(win_health.missing_components, vec!["xray", "wintun.dll"]);
+        assert_eq!(win_health.missing_components, vec!["wintun.dll"]);
+
+        let win_lean_ready = summarize_components_health(
+            vec![
+                make_core(CoreType::SingBox, true),
+                make_core(CoreType::Mihomo, false),
+                make_core(CoreType::Xray, false),
+            ],
+            make_wintun(true),
+            "windows",
+            "x86_64",
+        );
+        assert!(win_lean_ready.all_ready);
+        assert!(win_lean_ready.missing_components.is_empty());
 
         let android_arm_health = summarize_components_health(
             vec![
                 make_core(CoreType::SingBox, true),
-                make_core(CoreType::Mihomo, true),
+                make_core(CoreType::Mihomo, false),
                 make_core(CoreType::Xray, false),
             ],
             make_wintun(false),
@@ -1072,17 +1264,33 @@ mod tests {
         assert!(android_arm_health.all_ready);
         assert!(android_arm_health.missing_components.is_empty());
 
-        let linux_health = summarize_components_health(
+        let missing_primary = summarize_components_health(
             vec![
-                make_core(CoreType::SingBox, true),
+                make_core(CoreType::SingBox, false),
                 make_core(CoreType::Mihomo, true),
                 make_core(CoreType::Xray, true),
             ],
             make_wintun(false),
             "linux",
-            "x86_64",
+            "aarch64",
         );
-        assert!(linux_health.all_ready);
-        assert!(linux_health.missing_components.is_empty());
+        assert!(!missing_primary.all_ready);
+        assert_eq!(missing_primary.missing_components, vec!["sing-box"]);
+    }
+
+    #[test]
+    fn test_parse_release_checksum_for_asset() {
+        let dgst = "MD5= 0000\nSHA1= 1111\nSHA2-256= aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899\n";
+        assert_eq!(
+            parse_release_checksum_for_asset(dgst, "Xray-windows-64.zip"),
+            Some("AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899".to_string())
+        );
+
+        let sums = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  sing-box-1.14.4-linux-arm64.tar.gz\n";
+        assert_eq!(
+            parse_release_checksum_for_asset(sums, "sing-box-1.14.4-linux-arm64.tar.gz"),
+            Some("0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF".to_string())
+        );
+        assert_eq!(parse_release_checksum_for_asset(sums, "other.tar.gz"), None);
     }
 }

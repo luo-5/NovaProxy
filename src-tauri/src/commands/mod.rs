@@ -191,6 +191,124 @@ fn stop_android_vpn_if_active(app: &AppHandle) {
     let _ = app;
 }
 
+/// On desktop platforms (Windows/Linux/macOS), if a lean install lacks an optional secondary core
+/// (`xray` or `mihomo`) required by the selected node/protocol, automatically downloads and
+/// SHA-256 verifies it on demand before launching the core.
+/// Android is strictly W^X (nativeLibraryDir only) so this is a no-op there.
+async fn ensure_required_cores_installed(
+    state: &AppState,
+    req: &CoreStartRequest,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = (state, req);
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut needed: Vec<CoreType> = Vec::with_capacity(2);
+        if let Some(primary) = req.core_type {
+            needed.push(primary);
+        }
+        if let Some(upstream) = req.upstream_core_type {
+            if !needed.contains(&upstream) {
+                needed.push(upstream);
+            }
+        }
+
+        for core in needed {
+            if state.core_manager.binary_path(core).exists() {
+                continue;
+            }
+            tracing::info!(
+                "Optional core '{}' not installed locally; downloading on demand with SHA-256 verification...",
+                core
+            );
+            let updater = build_core_updater(state);
+            let proxy_url = resolve_updater_proxy_url(state, None);
+            updater
+                .update_core(core, proxy_url.as_deref(), None)
+                .await
+                .map_err(|e| {
+                    format!(
+                        "Required core '{}' is not installed and automatic download failed: {}. You can install it manually in Settings -> Core Updates.",
+                        core, e
+                    )
+                })?;
+        }
+        Ok(())
+    }
+}
+
+async fn plan_core_request_with_auto_download(
+    state: &AppState,
+    explicit_core: Option<CoreType>,
+    mixed_port: Option<u16>,
+    allow_lan: Option<bool>,
+    auto_port_fallback: Option<bool>,
+    active_node_id: Option<&str>,
+) -> Result<CoreStartRequest, String> {
+    let app_settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
+    let nodes = state.db.list_nodes().map_err(|e| e.to_string())?;
+    let groups = state.db.list_groups().map_err(|e| e.to_string())?;
+    let dns = state.db.get_dns_settings().map_err(|e| e.to_string())?;
+    let mut routing = state.db.get_routing_settings().map_err(|e| e.to_string())?;
+    routing.mode = app_settings.routing_mode;
+
+    match state.core_manager.plan_start_request(
+        explicit_core,
+        mixed_port,
+        allow_lan,
+        auto_port_fallback,
+        &nodes,
+        &groups,
+        &app_settings,
+        &dns,
+        &routing,
+        active_node_id,
+    ) {
+        Ok(req) => Ok(req),
+        #[cfg(not(target_os = "android"))]
+        Err(crate::core::ManagerError::Capability(
+            crate::core::CapabilityError::NoAvailableCore { supported, .. },
+        )) if !supported.is_empty() => {
+            let needed = supported[0];
+            tracing::info!(
+                "Active node requires optional core '{}'; downloading on demand with SHA-256 check...",
+                needed
+            );
+            let updater = build_core_updater(state);
+            let proxy_url = resolve_updater_proxy_url(state, None);
+            updater
+                .update_core(needed, proxy_url.as_deref(), None)
+                .await
+                .map_err(|e| {
+                    format!(
+                        "Selected node requires '{}' which is not installed and automatic download failed: {}",
+                        needed, e
+                    )
+                })?;
+            state
+                .core_manager
+                .plan_start_request(
+                    explicit_core,
+                    mixed_port,
+                    allow_lan,
+                    auto_port_fallback,
+                    &nodes,
+                    &groups,
+                    &app_settings,
+                    &dns,
+                    &routing,
+                    active_node_id,
+                )
+                .map_err(|e| e.to_string())
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 #[tauri::command]
 pub async fn core_start(
     app: AppHandle,
@@ -199,15 +317,17 @@ pub async fn core_start(
 ) -> Result<CoreStatusInfo, String> {
     let mut req = request.unwrap_or_default();
     if req.config_json.is_none() {
-        req = plan_core_request_from_db(
+        req = plan_core_request_with_auto_download(
             &state,
             req.core_type,
             req.mixed_port,
             req.allow_lan,
             req.auto_port_fallback,
             None,
-        )?;
+        )
+        .await?;
     }
+    ensure_required_cores_installed(&state, &req).await?;
     let status = state
         .core_manager
         .start(req)
@@ -248,15 +368,17 @@ pub async fn core_restart(
     stop_android_vpn_if_active(&app);
     let mut req = request.unwrap_or_default();
     if req.config_json.is_none() {
-        req = plan_core_request_from_db(
+        req = plan_core_request_with_auto_download(
             &state,
             req.core_type,
             req.mixed_port,
             req.allow_lan,
             req.auto_port_fallback,
             None,
-        )?;
+        )
+        .await?;
     }
+    ensure_required_cores_installed(&state, &req).await?;
     let status = state
         .core_manager
         .restart(req)

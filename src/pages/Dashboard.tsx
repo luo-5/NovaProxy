@@ -55,9 +55,11 @@ import { formatSpeed, formatLatency, getProtocolBadge } from "../lib/utils";
 import { SpeedChart } from "../components/SpeedChart";
 import { QuickNodeSheet } from "../components/QuickNodeSheet";
 import { MobileSheet } from "../components/MobileSheet";
+import { usePageVisibility } from "../hooks/usePageVisibility";
 
 export const Dashboard: React.FC = () => {
   const { t } = useTranslation();
+  const isPageVisible = usePageVisibility();
   const {
     isConnected,
     setIsConnected,
@@ -211,26 +213,44 @@ export const Dashboard: React.FC = () => {
     };
   }, [setAppSettings, setIsConnected, setRoutingMode, setActiveNode, setSystemProxy, setTunMode, platformInfo?.os]);
 
-  // Periodic traffic sampling
+  // Periodic traffic sampling (automatically pauses when app is backgrounded or hidden to tray)
   useEffect(() => {
     if (!isConnected) {
       setCurrentSpeed({ up: 0, down: 0 });
       return;
     }
+    if (!isPageVisible) {
+      return;
+    }
 
-    const timer = setInterval(() => {
+    let cancelled = false;
+    let inFlight = false;
+
+    const sampleTraffic = () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
       getCoreTraffic()
         .then((data) => {
+          if (cancelled) return;
           const up = data.up || 0;
           const down = data.down || 0;
           setCurrentSpeed({ up, down });
           addTrafficPoint(up, down);
         })
-        .catch(() => {});
-    }, 1000);
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
+    };
 
-    return () => clearInterval(timer);
-  }, [isConnected, addTrafficPoint]);
+    sampleTraffic();
+    const timer = setInterval(sampleTraffic, 1000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [isConnected, isPageVisible, addTrafficPoint]);
 
   const isAndroid = platformInfo?.os === "android";
   const isWindows = !platformInfo || platformInfo.os === "windows";

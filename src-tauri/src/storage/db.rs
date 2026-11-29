@@ -67,7 +67,7 @@ impl Database {
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
-        db.initialize()?;
+        db.initialize(true)?;
         Ok(db)
     }
 
@@ -77,16 +77,28 @@ impl Database {
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
-        db.initialize()?;
+        db.initialize(false)?;
         Ok(db)
     }
 
-    fn initialize(&self) -> StorageResult<()> {
+    fn initialize(&self, persistent: bool) -> StorageResult<()> {
         let mut conn = self.conn.lock();
-        conn.execute_batch(
-            "PRAGMA foreign_keys = ON;
-             PRAGMA busy_timeout = 5000;",
-        )?;
+        if persistent {
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA synchronous = NORMAL;
+                 PRAGMA temp_store = MEMORY;
+                 PRAGMA cache_size = -4000;
+                 PRAGMA foreign_keys = ON;
+                 PRAGMA busy_timeout = 5000;",
+            )?;
+        } else {
+            conn.execute_batch(
+                "PRAGMA temp_store = MEMORY;
+                 PRAGMA foreign_keys = ON;
+                 PRAGMA busy_timeout = 5000;",
+            )?;
+        }
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -116,6 +128,11 @@ impl Database {
                 tx.commit()?;
             }
         }
+
+        // Composite covering index accelerates ordered node listing on large subscriptions
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_nodes_sort_created ON nodes(sort_order ASC, created_at ASC);",
+        )?;
 
         Ok(())
     }

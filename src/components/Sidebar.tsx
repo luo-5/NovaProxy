@@ -253,7 +253,9 @@ export const Sidebar: React.FC = () => {
             <div className="flex items-center gap-2">
               <span
                 className={`w-2 h-2 rounded-full ${
-                  isConnected ? "bg-emerald-500 animate-pulse" : "bg-zinc-500"
+                  isConnected
+                    ? "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.75)]"
+                    : "bg-zinc-500"
                 }`}
               />
               <span className="text-muted-foreground font-medium">
@@ -271,7 +273,7 @@ export const Sidebar: React.FC = () => {
       </aside>
 
       {/* Mobile Compact Top App Bar (56px Material 3 rhythm, v2rayNG contextual actions slot) */}
-      <header className="md:hidden h-14 flex items-center justify-between gap-2 px-3 border-b border-border bg-card/95 backdrop-blur-md shrink-0 select-none z-30">
+      <header className="md:hidden h-14 flex items-center justify-between gap-2 px-3 border-b border-border bg-card shrink-0 select-none z-30">
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
@@ -311,7 +313,9 @@ export const Sidebar: React.FC = () => {
           >
             <span
               className={`w-2 h-2 rounded-full ${
-                isConnected ? "bg-emerald-500 animate-pulse" : "bg-zinc-500"
+                isConnected
+                  ? "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.75)]"
+                  : "bg-zinc-500"
               }`}
             />
             {currentTab === "dashboard" && (
@@ -425,7 +429,9 @@ export const Sidebar: React.FC = () => {
                   <div className="flex items-center gap-2 min-w-0">
                     <span
                       className={`w-2 h-2 rounded-full shrink-0 ${
-                        isConnected ? "bg-emerald-500 animate-pulse" : "bg-zinc-500"
+                        isConnected
+                          ? "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.75)]"
+                          : "bg-zinc-500"
                       }`}
                     />
                     <span className="text-muted-foreground font-medium truncate">

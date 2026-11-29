@@ -18,6 +18,7 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(test)]
 use ts_rs::TS;
 use url::Url;
 
@@ -36,7 +37,8 @@ pub struct DeepLinkAction {
     pub name: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct UrlSchemeStatus {
     pub novaproxy_registered: bool,
     pub clash_registered_to_us: bool,

@@ -501,6 +501,34 @@ pub async fn check_core_config(
     }
 }
 
+/// Returns the default Go runtime memory tuning (`GOMEMLIMIT`, `GOGC`) for proxy cores.
+/// Tighter soft limits on mobile prevent Android LMK kills and trim steady-state RSS
+/// without throttling throughput (Go GC only runs more proactively as heap nears soft limit).
+pub fn default_go_memory_tuning(is_upstream: bool) -> (&'static str, &'static str) {
+    if cfg!(target_os = "android") {
+        if is_upstream {
+            ("32MiB", "40")
+        } else {
+            ("48MiB", "50")
+        }
+    } else if is_upstream {
+        ("64MiB", "50")
+    } else {
+        ("128MiB", "75")
+    }
+}
+
+/// Injects `GOMEMLIMIT` and `GOGC` into a Go core subprocess unless explicitly overridden by the host env.
+pub fn apply_go_runtime_memory_limits(cmd: &mut Command, is_upstream: bool) {
+    let (mem_limit, gogc) = default_go_memory_tuning(is_upstream);
+    if std::env::var_os("GOMEMLIMIT").is_none() {
+        cmd.env("GOMEMLIMIT", mem_limit);
+    }
+    if std::env::var_os("GOGC").is_none() {
+        cmd.env("GOGC", gogc);
+    }
+}
+
 /// Builds the runtime `tokio::process::Command` to start the specified core
 pub fn build_core_run_command(
     core: CoreType,
@@ -508,9 +536,21 @@ pub fn build_core_run_command(
     config_path: &Path,
     work_dir: &Path,
 ) -> Command {
+    build_core_run_command_with_role(core, binary_path, config_path, work_dir, false)
+}
+
+/// Builds the runtime `tokio::process::Command` with role-aware Go memory tuning (`is_upstream` for chained relay cores).
+pub fn build_core_run_command_with_role(
+    core: CoreType,
+    binary_path: &Path,
+    config_path: &Path,
+    work_dir: &Path,
+    is_upstream: bool,
+) -> Command {
     ensure_executable(binary_path);
     let mut cmd = Command::new(binary_path);
     configure_command_no_window(&mut cmd);
+    apply_go_runtime_memory_limits(&mut cmd, is_upstream);
     cmd.current_dir(work_dir);
     cmd.kill_on_drop(true);
     cmd.stdout(std::process::Stdio::piped());

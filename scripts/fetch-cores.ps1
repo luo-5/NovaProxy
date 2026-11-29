@@ -5,6 +5,8 @@ param(
     [string]$Platform = "windows",
     [ValidateSet("amd64", "arm64", "arm")]
     [string]$Arch = "amd64",
+    [ValidateSet("lite", "full")]
+    [string]$CoreMode = "lite",
     [string]$TargetDir,
     [string]$LockFile
 )
@@ -93,7 +95,10 @@ function Get-OutputBinaryName {
     return $BaseName
 }
 
-Write-Host "=== Fetching NovaProxy Core Binaries ($Platform/$Arch -> $TargetDir) ===" -ForegroundColor Cyan
+Write-Host "=== Fetching NovaProxy Core Binaries ($Platform/$Arch, mode=$CoreMode -> $TargetDir) ===" -ForegroundColor Cyan
+
+$includeMihomo = ($CoreMode -eq "full")
+$includeXray = ($CoreMode -eq "full") -or ($Platform -eq "android")
 
 # 1. sing-box
 Write-Host "[1/3] Processing sing-box..." -ForegroundColor Yellow
@@ -131,7 +136,8 @@ if (($Platform -eq "windows") -and ($Arch -eq "amd64")) {
     }
 }
 
-# 2. mihomo
+# 2. mihomo (bundled in full mode; optional on-demand download on desktop lite installs)
+if ($includeMihomo) {
 Write-Host "[2/3] Processing mihomo..." -ForegroundColor Yellow
 $mihomoRelease = Get-LatestGitHubRelease -Repo "MetaCubeX/mihomo"
 $miPatterns = switch ("$Platform`:$Arch") {
@@ -175,8 +181,12 @@ if (($Platform -eq "windows") -and ($Arch -eq "amd64")) {
         url     = $miAsset.browser_download_url
     }
 }
+} else {
+    Write-Host "[2/3] Skipping mihomo in lite mode (desktop supports on-demand SHA-256 download)." -ForegroundColor DarkGray
+}
 
-# 3. Xray-core
+# 3. Xray-core (bundled on Android for W^X + REALITY/XHTTP; on-demand on desktop lite)
+if ($includeXray) {
 Write-Host "[3/3] Processing Xray-core..." -ForegroundColor Yellow
 $xrayRelease = Get-LatestGitHubRelease -Repo "XTLS/Xray-core"
 $xrExact = switch ("$Platform`:$Arch") {
@@ -219,6 +229,9 @@ if (-not $xrAsset) {
             url     = $xrAsset.browser_download_url
         }
     }
+}
+} else {
+    Write-Host "[3/3] Skipping Xray-core in desktop lite mode (auto-downloads with SHA-256 verification on demand)." -ForegroundColor DarkGray
 }
 
 if ($Platform -eq "windows") {

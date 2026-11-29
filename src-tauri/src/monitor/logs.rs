@@ -11,6 +11,7 @@ use std::sync::Arc;
 use tracing::field::{Field, Visit};
 use tracing::Subscriber;
 use tracing_subscriber::layer::{Context, Layer};
+#[cfg(test)]
 use ts_rs::TS;
 
 pub const DEFAULT_LOG_RING_CAPACITY: usize = 2000;
@@ -36,7 +37,8 @@ pub fn is_verbose_logging() -> bool {
 }
 
 /// Origin stream of a log line
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "lowercase")]
 pub enum LogStream {
     Stdout,
@@ -47,11 +49,12 @@ pub enum LogStream {
 }
 
 /// Structured log entry stored in the ring buffer, written to disk, and emitted over Tauri IPC
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct CoreLogEntry {
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub seq: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub timestamp: i64,
     pub core: Option<CoreType>,
     pub stream: LogStream,
@@ -59,25 +62,27 @@ pub struct CoreLogEntry {
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
-    #[ts(type = "number | null")]
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub duration_ms: Option<u64>,
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct LogFileInfo {
     pub name: String,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub size_bytes: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub modified_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct DiagnosticBundleResult {
     pub path: String,
     pub filename: String,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub size_bytes: u64,
 }
 

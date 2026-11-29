@@ -1,16 +1,21 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { FileUp, AlertTriangle } from "lucide-react";
+import { FileUp, AlertTriangle, Loader2 } from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
 import { Dashboard } from "./pages/Dashboard";
-import { Proxies } from "./pages/Proxies";
-import { Subscriptions } from "./pages/Subscriptions";
-import { Rules } from "./pages/Rules";
-import { Connections } from "./pages/Connections";
-import { Logs } from "./pages/Logs";
-import { Settings } from "./pages/Settings";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+
+const Proxies = lazy(() => import("./pages/Proxies").then((m) => ({ default: m.Proxies })));
+const Subscriptions = lazy(() =>
+  import("./pages/Subscriptions").then((m) => ({ default: m.Subscriptions }))
+);
+const Rules = lazy(() => import("./pages/Rules").then((m) => ({ default: m.Rules })));
+const Connections = lazy(() =>
+  import("./pages/Connections").then((m) => ({ default: m.Connections }))
+);
+const Logs = lazy(() => import("./pages/Logs").then((m) => ({ default: m.Logs })));
+const Settings = lazy(() => import("./pages/Settings").then((m) => ({ default: m.Settings })));
 import { useAppStore } from "./stores/appStore";
 import {
   getAppSettings,
@@ -356,12 +361,22 @@ export const App: React.FC = () => {
             </div>
           )}
           {currentTab === "dashboard" && <Dashboard />}
-          {currentTab === "proxies" && <Proxies />}
-          {currentTab === "subscriptions" && <Subscriptions />}
-          {currentTab === "rules" && <Rules />}
-          {currentTab === "connections" && <Connections />}
-          {currentTab === "logs" && <Logs />}
-          {currentTab === "settings" && <Settings />}
+          {currentTab !== "dashboard" && (
+            <Suspense
+              fallback={
+                <div className="flex items-center justify-center h-64 text-muted-foreground">
+                  <Loader2 className="w-5 h-5 animate-spin" aria-hidden="true" />
+                </div>
+              }
+            >
+              {currentTab === "proxies" && <Proxies />}
+              {currentTab === "subscriptions" && <Subscriptions />}
+              {currentTab === "rules" && <Rules />}
+              {currentTab === "connections" && <Connections />}
+              {currentTab === "logs" && <Logs />}
+              {currentTab === "settings" && <Settings />}
+            </Suspense>
+          )}
         </main>
 
         {isDragging && (

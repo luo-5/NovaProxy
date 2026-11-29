@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use ts_rs::TS;
 
 /// Subscription source metadata and quota tracking
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct Subscription {
     pub id: String,
     pub name: String,
@@ -16,19 +18,19 @@ pub struct Subscription {
     #[serde(default)]
     pub use_proxy: bool,
     #[serde(default)]
-    #[ts(type = "number | null")]
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub updated_at: Option<i64>,
     #[serde(default)]
-    #[ts(type = "number | null")]
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub upload: Option<u64>,
     #[serde(default)]
-    #[ts(type = "number | null")]
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub download: Option<u64>,
     #[serde(default)]
-    #[ts(type = "number | null")]
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub total: Option<u64>,
     #[serde(default)]
-    #[ts(type = "number | null")]
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub expire: Option<i64>,
     #[serde(default)]
     pub home_url: Option<String>,
@@ -41,7 +43,8 @@ fn default_enabled() -> bool {
 }
 
 /// Outbound proxy group strategy
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "lowercase")]
 pub enum GroupType {
     Selector,
@@ -71,7 +74,8 @@ impl GroupType {
 }
 
 /// User-defined or subscription-generated proxy group
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct NodeGroup {
     pub id: String,
     pub name: String,
@@ -87,14 +91,15 @@ pub struct NodeGroup {
 }
 
 /// Historical latency measurement record for a node
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct LatencyRecord {
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub id: i64,
     pub node_id: String,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub tested_at: i64,
-    #[ts(type = "number | null")]
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub latency_ms: Option<i64>,
     pub test_type: String,
     #[serde(default)]

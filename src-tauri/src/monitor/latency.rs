@@ -16,13 +16,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
+#[cfg(test)]
 use ts_rs::TS;
 
 pub const DEFAULT_LATENCY_TEST_URL: &str = "https://www.gstatic.com/generate_204";
 pub const DEFAULT_TCP_TIMEOUT_MS: u64 = 3000;
 pub const DEFAULT_URL_TIMEOUT_MS: u64 = 4500;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum LatencyTestMode {
     #[default]

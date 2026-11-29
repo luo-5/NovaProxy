@@ -25,12 +25,14 @@ case "${ARCH_UNAME}" in
 esac
 
 TARGET_DIR=""
+CORE_MODE="lite"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --platform) PLATFORM="$2"; shift 2 ;;
     --arch) ARCH="$2"; shift 2 ;;
     --target-dir) TARGET_DIR="$2"; shift 2 ;;
+    --core-mode) CORE_MODE="$2"; shift 2 ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -128,6 +130,7 @@ cp -f "${SB_BIN}" "${TARGET_DIR}/$(out_name sing-box)"
 chmod 755 "${TARGET_DIR}/$(out_name sing-box)"
 
 # 2. mihomo
+if [[ "${CORE_MODE}" == "full" ]]; then
 MI_PATS=()
 case "${PLATFORM}:${ARCH}" in
   macos:arm64) MI_PATS=("^mihomo-darwin-arm64-v.*\.gz$" "^mihomo-darwin-arm64-.*\.gz$") ;;
@@ -147,8 +150,12 @@ echo "[2/3] Downloading mihomo: ${MI_URL}"
 download_file "${MI_URL}" "${TMP_DIR}/mihomo.gz"
 gzip -dc "${TMP_DIR}/mihomo.gz" > "${TARGET_DIR}/$(out_name mihomo)"
 chmod 755 "${TARGET_DIR}/$(out_name mihomo)"
+else
+  echo "[2/3] Skipping mihomo in lite mode (optional on-demand download)."
+fi
 
 # 3. xray
+if [[ "${CORE_MODE}" == "full" || "${PLATFORM}" == "android" ]]; then
 XR_PAT=""
 case "${PLATFORM}:${ARCH}" in
   macos:arm64) XR_PAT="^Xray-macos-arm64-v8a\.zip$" ;;
@@ -178,6 +185,9 @@ else
     echo "Failed to find Xray-core asset for ${PLATFORM}:${ARCH} (${XR_PAT})" >&2
     exit 1
   fi
+fi
+else
+  echo "[3/3] Skipping Xray-core in desktop lite mode (auto-downloads on demand with SHA-256 check)."
 fi
 
 echo "=== Completed core downloads cleanly ==="

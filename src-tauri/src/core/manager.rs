@@ -1,6 +1,6 @@
 use crate::core::capabilities::{CapabilityError, CoreCapabilitiesRegistry};
 use crate::core::process::{
-    build_core_run_command, check_core_config, default_minimal_singbox_config,
+    build_core_run_command_with_role, check_core_config, default_minimal_singbox_config,
     extract_clash_api_port, find_available_port, patch_relay_outbound_port,
     resolve_and_patch_core_ports, JobObject, ProcessError,
 };
@@ -20,7 +20,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
+#[cfg(test)]
 use ts_rs::TS;
 
 #[derive(Debug, Error)]
@@ -41,7 +42,8 @@ pub enum ManagerError {
 }
 
 /// Core process lifecycle state machine (`Stopped → Starting → Running → Stopping / Crashed`)
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum CoreLifecycleState {
     #[default]
@@ -95,12 +97,13 @@ impl CoreLifecycleState {
 }
 
 /// Snapshot of current core runtime status
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct CoreStatusInfo {
     pub lifecycle: CoreLifecycleState,
     pub active_core: Option<CoreType>,
     pub pid: Option<u32>,
-    #[ts(type = "number | null")]
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub started_at: Option<i64>,
     pub requested_port: Option<u16>,
     pub actual_mixed_port: Option<u16>,
@@ -117,7 +120,8 @@ pub struct CoreStatusInfo {
 }
 
 /// Request payload for `core_start`
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct CoreStartRequest {
     #[serde(default)]
     pub core_type: Option<CoreType>,
@@ -179,6 +183,7 @@ pub struct CoreManager {
     work_dir: PathBuf,
     state: Arc<Mutex<StateInner>>,
     child_holder: Arc<AsyncMutex<Option<RunningChild>>>,
+    stop_notify: Arc<Notify>,
     instance_seq: Arc<AtomicU64>,
     logs: LogRingBuffer,
     telemetry: TelemetryTracker,
@@ -208,6 +213,7 @@ impl CoreManager {
                 started_generation: None,
             })),
             child_holder: Arc::new(AsyncMutex::new(None)),
+            stop_notify: Arc::new(Notify::new()),
             instance_seq: Arc::new(AtomicU64::new(1)),
             logs: LogRingBuffer::default(),
             telemetry: TelemetryTracker::new(),
@@ -813,7 +819,13 @@ impl CoreManager {
         let mut actual_relay_port: Option<u16> = None;
 
         if let Some((up_core, up_bin, up_cfg_path, relay_p)) = prepared_upstream {
-            let mut up_cmd = build_core_run_command(up_core, &up_bin, &up_cfg_path, &self.work_dir);
+            let mut up_cmd = build_core_run_command_with_role(
+                up_core,
+                &up_bin,
+                &up_cfg_path,
+                &self.work_dir,
+                true,
+            );
             self.inject_cores_env(&mut up_cmd);
             let mut up_proc = match up_cmd.spawn() {
                 Ok(c) => c,
@@ -834,18 +846,30 @@ impl CoreManager {
                 upstream_pid = Some(up_pid);
             }
             self.attach_pipe_readers(up_core, &mut up_proc);
-            // Allow upstream listener socket brief time to bind before primary dials it
-            tokio::time::sleep(Duration::from_millis(60)).await;
-            if let Ok(Some(early_exit)) = up_proc.try_wait() {
-                let reason = format!(
-                    "Upstream {} exited prematurely with code {:?}",
-                    up_core,
-                    early_exit.code()
-                );
-                self.mark_crashed(Some(up_core), early_exit.code(), &reason);
-                return Err(ManagerError::Process(ProcessError::SpawnFailed(
-                    std::io::Error::other(reason),
-                )));
+            // Poll upstream TCP listener readiness instead of fixed blind sleep
+            let ready_deadline = Instant::now() + Duration::from_millis(1200);
+            loop {
+                if let Ok(Some(early_exit)) = up_proc.try_wait() {
+                    let reason = format!(
+                        "Upstream {} exited prematurely with code {:?}",
+                        up_core,
+                        early_exit.code()
+                    );
+                    self.mark_crashed(Some(up_core), early_exit.code(), &reason);
+                    return Err(ManagerError::Process(ProcessError::SpawnFailed(
+                        std::io::Error::other(reason),
+                    )));
+                }
+                if tokio::net::TcpStream::connect(("127.0.0.1", relay_p))
+                    .await
+                    .is_ok()
+                {
+                    break;
+                }
+                if Instant::now() >= ready_deadline {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
             }
             upstream_child = Some(up_proc);
             upstream_core_out = Some(up_core);
@@ -861,7 +885,13 @@ impl CoreManager {
             );
         }
 
-        let mut cmd = build_core_run_command(core, &binary_path, &config_path, &self.work_dir);
+        let mut cmd = build_core_run_command_with_role(
+            core,
+            &binary_path,
+            &config_path,
+            &self.work_dir,
+            false,
+        );
         self.inject_cores_env(&mut cmd);
         let mut child = match cmd.spawn() {
             Ok(c) => c,
@@ -965,7 +995,10 @@ impl CoreManager {
 
     async fn monitor_child_exit(&self, watched_instance_id: u64, core: CoreType) {
         loop {
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(1000)) => {}
+                _ = self.stop_notify.notified() => {}
+            }
 
             let mut holder = self.child_holder.lock().await;
             let Some(running) = holder.as_mut() else {
@@ -1188,6 +1221,8 @@ impl CoreManager {
             }
         };
 
+        self.stop_notify.notify_waiters();
+
         if let Some(mut running) = self.child_holder.lock().await.take() {
             let _ = running.child.kill().await;
             let _ = tokio::time::timeout(Duration::from_secs(3), running.child.wait()).await;
@@ -1270,10 +1305,18 @@ mod tests {
 
     #[test]
     fn test_plan_start_request_auto_and_multi_core_relay() {
-        let cores_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("resources")
-            .join("cores");
-        let work_dir = std::env::temp_dir().join("novaproxy_test_plan_work");
+        let test_root =
+            std::env::temp_dir().join(format!("novaproxy_test_plan_cores_{}", std::process::id()));
+        let cores_dir = test_root.join("cores");
+        let work_dir = test_root.join("work");
+        std::fs::create_dir_all(&cores_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+        for core in [CoreType::SingBox, CoreType::Mihomo, CoreType::Xray] {
+            let p = cores_dir.join(core.binary_name());
+            if !p.exists() {
+                std::fs::write(&p, b"stub").unwrap();
+            }
+        }
         let mgr = CoreManager::new(cores_dir, work_dir);
 
         let xhttp_node = ProxyNode {

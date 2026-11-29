@@ -39,6 +39,14 @@ struct TauriEventSink {
 
 impl CoreEventSink for TauriEventSink {
     fn on_log(&self, entry: &CoreLogEntry) {
+        // Avoid waking up a tray-hidden desktop WebView with live log events;
+        // logs remain safely buffered in LogRingBuffer and disk files.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if let Some(win) = self.app_handle.get_webview_window("main") {
+            if matches!(win.is_visible(), Ok(false)) {
+                return;
+            }
+        }
         let _ = self.app_handle.emit("core://log", entry);
     }
 

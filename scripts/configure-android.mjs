@@ -11,6 +11,7 @@ const buildGradlePath = path.join(androidAppDir, "build.gradle.kts");
 const stringsXmlPath = path.join(androidAppDir, "src", "main", "res", "values", "strings.xml");
 
 const isDebugFlavor = process.argv.includes("--debug-flavor");
+const localDebugSignRelease = process.argv.includes("--local-debug-sign-release");
 const targetAppId = isDebugFlavor ? "com.novaproxy.app.debug" : "com.novaproxy.app";
 const targetAppName = isDebugFlavor ? "NovaProxy Debug" : "NovaProxy";
 const targetActivityTitle = isDebugFlavor ? "NovaProxy [DEBUG]" : "NovaProxy";
@@ -197,7 +198,8 @@ if (fs.existsSync(androidIconsSrc)) {
 // 2. Patch app/build.gradle.kts so:
 //    - compileSdk / targetSdk align with installed Android 36 SDK platform
 //    - native jniLibs extract to disk (useLegacyPackaging = true)
-//    - ABI packaging matches our Android targets (arm64-v8a + armeabi-v7a + x86_64)
+//    - defaultConfig does NOT override per-flavor abiFilters (so arm64 APK strictly contains arm64-v8a only!)
+//    - release build enables R8 code & resource shrinking with safe WebView/JNI ProGuard keep rules
 //    - desktop executables (.exe/.dll) are excluded from APK assets
 let gradle = fs.readFileSync(buildGradlePath, "utf8");
 
@@ -205,17 +207,49 @@ gradle = gradle.replace(/compileSdk\s*=\s*37/, "compileSdk = 36");
 gradle = gradle.replace(/targetSdk\s*=\s*37/, "targetSdk = 36");
 gradle = gradle.replace(/applicationId\s*=\s*"[^"]+"/, `applicationId = "${targetAppId}"`);
 
-if (!gradle.includes("abiFilters")) {
-  gradle = gradle.replace(
-    /defaultConfig\s*\{/,
-    `defaultConfig {\n        ndk {\n            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")\n        }`
-  );
-} else {
-  gradle = gradle.replace(
-    /abiFilters\s*\+=\s*listOf\([^)]*\)/,
-    'abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")'
-  );
+// Remove legacy defaultConfig.ndk.abiFilters union that accidentally leaked x86_64 into arm64 APKs;
+// RustPlugin.kt productFlavors (arm64, arm, x86_64, universal) enforce exact ABI filtering.
+gradle = gradle.replace(/\r?\n?\s*ndk\s*\{\s*abiFilters\s*\+=\s*listOf\([^)]*\)\s*\}/g, "");
+
+// Configure release buildType with R8 code + resource shrinking (and optional local debug signing for on-device profiling)
+const releaseSignLine = localDebugSignRelease
+  ? '\n            signingConfig = signingConfigs.getByName("debug")'
+  : "";
+const desiredReleaseBlock = `getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true${releaseSignLine}
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                *fileTree(".") {
+                  include("**/*.pro")
+                  exclude("build/**")
+                }.files.toTypedArray()
+            )
+        }`;
+
+function replaceBalancedBlock(source, marker, replacement) {
+  const start = source.indexOf(marker);
+  if (start === -1) return source;
+  const openBrace = source.indexOf("{", start);
+  if (openBrace === -1) return source;
+  let depth = 0;
+  let end = -1;
+  for (let i = openBrace; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        end = i + 1;
+        break;
+      }
+    }
+  }
+  if (end === -1) return source;
+  return source.slice(0, start) + replacement + source.slice(end);
 }
+
+gradle = replaceBalancedBlock(gradle, 'getByName("release")', desiredReleaseBlock);
 
 if (!gradle.includes("useLegacyPackaging")) {
   const packagingSnippet = `
@@ -239,7 +273,26 @@ if (!gradle.includes("useLegacyPackaging")) {
 }
 
 fs.writeFileSync(buildGradlePath, gradle, "utf8");
-console.log("Updated build.gradle.kts cleanly.");
+console.log("Updated build.gradle.kts cleanly (strict per-flavor ABI isolation + R8 shrink).");
+
+// 2B. Ensure proguard-rules.pro preserves WebView @JavascriptInterface, JNI bridges, and VpnService
+const proguardPath = path.join(androidAppDir, "proguard-rules.pro");
+const proguardRules = `# NovaProxy R8 / ProGuard keep rules (auto-managed by scripts/configure-android.mjs)
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class com.novaproxy.app.** { *; }
+-keep class com.novaproxy.androidvpn.** { *; }
+-keep class hev.** { *; }
+-keep class app.tauri.** { *; }
+-keep class * extends android.net.VpnService { *; }
+-keep class com.fasterxml.jackson.** { *; }
+-dontwarn kotlin.annotations.**
+-dontwarn com.fasterxml.jackson.**
+`;
+fs.writeFileSync(proguardPath, proguardRules, "utf8");
+console.log("Updated proguard-rules.pro cleanly.");
 
 // 3. Allow Windows non-ASCII workspace paths (e.g. C:\Users\...\VPN客户端开发) cleanly
 const gradlePropsPath = path.join(projectRoot, "src-tauri", "gen", "android", "gradle.properties");

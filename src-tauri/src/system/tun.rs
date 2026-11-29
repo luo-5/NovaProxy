@@ -9,10 +9,12 @@ use super::service::{query_service_state, ServiceState};
 use super::sysproxy::SystemError;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+#[cfg(test)]
 use ts_rs::TS;
 
 /// Tun device and routing parameters
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct TunSettings {
     pub enabled: bool,
     pub interface_name: String,
@@ -57,7 +59,8 @@ pub fn default_tun_interface_name() -> String {
 }
 
 /// Runtime readiness status for TUN mode across Windows, macOS, Linux, and Android
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct WintunStatus {
     pub elevated: bool,
     pub wintun_present: bool,

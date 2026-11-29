@@ -11,25 +11,31 @@ pub use routing::*;
 pub use settings::*;
 pub use subscription::*;
 
+#[cfg(test)]
 use crate::core::{
     AppReleaseCheckResult, CapabilityRule, ComponentsHealth, CoreBinaryStatus, CoreCapabilities,
     CoreLifecycleState, CoreLockEntry, CoreSelection, CoreStartRequest, CoreStatusInfo,
     CoreUpdateCheckResult, CoreUpdateResult, SelectionReason,
 };
+#[cfg(test)]
 use crate::monitor::{
     CoreLogEntry, CoreStartSample, CrashSample, DiagnosticBundleResult, FrontendErrorSample,
     InsightSeverity, LatencyTestMode, LogFileInfo, LogStream, OptimizationInsight,
     ProtocolLatencyStats, TelemetrySummary, TrafficSnapshot,
 };
+#[cfg(test)]
 use crate::parser::{
     LocalConfigImportResult, SubscriptionFormat, SubscriptionParseReport, SubscriptionUserInfo,
 };
+#[cfg(test)]
 use crate::system::{
     PlatformInfo, ServiceState, SysProxySnapshot, TunSettings, UrlSchemeStatus, WintunStatus,
 };
+#[cfg(test)]
 use ts_rs::TS;
 
 /// Generates consolidated TypeScript type definitions for all IPC models using `ts-rs`
+#[cfg(test)]
 pub fn generate_typescript_bindings() -> String {
     let decls = [
         CoreType::decl(),

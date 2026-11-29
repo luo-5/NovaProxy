@@ -17,10 +17,12 @@ pub use sysproxy::*;
 pub use tun::*;
 
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use ts_rs::TS;
 
 /// Runtime platform & capability summary reported to the frontend for adaptive UI and diagnostics
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct PlatformInfo {
     pub os: String,
     pub arch: String,

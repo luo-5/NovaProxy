@@ -4,13 +4,15 @@
 
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
+#[cfg(test)]
 use ts_rs::TS;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct TrafficSnapshot {
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub up: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub down: u64,
 }
 

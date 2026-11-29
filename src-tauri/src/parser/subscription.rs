@@ -10,10 +10,12 @@ use reqwest::header::USER_AGENT;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
+#[cfg(test)]
 use ts_rs::TS;
 
 /// Detected subscription document format
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SubscriptionFormat {
     PlainLinks,
@@ -24,7 +26,8 @@ pub enum SubscriptionFormat {
 }
 
 /// Result of parsing subscription content or batch links
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct SubscriptionParseReport {
     pub format: SubscriptionFormat,
     pub nodes: Vec<ProxyNode>,
@@ -34,15 +37,16 @@ pub struct SubscriptionParseReport {
 }
 
 /// Parsed `subscription-userinfo` HTTP header fields
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct SubscriptionUserInfo {
-    #[ts(type = "number | null")]
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub upload: Option<u64>,
-    #[ts(type = "number | null")]
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub download: Option<u64>,
-    #[ts(type = "number | null")]
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub total: Option<u64>,
-    #[ts(type = "number | null")]
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub expire: Option<i64>,
     pub update_interval_mins: Option<u32>,
     pub home_url: Option<String>,
@@ -511,7 +515,8 @@ pub fn apply_userinfo_to_subscription(sub: &mut Subscription, info: &Subscriptio
 pub const LOCAL_CONFIG_URL_PREFIX: &str = "local://";
 const MAX_LOCAL_CONFIG_BYTES: usize = 10 * 1024 * 1024;
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
 pub struct LocalConfigImportResult {
     pub subscription: Subscription,
     pub report: SubscriptionParseReport,

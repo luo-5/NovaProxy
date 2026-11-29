@@ -40,6 +40,7 @@
     ],
     "windows": {
       "nsis": {
+        "compression": "lzma",
         "displayLanguageSelector": false,
         "languages": ["English", "SimpChinese"],
         "installMode": "currentUser"
