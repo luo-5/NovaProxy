@@ -57,7 +57,7 @@ export const Settings: React.FC = () => {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // Form fields
-  const [preferredCore, setPreferredCore] = useState<CoreType>("sing-box");
+  const [preferredCore, setPreferredCore] = useState<CoreType | "">("");
   const [mixedPortText, setMixedPortText] = useState<string>("7890");
   const [allowLan, setAllowLan] = useState<boolean>(false);
   const [autoPortFallback, setAutoPortFallback] = useState<boolean>(true);
@@ -106,7 +106,7 @@ export const Settings: React.FC = () => {
     getAppSettings()
       .then((s) => {
         setAppSettings(s);
-        if (s.preferred_core) setPreferredCore(s.preferred_core);
+        setPreferredCore(s.preferred_core ?? "");
         setMixedPortText(String(s.mixed_port));
         setAllowLan(s.allow_lan);
         setAutoPortFallback(s.auto_port_fallback);
@@ -342,13 +342,15 @@ export const Settings: React.FC = () => {
             <select
               value={preferredCore}
               onChange={(e) => {
-                const core = e.target.value as CoreType;
-                setPreferredCore(core);
+                const raw = e.target.value;
+                const core = raw === "" ? null : (raw as CoreType);
+                setPreferredCore(raw === "" ? "" : (raw as CoreType));
                 handleSaveSettings({ preferred_core: core });
               }}
               className="w-full px-3 py-2 rounded-xl bg-secondary/50 border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary"
             >
-              <option value="sing-box">sing-box 1.14 (Primary / Recommended)</option>
+              <option value="">{t("settings.preferredCoreAuto")}</option>
+              <option value="sing-box">sing-box 1.14</option>
               <option value="mihomo">Mihomo 1.19 (Clash.Meta)</option>
               <option value="xray">Xray-core 26.10</option>
             </select>

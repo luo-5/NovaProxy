@@ -5,11 +5,15 @@ import type { TrafficPoint } from "../stores/appStore";
 
 interface SpeedChartProps {
   data: TrafficPoint[];
+  heightClassName?: string;
 }
 
-export const SpeedChart: React.FC<SpeedChartProps> = ({ data }) => {
+export const SpeedChart: React.FC<SpeedChartProps> = ({
+  data,
+  heightClassName = "h-24 md:h-44",
+}) => {
   return (
-    <div className="w-full h-44">
+    <div className={`w-full ${heightClassName}`}>
       <ResponsiveContainer width="100%" height="100%">
         <AreaChart data={data} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
           <defs>

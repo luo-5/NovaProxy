@@ -281,7 +281,8 @@ impl HealthMonitor {
             let nodes = self.db.list_nodes()?;
             let groups = self.db.list_groups()?;
             let dns = self.db.get_dns_settings()?;
-            let routing = self.db.get_routing_settings()?;
+            let mut routing = self.db.get_routing_settings()?;
+            routing.mode = settings.routing_mode;
 
             if let Ok(req) = self.core_manager.plan_start_request(
                 None,

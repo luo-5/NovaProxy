@@ -101,7 +101,13 @@
     "startDirectPortsOnly": "仅启动本地端口",
     "elevationModalTitle": "需要管理员权限以启用 TUN",
     "elevationModalDesc": "即将弹出系统 UAC / 管理员授权窗口并重启客户端，以创建虚拟网卡接管全机流量。",
-    "elevationModalConfirm": "授权并重启"
+    "elevationModalConfirm": "授权并重启",
+    "switchNode": "切换",
+    "tapToSelectNode": "点击快速选择或切换节点",
+    "quickSwitchTitle": "快捷切换节点",
+    "quickSwitchCount": "共 {{count}} 个节点",
+    "quickSwitchEmpty": "暂无可用节点，请先添加节点或导入订阅",
+    "manageAllNodes": "管理节点"
   },
   "proxies": {
     "title": "节点列表",
@@ -286,6 +292,7 @@
     "subtitle": "调整内核参数、系统代理与客户端偏好",
     "coreSettings": "内核参数设置",
     "preferredCore": "首选运行内核",
+    "preferredCoreAuto": "自动智能选核（推荐）",
     "mixedPort": "本地混合监听端口 (SOCKS5 + HTTP)",
     "allowLan": "允许局域网设备连接",
     "autoPortFallback": "端口冲突时自动顺延可用端口",

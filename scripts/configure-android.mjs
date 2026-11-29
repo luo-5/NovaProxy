@@ -71,6 +71,55 @@ if (fs.existsSync(stringsXmlPath)) {
   console.log(`Updated strings.xml for ${isDebugFlavor ? "debug" : "release"} flavor.`);
 }
 
+// 1A. Patch MainActivity.kt to apply systemBars + IME WindowInsets padding so Android 14/15
+//     edge-to-edge status bar and gesture navigation bar never overlap the WebView UI.
+const mainActivityPath = path.join(
+  androidAppDir,
+  "src",
+  "main",
+  "java",
+  "com",
+  "novaproxy",
+  "app",
+  "MainActivity.kt"
+);
+if (fs.existsSync(mainActivityPath)) {
+  const mainActivityKt = `package com.novaproxy.app
+
+import android.graphics.Color
+import android.os.Bundle
+import android.view.View
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+
+class MainActivity : TauriActivity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    enableEdgeToEdge(
+      statusBarStyle = SystemBarStyle.dark(Color.parseColor("#0B1120")),
+      navigationBarStyle = SystemBarStyle.dark(Color.parseColor("#0B1120"))
+    )
+    super.onCreate(savedInstanceState)
+    val contentView = findViewById<View>(android.R.id.content)
+    contentView?.let { view ->
+      view.setBackgroundColor(Color.parseColor("#0B1120"))
+      ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
+        val bars = insets.getInsets(
+          WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
+        )
+        v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+        insets
+      }
+      ViewCompat.requestApplyInsets(view)
+    }
+  }
+}
+`;
+  fs.writeFileSync(mainActivityPath, mainActivityKt, "utf8");
+  console.log("Updated MainActivity.kt with edge-to-edge WindowInsets padding.");
+}
+
 // 1B. Copy NovaProxy brand launcher & adaptive icons into Android res/
 const resDir = path.join(androidAppDir, "src", "main", "res");
 const androidIconsSrc = path.join(projectRoot, "scripts", "android-icons");

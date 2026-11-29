@@ -101,7 +101,13 @@
     "startDirectPortsOnly": "Start Local Ports Only",
     "elevationModalTitle": "Administrator Privileges Required for TUN",
     "elevationModalDesc": "A system UAC / administrator prompt will appear to relaunch NovaProxy with privileges for the TUN virtual NIC.",
-    "elevationModalConfirm": "Relaunch as Admin"
+    "elevationModalConfirm": "Relaunch as Admin",
+    "switchNode": "Switch",
+    "tapToSelectNode": "Tap to pick or switch node",
+    "quickSwitchTitle": "Quick Switch Node",
+    "quickSwitchCount": "{{count}} nodes",
+    "quickSwitchEmpty": "No nodes yet. Add a node or import a subscription first.",
+    "manageAllNodes": "Manage Nodes"
   },
   "proxies": {
     "title": "Proxy Nodes",
@@ -286,6 +292,7 @@
     "subtitle": "Configure cores, system proxy, and client preferences",
     "coreSettings": "Core Configuration",
     "preferredCore": "Preferred Core Engine",
+    "preferredCoreAuto": "Auto Smart Selection (Recommended)",
     "mixedPort": "Local Mixed Port (SOCKS5 + HTTP)",
     "allowLan": "Allow LAN Connections",
     "autoPortFallback": "Auto-switch port if conflict detected",

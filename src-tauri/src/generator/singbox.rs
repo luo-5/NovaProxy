@@ -51,7 +51,8 @@ pub fn generate_singbox_config(
         json!({
             "clash_api": clash_api,
             "cache_file": {
-                "enabled": true
+                "enabled": true,
+                "store_fakeip": true
             }
         }),
     );
@@ -1073,5 +1074,6 @@ mod tests {
         assert!(cfg.contains("\"node-vless\""));
         assert!(cfg.contains("\"endpoints\""));
         assert!(cfg.contains("\"node-wg\""));
+        assert!(cfg.contains("\"store_fakeip\": true"));
     }
 }

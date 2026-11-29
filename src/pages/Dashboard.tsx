@@ -5,10 +5,10 @@ import {
   Power,
   ArrowUp,
   ArrowDown,
+  ArrowLeftRight,
   Globe,
   Shield,
   Zap,
-  Radio,
   Server,
   AlertCircle,
   AlertTriangle,
@@ -31,6 +31,9 @@ import {
   isProcessElevated,
   requestAdminRelaunch,
   listNodes,
+  selectActiveNode,
+  testNodeLatency,
+  testAllNodesLatency,
   getCoreTraffic,
   onCoreStatusChange,
   getAndroidVpnStatus,
@@ -45,9 +48,11 @@ import {
   type AppReleaseCheckResult,
   type ComponentsHealth,
   type CoreStatusInfo,
+  type ProxyNode,
 } from "../lib/ipc";
 import { formatSpeed, formatLatency, getProtocolBadge } from "../lib/utils";
 import { SpeedChart } from "../components/SpeedChart";
+import { QuickNodeSheet } from "../components/QuickNodeSheet";
 
 export const Dashboard: React.FC = () => {
   const { t } = useTranslation();
@@ -87,6 +92,11 @@ export const Dashboard: React.FC = () => {
     up: 0,
     down: 0,
   });
+  const [allNodes, setAllNodes] = useState<ProxyNode[]>([]);
+  const [nodeSheetOpen, setNodeSheetOpen] = useState<boolean>(false);
+  const [switchingNodeId, setSwitchingNodeId] = useState<string | null>(null);
+  const [testingNodeIds, setTestingNodeIds] = useState<Set<string>>(new Set());
+  const [testingAllNodes, setTestingAllNodes] = useState<boolean>(false);
 
   // Initial load & live resync helper (also refreshes after background failover / sysproxy updates)
   useEffect(() => {
@@ -115,9 +125,18 @@ export const Dashboard: React.FC = () => {
         const loadedSettings =
           settingsRes.status === "fulfilled" ? settingsRes.value : null;
         if (loadedSettings) {
-          setAppSettings(loadedSettings);
-          setTunMode(loadedSettings.tun_mode);
-          setRoutingMode(loadedSettings.routing_mode);
+          if (platformInfo?.os === "android" && (!loadedSettings.tun_mode || loadedSettings.system_proxy)) {
+            const normalized = { ...loadedSettings, tun_mode: true, system_proxy: false };
+            setAppSettings(normalized);
+            setTunMode(true);
+            setSystemProxy(false);
+            setRoutingMode(normalized.routing_mode);
+            void saveAppSettings(normalized).catch(() => {});
+          } else {
+            setAppSettings(loadedSettings);
+            setTunMode(platformInfo?.os === "android" ? true : loadedSettings.tun_mode);
+            setRoutingMode(loadedSettings.routing_mode);
+          }
         }
 
         if (elevatedRes.status === "fulfilled") {
@@ -129,7 +148,9 @@ export const Dashboard: React.FC = () => {
           if (active && vpnRes) setAndroidVpnStatus(vpnRes);
         }
 
-        if (running && sysproxyRes.status === "fulfilled") {
+        if (platformInfo?.os === "android") {
+          setSystemProxy(false);
+        } else if (running && sysproxyRes.status === "fulfilled") {
           setSystemProxy(sysproxyRes.value.enabled);
         } else if (loadedSettings) {
           setSystemProxy(loadedSettings.system_proxy);
@@ -137,6 +158,7 @@ export const Dashboard: React.FC = () => {
 
         if (nodesRes.status === "fulfilled") {
           const nodes = nodesRes.value;
+          setAllNodes(nodes);
           if (nodes.length === 0) {
             setActiveNode(null);
           } else {
@@ -151,6 +173,11 @@ export const Dashboard: React.FC = () => {
     };
 
     void syncDashboardState();
+
+    const onNodesUpdated = () => {
+      void syncDashboardState();
+    };
+    window.addEventListener("novaproxy:nodes-updated", onNodesUpdated);
 
     getComponentsHealth()
       .then((res) => {
@@ -177,6 +204,7 @@ export const Dashboard: React.FC = () => {
 
     return () => {
       active = false;
+      window.removeEventListener("novaproxy:nodes-updated", onNodesUpdated);
       if (unlisten) unlisten();
     };
   }, [setAppSettings, setIsConnected, setRoutingMode, setActiveNode, setSystemProxy, setTunMode, platformInfo?.os]);
@@ -250,7 +278,12 @@ export const Dashboard: React.FC = () => {
       return;
     }
 
-    const noInterception = isAndroid ? !tunMode : !systemProxy && !tunMode;
+    if (isAndroid) {
+      await activateTunMode(true);
+      return;
+    }
+
+    const noInterception = !systemProxy && !tunMode;
     if (noInterception) {
       setStartWarningOpen(true);
       return;
@@ -423,6 +456,74 @@ export const Dashboard: React.FC = () => {
     }
   };
 
+  // Quick node switching from Dashboard bottom sheet
+  const handleQuickSelectNode = async (node: ProxyNode) => {
+    if (switchingNodeId) return;
+    setSwitchingNodeId(node.id);
+    setErrorMsg(null);
+    try {
+      await selectActiveNode(node.id);
+      setActiveNode(node);
+      if (appSettings) {
+        setAppSettings({ ...appSettings, active_node_id: node.id });
+      }
+      if (isConnected) {
+        const s = await coreStatus().catch(() => null);
+        if (s) setStatus(s);
+      }
+      setNodeSheetOpen(false);
+    } catch (err) {
+      setErrorMsg(String(err));
+      void logFrontendEvent("error", "Dashboard.quickSelectNode", String(err));
+    } finally {
+      setSwitchingNodeId(null);
+    }
+  };
+
+  const handleQuickTestLatency = async (nodeId: string) => {
+    setTestingNodeIds((prev) => new Set(prev).add(nodeId));
+    try {
+      const ms = await testNodeLatency(nodeId, "url");
+      setAllNodes((prev) =>
+        prev.map((n) => (n.id === nodeId ? { ...n, latency: ms ?? -1 } : n))
+      );
+      if (activeNode?.id === nodeId) {
+        setActiveNode({ ...activeNode, latency: ms ?? -1 });
+      }
+    } catch {
+      setAllNodes((prev) =>
+        prev.map((n) => (n.id === nodeId ? { ...n, latency: -1 } : n))
+      );
+    } finally {
+      setTestingNodeIds((prev) => {
+        const next = new Set(prev);
+        next.delete(nodeId);
+        return next;
+      });
+    }
+  };
+
+  const handleQuickTestAllLatencies = async () => {
+    if (testingAllNodes || allNodes.length === 0) return;
+    setTestingAllNodes(true);
+    try {
+      const results = await testAllNodesLatency("url");
+      const latencyMap = new Map<string, number | null>(results);
+      setAllNodes((prev) =>
+        prev.map((n) =>
+          latencyMap.has(n.id) ? { ...n, latency: latencyMap.get(n.id) ?? -1 } : n
+        )
+      );
+      if (activeNode && latencyMap.has(activeNode.id)) {
+        setActiveNode({ ...activeNode, latency: latencyMap.get(activeNode.id) ?? -1 });
+      }
+    } catch (err) {
+      setErrorMsg(String(err));
+    } finally {
+      setTestingAllNodes(false);
+    }
+  };
+
   // Active protocol badge
   const protocolBadge = useMemo(() => {
     return activeNode ? getProtocolBadge(activeNode.protocol) : null;
@@ -436,17 +537,17 @@ export const Dashboard: React.FC = () => {
   const activePort = status?.actual_mixed_port ?? appSettings?.mixed_port ?? 7890;
 
   return (
-    <div className="p-4 md:p-8 max-w-5xl mx-auto space-y-6">
+    <div className="p-3 md:p-8 max-w-5xl mx-auto space-y-3 md:space-y-6">
       {/* Top Alert if error exists */}
       {errorMsg && (
-        <div className="p-4 rounded-2xl bg-destructive/10 border border-destructive/20 text-destructive text-xs flex items-center justify-between">
-          <div className="flex items-center gap-2">
+        <div className="p-3 md:p-4 rounded-2xl bg-destructive/10 border border-destructive/20 text-destructive text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{errorMsg}</span>
+            <span className="break-words">{errorMsg}</span>
           </div>
           <button
             onClick={() => setErrorMsg(null)}
-            className="text-xs font-semibold hover:underline"
+            className="text-xs font-semibold hover:underline shrink-0"
           >
             {t("common.close")}
           </button>
@@ -455,7 +556,7 @@ export const Dashboard: React.FC = () => {
 
       {/* Missing Components Banner or App Update Banner */}
       {health && health.missing_components.length > 0 ? (
-        <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-3">
+        <div className="p-3.5 md:p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
             <div>
@@ -482,7 +583,7 @@ export const Dashboard: React.FC = () => {
           </button>
         </div>
       ) : appUpdate?.has_update ? (
-        <div className="p-4 rounded-2xl bg-primary/10 border border-primary/25 text-foreground text-xs flex flex-wrap items-center justify-between gap-3">
+        <div className="p-3.5 md:p-4 rounded-2xl bg-primary/10 border border-primary/25 text-foreground text-xs flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <Sparkles className="w-4 h-4 text-primary shrink-0" />
             <div>
@@ -523,59 +624,72 @@ export const Dashboard: React.FC = () => {
       ) : null}
 
       {/* Hero Connect Switch & Speed Curves */}
-      <div className="bg-card border border-border rounded-2xl p-6 shadow-sm relative overflow-hidden">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-center">
+      <div className="bg-card border border-border rounded-2xl p-4 md:p-6 shadow-sm relative overflow-hidden">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 md:gap-6 items-center">
           {/* Left: Big Connect Button */}
-          <div className="flex flex-col items-center justify-center text-center space-y-3">
+          <div className="flex flex-col items-center justify-center text-center space-y-2 md:space-y-3">
             <button
               disabled={busy}
               onClick={handleToggleConnect}
-              className={`w-28 h-28 rounded-full flex flex-col items-center justify-center transition-all duration-300 shadow-xl disabled:opacity-50 relative group ${
+              className={`w-24 h-24 md:w-28 md:h-28 rounded-full flex flex-col items-center justify-center transition-all duration-300 shadow-xl disabled:opacity-50 relative group ${
                 isConnected
                   ? "bg-emerald-500 text-white shadow-emerald-500/25 ring-4 ring-emerald-500/20 scale-105"
                   : "bg-secondary text-muted-foreground hover:text-foreground hover:bg-secondary/80 ring-4 ring-transparent"
               }`}
             >
-              <Power className={`w-9 h-9 transition-transform group-hover:scale-110 ${busy ? "animate-spin" : ""}`} />
+              <Power className={`w-8 h-8 md:w-9 md:h-9 transition-transform group-hover:scale-110 ${busy ? "animate-spin" : ""}`} />
               <span className="text-[11px] font-semibold mt-1">
                 {isConnected ? t("dashboard.connected") : t("dashboard.clickToConnect")}
               </span>
             </button>
-            <div className="text-center">
+            <div className="flex items-center justify-center gap-2 flex-wrap">
               <span className="text-xs text-muted-foreground">
                 {isConnected
                   ? t("dashboard.listeningOnPort", { port: activePort })
                   : t("dashboard.readyToConnect")}
               </span>
+              {isAndroid && androidVpnStatus && (
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded-md font-medium ${
+                    androidVpnStatus.prepared
+                      ? "bg-emerald-500/10 text-emerald-400"
+                      : "bg-amber-500/10 text-amber-500"
+                  }`}
+                >
+                  {androidVpnStatus.prepared
+                    ? t("dashboard.androidVpnShort")
+                    : t("dashboard.grantVpnConsent")}
+                </span>
+              )}
             </div>
           </div>
 
           {/* Center: Live Speed & Traffic Stats */}
-          <div className="md:col-span-2 space-y-4">
-            <div className="grid grid-cols-2 gap-4">
-              <div className="p-4 rounded-xl bg-secondary/40 border border-border/50 flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-sky-500/10 text-sky-400 flex items-center justify-center">
-                  <ArrowDown className="w-5 h-5" />
+          <div className="md:col-span-2 space-y-2.5 md:space-y-4">
+            <div className="grid grid-cols-2 gap-2.5 md:gap-4">
+              <div className="p-2.5 md:p-4 rounded-xl bg-secondary/40 border border-border/50 flex items-center gap-2.5 md:gap-3 min-w-0">
+                <div className="w-8 h-8 md:w-10 md:h-10 shrink-0 rounded-lg md:rounded-xl bg-sky-500/10 text-sky-400 flex items-center justify-center">
+                  <ArrowDown className="w-4 h-4 md:w-5 md:h-5" />
                 </div>
-                <div>
-                  <span className="text-[11px] text-muted-foreground block">
+                <div className="min-w-0">
+                  <span className="text-[10px] md:text-[11px] text-muted-foreground block truncate">
                     {t("dashboard.downloadSpeed")}
                   </span>
-                  <span className="text-lg font-bold text-foreground">
+                  <span className="text-sm sm:text-base md:text-lg font-bold text-foreground whitespace-nowrap tabular-nums">
                     {formatSpeed(currentSpeed.down)}
                   </span>
                 </div>
               </div>
 
-              <div className="p-4 rounded-xl bg-secondary/40 border border-border/50 flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center">
-                  <ArrowUp className="w-5 h-5" />
+              <div className="p-2.5 md:p-4 rounded-xl bg-secondary/40 border border-border/50 flex items-center gap-2.5 md:gap-3 min-w-0">
+                <div className="w-8 h-8 md:w-10 md:h-10 shrink-0 rounded-lg md:rounded-xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center">
+                  <ArrowUp className="w-4 h-4 md:w-5 md:h-5" />
                 </div>
-                <div>
-                  <span className="text-[11px] text-muted-foreground block">
+                <div className="min-w-0">
+                  <span className="text-[10px] md:text-[11px] text-muted-foreground block truncate">
                     {t("dashboard.uploadSpeed")}
                   </span>
-                  <span className="text-lg font-bold text-foreground">
+                  <span className="text-sm sm:text-base md:text-lg font-bold text-foreground whitespace-nowrap tabular-nums">
                     {formatSpeed(currentSpeed.up)}
                   </span>
                 </div>
@@ -583,17 +697,68 @@ export const Dashboard: React.FC = () => {
             </div>
 
             {/* Speed Curve Chart */}
-            <div className="bg-secondary/20 border border-border/40 rounded-xl p-2">
-              <SpeedChart data={trafficHistory} />
+            <div className="bg-secondary/20 border border-border/40 rounded-xl px-2 py-1.5 md:p-2">
+              <SpeedChart data={trafficHistory} heightClassName="h-24 md:h-44" />
             </div>
           </div>
         </div>
       </div>
 
-      {/* Control Strip: Routing Mode + Unified Traffic Interception Mode */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* 1. Routing Mode */}
-        <div className="bg-card border border-border rounded-2xl p-5 shadow-sm space-y-3">
+      {/* Active Node Quick-Switch Card */}
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => setNodeSheetOpen(true)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            setNodeSheetOpen(true);
+          }
+        }}
+        className="bg-card border border-border hover:border-primary/40 rounded-2xl p-3.5 md:p-5 shadow-sm flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] transition-all"
+      >
+        <div className="flex items-center gap-2.5 md:gap-3 min-w-0 flex-1">
+          <div className="w-9 h-9 md:w-10 md:h-10 shrink-0 rounded-xl bg-secondary flex items-center justify-center text-foreground">
+            <Server className="w-4 h-4 md:w-5 md:h-5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-xs sm:text-sm font-semibold truncate">
+                {activeNode?.name ?? t("dashboard.noProxySelected")}
+              </span>
+              {protocolBadge && (
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium shrink-0 ${protocolBadge.bg} ${protocolBadge.text}`}
+                >
+                  {protocolBadge.label}
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-muted-foreground font-mono truncate mt-0.5">
+              {activeNode ? `${activeNode.server}:${activeNode.port}` : t("dashboard.tapToSelectNode")}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 md:gap-2 shrink-0">
+          {latencyBadge && (
+            <span
+              className={`text-[11px] px-2 py-1 rounded-lg font-mono border whitespace-nowrap shrink-0 ${latencyBadge.badgeClass}`}
+            >
+              {latencyBadge.text}
+            </span>
+          )}
+          <span className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium whitespace-nowrap shrink-0 transition-colors">
+            <ArrowLeftRight className="w-3.5 h-3.5 text-primary shrink-0" />
+            <span>{t("dashboard.switchNode")}</span>
+          </span>
+        </div>
+      </div>
+
+      {/* Control Strip: Routing Mode (+ Desktop Traffic Interception Mode) */}
+      <div className={`grid grid-cols-1 ${isAndroid ? "" : "md:grid-cols-2"} gap-3 md:gap-4`}>
+        {/* 1. Routing Mode (Order: Global -> Rule -> Direct) */}
+        <div className="bg-card border border-border rounded-2xl p-3.5 md:p-5 shadow-sm space-y-2.5 md:space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Globe className="w-4 h-4 text-primary" />
@@ -604,18 +769,8 @@ export const Dashboard: React.FC = () => {
 
           <div className="grid grid-cols-3 gap-1.5 p-1 bg-secondary/50 rounded-xl border border-border/50">
             <button
-              onClick={() => handleRoutingModeChange("rule")}
-              className={`py-1.5 text-xs font-medium rounded-lg transition-all ${
-                routingMode === "rule"
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {t("dashboard.modeRule")}
-            </button>
-            <button
               onClick={() => handleRoutingModeChange("global")}
-              className={`py-1.5 text-xs font-medium rounded-lg transition-all ${
+              className={`py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap ${
                 routingMode === "global"
                   ? "bg-primary text-primary-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground"
@@ -624,8 +779,18 @@ export const Dashboard: React.FC = () => {
               {t("dashboard.modeGlobal")}
             </button>
             <button
+              onClick={() => handleRoutingModeChange("rule")}
+              className={`py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap ${
+                routingMode === "rule"
+                  ? "bg-primary text-primary-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {t("dashboard.modeRule")}
+            </button>
+            <button
               onClick={() => handleRoutingModeChange("direct")}
-              className={`py-1.5 text-xs font-medium rounded-lg transition-all ${
+              className={`py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap ${
                 routingMode === "direct"
                   ? "bg-primary text-primary-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground"
@@ -636,53 +801,34 @@ export const Dashboard: React.FC = () => {
           </div>
         </div>
 
-        {/* 2. Unified Traffic Interception Mode */}
-        <div className="bg-card border border-border rounded-2xl p-5 shadow-sm space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Network className="w-4 h-4 text-primary" />
-              <span className="text-xs font-semibold">{t("dashboard.trafficModeTitle")}</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              {!isAndroid && !isElevated && (
+        {/* 2. Unified Traffic Interception Mode (Desktop only; Android defaults directly to VPN mode) */}
+        {!isAndroid && (
+          <div className="bg-card border border-border rounded-2xl p-5 shadow-sm space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Network className="w-4 h-4 text-primary" />
+                <span className="text-xs font-semibold">{t("dashboard.trafficModeTitle")}</span>
+              </div>
+              {!isElevated && (
                 <span className="text-[10px] bg-amber-500/10 text-amber-500 px-1.5 py-0.5 rounded font-medium">
                   {isLinux ? "setcap" : "UAC"}
                 </span>
               )}
-              {isAndroid && androidVpnStatus && (
-                <span
-                  className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
-                    androidVpnStatus.prepared
-                      ? "bg-emerald-500/10 text-emerald-400"
-                      : "bg-amber-500/10 text-amber-500"
-                  }`}
-                >
-                  {androidVpnStatus.prepared
-                    ? t("dashboard.androidVpnPrepared")
-                    : t("dashboard.grantVpnConsent")}
-                </span>
-              )}
             </div>
-          </div>
 
-          <div
-            className={`grid ${
-              isAndroid ? "grid-cols-2" : "grid-cols-3"
-            } gap-1.5 p-1 bg-secondary/50 rounded-xl border border-border/50`}
-          >
-            <button
-              type="button"
-              onClick={() => void handleTrafficModeChange("direct")}
-              className={`py-1.5 px-2 text-xs font-medium rounded-lg transition-all truncate ${
-                currentTrafficMode === "direct"
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {t("dashboard.trafficDirectOnly")}
-            </button>
+            <div className="grid grid-cols-3 gap-1.5 p-1 bg-secondary/50 rounded-xl border border-border/50">
+              <button
+                type="button"
+                onClick={() => void handleTrafficModeChange("direct")}
+                className={`py-1.5 px-2 text-xs font-medium rounded-lg transition-all truncate ${
+                  currentTrafficMode === "direct"
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {t("dashboard.trafficDirectOnly")}
+              </button>
 
-            {!isAndroid && (
               <button
                 type="button"
                 onClick={() => void handleTrafficModeChange("sysproxy")}
@@ -695,75 +841,30 @@ export const Dashboard: React.FC = () => {
                 <Zap className="w-3 h-3 shrink-0" />
                 <span className="truncate">{t("dashboard.systemProxy")}</span>
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={() => void handleTrafficModeChange("tun")}
-              className={`py-1.5 px-2 text-xs font-medium rounded-lg transition-all flex items-center justify-center gap-1 truncate ${
-                currentTrafficMode === "tun"
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Shield className="w-3 h-3 shrink-0" />
-              <span className="truncate">
-                {isAndroid ? t("dashboard.androidVpnShort") : t("dashboard.tunVirtualNic")}
-              </span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Active Node Quick Card */}
-      <div className="bg-card border border-border rounded-2xl p-5 shadow-sm flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-secondary flex items-center justify-center text-foreground">
-            <Server className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-semibold">
-                {activeNode?.name ?? t("dashboard.noProxySelected")}
-              </span>
-              {protocolBadge && (
-                <span
-                  className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${protocolBadge.bg} ${protocolBadge.text}`}
-                >
-                  {protocolBadge.label}
-                </span>
-              )}
+              <button
+                type="button"
+                onClick={() => void handleTrafficModeChange("tun")}
+                className={`py-1.5 px-2 text-xs font-medium rounded-lg transition-all flex items-center justify-center gap-1 truncate ${
+                  currentTrafficMode === "tun"
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Shield className="w-3 h-3 shrink-0" />
+                <span className="truncate">{t("dashboard.tunVirtualNic")}</span>
+              </button>
             </div>
-            <p className="text-xs text-muted-foreground font-mono mt-0.5">
-              {activeNode ? `${activeNode.server}:${activeNode.port}` : "Select a node to route traffic"}
-            </p>
           </div>
-        </div>
-
-        <div className="flex items-center gap-3">
-          {latencyBadge && (
-            <span
-              className={`text-xs px-2.5 py-1 rounded-xl font-mono border ${latencyBadge.badgeClass}`}
-            >
-              {latencyBadge.text}
-            </span>
-          )}
-          <button
-            onClick={() => setCurrentTab("proxies")}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors"
-          >
-            <Radio className="w-3.5 h-3.5 text-primary" />
-            <span>{t("dashboard.selectProxy")}</span>
-          </button>
-        </div>
+        )}
       </div>
 
       {/* Core Runtime Status Pill & Component Health Pill */}
       {(status || health) && (
-        <div className="bg-secondary/30 border border-border/50 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground">
+        <div className="bg-secondary/30 border border-border/50 rounded-2xl px-3.5 py-2.5 md:p-4 flex flex-wrap items-center justify-between gap-2 md:gap-3 text-xs text-muted-foreground">
           {status ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <Cpu className="w-4 h-4 text-primary" />
+            <div className="flex flex-wrap items-center gap-1.5 md:gap-2">
+              <Cpu className="w-3.5 h-3.5 md:w-4 md:h-4 text-primary shrink-0" />
               <span>
                 {t("dashboard.activeCore")}:{" "}
                 <strong className="text-foreground capitalize font-semibold">
@@ -771,15 +872,13 @@ export const Dashboard: React.FC = () => {
                 </strong>
               </span>
               {status.pid && (
-                <span className="font-mono text-[11px] text-muted-foreground/70">
+                <span className="hidden sm:inline font-mono text-[11px] text-muted-foreground/70">
                   (PID: {status.pid})
                 </span>
               )}
               {status.upstream_core && (
-                <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20 font-medium text-[11px]">
-                  {t("dashboard.multiCoreRelay")}: +{status.upstream_core}
-                  {status.upstream_pid ? ` (PID: ${status.upstream_pid})` : ""}
-                  {status.relay_port ? ` :${status.relay_port}` : ""}
+                <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20 font-medium text-[10px] md:text-[11px]">
+                  +{status.upstream_core}
                 </span>
               )}
             </div>
@@ -787,12 +886,12 @@ export const Dashboard: React.FC = () => {
             <div />
           )}
 
-          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
+          <div className="flex flex-wrap items-center gap-2 md:gap-3 font-mono text-[11px]">
             {status && (
               <>
-                <span>Mixed Port: {activePort}</span>
+                <span>:{activePort}</span>
                 {status.actual_clash_api_port && (
-                  <span>API: {status.actual_clash_api_port}</span>
+                  <span className="hidden sm:inline">API: {status.actual_clash_api_port}</span>
                 )}
                 {status.port_reassigned && (
                   <span className="text-amber-500 font-sans font-medium">
@@ -806,7 +905,7 @@ export const Dashboard: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setCurrentTab("settings")}
-                className={`font-sans text-[11px] px-2.5 py-0.5 rounded-full border font-medium flex items-center gap-1 transition-colors ${
+                className={`font-sans text-[10px] md:text-[11px] px-2 py-0.5 rounded-full border font-medium flex items-center gap-1 transition-colors ${
                   health.missing_components.length > 0
                     ? "bg-amber-500/10 border-amber-500/30 text-amber-400 hover:bg-amber-500/20"
                     : appUpdate?.has_update
@@ -839,6 +938,30 @@ export const Dashboard: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Quick Node Switcher Sheet */}
+      <QuickNodeSheet
+        isOpen={nodeSheetOpen}
+        nodes={allNodes}
+        activeNodeId={activeNode?.id ?? null}
+        switchingId={switchingNodeId}
+        testingIds={testingNodeIds}
+        testingAll={testingAllNodes}
+        onClose={() => setNodeSheetOpen(false)}
+        onSelectNode={(node) => {
+          void handleQuickSelectNode(node);
+        }}
+        onTestLatency={(nodeId) => {
+          void handleQuickTestLatency(nodeId);
+        }}
+        onTestAllLatencies={() => {
+          void handleQuickTestAllLatencies();
+        }}
+        onOpenAllProxies={() => {
+          setNodeSheetOpen(false);
+          setCurrentTab("proxies");
+        }}
+      />
 
       {/* Start Service Warning Modal */}
       {startWarningOpen && (

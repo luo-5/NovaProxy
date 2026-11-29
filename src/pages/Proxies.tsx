@@ -724,7 +724,7 @@ export const Proxies: React.FC = () => {
                         </div>
                       </div>
 
-                      {/* Latency badge & Action Icons */}
+                      {/* Latency badge */}
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           onClick={(e) => handleTestLatency(e, node.id)}
@@ -735,8 +735,29 @@ export const Proxies: React.FC = () => {
                           />
                           <span>{lat.text}</span>
                         </button>
+                      </div>
+                    </div>
 
-                        <div className="flex items-center opacity-0 group-hover:opacity-100 transition-opacity">
+                    {/* Bottom Meta Row: server:port + badges + action icons */}
+                    <div className="flex items-center justify-between gap-2 pl-6 min-w-0">
+                      <p className="text-[11px] text-muted-foreground font-mono truncate min-w-0">
+                        {node.server}:{node.port}
+                      </p>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {hints.hoppingPorts && (
+                          <span
+                            title={`Hysteria2 Port Hopping: ${hints.hoppingPorts}`}
+                            className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-500/10 text-amber-500 border border-amber-500/20 font-mono"
+                          >
+                            :{hints.hoppingPorts}
+                          </span>
+                        )}
+                        {hints.engineLabel && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/20 font-medium">
+                            {hints.isRelayRequired ? `${hints.engineLabel} Relay` : hints.engineLabel}
+                          </span>
+                        )}
+                        <div className="flex items-center opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity ml-0.5">
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
@@ -772,28 +793,6 @@ export const Proxies: React.FC = () => {
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
-                      </div>
-                    </div>
-
-                    {/* Bottom Meta Row: server:port + Hysteria2 hopping / relay badges */}
-                    <div className="flex items-center justify-between gap-2 pl-6 min-w-0">
-                      <p className="text-[11px] text-muted-foreground font-mono truncate">
-                        {node.server}:{node.port}
-                      </p>
-                      <div className="flex items-center gap-1 shrink-0">
-                        {hints.hoppingPorts && (
-                          <span
-                            title={`Hysteria2 Port Hopping: ${hints.hoppingPorts}`}
-                            className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-500/10 text-amber-500 border border-amber-500/20 font-mono"
-                          >
-                            :{hints.hoppingPorts}
-                          </span>
-                        )}
-                        {hints.engineLabel && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/20 font-medium">
-                            {hints.isRelayRequired ? `${hints.engineLabel} Relay` : hints.engineLabel}
-                          </span>
-                        )}
                       </div>
                     </div>
                   </div>

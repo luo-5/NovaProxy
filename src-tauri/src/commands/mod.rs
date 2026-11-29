@@ -75,7 +75,8 @@ fn plan_core_request_from_db(
     let nodes = state.db.list_nodes().map_err(|e| e.to_string())?;
     let groups = state.db.list_groups().map_err(|e| e.to_string())?;
     let dns = state.db.get_dns_settings().map_err(|e| e.to_string())?;
-    let routing = state.db.get_routing_settings().map_err(|e| e.to_string())?;
+    let mut routing = state.db.get_routing_settings().map_err(|e| e.to_string())?;
+    routing.mode = app_settings.routing_mode;
 
     state
         .core_manager
@@ -134,9 +135,6 @@ fn sync_android_vpn_after_start(
             return Ok(());
         }
         let settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
-        if !settings.tun_mode {
-            return Ok(());
-        }
         let vpn = app.android_vpn();
         if !vpn.prepare_vpn()? {
             return Err("Android VPN permission was denied by user".to_string());
@@ -553,6 +551,14 @@ pub fn save_routing_settings(
         .db
         .save_routing_settings(&settings)
         .map_err(|e| e.to_string())?;
+    if let Ok(mut app_settings) = state.db.get_app_settings() {
+        if app_settings.routing_mode != settings.mode {
+            app_settings.routing_mode = settings.mode;
+            if let Err(e) = state.db.save_app_settings(&app_settings) {
+                tracing::warn!("Failed to sync routing_mode into app_settings: {}", e);
+            }
+        }
+    }
     state.core_manager.mark_config_dirty();
     Ok(settings)
 }
@@ -785,6 +791,14 @@ pub fn save_app_settings(
         .db
         .save_app_settings(&settings)
         .map_err(|e| e.to_string())?;
+    if let Ok(mut routing_settings) = state.db.get_routing_settings() {
+        if routing_settings.mode != settings.routing_mode {
+            routing_settings.mode = settings.routing_mode;
+            if let Err(e) = state.db.save_routing_settings(&routing_settings) {
+                tracing::warn!("Failed to sync routing_mode into routing_settings: {}", e);
+            }
+        }
+    }
     set_verbose_logging(
         cfg!(novaproxy_debug_diagnostics)
             || settings.verbose_diagnostics
@@ -897,7 +911,8 @@ pub async fn select_active_node(
         let nodes = state.db.list_nodes().map_err(|e| e.to_string())?;
         let groups = state.db.list_groups().map_err(|e| e.to_string())?;
         let dns = state.db.get_dns_settings().map_err(|e| e.to_string())?;
-        let routing = state.db.get_routing_settings().map_err(|e| e.to_string())?;
+        let mut routing = state.db.get_routing_settings().map_err(|e| e.to_string())?;
+        routing.mode = settings.routing_mode;
 
         let planned = state
             .core_manager

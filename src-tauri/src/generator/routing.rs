@@ -116,6 +116,8 @@ pub fn generate_singbox_route_with_options(
             }
 
             // Preset: Ads block
+            // NOTE: Omit `download_detour` / `http_client.detour` — sing-box 1.14 defaults to
+            // direct download and fatally rejects `"detour": "direct"` on an empty direct outbound.
             if routing.ads_block {
                 rules.push(json!({
                     "rule_set": ["geosite-ads"],
@@ -198,7 +200,7 @@ pub fn generate_singbox_route_with_options(
         "default_domain_resolver": "dns-direct",
         "rules": rules,
         "final": final_outbound,
-        "auto_detect_interface": true
+        "auto_detect_interface": !cfg!(target_os = "android")
     });
 
     if !rule_sets.is_empty() {
@@ -629,6 +631,13 @@ mod tests {
         let sb = generate_singbox_route(&routing, "proxy");
         assert!(sb.get("rules").is_some());
         assert_eq!(sb["final"], "proxy");
+        assert_eq!(
+            sb["auto_detect_interface"],
+            json!(!cfg!(target_os = "android"))
+        );
+        let sb_str = sb.to_string();
+        assert!(!sb_str.contains("download_detour"));
+        assert!(!sb_str.contains("\"detour\":\"direct\""));
 
         let mihomo = generate_mihomo_rules_yaml(&routing, "PROXY");
         assert!(mihomo.contains("DOMAIN-SUFFIX,google.com,PROXY"));
@@ -636,6 +645,23 @@ mod tests {
 
         let xray = generate_xray_routing(&routing, "proxy-out");
         assert!(xray.get("rules").is_some());
+
+        // Verify Global and Direct modes produce distinct final outbounds without CN direct bypass
+        let global_routing = RoutingSettings {
+            mode: RoutingMode::Global,
+            ..Default::default()
+        };
+        let sb_global = generate_singbox_route(&global_routing, "proxy");
+        assert_eq!(sb_global["final"], "proxy");
+        assert!(sb_global.get("rule_set").is_none());
+
+        let direct_routing = RoutingSettings {
+            mode: RoutingMode::Direct,
+            ..Default::default()
+        };
+        let sb_direct = generate_singbox_route(&direct_routing, "proxy");
+        assert_eq!(sb_direct["final"], "direct");
+        assert!(sb_direct.get("rule_set").is_none());
     }
 
     #[test]

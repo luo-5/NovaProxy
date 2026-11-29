@@ -83,7 +83,7 @@ impl Default for AppSettings {
             },
             routing_mode: RoutingMode::Rule,
             preferred_core: None,
-            tun_mode: false,
+            tun_mode: cfg!(target_os = "android"),
             system_proxy: false,
             active_node_id: None,
             auto_port_fallback: true,

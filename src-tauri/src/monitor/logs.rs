@@ -98,7 +98,7 @@ pub fn sanitize_log_message(input: &str) -> String {
             .unwrap_or(rest.len());
         let segment = &rest[..boundary];
         if let Some(at_idx) = segment.find('@') {
-            if !segment[..at_idx].is_empty() {
+            if !segment[..at_idx].is_empty() && !segment[..at_idx].contains('/') {
                 out.push_str("***");
                 out.push_str(&segment[at_idx..]);
                 rest = &rest[boundary..];
@@ -204,35 +204,73 @@ fn mask_json_key(text: &str, needle: &str) -> String {
     result
 }
 
+fn contains_word_token(haystack: &str, token: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let tlen = token.len();
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(token) {
+        let idx = start + rel;
+        let before_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        let after_ok = idx + tlen == bytes.len() || !bytes[idx + tlen].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + tlen;
+    }
+    false
+}
+
 /// Infers log level from a raw core output line (sing-box, mihomo, Xray)
 pub fn infer_log_level(line: &str, stream: LogStream) -> LogLevel {
     let upper = line.to_ascii_uppercase();
+    // Match explicit structured level tags first so body text (e.g., DNS `NOERROR` or
+    // debug messages mentioning "error") does not override the core's true log level.
     if upper.contains("FATAL")
-        || upper.contains("ERROR")
+        || upper.contains("PANIC")
         || upper.contains("LEVEL=ERROR")
         || upper.contains("[ERROR]")
+        || upper.contains(" ERROR ")
         || upper.contains(" ERR ")
     {
         LogLevel::Error
-    } else if upper.contains("WARN")
-        || upper.contains("LEVEL=WARNING")
+    } else if upper.contains("LEVEL=WARNING")
+        || upper.contains("LEVEL=WARN")
         || upper.contains("[WARNING]")
+        || upper.contains("[WARN]")
+        || upper.contains(" WARN ")
         || upper.contains(" WRN ")
+        || upper.starts_with("WARN")
     {
         LogLevel::Warn
-    } else if upper.contains("DEBUG")
-        || upper.contains("LEVEL=DEBUG")
+    } else if upper.contains("LEVEL=DEBUG")
         || upper.contains("[DEBUG]")
+        || upper.contains(" DEBUG ")
         || upper.contains(" DBG ")
+        || upper.starts_with("DEBUG")
     {
         LogLevel::Debug
-    } else if upper.contains("TRACE") || upper.contains("LEVEL=TRACE") {
-        LogLevel::Trace
-    } else if upper.contains("INFO")
-        || upper.contains("LEVEL=INFO")
-        || upper.contains("[INFO]")
-        || upper.contains(" INF ")
+    } else if upper.contains("LEVEL=TRACE")
+        || upper.contains("[TRACE]")
+        || upper.contains(" TRACE ")
+        || upper.starts_with("TRACE")
     {
+        LogLevel::Trace
+    } else if upper.contains("LEVEL=INFO")
+        || upper.contains("[INFO]")
+        || upper.contains(" INFO ")
+        || upper.contains(" INF ")
+        || upper.starts_with("INFO")
+    {
+        LogLevel::Info
+    } else if contains_word_token(&upper, "ERROR") {
+        LogLevel::Error
+    } else if contains_word_token(&upper, "WARN") || contains_word_token(&upper, "WARNING") {
+        LogLevel::Warn
+    } else if contains_word_token(&upper, "DEBUG") {
+        LogLevel::Debug
+    } else if contains_word_token(&upper, "TRACE") {
+        LogLevel::Trace
+    } else if contains_word_token(&upper, "INFO") {
         LogLevel::Info
     } else {
         match stream {
@@ -763,6 +801,13 @@ mod tests {
             ),
             LogLevel::Debug
         );
+        assert_eq!(
+            infer_log_level(
+                "+0800 2026-11-28 19:19:46 DEBUG [459636933 13ms] dns: exchanged example.com NOERROR 600",
+                LogStream::Stdout
+            ),
+            LogLevel::Debug
+        );
     }
 
     #[test]
@@ -775,6 +820,9 @@ mod tests {
         assert!(!clean.contains("super_secret_token"));
         assert!(!clean.contains("secret-uuid"));
         assert!(clean.contains("vpn.example.invalid:443"));
+        let cdn_url =
+            "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/cn.srs";
+        assert_eq!(sanitize_log_message(cdn_url), cdn_url);
     }
 
     #[test]

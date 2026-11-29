@@ -426,10 +426,26 @@ impl CoreCapabilities {
             });
         }
 
-        // Standard automatic selection: use rule.default_core if available
-        if is_available(rule.default_core) {
+        // Standard automatic selection:
+        // Prefer Xray-core for REALITY nodes because modern Xray 25+/26+ REALITY servers
+        // enforce post-quantum key-share (X25519MLKEM768) & strict ClientHello validation
+        // that sing-box/mihomo can fail with "reality verification failed".
+        let has_reality = node
+            .tls
+            .as_ref()
+            .is_some_and(|t| t.enabled && t.reality.is_some());
+        let target_default = if has_reality
+            && rule.supported_cores.contains(&CoreType::Xray)
+            && is_available(CoreType::Xray)
+        {
+            CoreType::Xray
+        } else {
+            rule.default_core
+        };
+
+        if is_available(target_default) {
             return Ok(CoreSelection {
-                core: rule.default_core,
+                core: target_default,
                 reason: SelectionReason::DefaultForProtocol,
                 matched_rule_id: rule.id.clone(),
                 supported_cores: rule.supported_cores.clone(),
@@ -541,13 +557,35 @@ mod tests {
         let reg = CoreCapabilitiesRegistry::new();
         let all_cores = vec![CoreType::SingBox, CoreType::Mihomo, CoreType::Xray];
 
-        // 1. Standard VLESS over TCP -> sing-box
+        // 1. Standard VLESS over TCP (no REALITY) -> sing-box
         let vless_tcp = make_vless_node(None);
         let sel = reg
             .select_core_for_node(&vless_tcp, None, &all_cores)
             .unwrap();
         assert_eq!(sel.core, CoreType::SingBox);
         assert_eq!(sel.reason, SelectionReason::DefaultForProtocol);
+
+        // 1b. VLESS + REALITY -> prefers Xray-core automatically for full X25519MLKEM768 compatibility
+        let mut vless_reality = make_vless_node(None);
+        vless_reality.tls = Some(crate::model::TlsConfig {
+            enabled: true,
+            server_name: Some("www.microsoft.com".to_string()),
+            reality: Some(crate::model::RealityConfig {
+                public_key: "dummy-pubkey".to_string(),
+                short_id: "01234567".to_string(),
+                spider_x: None,
+            }),
+            ..Default::default()
+        });
+        let sel_reality = reg
+            .select_core_for_node(&vless_reality, None, &all_cores)
+            .unwrap();
+        assert_eq!(sel_reality.core, CoreType::Xray);
+        // Falls back to sing-box when Xray is unavailable (e.g. 32-bit Android armv7)
+        let sel_reality_no_xray = reg
+            .select_core_for_node(&vless_reality, None, &[CoreType::SingBox, CoreType::Mihomo])
+            .unwrap();
+        assert_eq!(sel_reality_no_xray.core, CoreType::SingBox);
 
         // 2. VLESS over XHTTP -> Xray (specific transport rule overrides general VLESS rule)
         let vless_xhttp = make_vless_node(Some(TransportConfig::Xhttp {
