@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P11 全部完成 + **P12（`v0.0.4`）：全平台（Windows NSIS `.exe`、macOS `.dmg`、Linux `.deb`/`.rpm`/`.AppImage`、Android `.apk`）可与正式版并存直接安装的 Debug 详细日志发行版** 已完成并验证
+- **当前阶段**：P0 ~ P12 全部完成 + **`v0.0.5`（WireGuard PSK 字段修复、国内节点远程 DNS 预设、Android 14/16 兼容与性能优化）** 已完成
 - **当前执行模型**：Antigravity
-- **下一动作**：已全面同步至 `v0.0.4`，推送 `master` 与 Tag `v0.0.4` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台并存正式版与直装 Debug 详细日志版**
-- **版本产物**：NovaProxy v0.0.4（正式版 + 全平台并存直装 `NovaProxy-Debug` 详细日志诊断版）
+- **下一动作**：已全面同步至 `v0.0.5`，推送 `master` 与 Tag `v0.0.5` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台并存正式版与直装 Debug 详细日志版**
+- **版本产物**：NovaProxy v0.0.5（正式版 + 全平台并存直装 `NovaProxy-Debug` 详细日志诊断版）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---

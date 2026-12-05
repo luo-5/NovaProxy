@@ -547,6 +547,39 @@ export const Rules: React.FC = () => {
                   placeholder="https://1.1.1.1/dns-query, https://dns.google/dns-query"
                   className="w-full min-h-[44px] md:min-h-0 px-3 py-2 rounded-xl bg-secondary/50 border border-border text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
                 />
+                <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] text-muted-foreground">
+                    {t("rules.remoteDnsCnHint")}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleSaveDns({
+                        remote_dns: [
+                          "https://223.5.5.5/dns-query",
+                          "https://1.12.12.12/dns-query",
+                        ],
+                      })
+                    }
+                    className="px-2.5 py-1 rounded-lg text-[11px] bg-secondary/60 border border-border hover:bg-secondary transition-colors"
+                  >
+                    {t("rules.remoteDnsPresetCn")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleSaveDns({
+                        remote_dns: [
+                          "https://8.8.8.8/dns-query",
+                          "https://1.1.1.1/dns-query",
+                        ],
+                      })
+                    }
+                    className="px-2.5 py-1 rounded-lg text-[11px] bg-secondary/60 border border-border hover:bg-secondary transition-colors"
+                  >
+                    {t("rules.remoteDnsPresetGlobal")}
+                  </button>
+                </div>
               </div>
             </div>
 

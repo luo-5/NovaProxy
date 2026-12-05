@@ -163,7 +163,7 @@ pub fn generate_singbox_config(
                 "allowed_ips": ["0.0.0.0/0", "::/0"]
             });
             if let Some(psk) = &wg.preshared_key {
-                peer_obj["preshared_key"] = Value::String(psk.clone());
+                peer_obj["pre_shared_key"] = Value::String(psk.clone());
             }
             if let Some(res) = wg.reserved {
                 peer_obj["reserved"] = json!(res);
@@ -1085,5 +1085,47 @@ mod tests {
         assert!(cfg.contains("\"endpoints\""));
         assert!(cfg.contains("\"node-wg\""));
         assert!(cfg.contains("\"store_fakeip\": true"));
+    }
+
+    #[test]
+    fn test_wireguard_psk_field_name() {
+        let node_wg = ProxyNode {
+            id: "node-wg".to_string(),
+            name: "WireGuard".to_string(),
+            server: "198.51.100.1".to_string(),
+            port: 51820,
+            protocol: crate::model::node::ProtocolType::WireGuard,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::WireGuard(WireGuardConfig {
+                private_key: "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=".to_string(),
+                public_key: "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI=".to_string(),
+                preshared_key: Some("Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M=".to_string()),
+                local_address: vec!["10.0.0.2/32".to_string()],
+                reserved: None,
+                mtu: Some(1408),
+                workers: None,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+        };
+
+        let cfg = generate_singbox_config(
+            &[node_wg],
+            &[],
+            &AppSettings::default(),
+            &DnsSettings::default(),
+            &RoutingSettings::default(),
+            Some("node-wg"),
+        )
+        .unwrap();
+
+        assert!(cfg.contains("\"pre_shared_key\""));
+        assert!(!cfg.contains("\"preshared_key\""));
     }
 }

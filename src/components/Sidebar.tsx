@@ -29,7 +29,7 @@ export const Sidebar: React.FC = () => {
     theme,
     setTheme,
   } = useAppStore();
-  const [appVersion, setAppVersion] = useState<string>("0.0.4");
+  const [appVersion, setAppVersion] = useState<string>("0.0.5");
   const [drawerExpanded, setDrawerExpanded] = useState<boolean>(false);
 
   const drawerRef = useRef<HTMLDialogElement | null>(null);
