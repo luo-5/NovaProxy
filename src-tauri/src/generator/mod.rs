@@ -12,6 +12,7 @@ use crate::model::node::{CoreType, ProxyNode};
 use crate::model::routing::{DnsSettings, RoutingSettings};
 use crate::model::settings::{AppSettings, RoutingMode};
 use crate::model::subscription::NodeGroup;
+use std::net::IpAddr;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -36,16 +37,51 @@ pub fn generate_core_config(
     routing: &RoutingSettings,
     active_node_id: Option<&str>,
 ) -> Result<String, GeneratorError> {
-    match core {
-        CoreType::SingBox => {
-            singbox::generate_singbox_config(nodes, groups, settings, dns, routing, active_node_id)
-                .map_err(GeneratorError::SingBox)
-        }
+    generate_core_config_with_resolved_ips(
+        core,
+        nodes,
+        groups,
+        settings,
+        dns,
+        routing,
+        active_node_id,
+        &[],
+    )
+}
 
-        CoreType::Mihomo => {
-            mihomo::generate_mihomo_config(nodes, groups, settings, dns, routing, active_node_id)
-                .map_err(GeneratorError::Mihomo)
-        }
+#[allow(clippy::too_many_arguments)]
+pub fn generate_core_config_with_resolved_ips(
+    core: CoreType,
+    nodes: &[ProxyNode],
+    groups: &[NodeGroup],
+    settings: &AppSettings,
+    dns: &DnsSettings,
+    routing: &RoutingSettings,
+    active_node_id: Option<&str>,
+    resolved_node_ips: &[IpAddr],
+) -> Result<String, GeneratorError> {
+    match core {
+        CoreType::SingBox => singbox::generate_singbox_config_with_resolved_ips(
+            nodes,
+            groups,
+            settings,
+            dns,
+            routing,
+            active_node_id,
+            resolved_node_ips,
+        )
+        .map_err(GeneratorError::SingBox),
+
+        CoreType::Mihomo => mihomo::generate_mihomo_config_with_resolved_ips(
+            nodes,
+            groups,
+            settings,
+            dns,
+            routing,
+            active_node_id,
+            resolved_node_ips,
+        )
+        .map_err(GeneratorError::Mihomo),
 
         CoreType::Xray => xray::generate_xray_config(nodes, settings, routing, active_node_id)
             .map_err(GeneratorError::Xray),
@@ -76,6 +112,33 @@ pub fn generate_multi_core_relay(
     dns: &DnsSettings,
     routing: &RoutingSettings,
     relay_port: u16,
+) -> Result<MultiCoreRelayConfig, GeneratorError> {
+    generate_multi_core_relay_with_resolved_ips(
+        primary_core,
+        upstream_core,
+        upstream_node,
+        all_nodes,
+        groups,
+        settings,
+        dns,
+        routing,
+        relay_port,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn generate_multi_core_relay_with_resolved_ips(
+    primary_core: CoreType,
+    upstream_core: CoreType,
+    upstream_node: &ProxyNode,
+    all_nodes: &[ProxyNode],
+    groups: &[NodeGroup],
+    settings: &AppSettings,
+    dns: &DnsSettings,
+    routing: &RoutingSettings,
+    relay_port: u16,
+    resolved_node_ips: &[IpAddr],
 ) -> Result<MultiCoreRelayConfig, GeneratorError> {
     // 1. Build upstream config (e.g. Xray/Mihomo with local SOCKS5/mixed inbound on relay_port).
     // Disable TUN, HTTP secondary inbound, Fake-IP, and colliding Clash API ports on the upstream engine
@@ -165,7 +228,20 @@ pub fn generate_multi_core_relay(
         }
     }
 
-    let primary_cfg = generate_core_config(
+    let mut primary_resolved_ips = resolved_node_ips.to_vec();
+    if let Ok(ip) = upstream_node
+        .server
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<IpAddr>()
+    {
+        if !primary_resolved_ips.contains(&ip) {
+            primary_resolved_ips.push(ip);
+        }
+    }
+
+    let primary_cfg = generate_core_config_with_resolved_ips(
         primary_core,
         &merged_nodes,
         &merged_groups,
@@ -173,6 +249,7 @@ pub fn generate_multi_core_relay(
         dns,
         routing,
         Some(&relay_node.id),
+        &primary_resolved_ips,
     )?;
 
     Ok(MultiCoreRelayConfig {

@@ -1,6 +1,9 @@
 //! Mihomo (Clash.Meta) YAML configuration generator
 
-use crate::generator::dns::generate_mihomo_dns_yaml_for_routing;
+use crate::generator::dns::{
+    adapt_dns_for_tun_ipv4_only, collect_tun_route_exclude_addresses,
+    generate_mihomo_dns_yaml_for_routing, node_lacks_ipv6, resolve_target_node,
+};
 use crate::generator::routing::generate_mihomo_rules_yaml_with_options;
 use crate::model::node::{
     MultiplexConfig, ProtocolConfig, ProxyNode, RealityConfig, TlsConfig, TransportConfig,
@@ -56,7 +59,35 @@ pub fn generate_mihomo_config(
     routing: &RoutingSettings,
     active_node_id: Option<&str>,
 ) -> Result<String, MihomoGeneratorError> {
+    generate_mihomo_config_with_resolved_ips(
+        nodes,
+        groups,
+        settings,
+        dns,
+        routing,
+        active_node_id,
+        &[],
+    )
+}
+
+pub fn generate_mihomo_config_with_resolved_ips(
+    nodes: &[ProxyNode],
+    groups: &[NodeGroup],
+    settings: &AppSettings,
+    dns: &DnsSettings,
+    routing: &RoutingSettings,
+    active_node_id: Option<&str>,
+    resolved_node_ips: &[std::net::IpAddr],
+) -> Result<String, MihomoGeneratorError> {
     let mut out = String::new();
+    let active_node = resolve_target_node(nodes, active_node_id);
+    let ipv4_only_wg = active_node.map(node_lacks_ipv6).unwrap_or(false);
+    let effective_dns = if settings.tun_mode && ipv4_only_wg {
+        adapt_dns_for_tun_ipv4_only(dns, active_node)
+    } else {
+        dns.clone()
+    };
+    let dns = &effective_dns;
 
     // 1. Basic configuration header
     out.push_str(&format!("mixed-port: {}\n", settings.mixed_port));
@@ -78,7 +109,8 @@ pub fn generate_mihomo_config(
         crate::model::settings::LogLevel::Error => "error",
     };
     out.push_str(&format!("log-level: {mihomo_log_level}\n"));
-    out.push_str(&format!("ipv6: {}\n", settings.ipv6));
+    let allow_ipv6 = settings.ipv6 && !dns.disable_ipv6 && !ipv4_only_wg;
+    out.push_str(&format!("ipv6: {}\n", allow_ipv6));
     out.push_str(&format!(
         "external-controller: 127.0.0.1:{}\n",
         settings.clash_api_port
@@ -106,6 +138,14 @@ pub fn generate_mihomo_config(
         out.push_str("  dns-hijack:\n");
         out.push_str("    - any:53\n");
         out.push_str("    - tcp://any:53\n");
+        let route_excludes =
+            collect_tun_route_exclude_addresses(nodes, active_node_id, resolved_node_ips, dns);
+        if !route_excludes.is_empty() {
+            out.push_str("  route-exclude-address:\n");
+            for cidr in route_excludes {
+                out.push_str(&format!("    - {cidr}\n"));
+            }
+        }
     }
 
     // 2. DNS section

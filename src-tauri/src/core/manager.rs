@@ -5,7 +5,10 @@ use crate::core::process::{
     resolve_and_patch_core_ports, JobObject, ProcessError,
 };
 use crate::generator::dns::resolve_effective_dns_for_node;
-use crate::generator::{generate_core_config, generate_multi_core_relay, GeneratorError};
+use crate::generator::{
+    generate_core_config_with_resolved_ips, generate_multi_core_relay_with_resolved_ips,
+    GeneratorError,
+};
 use crate::model::{
     AppSettings, CoreType, DnsSettings, LogLevel, NodeGroup, ProxyNode, RoutingSettings,
 };
@@ -118,6 +121,8 @@ pub struct CoreStatusInfo {
     pub relay_port: Option<u16>,
     #[serde(default)]
     pub actual_clash_api_port: Option<u16>,
+    #[serde(default)]
+    pub tun_routing_warning: Option<String>,
 }
 
 /// Request payload for `core_start`
@@ -465,7 +470,7 @@ impl CoreManager {
                 })?;
             }
 
-            let config_json = generate_core_config(
+            let config_json = generate_core_config_with_resolved_ips(
                 chosen,
                 nodes,
                 groups,
@@ -473,6 +478,7 @@ impl CoreManager {
                 dns,
                 routing,
                 target_node_id,
+                resolved_node_ips,
             )?;
             return Ok(CoreStartRequest {
                 core_type: Some(chosen),
@@ -525,7 +531,7 @@ impl CoreManager {
 
         if let Some((primary_core, upstream_core)) = relay_pair {
             let relay_port = find_available_port(18889, false)?;
-            let relay = generate_multi_core_relay(
+            let relay = generate_multi_core_relay_with_resolved_ips(
                 primary_core,
                 upstream_core,
                 node,
@@ -535,6 +541,7 @@ impl CoreManager {
                 dns,
                 routing,
                 relay_port,
+                resolved_node_ips,
             )?;
             return Ok(CoreStartRequest {
                 core_type: Some(relay.primary_core),
@@ -549,7 +556,7 @@ impl CoreManager {
             });
         }
 
-        let config_json = generate_core_config(
+        let config_json = generate_core_config_with_resolved_ips(
             selection.core,
             nodes,
             groups,
@@ -557,6 +564,7 @@ impl CoreManager {
             dns,
             routing,
             Some(&node.id),
+            resolved_node_ips,
         )?;
         Ok(CoreStartRequest {
             core_type: Some(selection.core),
@@ -634,25 +642,53 @@ impl CoreManager {
         });
     }
 
+    fn inspect_core_output_line(&self, line: &str) {
+        if line
+            .to_ascii_lowercase()
+            .contains("ipv4 forwarding is enabled on")
+        {
+            let snap_opt = {
+                let mut guard = self.state.lock();
+                if matches!(
+                    guard.status.lifecycle,
+                    CoreLifecycleState::Running | CoreLifecycleState::Starting
+                ) && guard.status.tun_routing_warning.is_none()
+                {
+                    guard.status.tun_routing_warning = Some(line.trim().to_string());
+                    Some(guard.status.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(snap) = snap_opt {
+                self.emit_status(&snap);
+            }
+        }
+    }
+
+    fn spawn_pipe_log_reader<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
+        &self,
+        core: CoreType,
+        stream: LogStream,
+        reader: R,
+    ) {
+        let mgr = self.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(reader).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                mgr.inspect_core_output_line(&line);
+                let _ = mgr.logs.push(Some(core), stream, line);
+            }
+        });
+    }
+
     fn attach_pipe_readers(&self, core: CoreType, child: &mut tokio::process::Child) {
         if let Some(stdout) = child.stdout.take() {
-            let mgr = self.clone();
-            tokio::spawn(async move {
-                let mut lines = BufReader::new(stdout).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    let _ = mgr.logs.push(Some(core), LogStream::Stdout, line);
-                }
-            });
+            self.spawn_pipe_log_reader(core, LogStream::Stdout, stdout);
         }
 
         if let Some(stderr) = child.stderr.take() {
-            let mgr = self.clone();
-            tokio::spawn(async move {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    let _ = mgr.logs.push(Some(core), LogStream::Stderr, line);
-                }
-            });
+            self.spawn_pipe_log_reader(core, LogStream::Stderr, stderr);
         }
     }
 
@@ -693,6 +729,7 @@ impl CoreManager {
             guard.status.upstream_pid = None;
             guard.status.relay_port = req.relay_port;
             guard.status.actual_clash_api_port = None;
+            guard.status.tun_routing_warning = None;
             guard.started_generation = None;
             guard.stopping_intentionally = false;
             guard.active_effective_remote_dns = req.effective_remote_dns.clone();
@@ -1307,6 +1344,7 @@ impl CoreManager {
             guard.status.upstream_pid = None;
             guard.status.relay_port = None;
             guard.status.actual_clash_api_port = None;
+            guard.status.tun_routing_warning = None;
             guard.started_generation = None;
             guard.stopping_intentionally = false;
             guard.status.clone()

@@ -102,7 +102,7 @@ pub fn parse_awg(uri: &str) -> ParseResult<ProxyNode> {
     let private_key = url_secret(&url)
         .or_else(|| params.get("privatekey").cloned())
         .or_else(|| params.get("private_key").cloned())
-        .map(|s| s.trim().to_string())
+        .map(|s| s.trim().replace(' ', "+"))
         .filter(|s| !s.is_empty())
         .ok_or(ParseError::MissingField("private_key"))?;
 
@@ -110,15 +110,15 @@ pub fn parse_awg(uri: &str) -> ParseResult<ProxyNode> {
         .get("publickey")
         .or_else(|| params.get("public_key"))
         .or_else(|| params.get("peer_public_key"))
-        .map(|s| s.trim().to_string())
+        .map(|s| s.trim().replace(' ', "+"))
         .filter(|s| !s.is_empty())
         .ok_or(ParseError::MissingField("publickey"))?;
 
     let preshared_key = params
-        .get("psk")
-        .or_else(|| params.get("presharedkey"))
+        .get("presharedkey")
         .or_else(|| params.get("preshared_key"))
-        .map(|s| s.trim().to_string())
+        .or_else(|| params.get("psk"))
+        .map(|s| s.trim().replace(' ', "+"))
         .filter(|s| !s.is_empty());
 
     let local_address = params
@@ -235,7 +235,7 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
 
     let url = Url::parse(trimmed).map_err(|e| ParseError::InvalidUri(e.to_string()))?;
     let (server, port) = extract_url_host_port(&url, Some(51820))?;
-    let params = parse_query_map(&url);
+    let params = lowercase_keys(&parse_query_map(&url));
     let name = extract_remarks(&url, &server, port);
 
     let private_key = if !url.username().is_empty() {
@@ -248,9 +248,11 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
             .or_else(|| params.get("private_key"))
             .cloned()
             .unwrap_or_default()
-    };
+    }
+    .trim()
+    .replace(' ', "+");
 
-    if private_key.trim().is_empty() {
+    if private_key.is_empty() {
         return Err(ParseError::MissingField("private_key"));
     }
 
@@ -258,7 +260,7 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
         .get("publickey")
         .or_else(|| params.get("public_key"))
         .or_else(|| params.get("peer_public_key"))
-        .map(|s| s.trim().to_string())
+        .map(|s| s.trim().replace(' ', "+"))
         .filter(|s| !s.is_empty())
         .ok_or(ParseError::MissingField("publickey"))?;
 
@@ -266,7 +268,7 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
         .get("presharedkey")
         .or_else(|| params.get("preshared_key"))
         .or_else(|| params.get("psk"))
-        .map(|s| s.trim().to_string())
+        .map(|s| s.trim().replace(' ', "+"))
         .filter(|s| !s.is_empty());
 
     let local_address: Vec<String> = params

@@ -4,9 +4,11 @@
 
 use crate::core::manager::CoreLifecycleState;
 use crate::core::CoreManager;
-use crate::model::CoreType;
+use crate::generator::dns::{detect_node_region, resolve_latency_probe_url};
+use crate::model::{CoreType, ProxyNode};
 use crate::monitor::latency::{
-    probe_clash_api_delay, probe_url_via_socks_proxy, tcp_ping, DEFAULT_LATENCY_TEST_URL,
+    probe_clash_api_delay, probe_url_via_socks_proxy, resolve_node_ips_for_probe, tcp_ping,
+    DEFAULT_LATENCY_TEST_URL,
 };
 use crate::storage::Database;
 use chrono::Utc;
@@ -63,6 +65,15 @@ pub struct HealthMonitor {
     probe_timeout: Duration,
     failover_cooldown: Duration,
     last_result: Arc<RwLock<Option<HealthCheckResult>>>,
+}
+
+/// Selects an appropriate HTTP 204 health probe URL for a node based on its resolved region.
+pub fn resolve_health_probe_url(
+    node: &ProxyNode,
+    resolved_ips: &[std::net::IpAddr],
+) -> &'static str {
+    let region = detect_node_region(&node.server, resolved_ips);
+    resolve_latency_probe_url(region, DEFAULT_LATENCY_TEST_URL, DEFAULT_LATENCY_TEST_URL)
 }
 
 impl HealthMonitor {
@@ -127,6 +138,8 @@ impl HealthMonitor {
 
         let core_status = self.core_manager.status();
         let probe_res = if matches!(core_status.lifecycle, CoreLifecycleState::Running) {
+            let resolved_ips = resolve_node_ips_for_probe(&node).await;
+            let probe_url = resolve_health_probe_url(&node, &resolved_ips);
             if core_status.active_core != Some(CoreType::Xray)
                 && core_status.upstream_core.is_none()
             {
@@ -154,7 +167,7 @@ impl HealthMonitor {
                     clash_port,
                     settings.clash_api_secret.as_deref(),
                     &candidates,
-                    DEFAULT_LATENCY_TEST_URL,
+                    probe_url,
                     self.probe_timeout,
                 )
                 .await;
@@ -162,17 +175,11 @@ impl HealthMonitor {
                     clash_res
                 } else {
                     let mixed_port = core_status.actual_mixed_port.unwrap_or(settings.mixed_port);
-                    probe_url_via_socks_proxy(
-                        mixed_port,
-                        DEFAULT_LATENCY_TEST_URL,
-                        self.probe_timeout,
-                    )
-                    .await
+                    probe_url_via_socks_proxy(mixed_port, probe_url, self.probe_timeout).await
                 }
             } else {
                 let mixed_port = core_status.actual_mixed_port.unwrap_or(settings.mixed_port);
-                probe_url_via_socks_proxy(mixed_port, DEFAULT_LATENCY_TEST_URL, self.probe_timeout)
-                    .await
+                probe_url_via_socks_proxy(mixed_port, probe_url, self.probe_timeout).await
             }
         } else {
             tcp_ping(&node.server, node.port, self.probe_timeout).await
@@ -534,5 +541,41 @@ mod tests {
         monitor.consecutive_failures.store(5, Ordering::SeqCst);
         let second = monitor.evaluate_failover().await.unwrap();
         assert!(second.is_none());
+    }
+
+    #[test]
+    fn test_resolve_health_probe_url_adapts_by_region() {
+        let mut cn_node = ProxyNode {
+            id: "cn-1".into(),
+            name: "GZ WG".into(),
+            server: "8.163.94.138".into(),
+            port: 41820,
+            protocol: crate::model::ProtocolType::WireGuard,
+            tls: None,
+            transport: None,
+            subscription_id: None,
+            group_id: None,
+            settings: crate::model::ProtocolConfig::Vless(VlessConfig {
+                uuid: "00000000-0000-0000-0000-000000000001".into(),
+                flow: None,
+                encryption: "none".into(),
+                packet_encoding: None,
+            }),
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+        };
+        assert_eq!(
+            resolve_health_probe_url(&cn_node, &[]),
+            crate::generator::dns::DEFAULT_CN_LATENCY_TEST_URL
+        );
+
+        cn_node.server = "103.226.153.1".into();
+        assert_eq!(
+            resolve_health_probe_url(&cn_node, &[]),
+            DEFAULT_LATENCY_TEST_URL
+        );
     }
 }

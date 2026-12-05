@@ -68,7 +68,10 @@ pub fn generate_singbox_route_with_options(
     rules.push(json!({ "protocol": "dns", "action": "hijack-dns" }));
 
     if tun_mode && routing.mode != RoutingMode::Direct {
+        // Scope self/core bypass strictly to packets arriving from the TUN adapter so
+        // explicit probes or client traffic routed via `mixed-in` still enter the proxy.
         rules.push(json!({
+            "inbound": ["tun-in"],
             "process_name": tun_bypass_processes(),
             "outbound": "direct"
         }));
@@ -677,5 +680,16 @@ mod tests {
             assert!(procs.contains(&"NovaProxy-Debug"));
             assert!(procs.contains(&"novaproxy-debug"));
         }
+
+        let sb_tun =
+            generate_singbox_route_with_options(&RoutingSettings::default(), "proxy", true);
+        let bypass_rule = sb_tun["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r.get("process_name").is_some())
+            .expect("TUN route should contain process bypass rule");
+        assert_eq!(bypass_rule["inbound"], json!(["tun-in"]));
+        assert_eq!(bypass_rule["outbound"], "direct");
     }
 }

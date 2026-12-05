@@ -614,6 +614,30 @@ export const Dashboard: React.FC = () => {
         </div>
       )}
 
+      {/* Windows IPv4 Forwarding / Hotspot TUN Conflict Banner */}
+      {status?.tun_routing_warning && !isAndroid && (
+        <div className="p-3.5 md:p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <div className="min-w-0">
+              <span className="font-semibold text-amber-300 block">
+                {t("dashboard.tunLoopWarningTitle")}
+              </span>
+              <span className="text-[11px] text-amber-200/85 block">
+                {t("dashboard.tunLoopWarningDesc")}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void switchToSysproxyAndStart()}
+            className="px-3.5 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 font-semibold text-xs transition-colors shrink-0"
+          >
+            {t("dashboard.tunLoopSwitchSysproxy")}
+          </button>
+        </div>
+      )}
+
       {/* Missing Components Banner or App Update Banner */}
       {health && health.missing_components.length > 0 ? (
         <div className="p-3.5 md:p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-3">

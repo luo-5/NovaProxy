@@ -13,9 +13,9 @@ use crate::model::{
 };
 use crate::monitor::{
     close_clash_connection, fetch_clash_connections, fetch_clash_traffic, list_log_files,
-    read_log_file_tail, sanitize_log_message, set_verbose_logging, test_nodes_batch,
-    test_single_node_latency, CoreLogEntry, DiagnosticBundleResult, LatencyTestMode, LogFileInfo,
-    LogStream, TelemetrySummary, DEFAULT_LATENCY_TEST_URL, DEFAULT_TCP_TIMEOUT_MS,
+    read_log_file_tail, sanitize_log_message, set_verbose_logging, test_nodes_batch_with_dns,
+    test_single_node_latency_with_dns, CoreLogEntry, DiagnosticBundleResult, LatencyTestMode,
+    LogFileInfo, LogStream, TelemetrySummary, DEFAULT_LATENCY_TEST_URL, DEFAULT_TCP_TIMEOUT_MS,
     DEFAULT_URL_TIMEOUT_MS,
 };
 use crate::parser::base64::decode_base64_permissive;
@@ -1025,6 +1025,7 @@ pub async fn test_node_latency(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Node not found: {id}"))?;
     let settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
+    let dns_settings = state.db.get_dns_settings().ok();
     let eff_mode = mode.unwrap_or(LatencyTestMode::Tcp);
     let url = test_url
         .as_deref()
@@ -1036,10 +1037,11 @@ pub async fn test_node_latency(
         LatencyTestMode::Url => Duration::from_millis(DEFAULT_URL_TIMEOUT_MS),
     };
 
-    let res = test_single_node_latency(
+    let res = test_single_node_latency_with_dns(
         &state.core_manager,
         &node,
         &settings,
+        dns_settings.as_ref(),
         eff_mode,
         url,
         timeout,
@@ -1073,6 +1075,7 @@ pub async fn test_all_nodes_latency(
 ) -> Result<Vec<(String, Option<i64>)>, String> {
     let nodes = state.db.list_nodes().map_err(|e| e.to_string())?;
     let settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
+    let dns_settings = state.db.get_dns_settings().ok();
     let eff_mode = mode.unwrap_or(LatencyTestMode::Tcp);
     let url = test_url
         .as_deref()
@@ -1084,11 +1087,12 @@ pub async fn test_all_nodes_latency(
         LatencyTestMode::Url => Duration::from_millis(DEFAULT_URL_TIMEOUT_MS),
     };
 
-    Ok(test_nodes_batch(
+    Ok(test_nodes_batch_with_dns(
         &state.db,
         &state.core_manager,
         nodes,
         &settings,
+        dns_settings.as_ref(),
         eff_mode,
         url,
         timeout,

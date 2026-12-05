@@ -102,7 +102,7 @@ export type TelemetrySummary = { os: string, arch: string, log_dir: string, tota
 
 export type CoreLifecycleState = { "state": "stopped" } | { "state": "starting" } | { "state": "running" } | { "state": "stopping" } | { "state": "crashed", exit_code: number | null, reason: string, };
 
-export type CoreStatusInfo = { lifecycle: CoreLifecycleState, active_core: CoreType | null, pid: number | null, started_at: number | null, requested_port: number | null, actual_mixed_port: number | null, port_reassigned: boolean, config_path: string | null, upstream_core: CoreType | null, upstream_pid: number | null, relay_port: number | null, actual_clash_api_port: number | null, };
+export type CoreStatusInfo = { lifecycle: CoreLifecycleState, active_core: CoreType | null, pid: number | null, started_at: number | null, requested_port: number | null, actual_mixed_port: number | null, port_reassigned: boolean, config_path: string | null, upstream_core: CoreType | null, upstream_pid: number | null, relay_port: number | null, actual_clash_api_port: number | null, tun_routing_warning: string | null, };
 
 export type CoreStartRequest = { core_type: CoreType | null, config_json: string | null, mixed_port: number | null, allow_lan: boolean | null, auto_port_fallback: boolean | null, upstream_core_type: CoreType | null, upstream_config_json: string | null, relay_port: number | null, };
 

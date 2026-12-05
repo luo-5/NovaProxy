@@ -7,11 +7,16 @@ use crate::core::process::{
     build_core_run_command, find_available_port, is_port_available, JobObject,
 };
 use crate::core::{CoreLifecycleState, CoreManager};
-use crate::generator::generate_core_config;
+use crate::generator::dns::{
+    adapt_dns_for_node_region, detect_node_region, resolve_effective_dns_for_node,
+    resolve_latency_probe_url, NodeRegion,
+};
+use crate::generator::generate_core_config_with_resolved_ips;
 use crate::model::{AppSettings, CoreType, DnsSettings, ProxyNode, RoutingMode, RoutingSettings};
 use crate::storage::{atomic_write_file, Database};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -278,8 +283,34 @@ async fn spawn_ephemeral_probe_core(
     })
 }
 
+/// Resolves a node's server host to up to 4 IPs with a short timeout for region detection.
+pub(crate) async fn resolve_node_ips_for_probe(node: &ProxyNode) -> Vec<IpAddr> {
+    let host = node
+        .server
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    if host.is_empty() {
+        return Vec::new();
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return vec![ip];
+    }
+    let port = if node.port > 0 { node.port } else { 443 };
+    let Ok(Ok(addrs)) = tokio::time::timeout(
+        Duration::from_millis(600),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    else {
+        return Vec::new();
+    };
+    addrs.map(|addr| addr.ip()).take(4).collect()
+}
+
 fn build_ephemeral_probe_settings(
     base: &AppSettings,
+    base_dns: Option<&DnsSettings>,
     mixed_port: u16,
     clash_api_port: u16,
 ) -> (AppSettings, DnsSettings, RoutingSettings) {
@@ -293,10 +324,8 @@ fn build_ephemeral_probe_settings(
     settings.tun_mode = false;
     settings.system_proxy = false;
 
-    let dns = DnsSettings {
-        fake_ip: false,
-        ..Default::default()
-    };
+    let mut dns = base_dns.cloned().unwrap_or_default();
+    dns.fake_ip = false;
     let routing = RoutingSettings {
         mode: RoutingMode::Global,
         ..Default::default()
@@ -313,30 +342,66 @@ pub async fn test_single_node_latency(
     test_url: &str,
     timeout_duration: Duration,
 ) -> Result<i64, String> {
+    test_single_node_latency_with_dns(
+        core_manager,
+        node,
+        settings,
+        None,
+        mode,
+        test_url,
+        timeout_duration,
+    )
+    .await
+}
+
+/// Probes a single node with user DNS preferences and node-region auto-adaptation.
+pub async fn test_single_node_latency_with_dns(
+    core_manager: &CoreManager,
+    node: &ProxyNode,
+    settings: &AppSettings,
+    base_dns: Option<&DnsSettings>,
+    mode: LatencyTestMode,
+    test_url: &str,
+    timeout_duration: Duration,
+) -> Result<i64, String> {
     if mode == LatencyTestMode::Tcp {
         return tcp_ping(&node.server, node.port, timeout_duration).await;
     }
 
-    // 1. If a primary core with Clash API is running and supports this node, probe via Clash API first.
+    let resolved_ips = resolve_node_ips_for_probe(node).await;
+    let fallback_dns = DnsSettings::default();
+    let dns_ref = base_dns.unwrap_or(&fallback_dns);
+    let (mut effective_dns, region, _) =
+        resolve_effective_dns_for_node(dns_ref, Some(node), &resolved_ips);
+    effective_dns.fake_ip = false;
+    let effective_url = resolve_latency_probe_url(region, test_url, DEFAULT_LATENCY_TEST_URL);
+
+    // 1. If a primary core with Clash API is running and matches the node's effective DNS region, probe via Clash API first.
     let status = core_manager.status();
     if matches!(status.lifecycle, CoreLifecycleState::Running) {
-        if let Some(active_core) = status.active_core {
-            if active_core != CoreType::Xray {
-                let clash_port = status
-                    .actual_clash_api_port
-                    .unwrap_or(settings.clash_api_port);
-                let relay_tag = format!("relay-{}", node.id);
-                let candidates = [node.id.as_str(), node.name.as_str(), relay_tag.as_str()];
-                if let Ok(delay) = probe_clash_api_delay(
-                    clash_port,
-                    settings.clash_api_secret.as_deref(),
-                    &candidates,
-                    test_url,
-                    timeout_duration,
-                )
-                .await
-                {
-                    return Ok(delay);
+        let dns_compatible = core_manager
+            .active_effective_remote_dns()
+            .map(|active| active == effective_dns.remote_dns)
+            .unwrap_or(true);
+        if dns_compatible {
+            if let Some(active_core) = status.active_core {
+                if active_core != CoreType::Xray {
+                    let clash_port = status
+                        .actual_clash_api_port
+                        .unwrap_or(settings.clash_api_port);
+                    let relay_tag = format!("relay-{}", node.id);
+                    let candidates = [node.id.as_str(), node.name.as_str(), relay_tag.as_str()];
+                    if let Ok(delay) = probe_clash_api_delay(
+                        clash_port,
+                        settings.clash_api_secret.as_deref(),
+                        &candidates,
+                        effective_url,
+                        timeout_duration,
+                    )
+                    .await
+                    {
+                        return Ok(delay);
+                    }
                 }
             }
         }
@@ -352,17 +417,18 @@ pub async fn test_single_node_latency(
     let mixed_port = find_available_port(31200, false).map_err(|e| e.to_string())?;
     let api_port =
         find_available_port(mixed_port.saturating_add(1), false).map_err(|e| e.to_string())?;
-    let (probe_settings, probe_dns, probe_routing) =
-        build_ephemeral_probe_settings(settings, mixed_port, api_port);
+    let (probe_settings, _probe_dns, probe_routing) =
+        build_ephemeral_probe_settings(settings, Some(&effective_dns), mixed_port, api_port);
 
-    let cfg = generate_core_config(
+    let cfg = generate_core_config_with_resolved_ips(
         sel.core,
         std::slice::from_ref(node),
         &[],
         &probe_settings,
-        &probe_dns,
+        &effective_dns,
         &probe_routing,
         Some(&node.id),
+        &resolved_ips,
     )
     .map_err(|e| e.to_string())?;
 
@@ -371,7 +437,7 @@ pub async fn test_single_node_latency(
 
     // Measure full end-to-end delay over the ephemeral single-node core's mixed SOCKS5 inbound
     // so custom/local test_url values and QUIC/UDP/XHTTP transports work identically across cores.
-    let res = probe_url_via_socks_proxy(proc.mixed_port, test_url, timeout_duration)
+    let res = probe_url_via_socks_proxy(proc.mixed_port, effective_url, timeout_duration)
         .await
         .map_err(|err| {
             let stderr_tail = proc.recent_stderr.lock().trim().to_string();
@@ -446,9 +512,37 @@ pub async fn test_nodes_batch(
     test_url: &str,
     timeout_duration: Duration,
 ) -> Vec<(String, Option<i64>)> {
+    test_nodes_batch_with_dns(
+        db,
+        core_manager,
+        nodes,
+        settings,
+        None,
+        mode,
+        test_url,
+        timeout_duration,
+    )
+    .await
+}
+
+/// Tests all provided nodes concurrently using user DNS settings and region-aware probe adaptation.
+#[allow(clippy::too_many_arguments)]
+pub async fn test_nodes_batch_with_dns(
+    db: &Database,
+    core_manager: &CoreManager,
+    nodes: Vec<ProxyNode>,
+    settings: &AppSettings,
+    base_dns: Option<&DnsSettings>,
+    mode: LatencyTestMode,
+    test_url: &str,
+    timeout_duration: Duration,
+) -> Vec<(String, Option<i64>)> {
     if nodes.is_empty() {
         return Vec::new();
     }
+
+    let fallback_dns = DnsSettings::default();
+    let effective_base_dns = base_dns.unwrap_or(&fallback_dns);
 
     let mut result_map: HashMap<String, (Option<i64>, Option<String>)> =
         HashMap::with_capacity(nodes.len());
@@ -498,8 +592,41 @@ pub async fn test_nodes_batch(
             }
         }
 
-        // Batch-probe bucket using one ephemeral instance per engine so thousands of nodes
-        // do not spawn thousands of processes.
+        let mut node_resolved_ips: HashMap<String, Vec<IpAddr>> = HashMap::new();
+        let mut node_regions: HashMap<String, NodeRegion> = HashMap::new();
+        if !singbox_nodes.is_empty() || !mihomo_nodes.is_empty() {
+            let mut resolve_handles = Vec::new();
+            for node in singbox_nodes.iter().chain(mihomo_nodes.iter()) {
+                let n = node.clone();
+                resolve_handles.push(tokio::spawn(async move {
+                    let ips = resolve_node_ips_for_probe(&n).await;
+                    let region = detect_node_region(&n.server, &ips);
+                    (n.id, ips, region)
+                }));
+            }
+            for h in resolve_handles {
+                if let Ok((id, ips, region)) = h.await {
+                    node_resolved_ips.insert(id.clone(), ips);
+                    node_regions.insert(id, region);
+                }
+            }
+        }
+
+        let (mut cn_probe_dns, _) =
+            adapt_dns_for_node_region(effective_base_dns, NodeRegion::ChinaMainland);
+        cn_probe_dns.fake_ip = false;
+        let (mut overseas_probe_dns, _) =
+            adapt_dns_for_node_region(effective_base_dns, NodeRegion::Overseas);
+        overseas_probe_dns.fake_ip = false;
+        let cn_probe_url = resolve_latency_probe_url(
+            NodeRegion::ChinaMainland,
+            test_url,
+            DEFAULT_LATENCY_TEST_URL,
+        )
+        .to_string();
+
+        // Batch-probe bucket using one ephemeral instance per (engine, region) so mixed CN/overseas
+        // nodes each use reachable DNS & probe endpoints without spawning per-node processes.
         for (engine, bucket) in [
             (CoreType::SingBox, singbox_nodes),
             (CoreType::Mihomo, mihomo_nodes),
@@ -508,6 +635,7 @@ pub async fn test_nodes_batch(
                 continue;
             }
             let running = core_manager.status();
+            let active_remote_dns = core_manager.active_effective_remote_dns();
             if !core_manager.is_config_dirty()
                 && matches!(running.lifecycle, CoreLifecycleState::Running)
                 && running.active_core == Some(engine)
@@ -515,27 +643,56 @@ pub async fn test_nodes_batch(
                 let clash_port = running
                     .actual_clash_api_port
                     .unwrap_or(settings.clash_api_port);
-                let live_results = batch_probe_with_clash_api(
-                    &bucket,
-                    &live_mihomo_names,
-                    clash_port,
-                    settings.clash_api_secret.as_deref(),
-                    test_url,
-                    timeout_duration,
-                    12,
-                )
-                .await;
-                for (id, res) in live_results {
-                    match res {
-                        Ok(ms) => {
-                            result_map.insert(id, (Some(ms), None));
+                let mut live_cn = Vec::new();
+                let mut live_other = Vec::new();
+                for n in &bucket {
+                    let reg = node_regions
+                        .get(&n.id)
+                        .copied()
+                        .unwrap_or(NodeRegion::Unknown);
+                    let needed_dns = if reg == NodeRegion::ChinaMainland {
+                        &cn_probe_dns.remote_dns
+                    } else {
+                        &overseas_probe_dns.remote_dns
+                    };
+                    let compatible = active_remote_dns
+                        .as_ref()
+                        .map(|a| a == needed_dns)
+                        .unwrap_or(true);
+                    if compatible {
+                        if reg == NodeRegion::ChinaMainland {
+                            live_cn.push(n.clone());
+                        } else {
+                            live_other.push(n.clone());
                         }
-                        Err(e) if !e.contains("404") => {
-                            result_map.insert(id, (None, Some(e)));
-                        }
-                        Err(_) => {
-                            // 404: fallback node wasn't inside live config (e.g. newly added offline),
-                            // fall through? Handled right below if still absent.
+                    }
+                }
+
+                for (group_nodes, group_url) in
+                    [(live_cn, cn_probe_url.as_str()), (live_other, test_url)]
+                {
+                    if group_nodes.is_empty() {
+                        continue;
+                    }
+                    let live_results = batch_probe_with_clash_api(
+                        &group_nodes,
+                        &live_mihomo_names,
+                        clash_port,
+                        settings.clash_api_secret.as_deref(),
+                        group_url,
+                        timeout_duration,
+                        12,
+                    )
+                    .await;
+                    for (id, res) in live_results {
+                        match res {
+                            Ok(ms) => {
+                                result_map.insert(id, (Some(ms), None));
+                            }
+                            Err(e) if !e.contains("404") => {
+                                result_map.insert(id, (None, Some(e)));
+                            }
+                            Err(_) => {}
                         }
                     }
                 }
@@ -563,73 +720,100 @@ pub async fn test_nodes_batch(
                     }
                 }
             }
-            let remaining_mihomo_names =
-                crate::generator::mihomo::resolve_mihomo_proxy_names(&remaining);
 
-            match (
-                find_available_port(31300, false),
-                find_available_port(31400, false),
-            ) {
-                (Ok(mixed_port), Ok(api_port)) => {
-                    let (probe_settings, probe_dns, probe_routing) =
-                        build_ephemeral_probe_settings(settings, mixed_port, api_port);
-                    match generate_core_config(
-                        engine,
-                        &remaining,
-                        &[],
-                        &probe_settings,
-                        &probe_dns,
-                        &probe_routing,
-                        remaining.first().map(|n| n.id.as_str()),
-                    ) {
-                        Ok(cfg) => {
-                            match spawn_ephemeral_probe_core(
-                                core_manager,
-                                engine,
-                                &cfg,
+            let (cn_rem, other_rem): (Vec<ProxyNode>, Vec<ProxyNode>) = remaining
+                .into_iter()
+                .partition(|n| node_regions.get(&n.id).copied() == Some(NodeRegion::ChinaMainland));
+
+            for (sub_nodes, sub_dns, sub_url) in [
+                (cn_rem, &cn_probe_dns, cn_probe_url.as_str()),
+                (other_rem, &overseas_probe_dns, test_url),
+            ] {
+                if sub_nodes.is_empty() {
+                    continue;
+                }
+                let sub_mihomo_names =
+                    crate::generator::mihomo::resolve_mihomo_proxy_names(&sub_nodes);
+                let mut sub_ips = Vec::new();
+                for n in &sub_nodes {
+                    if let Some(ips) = node_resolved_ips.get(&n.id) {
+                        sub_ips.extend(ips.iter().copied());
+                    }
+                }
+
+                match (
+                    find_available_port(31300, false),
+                    find_available_port(31400, false),
+                ) {
+                    (Ok(mixed_port), Ok(api_port)) => {
+                        let (probe_settings, _probe_dns, probe_routing) =
+                            build_ephemeral_probe_settings(
+                                settings,
+                                Some(sub_dns),
                                 mixed_port,
                                 api_port,
-                            )
-                            .await
-                            {
-                                Ok(proc) => {
-                                    let probes = batch_probe_with_clash_api(
-                                        &remaining,
-                                        &remaining_mihomo_names,
-                                        proc.clash_api_port,
-                                        None,
-                                        test_url,
-                                        timeout_duration,
-                                        12,
-                                    )
-                                    .await;
-                                    proc.shutdown().await;
-                                    for (id, res) in probes {
-                                        let (lat, err) = match res {
-                                            Ok(ms) => (Some(ms), None),
-                                            Err(e) => (None, Some(e)),
-                                        };
-                                        result_map.insert(id, (lat, err));
+                            );
+                        match generate_core_config_with_resolved_ips(
+                            engine,
+                            &sub_nodes,
+                            &[],
+                            &probe_settings,
+                            sub_dns,
+                            &probe_routing,
+                            sub_nodes.first().map(|n| n.id.as_str()),
+                            &sub_ips,
+                        ) {
+                            Ok(cfg) => {
+                                match spawn_ephemeral_probe_core(
+                                    core_manager,
+                                    engine,
+                                    &cfg,
+                                    mixed_port,
+                                    api_port,
+                                )
+                                .await
+                                {
+                                    Ok(proc) => {
+                                        let probes = batch_probe_with_clash_api(
+                                            &sub_nodes,
+                                            &sub_mihomo_names,
+                                            proc.clash_api_port,
+                                            None,
+                                            sub_url,
+                                            timeout_duration,
+                                            12,
+                                        )
+                                        .await;
+                                        proc.shutdown().await;
+                                        for (id, res) in probes {
+                                            let (lat, err) = match res {
+                                                Ok(ms) => (Some(ms), None),
+                                                Err(e) => (None, Some(e)),
+                                            };
+                                            result_map.insert(id, (lat, err));
+                                        }
                                     }
-                                }
-                                Err(e) => {
-                                    for node in remaining {
-                                        result_map.insert(node.id, (None, Some(e.clone())));
+                                    Err(e) => {
+                                        for node in sub_nodes {
+                                            result_map.insert(node.id, (None, Some(e.clone())));
+                                        }
                                     }
                                 }
                             }
-                        }
-                        Err(e) => {
-                            for node in remaining {
-                                result_map.insert(node.id, (None, Some(e.to_string())));
+                            Err(e) => {
+                                for node in sub_nodes {
+                                    result_map.insert(node.id, (None, Some(e.to_string())));
+                                }
                             }
                         }
                     }
-                }
-                _ => {
-                    for node in remaining {
-                        result_map
-                            .insert(node.id, (None, Some("No free ephemeral ports".to_string())));
+                    _ => {
+                        for node in sub_nodes {
+                            result_map.insert(
+                                node.id,
+                                (None, Some("No free ephemeral ports".to_string())),
+                            );
+                        }
                     }
                 }
             }
@@ -643,13 +827,15 @@ pub async fn test_nodes_batch(
                 let permit_sem = sem.clone();
                 let cm = core_manager.clone();
                 let s = settings.clone();
+                let dns_clone = effective_base_dns.clone();
                 let url = test_url.to_string();
                 handles.push(tokio::spawn(async move {
                     let _permit = permit_sem.acquire_owned().await;
-                    let res = test_single_node_latency(
+                    let res = test_single_node_latency_with_dns(
                         &cm,
                         &node,
                         &s,
+                        Some(&dns_clone),
                         LatencyTestMode::Url,
                         &url,
                         timeout_duration,

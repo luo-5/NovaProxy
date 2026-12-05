@@ -1,6 +1,9 @@
 //! sing-box 1.14 configuration generator
 
-use crate::generator::dns::generate_singbox_dns_for_routing;
+use crate::generator::dns::{
+    adapt_dns_for_tun_ipv4_only, collect_tun_route_exclude_addresses,
+    generate_singbox_dns_for_routing, node_lacks_ipv6, resolve_target_node,
+};
 use crate::generator::routing::generate_singbox_route_with_options;
 use crate::model::node::{ProtocolConfig, ProxyNode, RealityConfig, TlsConfig, TransportConfig};
 use crate::model::routing::{DnsSettings, RoutingSettings};
@@ -26,7 +29,35 @@ pub fn generate_singbox_config(
     routing: &RoutingSettings,
     active_node_id: Option<&str>,
 ) -> Result<String, SingBoxGeneratorError> {
+    generate_singbox_config_with_resolved_ips(
+        nodes,
+        groups,
+        settings,
+        dns,
+        routing,
+        active_node_id,
+        &[],
+    )
+}
+
+pub fn generate_singbox_config_with_resolved_ips(
+    nodes: &[ProxyNode],
+    groups: &[NodeGroup],
+    settings: &AppSettings,
+    dns: &DnsSettings,
+    routing: &RoutingSettings,
+    active_node_id: Option<&str>,
+    resolved_node_ips: &[std::net::IpAddr],
+) -> Result<String, SingBoxGeneratorError> {
     let mut root = Map::new();
+    let active_node = resolve_target_node(nodes, active_node_id);
+    let ipv4_only_wg = active_node.map(node_lacks_ipv6).unwrap_or(false);
+    let effective_dns = if settings.tun_mode && ipv4_only_wg {
+        adapt_dns_for_tun_ipv4_only(dns, active_node)
+    } else {
+        dns.clone()
+    };
+    let dns = &effective_dns;
 
     // 1. Log section
     root.insert(
@@ -74,10 +105,10 @@ pub fn generate_singbox_config(
 
     if settings.tun_mode {
         let mut tun_addrs = vec!["172.19.0.1/30"];
-        if settings.ipv6 && !dns.disable_ipv6 {
+        if settings.ipv6 && !dns.disable_ipv6 && !ipv4_only_wg {
             tun_addrs.push("fdfe:dcba:9876::1/126");
         }
-        inbounds.push(json!({
+        let mut tun_inbound = json!({
             "type": "tun",
             "tag": "tun-in",
             "interface_name": crate::system::TunSettings::default().interface_name,
@@ -85,7 +116,13 @@ pub fn generate_singbox_config(
             "auto_route": true,
             "strict_route": true,
             "stack": "system"
-        }));
+        });
+        let route_excludes =
+            collect_tun_route_exclude_addresses(nodes, active_node_id, resolved_node_ips, dns);
+        if !route_excludes.is_empty() {
+            tun_inbound["route_exclude_address"] = json!(route_excludes);
+        }
+        inbounds.push(tun_inbound);
     }
 
     inbounds.push(json!({

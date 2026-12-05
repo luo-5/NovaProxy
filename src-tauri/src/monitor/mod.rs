@@ -11,8 +11,9 @@ pub mod traffic;
 pub use connections::{close_clash_connection, fetch_clash_connections};
 pub use health::{FailoverEvent, HealthCheckResult, HealthError, HealthMonitor};
 pub use latency::{
-    tcp_ping, test_nodes_batch, test_single_node_latency, LatencyTestMode,
-    DEFAULT_LATENCY_TEST_URL, DEFAULT_TCP_TIMEOUT_MS, DEFAULT_URL_TIMEOUT_MS,
+    tcp_ping, test_nodes_batch, test_nodes_batch_with_dns, test_single_node_latency,
+    test_single_node_latency_with_dns, LatencyTestMode, DEFAULT_LATENCY_TEST_URL,
+    DEFAULT_TCP_TIMEOUT_MS, DEFAULT_URL_TIMEOUT_MS,
 };
 pub use logs::{
     compute_log_dir_bytes, is_verbose_logging, list_log_files, read_log_file_tail,

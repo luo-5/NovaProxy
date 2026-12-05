@@ -1,11 +1,14 @@
 //! DNS configuration generators for sing-box, mihomo, and Xray-core
 
 use crate::generator::cn_ip::{is_cn_ip, is_non_public_ip};
-use crate::model::node::ProxyNode;
-use crate::model::routing::{DnsSettings, RoutingSettings};
+use crate::model::node::{ProtocolConfig, ProxyNode};
+use crate::model::routing::{DnsSettings, DnsStrategy, RoutingSettings};
 use crate::model::settings::RoutingMode;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::net::IpAddr;
+
+pub const DEFAULT_CN_LATENCY_TEST_URL: &str = "https://connect.rom.miui.com/generate_204";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeRegion {
@@ -194,6 +197,120 @@ pub fn resolve_effective_dns_for_node(
     (effective, region, changed)
 }
 
+/// Resolves the target proxy node by active ID, falling back to the first node.
+pub fn resolve_target_node<'a>(
+    nodes: &'a [ProxyNode],
+    active_node_id: Option<&str>,
+) -> Option<&'a ProxyNode> {
+    active_node_id
+        .and_then(|id| nodes.iter().find(|n| n.id == id))
+        .or_else(|| nodes.first())
+}
+
+/// Returns `true` when the node is a WireGuard/AmneziaWG endpoint configured with IPv4-only local addresses.
+pub fn node_lacks_ipv6(node: &ProxyNode) -> bool {
+    let addrs = match &node.settings {
+        ProtocolConfig::WireGuard(wg) => &wg.local_address,
+        ProtocolConfig::AmneziaWg(awg) => &awg.local_address,
+        _ => return false,
+    };
+    !addrs.is_empty() && addrs.iter().all(|a| !a.contains(':'))
+}
+
+/// Forces IPv4-only DNS resolution when an IPv4-only WireGuard tunnel cannot forward IPv6 packets.
+pub fn adapt_dns_for_tun_ipv4_only(
+    dns: &DnsSettings,
+    active_node: Option<&ProxyNode>,
+) -> DnsSettings {
+    if active_node.map(node_lacks_ipv6).unwrap_or(false) {
+        let mut adjusted = dns.clone();
+        adjusted.strategy = DnsStrategy::Ipv4Only;
+        adjusted.disable_ipv6 = true;
+        adjusted
+    } else {
+        dns.clone()
+    }
+}
+
+/// Selects a China Mainland 204 endpoint when probing a CN node with the default overseas probe URL.
+pub fn resolve_latency_probe_url<'a>(
+    region: NodeRegion,
+    requested_url: &'a str,
+    default_url: &str,
+) -> &'a str {
+    if region == NodeRegion::ChinaMainland && requested_url.trim() == default_url {
+        DEFAULT_CN_LATENCY_TEST_URL
+    } else {
+        requested_url
+    }
+}
+
+fn format_host_cidr(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => format!("{v4}/32"),
+        IpAddr::V6(v6) => format!("{v6}/128"),
+    }
+}
+
+fn parse_host_ip(raw: &str) -> Option<IpAddr> {
+    let host = extract_server_host(raw);
+    let clean = host.trim().trim_start_matches('[').trim_end_matches(']');
+    clean.parse::<IpAddr>().ok()
+}
+
+/// Collects public proxy server IPs and direct DNS IPs to exclude from TUN routes.
+/// Excluding these `/32` (`/128`) host routes prevents Windows `IPv4 forwarding` (Mobile Hotspot / ICS)
+/// from looping outbound tunnel traffic and direct DoH packets back into the TUN adapter.
+pub fn collect_tun_route_exclude_addresses(
+    nodes: &[ProxyNode],
+    active_node_id: Option<&str>,
+    resolved_node_ips: &[IpAddr],
+    dns: &DnsSettings,
+) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut push_ip = |ip: IpAddr| {
+        if is_non_public_ip(ip) {
+            return;
+        }
+        let cidr = format_host_cidr(ip);
+        if seen.insert(cidr.clone()) {
+            out.push(cidr);
+        }
+    };
+
+    for &ip in resolved_node_ips {
+        push_ip(ip);
+    }
+
+    if let Some(active) = resolve_target_node(nodes, active_node_id) {
+        if let Some(ip) = parse_host_ip(&active.server) {
+            push_ip(ip);
+        }
+    }
+    for node in nodes {
+        if let Some(ip) = parse_host_ip(&node.server) {
+            push_ip(ip);
+        }
+    }
+
+    let remote_ips: BTreeSet<IpAddr> = dns
+        .remote_dns
+        .iter()
+        .filter_map(|e| parse_host_ip(e))
+        .collect();
+
+    for entry in dns.domestic_dns.iter().chain(dns.fallback_dns.iter()) {
+        if let Some(ip) = parse_host_ip(entry) {
+            if is_cn_ip(ip) || !remote_ips.contains(&ip) {
+                push_ip(ip);
+            }
+        }
+    }
+
+    out
+}
+
 /// Generates the `dns` section for sing-box 1.14 configuration using default Rule routing assumptions.
 pub fn generate_singbox_dns(dns: &DnsSettings) -> Value {
     generate_singbox_dns_for_routing(dns, &RoutingSettings::default())
@@ -230,17 +347,22 @@ pub fn generate_singbox_dns_for_routing(dns: &DnsSettings, routing: &RoutingSett
     }
     servers.push(direct_dns_obj);
 
-    // 2. Remote encrypted DNS (detoured through proxy unless Direct mode)
+    // 2. Remote encrypted DNS: route overseas resolvers through proxy to avoid GFW poisoning,
+    // but keep domestic encrypted DoH direct so CN nodes never stall DNS inside an unready tunnel.
     let remote_server = dns
         .remote_dns
         .first()
         .cloned()
         .unwrap_or_else(|| "https://8.8.8.8/dns-query".to_string());
-    let mut remote_dns_obj = compile_singbox_dns_server(
-        "dns-remote",
-        &remote_server,
-        if is_direct_mode { None } else { Some("proxy") },
-    );
+    let remote_detour = if is_direct_mode
+        || (is_domestic_dns_entry(&remote_server) && has_encrypted_scheme(&remote_server))
+    {
+        None
+    } else {
+        Some("proxy")
+    };
+    let mut remote_dns_obj =
+        compile_singbox_dns_server("dns-remote", &remote_server, remote_detour);
     if let Some(srv) = remote_dns_obj.get("server").and_then(Value::as_str) {
         if srv.parse::<std::net::IpAddr>().is_err() {
             remote_dns_obj["domain_resolver"] = json!("dns-direct");
@@ -498,5 +620,84 @@ mod tests {
         let (unchanged, did_change) = adapt_dns_for_node_region(&disabled, cn_region);
         assert!(!did_change);
         assert_eq!(unchanged.remote_dns[0], "https://8.8.8.8/dns-query");
+
+        assert_eq!(
+            resolve_latency_probe_url(
+                NodeRegion::ChinaMainland,
+                "https://www.gstatic.com/generate_204",
+                "https://www.gstatic.com/generate_204"
+            ),
+            DEFAULT_CN_LATENCY_TEST_URL
+        );
+        assert_eq!(
+            resolve_latency_probe_url(
+                NodeRegion::Overseas,
+                "https://www.gstatic.com/generate_204",
+                "https://www.gstatic.com/generate_204"
+            ),
+            "https://www.gstatic.com/generate_204"
+        );
+    }
+
+    #[test]
+    fn test_collect_tun_route_excludes_and_wg_ipv4_only() {
+        use crate::model::node::{ProtocolType, WireGuardConfig};
+
+        let wg_node = ProxyNode {
+            id: "wg-cn".to_string(),
+            name: "GZ WG".to_string(),
+            server: "8.163.94.138".to_string(),
+            port: 41820,
+            protocol: ProtocolType::WireGuard,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::WireGuard(WireGuardConfig {
+                private_key: "priv".to_string(),
+                public_key: "pub".to_string(),
+                preshared_key: None,
+                local_address: vec!["10.66.66.2/32".to_string()],
+                reserved: None,
+                mtu: Some(1380),
+                workers: None,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+        };
+        assert!(node_lacks_ipv6(&wg_node));
+
+        let dns = DnsSettings::default();
+        let excludes = collect_tun_route_exclude_addresses(&[wg_node], Some("wg-cn"), &[], &dns);
+        assert!(excludes.contains(&"8.163.94.138/32".to_string()));
+        assert!(excludes.contains(&"223.5.5.5/32".to_string()));
+        assert!(!excludes.contains(&"8.8.8.8/32".to_string()));
+        assert!(!excludes.contains(&"1.1.1.1/32".to_string()));
+
+        let cn_sb_dns = generate_singbox_dns_for_routing(
+            &adapt_dns_for_node_region(&dns, NodeRegion::ChinaMainland).0,
+            &RoutingSettings::default(),
+        );
+        let cn_remote = cn_sb_dns["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tag"] == "dns-remote")
+            .unwrap();
+        assert_eq!(cn_remote["server"], "223.5.5.5");
+        assert!(cn_remote.get("detour").is_none());
+
+        let os_sb_dns = generate_singbox_dns_for_routing(&dns, &RoutingSettings::default());
+        let os_remote = os_sb_dns["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tag"] == "dns-remote")
+            .unwrap();
+        assert_eq!(os_remote["server"], "8.8.8.8");
+        assert_eq!(os_remote["detour"], "proxy");
     }
 }

@@ -2057,5 +2057,80 @@ async fn test_auto_adapt_node_dns_with_singbox_check() {
             .expect("sing-box check for auto-restored overseas DNS must pass");
     }
 
+    // Verify TUN mode route_exclude_address & IPv4-only WireGuard suppresses IPv6 TUN address
+    let tun_settings = AppSettings {
+        tun_mode: true,
+        ipv6: true,
+        ..Default::default()
+    };
+    let tun_planned = mgr
+        .plan_start_request(
+            Some(CoreType::SingBox),
+            None,
+            None,
+            None,
+            &nodes,
+            &[],
+            &tun_settings,
+            &default_dns,
+            &routing,
+            Some("node-cn-wg"),
+        )
+        .expect("plan CN WG TUN config");
+    let tun_cfg_str = tun_planned.config_json.expect("TUN config JSON");
+    let tun_json: serde_json::Value = serde_json::from_str(&tun_cfg_str).unwrap();
+    let tun_in = tun_json["inbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["tag"] == "tun-in")
+        .unwrap();
+    let tun_addrs = tun_in["address"].as_array().unwrap();
+    assert_eq!(tun_addrs.len(), 1);
+    assert_eq!(tun_addrs[0], "172.19.0.1/30");
+    let excludes: Vec<&str> = tun_in["route_exclude_address"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(excludes.contains(&"8.163.94.138/32"));
+    assert!(excludes.contains(&"223.5.5.5/32"));
+    assert_eq!(tun_json["dns"]["strategy"], "ipv4_only");
+    let tun_remote_dns = tun_json["dns"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tag"] == "dns-remote")
+        .unwrap();
+    assert_eq!(tun_remote_dns["server"], "223.5.5.5");
+    assert!(tun_remote_dns.get("detour").is_none());
+    let bypass_rule = tun_json["route"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r.get("process_name").is_some())
+        .unwrap();
+    assert_eq!(bypass_rule["inbound"], serde_json::json!(["tun-in"]));
+    if singbox_bin.exists() {
+        let p = temp_dir.join("cn_wg_tun.json");
+        std::fs::write(&p, tun_cfg_str.as_bytes()).unwrap();
+        check_core_config(CoreType::SingBox, &singbox_bin, &p, &temp_dir)
+            .await
+            .expect("sing-box check for CN WG TUN with route_exclude_address must pass");
+    }
+
+    // Verify unencoded '+' in wg:// query base64 publicKey is preserved instead of turning into ' '
+    let raw_wg_uri = "wg://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D@8.163.94.138:41820?publicKey=nu+kgN+3EFomenp+P5+6HkragmBk2j1gLzLF/h34WR4=&address=10.66.66.3/32&mtu=1380#friend-dev2";
+    let parsed_wg = novaproxy_lib::parser::parse_share_link(raw_wg_uri).expect("parse wg:// link");
+    if let novaproxy_lib::model::ProtocolConfig::WireGuard(wg) = parsed_wg.settings {
+        assert_eq!(
+            wg.public_key,
+            "nu+kgN+3EFomenp+P5+6HkragmBk2j1gLzLF/h34WR4="
+        );
+    } else {
+        panic!("expected WireGuard config");
+    }
+
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
