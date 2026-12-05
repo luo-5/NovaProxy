@@ -179,6 +179,8 @@ pub struct DnsSettings {
     pub strategy: DnsStrategy,
     #[serde(default)]
     pub disable_ipv6: bool,
+    #[serde(default = "default_true")]
+    pub auto_adapt_node_dns: bool,
 }
 
 fn default_fake_ip_range() -> String {
@@ -214,6 +216,7 @@ impl Default for DnsSettings {
             fallback_dns: default_fallback_dns(),
             strategy: DnsStrategy::default(),
             disable_ipv6: false,
+            auto_adapt_node_dns: true,
         }
     }
 }

@@ -63,6 +63,49 @@ pub fn core_default_config(mixed_port: Option<u16>) -> String {
     default_minimal_singbox_config(mixed_port.unwrap_or(7890))
 }
 
+fn find_target_node<'a>(
+    nodes: &'a [ProxyNode],
+    settings: &AppSettings,
+    active_node_id: Option<&str>,
+) -> Option<&'a ProxyNode> {
+    let target_node_id = active_node_id.or(settings.active_node_id.as_deref());
+    target_node_id
+        .and_then(|id| nodes.iter().find(|n| n.id == id))
+        .or_else(|| nodes.first())
+}
+
+async fn resolve_target_node_ips(
+    nodes: &[ProxyNode],
+    settings: &AppSettings,
+    dns: &DnsSettings,
+    active_node_id: Option<&str>,
+) -> Vec<std::net::IpAddr> {
+    if !dns.auto_adapt_node_dns || !dns.enabled {
+        return Vec::new();
+    }
+    let Some(node) = find_target_node(nodes, settings, active_node_id) else {
+        return Vec::new();
+    };
+    let host = node
+        .server
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() {
+        return Vec::new();
+    }
+    let port = if node.port > 0 { node.port } else { 443 };
+    let Ok(Ok(addrs)) = tokio::time::timeout(
+        Duration::from_millis(800),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    else {
+        return Vec::new();
+    };
+    addrs.map(|addr| addr.ip()).take(8).collect()
+}
+
 fn plan_core_request_from_db(
     state: &AppState,
     explicit_core: Option<CoreType>,
@@ -140,16 +183,35 @@ fn sync_android_vpn_after_start(
             return Err("Android VPN permission was denied by user".to_string());
         }
         let dns = state.db.get_dns_settings().ok();
-        let dns_server = dns
-            .and_then(|d| {
-                d.remote_dns.into_iter().find_map(|entry| {
-                    let trimmed = entry.trim();
-                    if trimmed.parse::<std::net::IpAddr>().is_ok() {
-                        Some(trimmed.to_string())
-                    } else {
-                        None
-                    }
-                })
+        let active_remote = state.core_manager.active_effective_remote_dns();
+        let pick_ip = |list: &[String]| -> Option<String> {
+            list.iter().find_map(|entry| {
+                let trimmed = entry.trim();
+                if trimmed.parse::<std::net::IpAddr>().is_ok() {
+                    Some(trimmed.to_string())
+                } else {
+                    None
+                }
+            })
+        };
+        let remote_is_domestic = active_remote
+            .as_deref()
+            .and_then(|list| list.first())
+            .or_else(|| dns.as_ref().and_then(|d| d.remote_dns.first()))
+            .map(|entry| crate::generator::dns::is_domestic_dns_entry(entry))
+            .unwrap_or(false);
+        let dns_server = active_remote
+            .as_deref()
+            .and_then(&pick_ip)
+            .or_else(|| dns.as_ref().and_then(|d| pick_ip(&d.remote_dns)))
+            .or_else(|| {
+                if remote_is_domestic {
+                    dns.as_ref()
+                        .and_then(|d| pick_ip(&d.domestic_dns))
+                        .or_else(|| Some("223.5.5.5".to_string()))
+                } else {
+                    None
+                }
             })
             .or_else(|| Some("1.1.1.1".to_string()));
         let port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
@@ -255,8 +317,9 @@ async fn plan_core_request_with_auto_download(
     let dns = state.db.get_dns_settings().map_err(|e| e.to_string())?;
     let mut routing = state.db.get_routing_settings().map_err(|e| e.to_string())?;
     routing.mode = app_settings.routing_mode;
+    let resolved_ips = resolve_target_node_ips(&nodes, &app_settings, &dns, active_node_id).await;
 
-    match state.core_manager.plan_start_request(
+    match state.core_manager.plan_start_request_with_resolved_ips(
         explicit_core,
         mixed_port,
         allow_lan,
@@ -267,6 +330,7 @@ async fn plan_core_request_with_auto_download(
         &dns,
         &routing,
         active_node_id,
+        &resolved_ips,
     ) {
         Ok(req) => Ok(req),
         #[cfg(not(target_os = "android"))]
@@ -291,7 +355,7 @@ async fn plan_core_request_with_auto_download(
                 })?;
             state
                 .core_manager
-                .plan_start_request(
+                .plan_start_request_with_resolved_ips(
                     explicit_core,
                     mixed_port,
                     allow_lan,
@@ -302,6 +366,7 @@ async fn plan_core_request_with_auto_download(
                     &dns,
                     &routing,
                     active_node_id,
+                    &resolved_ips,
                 )
                 .map_err(|e| e.to_string())
         }
@@ -741,19 +806,36 @@ pub fn save_dns_settings(
 }
 
 #[tauri::command]
-pub fn generate_config(
+pub async fn generate_config(
     state: State<'_, AppState>,
     core_type: Option<CoreType>,
     active_node_id: Option<String>,
 ) -> Result<String, String> {
-    let planned = plan_core_request_from_db(
-        &state,
-        core_type,
-        None,
-        None,
-        None,
-        active_node_id.as_deref(),
-    )?;
+    let app_settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
+    let nodes = state.db.list_nodes().map_err(|e| e.to_string())?;
+    let groups = state.db.list_groups().map_err(|e| e.to_string())?;
+    let dns = state.db.get_dns_settings().map_err(|e| e.to_string())?;
+    let mut routing = state.db.get_routing_settings().map_err(|e| e.to_string())?;
+    routing.mode = app_settings.routing_mode;
+    let resolved_ips =
+        resolve_target_node_ips(&nodes, &app_settings, &dns, active_node_id.as_deref()).await;
+
+    let planned = state
+        .core_manager
+        .plan_start_request_with_resolved_ips(
+            core_type,
+            None,
+            None,
+            None,
+            &nodes,
+            &groups,
+            &app_settings,
+            &dns,
+            &routing,
+            active_node_id.as_deref(),
+            &resolved_ips,
+        )
+        .map_err(|e| e.to_string())?;
     Ok(planned.config_json.unwrap_or_default())
 }
 
@@ -1035,10 +1117,11 @@ pub async fn select_active_node(
         let dns = state.db.get_dns_settings().map_err(|e| e.to_string())?;
         let mut routing = state.db.get_routing_settings().map_err(|e| e.to_string())?;
         routing.mode = settings.routing_mode;
+        let resolved_ips = resolve_target_node_ips(&nodes, &settings, &dns, Some(&id)).await;
 
         let planned = state
             .core_manager
-            .plan_start_request(
+            .plan_start_request_with_resolved_ips(
                 None,
                 status.requested_port,
                 Some(settings.allow_lan),
@@ -1049,10 +1132,14 @@ pub async fn select_active_node(
                 &dns,
                 &routing,
                 Some(&id),
+                &resolved_ips,
             )
             .map_err(|e| e.to_string())?;
 
+        let dns_changed =
+            state.core_manager.active_effective_remote_dns() != planned.effective_remote_dns;
         let topology_matches = !state.core_manager.is_config_dirty()
+            && !dns_changed
             && status.active_core == planned.core_type
             && status.upstream_core == planned.upstream_core_type
             && planned.upstream_core_type.is_none();
@@ -1330,8 +1417,15 @@ pub async fn install_core_update(
         .map_err(|e| e.to_string());
 
     if restart_needed {
-        if let Ok(req) =
-            plan_core_request_from_db(&state, None, prev_status.requested_port, None, None, None)
+        if let Ok(req) = plan_core_request_with_auto_download(
+            &state,
+            None,
+            prev_status.requested_port,
+            None,
+            None,
+            None,
+        )
+        .await
         {
             let _ = state.core_manager.start(req).await;
         }
@@ -1434,8 +1528,31 @@ pub fn open_log_directory(state: State<'_, AppState>) -> Result<String, String> 
 }
 
 #[tauri::command]
-pub fn get_effective_runtime_config(state: State<'_, AppState>) -> Result<String, String> {
-    let planned = plan_core_request_from_db(&state, None, None, None, None, None)?;
+pub async fn get_effective_runtime_config(state: State<'_, AppState>) -> Result<String, String> {
+    let app_settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
+    let nodes = state.db.list_nodes().map_err(|e| e.to_string())?;
+    let groups = state.db.list_groups().map_err(|e| e.to_string())?;
+    let dns = state.db.get_dns_settings().map_err(|e| e.to_string())?;
+    let mut routing = state.db.get_routing_settings().map_err(|e| e.to_string())?;
+    routing.mode = app_settings.routing_mode;
+    let resolved_ips = resolve_target_node_ips(&nodes, &app_settings, &dns, None).await;
+
+    let planned = state
+        .core_manager
+        .plan_start_request_with_resolved_ips(
+            None,
+            None,
+            None,
+            None,
+            &nodes,
+            &groups,
+            &app_settings,
+            &dns,
+            &routing,
+            None,
+            &resolved_ips,
+        )
+        .map_err(|e| e.to_string())?;
     let raw = planned.config_json.unwrap_or_default();
     Ok(sanitize_log_message(&raw))
 }

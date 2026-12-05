@@ -148,7 +148,7 @@ export type RoutingSettings = { mode: RoutingMode, cn_direct: boolean, private_d
 
 export type DnsStrategy = "prefer_ipv4" | "prefer_ipv6" | "ipv4_only" | "ipv6_only";
 
-export type DnsSettings = { enabled: boolean, fake_ip: boolean, fake_ip_range: string, domestic_dns: Array<string>, remote_dns: Array<string>, fallback_dns: Array<string>, strategy: DnsStrategy, disable_ipv6: boolean, };
+export type DnsSettings = { enabled: boolean, fake_ip: boolean, fake_ip_range: string, domestic_dns: Array<string>, remote_dns: Array<string>, fallback_dns: Array<string>, strategy: DnsStrategy, disable_ipv6: boolean, auto_adapt_node_dns: boolean, };
 
 export type PlatformInfo = { os: string, arch: string, is_mobile: boolean, supports_system_proxy: boolean, supports_autostart: boolean, supports_tray: boolean, supports_screen_qr: boolean, supports_core_update: boolean, supports_tun: boolean, distro: string | null, supports_linux_setcap: boolean, is_debug_build: boolean, build_channel: string, };
 

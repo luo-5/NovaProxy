@@ -276,6 +276,26 @@ export const Dashboard: React.FC = () => {
     }
   };
 
+  const switchToSysproxyAndStart = async () => {
+    try {
+      await setSysproxy(true);
+      if (appSettings) {
+        const updated = {
+          ...appSettings,
+          system_proxy: true,
+          tun_mode: false,
+        };
+        await saveAppSettings(updated);
+        setAppSettings(updated);
+      }
+      setSystemProxy(true);
+      setTunMode(false);
+      await startCoreNow();
+    } catch (err) {
+      setErrorMsg(String(err));
+    }
+  };
+
   // Handle hero connect toggle
   const handleToggleConnect = async () => {
     if (busy) return;
@@ -303,6 +323,18 @@ export const Dashboard: React.FC = () => {
     if (isAndroid) {
       await activateTunMode(true);
       return;
+    }
+
+    if (tunMode) {
+      const elevatedNow =
+        isElevated || (await isProcessElevated().catch(() => false));
+      if (elevatedNow && !isElevated) {
+        setIsElevated(true);
+      }
+      if (!elevatedNow) {
+        await activateTunMode(true);
+        return;
+      }
     }
 
     const noInterception = !systemProxy && !tunMode;
@@ -338,7 +370,13 @@ export const Dashboard: React.FC = () => {
         return;
       }
 
-      if (isLinux && !isElevated) {
+      const elevatedNow =
+        isElevated || (await isProcessElevated().catch(() => false));
+      if (elevatedNow && !isElevated) {
+        setIsElevated(true);
+      }
+
+      if (isLinux && !elevatedNow) {
         await grantTunCapabilities();
         const elevated = await isProcessElevated().catch(() => true);
         setIsElevated(elevated);
@@ -356,7 +394,7 @@ export const Dashboard: React.FC = () => {
         return;
       }
 
-      if (!isElevated) {
+      if (!elevatedNow) {
         setElevationPrompt({
           open: true,
           autoConnect: autoConnectAfter || isConnected,
@@ -855,9 +893,14 @@ export const Dashboard: React.FC = () => {
                 <span className="text-xs font-semibold">{t("dashboard.trafficModeTitle")}</span>
               </div>
               {!isElevated && (
-                <span className="text-[10px] bg-amber-500/10 text-amber-500 px-1.5 py-0.5 rounded font-medium">
+                <button
+                  type="button"
+                  onClick={() => void activateTunMode(false)}
+                  title={t("dashboard.relaunchAdminHint")}
+                  className="text-[10px] bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 px-1.5 py-0.5 rounded font-medium transition-colors"
+                >
                   {isLinux ? "setcap" : "UAC"}
-                </span>
+                </button>
               )}
             </div>
 
@@ -1033,23 +1076,7 @@ export const Dashboard: React.FC = () => {
                 if (isAndroid) {
                   await activateTunMode(true);
                 } else {
-                  try {
-                    await setSysproxy(true);
-                    if (appSettings) {
-                      const updated = {
-                        ...appSettings,
-                        system_proxy: true,
-                        tun_mode: false,
-                      };
-                      await saveAppSettings(updated);
-                      setAppSettings(updated);
-                    }
-                    setSystemProxy(true);
-                    setTunMode(false);
-                    await startCoreNow();
-                  } catch (err) {
-                    setErrorMsg(String(err));
-                  }
+                  await switchToSysproxyAndStart();
                 }
               }}
               className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold transition-colors"
@@ -1107,27 +1134,43 @@ export const Dashboard: React.FC = () => {
         }
         size="md"
         footer={
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setElevationPrompt({ open: false, autoConnect: false })}
-              className="min-h-[44px] md:min-h-[36px] px-4 py-2 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors"
-            >
-              {t("common.cancel")}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const autoConnect = elevationPrompt.autoConnect;
-                setElevationPrompt({ open: false, autoConnect: false });
-                requestAdminRelaunch(true, autoConnect).catch((err) => {
-                  setErrorMsg(String(err));
-                });
-              }}
-              className="min-h-[44px] md:min-h-[36px] px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 text-xs font-semibold transition-colors"
-            >
-              {t("dashboard.elevationModalConfirm")}
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {!isAndroid ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setElevationPrompt({ open: false, autoConnect: false });
+                  void switchToSysproxyAndStart();
+                }}
+                className="min-h-[36px] text-xs text-muted-foreground hover:text-foreground underline underline-offset-4"
+              >
+                {t("dashboard.elevationModalUseSysproxy")}
+              </button>
+            ) : (
+              <span />
+            )}
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setElevationPrompt({ open: false, autoConnect: false })}
+                className="min-h-[44px] md:min-h-[36px] px-4 py-2 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors"
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const autoConnect = elevationPrompt.autoConnect;
+                  setElevationPrompt({ open: false, autoConnect: false });
+                  requestAdminRelaunch(true, autoConnect).catch((err) => {
+                    setErrorMsg(String(err));
+                  });
+                }}
+                className="min-h-[44px] md:min-h-[36px] px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 text-xs font-semibold transition-colors"
+              >
+                {t("dashboard.elevationModalConfirm")}
+              </button>
+            </div>
           </div>
         }
       >

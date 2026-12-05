@@ -1,6 +1,7 @@
 //! Configuration generators for sing-box, mihomo, and Xray-core
 //! Orchestrates full core configurations, routing rules, DNS, and multi-core relays.
 
+pub mod cn_ip;
 pub mod dns;
 pub mod mihomo;
 pub mod routing;

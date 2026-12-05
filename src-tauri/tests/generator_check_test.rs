@@ -1891,3 +1891,171 @@ fn test_log_level_mapping_mihomo_singbox_xray() {
         assert!(xr_json.get("log").is_some());
     }
 }
+
+#[tokio::test]
+async fn test_auto_adapt_node_dns_with_singbox_check() {
+    use novaproxy_lib::core::CoreManager;
+    use novaproxy_lib::model::WireGuardConfig;
+
+    let temp_dir = std::env::temp_dir().join("novaproxy_auto_dns_check");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let cores_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join("cores");
+    let singbox_bin = cores_dir.join(CoreType::SingBox.binary_name());
+    let mgr = CoreManager::new(&cores_dir, &temp_dir);
+
+    let cn_wg = ProxyNode {
+        id: "node-cn-wg".to_string(),
+        name: "CN-GZ-WG".to_string(),
+        server: "8.163.94.138".to_string(),
+        port: 41820,
+        protocol: ProtocolType::WireGuard,
+        tls: None,
+        transport: None,
+        settings: ProtocolConfig::WireGuard(WireGuardConfig {
+            private_key: "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=".to_string(),
+            public_key: "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI=".to_string(),
+            preshared_key: None,
+            local_address: vec!["10.66.66.2/32".to_string()],
+            reserved: None,
+            mtu: Some(1420),
+            workers: None,
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 0,
+        multiplex: None,
+    };
+    let overseas_vless = ProxyNode {
+        id: "node-overseas".to_string(),
+        name: "Overseas-Tokyo".to_string(),
+        server: "103.226.153.1".to_string(),
+        port: 443,
+        protocol: ProtocolType::Vless,
+        tls: Some(TlsConfig {
+            enabled: true,
+            server_name: Some("example.invalid".to_string()),
+            insecure: false,
+            alpn: vec![],
+            fingerprint: None,
+            reality: None,
+            ech_config: None,
+            fragment: None,
+        }),
+        transport: None,
+        settings: ProtocolConfig::Vless(VlessConfig {
+            uuid: "00000000-0000-0000-0000-000000000001".to_string(),
+            flow: None,
+            encryption: "none".to_string(),
+            packet_encoding: None,
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 1,
+        multiplex: None,
+    };
+
+    let nodes = vec![cn_wg, overseas_vless];
+    let settings = AppSettings {
+        tun_mode: false,
+        ..Default::default()
+    };
+    let routing = RoutingSettings::default();
+    let default_dns = DnsSettings::default();
+
+    let cn_planned = mgr
+        .plan_start_request(
+            Some(CoreType::SingBox),
+            None,
+            None,
+            None,
+            &nodes,
+            &[],
+            &settings,
+            &default_dns,
+            &routing,
+            Some("node-cn-wg"),
+        )
+        .expect("plan CN WG config");
+    assert_eq!(
+        cn_planned
+            .effective_remote_dns
+            .as_ref()
+            .and_then(|v| v.first())
+            .map(String::as_str),
+        Some("https://223.5.5.5/dns-query")
+    );
+    let cn_cfg_str = cn_planned.config_json.expect("CN config JSON");
+    let cn_json: serde_json::Value = serde_json::from_str(&cn_cfg_str).unwrap();
+    let cn_remote_srv = cn_json["dns"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tag"] == "dns-remote")
+        .unwrap();
+    assert_eq!(cn_remote_srv["server"], "223.5.5.5");
+    if singbox_bin.exists() {
+        let p = temp_dir.join("cn_auto_dns.json");
+        std::fs::write(&p, cn_cfg_str.as_bytes()).unwrap();
+        check_core_config(CoreType::SingBox, &singbox_bin, &p, &temp_dir)
+            .await
+            .expect("sing-box check for auto-adapted CN DNS must pass");
+    }
+
+    let preset_cn_dns = DnsSettings {
+        remote_dns: vec![
+            "https://223.5.5.5/dns-query".to_string(),
+            "https://1.12.12.12/dns-query".to_string(),
+        ],
+        ..Default::default()
+    };
+    let overseas_planned = mgr
+        .plan_start_request(
+            Some(CoreType::SingBox),
+            None,
+            None,
+            None,
+            &nodes,
+            &[],
+            &settings,
+            &preset_cn_dns,
+            &routing,
+            Some("node-overseas"),
+        )
+        .expect("plan overseas config");
+    assert_eq!(
+        overseas_planned
+            .effective_remote_dns
+            .as_ref()
+            .and_then(|v| v.first())
+            .map(String::as_str),
+        Some("https://8.8.8.8/dns-query")
+    );
+    let os_cfg_str = overseas_planned.config_json.expect("overseas config JSON");
+    let os_json: serde_json::Value = serde_json::from_str(&os_cfg_str).unwrap();
+    let os_remote_srv = os_json["dns"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tag"] == "dns-remote")
+        .unwrap();
+    assert_eq!(os_remote_srv["server"], "8.8.8.8");
+    if singbox_bin.exists() {
+        let p = temp_dir.join("overseas_auto_dns.json");
+        std::fs::write(&p, os_cfg_str.as_bytes()).unwrap();
+        check_core_config(CoreType::SingBox, &singbox_bin, &p, &temp_dir)
+            .await
+            .expect("sing-box check for auto-restored overseas DNS must pass");
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

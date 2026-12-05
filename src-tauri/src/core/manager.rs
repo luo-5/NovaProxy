@@ -4,6 +4,7 @@ use crate::core::process::{
     extract_clash_api_port, find_available_port, patch_relay_outbound_port,
     resolve_and_patch_core_ports, JobObject, ProcessError,
 };
+use crate::generator::dns::resolve_effective_dns_for_node;
 use crate::generator::{generate_core_config, generate_multi_core_relay, GeneratorError};
 use crate::model::{
     AppSettings, CoreType, DnsSettings, LogLevel, NodeGroup, ProxyNode, RoutingSettings,
@@ -139,6 +140,9 @@ pub struct CoreStartRequest {
     pub upstream_config_json: Option<String>,
     #[serde(default)]
     pub relay_port: Option<u16>,
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub effective_remote_dns: Option<Vec<String>>,
 }
 
 /// Event callback sink for broadcasting logs and status transitions to Tauri frontend
@@ -173,6 +177,7 @@ struct StateInner {
     auto_heal: bool,
     config_generation: u64,
     started_generation: Option<u64>,
+    active_effective_remote_dns: Option<Vec<String>>,
 }
 
 /// Central manager for proxy core processes, logs, telemetry, and capabilities
@@ -211,6 +216,7 @@ impl CoreManager {
                 auto_heal: true,
                 config_generation: 1,
                 started_generation: None,
+                active_effective_remote_dns: None,
             })),
             child_holder: Arc::new(AsyncMutex::new(None)),
             stop_notify: Arc::new(Notify::new()),
@@ -249,6 +255,10 @@ impl CoreManager {
             Some(started) => started != guard.config_generation,
             None => true,
         }
+    }
+
+    pub fn active_effective_remote_dns(&self) -> Option<Vec<String>> {
+        self.state.lock().active_effective_remote_dns.clone()
     }
 
     pub fn set_event_sink(&self, sink: Arc<dyn CoreEventSink>) {
@@ -351,10 +361,58 @@ impl CoreManager {
         routing: &RoutingSettings,
         active_node_id: Option<&str>,
     ) -> Result<CoreStartRequest, ManagerError> {
+        self.plan_start_request_with_resolved_ips(
+            explicit_core,
+            mixed_port,
+            allow_lan,
+            auto_port_fallback,
+            nodes,
+            groups,
+            settings,
+            dns,
+            routing,
+            active_node_id,
+            &[],
+        )
+    }
+
+    /// Variant of [`Self::plan_start_request`] that accepts pre-resolved IP addresses
+    /// of the active exit node for China Mainland / overseas DNS auto-adaptation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan_start_request_with_resolved_ips(
+        &self,
+        explicit_core: Option<CoreType>,
+        mixed_port: Option<u16>,
+        allow_lan: Option<bool>,
+        auto_port_fallback: Option<bool>,
+        nodes: &[ProxyNode],
+        groups: &[NodeGroup],
+        settings: &AppSettings,
+        dns: &DnsSettings,
+        routing: &RoutingSettings,
+        active_node_id: Option<&str>,
+        resolved_node_ips: &[std::net::IpAddr],
+    ) -> Result<CoreStartRequest, ManagerError> {
         let target_node_id = active_node_id.or(settings.active_node_id.as_deref());
         let active_node = target_node_id
             .and_then(|id| nodes.iter().find(|n| n.id == id))
             .or_else(|| nodes.first());
+
+        let (effective_dns, detected_region, dns_adapted) =
+            resolve_effective_dns_for_node(dns, active_node, resolved_node_ips);
+        if dns_adapted {
+            if let Some(node) = active_node {
+                tracing::info!(
+                    "Auto-adapted DNS for {:?} node '{}' ({}): remote_dns -> {:?}, fallback_dns -> {:?}",
+                    detected_region,
+                    node.name,
+                    node.server,
+                    effective_dns.remote_dns,
+                    effective_dns.fallback_dns
+                );
+            }
+        }
+        let dns = &effective_dns;
 
         let req_port = Some(mixed_port.unwrap_or(settings.mixed_port));
         let req_lan = Some(allow_lan.unwrap_or(settings.allow_lan));
@@ -422,6 +480,7 @@ impl CoreManager {
                 mixed_port: req_port,
                 allow_lan: req_lan,
                 auto_port_fallback: req_fallback,
+                effective_remote_dns: Some(effective_dns.remote_dns.clone()),
                 ..Default::default()
             });
         };
@@ -486,6 +545,7 @@ impl CoreManager {
                 upstream_core_type: Some(relay.upstream_core),
                 upstream_config_json: Some(relay.upstream_config),
                 relay_port: Some(relay.relay_port),
+                effective_remote_dns: Some(effective_dns.remote_dns.clone()),
             });
         }
 
@@ -504,6 +564,7 @@ impl CoreManager {
             mixed_port: req_port,
             allow_lan: req_lan,
             auto_port_fallback: req_fallback,
+            effective_remote_dns: Some(effective_dns.remote_dns.clone()),
             ..Default::default()
         })
     }
@@ -634,6 +695,7 @@ impl CoreManager {
             guard.status.actual_clash_api_port = None;
             guard.started_generation = None;
             guard.stopping_intentionally = false;
+            guard.active_effective_remote_dns = req.effective_remote_dns.clone();
             guard.last_start_request = Some(req.clone());
             let snap = guard.status.clone();
             drop(guard);

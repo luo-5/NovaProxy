@@ -492,6 +492,40 @@ export const Rules: React.FC = () => {
               <span>{t("rules.dnsTitle")}</span>
             </h3>
 
+            {/* Auto Adapt DNS by Node Region Switch */}
+            <div className="p-3.5 md:p-4 min-h-[48px] rounded-xl bg-secondary/30 border border-border flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <span className="text-xs font-semibold block">
+                  {t("rules.autoAdaptNodeDns")}
+                </span>
+                <span className="text-[11px] text-muted-foreground">
+                  {t("rules.autoAdaptNodeDnsDesc")}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleSaveDns({
+                    auto_adapt_node_dns: !dnsSettings.auto_adapt_node_dns,
+                  })
+                }
+                aria-label={t("rules.autoAdaptNodeDns")}
+                className="min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-end shrink-0"
+              >
+                <span
+                  className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 ${
+                    dnsSettings.auto_adapt_node_dns ? "bg-primary" : "bg-secondary"
+                  }`}
+                >
+                  <span
+                    className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                      dnsSettings.auto_adapt_node_dns ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </span>
+              </button>
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 md:gap-4">
               <div>
                 <label className="block text-xs font-medium text-muted-foreground mb-1.5 md:mb-1">
@@ -547,39 +581,45 @@ export const Rules: React.FC = () => {
                   placeholder="https://1.1.1.1/dns-query, https://dns.google/dns-query"
                   className="w-full min-h-[44px] md:min-h-0 px-3 py-2 rounded-xl bg-secondary/50 border border-border text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
                 />
-                <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                  <span className="text-[11px] text-muted-foreground">
-                    {t("rules.remoteDnsCnHint")}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleSaveDns({
-                        remote_dns: [
-                          "https://223.5.5.5/dns-query",
-                          "https://1.12.12.12/dns-query",
-                        ],
-                      })
-                    }
-                    className="px-2.5 py-1 rounded-lg text-[11px] bg-secondary/60 border border-border hover:bg-secondary transition-colors"
-                  >
-                    {t("rules.remoteDnsPresetCn")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleSaveDns({
-                        remote_dns: [
-                          "https://8.8.8.8/dns-query",
-                          "https://1.1.1.1/dns-query",
-                        ],
-                      })
-                    }
-                    className="px-2.5 py-1 rounded-lg text-[11px] bg-secondary/60 border border-border hover:bg-secondary transition-colors"
-                  >
-                    {t("rules.remoteDnsPresetGlobal")}
-                  </button>
-                </div>
+                {dnsSettings.auto_adapt_node_dns ? (
+                  <p className="mt-1.5 text-[11px] text-muted-foreground">
+                    {t("rules.remoteDnsAutoHint")}
+                  </p>
+                ) : (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] text-muted-foreground">
+                      {t("rules.remoteDnsCnHint")}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleSaveDns({
+                          remote_dns: [
+                            "https://223.5.5.5/dns-query",
+                            "https://1.12.12.12/dns-query",
+                          ],
+                        })
+                      }
+                      className="px-2.5 py-1 rounded-lg text-[11px] bg-secondary/60 border border-border hover:bg-secondary transition-colors"
+                    >
+                      {t("rules.remoteDnsPresetCn")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleSaveDns({
+                          remote_dns: [
+                            "https://8.8.8.8/dns-query",
+                            "https://1.1.1.1/dns-query",
+                          ],
+                        })
+                      }
+                      className="px-2.5 py-1 rounded-lg text-[11px] bg-secondary/60 border border-border hover:bg-secondary transition-colors"
+                    >
+                      {t("rules.remoteDnsPresetGlobal")}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
