@@ -228,6 +228,9 @@ fn parse_stream_tls(stream: &Map<String, Value>) -> Option<TlsConfig> {
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_else(|| "none".to_string());
     let empty = Map::new();
+    let has_fragment = obj_at(stream, "sockopt")
+        .and_then(|so| j_string(so, "dialerProxy"))
+        .is_some_and(|dp| dp.eq_ignore_ascii_case("fragment"));
 
     match security.as_str() {
         "tls" | "xtls" => {
@@ -240,7 +243,7 @@ fn parse_stream_tls(stream: &Map<String, Value>) -> Option<TlsConfig> {
                 fingerprint: j_string(o, "fingerprint"),
                 reality: None,
                 ech_config: j_string(o, "echConfigList"),
-                fragment: None,
+                fragment: has_fragment.then_some(true),
             })
         }
         "reality" => {
@@ -258,7 +261,7 @@ fn parse_stream_tls(stream: &Map<String, Value>) -> Option<TlsConfig> {
                 fingerprint: j_string(o, "fingerprint"),
                 reality,
                 ech_config: None,
-                fragment: None,
+                fragment: has_fragment.then_some(true),
             })
         }
         _ => None,
@@ -409,6 +412,7 @@ fn parse_xray_inner(
                     reserved,
                     mtu: j_u16(settings, "mtu"),
                     workers: None,
+                    persistent_keepalive: j_u16(peer, "keepAlive").filter(|&v| v > 0),
                 }),
             )
         }
@@ -431,6 +435,45 @@ fn parse_xray_inner(
                 });
             }
             transport = None;
+            let finalmask = obj_at(stream, "finalmask");
+            let mut obfs_type = None;
+            let mut obfs_password = None;
+            let mut up_mbps = parse_mbps(j_string(hy, "up"));
+            let mut down_mbps = parse_mbps(j_string(hy, "down"));
+            if let Some(fm) = finalmask {
+                if let Some(udp_list) = fm.get("udp").and_then(Value::as_array) {
+                    for item in udp_list {
+                        if let Some(m) = item.as_object() {
+                            if j_string(m, "type")
+                                .is_some_and(|t| t.eq_ignore_ascii_case("salamander"))
+                            {
+                                obfs_type = Some("salamander".to_string());
+                                obfs_password =
+                                    obj_at(m, "settings").and_then(|s| j_string(s, "password"));
+                            }
+                        }
+                    }
+                }
+                if let Some(quic_params) = obj_at(fm, "quicParams") {
+                    if up_mbps.is_none() {
+                        up_mbps = parse_mbps(j_string(quic_params, "brutalUp"));
+                    }
+                    if down_mbps.is_none() {
+                        down_mbps = parse_mbps(j_string(quic_params, "brutalDown"));
+                    }
+                }
+            }
+            let (ports, hop_interval) = match obj_at(hy, "udphop") {
+                Some(hop) => (
+                    j_string(hop, "port"),
+                    j_string(hop, "interval").and_then(|s| {
+                        s.split('-')
+                            .next()
+                            .and_then(|n| n.trim().parse::<u32>().ok())
+                    }),
+                ),
+                None => (None, None),
+            };
             (
                 server,
                 port,
@@ -439,12 +482,12 @@ fn parse_xray_inner(
                     password: j_string(hy, "auth")
                         .or_else(|| j_string(hy, "password"))
                         .ok_or(ParseError::MissingField("auth"))?,
-                    up_mbps: parse_mbps(j_string(hy, "up")),
-                    down_mbps: parse_mbps(j_string(hy, "down")),
-                    obfs_type: None,
-                    obfs_password: None,
-                    ports: None,
-                    hop_interval: None,
+                    up_mbps,
+                    down_mbps,
+                    obfs_type,
+                    obfs_password,
+                    ports,
+                    hop_interval,
                 }),
             )
         }

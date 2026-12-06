@@ -294,15 +294,12 @@ pub fn collect_tun_route_exclude_addresses(
         }
     }
 
-    let remote_ips: BTreeSet<IpAddr> = dns
-        .remote_dns
-        .iter()
-        .filter_map(|e| parse_host_ip(e))
-        .collect();
-
+    // Exclude only domestic / direct DNS IPs from TUN routes (never exclude overseas IPs like
+    // 1.1.1.1/8.8.8.8 from fallback_dns when remote_dns uses a domain DoH endpoint, which would
+    // otherwise bypass TUN and leak overseas DNS traffic).
     for entry in dns.domestic_dns.iter().chain(dns.fallback_dns.iter()) {
         if let Some(ip) = parse_host_ip(entry) {
-            if is_cn_ip(ip) || !remote_ips.contains(&ip) {
+            if is_cn_ip(ip) {
                 push_ip(ip);
             }
         }
@@ -322,7 +319,7 @@ pub fn generate_singbox_dns_for_routing(dns: &DnsSettings, routing: &RoutingSett
     let is_direct_mode = routing.mode == RoutingMode::Direct;
     let has_cn_ruleset = routing.mode == RoutingMode::Rule && routing.cn_direct;
 
-    // 1. Domestic direct DNS (also resolves non-IP remote DoH domains without circular dependency)
+    // 1. Domestic direct DNS (also resolves domestic DoH domains via plain IP bootstrap)
     let domestic_server = dns
         .domestic_dns
         .first()
@@ -334,9 +331,15 @@ pub fn generate_singbox_dns_for_routing(dns: &DnsSettings, routing: &RoutingSett
             direct_dns_obj["domain_resolver"] = json!("dns-bootstrap");
             let bootstrap_ip = dns
                 .fallback_dns
-                .first()
+                .iter()
                 .map(|s| extract_server_host(s))
-                .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
+                .find(|s| s.parse::<std::net::IpAddr>().is_ok_and(is_cn_ip))
+                .or_else(|| {
+                    dns.fallback_dns
+                        .first()
+                        .map(|s| extract_server_host(s))
+                        .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
+                })
                 .unwrap_or_else(|| "223.5.5.5".to_string());
             servers.push(json!({
                 "type": "udp",
@@ -354,18 +357,30 @@ pub fn generate_singbox_dns_for_routing(dns: &DnsSettings, routing: &RoutingSett
         .first()
         .cloned()
         .unwrap_or_else(|| "https://8.8.8.8/dns-query".to_string());
-    let remote_detour = if is_direct_mode
-        || (is_domestic_dns_entry(&remote_server) && has_encrypted_scheme(&remote_server))
-    {
-        None
-    } else {
-        Some("proxy")
-    };
+    let remote_is_domestic = is_domestic_dns_entry(&remote_server);
+    let remote_detour =
+        if is_direct_mode || (remote_is_domestic && has_encrypted_scheme(&remote_server)) {
+            None
+        } else {
+            Some("proxy")
+        };
     let mut remote_dns_obj =
         compile_singbox_dns_server("dns-remote", &remote_server, remote_detour);
     if let Some(srv) = remote_dns_obj.get("server").and_then(Value::as_str) {
         if srv.parse::<std::net::IpAddr>().is_err() {
-            remote_dns_obj["domain_resolver"] = json!("dns-direct");
+            if remote_detour.is_some() {
+                // Overseas domain-based DoH/DoT must resolve its hostname through the proxy
+                // rather than domestic `dns-direct` to prevent GFW DNS poisoning.
+                servers.push(json!({
+                    "type": "udp",
+                    "tag": "dns-remote-bootstrap",
+                    "server": "8.8.8.8",
+                    "detour": "proxy"
+                }));
+                remote_dns_obj["domain_resolver"] = json!("dns-remote-bootstrap");
+            } else {
+                remote_dns_obj["domain_resolver"] = json!("dns-direct");
+            }
         }
     }
     servers.push(remote_dns_obj);
@@ -373,14 +388,30 @@ pub fn generate_singbox_dns_for_routing(dns: &DnsSettings, routing: &RoutingSett
     // 3. Fake-IP DNS server if enabled (disabled in Direct mode)
     let use_fake_ip = dns.fake_ip && !is_direct_mode;
     if use_fake_ip {
-        servers.push(json!({
+        let mut fakeip_obj = json!({
             "type": "fakeip",
             "tag": "dns-fakeip",
             "inet4_range": dns.fake_ip_range
-        }));
+        });
+        if !dns.disable_ipv6 {
+            fakeip_obj["inet6_range"] = json!("fc00::/18");
+        }
+        servers.push(fakeip_obj);
     }
 
     let mut rules = Vec::new();
+    // Bypass Fake-IP for LAN / mDNS / local login & NTP/STUN probes
+    if use_fake_ip {
+        rules.push(json!({
+            "domain_suffix": ["lan", "local", "localhost", "home.arpa", "msftconnecttest.com", "msftncsi.com"],
+            "server": "dns-direct"
+        }));
+        rules.push(json!({
+            "domain": ["localhost.ptlogin2.qq.com"],
+            "server": "dns-direct"
+        }));
+    }
+
     // Direct CN domains to domestic DNS BEFORE fake-ip rule so domestic domains get real direct IPs
     if has_cn_ruleset {
         rules.push(json!({
@@ -391,8 +422,13 @@ pub fn generate_singbox_dns_for_routing(dns: &DnsSettings, routing: &RoutingSett
 
     // Inbound dns hijacking & fakeip query matching
     if use_fake_ip {
+        let query_types = if dns.disable_ipv6 {
+            json!(["A"])
+        } else {
+            json!(["A", "AAAA"])
+        };
         rules.push(json!({
-            "query_type": ["A", "AAAA"],
+            "query_type": query_types,
             "server": "dns-fakeip"
         }));
     }
@@ -411,25 +447,108 @@ pub fn generate_singbox_dns_for_routing(dns: &DnsSettings, routing: &RoutingSett
     })
 }
 
-fn compile_singbox_dns_server(tag: &str, raw: &str, detour: Option<&str>) -> Value {
+struct ParsedDnsEndpoint {
+    dns_type: &'static str,
+    host: String,
+    port: Option<u16>,
+    path: Option<String>,
+}
+
+fn parse_dns_endpoint(raw: &str) -> ParsedDnsEndpoint {
     let trimmed = raw.trim();
-    let host = extract_server_host(trimmed);
-    let dns_type = if trimmed.starts_with("https://") {
+    let lower = trimmed.to_ascii_lowercase();
+    let dns_type = if lower.starts_with("https://") {
         "https"
-    } else if trimmed.starts_with("h3://") {
+    } else if lower.starts_with("h3://") {
         "h3"
-    } else if trimmed.starts_with("tls://") {
+    } else if lower.starts_with("tls://") {
         "tls"
-    } else if trimmed.starts_with("quic://") {
+    } else if lower.starts_with("quic://") {
         "quic"
+    } else if lower.starts_with("tcp://") {
+        "tcp"
     } else {
         "udp"
     };
+
+    if trimmed.contains("://") {
+        if let Ok(parsed) = url::Url::parse(trimmed) {
+            let host = parsed
+                .host_str()
+                .map(|h| h.trim_matches(['[', ']']).to_string())
+                .unwrap_or_else(|| extract_server_host(trimmed));
+            let port = parsed.port();
+            let path = if matches!(dns_type, "https" | "h3") {
+                let p = parsed.path();
+                if !p.is_empty() && p != "/" && p != "/dns-query" {
+                    Some(p.to_string())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            return ParsedDnsEndpoint {
+                dns_type,
+                host,
+                port,
+                path,
+            };
+        }
+    }
+
+    if let Ok(sa) = trimmed.parse::<std::net::SocketAddr>() {
+        return ParsedDnsEndpoint {
+            dns_type,
+            host: sa.ip().to_string(),
+            port: Some(sa.port()),
+            path: None,
+        };
+    }
+
+    if let Ok(ip) = trimmed.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        return ParsedDnsEndpoint {
+            dns_type,
+            host: ip.to_string(),
+            port: None,
+            path: None,
+        };
+    }
+
+    if let Some((h, p_str)) = trimmed.rsplit_once(':') {
+        if !h.contains(':') {
+            if let Ok(port) = p_str.parse::<u16>() {
+                return ParsedDnsEndpoint {
+                    dns_type,
+                    host: h.trim().to_string(),
+                    port: Some(port),
+                    path: None,
+                };
+            }
+        }
+    }
+
+    ParsedDnsEndpoint {
+        dns_type,
+        host: extract_server_host(trimmed),
+        port: None,
+        path: None,
+    }
+}
+
+fn compile_singbox_dns_server(tag: &str, raw: &str, detour: Option<&str>) -> Value {
+    let ep = parse_dns_endpoint(raw);
     let mut obj = json!({
-        "type": dns_type,
+        "type": ep.dns_type,
         "tag": tag,
-        "server": host
+        "server": ep.host
     });
+    if let Some(port) = ep.port {
+        obj["server_port"] = json!(port);
+    }
+    if let Some(path) = ep.path {
+        obj["path"] = json!(path);
+    }
     // sing-box 1.12+ forbids `"detour": "direct"` on DNS servers (empty direct outbound)
     if let Some(d) = detour.filter(|d| !d.is_empty() && *d != "direct") {
         obj["detour"] = json!(d);
@@ -439,7 +558,7 @@ fn compile_singbox_dns_server(tag: &str, raw: &str, detour: Option<&str>) -> Val
 
 /// Generates the `dns` section for Mihomo (Clash.Meta) YAML using default Rule routing assumptions.
 pub fn generate_mihomo_dns_yaml(dns: &DnsSettings) -> String {
-    generate_mihomo_dns_yaml_for_routing(dns, &RoutingSettings::default())
+    generate_mihomo_dns_yaml_with_options(dns, &RoutingSettings::default(), false)
 }
 
 /// Generates the `dns` section for Mihomo (Clash.Meta) YAML aligned with active routing settings.
@@ -447,9 +566,20 @@ pub fn generate_mihomo_dns_yaml_for_routing(
     dns: &DnsSettings,
     routing: &RoutingSettings,
 ) -> String {
+    generate_mihomo_dns_yaml_with_options(dns, routing, false)
+}
+
+/// Generates the `dns` section for Mihomo (Clash.Meta) YAML with TUN mode protection.
+pub fn generate_mihomo_dns_yaml_with_options(
+    dns: &DnsSettings,
+    routing: &RoutingSettings,
+    tun_mode: bool,
+) -> String {
     let mut out = String::new();
+    // TUN mode hijacks port 53 into Mihomo's internal DNS; force DNS enabled when TUN is active
+    let effective_enabled = dns.enabled || tun_mode;
     out.push_str("dns:\n");
-    out.push_str(&format!("  enable: {}\n", dns.enabled));
+    out.push_str(&format!("  enable: {}\n", effective_enabled));
     out.push_str(&format!("  ipv6: {}\n", !dns.disable_ipv6));
     if dns.fake_ip && routing.mode != RoutingMode::Direct {
         out.push_str("  enhanced-mode: fake-ip\n");
@@ -465,74 +595,162 @@ pub fn generate_mihomo_dns_yaml_for_routing(
         out.push_str("  enhanced-mode: redir-host\n");
     }
 
+    // `default-nameserver` in Mihomo MUST contain only plain IP literals (quoted to prevent IPv6 YAML errors)
+    let mut default_ns_ips: Vec<String> = dns
+        .fallback_dns
+        .iter()
+        .filter_map(|ns| {
+            let trimmed = ns.trim();
+            let ep = parse_dns_endpoint(trimmed);
+            let ip = ep.host.parse::<std::net::IpAddr>().ok()?;
+            if dns.disable_ipv6 && ip.is_ipv6() {
+                return None;
+            }
+            if let Some(p) = ep.port {
+                if ip.is_ipv6() {
+                    Some(format!("[{ip}]:{p}"))
+                } else {
+                    Some(format!("{ip}:{p}"))
+                }
+            } else {
+                Some(ip.to_string())
+            }
+        })
+        .collect();
+    if default_ns_ips.is_empty() {
+        default_ns_ips.push("223.5.5.5".to_string());
+    }
     out.push_str("  default-nameserver:\n");
-    for ns in &dns.fallback_dns {
-        out.push_str(&format!("    - {}\n", ns));
+    for ns in &default_ns_ips {
+        out.push_str(&format!("    - '{}'\n", ns.replace('\'', "''")));
     }
 
     out.push_str("  nameserver:\n");
     if routing.mode == RoutingMode::Direct {
         for ns in &dns.domestic_dns {
-            out.push_str(&format!("    - {}\n", ns));
+            let trimmed = ns.trim();
+            if !trimmed.is_empty() {
+                out.push_str(&format!("    - '{}'\n", trimmed.replace('\'', "''")));
+            }
         }
     } else {
         for ns in &dns.remote_dns {
-            out.push_str(&format!("    - {}\n", ns));
+            let trimmed = ns.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            // Route overseas resolvers explicitly via `#PROXY` so GFW cannot block/poison them
+            let entry = if !is_domestic_dns_entry(trimmed) && !trimmed.contains('#') {
+                format!("{trimmed}#PROXY")
+            } else {
+                trimmed.to_string()
+            };
+            out.push_str(&format!("    - '{}'\n", entry.replace('\'', "''")));
         }
     }
 
-    out.push_str("  nameserver-policy:\n");
-    let domestic = dns
-        .domestic_dns
-        .first()
-        .map(|s| s.as_str())
-        .unwrap_or("https://223.5.5.5/dns-query");
-    out.push_str(&format!("    '+.cn': {}\n", domestic));
+    // Only emit domestic DNS bypass policies in Rule mode when `cn_direct` is enabled
+    // (never leak `.cn` queries directly in Global mode).
     if routing.mode == RoutingMode::Rule && routing.cn_direct {
-        out.push_str(&format!("    'rule-set:cn-domain': {}\n", domestic));
+        out.push_str("  nameserver-policy:\n");
+        let domestic = dns
+            .domestic_dns
+            .first()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("https://223.5.5.5/dns-query");
+        out.push_str(&format!("    '+.cn': '{}'\n", domestic.replace('\'', "''")));
+        out.push_str(&format!(
+            "    'rule-set:cn-domain': '{}'\n",
+            domestic.replace('\'', "''")
+        ));
     }
 
     out
 }
 
-/// Generates the `dns` section for Xray-core configuration
+/// Generates the `dns` section for Xray-core configuration (zero external geosite.dat dependency)
 pub fn generate_xray_dns(dns: &DnsSettings) -> Value {
-    let mut servers: Vec<Value> = Vec::new();
+    generate_xray_dns_for_routing(dns, &RoutingSettings::default())
+}
 
-    for remote in &dns.remote_dns {
-        servers.push(Value::String(remote.clone()));
+pub fn generate_xray_dns_for_routing(dns: &DnsSettings, routing: &RoutingSettings) -> Value {
+    let mut servers: Vec<Value> = Vec::new();
+    let format_xray_dns_addr = |raw: &str| -> String {
+        let trimmed = raw.trim();
+        // Xray accepts `https+local://` / `https://` / plain IP directly
+        if trimmed.starts_with("https://")
+            || trimmed.starts_with("tls://")
+            || trimmed.starts_with("quic://")
+            || trimmed.parse::<std::net::IpAddr>().is_ok()
+        {
+            trimmed.to_string()
+        } else {
+            extract_server_host(trimmed)
+        }
+    };
+
+    if routing.mode == RoutingMode::Direct {
+        for dom in &dns.domestic_dns {
+            let addr = format_xray_dns_addr(dom);
+            if !addr.is_empty() {
+                servers.push(Value::String(addr));
+            }
+        }
+    } else {
+        for remote in &dns.remote_dns {
+            let addr = format_xray_dns_addr(remote);
+            if !addr.is_empty() {
+                servers.push(Value::String(addr));
+            }
+        }
+        if routing.mode == RoutingMode::Rule && routing.cn_direct {
+            let domestic = dns
+                .domestic_dns
+                .first()
+                .map(|s| format_xray_dns_addr(s))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "223.5.5.5".to_string());
+            servers.push(json!({
+                "address": domestic,
+                "domains": ["domain:cn"]
+            }));
+        }
     }
 
-    let domestic = dns
-        .domestic_dns
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "223.5.5.5".to_string());
+    if servers.is_empty() {
+        servers.push(Value::String("8.8.8.8".to_string()));
+    }
 
-    servers.push(json!({
-        "address": domestic,
-        "domains": ["geosite:cn", "domain:cn"]
-    }));
+    let query_strategy = if dns.disable_ipv6 { "UseIPv4" } else { "UseIP" };
 
     json!({
+        "queryStrategy": query_strategy,
         "servers": servers
     })
 }
 
-fn extract_server_host(uri_or_host: &str) -> String {
+pub fn extract_server_host(uri_or_host: &str) -> String {
     let trimmed = uri_or_host.trim();
-    for scheme in [
-        "https://", "http://", "tls://", "quic://", "udp://", "h3://",
-    ] {
-        if let Some(stripped) = trimmed.strip_prefix(scheme) {
-            if let Some(authority) = stripped.split('/').next() {
-                if let Some(host_only) = authority.split(':').next() {
-                    if !authority.starts_with('[') {
-                        return host_only.to_string();
-                    }
-                }
-                return authority.to_string();
+    if trimmed.contains("://") {
+        if let Ok(parsed) = url::Url::parse(trimmed) {
+            if let Some(host) = parsed.host_str() {
+                return host.trim_matches(['[', ']']).to_string();
             }
+        }
+    }
+    if let Ok(sa) = trimmed.parse::<std::net::SocketAddr>() {
+        return sa.ip().to_string();
+    }
+    if trimmed.starts_with('[') && trimmed.ends_with(']') {
+        return trimmed[1..trimmed.len() - 1].to_string();
+    }
+    if trimmed.parse::<std::net::IpAddr>().is_ok() {
+        return trimmed.to_string();
+    }
+    if let Some((host, port)) = trimmed.rsplit_once(':') {
+        if !host.contains(':') && port.chars().all(|c| c.is_ascii_digit()) {
+            return host.to_string();
         }
     }
     trimmed.to_string()
@@ -659,6 +877,7 @@ mod tests {
                 reserved: None,
                 mtu: Some(1380),
                 workers: None,
+                persistent_keepalive: None,
             }),
             subscription_id: None,
             group_id: None,

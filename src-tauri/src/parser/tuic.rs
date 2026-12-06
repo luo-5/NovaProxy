@@ -2,7 +2,7 @@ use crate::model::{ProtocolConfig, ProtocolType, ProxyNode, TlsConfig, TuicConfi
 use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::uri_common::{
     encode_query_pairs, encode_remarks, extract_remarks, extract_url_host_port,
-    format_host_for_uri, parse_bool_flag, parse_query_map,
+    format_host_for_uri, lowercase_keys, parse_bool_flag, parse_query_map,
 };
 use url::Url;
 use uuid::Uuid;
@@ -16,7 +16,7 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
 
     let url = Url::parse(trimmed).map_err(|e| ParseError::InvalidUri(e.to_string()))?;
     let (server, port) = extract_url_host_port(&url, Some(443))?;
-    let params = parse_query_map(&url);
+    let params = lowercase_keys(&parse_query_map(&url));
     let name = extract_remarks(&url, &server, port);
 
     let decoded_user = urlencoding::decode(url.username())
@@ -76,7 +76,7 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
         .filter(|s| !s.is_empty());
 
     let insecure = parse_bool_flag(params.get("allow_insecure"))
-        || parse_bool_flag(params.get("allowInsecure"))
+        || parse_bool_flag(params.get("allowinsecure"))
         || parse_bool_flag(params.get("insecure"));
 
     let alpn = params
@@ -167,6 +167,11 @@ pub fn to_uri(node: &ProxyNode) -> ParseResult<String> {
         }
         if tls.insecure {
             pairs.push(("allow_insecure", "1".to_string()));
+        }
+        if let Some(ref fp) = tls.fingerprint {
+            if !fp.is_empty() {
+                pairs.push(("fp", fp.clone()));
+            }
         }
     }
 

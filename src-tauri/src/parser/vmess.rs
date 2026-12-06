@@ -15,37 +15,59 @@ use std::collections::BTreeMap;
 use url::Url;
 use uuid::Uuid;
 
+fn de_string_lossy<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(Value::String(s)) => s,
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        Some(Value::Array(arr)) => arr
+            .into_iter()
+            .filter_map(|v| match v {
+                Value::String(s) => Some(s),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        _ => String::new(),
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct VmessV2Json {
     #[serde(default = "default_v2")]
     v: Value,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lossy")]
     ps: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lossy")]
     add: String,
     #[serde(default)]
     port: Value,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lossy")]
     id: String,
     #[serde(default)]
     aid: Value,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lossy")]
     scy: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lossy")]
     net: String,
-    #[serde(default, rename = "type")]
+    #[serde(default, rename = "type", deserialize_with = "de_string_lossy")]
     header_type: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lossy")]
     host: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lossy")]
     path: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lossy")]
     tls: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lossy")]
     sni: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lossy")]
     alpn: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lossy")]
     fp: String,
     #[serde(default, rename = "allowInsecure")]
     allow_insecure: Value,
@@ -94,10 +116,14 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
             if decoded_trim.starts_with('{') {
                 return parse_vmess_json(decoded_trim);
             }
-            // Shadowrocket format: vmess://base64(security:uuid@host:port)?remarks=...
+            // Shadowrocket format: vmess://base64(security:uuid@host:port)?remarks=...#frag
             if decoded_trim.contains('@') {
-                let query_part = payload.find('?').map(|idx| &payload[idx + 1..]);
-                return parse_shadowrocket_vmess(decoded_trim, query_part);
+                let (without_frag, frag_part) = match payload.split_once('#') {
+                    Some((before, frag)) => (before, Some(frag)),
+                    None => (payload, None),
+                };
+                let query_part = without_frag.find('?').map(|idx| &without_frag[idx + 1..]);
+                return parse_shadowrocket_vmess(decoded_trim, query_part, frag_part);
             }
         }
     }
@@ -155,7 +181,7 @@ fn parse_vmess_json(json_str: &str) -> ParseResult<ProxyNode> {
         }
     }
     if !raw.header_type.trim().is_empty() {
-        if net == "grpc" {
+        if net == "grpc" || net == "xhttp" || net == "splithttp" {
             params.insert("mode".to_string(), raw.header_type.trim().to_string());
         } else {
             params.insert("headerType".to_string(), raw.header_type.trim().to_string());
@@ -166,7 +192,7 @@ fn parse_vmess_json(json_str: &str) -> ParseResult<ProxyNode> {
     }
     let sni = if !raw.sni.trim().is_empty() {
         raw.sni.trim().to_string()
-    } else if !raw.host.trim().is_empty() && !raw.host.contains(',') {
+    } else if net != "quic" && !raw.host.trim().is_empty() && !raw.host.contains(',') {
         raw.host.trim().to_string()
     } else {
         String::new()
@@ -212,7 +238,11 @@ fn parse_vmess_json(json_str: &str) -> ParseResult<ProxyNode> {
     })
 }
 
-fn parse_shadowrocket_vmess(decoded: &str, query_part: Option<&str>) -> ParseResult<ProxyNode> {
+fn parse_shadowrocket_vmess(
+    decoded: &str,
+    query_part: Option<&str>,
+    frag_part: Option<&str>,
+) -> ParseResult<ProxyNode> {
     // Format: method:uuid@host:port
     let (userinfo, host_port) = decoded
         .rsplit_once('@')
@@ -226,11 +256,18 @@ fn parse_shadowrocket_vmess(decoded: &str, query_part: Option<&str>) -> ParseRes
     }
     let (server, port) = parse_host_port(host_port)?;
 
-    let params = query_part.map(parse_raw_query_map).unwrap_or_default();
+    let params = crate::parser::uri_common::lowercase_keys(
+        &query_part.map(parse_raw_query_map).unwrap_or_default(),
+    );
+    let frag_name = frag_part
+        .map(crate::parser::uri_common::decode_component)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let name = params
         .get("remarks")
         .cloned()
         .filter(|s| !s.is_empty())
+        .or(frag_name)
         .unwrap_or_else(|| format!("{server}:{port}"));
 
     let obfs = params
@@ -238,7 +275,7 @@ fn parse_shadowrocket_vmess(decoded: &str, query_part: Option<&str>) -> ParseRes
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
     let transport = if obfs == "websocket" || obfs == "ws" {
-        let host = params.get("obfsParam").cloned().filter(|s| !s.is_empty());
+        let host = params.get("obfsparam").cloned().filter(|s| !s.is_empty());
         let path = params
             .get("path")
             .cloned()
@@ -268,7 +305,7 @@ fn parse_shadowrocket_vmess(decoded: &str, query_part: Option<&str>) -> ParseRes
                 .cloned()
                 .filter(|s| !s.is_empty()),
             insecure: matches!(
-                params.get("allowInsecure").map(|s| s.as_str()),
+                params.get("allowinsecure").map(|s| s.as_str()),
                 Some("1" | "true")
             ),
             alpn: Vec::new(),
@@ -292,7 +329,7 @@ fn parse_shadowrocket_vmess(decoded: &str, query_part: Option<&str>) -> ParseRes
         settings: ProtocolConfig::Vmess(VmessConfig {
             uuid,
             alter_id: params
-                .get("alterId")
+                .get("alterid")
                 .and_then(|v| v.parse::<u16>().ok())
                 .unwrap_or(0),
             security: if security.is_empty() {
@@ -376,13 +413,20 @@ pub fn to_uri(node: &ProxyNode) -> ParseResult<String> {
         }
     };
 
-    // The v2rayN base64-JSON format cannot carry multiplex or TLS fragment options, so nodes using
-    // them are serialized in the Xray URL style (`vmess://uuid@host:port?...`) instead.
+    // The v2rayN base64-JSON format cannot carry multiplex, TLS fragment/ECH, or XHTTP extra/mode
+    // reliably, so serialize such nodes in Xray URL style (`vmess://uuid@host:port?...`).
     let needs_url_style = node.multiplex.as_ref().is_some_and(|m| m.enabled)
-        || node
-            .tls
-            .as_ref()
-            .is_some_and(|t| t.enabled && t.fragment == Some(true));
+        || node.tls.as_ref().is_some_and(|t| {
+            t.enabled
+                && (t.fragment == Some(true)
+                    || t.ech_config
+                        .as_deref()
+                        .is_some_and(|e| !e.trim().is_empty()))
+        })
+        || matches!(
+            &node.transport,
+            Some(TransportConfig::Xhttp { mode, extra, .. }) if mode.is_some() || extra.is_some()
+        );
     if needs_url_style {
         let mut pairs: Vec<(&'static str, String)> = Vec::new();
         pairs.push(("encryption", vmess.security.clone()));

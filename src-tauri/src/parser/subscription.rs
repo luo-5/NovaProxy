@@ -105,10 +105,32 @@ fn looks_like_clash_yaml(text: &str) -> bool {
     })
 }
 
+fn looks_like_http_proxy_uri(line: &str) -> bool {
+    let Ok(url) = url::Url::parse(line) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    // Reject web page URLs (e.g. renewal/error pages like `https://provider.com/user/renew`)
+    let path = url.path();
+    let has_web_path = !path.is_empty() && path != "/";
+    if has_web_path {
+        return false;
+    }
+    let has_auth = !url.username().is_empty() || url.password().is_some();
+    let has_explicit_port = url.port().is_some();
+    has_auth || has_explicit_port
+}
+
 fn looks_like_share_link_line(line: &str) -> bool {
-    let lower = line.trim().to_ascii_lowercase();
-    lower.starts_with("vmess://")
-        || lower.starts_with("vless://")
+    let t = line.trim();
+    let lower = t.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return looks_like_http_proxy_uri(t);
+    }
+    lower.starts_with("vless://")
+        || lower.starts_with("vmess://")
         || lower.starts_with("trojan://")
         || lower.starts_with("ss://")
         || lower.starts_with("ssr://")
@@ -130,8 +152,6 @@ fn looks_like_share_link_line(line: &str) -> bool {
         || lower.starts_with("socks5://")
         || lower.starts_with("socks5h://")
         || lower.starts_with("socks://")
-        || lower.starts_with("http://")
-        || lower.starts_with("https://")
         || lower.starts_with("awg://")
         || lower.starts_with("amneziawg://")
         || lower.starts_with("masque://")
@@ -158,6 +178,17 @@ pub fn parse_multiline_links(text: &str) -> (Vec<ProxyNode>, Vec<String>) {
         {
             continue;
         }
+        let lower = line.to_ascii_lowercase();
+        if (lower.starts_with("http://") || lower.starts_with("https://"))
+            && !looks_like_http_proxy_uri(line)
+        {
+            warnings.push(format!(
+                "Line {}: ignored non-proxy web URL '{}'",
+                idx + 1,
+                line
+            ));
+            continue;
+        }
 
         match parse_share_link(line) {
             Ok(mut node) => {
@@ -179,19 +210,18 @@ pub fn parse_subscription_content(raw_input: &str) -> ParseResult<SubscriptionPa
     if cleaned.is_empty() {
         return Err(ParseError::EmptyInput);
     }
-
-    // 1. JSON (sing-box outbounds or SIP008 servers)
-    if cleaned.starts_with('{') || cleaned.starts_with('[') {
-        let (nodes, warnings) = parse_json_subscription(cleaned)?;
-        return Ok(SubscriptionParseReport {
-            format: SubscriptionFormat::SingBoxOrSip008Json,
-            nodes: deduplicate_nodes(nodes),
-            groups: Vec::new(),
-            warnings,
-        });
+    let head_lower = cleaned
+        .chars()
+        .take(64)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if head_lower.starts_with("<!doctype") || head_lower.starts_with("<html") {
+        return Err(ParseError::InvalidUri(
+            "Subscription endpoint returned an HTML web page instead of proxy nodes".to_string(),
+        ));
     }
 
-    // 2. WireGuard .conf INI
+    // 1. WireGuard .conf INI (check BEFORE JSON because `[Interface]` starts with `[`)
     if cleaned.contains("[Interface]") && cleaned.contains("[Peer]") {
         let node = parse_wg_conf(cleaned)?;
         return Ok(SubscriptionParseReport {
@@ -199,6 +229,17 @@ pub fn parse_subscription_content(raw_input: &str) -> ParseResult<SubscriptionPa
             nodes: vec![node],
             groups: Vec::new(),
             warnings: Vec::new(),
+        });
+    }
+
+    // 2. JSON (sing-box outbounds or SIP008 servers)
+    if cleaned.starts_with('{') || cleaned.starts_with('[') {
+        let (nodes, warnings) = parse_json_subscription(cleaned)?;
+        return Ok(SubscriptionParseReport {
+            format: SubscriptionFormat::SingBoxOrSip008Json,
+            nodes: deduplicate_nodes(nodes),
+            groups: Vec::new(),
+            warnings,
         });
     }
 
@@ -419,12 +460,18 @@ pub async fn fetch_and_parse_subscription(
         });
 
     if sub.use_proxy {
-        if let Some(port) = local_proxy_port {
-            let proxy_url = format!("http://127.0.0.1:{port}");
-            let proxy = reqwest::Proxy::all(&proxy_url)
-                .map_err(|e| ParseError::Network(format!("invalid proxy '{proxy_url}': {e}")))?;
-            builder = builder.proxy(proxy);
-        }
+        let Some(port) = local_proxy_port else {
+            return Err(ParseError::Network(
+                "Subscription is configured to update via proxy, but the proxy core is not running"
+                    .to_string(),
+            ));
+        };
+        let proxy_url = format!("http://127.0.0.1:{port}");
+        let proxy = reqwest::Proxy::all(&proxy_url)
+            .map_err(|e| ParseError::Network(format!("invalid proxy '{proxy_url}': {e}")))?;
+        builder = builder.proxy(proxy);
+    } else {
+        builder = builder.no_proxy();
     }
 
     let client = builder

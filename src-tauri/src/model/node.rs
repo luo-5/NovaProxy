@@ -403,6 +403,8 @@ pub struct WireGuardConfig {
     pub mtu: Option<u16>,
     #[serde(default)]
     pub workers: Option<u8>,
+    #[serde(default)]
+    pub persistent_keepalive: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -537,6 +539,8 @@ pub struct AmneziaWgConfig {
     pub reserved: Option<[u8; 3]>,
     #[serde(default)]
     pub mtu: Option<u16>,
+    #[serde(default)]
+    pub persistent_keepalive: Option<u16>,
     #[serde(default)]
     pub jc: Option<u16>,
     #[serde(default)]
@@ -779,11 +783,103 @@ impl ProxyNode {
         hasher.update(b":");
         hasher.update(self.settings.credential_key().as_bytes());
 
-        if let ProtocolConfig::Hysteria2(hy2) = &self.settings {
-            if let Some(ports) = &hy2.ports {
-                hasher.update(b":ports=");
-                hasher.update(ports.trim().as_bytes());
+        match &self.settings {
+            ProtocolConfig::Shadowsocks(ss) => {
+                if let Some(p) = &ss.plugin {
+                    hasher.update(b":plugin=");
+                    hasher.update(p.trim().to_ascii_lowercase().as_bytes());
+                }
+                if let Some(opts) = &ss.plugin_opts {
+                    hasher.update(b":popts=");
+                    hasher.update(opts.trim().as_bytes());
+                }
             }
+            ProtocolConfig::Hysteria(hy) => {
+                if let Some(obfs) = &hy.obfs {
+                    hasher.update(b":obfs=");
+                    hasher.update(obfs.trim().as_bytes());
+                }
+            }
+            ProtocolConfig::Hysteria2(hy2) => {
+                if let Some(ports) = &hy2.ports {
+                    hasher.update(b":ports=");
+                    hasher.update(ports.trim().as_bytes());
+                }
+                if let Some(ot) = &hy2.obfs_type {
+                    hasher.update(b":obfst=");
+                    hasher.update(ot.trim().to_ascii_lowercase().as_bytes());
+                }
+                if let Some(op) = &hy2.obfs_password {
+                    hasher.update(b":obfsp=");
+                    hasher.update(op.trim().as_bytes());
+                }
+            }
+            ProtocolConfig::WireGuard(wg) => {
+                if let Some(psk) = &wg.preshared_key {
+                    hasher.update(b":psk=");
+                    hasher.update(psk.trim().as_bytes());
+                }
+                if !wg.local_address.is_empty() {
+                    hasher.update(b":addr=");
+                    hasher.update(wg.local_address.join(",").as_bytes());
+                }
+                if let Some(res) = wg.reserved {
+                    hasher.update(format!(":res={},{},{}", res[0], res[1], res[2]).as_bytes());
+                }
+            }
+            ProtocolConfig::AmneziaWg(awg) => {
+                if let Some(psk) = &awg.preshared_key {
+                    hasher.update(b":psk=");
+                    hasher.update(psk.trim().as_bytes());
+                }
+                if !awg.local_address.is_empty() {
+                    hasher.update(b":addr=");
+                    hasher.update(awg.local_address.join(",").as_bytes());
+                }
+                if let Some(res) = awg.reserved {
+                    hasher.update(format!(":res={},{},{}", res[0], res[1], res[2]).as_bytes());
+                }
+            }
+            ProtocolConfig::Snell(sn) => {
+                if let Some(m) = &sn.obfs_mode {
+                    hasher.update(b":obfsm=");
+                    hasher.update(m.trim().to_ascii_lowercase().as_bytes());
+                }
+                if let Some(h) = &sn.obfs_host {
+                    hasher.update(b":obfsh=");
+                    hasher.update(h.trim().to_ascii_lowercase().as_bytes());
+                }
+            }
+            ProtocolConfig::ShadowTls(st) => {
+                hasher.update(format!(":stv={}", st.version).as_bytes());
+                if let Some(im) = &st.inner_method {
+                    hasher.update(b":im=");
+                    hasher.update(im.trim().as_bytes());
+                }
+                if let Some(ip) = &st.inner_password {
+                    hasher.update(b":ip=");
+                    hasher.update(ip.trim().as_bytes());
+                }
+            }
+            ProtocolConfig::Masque(mq) => {
+                if !mq.local_address.is_empty() {
+                    hasher.update(b":addr=");
+                    hasher.update(mq.local_address.join(",").as_bytes());
+                }
+            }
+            ProtocolConfig::Socks5(s) => {
+                if let Some(u) = &s.username {
+                    hasher.update(b":u=");
+                    hasher.update(u.trim().as_bytes());
+                }
+            }
+            ProtocolConfig::Http(h) => {
+                if let Some(u) = &h.username {
+                    hasher.update(b":u=");
+                    hasher.update(u.trim().as_bytes());
+                }
+            }
+            _ => {}
         }
 
         if let Some(tr) = &self.transport {
@@ -887,6 +983,10 @@ impl ProxyNode {
                 if let Some(reality) = &tls.reality {
                     hasher.update(b":pbk=");
                     hasher.update(reality.public_key.trim().as_bytes());
+                    if !reality.short_id.trim().is_empty() {
+                        hasher.update(b":sid=");
+                        hasher.update(reality.short_id.trim().as_bytes());
+                    }
                 }
                 if tls.fragment == Some(true) {
                     hasher.update(b":frag");

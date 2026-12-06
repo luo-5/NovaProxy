@@ -81,13 +81,54 @@ pub fn extract_url_host_port(url: &Url, default_port: Option<u16>) -> ParseResul
     Ok((host, port))
 }
 
-/// Parses a URL's query string into a map of decoded keys and values
+/// Parses a URL's query string using strict RFC 3986 percent-decoding (preserving literal `+`
+/// instead of converting `+` into spaces as `application/x-www-form-urlencoded` does, which
+/// would otherwise corrupt Base64 keys, ECH configs, REALITY `pbk`, SSR params, and passwords).
 pub fn parse_query_map(url: &Url) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    for (k, v) in url.query_pairs() {
-        map.insert(k.into_owned(), v.into_owned());
+    url.query().map(parse_raw_query_map).unwrap_or_default()
+}
+
+/// Percent-encodes unescaped `/` characters inside the `userinfo` section (before the last `@`
+/// prior to `?`/`#`) so Base64 private keys containing `/` in `wireguard://`/`wg://`/`awg://`/`masque://`
+/// URIs do not truncate the authority host during `Url::parse`.
+pub fn encode_userinfo_slashes(uri: &str) -> String {
+    let trimmed = uri.trim();
+    let Some(scheme_idx) = trimmed.find("://") else {
+        return trimmed.to_string();
+    };
+    let after_scheme = &trimmed[scheme_idx + 3..];
+    let stop_idx = after_scheme.find(['?', '#']).unwrap_or(after_scheme.len());
+    let authority_and_path = &after_scheme[..stop_idx];
+    let Some(last_at) = authority_and_path.rfind('@') else {
+        return trimmed.to_string();
+    };
+    let userinfo = &authority_and_path[..last_at];
+    if !userinfo.contains('/') {
+        return trimmed.to_string();
     }
-    map
+    let encoded_userinfo = userinfo.replace('/', "%2F");
+    format!(
+        "{}{}{}",
+        &trimmed[..scheme_idx + 3],
+        encoded_userinfo,
+        &after_scheme[last_at..]
+    )
+}
+
+/// Ensures an IP address string has a CIDR prefix (`/32` for IPv4, `/128` for IPv6).
+pub fn ensure_cidr_suffix(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('/') {
+        return trimmed.to_string();
+    }
+    if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+        match ip {
+            std::net::IpAddr::V4(_) => format!("{trimmed}/32"),
+            std::net::IpAddr::V6(_) => format!("{trimmed}/128"),
+        }
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// Returns a copy of `params` with all keys lower-cased (for case-insensitive lookups)
@@ -123,12 +164,24 @@ pub fn split_csv(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// Parses a raw query string (`a=1&b=2`) into a map of decoded keys and values
+/// Parses a raw query string (`a=1&b=2`) using strict RFC 3986 percent-decoding (preserving `+`)
 pub fn parse_raw_query_map(query: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     let trimmed = query.trim_start_matches('?');
-    for (k, v) in url::form_urlencoded::parse(trimmed.as_bytes()) {
-        map.insert(k.into_owned(), v.into_owned());
+    for part in trimmed.split('&') {
+        if part.is_empty() {
+            continue;
+        }
+        let (raw_k, raw_v) = match part.split_once('=') {
+            Some((k, v)) => (k, v),
+            None => (part, ""),
+        };
+        let key = decode_component(raw_k);
+        if key.is_empty() {
+            continue;
+        }
+        let val = decode_component(raw_v);
+        map.insert(key, val);
     }
     map
 }
@@ -172,10 +225,12 @@ pub fn parse_bool_flag(val: Option<&String>) -> bool {
 }
 
 /// Parses standard v2rayN / Xray / sing-box query parameters for Transport & TLS/REALITY
+/// (case-insensitive on query parameter keys).
 pub fn parse_v2ray_transport_and_tls(
-    params: &BTreeMap<String, String>,
+    raw_params: &BTreeMap<String, String>,
     default_tls_enabled: bool,
 ) -> (Option<TransportConfig>, Option<TlsConfig>) {
+    let params = lowercase_keys(raw_params);
     let net_type = params
         .get("type")
         .or_else(|| params.get("net"))
@@ -184,7 +239,7 @@ pub fn parse_v2ray_transport_and_tls(
 
     let host_param = params
         .get("host")
-        .or_else(|| params.get("obfsParam"))
+        .or_else(|| params.get("obfsparam"))
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
@@ -194,7 +249,7 @@ pub fn parse_v2ray_transport_and_tls(
         .filter(|s| !s.is_empty());
 
     let header_type = params
-        .get("headerType")
+        .get("headertype")
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty() && s != "none");
 
@@ -234,7 +289,7 @@ pub fn parse_v2ray_transport_and_tls(
         }
         "grpc" | "gun" => {
             let service_name = params
-                .get("serviceName")
+                .get("servicename")
                 .or(path_param.as_ref())
                 .cloned()
                 .unwrap_or_default();
@@ -296,7 +351,7 @@ pub fn parse_v2ray_transport_and_tls(
         }),
         "quic" => Some(TransportConfig::Quic {
             security: params
-                .get("quicSecurity")
+                .get("quicsecurity")
                 .or(host_param.as_ref())
                 .filter(|s| !s.is_empty())
                 .cloned(),
@@ -330,7 +385,8 @@ pub fn parse_v2ray_transport_and_tls(
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
 
-        let insecure = parse_bool_flag(params.get("allowInsecure"))
+        let insecure = parse_bool_flag(params.get("allowinsecure"))
+            || parse_bool_flag(params.get("allow_insecure"))
             || parse_bool_flag(params.get("insecure"))
             || parse_bool_flag(params.get("skip-cert-verify"));
 
@@ -618,24 +674,25 @@ pub fn append_v2ray_transport_and_tls_params(
 
 /// Parses `mux=1&muxProtocol=h2mux&muxMax=4&muxMin=2&muxPadding=1&brutalUp=100&brutalDown=200`
 /// query parameters into a `MultiplexConfig` (returns `None` unless `mux` is truthy)
-pub fn parse_multiplex_params(params: &BTreeMap<String, String>) -> Option<MultiplexConfig> {
+pub fn parse_multiplex_params(raw_params: &BTreeMap<String, String>) -> Option<MultiplexConfig> {
+    let params = lowercase_keys(raw_params);
     if !parse_bool_flag(params.get("mux")) {
         return None;
     }
     let get_u32 = |key: &str| params.get(key).and_then(|v| v.trim().parse::<u32>().ok());
     let protocol = params
-        .get("muxProtocol")
+        .get("muxprotocol")
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "h2mux".to_string());
     Some(MultiplexConfig {
         enabled: true,
         protocol,
-        max_connections: get_u32("muxMax"),
-        min_streams: get_u32("muxMin"),
-        padding: parse_bool_flag(params.get("muxPadding")),
-        brutal_up_mbps: get_u32("brutalUp"),
-        brutal_down_mbps: get_u32("brutalDown"),
+        max_connections: get_u32("muxmax"),
+        min_streams: get_u32("muxmin"),
+        padding: parse_bool_flag(params.get("muxpadding")),
+        brutal_up_mbps: get_u32("brutalup"),
+        brutal_down_mbps: get_u32("brutaldown"),
     })
 }
 

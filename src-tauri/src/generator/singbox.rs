@@ -1,11 +1,14 @@
 //! sing-box 1.14 configuration generator
 
 use crate::generator::dns::{
-    adapt_dns_for_tun_ipv4_only, collect_tun_route_exclude_addresses,
-    generate_singbox_dns_for_routing, node_lacks_ipv6, resolve_target_node,
+    adapt_dns_for_tun_ipv4_only, collect_tun_route_exclude_addresses, detect_node_region,
+    generate_singbox_dns_for_routing, node_lacks_ipv6, resolve_latency_probe_url,
+    resolve_target_node,
 };
-use crate::generator::routing::generate_singbox_route_with_options;
-use crate::model::node::{ProtocolConfig, ProxyNode, RealityConfig, TlsConfig, TransportConfig};
+use crate::generator::routing::generate_singbox_route_with_targets;
+use crate::model::node::{
+    ProtocolConfig, ProxyNode, RealityConfig, TlsConfig, TransportConfig, TransportKind,
+};
 use crate::model::routing::{DnsSettings, RoutingSettings};
 use crate::model::settings::{AppSettings, RoutingMode};
 use crate::model::subscription::{GroupType, NodeGroup};
@@ -51,6 +54,14 @@ pub fn generate_singbox_config_with_resolved_ips(
 ) -> Result<String, SingBoxGeneratorError> {
     let mut root = Map::new();
     let active_node = resolve_target_node(nodes, active_node_id);
+    let active_region = active_node
+        .map(|n| detect_node_region(&n.server, resolved_node_ips))
+        .unwrap_or(crate::generator::dns::NodeRegion::Unknown);
+    let default_probe_url = resolve_latency_probe_url(
+        active_region,
+        "https://www.gstatic.com/generate_204",
+        "https://www.gstatic.com/generate_204",
+    );
     let ipv4_only_wg = active_node.map(node_lacks_ipv6).unwrap_or(false);
     let effective_dns = if settings.tun_mode && ipv4_only_wg {
         adapt_dns_for_tun_ipv4_only(dns, active_node)
@@ -163,10 +174,33 @@ pub fn generate_singbox_config_with_resolved_ips(
 
     // First collect wireguard endpoints vs standard outbounds.
     // Precompute all runnable sing-box tags so `detour` (`dialer_proxy`) never references
-    // a missing/unsupported outbound tag or self-loops.
+    // a missing/unsupported outbound tag or creates multi-hop cycles.
+    // Non-active Tailscale/Tor nodes are excluded so Lite sing-box builds (without `with_tailscale`)
+    // or hosts without a `tor` executable never fail validation when connecting to normal nodes.
     let runnable_tags: HashSet<String> = nodes
         .iter()
         .filter(|n| {
+            let is_active = active_node_id == Some(n.id.as_str());
+            if matches!(
+                n.transport_kind(),
+                TransportKind::Xhttp | TransportKind::Mkcp
+            ) {
+                return false;
+            }
+            if matches!(
+                n.settings,
+                ProtocolConfig::Tailscale(_) | ProtocolConfig::Tor(_)
+            ) {
+                return is_active;
+            }
+            if let ProtocolConfig::Shadowsocks(ref ss) = n.settings {
+                if let Some(ref p) = ss.plugin {
+                    let norm = map_singbox_ss_plugin(p);
+                    if norm.is_none() && !p.trim().is_empty() {
+                        return false;
+                    }
+                }
+            }
             !matches!(
                 n.settings,
                 ProtocolConfig::ShadowsocksR(_)
@@ -185,6 +219,23 @@ pub fn generate_singbox_config_with_resolved_ips(
         .filter(|n| runnable_tags.contains(&n.id))
         .map(|n| (n.name.trim().to_string(), n.id.clone()))
         .collect();
+    // Build raw dialer graph for cycle detection across multi-hop chains (`A -> B -> A`)
+    let dialer_edges: HashMap<String, String> = nodes
+        .iter()
+        .filter(|n| runnable_tags.contains(&n.id))
+        .filter_map(|n| {
+            let d = n.dialer_proxy.as_deref()?.trim();
+            if d.is_empty() || d == n.id {
+                return None;
+            }
+            let target = if runnable_tags.contains(d) {
+                Some(d.to_string())
+            } else {
+                name_to_tag.get(d).cloned().filter(|t| t != &n.id)
+            }?;
+            Some((n.id.clone(), target))
+        })
+        .collect();
 
     for node in nodes {
         let is_active = active_node_id == Some(node.id.as_str());
@@ -192,18 +243,31 @@ pub fn generate_singbox_config_with_resolved_ips(
             if !seen_tags.insert(node.id.clone()) {
                 continue;
             }
+            let wg_has_ipv6 = wg.local_address.iter().any(|a| a.contains(':'));
+            let allowed_ips = if wg_has_ipv6 {
+                json!(["0.0.0.0/0", "::/0"])
+            } else {
+                json!(["0.0.0.0/0"])
+            };
             let mut peers = Vec::new();
             let mut peer_obj = json!({
                 "address": node.server,
                 "port": node.port,
                 "public_key": wg.public_key,
-                "allowed_ips": ["0.0.0.0/0", "::/0"]
+                "allowed_ips": allowed_ips
             });
             if let Some(psk) = &wg.preshared_key {
-                peer_obj["pre_shared_key"] = Value::String(psk.clone());
+                if !psk.trim().is_empty() {
+                    peer_obj["pre_shared_key"] = Value::String(psk.clone());
+                }
             }
             if let Some(res) = wg.reserved {
                 peer_obj["reserved"] = json!(res);
+            }
+            if let Some(ka) = wg.persistent_keepalive {
+                if ka > 0 {
+                    peer_obj["persistent_keepalive_interval"] = json!(ka);
+                }
             }
             peers.push(peer_obj);
 
@@ -215,10 +279,18 @@ pub fn generate_singbox_config_with_resolved_ips(
                 "peers": peers,
                 "mtu": wg.mtu.unwrap_or(1408)
             });
-            apply_detour_if_any(&mut ep, node, &runnable_tags, &name_to_tag);
+            if let Some(workers) = wg.workers {
+                if workers > 0 {
+                    ep["workers"] = json!(workers);
+                }
+            }
+            apply_detour_if_any(&mut ep, node, &runnable_tags, &name_to_tag, &dialer_edges);
             endpoints.push(ep);
             all_proxy_tags.push(node.id.clone());
         } else if let ProtocolConfig::Tailscale(ts) = &node.settings {
+            if !is_active {
+                continue;
+            }
             if !seen_tags.insert(node.id.clone()) {
                 continue;
             }
@@ -244,11 +316,11 @@ pub fn generate_singbox_config_with_resolved_ips(
                     ep["exit_node"] = Value::String(exit_node.trim().to_string());
                 }
             }
-            apply_detour_if_any(&mut ep, node, &runnable_tags, &name_to_tag);
+            apply_detour_if_any(&mut ep, node, &runnable_tags, &name_to_tag, &dialer_edges);
             endpoints.push(ep);
             all_proxy_tags.push(node.id.clone());
         } else if let Some((node_outbounds, primary_tag)) =
-            compile_singbox_outbound(node, &runnable_tags, &name_to_tag)
+            compile_singbox_outbound(node, is_active, &runnable_tags, &name_to_tag, &dialer_edges)
         {
             if !seen_tags.insert(primary_tag.clone()) {
                 continue;
@@ -261,8 +333,9 @@ pub fn generate_singbox_config_with_resolved_ips(
             return Err(SingBoxGeneratorError::InvalidNodeConfig(
                 node.name.clone(),
                 format!(
-                    "protocol '{}' is not supported natively by sing-box",
-                    node.protocol
+                    "protocol '{}' / transport '{:?}' is not supported natively by sing-box",
+                    node.protocol,
+                    node.transport_kind()
                 ),
             ));
         }
@@ -285,7 +358,7 @@ pub fn generate_singbox_config_with_resolved_ips(
         "type": "urltest",
         "tag": "auto",
         "outbounds": auto_proxies,
-        "url": "https://www.gstatic.com/generate_204",
+        "url": default_probe_url,
         "interval": "5m"
     }));
     group_tags.push("auto".to_string());
@@ -318,11 +391,19 @@ pub fn generate_singbox_config_with_resolved_ips(
         });
 
         if g.group_type != GroupType::Selector {
-            g_obj["url"] = json!(g
+            let raw_url = g
                 .test_url
                 .as_deref()
-                .unwrap_or("https://www.gstatic.com/generate_204"));
-            let int_secs = g.interval_secs.unwrap_or(300);
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+                .unwrap_or("https://www.gstatic.com/generate_204");
+            let effective_url = resolve_latency_probe_url(
+                active_region,
+                raw_url,
+                "https://www.gstatic.com/generate_204",
+            );
+            g_obj["url"] = json!(effective_url);
+            let int_secs = g.interval_secs.unwrap_or(300).max(10);
             g_obj["interval"] = json!(format!("{}s", int_secs));
         }
 
@@ -379,21 +460,60 @@ pub fn generate_singbox_config_with_resolved_ips(
 
     root.insert("outbounds".to_string(), Value::Array(final_outbounds));
 
-    // 6. Route section
+    // 6. Route section (validate custom `RuleAction::Tag` targets against emitted tags)
+    let mut valid_route_tags: HashSet<String> = all_proxy_tags.into_iter().collect();
+    valid_route_tags.extend(group_tags);
+    valid_route_tags.insert("proxy".to_string());
+    valid_route_tags.insert("direct".to_string());
+    valid_route_tags.insert("block".to_string());
     root.insert(
         "route".to_string(),
-        generate_singbox_route_with_options(routing, "proxy", settings.tun_mode),
+        generate_singbox_route_with_targets(
+            routing,
+            "proxy",
+            settings.tun_mode,
+            Some(&valid_route_tags),
+        ),
     );
 
     let formatted = serde_json::to_string_pretty(&root)?;
     Ok(formatted)
 }
 
+fn map_singbox_ss_plugin(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "obfs" | "simple-obfs" | "obfs-local" => Some("obfs-local"),
+        "v2ray-plugin" => Some("v2ray-plugin"),
+        _ => None,
+    }
+}
+
+fn normalize_singbox_duration(raw: &str, default_unit: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().all(|c| c.is_ascii_digit()) {
+        Some(format!("{trimmed}{default_unit}"))
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 fn compile_singbox_outbound(
     node: &ProxyNode,
+    is_active: bool,
     runnable_tags: &HashSet<String>,
     name_to_tag: &HashMap<String, String>,
+    dialer_edges: &HashMap<String, String>,
 ) -> Option<(Vec<Value>, String)> {
+    if matches!(
+        node.transport_kind(),
+        TransportKind::Xhttp | TransportKind::Mkcp
+    ) {
+        return None;
+    }
+
     let mut list = Vec::new();
     let tag = node.id.clone();
 
@@ -408,15 +528,21 @@ fn compile_singbox_outbound(
                 "password": ss.password
             });
             if let Some(plugin) = &ss.plugin {
-                ob["plugin"] = json!(plugin);
-                if let Some(opts) = &ss.plugin_opts {
-                    ob["plugin_opts"] = json!(opts);
+                let p_trim = plugin.trim();
+                if !p_trim.is_empty() {
+                    let mapped_plugin = map_singbox_ss_plugin(p_trim)?;
+                    ob["plugin"] = json!(mapped_plugin);
+                    if let Some(opts) = &ss.plugin_opts {
+                        if !opts.trim().is_empty() {
+                            ob["plugin_opts"] = json!(opts.trim());
+                        }
+                    }
                 }
             }
             if ss.uot == Some(true) {
                 ob["udp_over_tcp"] = json!(true);
             }
-            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
+            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag, dialer_edges);
             apply_singbox_multiplex_if_any(&mut ob, node);
             list.push(ob);
         }
@@ -433,6 +559,17 @@ fn compile_singbox_outbound(
                 "security": vm.security,
                 "alter_id": vm.alter_id
             });
+            if let Some(pe) = &vm.packet_encoding {
+                if !pe.trim().is_empty() {
+                    ob["packet_encoding"] = json!(pe.trim());
+                }
+            }
+            if let Some(gp) = vm.global_padding {
+                ob["global_padding"] = json!(gp);
+            }
+            if let Some(al) = vm.authenticated_length {
+                ob["authenticated_length"] = json!(al);
+            }
             if let Some(tls) = &node.tls {
                 if tls.enabled {
                     ob["tls"] = compile_singbox_tls(tls);
@@ -443,7 +580,7 @@ fn compile_singbox_outbound(
                     ob["transport"] = tr_val;
                 }
             }
-            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
+            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag, dialer_edges);
             apply_singbox_multiplex_if_any(&mut ob, node);
             list.push(ob);
         }
@@ -464,6 +601,11 @@ fn compile_singbox_outbound(
                     ob["flow"] = json!(flow);
                 }
             }
+            if let Some(pe) = &vl.packet_encoding {
+                if !pe.trim().is_empty() {
+                    ob["packet_encoding"] = json!(pe.trim());
+                }
+            }
             if let Some(tls) = &node.tls {
                 if tls.enabled {
                     ob["tls"] = compile_singbox_tls(tls);
@@ -474,7 +616,7 @@ fn compile_singbox_outbound(
                     ob["transport"] = tr_val;
                 }
             }
-            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
+            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag, dialer_edges);
             if !is_vision {
                 apply_singbox_multiplex_if_any(&mut ob, node);
             }
@@ -500,7 +642,7 @@ fn compile_singbox_outbound(
                     ob["transport"] = tr_val;
                 }
             }
-            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
+            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag, dialer_edges);
             apply_singbox_multiplex_if_any(&mut ob, node);
             list.push(ob);
         }
@@ -526,7 +668,7 @@ fn compile_singbox_outbound(
             } else {
                 ob["tls"] = json!({ "enabled": true, "server_name": node.server });
             }
-            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
+            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag, dialer_edges);
             list.push(ob);
         }
         ProtocolConfig::Hysteria2(hy2) => {
@@ -579,7 +721,7 @@ fn compile_singbox_outbound(
             } else {
                 ob["tls"] = json!({ "enabled": true, "server_name": node.server });
             }
-            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
+            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag, dialer_edges);
             list.push(ob);
         }
         ProtocolConfig::Tuic(tuic) => {
@@ -601,8 +743,8 @@ fn compile_singbox_outbound(
                 ob["zero_rtt_handshake"] = json!(true);
             }
             if let Some(hb) = &tuic.heartbeat {
-                if !hb.trim().is_empty() {
-                    ob["heartbeat"] = json!(hb.trim());
+                if let Some(dur) = normalize_singbox_duration(hb, "ms") {
+                    ob["heartbeat"] = json!(dur);
                 }
             }
             if let Some(tls) = &node.tls {
@@ -612,7 +754,7 @@ fn compile_singbox_outbound(
             } else {
                 ob["tls"] = json!({ "enabled": true, "server_name": node.server });
             }
-            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
+            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag, dialer_edges);
             list.push(ob);
         }
         ProtocolConfig::AnyTls(atls) => {
@@ -624,13 +766,13 @@ fn compile_singbox_outbound(
                 "password": atls.password
             });
             if let Some(chk) = &atls.idle_session_check_interval {
-                if !chk.trim().is_empty() {
-                    ob["idle_session_check_interval"] = json!(chk.trim());
+                if let Some(dur) = normalize_singbox_duration(chk, "s") {
+                    ob["idle_session_check_interval"] = json!(dur);
                 }
             }
             if let Some(timeout) = &atls.idle_session_timeout {
-                if !timeout.trim().is_empty() {
-                    ob["idle_session_timeout"] = json!(timeout.trim());
+                if let Some(dur) = normalize_singbox_duration(timeout, "s") {
+                    ob["idle_session_timeout"] = json!(dur);
                 }
             }
             if let Some(min_idle) = atls.min_idle_session {
@@ -643,7 +785,7 @@ fn compile_singbox_outbound(
             } else {
                 ob["tls"] = json!({ "enabled": true, "server_name": node.server });
             }
-            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
+            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag, dialer_edges);
             list.push(ob);
         }
         ProtocolConfig::ShadowTls(stls) => {
@@ -669,7 +811,13 @@ fn compile_singbox_outbound(
                 "password": stls.password,
                 "tls": outer_tls
             });
-            apply_detour_if_any(&mut outer_ob, node, runnable_tags, name_to_tag);
+            apply_detour_if_any(
+                &mut outer_ob,
+                node,
+                runnable_tags,
+                name_to_tag,
+                dialer_edges,
+            );
             list.push(outer_ob);
 
             let inner_method = stls.inner_method.as_deref().unwrap_or("aes-128-gcm");
@@ -685,20 +833,25 @@ fn compile_singbox_outbound(
             list.push(inner_ob);
         }
         ProtocolConfig::Naive(naive) => {
+            let default_alpn = if naive.quic {
+                json!(["h3", "h2", "http/1.1"])
+            } else {
+                json!(["h2", "http/1.1"])
+            };
             let tls_obj = if let Some(tls) = &node.tls {
                 let mut t = compile_singbox_tls(tls);
                 if t.get("server_name").is_none() {
                     t["server_name"] = json!(node.server);
                 }
                 if t.get("alpn").is_none() {
-                    t["alpn"] = json!(["h2", "http/1.1"]);
+                    t["alpn"] = default_alpn;
                 }
                 t
             } else {
                 json!({
                     "enabled": true,
                     "server_name": node.server,
-                    "alpn": ["h2", "http/1.1"],
+                    "alpn": default_alpn,
                     "utls": {
                         "enabled": true,
                         "fingerprint": "chrome"
@@ -717,7 +870,7 @@ fn compile_singbox_outbound(
             if !naive.extra_headers.is_empty() {
                 ob["headers"] = json!(naive.extra_headers);
             }
-            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
+            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag, dialer_edges);
             list.push(ob);
         }
         ProtocolConfig::Ssh(ssh) => {
@@ -746,7 +899,7 @@ fn compile_singbox_outbound(
             if let Some(cv) = &ssh.client_version {
                 ob["client_version"] = json!(cv);
             }
-            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
+            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag, dialer_edges);
             list.push(ob);
         }
         ProtocolConfig::Socks5(s5) => {
@@ -757,11 +910,15 @@ fn compile_singbox_outbound(
                 "server_port": node.port,
                 "version": "5"
             });
-            if let (Some(u), Some(p)) = (&s5.username, &s5.password) {
-                ob["username"] = json!(u);
-                ob["password"] = json!(p);
+            if let Some(u) = &s5.username {
+                if !u.is_empty() {
+                    ob["username"] = json!(u);
+                    if let Some(p) = &s5.password {
+                        ob["password"] = json!(p);
+                    }
+                }
             }
-            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
+            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag, dialer_edges);
             list.push(ob);
         }
         ProtocolConfig::Http(http) => {
@@ -771,19 +928,29 @@ fn compile_singbox_outbound(
                 "server": node.server,
                 "server_port": node.port
             });
-            if let (Some(u), Some(p)) = (&http.username, &http.password) {
-                ob["username"] = json!(u);
-                ob["password"] = json!(p);
+            if let Some(u) = &http.username {
+                if !u.is_empty() {
+                    ob["username"] = json!(u);
+                    if let Some(p) = &http.password {
+                        ob["password"] = json!(p);
+                    }
+                }
+            }
+            if !http.headers.is_empty() {
+                ob["headers"] = json!(http.headers);
             }
             if let Some(tls) = &node.tls {
                 if tls.enabled {
                     ob["tls"] = compile_singbox_tls(tls);
                 }
             }
-            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
+            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag, dialer_edges);
             list.push(ob);
         }
         ProtocolConfig::Tor(tor) => {
+            if !is_active {
+                return None;
+            }
             let mut ob = json!({
                 "type": "tor",
                 "tag": tag
@@ -799,7 +966,7 @@ fn compile_singbox_outbound(
             if !tor.torrc.is_empty() {
                 ob["torrc"] = json!(tor.torrc);
             }
-            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag);
+            apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag, dialer_edges);
             list.push(ob);
         }
         ProtocolConfig::Snell(_)
@@ -859,11 +1026,28 @@ fn apply_singbox_multiplex_if_any(ob: &mut Value, node: &ProxyNode) {
     ob["multiplex"] = m_obj;
 }
 
+fn has_detour_cycle(start: &str, target: &str, edges: &HashMap<String, String>) -> bool {
+    let mut visited = HashSet::new();
+    visited.insert(start);
+    let mut cur = target;
+    while visited.insert(cur) {
+        let Some(next) = edges.get(cur) else {
+            return false;
+        };
+        if next == start {
+            return true;
+        }
+        cur = next.as_str();
+    }
+    true
+}
+
 fn apply_detour_if_any(
     ob: &mut Value,
     node: &ProxyNode,
     runnable_tags: &HashSet<String>,
     name_to_tag: &HashMap<String, String>,
+    dialer_edges: &HashMap<String, String>,
 ) {
     if let Some(dialer) = &node.dialer_proxy {
         let trimmed = dialer.trim();
@@ -876,7 +1060,9 @@ fn apply_detour_if_any(
             name_to_tag.get(trimmed).cloned().filter(|t| t != &node.id)
         };
         if let Some(t) = target_tag {
-            ob["detour"] = json!(t);
+            if !has_detour_cycle(&node.id, &t, dialer_edges) {
+                ob["detour"] = json!(t);
+            }
         }
     }
 }
@@ -991,19 +1177,17 @@ fn compile_singbox_transport(transport: &TransportConfig) -> Option<Value> {
             }
             Some(ws_obj)
         }
-        TransportConfig::Grpc {
-            service_name,
-            multi_mode,
-            ..
-        } => Some(json!({
+        TransportConfig::Grpc { service_name, .. } => Some(json!({
             "type": "grpc",
             "service_name": service_name,
             "idle_timeout": "15s",
-            "ping_timeout": "15s",
-            "permit_without_stream": multi_mode
+            "ping_timeout": "15s"
         })),
         TransportConfig::Http {
-            host, path, method, ..
+            host,
+            path,
+            method,
+            headers,
         } => {
             let mut h_obj = json!({
                 "type": "http",
@@ -1015,15 +1199,42 @@ fn compile_singbox_transport(transport: &TransportConfig) -> Option<Value> {
             if let Some(m) = method {
                 h_obj["method"] = json!(m);
             }
+            if !headers.is_empty() {
+                h_obj["headers"] = json!(headers);
+            }
             Some(h_obj)
         }
-        TransportConfig::HttpUpgrade { host, path, .. } => {
+        TransportConfig::Tcp {
+            header_type,
+            http_host,
+            http_path,
+        } if header_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("http")) =>
+        {
+            let mut h_obj = json!({
+                "type": "http",
+                "path": http_path.as_deref().unwrap_or("/")
+            });
+            if !http_host.is_empty() {
+                h_obj["host"] = json!(http_host);
+            }
+            Some(h_obj)
+        }
+        TransportConfig::HttpUpgrade {
+            host,
+            path,
+            headers,
+        } => {
             let mut up_obj = json!({
                 "type": "httpupgrade",
                 "path": path
             });
             if let Some(h) = host {
                 up_obj["host"] = json!(h);
+            }
+            if !headers.is_empty() {
+                up_obj["headers"] = json!(headers);
             }
             Some(up_obj)
         }
@@ -1093,6 +1304,7 @@ mod tests {
                 reserved: None,
                 mtu: Some(1408),
                 workers: None,
+                persistent_keepalive: None,
             }),
             subscription_id: None,
             group_id: None,
@@ -1142,6 +1354,7 @@ mod tests {
                 reserved: None,
                 mtu: Some(1408),
                 workers: None,
+                persistent_keepalive: None,
             }),
             subscription_id: None,
             group_id: None,

@@ -3,7 +3,81 @@
 use crate::model::routing::{RoutingSettings, RuleAction, RuleItem, RuleType};
 use crate::model::settings::RoutingMode;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::net::IpAddr;
+
+/// Normalizes a bare IP (`1.2.3.4`, `2001:db8::1`) or CIDR (`1.2.3.0/24`) into a valid CIDR string,
+/// returning `None` if malformed so invalid user input never breaks core config validation.
+fn normalize_ip_cidr(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((ip_part, prefix_part)) = trimmed.split_once('/') {
+        let ip: IpAddr = ip_part.trim().parse().ok()?;
+        let prefix: u8 = prefix_part.trim().parse().ok()?;
+        let max_prefix = match ip {
+            IpAddr::V4(_) => 32,
+            IpAddr::V6(_) => 128,
+        };
+        if prefix <= max_prefix {
+            Some(format!("{ip}/{prefix}"))
+        } else {
+            None
+        }
+    } else {
+        let ip: IpAddr = trimmed.parse().ok()?;
+        match ip {
+            IpAddr::V4(_) => Some(format!("{ip}/32")),
+            IpAddr::V6(_) => Some(format!("{ip}/128")),
+        }
+    }
+}
+
+fn escape_yaml_rule_scalar(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace(['\r', '\n'], " ")
+}
+
+fn resolve_rule_mode_final_singbox(routing: &RoutingSettings, proxy_tag: &str) -> String {
+    match routing
+        .default_outbound
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "direct" => "direct".to_string(),
+        "block" | "reject" => "block".to_string(),
+        _ => proxy_tag.to_string(),
+    }
+}
+
+fn resolve_rule_mode_final_mihomo(routing: &RoutingSettings, proxy_tag: &str) -> String {
+    match routing
+        .default_outbound
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "direct" => "DIRECT".to_string(),
+        "block" | "reject" => "REJECT".to_string(),
+        _ => proxy_tag.to_string(),
+    }
+}
+
+fn resolve_rule_mode_final_xray(routing: &RoutingSettings, proxy_tag: &str) -> String {
+    match routing
+        .default_outbound
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "direct" => "direct".to_string(),
+        "block" | "reject" => "block".to_string(),
+        _ => proxy_tag.to_string(),
+    }
+}
 
 fn tun_bypass_processes() -> &'static [&'static str] {
     #[cfg(target_os = "windows")]
@@ -52,7 +126,7 @@ fn normalize_geoip_tag(pattern: &str) -> String {
 
 /// Generates sing-box 1.14 route configuration block without TUN process exclusions.
 pub fn generate_singbox_route(routing: &RoutingSettings, proxy_tag: &str) -> Value {
-    generate_singbox_route_with_options(routing, proxy_tag, false)
+    generate_singbox_route_with_targets(routing, proxy_tag, false, None)
 }
 
 /// Generates sing-box 1.14 route configuration block with optional TUN process exclusions.
@@ -60,6 +134,16 @@ pub fn generate_singbox_route_with_options(
     routing: &RoutingSettings,
     proxy_tag: &str,
     tun_mode: bool,
+) -> Value {
+    generate_singbox_route_with_targets(routing, proxy_tag, tun_mode, None)
+}
+
+/// Generates sing-box 1.14 route configuration block with optional TUN bypass and valid outbound tag validation.
+pub fn generate_singbox_route_with_targets(
+    routing: &RoutingSettings,
+    proxy_tag: &str,
+    tun_mode: bool,
+    valid_tags: Option<&HashSet<String>>,
 ) -> Value {
     let mut rules = Vec::new();
 
@@ -113,7 +197,7 @@ pub fn generate_singbox_route_with_options(
                     }
                     _ => {}
                 }
-                if let Some(rule_val) = compile_singbox_rule_item(item, proxy_tag) {
+                if let Some(rule_val) = compile_singbox_rule_item(item, proxy_tag, valid_tags) {
                     rules.push(rule_val);
                 }
             }
@@ -195,8 +279,9 @@ pub fn generate_singbox_route_with_options(
     }
 
     let final_outbound = match routing.mode {
-        RoutingMode::Direct => "direct",
-        RoutingMode::Global | RoutingMode::Rule => proxy_tag,
+        RoutingMode::Direct => "direct".to_string(),
+        RoutingMode::Global => proxy_tag.to_string(),
+        RoutingMode::Rule => resolve_rule_mode_final_singbox(routing, proxy_tag),
     };
 
     let mut route_obj = json!({
@@ -213,7 +298,11 @@ pub fn generate_singbox_route_with_options(
     route_obj
 }
 
-fn compile_singbox_rule_item(item: &RuleItem, default_proxy_tag: &str) -> Option<Value> {
+fn compile_singbox_rule_item(
+    item: &RuleItem,
+    default_proxy_tag: &str,
+    valid_tags: Option<&HashSet<String>>,
+) -> Option<Value> {
     let clean_pat = item.pattern.trim();
     if clean_pat.is_empty() {
         return None;
@@ -221,11 +310,20 @@ fn compile_singbox_rule_item(item: &RuleItem, default_proxy_tag: &str) -> Option
 
     let mut map = serde_json::Map::new();
 
-    let target = item.action.target_tag(default_proxy_tag);
     if item.action == RuleAction::Block {
         map.insert("action".to_string(), json!("reject"));
     } else {
-        map.insert("outbound".to_string(), json!(target));
+        let raw_target = item.action.target_tag(default_proxy_tag);
+        let resolved_target = match (&item.action, valid_tags) {
+            (RuleAction::Tag(_), Some(allowed))
+                if !allowed.contains(raw_target)
+                    && !matches!(raw_target, "direct" | "block" | "proxy" | "auto") =>
+            {
+                default_proxy_tag
+            }
+            _ => raw_target,
+        };
+        map.insert("outbound".to_string(), json!(resolved_target));
     }
 
     match item.rule_type {
@@ -243,35 +341,48 @@ fn compile_singbox_rule_item(item: &RuleItem, default_proxy_tag: &str) -> Option
             map.insert("domain_regex".to_string(), json!([clean_pat]));
         }
         RuleType::IpCidr => {
-            map.insert("ip_cidr".to_string(), json!([clean_pat]));
+            let cidr = normalize_ip_cidr(clean_pat)?;
+            map.insert("ip_cidr".to_string(), json!([cidr]));
         }
         RuleType::ProcessName => {
             map.insert("process_name".to_string(), json!([clean_pat]));
         }
         RuleType::Port => {
-            let mut single_ports = Vec::new();
-            let mut port_ranges = Vec::new();
+            let mut single_ports: Vec<u16> = Vec::new();
+            let mut port_ranges: Vec<String> = Vec::new();
             for part in clean_pat
                 .split(',')
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
                 if let Ok(p) = part.parse::<u16>() {
-                    single_ports.push(p);
+                    if p > 0 {
+                        single_ports.push(p);
+                    }
                 } else {
                     let normalized = part.replace('-', ":");
-                    if normalized.contains(':') {
-                        port_ranges.push(normalized);
+                    if let Some((a, b)) = normalized.split_once(':') {
+                        if let (Ok(start), Ok(end)) =
+                            (a.trim().parse::<u16>(), b.trim().parse::<u16>())
+                        {
+                            if start > 0 && start <= end {
+                                port_ranges.push(format!("{start}:{end}"));
+                            }
+                        }
                     }
                 }
             }
-            if !single_ports.is_empty() {
-                map.insert("port".to_string(), json!(single_ports));
-            }
+            // sing-box ANDs `port` and `port_range` when both appear on the same rule,
+            // making mixed rules mathematically unsatisfiable. Merge single ports as `p:p`
+            // into `port_range` whenever any range is present.
             if !port_ranges.is_empty() {
+                for p in single_ports {
+                    port_ranges.push(format!("{p}:{p}"));
+                }
                 map.insert("port_range".to_string(), json!(port_ranges));
-            }
-            if single_ports.is_empty() && port_ranges.is_empty() {
+            } else if !single_ports.is_empty() {
+                map.insert("port".to_string(), json!(single_ports));
+            } else {
                 return None;
             }
         }
@@ -294,7 +405,7 @@ fn compile_singbox_rule_item(item: &RuleItem, default_proxy_tag: &str) -> Option
 
 /// Generates Mihomo (Clash.Meta) YAML rule-providers and rules without TUN process exclusions.
 pub fn generate_mihomo_rules_yaml(routing: &RoutingSettings, proxy_tag: &str) -> String {
-    generate_mihomo_rules_yaml_with_options(routing, proxy_tag, false)
+    generate_mihomo_rules_yaml_with_targets(routing, proxy_tag, false, None, None)
 }
 
 /// Generates Mihomo (Clash.Meta) YAML rule-providers and rules with optional TUN process exclusions.
@@ -302,6 +413,17 @@ pub fn generate_mihomo_rules_yaml_with_options(
     routing: &RoutingSettings,
     proxy_tag: &str,
     tun_mode: bool,
+) -> String {
+    generate_mihomo_rules_yaml_with_targets(routing, proxy_tag, tun_mode, None, None)
+}
+
+/// Generates Mihomo (Clash.Meta) YAML rule-providers and rules with TUN scoping and valid target mapping.
+pub fn generate_mihomo_rules_yaml_with_targets(
+    routing: &RoutingSettings,
+    proxy_tag: &str,
+    tun_mode: bool,
+    id_to_yaml_name: Option<&HashMap<String, String>>,
+    valid_targets: Option<&HashSet<String>>,
 ) -> String {
     let mut out = String::new();
 
@@ -402,8 +524,13 @@ pub fn generate_mihomo_rules_yaml_with_options(
     // 2. rules
     out.push_str("rules:\n");
     if tun_mode && routing.mode != RoutingMode::Direct {
+        // Scope self/core process bypass strictly to TUN inbound so explicit mixed-in
+        // latency probes and proxied subscription refreshes still traverse the proxy.
         for proc_name in tun_bypass_processes() {
-            out.push_str(&format!("  - PROCESS-NAME,{proc_name},DIRECT\n"));
+            out.push_str(&format!(
+                "  - \"AND,((IN-TYPE,TUN),(PROCESS-NAME,{})),DIRECT\"\n",
+                escape_yaml_rule_scalar(proc_name)
+            ));
         }
     }
     match routing.mode {
@@ -429,12 +556,31 @@ pub fn generate_mihomo_rules_yaml_with_options(
                 if !item.enabled || clean_pat.is_empty() {
                     continue;
                 }
-                let target = match item.action {
-                    RuleAction::Proxy => proxy_tag,
-                    RuleAction::Direct => "DIRECT",
-                    RuleAction::Block => "REJECT",
-                    RuleAction::Tag(ref t) => t.as_str(),
+                let target_owned: String = match &item.action {
+                    RuleAction::Proxy => proxy_tag.to_string(),
+                    RuleAction::Direct => "DIRECT".to_string(),
+                    RuleAction::Block => "REJECT".to_string(),
+                    RuleAction::Tag(t) => {
+                        let mapped = id_to_yaml_name
+                            .and_then(|m| m.get(t.as_str()).cloned())
+                            .unwrap_or_else(|| t.clone());
+                        if let Some(allowed) = valid_targets {
+                            if allowed.contains(&mapped)
+                                || matches!(
+                                    mapped.as_str(),
+                                    "DIRECT" | "REJECT" | "PROXY" | "AUTO" | "FALLBACK"
+                                )
+                            {
+                                mapped
+                            } else {
+                                proxy_tag.to_string()
+                            }
+                        } else {
+                            mapped
+                        }
+                    }
                 };
+                let target = target_owned.as_str();
 
                 let line = match item.rule_type {
                     RuleType::Domain => format!("  - DOMAIN,{},{}\n", clean_pat, target),
@@ -447,13 +593,30 @@ pub fn generate_mihomo_rules_yaml_with_options(
                         format!("  - DOMAIN-KEYWORD,{},{}\n", clean_pat, target)
                     }
                     RuleType::DomainRegex => {
-                        format!("  - DOMAIN-REGEX,{},{}\n", clean_pat, target)
+                        // Quote YAML rule so regex quantifiers like `{1,3}` never break YAML parsing
+                        format!(
+                            "  - \"DOMAIN-REGEX,{},{}\"\n",
+                            escape_yaml_rule_scalar(clean_pat),
+                            escape_yaml_rule_scalar(target)
+                        )
                     }
                     RuleType::IpCidr => {
-                        format!("  - IP-CIDR,{},{},no-resolve\n", clean_pat, target)
+                        let Some(cidr) = normalize_ip_cidr(clean_pat) else {
+                            continue;
+                        };
+                        let rule_kw = if cidr.contains(':') {
+                            "IP-CIDR6"
+                        } else {
+                            "IP-CIDR"
+                        };
+                        format!("  - {rule_kw},{cidr},{target},no-resolve\n")
                     }
                     RuleType::ProcessName => {
-                        format!("  - PROCESS-NAME,{},{}\n", clean_pat, target)
+                        format!(
+                            "  - \"PROCESS-NAME,{},{}\"\n",
+                            escape_yaml_rule_scalar(clean_pat),
+                            escape_yaml_rule_scalar(target)
+                        )
                     }
                     RuleType::Port => {
                         let mut lines = String::new();
@@ -463,7 +626,20 @@ pub fn generate_mihomo_rules_yaml_with_options(
                             .filter(|s| !s.is_empty())
                         {
                             let normalized = part.replace(':', "-");
-                            lines.push_str(&format!("  - DST-PORT,{},{}\n", normalized, target));
+                            let valid = if let Ok(p) = normalized.parse::<u16>() {
+                                p > 0
+                            } else if let Some((a, b)) = normalized.split_once('-') {
+                                matches!(
+                                    (a.trim().parse::<u16>(), b.trim().parse::<u16>()),
+                                    (Ok(s), Ok(e)) if s > 0 && s <= e
+                                )
+                            } else {
+                                false
+                            };
+                            if valid {
+                                lines
+                                    .push_str(&format!("  - DST-PORT,{},{}\n", normalized, target));
+                            }
                         }
                         lines
                     }
@@ -489,7 +665,8 @@ pub fn generate_mihomo_rules_yaml_with_options(
                 out.push_str("  - RULE-SET,cn-ip,DIRECT,no-resolve\n");
             }
 
-            out.push_str(&format!("  - MATCH,{}\n", proxy_tag));
+            let final_target = resolve_rule_mode_final_mihomo(routing, proxy_tag);
+            out.push_str(&format!("  - MATCH,{}\n", final_target));
         }
     }
 
@@ -498,6 +675,16 @@ pub fn generate_mihomo_rules_yaml_with_options(
 
 /// Generates Xray-core routing configuration block
 pub fn generate_xray_routing(routing: &RoutingSettings, proxy_tag: &str) -> Value {
+    generate_xray_routing_with_targets(routing, proxy_tag, None)
+}
+
+/// Generates Xray-core routing configuration block with valid outbound tag verification
+/// and built-in zero-dependency `cn_direct`/`ads_block` domain rules.
+pub fn generate_xray_routing_with_targets(
+    routing: &RoutingSettings,
+    proxy_tag: &str,
+    valid_tags: Option<&HashSet<String>>,
+) -> Value {
     let mut rules = Vec::new();
 
     match routing.mode {
@@ -538,11 +725,19 @@ pub fn generate_xray_routing(routing: &RoutingSettings, proxy_tag: &str) -> Valu
                 if !item.enabled || clean_pat.is_empty() {
                     continue;
                 }
-                let target = match item.action {
+                let target = match &item.action {
                     RuleAction::Proxy => proxy_tag,
                     RuleAction::Direct => "direct",
                     RuleAction::Block => "block",
-                    RuleAction::Tag(ref t) => t.as_str(),
+                    RuleAction::Tag(t) => match valid_tags {
+                        Some(allowed)
+                            if !allowed.contains(t.as_str())
+                                && !matches!(t.as_str(), "direct" | "block") =>
+                        {
+                            proxy_tag
+                        }
+                        _ => t.as_str(),
+                    },
                 };
 
                 match item.rule_type {
@@ -575,11 +770,13 @@ pub fn generate_xray_routing(routing: &RoutingSettings, proxy_tag: &str) -> Valu
                         }));
                     }
                     RuleType::IpCidr => {
-                        rules.push(json!({
-                            "type": "field",
-                            "ip": [clean_pat],
-                            "outboundTag": target
-                        }));
+                        if let Some(cidr) = normalize_ip_cidr(clean_pat) {
+                            rules.push(json!({
+                                "type": "field",
+                                "ip": [cidr],
+                                "outboundTag": target
+                            }));
+                        }
                     }
                     RuleType::Port => {
                         let cleaned: Vec<String> = clean_pat
@@ -599,11 +796,56 @@ pub fn generate_xray_routing(routing: &RoutingSettings, proxy_tag: &str) -> Valu
                 }
             }
 
-            // Default catch-all
+            // Built-in zero-external-dat ads block & China Mainland direct domains for standalone Xray
+            if routing.ads_block {
+                rules.push(json!({
+                    "type": "field",
+                    "domain": [
+                        "domain:doubleclick.net",
+                        "domain:googlesyndication.com",
+                        "domain:googleadservices.com",
+                        "domain:adservice.google.com",
+                        "domain:umeng.com"
+                    ],
+                    "outboundTag": "block"
+                }));
+            }
+            if routing.cn_direct {
+                rules.push(json!({
+                    "type": "field",
+                    "domain": [
+                        "domain:cn",
+                        "domain:qq.com",
+                        "domain:weixin.qq.com",
+                        "domain:wechat.com",
+                        "domain:baidu.com",
+                        "domain:taobao.com",
+                        "domain:tmall.com",
+                        "domain:alipay.com",
+                        "domain:alicdn.com",
+                        "domain:aliyun.com",
+                        "domain:jd.com",
+                        "domain:bilibili.com",
+                        "domain:163.com",
+                        "domain:zhihu.com",
+                        "domain:douyin.com",
+                        "domain:bytedance.com",
+                        "domain:miui.com",
+                        "domain:xiaomi.com",
+                        "domain:huawei.com",
+                        "domain:tencent.com",
+                        "domain:weibo.com"
+                    ],
+                    "outboundTag": "direct"
+                }));
+            }
+
+            // Default catch-all respecting `routing.default_outbound`
+            let final_tag = resolve_rule_mode_final_xray(routing, proxy_tag);
             rules.push(json!({
                 "type": "field",
                 "network": "tcp,udp",
-                "outboundTag": proxy_tag
+                "outboundTag": final_tag
             }));
         }
     }

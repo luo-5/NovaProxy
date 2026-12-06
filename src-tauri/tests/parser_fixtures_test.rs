@@ -744,9 +744,9 @@ fn test_socks5_http_tls_and_anytls_mieru_variants_roundtrip() {
     let anytls_userpass = parse_share_link(
         "anytls://user:topsecret@any.example.invalid:443?sni=any.example.invalid#AnyUP",
     )
-    .expect("parse anytls user:pass");
+    .expect("parse anytls colon password");
     match anytls_userpass.settings {
-        ProtocolConfig::AnyTls(c) => assert_eq!(c.password, "topsecret"),
+        ProtocolConfig::AnyTls(c) => assert_eq!(c.password, "user:topsecret"),
         other => panic!("unexpected settings: {other:?}"),
     }
 
@@ -1337,4 +1337,245 @@ fn test_xray_native_json_outbounds() {
     for node in &report.nodes {
         assert_node_roundtrip(node);
     }
+}
+
+#[test]
+fn test_wave2_parser_fixes_e01_to_e07_and_d02() {
+    // E-01: RFC 3986 query parsing preserves literal '+' in pbk/ech/hy2/masque
+    let vless_plus = parse_share_link(
+        "vless://11111111-1111-1111-1111-111111111111@v.example.invalid:443?security=reality&sni=example.com&pbk=abc+def+ghi&sid=01&allowinsecure=1#PlusVLESS",
+    )
+    .expect("parse vless with plus");
+    let reality_pbk = vless_plus
+        .tls
+        .as_ref()
+        .and_then(|t| t.reality.as_ref())
+        .map(|r| r.public_key.as_str());
+    assert_eq!(reality_pbk, Some("abc+def+ghi"));
+    assert_eq!(vless_plus.tls.as_ref().map(|t| t.insecure), Some(true));
+
+    let hy2_plus = parse_share_link(
+        "hy2://pass:with:colon@hy.example.invalid:443?obfs=salamander&obfs-password=a+b+c&sni=hy.example.invalid#PlusHy2",
+    )
+    .expect("parse hy2 with plus");
+    match &hy2_plus.settings {
+        ProtocolConfig::Hysteria2(c) => {
+            assert_eq!(c.password, "pass:with:colon");
+            assert_eq!(c.obfs_password.as_deref(), Some("a+b+c"));
+        }
+        other => panic!("expected hy2, got {other:?}"),
+    }
+
+    // E-02: WireGuard .conf multi-line Address + PersistentKeepalive + inline '#' + bare IP CIDR + slash in key
+    let wg_conf = r#"
+[Interface]
+PrivateKey = abc/def+ghi=
+Address = 10.66.66.2 # ipv4 inline comment
+Address = fd00::2 # ipv6 inline comment
+MTU = 1380
+
+[Peer]
+PublicKey = pub/key+123=
+PresharedKey = psk/key+456=
+Endpoint = 198.51.100.10:51820 # peer comment
+PersistentKeepalive = 25
+"#;
+    let wg_report = parse_subscription_content(wg_conf).expect("parse wg conf");
+    assert_eq!(wg_report.nodes.len(), 1);
+    let wg_node = &wg_report.nodes[0];
+    match &wg_node.settings {
+        ProtocolConfig::WireGuard(c) => {
+            assert_eq!(c.local_address, vec!["10.66.66.2/32", "fd00::2/128"]);
+            assert_eq!(c.persistent_keepalive, Some(25));
+            assert_eq!(c.private_key, "abc/def+ghi=");
+        }
+        other => panic!("expected wg, got {other:?}"),
+    }
+    let wg_uri = node_to_share_link(wg_node).expect("export wg uri");
+    assert!(wg_uri.contains("keepalive=25"));
+    let wg_reparsed = parse_share_link(&wg_uri).expect("reparse wg uri with slash key");
+    match &wg_reparsed.settings {
+        ProtocolConfig::WireGuard(c) => {
+            assert_eq!(c.private_key, "abc/def+ghi=");
+            assert_eq!(c.persistent_keepalive, Some(25));
+        }
+        other => panic!("expected wg reparsed, got {other:?}"),
+    }
+    // Raw unencoded slash in wg:// userinfo must still parse cleanly
+    let raw_slash_wg = parse_share_link(
+        "wg://abc/def+ghi=@198.51.100.10:51820?publicKey=pub/key+123=&address=10.0.0.2&keepalive=20#SlashWG",
+    )
+    .expect("parse raw slash wg");
+    match &raw_slash_wg.settings {
+        ProtocolConfig::WireGuard(c) => {
+            assert_eq!(c.private_key, "abc/def+ghi=");
+            assert_eq!(c.local_address, vec!["10.0.0.2/32"]);
+            assert_eq!(c.persistent_keepalive, Some(20));
+        }
+        other => panic!("expected raw slash wg, got {other:?}"),
+    }
+
+    // D-02 + E-03: Clash YAML duration units, Gbps/Kbps, v2ray-plugin, httpupgrade, nested sub-group
+    let clash_yaml = r#"
+proxies:
+  - name: "TUIC-Node"
+    type: tuic
+    server: tuic.example.invalid
+    port: 443
+    uuid: 11111111-1111-1111-1111-111111111111
+    password: secret
+    heartbeat-interval: 10000
+  - name: "AnyTLS-Node"
+    type: anytls
+    server: any.example.invalid
+    port: 443
+    password: secret
+    idle-session-check-interval: 30
+    idle-session-timeout: 60
+  - name: "Hy2-Gbps"
+    type: hysteria2
+    server: hy.example.invalid
+    port: 443
+    password: secret
+    up: "1 Gbps"
+    down: "500 Kbps"
+  - name: "SS-V2rayPlugin"
+    type: ss
+    server: ss.example.invalid
+    port: 8388
+    cipher: aes-128-gcm
+    password: pass
+    plugin: v2ray-plugin
+    plugin-opts:
+      mode: websocket
+      tls: true
+      host: cdn.example.invalid
+      path: /ws
+  - name: "VLESS-HttpUpgrade"
+    type: vless
+    server: hu.example.invalid
+    port: 443
+    uuid: 11111111-1111-1111-1111-111111111111
+    tls: true
+    network: httpupgrade
+    ws-opts:
+      path: /up
+      headers:
+        Host: up.example.invalid
+proxy-groups:
+  - name: "SubGroup"
+    type: select
+    proxies:
+      - "TUIC-Node"
+      - "AnyTLS-Node"
+  - name: "RootGroup"
+    type: select
+    proxies:
+      - "SubGroup"
+      - "Hy2-Gbps"
+"#;
+    let clash_report = parse_subscription_content(clash_yaml).expect("parse clash yaml");
+    let tuic_n = node_by_name(&clash_report.nodes, "TUIC-Node");
+    match &tuic_n.settings {
+        ProtocolConfig::Tuic(c) => assert_eq!(c.heartbeat.as_deref(), Some("10000ms")),
+        other => panic!("expected tuic, got {other:?}"),
+    }
+    let any_n = node_by_name(&clash_report.nodes, "AnyTLS-Node");
+    match &any_n.settings {
+        ProtocolConfig::AnyTls(c) => {
+            assert_eq!(c.idle_session_check_interval.as_deref(), Some("30s"));
+            assert_eq!(c.idle_session_timeout.as_deref(), Some("60s"));
+        }
+        other => panic!("expected anytls, got {other:?}"),
+    }
+    let hy2_gbps = node_by_name(&clash_report.nodes, "Hy2-Gbps");
+    match &hy2_gbps.settings {
+        ProtocolConfig::Hysteria2(c) => {
+            assert_eq!(c.up_mbps, Some(1000));
+            assert_eq!(c.down_mbps, Some(1));
+        }
+        other => panic!("expected hy2 gbps, got {other:?}"),
+    }
+    let ss_v2p = node_by_name(&clash_report.nodes, "SS-V2rayPlugin");
+    match &ss_v2p.settings {
+        ProtocolConfig::Shadowsocks(c) => {
+            let opts = c.plugin_opts.as_deref().unwrap_or("");
+            assert!(opts.contains("mode=websocket"), "opts={opts}");
+            assert!(
+                !opts.contains("obfs="),
+                "v2ray-plugin must not use obfs=: {opts}"
+            );
+            assert!(opts.contains("tls"), "opts={opts}");
+        }
+        other => panic!("expected ss v2ray-plugin, got {other:?}"),
+    }
+    let hu_n = node_by_name(&clash_report.nodes, "VLESS-HttpUpgrade");
+    assert!(matches!(
+        hu_n.transport,
+        Some(novaproxy_lib::model::TransportConfig::HttpUpgrade { .. })
+    ));
+    let root_grp = clash_report
+        .groups
+        .iter()
+        .find(|g| g.name == "RootGroup")
+        .expect("RootGroup must exist");
+    assert_eq!(root_grp.node_ids.len(), 3, "nested SubGroup must flatten");
+
+    // E-04: VMess null fields, Shadowrocket #fragment, QUIC host not used as SNI
+    let vmess_null_json = r#"{"v":"2","ps":"NullVMess","add":"v.example.invalid","port":443,"id":"11111111-1111-1111-1111-111111111111","aid":0,"net":"quic","host":"aes-128-gcm","path":null,"tls":"tls","sni":null}"#;
+    let vmess_null_uri = format!("vmess://{}", encode_b64_std(vmess_null_json));
+    let vmess_null = parse_share_link(&vmess_null_uri).expect("parse vmess with null");
+    assert_eq!(
+        vmess_null
+            .tls
+            .as_ref()
+            .and_then(|t| t.server_name.as_deref()),
+        None,
+        "QUIC security cipher in host must not become TLS SNI"
+    );
+    let sr_b64 = encode_b64_std("auto:11111111-1111-1111-1111-111111111111@sr.example.invalid:443");
+    let sr_uri = format!("vmess://{sr_b64}?tls=1&peer=sr.example.invalid#HK-Node");
+    let sr_node = parse_share_link(&sr_uri).expect("parse shadowrocket vmess with #fragment");
+    assert_eq!(sr_node.name, "HK-Node");
+    assert_eq!(sr_node.tls.as_ref().map(|t| t.enabled), Some(true));
+
+    // E-05: SS-2022 %3A percent-encoded colon
+    let ss2022 = parse_share_link(
+        "ss://2022-blake3-aes-128-gcm%3Abase64key123%3D@ss22.example.invalid:8388#SS2022",
+    )
+    .expect("parse ss-2022 with %3A");
+    match &ss2022.settings {
+        ProtocolConfig::Shadowsocks(c) => {
+            assert_eq!(c.method, "2022-blake3-aes-128-gcm");
+            assert_eq!(c.password, "base64key123=");
+        }
+        other => panic!("expected ss2022, got {other:?}"),
+    }
+
+    // E-06: Subscription error page with https:// renew URL must NOT import fake proxy node
+    let error_page = "Your subscription has expired. Please renew at https://shop.example.com/user/renew?id=123\n";
+    let err_res = parse_subscription_content(error_page);
+    assert!(
+        err_res.is_err(),
+        "plain error page with https:// web URL must fail instead of wiping nodes"
+    );
+    let html_page =
+        "<!DOCTYPE html><html><body><a href=\"https://shop.example.com\">Renew</a></body></html>";
+    assert!(parse_subscription_content(html_page).is_err());
+
+    // E-07: SSH private_key survives to_uri and fingerprint distinguishes psk/local_address
+    let ssh_uri = "ssh://alice@ssh.example.invalid:2222?private_key=KEYDATA&client_version=SSH-2.0-Test#MySSH";
+    let ssh_node = parse_share_link(ssh_uri).expect("parse ssh");
+    let ssh_exported = node_to_share_link(&ssh_node).expect("export ssh");
+    assert!(ssh_exported.contains("private_key=KEYDATA"));
+    let mut wg_alt = wg_node.clone();
+    if let ProtocolConfig::WireGuard(ref mut c) = wg_alt.settings {
+        c.preshared_key = Some("different-psk".to_string());
+    }
+    assert_ne!(wg_node.compute_fingerprint(), wg_alt.compute_fingerprint());
+}
+
+fn encode_b64_std(input: &str) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(input.as_bytes())
 }

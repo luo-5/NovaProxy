@@ -666,11 +666,12 @@ pub async fn refresh_subscription(
         );
     }
 
-    let local_port = state
-        .core_manager
-        .status()
-        .actual_mixed_port
-        .or_else(|| state.db.get_app_settings().ok().map(|s| s.mixed_port));
+    let core_status = state.core_manager.status();
+    let local_port = if matches!(core_status.lifecycle, CoreLifecycleState::Running) {
+        core_status.actual_mixed_port.or(core_status.requested_port)
+    } else {
+        None
+    };
 
     let (mut report, user_info) = match fetch_and_parse_subscription(&sub, local_port, 15, 2).await
     {

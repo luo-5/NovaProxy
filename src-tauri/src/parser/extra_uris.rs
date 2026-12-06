@@ -7,9 +7,10 @@ use crate::parser::base64::decode_base64_to_string;
 use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::uri_common::{
     append_multiplex_params, append_v2ray_transport_and_tls_params, decode_component,
-    encode_query_pairs, encode_remarks, extract_remarks, extract_url_host_port,
-    format_host_for_uri, lowercase_keys, parse_bool_flag, parse_host_port, parse_multiplex_params,
-    parse_query_map, parse_raw_query_map, parse_v2ray_transport_and_tls, split_csv, url_secret,
+    encode_query_pairs, encode_remarks, encode_userinfo_slashes, ensure_cidr_suffix,
+    extract_remarks, extract_url_host_port, format_host_for_uri, lowercase_keys, parse_bool_flag,
+    parse_host_port, parse_multiplex_params, parse_query_map, parse_raw_query_map,
+    parse_v2ray_transport_and_tls, split_csv, url_secret,
 };
 use std::collections::BTreeMap;
 use url::Url;
@@ -55,31 +56,10 @@ fn extract_user_pass(url: &Url) -> (Option<String>, Option<String>) {
 pub fn parse_anytls(uri: &str) -> ParseResult<ProxyNode> {
     let url = Url::parse(uri.trim()).map_err(|e| ParseError::InvalidUri(e.to_string()))?;
     let (server, port) = extract_url_host_port(&url, Some(443))?;
-    let params = parse_query_map(&url);
+    let params = lowercase_keys(&parse_query_map(&url));
     let name = extract_remarks(&url, &server, port);
 
-    let password = url
-        .password()
-        .and_then(|p| {
-            let decoded = urlencoding::decode(p)
-                .map(|s| s.into_owned())
-                .unwrap_or_else(|_| p.to_string());
-            (!decoded.is_empty()).then_some(decoded)
-        })
-        .or_else(|| {
-            let raw_user = url.username();
-            if raw_user.is_empty() {
-                return None;
-            }
-            let decoded_user = urlencoding::decode(raw_user)
-                .map(|s| s.into_owned())
-                .unwrap_or_else(|_| raw_user.to_string());
-            if let Some((_, pass)) = decoded_user.split_once(':') {
-                (!pass.is_empty()).then_some(pass.to_string())
-            } else {
-                (!decoded_user.is_empty()).then_some(decoded_user)
-            }
-        })
+    let password = url_secret(&url)
         .or_else(|| params.get("password").filter(|s| !s.is_empty()).cloned())
         .ok_or(ParseError::MissingField("password"))?;
 
@@ -145,31 +125,10 @@ pub fn to_uri_anytls(node: &ProxyNode) -> ParseResult<String> {
 pub fn parse_shadowtls(uri: &str) -> ParseResult<ProxyNode> {
     let url = Url::parse(uri.trim()).map_err(|e| ParseError::InvalidUri(e.to_string()))?;
     let (server, port) = extract_url_host_port(&url, Some(443))?;
-    let params = parse_query_map(&url);
+    let params = lowercase_keys(&parse_query_map(&url));
     let name = extract_remarks(&url, &server, port);
 
-    let password = url
-        .password()
-        .and_then(|p| {
-            let decoded = urlencoding::decode(p)
-                .map(|s| s.into_owned())
-                .unwrap_or_else(|_| p.to_string());
-            (!decoded.is_empty()).then_some(decoded)
-        })
-        .or_else(|| {
-            let raw_user = url.username();
-            if raw_user.is_empty() {
-                return None;
-            }
-            let decoded_user = urlencoding::decode(raw_user)
-                .map(|s| s.into_owned())
-                .unwrap_or_else(|_| raw_user.to_string());
-            if let Some((_, pass)) = decoded_user.split_once(':') {
-                (!pass.is_empty()).then_some(pass.to_string())
-            } else {
-                (!decoded_user.is_empty()).then_some(decoded_user)
-            }
-        })
+    let password = url_secret(&url)
         .or_else(|| params.get("password").filter(|s| !s.is_empty()).cloned())
         .ok_or(ParseError::MissingField("password"))?;
 
@@ -240,7 +199,7 @@ pub fn parse_naive(uri: &str) -> ParseResult<ProxyNode> {
 
     let url = Url::parse(trimmed).map_err(|e| ParseError::InvalidUri(e.to_string()))?;
     let (server, port) = extract_url_host_port(&url, Some(443))?;
-    let params = parse_query_map(&url);
+    let params = lowercase_keys(&parse_query_map(&url));
     let name = extract_remarks(&url, &server, port);
 
     let (user_opt, pass_opt) = extract_user_pass(&url);
@@ -473,7 +432,7 @@ pub fn to_uri_mieru(node: &ProxyNode) -> ParseResult<String> {
 pub fn parse_ssh(uri: &str) -> ParseResult<ProxyNode> {
     let url = Url::parse(uri.trim()).map_err(|e| ParseError::InvalidUri(e.to_string()))?;
     let (server, port) = extract_url_host_port(&url, Some(22))?;
-    let params = parse_query_map(&url);
+    let params = lowercase_keys(&parse_query_map(&url));
     let name = extract_remarks(&url, &server, port);
 
     let (user_opt, pass_opt) = extract_user_pass(&url);
@@ -492,8 +451,14 @@ pub fn parse_ssh(uri: &str) -> ParseResult<ProxyNode> {
             password: pass_opt,
             private_key: params.get("private_key").cloned(),
             private_key_passphrase: params.get("private_key_passphrase").cloned(),
-            host_key: Vec::new(),
-            host_key_algorithms: Vec::new(),
+            host_key: params
+                .get("host_key")
+                .map(|s| split_csv(s))
+                .unwrap_or_default(),
+            host_key_algorithms: params
+                .get("host_key_algorithms")
+                .map(|s| split_csv(s))
+                .unwrap_or_default(),
             client_version: params.get("client_version").cloned(),
         }),
         subscription_id: None,
@@ -516,9 +481,39 @@ pub fn to_uri_ssh(node: &ProxyNode) -> ParseResult<String> {
         Some(p) if !p.is_empty() => format!("{u}:{}", urlencoding::encode(p)),
         _ => u.into_owned(),
     };
+    let mut pairs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(ref pk) = cfg.private_key {
+        if !pk.is_empty() {
+            pairs.push(("private_key", pk.clone()));
+        }
+    }
+    if let Some(ref pp) = cfg.private_key_passphrase {
+        if !pp.is_empty() {
+            pairs.push(("private_key_passphrase", pp.clone()));
+        }
+    }
+    if !cfg.host_key.is_empty() {
+        pairs.push(("host_key", cfg.host_key.join(",")));
+    }
+    if !cfg.host_key_algorithms.is_empty() {
+        pairs.push(("host_key_algorithms", cfg.host_key_algorithms.join(",")));
+    }
+    if let Some(ref cv) = cfg.client_version {
+        if !cv.is_empty() {
+            pairs.push(("client_version", cv.clone()));
+        }
+    }
+    let query = encode_query_pairs(&pairs);
     let host = format_host_for_uri(&node.server);
     let remarks = encode_remarks(&node.name);
-    Ok(format!("ssh://{auth}@{host}:{}#{remarks}", node.port))
+    if query.is_empty() {
+        Ok(format!("ssh://{auth}@{host}:{}#{remarks}", node.port))
+    } else {
+        Ok(format!(
+            "ssh://{auth}@{host}:{}?{query}#{remarks}",
+            node.port
+        ))
+    }
 }
 
 /// Parses `socks5://`, `socks5h://`, or `socks://` share links
@@ -694,7 +689,8 @@ fn wrong_protocol(label: &str) -> ParseError {
 
 /// Parses `masque://<privateKey>@host:port?publicKey=..&address=..&mtu=..&congestion=..#name`
 pub fn parse_masque(uri: &str) -> ParseResult<ProxyNode> {
-    let url = Url::parse(uri.trim()).map_err(|e| ParseError::InvalidUri(e.to_string()))?;
+    let normalized = encode_userinfo_slashes(uri);
+    let url = Url::parse(&normalized).map_err(|e| ParseError::InvalidUri(e.to_string()))?;
     let (server, port) = extract_url_host_port(&url, Some(443))?;
     let params = lowercase_keys(&parse_query_map(&url));
     let name = extract_remarks(&url, &server, port);
@@ -706,7 +702,12 @@ pub fn parse_masque(uri: &str) -> ParseResult<ProxyNode> {
         .map(|s| s.trim().to_string())
         .ok_or(ParseError::MissingField("publickey"))?;
     let local_address = first_param(&params, &["address", "ip"])
-        .map(|a| split_csv(a))
+        .map(|a| {
+            split_csv(a)
+                .into_iter()
+                .map(|s| ensure_cidr_suffix(&s))
+                .collect::<Vec<_>>()
+        })
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| vec!["10.0.0.2/32".to_string()]);
 

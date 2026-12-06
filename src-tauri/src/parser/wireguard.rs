@@ -1,8 +1,9 @@
 use crate::model::{AmneziaWgConfig, ProtocolConfig, ProtocolType, ProxyNode, WireGuardConfig};
 use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::uri_common::{
-    encode_query_pairs, encode_remarks, extract_remarks, extract_url_host_port,
-    format_host_for_uri, lowercase_keys, parse_host_port, parse_query_map, split_csv, url_secret,
+    encode_query_pairs, encode_remarks, encode_userinfo_slashes, ensure_cidr_suffix,
+    extract_remarks, extract_url_host_port, format_host_for_uri, lowercase_keys, parse_host_port,
+    parse_query_map, split_csv, url_secret,
 };
 use url::Url;
 use uuid::Uuid;
@@ -55,6 +56,7 @@ impl AwgFields {
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn into_config(
         self,
         private_key: String,
@@ -63,6 +65,7 @@ impl AwgFields {
         local_address: Vec<String>,
         reserved: Option<[u8; 3]>,
         mtu: Option<u16>,
+        persistent_keepalive: Option<u16>,
     ) -> AmneziaWgConfig {
         AmneziaWgConfig {
             private_key,
@@ -71,6 +74,7 @@ impl AwgFields {
             local_address,
             reserved,
             mtu,
+            persistent_keepalive,
             jc: self.jc,
             jmin: self.jmin,
             jmax: self.jmax,
@@ -94,7 +98,8 @@ pub fn parse_awg(uri: &str) -> ParseResult<ProxyNode> {
         return Err(ParseError::UnsupportedScheme(trimmed.to_string()));
     }
 
-    let url = Url::parse(trimmed).map_err(|e| ParseError::InvalidUri(e.to_string()))?;
+    let normalized_uri = encode_userinfo_slashes(trimmed);
+    let url = Url::parse(&normalized_uri).map_err(|e| ParseError::InvalidUri(e.to_string()))?;
     let (server, port) = extract_url_host_port(&url, Some(51820))?;
     let params = lowercase_keys(&parse_query_map(&url));
     let name = extract_remarks(&url, &server, port);
@@ -124,12 +129,23 @@ pub fn parse_awg(uri: &str) -> ParseResult<ProxyNode> {
     let local_address = params
         .get("address")
         .or_else(|| params.get("ip"))
-        .map(|a| split_csv(a))
+        .map(|a| {
+            split_csv(a)
+                .into_iter()
+                .map(|s| ensure_cidr_suffix(&s))
+                .collect::<Vec<_>>()
+        })
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| vec!["10.0.0.2/32".to_string()]);
 
     let reserved = params.get("reserved").and_then(|r| parse_reserved_bytes(r));
     let mtu = params.get("mtu").and_then(|m| m.trim().parse::<u16>().ok());
+    let persistent_keepalive = params
+        .get("keepalive")
+        .or_else(|| params.get("persistent_keepalive"))
+        .or_else(|| params.get("persistent-keepalive"))
+        .and_then(|v| v.trim().parse::<u16>().ok())
+        .filter(|&v| v > 0);
 
     let mut awg = AwgFields::default();
     for (k, v) in &params {
@@ -151,6 +167,7 @@ pub fn parse_awg(uri: &str) -> ParseResult<ProxyNode> {
             local_address,
             reserved,
             mtu,
+            persistent_keepalive,
         )),
         subscription_id: None,
         group_id: None,
@@ -186,6 +203,11 @@ pub fn to_uri_awg(node: &ProxyNode) -> ParseResult<String> {
     }
     if let Some(v) = awg.mtu {
         pairs.push(("mtu", v.to_string()));
+    }
+    if let Some(ka) = awg.persistent_keepalive {
+        if ka > 0 {
+            pairs.push(("keepalive", ka.to_string()));
+        }
     }
     let u16_params: [(&'static str, Option<u16>); 5] = [
         ("jc", awg.jc),
@@ -233,7 +255,8 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
         return Err(ParseError::UnsupportedScheme(trimmed.to_string()));
     }
 
-    let url = Url::parse(trimmed).map_err(|e| ParseError::InvalidUri(e.to_string()))?;
+    let normalized_uri = encode_userinfo_slashes(trimmed);
+    let url = Url::parse(&normalized_uri).map_err(|e| ParseError::InvalidUri(e.to_string()))?;
     let (server, port) = extract_url_host_port(&url, Some(51820))?;
     let params = lowercase_keys(&parse_query_map(&url));
     let name = extract_remarks(&url, &server, port);
@@ -276,7 +299,7 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
         .or_else(|| params.get("ip"))
         .map(|a| {
             a.split(',')
-                .map(|s| s.trim().to_string())
+                .map(ensure_cidr_suffix)
                 .filter(|s| !s.is_empty())
                 .collect()
         })
@@ -287,6 +310,12 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
 
     let mtu = params.get("mtu").and_then(|m| m.parse::<u16>().ok());
     let workers = params.get("workers").and_then(|w| w.parse::<u8>().ok());
+    let persistent_keepalive = params
+        .get("keepalive")
+        .or_else(|| params.get("persistent_keepalive"))
+        .or_else(|| params.get("persistent-keepalive"))
+        .and_then(|v| v.trim().parse::<u16>().ok())
+        .filter(|&v| v > 0);
 
     Ok(ProxyNode {
         id: Uuid::new_v4().to_string(),
@@ -304,6 +333,7 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
             reserved,
             mtu,
             workers,
+            persistent_keepalive,
         }),
         subscription_id: None,
         group_id: None,
@@ -323,6 +353,7 @@ pub fn parse_wg_conf(conf: &str) -> ParseResult<ProxyNode> {
     let mut local_address = Vec::new();
     let mut mtu = None;
     let mut reserved = None;
+    let mut persistent_keepalive = None;
     let mut endpoint = String::new();
     let mut name = None;
     let mut awg = AwgFields::default();
@@ -339,7 +370,9 @@ pub fn parse_wg_conf(conf: &str) -> ParseResult<ProxyNode> {
             }
             continue;
         }
-        if let Some((k, v)) = line.split_once('=') {
+        // Strip inline `#` comments (WireGuard keys/endpoints never contain `#`)
+        let clean_line = line.split('#').next().unwrap_or(line).trim();
+        if let Some((k, v)) = clean_line.split_once('=') {
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim();
             match key.as_str() {
@@ -351,14 +384,18 @@ pub fn parse_wg_conf(conf: &str) -> ParseResult<ProxyNode> {
                     }
                 }
                 "address" => {
-                    local_address = val
-                        .split(',')
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect();
+                    // Accumulate multi-line `Address = ...` entries instead of overwriting
+                    local_address.extend(
+                        val.split(',')
+                            .map(ensure_cidr_suffix)
+                            .filter(|s| !s.is_empty()),
+                    );
                 }
                 "mtu" => mtu = val.parse::<u16>().ok(),
                 "reserved" => reserved = parse_reserved_bytes(val),
+                "persistentkeepalive" => {
+                    persistent_keepalive = val.parse::<u16>().ok().filter(|&v| v > 0);
+                }
                 "endpoint" => endpoint = val.to_string(),
                 other => {
                     awg.set(other, val);
@@ -400,6 +437,7 @@ pub fn parse_wg_conf(conf: &str) -> ParseResult<ProxyNode> {
                 local_address,
                 reserved,
                 mtu,
+                persistent_keepalive,
             )),
             subscription_id: None,
             group_id: None,
@@ -427,6 +465,7 @@ pub fn parse_wg_conf(conf: &str) -> ParseResult<ProxyNode> {
             reserved,
             mtu,
             workers: None,
+            persistent_keepalive,
         }),
         subscription_id: None,
         group_id: None,
@@ -464,6 +503,14 @@ pub fn to_uri(node: &ProxyNode) -> ParseResult<String> {
     }
     if let Some(mtu) = wg.mtu {
         pairs.push(("mtu", mtu.to_string()));
+    }
+    if let Some(workers) = wg.workers {
+        pairs.push(("workers", workers.to_string()));
+    }
+    if let Some(ka) = wg.persistent_keepalive {
+        if ka > 0 {
+            pairs.push(("keepalive", ka.to_string()));
+        }
     }
 
     let query = encode_query_pairs(&pairs);

@@ -3,7 +3,7 @@ use crate::parser::base64::{decode_base64_to_string, encode_base64_url_nopad};
 use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::uri_common::{
     append_multiplex_params, encode_query_pairs, encode_remarks, format_host_for_uri,
-    parse_bool_flag, parse_host_port, parse_multiplex_params, parse_raw_query_map,
+    lowercase_keys, parse_bool_flag, parse_host_port, parse_multiplex_params, parse_raw_query_map,
 };
 use uuid::Uuid;
 
@@ -33,17 +33,15 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
 
     let (method, password, server, port) =
         if let Some((user_part, host_port_part)) = main_part.rsplit_once('@') {
-            // SIP002 format: user_part@host:port
+            // SIP002 / SIP022 format: percent-decode first so `%3A`-encoded `method:password`
+            // (Shadowsocks 2022) is recognized before falling back to Base64 decoding.
             let (server, port) = parse_host_port(host_port_part)?;
-            let decoded_user = if user_part.contains(':') {
-                let u = urlencoding::decode(user_part)
-                    .map(|s| s.into_owned())
-                    .unwrap_or_else(|_| user_part.to_string());
-                u
+            let pct_decoded = urlencoding::decode(user_part)
+                .map(|s| s.into_owned())
+                .unwrap_or_else(|_| user_part.to_string());
+            let decoded_user = if pct_decoded.contains(':') {
+                pct_decoded
             } else {
-                let pct_decoded = urlencoding::decode(user_part)
-                    .map(|s| s.into_owned())
-                    .unwrap_or_else(|_| user_part.to_string());
                 decode_base64_to_string(&pct_decoded)?
             };
             let (m, p) = decoded_user.split_once(':').ok_or_else(|| {
@@ -70,7 +68,9 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
         return Err(ParseError::MissingField("password"));
     }
 
-    let params = query_opt.map(parse_raw_query_map).unwrap_or_default();
+    let params = query_opt
+        .map(|q| lowercase_keys(&parse_raw_query_map(q)))
+        .unwrap_or_default();
     let (plugin, plugin_opts) = match params.get("plugin") {
         Some(raw_plugin) if !raw_plugin.trim().is_empty() => match raw_plugin.split_once(';') {
             Some((p_name, p_opts)) => (

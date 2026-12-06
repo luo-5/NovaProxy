@@ -448,6 +448,9 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
                     reserved: j_reserved(obj).or_else(|| first_peer.and_then(j_reserved)),
                     mtu: j_u16(obj, "mtu"),
                     workers: j_u16(obj, "workers").map(|v| v as u8),
+                    persistent_keepalive: j_u16(obj, "persistent_keepalive")
+                        .or_else(|| first_peer.and_then(|p| j_u16(p, "persistent_keepalive")))
+                        .filter(|&v| v > 0),
                 }),
             ),
             "tailscale" => (
@@ -586,6 +589,38 @@ pub fn parse_json_subscription(json_text: &str) -> ParseResult<(Vec<ProxyNode>, 
     if outbounds.is_some() || endpoints.is_some() {
         let mut nodes = Vec::new();
         let mut warnings = Vec::new();
+
+        // Pre-index outer `shadowtls` outbounds by tag so paired `shadowsocks -> detour: shadowtls`
+        // outbounds (such as those emitted by NovaProxy's own sing-box generator) roundtrip cleanly.
+        let mut shadowtls_by_tag: std::collections::HashMap<String, &Map<String, Value>> =
+            std::collections::HashMap::new();
+        let mut consumed_shadowtls_tags: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        if let Some(obs) = outbounds {
+            for item in obs {
+                if let Some(m) = item.as_object() {
+                    if j_str(m, "type").is_some_and(|t| t.eq_ignore_ascii_case("shadowtls")) {
+                        if let Some(tag) = j_string(m, "tag") {
+                            shadowtls_by_tag.insert(tag, m);
+                        }
+                    }
+                }
+            }
+            for item in obs {
+                if let Some(m) = item.as_object() {
+                    if j_str(m, "type").is_some_and(|t| t.eq_ignore_ascii_case("shadowsocks"))
+                        && j_string(m, "server").is_none()
+                    {
+                        if let Some(detour) = j_string(m, "detour") {
+                            if shadowtls_by_tag.contains_key(&detour) {
+                                consumed_shadowtls_tags.insert(detour);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let items = outbounds
             .into_iter()
             .flatten()
@@ -595,6 +630,34 @@ pub fn parse_json_subscription(json_text: &str) -> ParseResult<(Vec<ProxyNode>, 
             let Some(ob_map) = item.as_object() else {
                 continue;
             };
+            let ob_type = j_str(ob_map, "type")
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if ob_type == "shadowtls" {
+                if let Some(tag) = j_string(ob_map, "tag") {
+                    if consumed_shadowtls_tags.contains(&tag) {
+                        continue;
+                    }
+                }
+            }
+            if ob_type == "shadowsocks" && j_string(ob_map, "server").is_none() {
+                if let Some(detour) = j_string(ob_map, "detour") {
+                    if let Some(&outer_map) = shadowtls_by_tag.get(&detour) {
+                        if let Some(Ok(mut st_node)) = parse_sb_outbound(outer_map, idx as i32) {
+                            if let Some(inner_tag) = j_string(ob_map, "tag") {
+                                st_node.name = inner_tag;
+                            }
+                            if let ProtocolConfig::ShadowTls(ref mut st) = st_node.settings {
+                                st.inner_protocol = Some("shadowsocks".to_string());
+                                st.inner_method = j_string(ob_map, "method");
+                                st.inner_password = j_string(ob_map, "password");
+                            }
+                            nodes.push(st_node);
+                            continue;
+                        }
+                    }
+                }
+            }
             if let Some(res) = parse_sb_outbound(ob_map, idx as i32) {
                 match res {
                     Ok(node) => nodes.push(node),

@@ -28,7 +28,7 @@ export type Hysteria2Config = { password: string, up_mbps: number | null, down_m
 
 export type TuicConfig = { uuid: string, password: string, congestion_control: string | null, udp_relay_mode: string | null, zero_rtt_handshake: boolean | null, heartbeat: string | null, };
 
-export type WireGuardConfig = { private_key: string, public_key: string, preshared_key: string | null, local_address: Array<string>, reserved: [number, number, number] | null, mtu: number | null, workers: number | null, };
+export type WireGuardConfig = { private_key: string, public_key: string, preshared_key: string | null, local_address: Array<string>, reserved: [number, number, number] | null, mtu: number | null, workers: number | null, persistent_keepalive: number | null, };
 
 export type AnyTlsConfig = { password: string, idle_session_check_interval: string | null, idle_session_timeout: string | null, min_idle_session: number | null, };
 
@@ -46,7 +46,7 @@ export type Socks5Config = { username: string | null, password: string | null, u
 
 export type HttpConfig = { username: string | null, password: string | null, headers: { [key in string]?: string }, };
 
-export type AmneziaWgConfig = { private_key: string, public_key: string, preshared_key: string | null, local_address: Array<string>, reserved: [number, number, number] | null, mtu: number | null, jc: number | null, jmin: number | null, jmax: number | null, s1: number | null, s2: number | null, h1: number | null, h2: number | null, h3: number | null, h4: number | null, };
+export type AmneziaWgConfig = { private_key: string, public_key: string, preshared_key: string | null, local_address: Array<string>, reserved: [number, number, number] | null, mtu: number | null, persistent_keepalive: number | null, jc: number | null, jmin: number | null, jmax: number | null, s1: number | null, s2: number | null, h1: number | null, h2: number | null, h3: number | null, h4: number | null, };
 
 export type TrustTunnelConfig = { username: string, password: string, quic: boolean, health_check: boolean | null, };
 

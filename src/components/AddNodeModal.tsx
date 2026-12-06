@@ -727,6 +727,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
           reserved: null,
           mtu: optInt(wgMtu) ?? 1420,
           workers: null,
+          persistent_keepalive: null,
         };
       case "amneziawg":
         if (!secret || !wgPublicKey.trim()) {
@@ -741,6 +742,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
           local_address: effectiveAddrs,
           reserved: null,
           mtu: optInt(wgMtu) ?? 1420,
+          persistent_keepalive: null,
           jc: optInt(awgJc),
           jmin: optInt(awgJmin),
           jmax: optInt(awgJmax),

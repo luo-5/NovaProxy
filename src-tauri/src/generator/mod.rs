@@ -83,8 +83,10 @@ pub fn generate_core_config_with_resolved_ips(
         )
         .map_err(GeneratorError::Mihomo),
 
-        CoreType::Xray => xray::generate_xray_config(nodes, settings, routing, active_node_id)
-            .map_err(GeneratorError::Xray),
+        CoreType::Xray => {
+            xray::generate_xray_config_with_dns(nodes, settings, dns, routing, active_node_id)
+                .map_err(GeneratorError::Xray)
+        }
     }
 }
 
@@ -147,6 +149,7 @@ pub fn generate_multi_core_relay_with_resolved_ips(
     upstream_settings.mixed_port = relay_port;
     upstream_settings.allow_lan = false;
     upstream_settings.tun_mode = false;
+    upstream_settings.system_proxy = false;
     upstream_settings.socks_port = None;
     upstream_settings.http_port = None;
     let preferred_upstream_api = settings.clash_api_port.saturating_add(100).max(19090);
@@ -163,15 +166,37 @@ pub fn generate_multi_core_relay_with_resolved_ips(
     let mut upstream_dns = dns.clone();
     upstream_dns.fake_ip = false;
 
+    // Collect upstream_node along with any dialer_proxy dependency chain nodes (cycle-safe)
+    let mut upstream_nodes: Vec<ProxyNode> = vec![upstream_node.clone()];
+    let mut seen_up_ids: std::collections::HashSet<String> =
+        std::collections::HashSet::from([upstream_node.id.clone()]);
+    let mut cursor_dialer = upstream_node.dialer_proxy.clone();
+    while let Some(dialer_ref) = cursor_dialer.take() {
+        let trimmed = dialer_ref.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some(hop) = all_nodes
+            .iter()
+            .find(|n| n.id == trimmed || n.name.trim() == trimmed)
+        {
+            if seen_up_ids.insert(hop.id.clone()) {
+                upstream_nodes.push(hop.clone());
+                cursor_dialer = hop.dialer_proxy.clone();
+            }
+        }
+    }
+
     let upstream_cfg = match upstream_core {
-        CoreType::Xray => xray::generate_xray_config(
-            std::slice::from_ref(upstream_node),
+        CoreType::Xray => xray::generate_xray_config_with_dns(
+            &upstream_nodes,
             &upstream_settings,
+            &upstream_dns,
             &upstream_routing,
             Some(&upstream_node.id),
         )?,
         CoreType::Mihomo => mihomo::generate_mihomo_config(
-            std::slice::from_ref(upstream_node),
+            &upstream_nodes,
             &[],
             &upstream_settings,
             &upstream_dns,
@@ -179,7 +204,7 @@ pub fn generate_multi_core_relay_with_resolved_ips(
             Some(&upstream_node.id),
         )?,
         CoreType::SingBox => singbox::generate_singbox_config(
-            std::slice::from_ref(upstream_node),
+            &upstream_nodes,
             &[],
             &upstream_settings,
             &upstream_dns,
@@ -188,7 +213,10 @@ pub fn generate_multi_core_relay_with_resolved_ips(
         )?,
     };
 
-    // 2. Synthesize a local SOCKS5 node representing the relay in the primary core
+    // 2. Synthesize a local SOCKS5 node representing the relay in the primary core.
+    // CRITICAL: Never copy `upstream_node.dialer_proxy` onto the local `127.0.0.1:relay_port` node,
+    // because the upstream core already handles the dialer chain and copying it would route
+    // `127.0.0.1:relay_port` through the remote hop.
     let relay_node = ProxyNode {
         id: format!("relay-{}", upstream_node.id),
         name: format!("{} (Relay via {})", upstream_node.name, upstream_core),
@@ -205,7 +233,7 @@ pub fn generate_multi_core_relay_with_resolved_ips(
         subscription_id: upstream_node.subscription_id.clone(),
         group_id: upstream_node.group_id.clone(),
         latency: upstream_node.latency,
-        dialer_proxy: upstream_node.dialer_proxy.clone(),
+        dialer_proxy: None,
         preferred_core: Some(primary_core),
         sort_order: upstream_node.sort_order,
         multiplex: None,
@@ -241,12 +269,21 @@ pub fn generate_multi_core_relay_with_resolved_ips(
         }
     }
 
+    // Preserve IPv4-only WireGuard / AmneziaWG IPv6 suppression across the synthetic SOCKS5 relay node
+    let mut primary_settings = settings.clone();
+    let primary_dns = if dns::node_lacks_ipv6(upstream_node) {
+        primary_settings.ipv6 = false;
+        dns::adapt_dns_for_tun_ipv4_only(dns, Some(upstream_node))
+    } else {
+        dns.clone()
+    };
+
     let primary_cfg = generate_core_config_with_resolved_ips(
         primary_core,
         &merged_nodes,
         &merged_groups,
-        settings,
-        dns,
+        &primary_settings,
+        &primary_dns,
         routing,
         Some(&relay_node.id),
         &primary_resolved_ips,

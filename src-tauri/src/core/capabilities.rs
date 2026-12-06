@@ -44,28 +44,68 @@ pub const DEFAULT_CAPABILITIES_JSON: &str = r#"{
       "notes": "VMess over mKCP requires Xray-core"
     },
     {
-      "id": "vless-http-quic-transports",
-      "protocol": "vless",
-      "transports": ["http", "quic"],
-      "default_core": "sing-box",
-      "supported_cores": ["sing-box", "mihomo"],
-      "notes": "Legacy HTTP/H2 and QUIC transports removed in Xray 26.x"
-    },
-    {
-      "id": "vmess-http-quic-transports",
-      "protocol": "vmess",
-      "transports": ["http", "quic"],
-      "default_core": "sing-box",
-      "supported_cores": ["sing-box", "mihomo"],
-      "notes": "Legacy HTTP/H2 and QUIC transports removed in Xray 26.x"
-    },
-    {
-      "id": "trojan-http-quic-transports",
+      "id": "trojan-xhttp-transport",
       "protocol": "trojan",
-      "transports": ["http", "quic"],
+      "transports": ["xhttp"],
+      "default_core": "xray",
+      "supported_cores": ["xray", "mihomo"],
+      "notes": "Trojan over XHTTP: Xray-core preferred, mihomo supports xhttp as well"
+    },
+    {
+      "id": "trojan-xray-exclusive-transports",
+      "protocol": "trojan",
+      "transports": ["mkcp"],
+      "default_core": "xray",
+      "supported_cores": ["xray"],
+      "notes": "Trojan over mKCP requires Xray-core"
+    },
+    {
+      "id": "vless-http-transport",
+      "protocol": "vless",
+      "transports": ["http"],
       "default_core": "sing-box",
       "supported_cores": ["sing-box", "mihomo"],
-      "notes": "Legacy HTTP/H2 and QUIC transports removed in Xray 26.x"
+      "notes": "HTTP/H2 transport removed in Xray 26.x"
+    },
+    {
+      "id": "vless-quic-transport",
+      "protocol": "vless",
+      "transports": ["quic"],
+      "default_core": "sing-box",
+      "supported_cores": ["sing-box"],
+      "notes": "V2Ray QUIC transport supported by sing-box only"
+    },
+    {
+      "id": "vmess-http-transport",
+      "protocol": "vmess",
+      "transports": ["http"],
+      "default_core": "sing-box",
+      "supported_cores": ["sing-box", "mihomo"],
+      "notes": "HTTP/H2 transport removed in Xray 26.x"
+    },
+    {
+      "id": "vmess-quic-transport",
+      "protocol": "vmess",
+      "transports": ["quic"],
+      "default_core": "sing-box",
+      "supported_cores": ["sing-box"],
+      "notes": "V2Ray QUIC transport supported by sing-box only"
+    },
+    {
+      "id": "trojan-http-transport",
+      "protocol": "trojan",
+      "transports": ["http"],
+      "default_core": "sing-box",
+      "supported_cores": ["sing-box", "mihomo"],
+      "notes": "HTTP/H2 transport removed in Xray 26.x"
+    },
+    {
+      "id": "trojan-quic-transport",
+      "protocol": "trojan",
+      "transports": ["quic"],
+      "default_core": "sing-box",
+      "supported_cores": ["sing-box"],
+      "notes": "V2Ray QUIC transport supported by sing-box only"
     },
     {
       "id": "shadowsocks-general",

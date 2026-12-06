@@ -4,7 +4,7 @@ use crate::model::{
 use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::uri_common::{
     encode_query_pairs, encode_remarks, extract_remarks, extract_url_host_port,
-    format_host_for_uri, parse_bool_flag, parse_query_map,
+    format_host_for_uri, lowercase_keys, parse_bool_flag, parse_query_map,
 };
 use url::Url;
 use uuid::Uuid;
@@ -19,7 +19,7 @@ pub fn parse_v1(uri: &str) -> ParseResult<ProxyNode> {
 
     let url = Url::parse(trimmed).map_err(|e| ParseError::InvalidUri(e.to_string()))?;
     let (server, port) = extract_url_host_port(&url, Some(443))?;
-    let params = parse_query_map(&url);
+    let params = lowercase_keys(&parse_query_map(&url));
     let name = extract_remarks(&url, &server, port);
 
     let user_auth = if !url.username().is_empty() {
@@ -58,7 +58,7 @@ pub fn parse_v1(uri: &str) -> ParseResult<ProxyNode> {
         .unwrap_or(100);
 
     let obfs = params
-        .get("obfsParam")
+        .get("obfsparam")
         .or_else(|| params.get("obfs"))
         .cloned()
         .filter(|s| !s.is_empty() && s != "none");
@@ -70,7 +70,7 @@ pub fn parse_v1(uri: &str) -> ParseResult<ProxyNode> {
         .filter(|s| !s.is_empty());
 
     let insecure =
-        parse_bool_flag(params.get("insecure")) || parse_bool_flag(params.get("allowInsecure"));
+        parse_bool_flag(params.get("insecure")) || parse_bool_flag(params.get("allowinsecure"));
 
     let alpn = params
         .get("alpn")
@@ -159,9 +159,20 @@ pub fn to_uri_v1(node: &ProxyNode) -> ParseResult<String> {
         if !tls.alpn.is_empty() {
             pairs.push(("alpn", tls.alpn.join(",")));
         }
+        if let Some(ref fp) = tls.fingerprint {
+            if !fp.is_empty() {
+                pairs.push(("fp", fp.clone()));
+            }
+        }
     }
     pairs.push(("upmbps", hy.up_mbps.to_string()));
     pairs.push(("downmbps", hy.down_mbps.to_string()));
+    if let Some(rwc) = hy.recv_window_conn {
+        pairs.push(("recv_window_conn", rwc.to_string()));
+    }
+    if let Some(rw) = hy.recv_window {
+        pairs.push(("recv_window", rw.to_string()));
+    }
     if let Some(ref obfs) = hy.obfs {
         if !obfs.is_empty() {
             pairs.push(("obfs", "xplus".to_string()));
@@ -185,7 +196,7 @@ pub fn parse_v2(uri: &str) -> ParseResult<ProxyNode> {
 
     let url = Url::parse(trimmed).map_err(|e| ParseError::InvalidUri(e.to_string()))?;
     let (server, port) = extract_url_host_port(&url, Some(443))?;
-    let params = parse_query_map(&url);
+    let params = lowercase_keys(&parse_query_map(&url));
     let name = extract_remarks(&url, &server, port);
 
     let decoded_user = urlencoding::decode(url.username())
@@ -258,7 +269,7 @@ pub fn parse_v2(uri: &str) -> ParseResult<ProxyNode> {
         .filter(|s| !s.is_empty());
 
     let insecure =
-        parse_bool_flag(params.get("insecure")) || parse_bool_flag(params.get("allowInsecure"));
+        parse_bool_flag(params.get("insecure")) || parse_bool_flag(params.get("allowinsecure"));
 
     let alpn = params
         .get("alpn")

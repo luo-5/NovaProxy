@@ -57,7 +57,12 @@ pub fn is_port_available(port: u16, allow_lan: bool) -> bool {
 /// Finds the first available TCP port starting at `start_port`
 pub fn find_available_port(start_port: u16, allow_lan: bool) -> Result<u16, ProcessError> {
     let base = start_port.max(1024);
-    for port in base..=65000 {
+    for port in base..=u16::MAX {
+        if is_port_available(port, allow_lan) {
+            return Ok(port);
+        }
+    }
+    for port in 10000..base {
         if is_port_available(port, allow_lan) {
             return Ok(port);
         }

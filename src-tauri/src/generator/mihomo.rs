@@ -1,10 +1,11 @@
 //! Mihomo (Clash.Meta) YAML configuration generator
 
 use crate::generator::dns::{
-    adapt_dns_for_tun_ipv4_only, collect_tun_route_exclude_addresses,
-    generate_mihomo_dns_yaml_for_routing, node_lacks_ipv6, resolve_target_node,
+    adapt_dns_for_tun_ipv4_only, collect_tun_route_exclude_addresses, detect_node_region,
+    generate_mihomo_dns_yaml_with_options, node_lacks_ipv6, resolve_latency_probe_url,
+    resolve_target_node,
 };
-use crate::generator::routing::generate_mihomo_rules_yaml_with_options;
+use crate::generator::routing::generate_mihomo_rules_yaml_with_targets;
 use crate::model::node::{
     MultiplexConfig, ProtocolConfig, ProxyNode, RealityConfig, TlsConfig, TransportConfig,
 };
@@ -81,6 +82,14 @@ pub fn generate_mihomo_config_with_resolved_ips(
 ) -> Result<String, MihomoGeneratorError> {
     let mut out = String::new();
     let active_node = resolve_target_node(nodes, active_node_id);
+    let active_region = active_node
+        .map(|n| detect_node_region(&n.server, resolved_node_ips))
+        .unwrap_or(crate::generator::dns::NodeRegion::Unknown);
+    let default_probe_url = resolve_latency_probe_url(
+        active_region,
+        "https://www.gstatic.com/generate_204",
+        "https://www.gstatic.com/generate_204",
+    );
     let ipv4_only_wg = active_node.map(node_lacks_ipv6).unwrap_or(false);
     let effective_dns = if settings.tun_mode && ipv4_only_wg {
         adapt_dns_for_tun_ipv4_only(dns, active_node)
@@ -149,7 +158,11 @@ pub fn generate_mihomo_config_with_resolved_ips(
     }
 
     // 2. DNS section
-    out.push_str(&generate_mihomo_dns_yaml_for_routing(dns, routing));
+    out.push_str(&generate_mihomo_dns_yaml_with_options(
+        dns,
+        routing,
+        settings.tun_mode,
+    ));
 
     // 3. Proxies section (ensure unique YAML proxy names)
     out.push_str("proxies:\n");
@@ -178,15 +191,37 @@ pub fn generate_mihomo_config_with_resolved_ips(
             !matches!(
                 n.settings,
                 ProtocolConfig::Tailscale(_) | ProtocolConfig::Tor(_)
+            ) && !matches!(
+                n.transport_kind(),
+                crate::model::node::TransportKind::Quic | crate::model::node::TransportKind::Mkcp
             )
         })
         .map(|n| n.id.clone())
+        .collect();
+    let dialer_edges: HashMap<String, String> = nodes
+        .iter()
+        .filter(|n| valid_supported_ids.contains(&n.id))
+        .filter_map(|n| {
+            let trimmed = n.dialer_proxy.as_deref()?.trim();
+            if trimmed.is_empty() || trimmed == n.id {
+                return None;
+            }
+            let target_id = if valid_supported_ids.contains(trimmed) {
+                Some(trimmed.to_string())
+            } else {
+                valid_supported_ids
+                    .iter()
+                    .find(|id| id_to_name.get(*id).map(String::as_str) == Some(trimmed))
+                    .cloned()
+            }?;
+            (target_id != n.id).then_some((n.id.clone(), target_id))
+        })
         .collect();
 
     for (node, yaml_name) in nodes.iter().zip(candidate_names) {
         let is_active = active_node_id == Some(node.id.as_str());
         if let Some(yaml_block) =
-            compile_mihomo_proxy_yaml(node, &yaml_name, &id_to_name, &valid_supported_ids)
+            compile_mihomo_proxy_yaml(node, &yaml_name, &id_to_name, &dialer_edges)
         {
             out.push_str(&yaml_block);
             valid_proxy_names.push(yaml_name.clone());
@@ -195,8 +230,9 @@ pub fn generate_mihomo_config_with_resolved_ips(
             return Err(MihomoGeneratorError::InvalidNodeConfig(
                 node.name.clone(),
                 format!(
-                    "protocol '{}' is not supported natively by mihomo",
-                    node.protocol
+                    "protocol '{}' / transport '{:?}' is not supported natively by mihomo",
+                    node.protocol,
+                    node.transport_kind()
                 ),
             ));
         }
@@ -258,7 +294,7 @@ pub fn generate_mihomo_config_with_resolved_ips(
     // AUTO group (url-test)
     out.push_str("  - name: AUTO\n");
     out.push_str("    type: url-test\n");
-    out.push_str("    url: https://www.gstatic.com/generate_204\n");
+    out.push_str(&format!("    url: {default_probe_url}\n"));
     out.push_str("    interval: 300\n");
     out.push_str("    proxies:\n");
     for name in &auto_candidates {
@@ -268,7 +304,7 @@ pub fn generate_mihomo_config_with_resolved_ips(
     // FALLBACK group
     out.push_str("  - name: FALLBACK\n");
     out.push_str("    type: fallback\n");
-    out.push_str("    url: https://www.gstatic.com/generate_204\n");
+    out.push_str(&format!("    url: {default_probe_url}\n"));
     out.push_str("    interval: 300\n");
     out.push_str("    proxies:\n");
     for name in &auto_candidates {
@@ -286,15 +322,21 @@ pub fn generate_mihomo_config_with_resolved_ips(
         out.push_str(&format!("  - name: \"{}\"\n", escape_yaml(g_name)));
         out.push_str(&format!("    type: {}\n", g_type));
         if g.group_type != GroupType::Selector {
-            out.push_str(&format!(
-                "    url: {}\n",
-                g.test_url
-                    .as_deref()
-                    .unwrap_or("https://www.gstatic.com/generate_204")
-            ));
+            let raw_url = g
+                .test_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+                .unwrap_or("https://www.gstatic.com/generate_204");
+            let effective_url = resolve_latency_probe_url(
+                active_region,
+                raw_url,
+                "https://www.gstatic.com/generate_204",
+            );
+            out.push_str(&format!("    url: {}\n", effective_url));
             out.push_str(&format!(
                 "    interval: {}\n",
-                g.interval_secs.unwrap_or(300)
+                g.interval_secs.unwrap_or(300).max(10)
             ));
         }
         if g.group_type == GroupType::LoadBalance {
@@ -317,22 +359,131 @@ pub fn generate_mihomo_config_with_resolved_ips(
         }
     }
 
+    // In Global mode, explicitly define `GLOBAL` selector with the active node first so
+    // traffic immediately uses the selected node (and hot-switching `GLOBAL` works reliably).
+    if routing.mode == RoutingMode::Global {
+        out.push_str("  - name: GLOBAL\n");
+        out.push_str("    type: select\n");
+        out.push_str("    proxies:\n");
+        if let Some(ref active_name) = active_yaml_name {
+            out.push_str(&format!("      - \"{}\"\n", escape_yaml(active_name)));
+        }
+        out.push_str("      - PROXY\n");
+        for name in &valid_proxy_names {
+            if active_yaml_name.as_deref() == Some(name.as_str()) {
+                continue;
+            }
+            out.push_str(&format!("      - \"{}\"\n", escape_yaml(name)));
+        }
+        out.push_str("      - DIRECT\n");
+    }
+
     // 5. Rules & Rule Providers
-    out.push_str(&generate_mihomo_rules_yaml_with_options(
+    let mut valid_rule_targets: HashSet<String> = valid_proxy_names.into_iter().collect();
+    for (_, g_name) in &resolved_groups {
+        valid_rule_targets.insert(g_name.clone());
+    }
+    out.push_str(&generate_mihomo_rules_yaml_with_targets(
         routing,
         "PROXY",
         settings.tun_mode,
+        Some(&valid_id_to_name),
+        Some(&valid_rule_targets),
     ));
 
     Ok(out)
+}
+
+fn parse_go_duration_to_ms(raw: &str, bare_unit_is_ms: bool) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().all(|c| c.is_ascii_digit()) {
+        let v = trimmed.parse::<u64>().ok()?;
+        return Some(if bare_unit_is_ms {
+            v
+        } else {
+            v.saturating_mul(1000)
+        });
+    }
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    let mut total_ms: f64 = 0.0;
+    let mut matched = false;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let num_start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+            i += 1;
+        }
+        if i == num_start {
+            return None;
+        }
+        let num: f64 = trimmed[num_start..i].parse().ok()?;
+        let unit_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+            i += 1;
+        }
+        let unit = trimmed[unit_start..i].to_ascii_lowercase();
+        let mult = match unit.as_str() {
+            "ms" => 1.0,
+            "s" => 1000.0,
+            "m" => 60_000.0,
+            "h" => 3_600_000.0,
+            "" => {
+                if bare_unit_is_ms {
+                    1.0
+                } else {
+                    1000.0
+                }
+            }
+            _ => return None,
+        };
+        total_ms += num * mult;
+        matched = true;
+    }
+    (matched && total_ms.is_finite() && total_ms >= 0.0).then_some(total_ms.round() as u64)
+}
+
+fn format_yaml_string_list(items: &[String]) -> String {
+    let quoted: Vec<String> = items
+        .iter()
+        .map(|item| format!("\"{}\"", escape_yaml(item)))
+        .collect();
+    format!("[{}]", quoted.join(", "))
+}
+
+fn has_mihomo_dialer_cycle(start: &str, target: &str, edges: &HashMap<String, String>) -> bool {
+    let mut visited = HashSet::new();
+    visited.insert(start);
+    let mut cur = target;
+    while visited.insert(cur) {
+        let Some(next) = edges.get(cur) else {
+            return false;
+        };
+        if next == start {
+            return true;
+        }
+        cur = next.as_str();
+    }
+    true
 }
 
 fn compile_mihomo_proxy_yaml(
     node: &ProxyNode,
     yaml_name: &str,
     id_to_name: &HashMap<String, String>,
-    valid_supported_ids: &HashSet<String>,
+    dialer_edges: &HashMap<String, String>,
 ) -> Option<String> {
+    if matches!(
+        node.transport_kind(),
+        crate::model::node::TransportKind::Quic | crate::model::node::TransportKind::Mkcp
+    ) {
+        return None;
+    }
     let mut s = String::new();
     s.push_str(&format!("  - name: \"{}\"\n", escape_yaml(yaml_name)));
 
@@ -347,6 +498,9 @@ fn compile_mihomo_proxy_yaml(
                 escape_yaml(&ss.password)
             ));
             s.push_str("    udp: true\n");
+            if ss.uot == Some(true) {
+                s.push_str("    udp-over-tcp: true\n");
+            }
             if let Some(plugin) = &ss.plugin {
                 let mihomo_plugin = match plugin.trim() {
                     "obfs-local" | "simple-obfs" => "obfs",
@@ -397,6 +551,11 @@ fn compile_mihomo_proxy_yaml(
             s.push_str(&format!("    uuid: {}\n", vm.uuid));
             s.push_str(&format!("    alterId: {}\n", vm.alter_id));
             s.push_str(&format!("    cipher: {}\n", vm.security));
+            if let Some(pe) = &vm.packet_encoding {
+                if !pe.trim().is_empty() {
+                    s.push_str(&format!("    packet-encoding: {}\n", pe.trim()));
+                }
+            }
             s.push_str("    udp: true\n");
             append_mihomo_tls_yaml(&mut s, node.tls.as_ref(), &node.server);
             append_mihomo_transport_yaml(&mut s, node.transport.as_ref());
@@ -523,13 +682,10 @@ fn compile_mihomo_proxy_yaml(
                 s.push_str(&format!("    udp-relay-mode: {}\n", mode));
             }
             if let Some(hb) = &tuic.heartbeat {
-                if let Ok(ms_or_s) = hb.trim().trim_end_matches('s').parse::<u64>() {
-                    let ms = if hb.trim().ends_with('s') {
-                        ms_or_s * 1000
-                    } else {
-                        ms_or_s
-                    };
-                    s.push_str(&format!("    heartbeat-interval: {}\n", ms));
+                if let Some(ms) = parse_go_duration_to_ms(hb, true) {
+                    if ms > 0 {
+                        s.push_str(&format!("    heartbeat-interval: {}\n", ms));
+                    }
                 }
             }
             s.push_str(&format!(
@@ -549,6 +705,7 @@ fn compile_mihomo_proxy_yaml(
                 wg.preshared_key.as_deref(),
                 wg.reserved,
                 wg.mtu,
+                wg.persistent_keepalive,
             );
         }
         ProtocolConfig::AmneziaWg(awg) => {
@@ -562,6 +719,7 @@ fn compile_mihomo_proxy_yaml(
                 awg.preshared_key.as_deref(),
                 awg.reserved,
                 awg.mtu,
+                awg.persistent_keepalive,
             );
             let has_awg_opts = awg.jc.is_some()
                 || awg.jmin.is_some()
@@ -612,19 +770,15 @@ fn compile_mihomo_proxy_yaml(
                 escape_yaml(&atls.password)
             ));
             if let Some(chk) = &atls.idle_session_check_interval {
-                if !chk.trim().is_empty() {
-                    s.push_str(&format!(
-                        "    idle-session-check-interval: {}\n",
-                        chk.trim().trim_end_matches('s')
-                    ));
+                if let Some(ms) = parse_go_duration_to_ms(chk, false) {
+                    let secs = (ms / 1000).max(1);
+                    s.push_str(&format!("    idle-session-check-interval: {}\n", secs));
                 }
             }
             if let Some(timeout) = &atls.idle_session_timeout {
-                if !timeout.trim().is_empty() {
-                    s.push_str(&format!(
-                        "    idle-session-timeout: {}\n",
-                        timeout.trim().trim_end_matches('s')
-                    ));
+                if let Some(ms) = parse_go_duration_to_ms(timeout, false) {
+                    let secs = (ms / 1000).max(1);
+                    s.push_str(&format!("    idle-session-timeout: {}\n", secs));
                 }
             }
             if let Some(min_idle) = atls.min_idle_session {
@@ -638,10 +792,16 @@ fn compile_mihomo_proxy_yaml(
             s.push_str(&format!("    port: {}\n", node.port));
             s.push_str(&format!("    psk: \"{}\"\n", escape_yaml(&snell.psk)));
             s.push_str(&format!("    version: {}\n", snell.version));
-            if let (Some(m), Some(h)) = (&snell.obfs_mode, &snell.obfs_host) {
-                s.push_str("    obfs-opts:\n");
-                s.push_str(&format!("      mode: {}\n", m));
-                s.push_str(&format!("      host: \"{}\"\n", escape_yaml(h)));
+            if let Some(m) = &snell.obfs_mode {
+                if !m.trim().is_empty() {
+                    s.push_str("    obfs-opts:\n");
+                    s.push_str(&format!("      mode: {}\n", m.trim()));
+                    if let Some(h) = &snell.obfs_host {
+                        if !h.trim().is_empty() {
+                            s.push_str(&format!("      host: \"{}\"\n", escape_yaml(h.trim())));
+                        }
+                    }
+                }
             }
         }
         ProtocolConfig::Mieru(mieru) => {
@@ -686,12 +846,15 @@ fn compile_mihomo_proxy_yaml(
                 ));
             }
             if !ssh.host_key.is_empty() {
-                s.push_str(&format!("    host-key: {:?}\n", ssh.host_key));
+                s.push_str(&format!(
+                    "    host-key: {}\n",
+                    format_yaml_string_list(&ssh.host_key)
+                ));
             }
             if !ssh.host_key_algorithms.is_empty() {
                 s.push_str(&format!(
-                    "    host-key-algorithms: {:?}\n",
-                    ssh.host_key_algorithms
+                    "    host-key-algorithms: {}\n",
+                    format_yaml_string_list(&ssh.host_key_algorithms)
                 ));
             }
         }
@@ -699,9 +862,13 @@ fn compile_mihomo_proxy_yaml(
             s.push_str("    type: socks5\n");
             s.push_str(&format!("    server: \"{}\"\n", escape_yaml(&node.server)));
             s.push_str(&format!("    port: {}\n", node.port));
-            if let (Some(u), Some(p)) = (&s5.username, &s5.password) {
-                s.push_str(&format!("    username: \"{}\"\n", escape_yaml(u)));
-                s.push_str(&format!("    password: \"{}\"\n", escape_yaml(p)));
+            if let Some(u) = &s5.username {
+                if !u.is_empty() {
+                    s.push_str(&format!("    username: \"{}\"\n", escape_yaml(u)));
+                    if let Some(p) = &s5.password {
+                        s.push_str(&format!("    password: \"{}\"\n", escape_yaml(p)));
+                    }
+                }
             }
             s.push_str(&format!("    udp: {}\n", s5.udp));
             append_mihomo_tls_fields(&mut s, node.tls.as_ref(), &node.server, false);
@@ -710,9 +877,19 @@ fn compile_mihomo_proxy_yaml(
             s.push_str("    type: http\n");
             s.push_str(&format!("    server: \"{}\"\n", escape_yaml(&node.server)));
             s.push_str(&format!("    port: {}\n", node.port));
-            if let (Some(u), Some(p)) = (&http.username, &http.password) {
-                s.push_str(&format!("    username: \"{}\"\n", escape_yaml(u)));
-                s.push_str(&format!("    password: \"{}\"\n", escape_yaml(p)));
+            if let Some(u) = &http.username {
+                if !u.is_empty() {
+                    s.push_str(&format!("    username: \"{}\"\n", escape_yaml(u)));
+                    if let Some(p) = &http.password {
+                        s.push_str(&format!("    password: \"{}\"\n", escape_yaml(p)));
+                    }
+                }
+            }
+            if !http.headers.is_empty() {
+                s.push_str("    headers:\n");
+                for (k, v) in &http.headers {
+                    s.push_str(&format!("      {}: \"{}\"\n", k, escape_yaml(v)));
+                }
             }
             append_mihomo_tls_fields(&mut s, node.tls.as_ref(), &node.server, false);
         }
@@ -863,25 +1040,12 @@ fn compile_mihomo_proxy_yaml(
         }
     }
 
-    if let Some(dialer) = &node.dialer_proxy {
-        let trimmed = dialer.trim();
-        if !trimmed.is_empty() && trimmed != node.id && trimmed != yaml_name {
-            if let Some(resolved_name) = valid_supported_ids
-                .contains(trimmed)
-                .then(|| id_to_name.get(trimmed))
-                .flatten()
-                .cloned()
-                .or_else(|| {
-                    valid_supported_ids
-                        .iter()
-                        .filter_map(|id| id_to_name.get(id))
-                        .find(|name| name.as_str() == trimmed)
-                        .cloned()
-                })
-            {
+    if let Some(target_id) = dialer_edges.get(&node.id) {
+        if !has_mihomo_dialer_cycle(&node.id, target_id, dialer_edges) {
+            if let Some(resolved_name) = id_to_name.get(target_id) {
                 s.push_str(&format!(
                     "    dialer-proxy: \"{}\"\n",
-                    escape_yaml(&resolved_name)
+                    escape_yaml(resolved_name)
                 ));
             }
         }
@@ -920,9 +1084,22 @@ fn append_mihomo_tls_fields(
         s.push_str("    skip-cert-verify: true\n");
     }
     if !tls.alpn.is_empty() {
-        s.push_str(&format!("    alpn: {:?}\n", tls.alpn));
+        s.push_str(&format!(
+            "    alpn: {}\n",
+            format_yaml_string_list(&tls.alpn)
+        ));
     }
-    if let Some(fp) = &tls.fingerprint {
+    let effective_fp = tls
+        .fingerprint
+        .as_deref()
+        .map(str::trim)
+        .filter(|fp| !fp.is_empty())
+        .or(if tls.reality.is_some() {
+            Some("chrome")
+        } else {
+            None
+        });
+    if let Some(fp) = effective_fp {
         s.push_str(&format!("    client-fingerprint: {}\n", fp));
     }
     if let Some(RealityConfig {
@@ -959,6 +1136,7 @@ fn append_mihomo_wireguard_base(
     preshared_key: Option<&str>,
     reserved: Option<[u8; 3]>,
     mtu: Option<u16>,
+    persistent_keepalive: Option<u16>,
 ) {
     s.push_str("    type: wireguard\n");
     s.push_str(&format!("    server: \"{}\"\n", escape_yaml(server)));
@@ -976,16 +1154,32 @@ fn append_mihomo_wireguard_base(
     {
         s.push_str(&format!("    ipv6: {}\n", ipv6));
     }
-    s.push_str(&format!("    private-key: {}\n", private_key));
-    s.push_str(&format!("    public-key: {}\n", public_key));
+    s.push_str(&format!(
+        "    private-key: \"{}\"\n",
+        escape_yaml(private_key)
+    ));
+    s.push_str(&format!(
+        "    public-key: \"{}\"\n",
+        escape_yaml(public_key)
+    ));
     if let Some(psk) = preshared_key {
-        s.push_str(&format!("    preshared-key: {}\n", psk));
+        if !psk.trim().is_empty() {
+            s.push_str(&format!("    pre-shared-key: \"{}\"\n", escape_yaml(psk)));
+        }
     }
     if let Some(res) = reserved {
-        s.push_str(&format!("    reserved: {:?}\n", res));
+        s.push_str(&format!(
+            "    reserved: [{}, {}, {}]\n",
+            res[0], res[1], res[2]
+        ));
     }
     if let Some(mtu) = mtu {
         s.push_str(&format!("    mtu: {}\n", mtu));
+    }
+    if let Some(ka) = persistent_keepalive {
+        if ka > 0 {
+            s.push_str(&format!("    persistent-keepalive: {}\n", ka));
+        }
     }
     s.push_str("    udp: true\n");
 }
@@ -1072,19 +1266,32 @@ fn append_mihomo_transport_yaml(s: &mut String, transport: Option<&TransportConf
             ));
         }
         TransportConfig::Http { host, path, .. } => {
-            s.push_str("    network: http\n");
-            s.push_str("    http-opts:\n");
-            s.push_str(&format!("      path: [\"{}\"]\n", escape_yaml(path)));
+            s.push_str("    network: h2\n");
+            s.push_str("    h2-opts:\n");
+            s.push_str(&format!("      path: \"{}\"\n", escape_yaml(path)));
             if !host.is_empty() {
-                s.push_str(&format!("      headers:\n        Host: {:?}\n", host));
+                s.push_str(&format!("      host: {}\n", format_yaml_string_list(host)));
             }
         }
-        TransportConfig::HttpUpgrade { host, path, .. } => {
-            s.push_str("    network: httpupgrade\n");
-            s.push_str("    httpupgrade-opts:\n");
+        TransportConfig::HttpUpgrade {
+            host,
+            path,
+            headers,
+        } => {
+            // Mihomo implements HTTPUpgrade over `network: ws` with `v2ray-http-upgrade: true`
+            s.push_str("    network: ws\n");
+            s.push_str("    ws-opts:\n");
             s.push_str(&format!("      path: \"{}\"\n", escape_yaml(path)));
+            s.push_str("      v2ray-http-upgrade: true\n");
+            let mut merged_headers = headers.clone();
             if let Some(h) = host {
-                s.push_str(&format!("      host: \"{}\"\n", escape_yaml(h)));
+                merged_headers.insert("Host".to_string(), h.clone());
+            }
+            if !merged_headers.is_empty() {
+                s.push_str("      headers:\n");
+                for (k, v) in merged_headers {
+                    s.push_str(&format!("        {}: \"{}\"\n", k, escape_yaml(&v)));
+                }
             }
         }
         TransportConfig::Xhttp {
@@ -1119,7 +1326,10 @@ fn append_mihomo_transport_yaml(s: &mut String, transport: Option<&TransportConf
                 escape_yaml(http_path.as_deref().unwrap_or("/"))
             ));
             if !http_host.is_empty() {
-                s.push_str(&format!("      headers:\n        Host: {:?}\n", http_host));
+                s.push_str(&format!(
+                    "      headers:\n        Host: {}\n",
+                    format_yaml_string_list(http_host)
+                ));
             }
         }
         _ => {}

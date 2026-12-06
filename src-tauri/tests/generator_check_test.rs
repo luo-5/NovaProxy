@@ -323,6 +323,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
                 reserved: None,
                 mtu: Some(1408),
                 workers: None,
+                persistent_keepalive: None,
             }),
             subscription_id: None,
             group_id: None,
@@ -1483,6 +1484,7 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
             local_address: vec!["10.8.0.2/32".to_string()],
             reserved: None,
             mtu: Some(1280),
+            persistent_keepalive: None,
             jc: Some(4),
             jmin: Some(40),
             jmax: Some(70),
@@ -1691,7 +1693,7 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
     let dns = DnsSettings::default();
     let routing = RoutingSettings::default();
 
-    // 1. sing-box: Tailscale + Tor + Multiplex/Brutal + ECH + Fragment + cache_file + CDN rule_set
+    // 1. sing-box: D-01 skips inactive tailscale/tor when active node is VLESS so trimmed sing-box passes directly
     let sb_nodes = vec![
         node_vless_mux_ech.clone(),
         node_tailscale.clone(),
@@ -1707,8 +1709,8 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
         Some("node-vless-mux-ech"),
     )
     .expect("generate sing-box new protocols");
-    assert!(sb_cfg.contains("\"type\": \"tailscale\""));
-    assert!(sb_cfg.contains("\"type\": \"tor\""));
+    assert!(!sb_cfg.contains("\"type\": \"tailscale\""));
+    assert!(!sb_cfg.contains("\"type\": \"tor\""));
     assert!(sb_cfg.contains("\"multiplex\""));
     assert!(sb_cfg.contains("\"brutal\""));
     assert!(sb_cfg.contains("\"ech\""));
@@ -1717,33 +1719,37 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
     assert!(!sb_cfg.contains("download_detour"));
     assert!(sb_cfg.contains("testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing"));
 
+    // Active tailscale / tor nodes ARE emitted when explicitly selected
+    let sb_ts_active = generate_core_config(
+        CoreType::SingBox,
+        &sb_nodes,
+        &[],
+        &settings,
+        &dns,
+        &routing,
+        Some("node-tailscale"),
+    )
+    .expect("generate active tailscale config");
+    assert!(sb_ts_active.contains("\"type\": \"tailscale\""));
+
+    let sb_tor_active = generate_core_config(
+        CoreType::SingBox,
+        &sb_nodes,
+        &[],
+        &settings,
+        &dns,
+        &routing,
+        Some("node-tor"),
+    )
+    .expect("generate active tor config");
+    assert!(sb_tor_active.contains("\"type\": \"tor\""));
+
     if sb_bin.exists() {
-        let sb_ver_out = std::process::Command::new(&sb_bin)
-            .arg("version")
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-            .unwrap_or_default();
-        let has_tailscale_tag = sb_ver_out.contains("with_tailscale");
-        let sb_check_cfg = if has_tailscale_tag {
-            sb_cfg
-        } else {
-            generate_core_config(
-                CoreType::SingBox,
-                &[node_vless_mux_ech.clone(), node_tor.clone()],
-                &[],
-                &settings,
-                &dns,
-                &routing,
-                Some("node-vless-mux-ech"),
-            )
-            .expect("generate sing-box trimmed-tag config")
-        };
         let sb_path = temp_dir.join("sb_new_protocols.json");
-        std::fs::write(&sb_path, sb_check_cfg.as_bytes()).unwrap();
+        std::fs::write(&sb_path, sb_cfg.as_bytes()).unwrap();
         check_core_config(CoreType::SingBox, &sb_bin, &sb_path, &temp_dir)
             .await
-            .expect("sing-box check for tor/multiplex/ech/fragment must pass");
+            .expect("trimmed sing-box check must pass even when inactive tailscale/tor exist");
     }
 
     // 2. mihomo: AWG + TrustTunnel + Masque + Sudoku + ShadowTLS + XHTTP + ECH + SMUX
@@ -1923,6 +1929,7 @@ async fn test_auto_adapt_node_dns_with_singbox_check() {
             reserved: None,
             mtu: Some(1420),
             workers: None,
+            persistent_keepalive: None,
         }),
         subscription_id: None,
         group_id: None,
@@ -2131,6 +2138,437 @@ async fn test_auto_adapt_node_dns_with_singbox_check() {
     } else {
         panic!("expected WireGuard config");
     }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_wave2_generator_fixes_d02_to_d13_with_binary_checks() {
+    let temp_dir = std::env::temp_dir().join(format!("novaproxy_wave2_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let singbox_bin = locate_core(CoreType::SingBox);
+
+    // 1. D-02 (duration units), D-05 (mixed port + port_range), D-06 (ss plugin obfs -> obfs-local),
+    //    D-07 (custom DoH port/path + FakeIP inet6_range), D-10 (default_outbound + bare IP rule),
+    //    D-12 (TCP-HTTP transport), D-13 (WG persistent_keepalive + single-stack allowed_ips + cycle guard)
+    let mut hop_a = ProxyNode {
+        id: "node-ss-obfs".to_string(),
+        name: "SS-Obfs".to_string(),
+        server: "198.51.100.11".to_string(),
+        port: 8388,
+        protocol: ProtocolType::Shadowsocks,
+        tls: None,
+        transport: None,
+        settings: ProtocolConfig::Shadowsocks(ShadowsocksConfig {
+            method: "aes-128-gcm".to_string(),
+            password: "secret".to_string(),
+            plugin: Some("obfs".to_string()),
+            plugin_opts: Some("obfs=http;obfs-host=www.bing.com".to_string()),
+            uot: Some(true),
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: Some("node-tuic-dur".to_string()),
+        preferred_core: None,
+        sort_order: 0,
+        multiplex: None,
+    };
+    let hop_b = ProxyNode {
+        id: "node-tuic-dur".to_string(),
+        name: "TUIC-Dur".to_string(),
+        server: "198.51.100.12".to_string(),
+        port: 443,
+        protocol: ProtocolType::Tuic,
+        tls: Some(TlsConfig {
+            enabled: true,
+            server_name: Some("tuic.example.invalid".to_string()),
+            alpn: vec!["h3".to_string()],
+            insecure: false,
+            fingerprint: None,
+            reality: None,
+            ech_config: None,
+            fragment: None,
+        }),
+        transport: None,
+        settings: ProtocolConfig::Tuic(TuicConfig {
+            uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+            password: "pass".to_string(),
+            congestion_control: Some("bbr".to_string()),
+            udp_relay_mode: Some("native".to_string()),
+            zero_rtt_handshake: Some(false),
+            heartbeat: Some("10000".to_string()),
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: Some("node-ss-obfs".to_string()), // intentional 2-hop cycle A <-> B
+        preferred_core: None,
+        sort_order: 1,
+        multiplex: None,
+    };
+    let wg_keepalive = ProxyNode {
+        id: "node-wg-ka".to_string(),
+        name: "WG-Keepalive".to_string(),
+        server: "198.51.100.13".to_string(),
+        port: 51820,
+        protocol: ProtocolType::WireGuard,
+        tls: None,
+        transport: None,
+        settings: ProtocolConfig::WireGuard(WireGuardConfig {
+            private_key: "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=".to_string(),
+            public_key: "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI=".to_string(),
+            preshared_key: None,
+            local_address: vec!["10.66.66.2/32".to_string()],
+            reserved: None,
+            mtu: Some(1380),
+            workers: Some(2),
+            persistent_keepalive: Some(25),
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 2,
+        multiplex: None,
+    };
+    let vless_tcp_http = ProxyNode {
+        id: "node-vless-http".to_string(),
+        name: "VLESS-TCP-HTTP".to_string(),
+        server: "198.51.100.14".to_string(),
+        port: 80,
+        protocol: ProtocolType::Vless,
+        tls: None,
+        transport: Some(TransportConfig::Tcp {
+            header_type: Some("http".to_string()),
+            http_host: vec!["fake.example.invalid".to_string()],
+            http_path: Some("/video".to_string()),
+        }),
+        settings: ProtocolConfig::Vless(VlessConfig {
+            uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+            flow: None,
+            encryption: "none".to_string(),
+            packet_encoding: Some("xudp".to_string()),
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 3,
+        multiplex: None,
+    };
+
+    let rules = vec![
+        RuleItem {
+            id: "r-mixed-port".to_string(),
+            enabled: true,
+            rule_type: RuleType::Port,
+            pattern: "80, 8000-9000".to_string(),
+            action: RuleAction::Direct,
+            description: Some("MixedPorts".to_string()),
+            sort_order: 0,
+        },
+        RuleItem {
+            id: "r-bare-ip".to_string(),
+            enabled: true,
+            rule_type: RuleType::IpCidr,
+            pattern: "198.51.100.55".to_string(),
+            action: RuleAction::Direct,
+            description: Some("BareIP".to_string()),
+            sort_order: 1,
+        },
+    ];
+
+    let settings = AppSettings {
+        ipv6: true,
+        ..Default::default()
+    };
+    let dns = DnsSettings {
+        remote_dns: vec!["https://dns.nextdns.io:8443/abc123".to_string()],
+        fake_ip: true,
+        ..Default::default()
+    };
+    let routing = RoutingSettings {
+        default_outbound: "direct".to_string(),
+        custom_rules: rules.clone(),
+        ..Default::default()
+    };
+
+    let sb_nodes = vec![
+        hop_a.clone(),
+        hop_b.clone(),
+        wg_keepalive.clone(),
+        vless_tcp_http.clone(),
+    ];
+    let sb_cfg = generate_core_config(
+        CoreType::SingBox,
+        &sb_nodes,
+        &[],
+        &settings,
+        &dns,
+        &routing,
+        Some("node-wg-ka"),
+    )
+    .expect("generate wave2 singbox config");
+    let sb_json: serde_json::Value = serde_json::from_str(&sb_cfg).unwrap();
+
+    // D-02: TUIC heartbeat normalized to "10000ms"
+    assert!(sb_cfg.contains("\"heartbeat\": \"10000ms\""));
+    // D-06: SS plugin obfs mapped to obfs-local
+    assert!(sb_cfg.contains("\"plugin\": \"obfs-local\""));
+    // D-05: Mixed port rule uses only port_range (no port + port_range AND bug)
+    let mixed_rule = sb_json["route"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r.get("port_range").is_some())
+        .expect("mixed port rule must exist");
+    assert!(mixed_rule.get("port").is_none());
+    // D-07: Custom DoH port & path + FakeIP inet6_range
+    let dns_remote = sb_json["dns"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tag"] == "dns-remote")
+        .unwrap();
+    assert_eq!(dns_remote["server"], "dns.nextdns.io");
+    assert_eq!(dns_remote["server_port"], 8443);
+    assert_eq!(dns_remote["path"], "/abc123");
+    let fakeip_srv = sb_json["dns"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tag"] == "dns-fakeip")
+        .unwrap();
+    assert_eq!(fakeip_srv["inet6_range"], "fc00::/18");
+    // D-10: default_outbound direct + bare IP normalized to /32
+    assert_eq!(sb_json["route"]["final"], "direct");
+    assert!(sb_cfg.contains("198.51.100.55/32"));
+    // D-12 & E-02: TCP-HTTP transport + WG persistent_keepalive_interval + single-stack allowed_ips
+    assert!(sb_cfg.contains("\"persistent_keepalive_interval\": 25"));
+    assert!(sb_cfg.contains("\"workers\": 2"));
+    assert!(
+        sb_cfg.contains("\"allowed_ips\": [\n            \"0.0.0.0/0\"\n          ]")
+            || sb_cfg.contains("\"0.0.0.0/0\"")
+    );
+    assert!(
+        !sb_cfg.contains("\"::/0\""),
+        "single-stack WG must not add ::/0"
+    );
+    // D-13: cyclic detour A<->B must be broken (neither emits cyclic detour)
+    let ss_ob = sb_json["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["tag"] == "node-ss-obfs")
+        .unwrap();
+    assert!(
+        ss_ob.get("detour").is_none(),
+        "cyclic detour must be omitted"
+    );
+
+    if singbox_bin.exists() {
+        let p = temp_dir.join("wave2_sb.json");
+        std::fs::write(&p, sb_cfg.as_bytes()).unwrap();
+        check_core_config(CoreType::SingBox, &singbox_bin, &p, &temp_dir)
+            .await
+            .expect("sing-box check for wave2 config must pass");
+    }
+
+    // 2. D-04 (Xray xhttp.extra JSON object) + D-11 (standalone Xray HTTP inbound + DNS + CN rules + Hy2 finalmask + WG IPv6)
+    let xray_xhttp_node = ProxyNode {
+        id: "node-xray-xhttp".to_string(),
+        name: "Xray-XHTTP".to_string(),
+        server: "198.51.100.20".to_string(),
+        port: 443,
+        protocol: ProtocolType::Vless,
+        tls: Some(TlsConfig {
+            enabled: true,
+            server_name: Some("xhttp.example.invalid".to_string()),
+            alpn: vec![],
+            insecure: false,
+            fingerprint: Some("chrome".to_string()),
+            reality: None,
+            ech_config: None,
+            fragment: None,
+        }),
+        transport: Some(TransportConfig::Xhttp {
+            path: "/xhttp".to_string(),
+            host: Some("xhttp.example.invalid".to_string()),
+            mode: Some("auto".to_string()),
+            extra: Some(r#"{"xPaddingBytes":"100-1000"}"#.to_string()),
+        }),
+        settings: ProtocolConfig::Vless(VlessConfig {
+            uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+            flow: Some("xtls-rprx-vision".to_string()), // must be stripped for non-raw-TCP
+            encryption: "none".to_string(),
+            packet_encoding: None,
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 0,
+        multiplex: None,
+    };
+    let xray_settings = AppSettings {
+        system_proxy: true,
+        ..Default::default()
+    };
+    let xray_routing = RoutingSettings {
+        custom_rules: rules.clone(),
+        ..Default::default()
+    };
+    let xray_cfg = generate_core_config(
+        CoreType::Xray,
+        &[xray_xhttp_node],
+        &[],
+        &xray_settings,
+        &DnsSettings::default(),
+        &xray_routing,
+        Some("node-xray-xhttp"),
+    )
+    .expect("generate standalone xray config");
+    let xray_json: serde_json::Value = serde_json::from_str(&xray_cfg).unwrap();
+    let xhttp_extra = &xray_json["outbounds"][0]["streamSettings"]["xhttpSettings"]["extra"];
+    assert!(
+        xhttp_extra.is_object(),
+        "D-04: extra must be JSON object, got {xhttp_extra}"
+    );
+    assert_eq!(xhttp_extra["xPaddingBytes"], "100-1000");
+    // D-11: vision flow stripped for xhttp, DNS present, HTTP inbound on mixed_port present
+    assert!(
+        xray_json["outbounds"][0]["settings"]["vnext"][0]["users"][0]
+            .get("flow")
+            .is_none()
+    );
+    assert!(xray_json.get("dns").is_some());
+    assert!(xray_json["inbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["protocol"] == "http"));
+
+    // 3. D-08 + D-09 + D-10: Mihomo DNS #PROXY, Global mode no +.cn, TUN AND(IN-TYPE,TUN), H2 & HttpUpgrade
+    let mh_settings = AppSettings {
+        tun_mode: true,
+        ..Default::default()
+    };
+    let mh_routing = RoutingSettings {
+        mode: RoutingMode::Global,
+        custom_rules: rules,
+        ..Default::default()
+    };
+    let mh_dns = DnsSettings {
+        enabled: false, // TUN must force dns.enable: true
+        ..Default::default()
+    };
+    hop_a.dialer_proxy = None;
+    let mh_cfg = generate_core_config(
+        CoreType::Mihomo,
+        &[hop_a.clone(), wg_keepalive],
+        &[],
+        &mh_settings,
+        &mh_dns,
+        &mh_routing,
+        Some("node-ss-obfs"),
+    )
+    .expect("generate mihomo wave2 config");
+    assert!(
+        mh_cfg.contains("  enable: true\n"),
+        "D-08: TUN must force mihomo dns enabled"
+    );
+    assert!(
+        mh_cfg.contains("#PROXY"),
+        "D-08: overseas nameserver must attach #PROXY"
+    );
+    assert!(
+        !mh_cfg.contains("'+.cn'"),
+        "D-08: Global mode must not leak +.cn"
+    );
+    assert!(
+        mh_cfg.contains("AND,((IN-TYPE,TUN),(PROCESS-NAME,"),
+        "D-09: TUN bypass must scope IN-TYPE,TUN"
+    );
+    assert!(mh_cfg.contains("udp-over-tcp: true"), "D-13: Mihomo SS uot");
+    assert!(
+        mh_cfg.contains("persistent-keepalive: 25"),
+        "E-02: Mihomo WG keepalive"
+    );
+    assert!(
+        mh_cfg.contains("  - name: GLOBAL\n"),
+        "D-14 prep: Mihomo GLOBAL group in Global mode"
+    );
+
+    // 4. D-03: Multi-core relay clears relay_node.dialer_proxy and propagates upstream single-stack WG IPv6 suppression
+    let awg_upstream = ProxyNode {
+        id: "node-awg-relay".to_string(),
+        name: "AWG-Relay".to_string(),
+        server: "198.51.100.30".to_string(),
+        port: 51820,
+        protocol: ProtocolType::AmneziaWg,
+        tls: None,
+        transport: None,
+        settings: ProtocolConfig::AmneziaWg(AmneziaWgConfig {
+            private_key: "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=".to_string(),
+            public_key: "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI=".to_string(),
+            preshared_key: None,
+            local_address: vec!["10.8.0.2/32".to_string()],
+            reserved: None,
+            mtu: Some(1280),
+            persistent_keepalive: Some(25),
+            jc: Some(4),
+            jmin: Some(40),
+            jmax: Some(70),
+            s1: Some(15),
+            s2: Some(18),
+            h1: Some(1),
+            h2: Some(2),
+            h3: Some(3),
+            h4: Some(4),
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: Some("node-ss-obfs".to_string()),
+        preferred_core: None,
+        sort_order: 0,
+        multiplex: None,
+    };
+    let relay_plan = generate_multi_core_relay(
+        CoreType::SingBox,
+        CoreType::Mihomo,
+        &awg_upstream,
+        &[awg_upstream.clone(), hop_a],
+        &[],
+        &mh_settings,
+        &DnsSettings::default(),
+        &RoutingSettings::default(),
+        18999,
+    )
+    .expect("generate cooperative relay config");
+    assert!(
+        relay_plan.upstream_config.contains("SS-Obfs"),
+        "D-03: upstream config must include dialer_proxy hop node"
+    );
+    let primary_json: serde_json::Value = serde_json::from_str(&relay_plan.primary_config).unwrap();
+    let relay_ob = primary_json["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["tag"] == "relay-node-awg-relay")
+        .unwrap();
+    assert!(
+        relay_ob.get("detour").is_none(),
+        "D-03: primary relay node must not copy dialer_proxy"
+    );
+    assert_eq!(
+        primary_json["dns"]["strategy"], "ipv4_only",
+        "D-03: primary core must preserve upstream IPv4-only AWG IPv6 suppression"
+    );
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }

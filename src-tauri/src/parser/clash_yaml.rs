@@ -44,10 +44,47 @@ fn get_u32_mbps(map: &serde_yaml::Mapping, key: &str) -> Option<u32> {
     match val {
         Value::Number(n) => n.as_u64().and_then(|v| u32::try_from(v).ok()),
         Value::String(s) => {
-            let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
-            digits.parse::<u32>().ok()
+            let trimmed = s.trim();
+            let num_end = trimmed
+                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .unwrap_or(trimmed.len());
+            let num = trimmed[..num_end].parse::<f64>().ok()?;
+            let unit = trimmed[num_end..].trim().to_ascii_lowercase();
+            let mbps = if unit.starts_with("g") {
+                num * 1000.0
+            } else if unit.starts_with("k") {
+                (num / 1000.0).ceil().max(1.0)
+            } else if unit == "bps" || unit == "b/s" {
+                (num / 1_000_000.0).ceil().max(1.0)
+            } else {
+                num
+            };
+            if mbps.is_finite() && mbps >= 0.0 && mbps <= u32::MAX as f64 {
+                Some(mbps.round() as u32)
+            } else {
+                None
+            }
         }
         _ => None,
+    }
+}
+
+/// Normalizes a Clash/Mihomo duration field (often bare integer ms or seconds) into a valid Go
+/// duration string (e.g. `"10000ms"`, `"30s"`) so sing-box never fails `missing unit in duration`.
+fn get_duration_with_unit(
+    map: &serde_yaml::Mapping,
+    key: &str,
+    default_unit: &str,
+) -> Option<String> {
+    let raw = get_string(map, key)?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().all(|c| c.is_ascii_digit()) {
+        Some(format!("{trimmed}{default_unit}"))
+    } else {
+        Some(trimmed.to_string())
     }
 }
 
@@ -267,11 +304,21 @@ fn parse_clash_transport(map: &serde_yaml::Mapping) -> Option<TransportConfig> {
             let mut http_host = Vec::new();
             if let Some(opts) = http_opts {
                 if let Some(hdrs) = get_submap(opts, "headers") {
-                    if let Some(h_seq) = hdrs.get(Value::String("Host".to_string())) {
-                        if let Some(seq) = h_seq.as_sequence() {
-                            for item in seq {
-                                if let Some(s) = item.as_str() {
-                                    http_host.push(s.to_string());
+                    for (k, v) in hdrs {
+                        if k.as_str().is_some_and(|ks| ks.eq_ignore_ascii_case("host")) {
+                            if let Some(seq) = v.as_sequence() {
+                                for item in seq {
+                                    if let Some(s) = item.as_str() {
+                                        let t = s.trim();
+                                        if !t.is_empty() {
+                                            http_host.push(t.to_string());
+                                        }
+                                    }
+                                }
+                            } else if let Some(s) = v.as_str() {
+                                let t = s.trim();
+                                if !t.is_empty() {
+                                    http_host.push(t.to_string());
                                 }
                             }
                         }
@@ -282,6 +329,31 @@ fn parse_clash_transport(map: &serde_yaml::Mapping) -> Option<TransportConfig> {
                 header_type: Some("http".to_string()),
                 http_host,
                 http_path: path,
+            })
+        }
+        "httpupgrade" => {
+            let opts = get_submap(map, "httpupgrade-opts").or_else(|| get_submap(map, "ws-opts"));
+            let path = opts
+                .and_then(|o| get_string(o, "path"))
+                .unwrap_or_else(|| "/".to_string());
+            let mut headers = BTreeMap::new();
+            let mut host = opts.and_then(|o| get_string(o, "host"));
+            if let Some(o) = opts {
+                if let Some(hdrs) = get_submap(o, "headers") {
+                    for (k, v) in hdrs {
+                        if let (Some(ks), Some(vs)) = (k.as_str(), v.as_str()) {
+                            if ks.eq_ignore_ascii_case("host") && host.is_none() {
+                                host = Some(vs.trim().to_string());
+                            }
+                            headers.insert(ks.trim().to_string(), vs.trim().to_string());
+                        }
+                    }
+                }
+            }
+            Some(TransportConfig::HttpUpgrade {
+                host,
+                path,
+                headers,
             })
         }
         "xhttp" | "splithttp" => {
@@ -361,15 +433,37 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
             let password =
                 get_string(map, "password").ok_or(ParseError::MissingField("password"))?;
             let plugin = get_string(map, "plugin");
-            let plugin_opts = get_submap(map, "plugin-opts").map(|opts| {
+            let plugin_lower = plugin
+                .as_deref()
+                .map(|p| p.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let plugin_opts = get_submap(map, "plugin-opts").and_then(|opts| {
                 let mut parts = Vec::new();
-                if let Some(mode) = get_string(opts, "mode") {
-                    parts.push(format!("obfs={mode}"));
+                if plugin_lower == "v2ray-plugin" {
+                    if let Some(mode) = get_string(opts, "mode") {
+                        parts.push(format!("mode={mode}"));
+                    }
+                    if get_bool(opts, "tls").unwrap_or(false) {
+                        parts.push("tls".to_string());
+                    }
+                    if let Some(host) = get_string(opts, "host") {
+                        parts.push(format!("host={host}"));
+                    }
+                    if let Some(path) = get_string(opts, "path") {
+                        parts.push(format!("path={path}"));
+                    }
+                    if get_bool(opts, "mux").is_some_and(|m| !m) {
+                        parts.push("mux=0".to_string());
+                    }
+                } else {
+                    if let Some(mode) = get_string(opts, "mode") {
+                        parts.push(format!("obfs={mode}"));
+                    }
+                    if let Some(host) = get_string(opts, "host") {
+                        parts.push(format!("obfs-host={host}"));
+                    }
                 }
-                if let Some(host) = get_string(opts, "host") {
-                    parts.push(format!("obfs-host={host}"));
-                }
-                parts.join(";")
+                (!parts.is_empty()).then(|| parts.join(";"))
             });
             let uot = get_bool(map, "udp-over-tcp");
             let is_shadow_tls = plugin
@@ -550,7 +644,7 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
                     congestion_control: get_string(map, "congestion-controller"),
                     udp_relay_mode: get_string(map, "udp-relay-mode"),
                     zero_rtt_handshake: get_bool(map, "reduce-rtt"),
-                    heartbeat: get_string(map, "heartbeat-interval"),
+                    heartbeat: get_duration_with_unit(map, "heartbeat-interval", "ms"),
                 }),
                 tls,
                 None,
@@ -572,6 +666,9 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
                 });
             let reserved = parse_clash_wireguard_reserved(map)
                 .or_else(|| first_wg_peer.and_then(parse_clash_wireguard_reserved));
+            let persistent_keepalive = get_u16(map, "persistent-keepalive")
+                .or_else(|| first_wg_peer.and_then(|p| get_u16(p, "persistent-keepalive")))
+                .filter(|&v| v > 0);
             if let Some(awg) = get_submap(map, "amnezia-wg-option") {
                 let h = |key: &str| get_u32_mbps(awg, key);
                 (
@@ -583,6 +680,7 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
                         local_address,
                         reserved,
                         mtu: get_u16(map, "mtu"),
+                        persistent_keepalive,
                         jc: get_u16(awg, "jc"),
                         jmin: get_u16(awg, "jmin"),
                         jmax: get_u16(awg, "jmax"),
@@ -607,6 +705,7 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
                         reserved,
                         mtu: get_u16(map, "mtu"),
                         workers: None,
+                        persistent_keepalive,
                     }),
                     None,
                     None,
@@ -672,8 +771,12 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
                 ProtocolType::AnyTls,
                 ProtocolConfig::AnyTls(AnyTlsConfig {
                     password,
-                    idle_session_check_interval: get_string(map, "idle-session-check-interval"),
-                    idle_session_timeout: get_string(map, "idle-session-timeout"),
+                    idle_session_check_interval: get_duration_with_unit(
+                        map,
+                        "idle-session-check-interval",
+                        "s",
+                    ),
+                    idle_session_timeout: get_duration_with_unit(map, "idle-session-timeout", "s"),
                     min_idle_session: get_u32_mbps(map, "min-idle-session"),
                 }),
                 tls,
@@ -921,26 +1024,16 @@ fn parse_clash_proxy_groups(mapping: &serde_yaml::Mapping, nodes: &[ProxyNode]) 
     for (idx, rg) in raw_groups.iter().enumerate() {
         let mut node_ids = Vec::new();
         let mut seen_ids = std::collections::HashSet::new();
-        // Direct members first
-        for m in &rg.members {
-            if let Some(&id) = name_to_id.get(m.as_str()) {
-                if seen_ids.insert(id.to_string()) {
-                    node_ids.push(id.to_string());
-                }
-            }
-        }
-        // Fallback: flatten referenced sub-groups if no direct node members matched
-        if node_ids.is_empty() {
-            let mut visiting = std::collections::HashSet::new();
-            collect_node_ids(
-                &rg.name,
-                &raw_by_name,
-                &name_to_id,
-                &mut visiting,
-                &mut node_ids,
-                &mut seen_ids,
-            );
-        }
+        let mut visiting = std::collections::HashSet::new();
+        // Always recursively expand both direct nodes and referenced sub-groups in order
+        collect_node_ids(
+            &rg.name,
+            &raw_by_name,
+            &name_to_id,
+            &mut visiting,
+            &mut node_ids,
+            &mut seen_ids,
+        );
         if node_ids.is_empty() {
             continue;
         }
