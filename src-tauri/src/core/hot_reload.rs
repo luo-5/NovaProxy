@@ -1,9 +1,25 @@
 //! Clash API dynamic switching and hot-reload client
 //! Provides zero-downtime proxy node switching without restarting core processes.
 
+use crate::model::{CoreType, RoutingMode};
 use reqwest::Client;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
+
+fn shared_clash_client() -> Result<&'static Client, String> {
+    static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_millis(2000))
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
 
 /// Attempts to switch the active proxy node dynamically via Clash API `PUT /proxies/{group}`.
 /// Returns Ok(()) if the group was switched without restarting the core process.
@@ -13,11 +29,7 @@ pub async fn try_hot_switch_proxy(
     group_name: &str,
     node_name: &str,
 ) -> Result<(), String> {
-    let client = Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_millis(1500))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = shared_clash_client()?;
 
     let encoded_group = urlencoding::encode(group_name);
     let url = format!(
@@ -53,11 +65,7 @@ pub async fn try_hot_reload_config(
     clash_api_secret: Option<&str>,
     config_path: impl AsRef<Path>,
 ) -> Result<(), String> {
-    let client = Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_millis(2000))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = shared_clash_client()?;
 
     let url = format!("http://127.0.0.1:{}/configs", clash_api_port);
     let path_str = config_path.as_ref().to_string_lossy().to_string();
@@ -81,6 +89,87 @@ pub async fn try_hot_reload_config(
             resp.status(),
             resp.text().await.unwrap_or_default()
         ))
+    }
+}
+
+/// Core- and routing-mode-aware hot switcher (fixes D-14):
+/// - Mihomo + Global: MUST update `GLOBAL` (and best-effort sync `PROXY`)
+/// - Mihomo + Rule: updates `PROXY` (fallback `GLOBAL`)
+/// - sing-box: updates `proxy` (fallback `PROXY`)
+/// - Xray / Direct: returns Err (Xray lacks Clash API; Direct does not route via proxy selector)
+pub async fn try_hot_switch_for_core(
+    core: CoreType,
+    routing_mode: RoutingMode,
+    clash_api_port: u16,
+    clash_api_secret: Option<&str>,
+    candidates: &[&str],
+) -> Result<(), String> {
+    let mut unique_candidates: Vec<&str> = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty() && !unique_candidates.contains(&trimmed) {
+            unique_candidates.push(trimmed);
+        }
+    }
+    if unique_candidates.is_empty() {
+        return Err("No valid proxy candidates supplied".to_string());
+    }
+
+    match (core, routing_mode) {
+        (CoreType::Xray, _) => Err("Xray does not expose Clash API for hot switching".to_string()),
+        (_, RoutingMode::Direct) => {
+            Err("Direct routing mode does not require proxy hot switch".to_string())
+        }
+        (CoreType::Mihomo, RoutingMode::Global) => {
+            let mut last_err = String::from("Failed to switch Mihomo GLOBAL group");
+            for candidate in &unique_candidates {
+                match try_hot_switch_proxy(clash_api_port, clash_api_secret, "GLOBAL", candidate)
+                    .await
+                {
+                    Ok(()) => {
+                        // Best-effort keep PROXY group in sync too
+                        let _ = try_hot_switch_proxy(
+                            clash_api_port,
+                            clash_api_secret,
+                            "PROXY",
+                            candidate,
+                        )
+                        .await;
+                        return Ok(());
+                    }
+                    Err(e) => last_err = e,
+                }
+            }
+            Err(last_err)
+        }
+        (CoreType::Mihomo, RoutingMode::Rule) => {
+            let mut last_err = String::from("Failed to switch Mihomo PROXY group");
+            for group in ["PROXY", "GLOBAL"] {
+                for candidate in &unique_candidates {
+                    match try_hot_switch_proxy(clash_api_port, clash_api_secret, group, candidate)
+                        .await
+                    {
+                        Ok(()) => return Ok(()),
+                        Err(e) => last_err = e,
+                    }
+                }
+            }
+            Err(last_err)
+        }
+        (CoreType::SingBox, _) => {
+            let mut last_err = String::from("Failed to switch sing-box proxy group");
+            for group in ["proxy", "PROXY"] {
+                for candidate in &unique_candidates {
+                    match try_hot_switch_proxy(clash_api_port, clash_api_secret, group, candidate)
+                        .await
+                    {
+                        Ok(()) => return Ok(()),
+                        Err(e) => last_err = e,
+                    }
+                }
+            }
+            Err(last_err)
+        }
     }
 }
 

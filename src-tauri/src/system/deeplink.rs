@@ -117,12 +117,13 @@ impl SingleInstanceGuard {
 
         #[cfg(all(unix, not(target_os = "android")))]
         {
+            // B-08: Never unlink the flock file; unlinking creates an inode split race where two
+            // instances can simultaneously hold LOCK_EX on different inodes with the same path.
             if let Some(f) = guard.lock_file.take() {
                 unsafe {
                     libc::flock(f.as_raw_fd(), libc::LOCK_UN);
                 }
             }
-            let _ = std::fs::remove_file(&guard.lock_path);
         }
     }
 }
@@ -166,6 +167,7 @@ extern "system" {
 }
 
 /// Parses a deep link URL (e.g. `novaproxy://install-config?url=...` or `clash://install-config?url=...`).
+/// Enforces `http://`/`https://` target scheme and tolerates unencoded `&` inside `url=` values (B-08).
 pub fn parse_deep_link(uri: &str) -> Option<DeepLinkAction> {
     let trimmed = uri.trim();
     let lower = trimmed.to_ascii_lowercase();
@@ -177,23 +179,68 @@ pub fn parse_deep_link(uri: &str) -> Option<DeepLinkAction> {
     let mut sub_url = None;
     let mut name = None;
 
-    for (k, v) in parsed.query_pairs() {
-        if k == "url" {
-            let val = v.into_owned();
-            if !val.trim().is_empty() {
-                sub_url = Some(val);
+    // First check raw query string to preserve unencoded '&' parameters inside `url=https://...&token=...`
+    if let Some(raw_q) = parsed.query() {
+        let mut cursor = raw_q;
+        while !cursor.is_empty() {
+            if let Some(rest) = cursor.strip_prefix("url=") {
+                let decoded_candidate = urlencoding::decode(rest)
+                    .map(|s| s.into_owned())
+                    .unwrap_or_else(|_| rest.to_string());
+                if rest.starts_with("http://") || rest.starts_with("https://") {
+                    // Unencoded URL: split before `&name=` if present so embedded `&token=` stays intact
+                    if let Some(name_pos) = rest.find("&name=") {
+                        let url_part = &rest[..name_pos];
+                        let name_part = &rest[name_pos + 6..];
+                        let name_val = name_part.split('&').next().unwrap_or(name_part);
+                        sub_url = Some(url_part.trim().to_string());
+                        if let Ok(dec_name) = urlencoding::decode(name_val) {
+                            if !dec_name.trim().is_empty() {
+                                name = Some(dec_name.into_owned());
+                            }
+                        }
+                    } else {
+                        sub_url = Some(rest.trim().to_string());
+                    }
+                    break;
+                } else {
+                    let _ = decoded_candidate;
+                }
             }
-        } else if k == "name" {
-            let val = v.into_owned();
-            if !val.trim().is_empty() {
-                name = Some(val);
+            match cursor.find('&') {
+                Some(idx) => cursor = &cursor[idx + 1..],
+                None => break,
             }
         }
     }
 
-    sub_url.map(|u| DeepLinkAction {
-        subscription_url: u,
-        name,
+    if sub_url.is_none() || name.is_none() {
+        for (k, v) in parsed.query_pairs() {
+            if k == "url" && sub_url.is_none() {
+                let val = v.into_owned();
+                if !val.trim().is_empty() {
+                    sub_url = Some(val);
+                }
+            } else if k == "name" && name.is_none() {
+                let val = v.into_owned();
+                if !val.trim().is_empty() {
+                    name = Some(val);
+                }
+            }
+        }
+    }
+
+    sub_url.and_then(|u| {
+        let trimmed_u = u.trim();
+        let u_lower = trimmed_u.to_ascii_lowercase();
+        if u_lower.starts_with("http://") || u_lower.starts_with("https://") {
+            Some(DeepLinkAction {
+                subscription_url: trimmed_u.to_string(),
+                name,
+            })
+        } else {
+            None
+        }
     })
 }
 
@@ -551,6 +598,36 @@ fn sync_linux_desktop_entry(include_clash: bool) -> Result<(), SystemError> {
         let _ = std::process::Command::new("xdg-mime")
             .args(["default", LINUX_DESKTOP_FILENAME, "x-scheme-handler/clash"])
             .status();
+    } else if let Some(cfg_dir) = dirs::config_dir() {
+        // B-08: Clean up x-scheme-handler/clash entries pointing to NovaProxy in mimeapps.list
+        let mimeapps = cfg_dir.join("mimeapps.list");
+        if let Ok(raw) = std::fs::read_to_string(&mimeapps) {
+            let mut changed = false;
+            let mut kept_lines = Vec::new();
+            for line in raw.lines() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix("x-scheme-handler/clash=") {
+                    let filtered: Vec<&str> = rest
+                        .split(';')
+                        .filter(|entry| !entry.is_empty() && *entry != LINUX_DESKTOP_FILENAME)
+                        .collect();
+                    if filtered.len() != rest.split(';').filter(|e| !e.is_empty()).count() {
+                        changed = true;
+                        if !filtered.is_empty() {
+                            kept_lines
+                                .push(format!("x-scheme-handler/clash={};", filtered.join(";")));
+                        }
+                        continue;
+                    }
+                }
+                kept_lines.push(line.to_string());
+            }
+            if changed {
+                let mut out = kept_lines.join("\n");
+                out.push('\n');
+                let _ = std::fs::write(&mimeapps, out);
+            }
+        }
     }
     Ok(())
 }
@@ -723,6 +800,7 @@ fn unregister_single_scheme(scheme: &str) -> Result<(), SystemError> {
     extern "system" {
         fn RegDeleteTreeW(hKey: Hkey, lpSubKey: *const u16) -> Long;
     }
+    const DELETE_ACCESS: Dword = 0x0001_0000;
     let classes_wide = to_wide(r"Software\Classes");
     let scheme_wide = to_wide(scheme);
     let mut classes_key: Hkey = null_mut();
@@ -731,14 +809,22 @@ fn unregister_single_scheme(scheme: &str) -> Result<(), SystemError> {
             HKEY_CURRENT_USER,
             classes_wide.as_ptr(),
             0,
-            KEY_SET_VALUE | KEY_READ,
+            KEY_SET_VALUE | KEY_READ | DELETE_ACCESS,
             &mut classes_key,
         )
     };
     if status == 0 && !classes_key.is_null() {
-        unsafe {
-            let _ = RegDeleteTreeW(classes_key, scheme_wide.as_ptr());
+        let del_rc = unsafe {
+            let rc = RegDeleteTreeW(classes_key, scheme_wide.as_ptr());
             RegCloseKey(classes_key);
+            rc
+        };
+        if del_rc != 0 && del_rc != 2 {
+            // 2 = ERROR_FILE_NOT_FOUND
+            return Err(SystemError::Registry(
+                format!("RegDeleteTreeW({scheme})"),
+                del_rc as u32,
+            ));
         }
     }
     Ok(())

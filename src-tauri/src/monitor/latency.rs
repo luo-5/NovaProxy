@@ -3,9 +3,7 @@
 //! temporary core probing (sing-box / mihomo / xray) so QUIC/UDP protocols (Hysteria2,
 //! TUIC, WireGuard) and Xray-exclusive transports measure real end-to-end tunnel latency.
 
-use crate::core::process::{
-    build_core_run_command, find_available_port, is_port_available, JobObject,
-};
+use crate::core::process::{build_core_run_command, is_port_available, JobObject};
 use crate::core::{CoreLifecycleState, CoreManager};
 use crate::generator::dns::{
     adapt_dns_for_node_region, detect_node_region, resolve_effective_dns_for_node,
@@ -145,14 +143,101 @@ pub async fn probe_url_via_socks_proxy(
     }
 }
 
+/// Returns true for protocols that operate strictly over UDP/QUIC where TCP SYN ping always fails.
+pub fn is_udp_only_node(node: &ProxyNode) -> bool {
+    match &node.settings {
+        crate::model::ProtocolConfig::WireGuard(_)
+        | crate::model::ProtocolConfig::AmneziaWg(_)
+        | crate::model::ProtocolConfig::Hysteria(_)
+        | crate::model::ProtocolConfig::Hysteria2(_)
+        | crate::model::ProtocolConfig::Tuic(_)
+        | crate::model::ProtocolConfig::Masque(_) => true,
+        crate::model::ProtocolConfig::TrustTunnel(tt) => tt.quic,
+        crate::model::ProtocolConfig::Naive(nv) => nv.quic,
+        _ => false,
+    }
+}
+
+/// Process-wide atomic allocator for ephemeral probe ports so concurrent latency probes
+/// never collide on the same loopback port (F-04).
+struct ProbePortLease {
+    ports: Vec<u16>,
+}
+
+fn active_probe_ports() -> &'static parking_lot::Mutex<std::collections::HashSet<u16>> {
+    static ACTIVE_PORTS: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashSet<u16>>> =
+        std::sync::OnceLock::new();
+    ACTIVE_PORTS.get_or_init(|| parking_lot::Mutex::new(std::collections::HashSet::new()))
+}
+
+impl ProbePortLease {
+    fn acquire_pair() -> Result<(u16, u16, Self), String> {
+        use std::collections::HashSet;
+        use std::sync::atomic::{AtomicU16, Ordering};
+
+        static CURSOR: AtomicU16 = AtomicU16::new(31200);
+
+        let mut guard = active_probe_ports().lock();
+
+        let pick_one = |g: &mut HashSet<u16>| -> Option<u16> {
+            for _ in 0..4000 {
+                let candidate = CURSOR.fetch_add(1, Ordering::Relaxed);
+                let port = 31200 + (candidate.wrapping_sub(31200) % 24000);
+                if !g.contains(&port) && is_port_available(port, false) {
+                    g.insert(port);
+                    return Some(port);
+                }
+            }
+            None
+        };
+
+        let p1 = pick_one(&mut guard).ok_or_else(|| "No free ephemeral mixed port".to_string())?;
+        let Some(p2) = pick_one(&mut guard) else {
+            guard.remove(&p1);
+            return Err("No free ephemeral API port".to_string());
+        };
+        Ok((
+            p1,
+            p2,
+            Self {
+                ports: vec![p1, p2],
+            },
+        ))
+    }
+}
+
+impl Drop for ProbePortLease {
+    fn drop(&mut self) {
+        let mut g = active_probe_ports().lock();
+        for p in &self.ports {
+            g.remove(p);
+        }
+    }
+}
+
+fn remove_dir_with_retry(path: &std::path::Path) {
+    for attempt in 0..4 {
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if attempt < 3 => {
+                std::thread::sleep(Duration::from_millis(30 * (attempt + 1) as u64));
+            }
+            Err(_) => return,
+        }
+    }
+}
+
 struct EphemeralCoreProcess {
     child: tokio::process::Child,
     upstream_child: Option<tokio::process::Child>,
     _job: JobObject,
+    _port_lease: ProbePortLease,
     temp_dir: PathBuf,
     mixed_port: u16,
     clash_api_port: u16,
     recent_stderr: Arc<parking_lot::Mutex<String>>,
+    cleaned_up: bool,
 }
 
 impl EphemeralCoreProcess {
@@ -164,7 +249,22 @@ impl EphemeralCoreProcess {
             let _ = tokio::time::timeout(Duration::from_secs(2), up.wait()).await;
         }
         self._job.terminate();
-        let _ = std::fs::remove_dir_all(&self.temp_dir);
+        remove_dir_with_retry(&self.temp_dir);
+        self.cleaned_up = true;
+    }
+}
+
+impl Drop for EphemeralCoreProcess {
+    fn drop(&mut self) {
+        if !self.cleaned_up {
+            let _ = self.child.start_kill();
+            if let Some(ref mut up) = self.upstream_child {
+                let _ = up.start_kill();
+            }
+            self._job.terminate();
+            remove_dir_with_retry(&self.temp_dir);
+            self.cleaned_up = true;
+        }
     }
 }
 
@@ -174,6 +274,7 @@ async fn spawn_ephemeral_probe_core(
     config_content: &str,
     mixed_port: u16,
     clash_api_port: u16,
+    port_lease: ProbePortLease,
 ) -> Result<EphemeralCoreProcess, String> {
     let tag = uuid::Uuid::new_v4().to_string();
     let temp_dir = core_manager.work_dir().join(format!("probe-{tag}"));
@@ -185,20 +286,26 @@ async fn spawn_ephemeral_probe_core(
         "json"
     };
     let cfg_path = temp_dir.join(format!("probe.{ext}"));
-    atomic_write_file(&cfg_path, config_content.as_bytes()).map_err(|e| e.to_string())?;
+    atomic_write_file(&cfg_path, config_content.as_bytes()).map_err(|e| {
+        remove_dir_with_retry(&temp_dir);
+        e.to_string()
+    })?;
 
     let bin_path = core_manager.binary_path(core);
     if !bin_path.exists() {
-        let _ = std::fs::remove_dir_all(&temp_dir);
+        remove_dir_with_retry(&temp_dir);
         return Err(format!("Core binary not found: {}", bin_path.display()));
     }
 
-    let job = JobObject::new().map_err(|e| e.to_string())?;
+    let job = JobObject::new().map_err(|e| {
+        remove_dir_with_retry(&temp_dir);
+        e.to_string()
+    })?;
     let mut cmd = build_core_run_command(core, &bin_path, &cfg_path, &temp_dir);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| {
-        let _ = std::fs::remove_dir_all(&temp_dir);
+        remove_dir_with_retry(&temp_dir);
         format!("Failed to spawn ephemeral {core}: {e}")
     })?;
 
@@ -214,7 +321,8 @@ async fn spawn_ephemeral_probe_core(
             if let Some(mut se) = child.stderr.take() {
                 let _ = tokio::io::AsyncReadExt::read_to_end(&mut se, &mut err_buf).await;
             }
-            let _ = std::fs::remove_dir_all(&temp_dir);
+            job.terminate();
+            remove_dir_with_retry(&temp_dir);
             let stderr_txt = String::from_utf8_lossy(&err_buf);
             return Err(format!(
                 "Ephemeral {core} exited prematurely ({exit}): {}",
@@ -232,7 +340,9 @@ async fn spawn_ephemeral_probe_core(
 
     if !ready {
         let _ = child.kill().await;
-        let _ = std::fs::remove_dir_all(&temp_dir);
+        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        job.terminate();
+        remove_dir_with_retry(&temp_dir);
         return Err(format!(
             "Ephemeral {core} failed to bind readiness ports (mixed={mixed_port}, api={clash_api_port})"
         ));
@@ -276,10 +386,12 @@ async fn spawn_ephemeral_probe_core(
         child,
         upstream_child: None,
         _job: job,
+        _port_lease: port_lease,
         temp_dir,
         mixed_port,
         clash_api_port,
         recent_stderr,
+        cleaned_up: false,
     })
 }
 
@@ -364,7 +476,9 @@ pub async fn test_single_node_latency_with_dns(
     test_url: &str,
     timeout_duration: Duration,
 ) -> Result<i64, String> {
-    if mode == LatencyTestMode::Tcp {
+    // F-05: UDP-only protocols (WireGuard/Hy2/TUIC/MASQUE/QUIC) cannot respond to TCP SYN pings;
+    // automatically promote them to real URL proxy probes.
+    if mode == LatencyTestMode::Tcp && !is_udp_only_node(node) {
         return tcp_ping(&node.server, node.port, timeout_duration).await;
     }
 
@@ -376,31 +490,40 @@ pub async fn test_single_node_latency_with_dns(
     effective_dns.fake_ip = false;
     let effective_url = resolve_latency_probe_url(region, test_url, DEFAULT_LATENCY_TEST_URL);
 
-    // 1. If a primary core with Clash API is running and matches the node's effective DNS region, probe via Clash API first.
+    // 1. If a primary core with Clash API is running and matches the node's effective DNS region,
+    //    probe via Clash API first (F-05: verify !is_config_dirty and actual_clash_api_port).
     let status = core_manager.status();
-    if matches!(status.lifecycle, CoreLifecycleState::Running) {
+    if !core_manager.is_config_dirty() && matches!(status.lifecycle, CoreLifecycleState::Running) {
         let dns_compatible = core_manager
             .active_effective_remote_dns()
             .map(|active| active == effective_dns.remote_dns)
             .unwrap_or(true);
         if dns_compatible {
-            if let Some(active_core) = status.active_core {
+            if let (Some(active_core), Some(clash_port)) =
+                (status.active_core, status.actual_clash_api_port)
+            {
                 if active_core != CoreType::Xray {
-                    let clash_port = status
-                        .actual_clash_api_port
-                        .unwrap_or(settings.clash_api_port);
+                    let runtime_secret = core_manager.active_clash_api_secret();
                     let relay_tag = format!("relay-{}", node.id);
-                    let candidates = [node.id.as_str(), node.name.as_str(), relay_tag.as_str()];
-                    if let Ok(delay) = probe_clash_api_delay(
+                    let candidates = if active_core == CoreType::Mihomo {
+                        vec![node.name.as_str(), node.id.as_str(), relay_tag.as_str()]
+                    } else {
+                        vec![node.id.as_str(), node.name.as_str(), relay_tag.as_str()]
+                    };
+                    match probe_clash_api_delay(
                         clash_port,
-                        settings.clash_api_secret.as_deref(),
+                        runtime_secret.as_deref(),
                         &candidates,
                         effective_url,
                         timeout_duration,
                     )
                     .await
                     {
-                        return Ok(delay);
+                        Ok(delay) => return Ok(delay),
+                        // If the node IS registered in the live core and timed out (non-404),
+                        // return immediately instead of doubling timeout by spawning an ephemeral core.
+                        Err(e) if !e.contains("404") => return Err(e),
+                        Err(_) => {}
                     }
                 }
             }
@@ -411,12 +534,14 @@ pub async fn test_single_node_latency_with_dns(
     let available = core_manager.available_cores();
     let sel = core_manager
         .capabilities()
-        .select_core_for_node(node, node.preferred_core, &available)
+        .select_core_for_node(
+            node,
+            node.preferred_core.or(settings.preferred_core),
+            &available,
+        )
         .map_err(|e| e.to_string())?;
 
-    let mixed_port = find_available_port(31200, false).map_err(|e| e.to_string())?;
-    let api_port =
-        find_available_port(mixed_port.saturating_add(1), false).map_err(|e| e.to_string())?;
+    let (mixed_port, api_port, port_lease) = ProbePortLease::acquire_pair()?;
     let (probe_settings, _probe_dns, probe_routing) =
         build_ephemeral_probe_settings(settings, Some(&effective_dns), mixed_port, api_port);
 
@@ -432,8 +557,15 @@ pub async fn test_single_node_latency_with_dns(
     )
     .map_err(|e| e.to_string())?;
 
-    let proc =
-        spawn_ephemeral_probe_core(core_manager, sel.core, &cfg, mixed_port, api_port).await?;
+    let proc = spawn_ephemeral_probe_core(
+        core_manager,
+        sel.core,
+        &cfg,
+        mixed_port,
+        api_port,
+        port_lease,
+    )
+    .await?;
 
     // Measure full end-to-end delay over the ephemeral single-node core's mixed SOCKS5 inbound
     // so custom/local test_url values and QUIC/UDP/XHTTP transports work identically across cores.
@@ -547,10 +679,16 @@ pub async fn test_nodes_batch_with_dns(
     let mut result_map: HashMap<String, (Option<i64>, Option<String>)> =
         HashMap::with_capacity(nodes.len());
 
+    let mut url_probe_nodes: Vec<ProxyNode> = Vec::new();
     if mode == LatencyTestMode::Tcp {
         let sem = Arc::new(Semaphore::new(32));
         let mut handles = Vec::with_capacity(nodes.len());
         for node in &nodes {
+            if is_udp_only_node(node) {
+                // F-05: UDP-only nodes cannot be TCP-pinged; route them to URL proxy probing
+                url_probe_nodes.push(node.clone());
+                continue;
+            }
             let permit_sem = sem.clone();
             let id = node.id.clone();
             let server = node.server.clone();
@@ -571,16 +709,24 @@ pub async fn test_nodes_batch_with_dns(
             }
         }
     } else {
+        url_probe_nodes = nodes.clone();
+    }
+
+    if !url_probe_nodes.is_empty() {
         let available = core_manager.available_cores();
         let live_mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names(&nodes);
         let mut singbox_nodes = Vec::new();
         let mut mihomo_nodes = Vec::new();
         let mut xray_nodes = Vec::new();
 
-        for node in &nodes {
+        for node in &url_probe_nodes {
             match core_manager
                 .capabilities()
-                .select_core_for_node(node, node.preferred_core, &available)
+                .select_core_for_node(
+                    node,
+                    node.preferred_core.or(settings.preferred_core),
+                    &available,
+                )
                 .map(|s| s.core)
             {
                 Ok(CoreType::SingBox) => singbox_nodes.push(node.clone()),
@@ -640,65 +786,65 @@ pub async fn test_nodes_batch_with_dns(
                 && matches!(running.lifecycle, CoreLifecycleState::Running)
                 && running.active_core == Some(engine)
             {
-                let clash_port = running
-                    .actual_clash_api_port
-                    .unwrap_or(settings.clash_api_port);
-                let mut live_cn = Vec::new();
-                let mut live_other = Vec::new();
-                for n in &bucket {
-                    let reg = node_regions
-                        .get(&n.id)
-                        .copied()
-                        .unwrap_or(NodeRegion::Unknown);
-                    let needed_dns = if reg == NodeRegion::ChinaMainland {
-                        &cn_probe_dns.remote_dns
-                    } else {
-                        &overseas_probe_dns.remote_dns
-                    };
-                    let compatible = active_remote_dns
-                        .as_ref()
-                        .map(|a| a == needed_dns)
-                        .unwrap_or(true);
-                    if compatible {
-                        if reg == NodeRegion::ChinaMainland {
-                            live_cn.push(n.clone());
+                if let Some(clash_port) = running.actual_clash_api_port {
+                    let runtime_secret = core_manager.active_clash_api_secret();
+                    let mut live_cn = Vec::new();
+                    let mut live_other = Vec::new();
+                    for n in &bucket {
+                        let reg = node_regions
+                            .get(&n.id)
+                            .copied()
+                            .unwrap_or(NodeRegion::Unknown);
+                        let needed_dns = if reg == NodeRegion::ChinaMainland {
+                            &cn_probe_dns.remote_dns
                         } else {
-                            live_other.push(n.clone());
+                            &overseas_probe_dns.remote_dns
+                        };
+                        let compatible = active_remote_dns
+                            .as_ref()
+                            .map(|a| a == needed_dns)
+                            .unwrap_or(true);
+                        if compatible {
+                            if reg == NodeRegion::ChinaMainland {
+                                live_cn.push(n.clone());
+                            } else {
+                                live_other.push(n.clone());
+                            }
                         }
                     }
-                }
 
-                for (group_nodes, group_url) in
-                    [(live_cn, cn_probe_url.as_str()), (live_other, test_url)]
-                {
-                    if group_nodes.is_empty() {
-                        continue;
-                    }
-                    let live_results = batch_probe_with_clash_api(
-                        &group_nodes,
-                        &live_mihomo_names,
-                        clash_port,
-                        settings.clash_api_secret.as_deref(),
-                        group_url,
-                        timeout_duration,
-                        12,
-                    )
-                    .await;
-                    for (id, res) in live_results {
-                        match res {
-                            Ok(ms) => {
-                                result_map.insert(id, (Some(ms), None));
+                    for (group_nodes, group_url) in
+                        [(live_cn, cn_probe_url.as_str()), (live_other, test_url)]
+                    {
+                        if group_nodes.is_empty() {
+                            continue;
+                        }
+                        let live_results = batch_probe_with_clash_api(
+                            &group_nodes,
+                            &live_mihomo_names,
+                            clash_port,
+                            runtime_secret.as_deref(),
+                            group_url,
+                            timeout_duration,
+                            12,
+                        )
+                        .await;
+                        for (id, res) in live_results {
+                            match res {
+                                Ok(ms) => {
+                                    result_map.insert(id, (Some(ms), None));
+                                }
+                                Err(e) if !e.contains("404") => {
+                                    result_map.insert(id, (None, Some(e)));
+                                }
+                                Err(_) => {}
                             }
-                            Err(e) if !e.contains("404") => {
-                                result_map.insert(id, (None, Some(e)));
-                            }
-                            Err(_) => {}
                         }
                     }
                 }
             }
 
-            let mut remaining: Vec<ProxyNode> = bucket
+            let remaining: Vec<ProxyNode> = bucket
                 .into_iter()
                 .filter(|n| !result_map.contains_key(&n.id))
                 .collect();
@@ -706,32 +852,56 @@ pub async fn test_nodes_batch_with_dns(
                 continue;
             }
 
-            // Sanitize dangling `dialer_proxy` references that point outside `remaining`
-            // so one missing/cross-core upstream does not abort ephemeral batch generation.
-            let remaining_ids: std::collections::HashSet<String> =
-                remaining.iter().map(|n| n.id.clone()).collect();
-            let remaining_names: std::collections::HashSet<String> =
-                remaining.iter().map(|n| n.name.clone()).collect();
-            for node in &mut remaining {
-                if let Some(ref dialer) = node.dialer_proxy {
-                    let exists = remaining_ids.contains(dialer) || remaining_names.contains(dialer);
-                    if !exists || dialer == &node.id || dialer == &node.name {
-                        node.dialer_proxy = None;
-                    }
-                }
-            }
-
             let (cn_rem, other_rem): (Vec<ProxyNode>, Vec<ProxyNode>) = remaining
-                .into_iter()
+                .iter()
+                .cloned()
                 .partition(|n| node_regions.get(&n.id).copied() == Some(NodeRegion::ChinaMainland));
 
-            for (sub_nodes, sub_dns, sub_url) in [
+            for (sub_targets, sub_dns, sub_url) in [
                 (cn_rem, &cn_probe_dns, cn_probe_url.as_str()),
                 (other_rem, &overseas_probe_dns, test_url),
             ] {
-                if sub_nodes.is_empty() {
+                if sub_targets.is_empty() {
                     continue;
                 }
+                // F-05: Preserve cross-region relay chains (e.g. CN hop -> overseas landing node)
+                // by including referenced dialer_proxy dependency nodes in the ephemeral config.
+                let mut sub_nodes = sub_targets.clone();
+                let mut included_ids: std::collections::HashSet<String> =
+                    sub_nodes.iter().map(|n| n.id.clone()).collect();
+                let mut queue: Vec<Option<String>> =
+                    sub_nodes.iter().map(|n| n.dialer_proxy.clone()).collect();
+                while let Some(dep_opt) = queue.pop() {
+                    if let Some(dep_ref) = dep_opt {
+                        let trimmed = dep_ref.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if let Some(dep_node) = nodes
+                            .iter()
+                            .find(|cand| cand.id == trimmed || cand.name == trimmed)
+                        {
+                            if included_ids.insert(dep_node.id.clone()) {
+                                queue.push(dep_node.dialer_proxy.clone());
+                                sub_nodes.push(dep_node.clone());
+                            }
+                        }
+                    }
+                }
+                // Sanitize any remaining dangling dialer_proxy references outside `sub_nodes`
+                let sub_ids: std::collections::HashSet<String> =
+                    sub_nodes.iter().map(|n| n.id.clone()).collect();
+                let sub_names: std::collections::HashSet<String> =
+                    sub_nodes.iter().map(|n| n.name.clone()).collect();
+                for node in &mut sub_nodes {
+                    if let Some(ref dialer) = node.dialer_proxy {
+                        let exists = sub_ids.contains(dialer) || sub_names.contains(dialer);
+                        if !exists || dialer == &node.id || dialer == &node.name {
+                            node.dialer_proxy = None;
+                        }
+                    }
+                }
+
                 let sub_mihomo_names =
                     crate::generator::mihomo::resolve_mihomo_proxy_names(&sub_nodes);
                 let mut sub_ips = Vec::new();
@@ -741,11 +911,8 @@ pub async fn test_nodes_batch_with_dns(
                     }
                 }
 
-                match (
-                    find_available_port(31300, false),
-                    find_available_port(31400, false),
-                ) {
-                    (Ok(mixed_port), Ok(api_port)) => {
+                match ProbePortLease::acquire_pair() {
+                    Ok((mixed_port, api_port, port_lease)) => {
                         let (probe_settings, _probe_dns, probe_routing) =
                             build_ephemeral_probe_settings(
                                 settings,
@@ -763,19 +930,44 @@ pub async fn test_nodes_batch_with_dns(
                             sub_nodes.first().map(|n| n.id.as_str()),
                             &sub_ips,
                         ) {
-                            Ok(cfg) => {
+                            Ok(mut cfg) => {
+                                // F-05: In sing-box batch probes, avoid routing dns-remote solely
+                                // through `proxy` (first node); use `auto` so a dead first node
+                                // cannot cascade DNS timeouts to every WireGuard node in the batch.
+                                if engine == CoreType::SingBox {
+                                    if let Ok(mut v) =
+                                        serde_json::from_str::<serde_json::Value>(&cfg)
+                                    {
+                                        if let Some(srvs) = v
+                                            .pointer_mut("/dns/servers")
+                                            .and_then(|s| s.as_array_mut())
+                                        {
+                                            for srv in srvs {
+                                                if srv.get("detour").and_then(|d| d.as_str())
+                                                    == Some("proxy")
+                                                {
+                                                    srv["detour"] = serde_json::json!("auto");
+                                                }
+                                            }
+                                        }
+                                        if let Ok(patched) = serde_json::to_string_pretty(&v) {
+                                            cfg = patched;
+                                        }
+                                    }
+                                }
                                 match spawn_ephemeral_probe_core(
                                     core_manager,
                                     engine,
                                     &cfg,
                                     mixed_port,
                                     api_port,
+                                    port_lease,
                                 )
                                 .await
                                 {
                                     Ok(proc) => {
                                         let probes = batch_probe_with_clash_api(
-                                            &sub_nodes,
+                                            &sub_targets,
                                             &sub_mihomo_names,
                                             proc.clash_api_port,
                                             None,
@@ -794,25 +986,22 @@ pub async fn test_nodes_batch_with_dns(
                                         }
                                     }
                                     Err(e) => {
-                                        for node in sub_nodes {
+                                        for node in sub_targets {
                                             result_map.insert(node.id, (None, Some(e.clone())));
                                         }
                                     }
                                 }
                             }
                             Err(e) => {
-                                for node in sub_nodes {
+                                for node in sub_targets {
                                     result_map.insert(node.id, (None, Some(e.to_string())));
                                 }
                             }
                         }
                     }
-                    _ => {
-                        for node in sub_nodes {
-                            result_map.insert(
-                                node.id,
-                                (None, Some("No free ephemeral ports".to_string())),
-                            );
+                    Err(e) => {
+                        for node in sub_targets {
+                            result_map.insert(node.id, (None, Some(e.clone())));
                         }
                     }
                 }
@@ -862,6 +1051,7 @@ pub async fn test_nodes_batch_with_dns(
     };
 
     let mut ordered_results = Vec::with_capacity(nodes.len());
+    let mut db_batch = Vec::with_capacity(nodes.len());
     for node in nodes {
         let (lat, err) = result_map
             .remove(&node.id)
@@ -869,15 +1059,23 @@ pub async fn test_nodes_batch_with_dns(
         core_manager
             .telemetry()
             .record_latency_probe(node.protocol, lat, err.as_deref());
-        let _ = db.record_latency(&node.id, lat, test_type, err.as_deref());
+        let effective_type = if mode == LatencyTestMode::Tcp && is_udp_only_node(&node) {
+            "url".to_string()
+        } else {
+            test_type.to_string()
+        };
+        db_batch.push((node.id.clone(), lat, effective_type, err));
         ordered_results.push((node.id, lat));
     }
+    let _ = db.record_latencies_batch(&db_batch);
+    core_manager.telemetry().persist_snapshot();
     ordered_results
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::process::find_available_port;
     use crate::model::{ProtocolConfig, ProtocolType, Socks5Config};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;

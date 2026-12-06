@@ -69,6 +69,7 @@ fn normalize_bypass_domains(bypass: &str) -> Vec<String> {
         .map(|s| match s {
             "127.*" => "127.0.0.0/8".to_string(),
             "10.*" => "10.0.0.0/8".to_string(),
+            "172.16.*" => "172.16.0.0/12".to_string(),
             "192.168.*" => "192.168.0.0/16".to_string(),
             other => other.to_string(),
         })
@@ -194,9 +195,52 @@ mod macos_proxy {
         (enabled, server, port)
     }
 
+    fn active_default_service(services: &[String]) -> Option<String> {
+        let route_out = Command::new("route")
+            .args(["-n", "get", "default"])
+            .output()
+            .ok()?;
+        if !route_out.status.success() {
+            return None;
+        }
+        let default_iface = String::from_utf8_lossy(&route_out.stdout)
+            .lines()
+            .find_map(|line| {
+                let t = line.trim();
+                t.strip_prefix("interface:").map(|v| v.trim().to_string())
+            })?;
+        let ports_out = Command::new("networksetup")
+            .arg("-listallhardwareports")
+            .output()
+            .ok()?;
+        if !ports_out.status.success() {
+            return None;
+        }
+        let mut current_port: Option<String> = None;
+        for line in String::from_utf8_lossy(&ports_out.stdout).lines() {
+            let t = line.trim();
+            if let Some(p) = t.strip_prefix("Hardware Port:") {
+                current_port = Some(p.trim().to_string());
+            } else if let Some(dev) = t.strip_prefix("Device:") {
+                if dev.trim() == default_iface {
+                    if let Some(port_name) = current_port.take() {
+                        if services.iter().any(|s| s == &port_name) {
+                            return Some(port_name);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
     pub fn query() -> Result<SysProxySnapshot, SystemError> {
         let services = list_active_services();
-        let Some(svc) = services.first() else {
+        let primary = active_default_service(&services);
+        let Some(svc) = primary
+            .as_deref()
+            .or_else(|| services.first().map(String::as_str))
+        else {
             return Ok(SysProxySnapshot::default());
         };
         let web_out = Command::new("networksetup")
@@ -210,6 +254,31 @@ mod macos_proxy {
             .output()?;
         let (socks_en, socks_srv, socks_port) =
             parse_networksetup_kv(&String::from_utf8_lossy(&socks_out.stdout));
+
+        let auto_config_url = Command::new("networksetup")
+            .args(["-getautoproxyurl", svc])
+            .output()
+            .ok()
+            .and_then(|o| {
+                let raw = String::from_utf8_lossy(&o.stdout);
+                let mut url_val = None;
+                let mut pac_enabled = false;
+                for line in raw.lines() {
+                    if let Some((k, v)) = line.split_once(':') {
+                        match k.trim().to_ascii_lowercase().as_str() {
+                            "url" => {
+                                let trimmed = v.trim();
+                                if !trimmed.is_empty() && trimmed != "(null)" {
+                                    url_val = Some(trimmed.to_string());
+                                }
+                            }
+                            "enabled" => pac_enabled = v.trim().eq_ignore_ascii_case("yes"),
+                            _ => {}
+                        }
+                    }
+                }
+                pac_enabled.then_some(url_val).flatten()
+            });
 
         let enabled = web_en || socks_en;
         let server = match (web_srv, web_port, socks_srv, socks_port) {
@@ -233,7 +302,7 @@ mod macos_proxy {
             enabled,
             server,
             bypass,
-            auto_config_url: None,
+            auto_config_url,
         })
     }
 
@@ -265,6 +334,9 @@ mod macos_proxy {
 
         let mut applied_any = false;
         for svc in &services {
+            let _ = Command::new("networksetup")
+                .args(["-setautoproxystate", svc, "off"])
+                .status();
             let web_ok = Command::new("networksetup")
                 .args(["-setwebproxy", svc, &host, &port_str])
                 .status()
@@ -623,6 +695,16 @@ mod linux_proxy {
                     "0",
                 ])
                 .status();
+            if has_dbus_session() {
+                let _ = Command::new("dbus-send")
+                    .args([
+                        "--type=signal",
+                        "/KIO/Scheduler",
+                        "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
+                        "string:",
+                    ])
+                    .status();
+            }
         }
         Ok(())
     }
@@ -762,21 +844,18 @@ impl SystemProxyManager {
                         return None;
                     }
 
-                    let mut buf: Vec<u8> = vec![0; data_len as usize];
+                    let mut buf: Vec<u16> = vec![0u16; (data_len as usize).div_ceil(2)];
                     let ret = RegQueryValueExW(
                         hkey,
                         wname.as_ptr(),
                         null_mut(),
                         &mut val_type,
-                        buf.as_mut_ptr(),
+                        buf.as_mut_ptr() as *mut u8,
                         &mut data_len,
                     );
                     if ret == 0 && val_type == REG_SZ {
-                        let u16_slice: &[u16] = std::slice::from_raw_parts(
-                            buf.as_ptr() as *const u16,
-                            (data_len as usize) / 2,
-                        );
-                        let s = String::from_utf16_lossy(u16_slice);
+                        let u16_len = ((data_len as usize) / 2).min(buf.len());
+                        let s = String::from_utf16_lossy(&buf[..u16_len]);
                         Some(s.trim_matches('\0').to_string())
                     } else {
                         None
@@ -882,6 +961,11 @@ impl SystemProxyManager {
                     w_bypass_val.as_ptr() as *const u8,
                     (w_bypass_val.len() * 2) as Dword,
                 );
+
+                // Clear AutoConfigURL (PAC) which takes precedence over ProxyServer in WinINet;
+                // original AutoConfigURL is preserved in `baseline` and restored on clear/exit.
+                let w_pac_key = to_wide("AutoConfigURL");
+                let _ = RegDeleteValueW(hkey, w_pac_key.as_ptr());
 
                 RegCloseKey(hkey);
 
@@ -1083,6 +1167,16 @@ fn restore_os_proxy_snapshot(snap: &SysProxySnapshot) {
                 &macos_proxy::list_active_services(),
                 snap.bypass.as_deref(),
             );
+        }
+        if let Some(ref pac_url) = snap.auto_config_url {
+            for svc in &macos_proxy::list_active_services() {
+                let _ = std::process::Command::new("networksetup")
+                    .args(["-setautoproxyurl", svc, pac_url])
+                    .status();
+                let _ = std::process::Command::new("networksetup")
+                    .args(["-setautoproxystate", svc, "on"])
+                    .status();
+            }
         }
     }
     #[cfg(target_os = "linux")]

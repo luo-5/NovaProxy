@@ -30,10 +30,10 @@ use crate::parser::{
 use crate::storage::Database;
 use crate::system::{
     check_wintun_status_with_dirs, detect_platform_info,
-    get_url_scheme_status as probe_url_scheme_status, grant_linux_tun_capabilities,
-    is_autostart_enabled, is_elevated, parse_deep_link, query_service_state, relaunch_as_admin,
-    set_autostart, set_clash_url_scheme as apply_clash_url_scheme, PlatformInfo, ServiceState,
-    SysProxySnapshot, SystemProxyManager, UrlSchemeStatus, WintunStatus,
+    get_url_scheme_status as probe_url_scheme_status, is_autostart_enabled, is_elevated,
+    parse_deep_link, query_service_state, relaunch_as_admin, set_autostart,
+    set_clash_url_scheme as apply_clash_url_scheme, PlatformInfo, ServiceState, SysProxySnapshot,
+    SystemProxyManager, UrlSchemeStatus, WintunStatus,
 };
 use std::io::Write;
 use std::path::PathBuf;
@@ -106,7 +106,7 @@ async fn resolve_target_node_ips(
     addrs.map(|addr| addr.ip()).take(8).collect()
 }
 
-fn sync_sysproxy_after_start(state: &AppState, status: &CoreStatusInfo) {
+pub(crate) fn sync_sysproxy_after_start(state: &AppState, status: &CoreStatusInfo) {
     if !matches!(status.lifecycle, CoreLifecycleState::Running) {
         return;
     }
@@ -207,7 +207,7 @@ fn select_android_vpn_dns(
     "1.1.1.1".to_string()
 }
 
-fn sync_android_vpn_after_start(
+pub(crate) fn sync_android_vpn_after_start(
     app: &AppHandle,
     state: &AppState,
     status: &CoreStatusInfo,
@@ -949,7 +949,8 @@ pub async fn request_admin_relaunch(
 
     crate::release_single_instance_lock(&app);
 
-    let mut args = vec!["--elevated-relaunch"];
+    let data_dir_str = state.app_data_dir.to_string_lossy().to_string();
+    let mut args = vec!["--elevated-relaunch", "--data-dir", data_dir_str.as_str()];
     if enable_tun.unwrap_or(false) {
         args.push("--enable-tun");
     }
@@ -1010,6 +1011,34 @@ pub fn enqueue_deep_link_subscription(
 
     db.upsert_subscription(&sub).map_err(|e| e.to_string())?;
     Ok(Some(sub))
+}
+
+#[tauri::command]
+pub fn take_pending_deep_links(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<Subscription>, String> {
+    #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
+    let mut raw_uris = crate::drain_pending_deep_links();
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(android_urls) = app.android_vpn().take_pending_deep_links() {
+            for u in android_urls {
+                if !raw_uris.contains(&u) {
+                    raw_uris.push(u);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = app;
+    let mut imported = Vec::new();
+    for uri in raw_uris {
+        if let Ok(Some(sub)) = enqueue_deep_link_subscription(&state.db, &uri) {
+            imported.push(sub);
+        }
+    }
+    Ok(imported)
 }
 
 #[tauri::command]
@@ -1148,55 +1177,47 @@ pub async fn select_active_node(
     id: String,
 ) -> Result<(), String> {
     let mut settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
-    settings.active_node_id = Some(id.clone());
-    state
-        .db
-        .save_app_settings(&settings)
-        .map_err(|e| e.to_string())?;
-
-    // If core is running, check whether existing engine topology matches the selected node
     let status = state.core_manager.status();
+
+    // If core is running, plan/switch/restart BEFORE persisting active_node_id so a failed
+    // switch never corrupts DB state; also use on-demand core download for Lite builds (D-14).
     if matches!(status.lifecycle, CoreLifecycleState::Running) {
         let nodes = state.db.list_nodes().map_err(|e| e.to_string())?;
-        let groups = state.db.list_groups().map_err(|e| e.to_string())?;
-        let dns = state.db.get_dns_settings().map_err(|e| e.to_string())?;
-        let mut routing = state.db.get_routing_settings().map_err(|e| e.to_string())?;
-        routing.mode = settings.routing_mode;
-        let resolved_ips = resolve_target_node_ips(&nodes, &settings, &dns, Some(&id)).await;
-
-        let planned = state
-            .core_manager
-            .plan_start_request_with_resolved_ips(
-                None,
-                status.requested_port,
-                Some(settings.allow_lan),
-                Some(settings.auto_port_fallback),
-                &nodes,
-                &groups,
-                &settings,
-                &dns,
-                &routing,
-                Some(&id),
-                &resolved_ips,
-            )
-            .map_err(|e| e.to_string())?;
+        let planned = plan_core_request_with_auto_download(
+            &state,
+            None,
+            status.requested_port,
+            Some(settings.allow_lan),
+            Some(settings.auto_port_fallback),
+            Some(&id),
+        )
+        .await?;
+        ensure_required_cores_installed(&state, &planned).await?;
 
         let dns_changed =
             state.core_manager.active_effective_remote_dns() != planned.effective_remote_dns;
+        let ipv6_changed =
+            state.core_manager.active_effective_ipv6() != planned.effective_ipv6.unwrap_or(true);
+        let tun_ips_changed =
+            state.core_manager.active_tun_excluded_ips() != planned.tun_excluded_ips;
         let topology_matches = !state.core_manager.is_config_dirty()
             && !dns_changed
+            && !ipv6_changed
+            && !tun_ips_changed
             && status.active_core == planned.core_type
             && status.upstream_core == planned.upstream_core_type
-            && planned.upstream_core_type.is_none();
+            && planned.upstream_core_type.is_none()
+            && status.actual_clash_api_port.is_some();
 
         if topology_matches {
-            if let Some(node) = nodes.iter().find(|n| n.id == id) {
-                let clash_port = status
-                    .actual_clash_api_port
-                    .unwrap_or(settings.clash_api_port);
+            if let (Some(active_core), Some(clash_port), Some(node)) = (
+                status.active_core,
+                status.actual_clash_api_port,
+                nodes.iter().find(|n| n.id == id),
+            ) {
                 let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names(&nodes);
                 let mut candidate_storage: Vec<String> = Vec::with_capacity(3);
-                if matches!(status.active_core, Some(CoreType::Mihomo)) {
+                if matches!(active_core, CoreType::Mihomo) {
                     if let Some(mname) = mihomo_names.get(&node.id) {
                         candidate_storage.push(mname.clone());
                     }
@@ -1206,17 +1227,34 @@ pub async fn select_active_node(
                 let candidate_refs: Vec<&str> =
                     candidate_storage.iter().map(String::as_str).collect();
 
-                let hot_res = crate::core::try_smart_hot_switch_candidates(
+                let runtime_secret = state.core_manager.active_clash_api_secret();
+                let runtime_mode = state
+                    .core_manager
+                    .active_routing_mode()
+                    .unwrap_or(settings.routing_mode);
+                let hot_res = crate::core::try_hot_switch_for_core(
+                    active_core,
+                    runtime_mode,
                     clash_port,
-                    settings.clash_api_secret.as_deref(),
+                    runtime_secret.as_deref(),
                     &candidate_refs,
                 )
                 .await;
 
                 if hot_res.is_ok() {
+                    settings.active_node_id = Some(id.clone());
+                    state
+                        .db
+                        .save_app_settings(&settings)
+                        .map_err(|e| e.to_string())?;
+                    state
+                        .core_manager
+                        .update_last_start_request_after_hot_switch(planned);
                     tracing::info!(
-                        "Successfully hot-switched active proxy node to {}",
-                        node.name
+                        "Successfully hot-switched active proxy node to {} ({:?}/{:?})",
+                        node.name,
+                        active_core,
+                        runtime_mode
                     );
                     return Ok(());
                 }
@@ -1234,49 +1272,57 @@ pub async fn select_active_node(
                 return Err(e.to_string());
             }
         };
+        settings.active_node_id = Some(id.clone());
+        state
+            .db
+            .save_app_settings(&settings)
+            .map_err(|e| e.to_string())?;
         sync_sysproxy_after_start(&state, &new_status);
         if let Err(err) = sync_android_vpn_after_start(&app, &state, &new_status) {
             let _ = state.core_manager.stop().await;
             rollback_proxies_on_failure(&app, &state);
             return Err(err);
         }
+        return Ok(());
     }
+
+    settings.active_node_id = Some(id);
+    state
+        .db
+        .save_app_settings(&settings)
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
-fn resolve_active_clash_api_port(state: &AppState, settings: &AppSettings) -> u16 {
-    state
-        .core_manager
-        .status()
-        .actual_clash_api_port
-        .unwrap_or(settings.clash_api_port)
+fn resolve_running_clash_api(state: &AppState) -> Option<(u16, Option<String>)> {
+    let status = state.core_manager.status();
+    if !matches!(status.lifecycle, CoreLifecycleState::Running) {
+        return None;
+    }
+    let port = status.actual_clash_api_port?;
+    let secret = state.core_manager.active_clash_api_secret();
+    Some((port, secret))
 }
 
 #[tauri::command]
 pub async fn get_core_traffic(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let status = state.core_manager.status();
-    if !matches!(status.lifecycle, CoreLifecycleState::Running) {
+    let Some((port, secret)) = resolve_running_clash_api(&state) else {
         return Ok(serde_json::json!({ "up": 0, "down": 0 }));
-    }
-    let settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
-    let port = resolve_active_clash_api_port(&state, &settings);
-    let snap = fetch_clash_traffic(port, settings.clash_api_secret.as_deref()).await;
+    };
+    let snap = fetch_clash_traffic(port, secret.as_deref()).await;
     serde_json::to_value(snap).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn get_core_connections(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let status = state.core_manager.status();
-    if !matches!(status.lifecycle, CoreLifecycleState::Running) {
+    let Some((port, secret)) = resolve_running_clash_api(&state) else {
         return Ok(serde_json::json!({
             "downloadTotal": 0,
             "uploadTotal": 0,
             "connections": []
         }));
-    }
-    let settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
-    let port = resolve_active_clash_api_port(&state, &settings);
-    Ok(fetch_clash_connections(port, settings.clash_api_secret.as_deref()).await)
+    };
+    Ok(fetch_clash_connections(port, secret.as_deref()).await)
 }
 
 #[tauri::command]
@@ -1284,9 +1330,10 @@ pub async fn close_core_connection(
     state: State<'_, AppState>,
     id: Option<String>,
 ) -> Result<(), String> {
-    let settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
-    let port = resolve_active_clash_api_port(&state, &settings);
-    close_clash_connection(port, settings.clash_api_secret.as_deref(), id.as_deref()).await
+    let Some((port, secret)) = resolve_running_clash_api(&state) else {
+        return Ok(());
+    };
+    close_clash_connection(port, secret.as_deref(), id.as_deref()).await
 }
 
 // ==================== Phase P6: System Status & Core Updater ====================
@@ -1347,12 +1394,22 @@ pub fn check_wintun_status(state: State<'_, AppState>) -> WintunStatus {
 
 #[tauri::command]
 pub fn grant_tun_capabilities(state: State<'_, AppState>) -> Result<WintunStatus, String> {
+    // B-09: Target only the actually effective core binaries (override takes precedence over bundled)
+    // in a single pkexec prompt, avoiding AppImage read-only bundled paths blocking override binaries.
     let cores_dir = state.core_manager.cores_dir();
-    grant_linux_tun_capabilities(&cores_dir).map_err(|e| e.to_string())?;
     let override_dir = state.core_manager.effective_updater_cores_dir();
-    if override_dir != cores_dir && override_dir.exists() {
-        let _ = grant_linux_tun_capabilities(&override_dir);
+    let mut target_bins = Vec::new();
+    for bin_name in ["sing-box", "mihomo"] {
+        let ov_bin = override_dir.join(bin_name);
+        let bundled_bin = cores_dir.join(bin_name);
+        if ov_bin.is_file() {
+            target_bins.push(ov_bin);
+        } else if bundled_bin.is_file() {
+            target_bins.push(bundled_bin);
+        }
     }
+    crate::system::grant_linux_tun_capabilities_for_binaries(&target_bins)
+        .map_err(|e| e.to_string())?;
     Ok(current_wintun_status(&state))
 }
 
@@ -1371,14 +1428,51 @@ pub async fn get_components_health(state: State<'_, AppState>) -> Result<Compone
 
 #[tauri::command]
 pub async fn install_wintun_driver(
+    app: AppHandle,
     state: State<'_, AppState>,
     use_proxy: Option<bool>,
 ) -> Result<WintunStatus, String> {
     let target_dir = state.core_manager.effective_updater_cores_dir();
     let proxy_url = resolve_updater_proxy_url(&state, use_proxy);
-    download_wintun_dll(&target_dir, proxy_url.as_deref())
+    let prev_status = state.core_manager.status();
+    let app_settings = state.db.get_app_settings().unwrap_or_default();
+    let tun_running = app_settings.tun_mode
+        && matches!(
+            prev_status.lifecycle,
+            CoreLifecycleState::Running | CoreLifecycleState::Starting
+        );
+
+    // B-10: Stop active TUN core before replacing wintun.dll so Windows does not reject overwrite with sharing violation
+    if tun_running {
+        stop_android_vpn_if_active(&app);
+        let _ = state.core_manager.stop().await;
+    }
+
+    let dl_res = download_wintun_dll(&target_dir, proxy_url.as_deref())
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string());
+
+    if tun_running {
+        if let Ok(req) = plan_core_request_with_auto_download(
+            &state,
+            None,
+            prev_status.requested_port,
+            None,
+            None,
+            None,
+        )
+        .await
+        {
+            if let Ok(new_status) = state.core_manager.start(req).await {
+                sync_sysproxy_after_start(&state, &new_status);
+                let _ = sync_android_vpn_after_start(&app, &state, &new_status);
+            } else {
+                rollback_proxies_on_failure(&app, &state);
+            }
+        }
+    }
+
+    dl_res?;
     Ok(current_wintun_status(&state))
 }
 

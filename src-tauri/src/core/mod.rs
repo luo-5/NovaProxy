@@ -12,7 +12,7 @@ pub use capabilities::{
     SelectionReason,
 };
 pub use hot_reload::{
-    try_hot_reload_config, try_hot_switch_proxy, try_smart_hot_switch,
+    try_hot_reload_config, try_hot_switch_for_core, try_hot_switch_proxy, try_smart_hot_switch,
     try_smart_hot_switch_candidates,
 };
 pub use manager::{
@@ -20,8 +20,9 @@ pub use manager::{
 };
 pub use process::{
     check_core_config, default_minimal_singbox_config, extract_clash_api_port, find_available_port,
-    is_port_available, patch_relay_outbound_port, resolve_and_patch_config_port,
-    resolve_and_patch_core_ports, JobObject, PortResolution, ProcessError,
+    find_available_port_excluding, is_port_available, patch_relay_outbound_port,
+    resolve_and_patch_config_port, resolve_and_patch_core_ports,
+    resolve_and_patch_core_ports_with_reserved, JobObject, PortResolution, ProcessError,
 };
 pub use updater::{
     apply_binary_update_with_rollback, check_app_update, compute_file_sha256, download_wintun_dll,

@@ -156,6 +156,18 @@ pub struct CoreStartRequest {
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
     pub tun_mode: Option<bool>,
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub clash_api_secret: Option<String>,
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub routing_mode: Option<crate::model::RoutingMode>,
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub tun_excluded_ips: Option<Vec<std::net::IpAddr>>,
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub config_gen_ms: u64,
 }
 
 /// Event callback sink for broadcasting logs and status transitions to Tauri frontend
@@ -192,6 +204,9 @@ struct StateInner {
     started_generation: Option<u64>,
     active_effective_remote_dns: Option<Vec<String>>,
     active_effective_ipv6: bool,
+    active_clash_api_secret: Option<String>,
+    active_routing_mode: Option<crate::model::RoutingMode>,
+    active_tun_excluded_ips: Option<Vec<std::net::IpAddr>>,
 }
 
 /// Central manager for proxy core processes, logs, telemetry, and capabilities
@@ -217,6 +232,9 @@ impl CoreManager {
         let work_dir = work_dir.into();
         let _ = std::fs::create_dir_all(&work_dir);
 
+        let telemetry = TelemetryTracker::new();
+        telemetry.attach_storage_file(work_dir.join("telemetry.json"));
+
         Self {
             cores_dir: Arc::new(RwLock::new(cores_dir)),
             override_cores_dir: Arc::new(RwLock::new(None)),
@@ -233,13 +251,16 @@ impl CoreManager {
                 started_generation: None,
                 active_effective_remote_dns: None,
                 active_effective_ipv6: true,
+                active_clash_api_secret: None,
+                active_routing_mode: None,
+                active_tun_excluded_ips: None,
             })),
             lifecycle_lock: Arc::new(AsyncMutex::new(())),
             child_holder: Arc::new(AsyncMutex::new(None)),
             stop_notify: Arc::new(Notify::new()),
             instance_seq: Arc::new(AtomicU64::new(1)),
             logs: LogRingBuffer::default(),
-            telemetry: TelemetryTracker::new(),
+            telemetry,
             capabilities: CoreCapabilitiesRegistry::new(),
             event_sink: Arc::new(Mutex::new(Arc::new(NoopEventSink))),
         }
@@ -251,6 +272,23 @@ impl CoreManager {
 
     pub fn auto_heal(&self) -> bool {
         self.state.lock().auto_heal
+    }
+
+    pub fn active_clash_api_secret(&self) -> Option<String> {
+        self.state.lock().active_clash_api_secret.clone()
+    }
+
+    pub fn active_routing_mode(&self) -> Option<crate::model::RoutingMode> {
+        self.state.lock().active_routing_mode
+    }
+
+    pub fn active_tun_excluded_ips(&self) -> Option<Vec<std::net::IpAddr>> {
+        self.state.lock().active_tun_excluded_ips.clone()
+    }
+
+    pub fn update_last_start_request_after_hot_switch(&self, req: CoreStartRequest) {
+        let mut guard = self.state.lock();
+        guard.last_start_request = Some(req);
     }
 
     pub fn reset_crash_count(&self) {
@@ -414,6 +452,7 @@ impl CoreManager {
         active_node_id: Option<&str>,
         resolved_node_ips: &[std::net::IpAddr],
     ) -> Result<CoreStartRequest, ManagerError> {
+        let plan_timer = Instant::now();
         let target_node_id = active_node_id.or(settings.active_node_id.as_deref());
         let active_node = target_node_id
             .and_then(|id| nodes.iter().find(|n| n.id == id))
@@ -449,6 +488,16 @@ impl CoreManager {
 
         let effective_ipv6 = settings.ipv6 && !effective_dns.disable_ipv6 && !ipv4_only_node;
         let requested_tun_mode = settings.tun_mode;
+        let cached_clash_secret = settings.clash_api_secret.clone();
+        let cached_routing_mode = Some(routing.mode);
+        let cached_tun_ips = if requested_tun_mode {
+            let mut ips = resolved_node_ips.to_vec();
+            ips.sort();
+            ips.dedup();
+            Some(ips)
+        } else {
+            None
+        };
         let dns = &effective_dns;
 
         let req_port = Some(mixed_port.unwrap_or(settings.mixed_port));
@@ -521,6 +570,10 @@ impl CoreManager {
                 effective_remote_dns: Some(effective_dns.remote_dns.clone()),
                 effective_ipv6: Some(effective_ipv6),
                 tun_mode: Some(requested_tun_mode),
+                clash_api_secret: cached_clash_secret,
+                routing_mode: cached_routing_mode,
+                tun_excluded_ips: cached_tun_ips,
+                config_gen_ms: plan_timer.elapsed().as_millis() as u64,
                 ..Default::default()
             });
         };
@@ -589,6 +642,10 @@ impl CoreManager {
                 effective_remote_dns: Some(effective_dns.remote_dns.clone()),
                 effective_ipv6: Some(effective_ipv6),
                 tun_mode: Some(requested_tun_mode),
+                clash_api_secret: cached_clash_secret,
+                routing_mode: cached_routing_mode,
+                tun_excluded_ips: cached_tun_ips,
+                config_gen_ms: plan_timer.elapsed().as_millis() as u64,
             });
         }
 
@@ -611,6 +668,10 @@ impl CoreManager {
             effective_remote_dns: Some(effective_dns.remote_dns.clone()),
             effective_ipv6: Some(effective_ipv6),
             tun_mode: Some(requested_tun_mode),
+            clash_api_secret: cached_clash_secret,
+            routing_mode: cached_routing_mode,
+            tun_excluded_ips: cached_tun_ips,
+            config_gen_ms: plan_timer.elapsed().as_millis() as u64,
             ..Default::default()
         })
     }
@@ -789,6 +850,9 @@ impl CoreManager {
             guard.stopping_intentionally = false;
             guard.active_effective_remote_dns = req.effective_remote_dns.clone();
             guard.active_effective_ipv6 = req.effective_ipv6.unwrap_or(true);
+            guard.active_clash_api_secret = req.clash_api_secret.clone();
+            guard.active_routing_mode = req.routing_mode;
+            guard.active_tun_excluded_ips = req.tun_excluded_ips.clone();
             guard.last_start_request = Some(req.clone());
             let snap = guard.status.clone();
             drop(guard);
@@ -820,17 +884,31 @@ impl CoreManager {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| default_minimal_singbox_config(preferred_port));
 
+        let record_start_err = |port_ms: u64, spawn_ms: u64, reassigned: bool, err: &str| {
+            self.telemetry.record_core_start(CoreStartSample {
+                timestamp: Utc::now().timestamp_millis(),
+                core,
+                upstream_core: req.upstream_core_type,
+                config_gen_ms: req.config_gen_ms,
+                port_resolve_ms: port_ms,
+                spawn_ms,
+                total_ms: start_total_timer.elapsed().as_millis() as u64,
+                port_reassigned: reassigned,
+                success: false,
+                error: Some(err.to_string()),
+            });
+        };
+
         if let Err(e) = std::fs::create_dir_all(&self.work_dir) {
-            self.mark_crashed(
-                Some(core),
-                None,
-                &format!("Failed to prepare runtime dir: {e}"),
-            );
+            let msg = format!("Failed to prepare runtime dir: {e}");
+            self.mark_crashed(Some(core), None, &msg);
+            record_start_err(0, 0, false, &msg);
             return Err(ManagerError::Io(e));
         }
 
         // Optional Stage 0: Prepare, check, and resolve ports for upstream cooperative relay core
         let mut prepared_upstream: Option<(CoreType, PathBuf, PathBuf, u16)> = None;
+        let mut reserved_primary_ports: Vec<u16> = Vec::new();
         if let (Some(up_core), Some(up_raw)) = (
             req.upstream_core_type,
             req.upstream_config_json
@@ -848,9 +926,15 @@ impl CoreManager {
                 Ok(r) => r,
                 Err(e) => {
                     self.mark_crashed(Some(up_core), None, &e.to_string());
+                    record_start_err(0, 0, false, &e.to_string());
                     return Err(ManagerError::Process(e));
                 }
             };
+            reserved_primary_ports.push(up_port_res.actual_port);
+            if let Some(up_api_port) = extract_clash_api_port(up_core, &up_port_res.config_content)
+            {
+                reserved_primary_ports.push(up_api_port);
+            }
             if up_port_res.actual_port != req_relay {
                 self.emit_log(
                     Some(up_core),
@@ -880,17 +964,16 @@ impl CoreManager {
                 &up_cfg_path,
                 up_port_res.config_content.as_bytes(),
             ) {
-                self.mark_crashed(
-                    Some(up_core),
-                    None,
-                    &format!("Failed to write upstream config: {e}"),
-                );
+                let msg = format!("Failed to write upstream config: {e}");
+                self.mark_crashed(Some(up_core), None, &msg);
+                record_start_err(0, 0, false, &msg);
                 return Err(ManagerError::Io(e));
             }
             let up_bin = self.binary_path(up_core);
             if let Err(e) = check_core_config(up_core, &up_bin, &up_cfg_path, &self.work_dir).await
             {
                 self.mark_crashed(Some(up_core), None, &e.to_string());
+                record_start_err(0, 0, false, &e.to_string());
                 return Err(ManagerError::Process(e));
             }
             self.emit_log(
@@ -905,30 +988,25 @@ impl CoreManager {
             prepared_upstream = Some((up_core, up_bin, up_cfg_path, up_port_res.actual_port));
         }
 
-        // 1. Resolve port conflicts for primary engine (both JSON and Mihomo YAML)
+        // 1. Resolve port conflicts for primary engine while avoiding upstream reserved ports
         let port_timer = Instant::now();
-        let port_res = match resolve_and_patch_core_ports(
+        let port_res = match crate::core::process::resolve_and_patch_core_ports_with_reserved(
             core,
             &raw_config,
             preferred_port,
             allow_lan,
             auto_fallback,
+            &reserved_primary_ports,
         ) {
             Ok(res) => res,
             Err(e) => {
                 self.mark_crashed(Some(core), None, &e.to_string());
-                self.telemetry.record_core_start(CoreStartSample {
-                    timestamp: Utc::now().timestamp_millis(),
-                    core,
-                    upstream_core: req.upstream_core_type,
-                    config_gen_ms: 0,
-                    port_resolve_ms: port_timer.elapsed().as_millis() as u64,
-                    spawn_ms: 0,
-                    total_ms: start_total_timer.elapsed().as_millis() as u64,
-                    port_reassigned: false,
-                    success: false,
-                    error: Some(e.to_string()),
-                });
+                record_start_err(
+                    port_timer.elapsed().as_millis() as u64,
+                    0,
+                    false,
+                    &e.to_string(),
+                );
                 return Err(ManagerError::Process(e));
             }
         };
@@ -959,11 +1037,9 @@ impl CoreManager {
         if let Err(e) =
             crate::storage::atomic_write_file(&config_path, port_res.config_content.as_bytes())
         {
-            self.mark_crashed(
-                Some(core),
-                None,
-                &format!("Failed to write runtime config: {e}"),
-            );
+            let msg = format!("Failed to write runtime config: {e}");
+            self.mark_crashed(Some(core), None, &msg);
+            record_start_err(port_resolve_ms, 0, port_res.reassigned, &msg);
             return Err(ManagerError::Io(e));
         }
 
@@ -972,18 +1048,12 @@ impl CoreManager {
         let binary_path = self.binary_path(core);
         if let Err(e) = check_core_config(core, &binary_path, &config_path, &self.work_dir).await {
             self.mark_crashed(Some(core), None, &e.to_string());
-            self.telemetry.record_core_start(CoreStartSample {
-                timestamp: Utc::now().timestamp_millis(),
-                core,
-                upstream_core: req.upstream_core_type,
-                config_gen_ms: 0,
+            record_start_err(
                 port_resolve_ms,
-                spawn_ms: spawn_timer.elapsed().as_millis() as u64,
-                total_ms: start_total_timer.elapsed().as_millis() as u64,
-                port_reassigned: port_res.reassigned,
-                success: false,
-                error: Some(e.to_string()),
-            });
+                spawn_timer.elapsed().as_millis() as u64,
+                port_res.reassigned,
+                &e.to_string(),
+            );
             return Err(ManagerError::Process(e));
         }
 
@@ -999,6 +1069,12 @@ impl CoreManager {
             Ok(j) => j,
             Err(e) => {
                 self.mark_crashed(Some(core), None, &e.to_string());
+                record_start_err(
+                    port_resolve_ms,
+                    spawn_timer.elapsed().as_millis() as u64,
+                    port_res.reassigned,
+                    &e.to_string(),
+                );
                 return Err(ManagerError::Process(e));
             }
         };
@@ -1022,6 +1098,12 @@ impl CoreManager {
                 Err(e) => {
                     let reason = format!("Failed to spawn upstream {}: {}", up_core, e);
                     self.mark_crashed(Some(up_core), None, &reason);
+                    record_start_err(
+                        port_resolve_ms,
+                        spawn_timer.elapsed().as_millis() as u64,
+                        port_res.reassigned,
+                        &reason,
+                    );
                     return Err(ManagerError::Io(e));
                 }
             };
@@ -1031,6 +1113,12 @@ impl CoreManager {
                     let _ = up_proc.kill().await;
                     job.terminate();
                     self.mark_crashed(Some(up_core), None, &e.to_string());
+                    record_start_err(
+                        port_resolve_ms,
+                        spawn_timer.elapsed().as_millis() as u64,
+                        port_res.reassigned,
+                        &e.to_string(),
+                    );
                     return Err(ManagerError::Process(e));
                 }
                 upstream_pid = Some(up_pid);
@@ -1047,6 +1135,12 @@ impl CoreManager {
                         early_exit.code()
                     );
                     self.mark_crashed(Some(up_core), early_exit.code(), &reason);
+                    record_start_err(
+                        port_resolve_ms,
+                        spawn_timer.elapsed().as_millis() as u64,
+                        port_res.reassigned,
+                        &reason,
+                    );
                     return Err(ManagerError::Process(ProcessError::SpawnFailed(
                         std::io::Error::other(reason),
                     )));
@@ -1093,6 +1187,12 @@ impl CoreManager {
                 job.terminate();
                 let reason = format!("Failed to spawn {}: {}", core, e);
                 self.mark_crashed(Some(core), None, &reason);
+                record_start_err(
+                    port_resolve_ms,
+                    spawn_timer.elapsed().as_millis() as u64,
+                    port_res.reassigned,
+                    &reason,
+                );
                 return Err(ManagerError::Io(e));
             }
         };
@@ -1106,6 +1206,12 @@ impl CoreManager {
                 }
                 job.terminate();
                 self.mark_crashed(Some(core), None, &e.to_string());
+                record_start_err(
+                    port_resolve_ms,
+                    spawn_timer.elapsed().as_millis() as u64,
+                    port_res.reassigned,
+                    &e.to_string(),
+                );
                 return Err(ManagerError::Process(e));
             }
         }
@@ -1129,18 +1235,12 @@ impl CoreManager {
                     early_exit.code()
                 );
                 self.mark_crashed(Some(core), early_exit.code(), &reason);
-                self.telemetry.record_core_start(CoreStartSample {
-                    timestamp: Utc::now().timestamp_millis(),
-                    core,
-                    upstream_core: upstream_core_out,
-                    config_gen_ms: 0,
+                record_start_err(
                     port_resolve_ms,
-                    spawn_ms: spawn_timer.elapsed().as_millis() as u64,
-                    total_ms: start_total_timer.elapsed().as_millis() as u64,
-                    port_reassigned: port_res.reassigned,
-                    success: false,
-                    error: Some(reason.clone()),
-                });
+                    spawn_timer.elapsed().as_millis() as u64,
+                    port_res.reassigned,
+                    &reason,
+                );
                 return Err(ManagerError::Process(ProcessError::SpawnFailed(
                     std::io::Error::other(reason),
                 )));
@@ -1157,6 +1257,12 @@ impl CoreManager {
                         up_exit.code()
                     );
                     self.mark_crashed(upstream_core_out, up_exit.code(), &reason);
+                    record_start_err(
+                        port_resolve_ms,
+                        spawn_timer.elapsed().as_millis() as u64,
+                        port_res.reassigned,
+                        &reason,
+                    );
                     return Err(ManagerError::Process(ProcessError::SpawnFailed(
                         std::io::Error::other(reason),
                     )));
@@ -1230,7 +1336,7 @@ impl CoreManager {
             timestamp: Utc::now().timestamp_millis(),
             core,
             upstream_core: upstream_core_out,
-            config_gen_ms: 0,
+            config_gen_ms: req.config_gen_ms,
             port_resolve_ms,
             spawn_ms,
             total_ms,
@@ -1445,6 +1551,7 @@ impl CoreManager {
                     }
                     drop(holder);
                     let reason = format!("Error polling core {} process: {}", core, e);
+                    self.telemetry.record_crash(core, None, &reason);
                     let _ = self.update_lifecycle(CoreLifecycleState::Crashed {
                         exit_code: None,
                         reason: reason.clone(),

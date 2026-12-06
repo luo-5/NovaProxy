@@ -122,16 +122,21 @@ struct GithubAsset {
     browser_download_url: String,
 }
 
-/// Builds a `reqwest::Client` optionally routed through the current local proxy
+/// Builds a `reqwest::Client` optionally routed through the current local proxy (B-10):
+/// splits connect/read timeouts so slow connections do not abort large binary downloads,
+/// and explicitly calls `.no_proxy()` when `proxy_url` is `None`.
 pub fn build_http_client(proxy_url: Option<&str>) -> Result<reqwest::Client, UpdaterError> {
     let mut builder = reqwest::Client::builder()
         .user_agent(concat!("NovaProxy-CoreUpdater/", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs(60));
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(60));
 
     if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
         let proxy = reqwest::Proxy::all(raw_proxy)
             .map_err(|e| UpdaterError::InvalidProxy(raw_proxy.to_string(), e.to_string()))?;
         builder = builder.proxy(proxy);
+    } else {
+        builder = builder.no_proxy();
     }
 
     Ok(builder.build()?)
@@ -946,7 +951,8 @@ impl CoreUpdater {
                 }
             };
 
-            let temp_dir = std::env::temp_dir().join("novaproxy_updater");
+            let temp_dir =
+                std::env::temp_dir().join(format!("novaproxy_updater_{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&temp_dir)?;
             let archive_path = temp_dir.join(&asset.name);
             std::fs::write(&archive_path, &download_bytes)?;
@@ -954,7 +960,7 @@ impl CoreUpdater {
             if let Some(expected_hex) = expected_archive_sha256 {
                 let actual_hex = compute_file_sha256(&archive_path)?;
                 if !actual_hex.eq_ignore_ascii_case(&expected_hex) {
-                    let _ = std::fs::remove_file(&archive_path);
+                    let _ = std::fs::remove_dir_all(&temp_dir);
                     return Err(UpdaterError::ChecksumMismatch {
                         expected: expected_hex,
                         actual: actual_hex,
@@ -969,7 +975,10 @@ impl CoreUpdater {
             };
             let candidate_path =
                 temp_dir.join(format!("{}.candidate{}", core.as_str(), ext_suffix));
-            extract_binary_from_archive(&archive_path, core, &candidate_path)?;
+            if let Err(err) = extract_binary_from_archive(&archive_path, core, &candidate_path) {
+                let _ = std::fs::remove_dir_all(&temp_dir);
+                return Err(err);
+            }
             ensure_executable(&candidate_path);
             let _ = std::fs::remove_file(&archive_path);
 
@@ -1002,13 +1011,23 @@ impl CoreUpdater {
         expected_sha256: Option<&str>,
     ) -> Result<CoreUpdateResult, UpdaterError> {
         let target_binary = self.cores_dir.join(core.binary_name());
-        let sha256 = apply_binary_update_with_rollback(
+        let apply_res = apply_binary_update_with_rollback(
             core,
             &target_binary,
             candidate_path,
             expected_sha256,
         )
-        .await?;
+        .await;
+        if let Some(parent) = candidate_path.parent() {
+            if parent
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("novaproxy_updater_"))
+            {
+                let _ = std::fs::remove_dir_all(parent);
+            }
+        }
+        let sha256 = apply_res?;
 
         let mut lock_map = self.read_lock_file();
         lock_map.insert(
@@ -1064,6 +1083,9 @@ fn extract_binary_from_archive(
             .map_err(|e| UpdaterError::Archive(e.to_string()))?;
         for entry_res in entries {
             let mut entry = entry_res.map_err(|e| UpdaterError::Archive(e.to_string()))?;
+            if !entry.header().entry_type().is_file() {
+                continue;
+            }
             let path = entry
                 .path()
                 .map_err(|e| UpdaterError::Archive(e.to_string()))?;

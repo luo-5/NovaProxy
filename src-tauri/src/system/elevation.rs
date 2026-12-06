@@ -9,9 +9,7 @@ use super::sysproxy::SystemError;
 use std::ffi::c_void;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
-#[cfg(target_os = "linux")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(target_os = "windows")]
 use std::ptr::{null, null_mut};
 
@@ -102,14 +100,15 @@ pub fn linux_has_cap_net_admin() -> bool {
     false
 }
 
-/// Returns true when the given binary exists and carries a `cap_net_admin` file capability.
+/// Returns true when the given binary exists and carries an effective `cap_net_admin` file capability.
 pub fn linux_binary_has_cap_net_admin(bin_path: &Path) -> bool {
     #[cfg(target_os = "linux")]
     {
         if !bin_path.is_file() {
             return false;
         }
-        // security.capability xattr (VFS cap v2/v3): le32 magic, then permitted[0] (bits 0-31).
+        // security.capability xattr (VFS cap v2/v3):
+        // magic_etc (le32) bit 0 is VFS_CAP_FLAGS_EFFECTIVE; permitted[0] is bytes 4..8 (CAP_NET_ADMIN = bit 12).
         if let Ok(c_path) = std::ffi::CString::new(bin_path.as_os_str().as_bytes()) {
             let name = std::ffi::CString::new("security.capability").unwrap_or_default();
             let mut buf = [0u8; 64];
@@ -123,15 +122,25 @@ pub fn linux_binary_has_cap_net_admin(bin_path: &Path) -> bool {
                 )
             };
             if n >= 12 {
+                let magic_etc = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+                let is_effective = (magic_etc & 0x0000_0001) != 0;
                 let permitted0 = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
-                return permitted0 & (1u32 << 12) != 0;
+                return is_effective && (permitted0 & (1u32 << 12) != 0);
             }
         }
-        std::process::Command::new("getcap")
-            .arg(bin_path)
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).contains("cap_net_admin"))
-            .unwrap_or(false)
+        for getcap_bin in ["getcap", "/sbin/getcap", "/usr/sbin/getcap"] {
+            if let Ok(o) = std::process::Command::new(getcap_bin)
+                .arg(bin_path)
+                .output()
+            {
+                if o.status.success() {
+                    let out = String::from_utf8_lossy(&o.stdout);
+                    return out.contains("cap_net_admin") && out.contains("=e")
+                        || (out.contains("cap_net_admin") && out.contains("eip"));
+                }
+            }
+        }
+        false
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -140,28 +149,23 @@ pub fn linux_binary_has_cap_net_admin(bin_path: &Path) -> bool {
     }
 }
 
-/// Grants file capabilities to existing sing-box / mihomo binaries via pkexec + setcap so
-/// normal desktop users can enable TUN without running the GUI as root.
-pub fn grant_linux_tun_capabilities(cores_dir: &Path) -> Result<(), SystemError> {
+/// Grants file capabilities to a specific list of core binaries in a single `pkexec` prompt,
+/// ensuring `/sbin:/usr/sbin` are in `PATH` because `pkexec` sanitizes `PATH` (B-09).
+pub fn grant_linux_tun_capabilities_for_binaries(binaries: &[PathBuf]) -> Result<(), SystemError> {
     #[cfg(target_os = "linux")]
     {
-        let bins: Vec<PathBuf> = ["sing-box", "mihomo"]
-            .iter()
-            .map(|n| cores_dir.join(n))
-            .filter(|p| p.is_file())
-            .collect();
-        if bins.is_empty() {
-            return Err(SystemError::General(format!(
-                "No sing-box or mihomo binary found in {}",
-                cores_dir.display()
-            )));
+        let existing: Vec<&PathBuf> = binaries.iter().filter(|p| p.is_file()).collect();
+        if existing.is_empty() {
+            return Err(SystemError::General(
+                "No writable sing-box or mihomo binary found to grant CAP_NET_ADMIN".into(),
+            ));
         }
         let status = std::process::Command::new("pkexec")
             .arg("sh")
             .arg("-c")
-            .arg("for f in \"$@\"; do setcap cap_net_admin,cap_net_raw,cap_net_bind_service=+eip \"$f\" || exit 1; done")
+            .arg("PATH=\"/sbin:/usr/sbin:/usr/local/sbin:$PATH\"; export PATH; for f in \"$@\"; do setcap cap_net_admin,cap_net_raw,cap_net_bind_service=+eip \"$f\" || exit 1; done")
             .arg("--")
-            .args(&bins)
+            .args(&existing)
             .status()?;
         if !status.success() {
             return Err(SystemError::General(
@@ -172,11 +176,28 @@ pub fn grant_linux_tun_capabilities(cores_dir: &Path) -> Result<(), SystemError>
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = cores_dir;
+        let _ = binaries;
         Err(SystemError::General(
             "Linux capability grant is not applicable on this OS".into(),
         ))
     }
+}
+
+/// Grants file capabilities to existing sing-box / mihomo binaries via pkexec + setcap so
+/// normal desktop users can enable TUN without running the GUI as root.
+pub fn grant_linux_tun_capabilities(cores_dir: &Path) -> Result<(), SystemError> {
+    let bins: Vec<PathBuf> = ["sing-box", "mihomo"]
+        .iter()
+        .map(|n| cores_dir.join(n))
+        .filter(|p| p.is_file())
+        .collect();
+    if bins.is_empty() {
+        return Err(SystemError::General(format!(
+            "No sing-box or mihomo binary found in {}",
+            cores_dir.display()
+        )));
+    }
+    grant_linux_tun_capabilities_for_binaries(&bins)
 }
 
 /// Whether the host can create TUN devices (root/admin, or on Linux file caps on core binaries).
@@ -339,7 +360,18 @@ pub fn relaunch_as_admin(args: &[&str]) -> Result<(), SystemError> {
         }
         cmd.arg(exe);
         cmd.args(args);
-        cmd.spawn()?;
+        let mut child = cmd.spawn()?;
+        // Wait briefly to catch immediate pkexec cancellation/error (exit codes 126/127)
+        // before telling caller to exit the current non-elevated instance (B-09).
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        if let Ok(Some(exit)) = child.try_wait() {
+            if !exit.success() {
+                return Err(SystemError::General(format!(
+                    "pkexec authorization cancelled or failed (exit: {:?})",
+                    exit.code()
+                )));
+            }
+        }
         Ok(())
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]

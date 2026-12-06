@@ -45,6 +45,14 @@ struct NativeLibDirResponse {
     path: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+struct PendingDeepLinksResponse {
+    #[serde(default)]
+    urls: Vec<String>,
+}
+
 pub struct AndroidVpn<R: Runtime> {
     #[allow(dead_code)]
     app: AppHandle<R>,
@@ -124,6 +132,21 @@ impl<R: Runtime> AndroidVpn<R> {
         #[cfg(not(target_os = "android"))]
         {
             Ok(None)
+        }
+    }
+
+    pub fn take_pending_deep_links(&self) -> Result<Vec<String>, String> {
+        #[cfg(target_os = "android")]
+        {
+            let res: PendingDeepLinksResponse = self
+                .handle
+                .run_mobile_plugin("takePendingDeepLinks", serde_json::json!({}))
+                .map_err(|e| e.to_string())?;
+            Ok(res.urls)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Ok(Vec::new())
         }
     }
 }

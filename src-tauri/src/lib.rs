@@ -142,6 +142,27 @@ pub(crate) fn reacquire_single_instance_lock(app: &AppHandle) {
 }
 
 static PANIC_SYSPROXY: OnceLock<SystemProxyManager> = OnceLock::new();
+static PENDING_DEEP_LINKS: OnceLock<parking_lot::Mutex<Vec<String>>> = OnceLock::new();
+
+fn pending_deep_links_queue() -> &'static parking_lot::Mutex<Vec<String>> {
+    PENDING_DEEP_LINKS.get_or_init(|| parking_lot::Mutex::new(Vec::new()))
+}
+
+pub(crate) fn queue_pending_deep_link(uri: String) {
+    let trimmed = uri.trim().to_string();
+    if trimmed.is_empty() {
+        return;
+    }
+    let mut q = pending_deep_links_queue().lock();
+    if !q.contains(&trimmed) {
+        q.push(trimmed);
+    }
+}
+
+pub(crate) fn drain_pending_deep_links() -> Vec<String> {
+    let mut q = pending_deep_links_queue().lock();
+    std::mem::take(&mut *q)
+}
 
 fn install_sysproxy_panic_hook(sysproxy: SystemProxyManager) {
     let _ = PANIC_SYSPROXY.set(sysproxy);
@@ -168,7 +189,11 @@ fn focus_main_window(app: &AppHandle) {
 fn handle_incoming_deep_link(app: &AppHandle, uri: Option<String>) {
     focus_main_window(app);
     if let Some(raw_uri) = uri {
-        let state = app.state::<AppState>();
+        let Some(state) = app.try_state::<AppState>() else {
+            // B-08: AppState/DB not yet managed (warm startup race); buffer for frontend drain
+            queue_pending_deep_link(raw_uri);
+            return;
+        };
         match enqueue_deep_link_subscription(&state.db, &raw_uri) {
             Ok(Some(sub)) => {
                 let _ = app.emit("app://deep-link", &sub);
@@ -248,34 +273,49 @@ const APP_DATA_DIR_NAME: &str = if cfg!(novaproxy_debug_diagnostics) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let desktop_data_dir = dirs::data_local_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join(APP_DATA_DIR_NAME);
-
+    let (
+        desktop_data_dir,
+        initial_deep_link,
+        is_elevated_relaunch,
+        enable_tun_flag,
+        auto_connect_flag,
+        start_minimized_flag,
+    ) = {
+        let args: Vec<String> = std::env::args().collect();
+        // B-09: Respect --data-dir <path> passed during pkexec/osascript elevated relaunch
+        // so root process never switches to /root and loses user's database.
+        let cli_data_dir = args
+            .windows(2)
+            .find_map(|w| (w[0] == "--data-dir").then(|| PathBuf::from(&w[1])));
+        let data_dir = cli_data_dir.unwrap_or_else(|| {
+            dirs::data_local_dir()
+                .unwrap_or_else(std::env::temp_dir)
+                .join(APP_DATA_DIR_NAME)
+        });
+        (
+            data_dir,
+            extract_deep_link_from_args(&args),
+            has_cli_flag(&args, "--elevated-relaunch"),
+            has_cli_flag(&args, "--enable-tun"),
+            has_cli_flag(&args, "--auto-connect"),
+            has_cli_flag(&args, "--minimized"),
+        )
+    };
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Err(err) = std::fs::create_dir_all(&desktop_data_dir) {
         eprintln!("Failed to create app data directory: {}", err);
         return;
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let (initial_deep_link, is_elevated_relaunch, enable_tun_flag, auto_connect_flag) = {
-        let args: Vec<String> = std::env::args().collect();
-        (
-            extract_deep_link_from_args(&args),
-            has_cli_flag(&args, "--elevated-relaunch"),
-            has_cli_flag(&args, "--enable-tun"),
-            has_cli_flag(&args, "--auto-connect"),
-        )
-    };
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    let (initial_deep_link, is_elevated_relaunch, enable_tun_flag, auto_connect_flag): (
-        Option<String>,
-        bool,
-        bool,
-        bool,
-    ) = (None, false, false, false);
-    let _ = is_elevated_relaunch;
+    let (
+        initial_deep_link,
+        is_elevated_relaunch,
+        enable_tun_flag,
+        auto_connect_flag,
+        start_minimized_flag,
+    ): (Option<String>, bool, bool, bool, bool) = (None, false, false, false, false);
+    let _ = (is_elevated_relaunch, start_minimized_flag);
 
     let deferred_app_handle: Arc<OnceLock<AppHandle>> = Arc::new(OnceLock::new());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -289,6 +329,8 @@ pub fn run() {
         move |incoming_uri| {
             if let Some(app) = callback_handle.get() {
                 handle_incoming_deep_link(app, incoming_uri);
+            } else if let Some(uri) = incoming_uri {
+                queue_pending_deep_link(uri);
             }
         },
     ) {
@@ -410,7 +452,24 @@ pub fn run() {
                 tracing::error!(error = %err, "Failed to start network change listener");
             }
 
-            let health_monitor = Arc::new(HealthMonitor::new(db.clone(), core_manager.clone()));
+            let failover_app = app.handle().clone();
+            let health_monitor = Arc::new(
+                HealthMonitor::new(db.clone(), core_manager.clone()).with_failover_callback(
+                    move |event, restarted_status| {
+                        let _ = failover_app.emit("core://failover", event);
+                        if let Some(status) = restarted_status {
+                            if let Some(state) = failover_app.try_state::<AppState>() {
+                                commands::sync_sysproxy_after_start(&state, status);
+                                let _ = commands::sync_android_vpn_after_start(
+                                    &failover_app,
+                                    &state,
+                                    status,
+                                );
+                            }
+                        }
+                    },
+                ),
+            );
             tauri::async_runtime::spawn(health_monitor.clone().run_loop());
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -450,9 +509,12 @@ pub fn run() {
                         }
                         "toggle" => {
                             if let Some(win) = app.get_webview_window("main") {
-                                if win.is_visible().unwrap_or(false) {
+                                let visible_and_unminimized = win.is_visible().unwrap_or(false)
+                                    && !win.is_minimized().unwrap_or(false);
+                                if visible_and_unminimized {
                                     let _ = win.hide();
                                 } else {
+                                    let _ = win.unminimize();
                                     let _ = win.show();
                                     let _ = win.set_focus();
                                 }
@@ -469,9 +531,12 @@ pub fn run() {
                         {
                             let app = tray.app_handle();
                             if let Some(win) = app.get_webview_window("main") {
-                                if win.is_visible().unwrap_or(false) {
+                                let visible_and_unminimized = win.is_visible().unwrap_or(false)
+                                    && !win.is_minimized().unwrap_or(false);
+                                if visible_and_unminimized {
                                     let _ = win.hide();
                                 } else {
+                                    let _ = win.unminimize();
                                     let _ = win.show();
                                     let _ = win.set_focus();
                                 }
@@ -479,6 +544,13 @@ pub fn run() {
                         }
                     })
                     .build(app)?;
+            }
+
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if start_minimized_flag {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
             }
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -521,11 +593,8 @@ pub fn run() {
             }
 
             if let Some(uri) = initial_link_setup {
-                let app_handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                    handle_incoming_deep_link(&app_handle, Some(uri));
-                });
+                // B-08: Buffer cold-start deep link so the frontend can reliably drain it once mounted
+                queue_pending_deep_link(uri);
             }
 
             tracing::info!(
@@ -588,6 +657,7 @@ pub fn run() {
             commands::get_autostart_status,
             commands::set_autostart_status,
             commands::handle_deep_link_url,
+            commands::take_pending_deep_links,
             commands::get_app_settings,
             commands::save_app_settings,
             commands::test_node_latency,

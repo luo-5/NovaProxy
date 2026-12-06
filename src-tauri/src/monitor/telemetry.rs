@@ -124,7 +124,7 @@ pub struct TelemetrySummary {
     pub insights: Vec<OptimizationInsight>,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct ProtoAccum {
     total: u64,
     successes: u64,
@@ -134,7 +134,8 @@ struct ProtoAccum {
     last_error: Option<String>,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct TelemetryInner {
     total_core_starts: u64,
     port_reassigned_count: u64,
@@ -153,6 +154,7 @@ struct TelemetryInner {
 #[derive(Clone, Default)]
 pub struct TelemetryTracker {
     inner: Arc<RwLock<TelemetryInner>>,
+    storage_path: Arc<RwLock<Option<std::path::PathBuf>>>,
 }
 
 impl TelemetryTracker {
@@ -160,16 +162,70 @@ impl TelemetryTracker {
         Self::default()
     }
 
+    /// Attaches a persistent JSON file to restore previous session metrics across restarts/elevations.
+    pub fn attach_storage_file(&self, path: std::path::PathBuf) {
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            if let Ok(loaded) = serde_json::from_str::<TelemetryInner>(&raw) {
+                let mut g = self.inner.write();
+                g.total_core_starts = g.total_core_starts.saturating_add(loaded.total_core_starts);
+                g.port_reassigned_count = g
+                    .port_reassigned_count
+                    .saturating_add(loaded.port_reassigned_count);
+                g.failover_count = g.failover_count.saturating_add(loaded.failover_count);
+                g.crash_count = g.crash_count.saturating_add(loaded.crash_count);
+                g.network_change_count = g
+                    .network_change_count
+                    .saturating_add(loaded.network_change_count);
+                g.subscription_refresh_count = g
+                    .subscription_refresh_count
+                    .saturating_add(loaded.subscription_refresh_count);
+                g.subscription_fail_count = g
+                    .subscription_fail_count
+                    .saturating_add(loaded.subscription_fail_count);
+                if g.starts.is_empty() {
+                    g.starts = loaded.starts;
+                }
+                if g.crashes.is_empty() {
+                    g.crashes = loaded.crashes;
+                }
+                if g.frontend_errors.is_empty() {
+                    g.frontend_errors = loaded.frontend_errors;
+                }
+                if g.latency_stats.is_empty() {
+                    g.latency_stats = loaded.latency_stats;
+                }
+            }
+        }
+        *self.storage_path.write() = Some(path);
+    }
+
+    /// Persists current telemetry counters atomically to the attached storage file (if configured).
+    pub fn persist_snapshot(&self) {
+        let Some(path) = self.storage_path.read().clone() else {
+            return;
+        };
+        let payload = {
+            let g = self.inner.read();
+            serde_json::to_vec(&*g).ok()
+        };
+        if let Some(bytes) = payload {
+            let _ = crate::storage::atomic::atomic_write_file(&path, &bytes);
+        }
+    }
+
     pub fn record_core_start(&self, sample: CoreStartSample) {
-        let mut g = self.inner.write();
-        g.total_core_starts += 1;
-        if sample.port_reassigned {
-            g.port_reassigned_count += 1;
+        {
+            let mut g = self.inner.write();
+            g.total_core_starts += 1;
+            if sample.port_reassigned {
+                g.port_reassigned_count += 1;
+            }
+            if g.starts.len() >= MAX_START_SAMPLES {
+                g.starts.pop_front();
+            }
+            g.starts.push_back(sample);
         }
-        if g.starts.len() >= MAX_START_SAMPLES {
-            g.starts.pop_front();
-        }
-        g.starts.push_back(sample);
+        self.persist_snapshot();
     }
 
     pub fn record_latency_probe(
@@ -199,36 +255,48 @@ impl TelemetryTracker {
     }
 
     pub fn record_failover(&self) {
-        let mut g = self.inner.write();
-        g.failover_count += 1;
-        let _ = MAX_FAILOVER_SAMPLES;
+        {
+            let mut g = self.inner.write();
+            g.failover_count += 1;
+            let _ = MAX_FAILOVER_SAMPLES;
+        }
+        self.persist_snapshot();
     }
 
     pub fn record_crash(&self, core: CoreType, exit_code: Option<i32>, reason: &str) {
-        let mut g = self.inner.write();
-        g.crash_count += 1;
-        if g.crashes.len() >= MAX_CRASH_SAMPLES {
-            g.crashes.pop_front();
+        {
+            let mut g = self.inner.write();
+            g.crash_count += 1;
+            if g.crashes.len() >= MAX_CRASH_SAMPLES {
+                g.crashes.pop_front();
+            }
+            g.crashes.push_back(CrashSample {
+                timestamp: Utc::now().timestamp_millis(),
+                core,
+                exit_code,
+                reason: crate::monitor::logs::sanitize_log_message(reason),
+            });
         }
-        g.crashes.push_back(CrashSample {
-            timestamp: Utc::now().timestamp_millis(),
-            core,
-            exit_code,
-            reason: crate::monitor::logs::sanitize_log_message(reason),
-        });
+        self.persist_snapshot();
     }
 
     pub fn record_network_change(&self) {
-        let mut g = self.inner.write();
-        g.network_change_count += 1;
+        {
+            let mut g = self.inner.write();
+            g.network_change_count += 1;
+        }
+        self.persist_snapshot();
     }
 
     pub fn record_subscription_refresh(&self, success: bool) {
-        let mut g = self.inner.write();
-        g.subscription_refresh_count += 1;
-        if !success {
-            g.subscription_fail_count += 1;
+        {
+            let mut g = self.inner.write();
+            g.subscription_refresh_count += 1;
+            if !success {
+                g.subscription_fail_count += 1;
+            }
         }
+        self.persist_snapshot();
     }
 
     pub fn record_frontend_error(
@@ -237,16 +305,19 @@ impl TelemetryTracker {
         component: impl Into<String>,
         message: impl Into<String>,
     ) {
-        let mut g = self.inner.write();
-        if g.frontend_errors.len() >= MAX_FRONTEND_ERRORS {
-            g.frontend_errors.pop_front();
+        {
+            let mut g = self.inner.write();
+            if g.frontend_errors.len() >= MAX_FRONTEND_ERRORS {
+                g.frontend_errors.pop_front();
+            }
+            g.frontend_errors.push_back(FrontendErrorSample {
+                timestamp: Utc::now().timestamp_millis(),
+                level,
+                component: component.into(),
+                message: crate::monitor::logs::sanitize_log_message(&message.into()),
+            });
         }
-        g.frontend_errors.push_back(FrontendErrorSample {
-            timestamp: Utc::now().timestamp_millis(),
-            level,
-            component: component.into(),
-            message: crate::monitor::logs::sanitize_log_message(&message.into()),
-        });
+        self.persist_snapshot();
     }
 
     pub fn summarize(&self, log_dir: Option<&Path>) -> TelemetrySummary {

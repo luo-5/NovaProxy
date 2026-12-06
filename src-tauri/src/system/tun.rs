@@ -274,14 +274,23 @@ pub fn check_wintun_status_with_dirs(
     {
         let tun_dev = Path::new("/dev/net/tun");
         let wintun_present = tun_dev.exists();
-        let has_cap_in_dir = |dir: &Path| {
-            linux_binary_has_cap_net_admin(&dir.join("sing-box"))
-                || linux_binary_has_cap_net_admin(&dir.join("mihomo"))
+        // B-09: Resolve the actual effective binary for each TUN-capable core (override takes precedence over bundled)
+        // so an updated binary whose xattr was cleared is NOT falsely reported as ready due to an old bundled binary.
+        let effective_bin = |name: &str| -> PathBuf {
+            if let Some(ov) = override_cores_dir {
+                let candidate = ov.join(name);
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+            bundled_cores_dir.join(name)
         };
+        let effective_singbox = effective_bin("sing-box");
+        let effective_mihomo = effective_bin("mihomo");
         let can_privilege = elevated
             || service_state == ServiceState::Running
-            || override_cores_dir.is_some_and(has_cap_in_dir)
-            || has_cap_in_dir(bundled_cores_dir);
+            || linux_binary_has_cap_net_admin(&effective_singbox)
+            || linux_binary_has_cap_net_admin(&effective_mihomo);
         let ready = wintun_present && can_privilege;
         let message = if !wintun_present {
             "/dev/net/tun kernel device not found (modprobe tun)".to_string()

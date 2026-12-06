@@ -216,3 +216,276 @@ fn test_network_listener_thread_lifecycle() {
     let _ = handle.join();
     assert!(!listener.is_running());
 }
+
+#[tokio::test]
+async fn test_wave3_db_ports_deeplink_telemetry_health_and_hot_switch() {
+    use novaproxy_lib::core::{
+        resolve_and_patch_core_ports_with_reserved, try_hot_switch_for_core,
+    };
+    use novaproxy_lib::model::{
+        CoreType, GroupType, NodeGroup, ProtocolConfig, ProtocolType, ProxyNode, RoutingMode,
+        ShadowsocksConfig, Subscription, WireGuardConfig,
+    };
+    use novaproxy_lib::monitor::latency::is_udp_only_node;
+    use novaproxy_lib::monitor::TelemetryTracker;
+    use novaproxy_lib::system::parse_deep_link;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // 1. A-06: LIKE wildcard escape, delete_node cleans groups.node_ids_json, batch latency + pruning
+    let db = Database::open_in_memory().unwrap();
+    let sub_a = Subscription {
+        id: "sub_a".to_string(),
+        name: "Sub A".to_string(),
+        url: "https://a.example.invalid/sub".to_string(),
+        enabled: true,
+        user_agent: None,
+        update_interval_mins: None,
+        use_proxy: false,
+        updated_at: None,
+        upload: None,
+        download: None,
+        total: None,
+        expire: None,
+        home_url: None,
+        sort_order: 0,
+    };
+    let sub_b = Subscription {
+        id: "subXa".to_string(),
+        name: "Sub XA".to_string(),
+        url: "https://xa.example.invalid/sub".to_string(),
+        enabled: true,
+        user_agent: None,
+        update_interval_mins: None,
+        use_proxy: false,
+        updated_at: None,
+        upload: None,
+        download: None,
+        total: None,
+        expire: None,
+        home_url: None,
+        sort_order: 1,
+    };
+    db.upsert_subscription(&sub_a).unwrap();
+    db.upsert_subscription(&sub_b).unwrap();
+
+    let make_ss = |id: &str, name: &str, sub: Option<&str>| ProxyNode {
+        id: id.to_string(),
+        name: name.to_string(),
+        server: "198.51.100.1".to_string(),
+        port: 8388,
+        protocol: ProtocolType::Shadowsocks,
+        tls: None,
+        transport: None,
+        settings: ProtocolConfig::Shadowsocks(ShadowsocksConfig {
+            method: "aes-128-gcm".to_string(),
+            password: format!("pw-{id}"),
+            plugin: None,
+            plugin_opts: None,
+            uot: None,
+        }),
+        subscription_id: sub.map(str::to_string),
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 0,
+        multiplex: None,
+    };
+    let n1 = make_ss("n1", "N1", Some("sub_a"));
+    let n2 = make_ss("n2", "N2", Some("subXa"));
+    db.sync_subscription_nodes("sub_a", vec![n1.clone()])
+        .unwrap();
+    db.sync_subscription_nodes("subXa", vec![n2.clone()])
+        .unwrap();
+
+    // Non-interleaving sort_order across subscriptions
+    let listed = db.list_nodes().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(listed[1].sort_order > listed[0].sort_order);
+
+    // Group with `_` wildcard in sub id must NOT delete `subXa` group
+    db.upsert_group(&NodeGroup {
+        id: "sub:sub_a:g1".to_string(),
+        name: "G1".to_string(),
+        group_type: GroupType::Selector,
+        node_ids: vec!["n1".to_string(), "n2".to_string()],
+        test_url: None,
+        interval_secs: None,
+        sort_order: 0,
+    })
+    .unwrap();
+    db.upsert_group(&NodeGroup {
+        id: "sub:subXa:g2".to_string(),
+        name: "G2".to_string(),
+        group_type: GroupType::Selector,
+        node_ids: vec!["n2".to_string()],
+        test_url: None,
+        interval_secs: None,
+        sort_order: 1,
+    })
+    .unwrap();
+    db.delete_subscription("sub_a").unwrap();
+    let remaining_groups = db.list_groups().unwrap();
+    assert_eq!(remaining_groups.len(), 1);
+    assert_eq!(remaining_groups[0].id, "sub:subXa:g2");
+
+    // delete_node removes node id from groups.node_ids_json
+    db.delete_node("n2").unwrap();
+    let after_del_groups = db.list_groups().unwrap();
+    assert!(after_del_groups[0].node_ids.is_empty());
+
+    // Batch latency write + pruning
+    let n3 = make_ss("n3", "N3", None);
+    db.upsert_node(&n3).unwrap();
+    let batch: Vec<(String, Option<i64>, String, Option<String>)> = (0..10)
+        .map(|i| ("n3".to_string(), Some(20 + i), "tcp".to_string(), None))
+        .collect();
+    db.record_latencies_batch(&batch).unwrap();
+    assert_eq!(db.get_latency_history("n3", 50).unwrap().len(), 10);
+    db.prune_latency_history(3).unwrap();
+    assert_eq!(db.get_latency_history("n3", 50).unwrap().len(), 3);
+
+    // 2. B-08: parse_deep_link rejects file:// and preserves unencoded '&' parameters inside url=
+    assert!(parse_deep_link("novaproxy://install-config?url=file:///etc/passwd").is_none());
+    let unencoded = parse_deep_link(
+        "clash://install-config?url=https://sub.example.invalid/api?token=abc&flag=clash&name=MyAirport",
+    )
+    .expect("parse unencoded deep link");
+    assert_eq!(
+        unencoded.subscription_url,
+        "https://sub.example.invalid/api?token=abc&flag=clash"
+    );
+    assert_eq!(unencoded.name.as_deref(), Some("MyAirport"));
+
+    // 3. B-11: reserved_ports & clash_api collision avoidance
+    let sb_raw = serde_json::json!({
+        "inbounds": [
+            { "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 39810 },
+            { "type": "http", "tag": "http-in", "listen": "127.0.0.1", "listen_port": 39811 }
+        ],
+        "experimental": {
+            "clash_api": { "external_controller": "127.0.0.1:39811" }
+        }
+    })
+    .to_string();
+    let res = resolve_and_patch_core_ports_with_reserved(
+        CoreType::SingBox,
+        &sb_raw,
+        39810,
+        false,
+        true,
+        &[39810],
+    )
+    .expect("resolve with reserved");
+    assert_ne!(res.actual_port, 39810);
+    let patched: serde_json::Value = serde_json::from_str(&res.config_content).unwrap();
+    let http_p = patched["inbounds"][1]["listen_port"].as_u64().unwrap() as u16;
+    let api_ctrl = patched["experimental"]["clash_api"]["external_controller"]
+        .as_str()
+        .unwrap();
+    let api_p: u16 = api_ctrl.rsplit_once(':').unwrap().1.parse().unwrap();
+    assert_ne!(http_p, res.actual_port);
+    assert_ne!(api_p, http_p);
+    assert_ne!(api_p, res.actual_port);
+
+    // 4. F-06: Telemetry persistence across restart
+    let temp_dir =
+        std::env::temp_dir().join(format!("novaproxy_wave3_tel_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let tel_path = temp_dir.join("telemetry.json");
+    {
+        let t1 = TelemetryTracker::new();
+        t1.attach_storage_file(tel_path.clone());
+        t1.record_crash(CoreType::SingBox, Some(1), "boom");
+        t1.record_failover();
+    }
+    {
+        let t2 = TelemetryTracker::new();
+        t2.attach_storage_file(tel_path.clone());
+        let summary = t2.summarize(None);
+        assert_eq!(summary.crash_count, 1);
+        assert_eq!(summary.failover_count, 1);
+    }
+    let _ = std::fs::remove_dir_all(&temp_dir);
+
+    // 5. F-05: UDP-only protocol detection
+    let wg_node = ProxyNode {
+        id: "wg1".to_string(),
+        name: "WG1".to_string(),
+        server: "198.51.100.2".to_string(),
+        port: 51820,
+        protocol: ProtocolType::WireGuard,
+        tls: None,
+        transport: None,
+        settings: ProtocolConfig::WireGuard(WireGuardConfig {
+            private_key: "a".to_string(),
+            public_key: "b".to_string(),
+            preshared_key: None,
+            local_address: vec!["10.0.0.2/32".to_string()],
+            reserved: None,
+            mtu: None,
+            workers: None,
+            persistent_keepalive: None,
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 0,
+        multiplex: None,
+    };
+    assert!(is_udp_only_node(&wg_node));
+    assert!(!is_udp_only_node(&n3));
+
+    // 6. D-14: Mihomo Global mode hot-switch targets `GLOBAL` group (not stopping at `PROXY`)
+    let mock_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_port = mock_listener.local_addr().unwrap().port();
+    let hit_paths = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let hit_clone = hit_paths.clone();
+    let srv_task = tokio::spawn(async move {
+        for _ in 0..2 {
+            if let Ok((mut sock, _)) = mock_listener.accept().await {
+                let mut buf = [0u8; 2048];
+                if let Ok(n) = sock.read(&mut buf).await {
+                    let req_line = String::from_utf8_lossy(&buf[..n])
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
+                    hit_clone.lock().push(req_line);
+                }
+                let _ = sock
+                    .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                    .await;
+            }
+        }
+    });
+    try_hot_switch_for_core(
+        CoreType::Mihomo,
+        RoutingMode::Global,
+        mock_port,
+        Some("sec"),
+        &["NodeA"],
+    )
+    .await
+    .expect("mihomo global hot switch must succeed");
+    let _ = tokio::time::timeout(Duration::from_secs(1), srv_task).await;
+    let paths = hit_paths.lock().clone();
+    assert!(
+        paths.iter().any(|p| p.contains("PUT /proxies/GLOBAL")),
+        "expected PUT /proxies/GLOBAL, got {paths:?}"
+    );
+
+    // 7. F-03: HealthMonitor skips Direct mode without triggering failover
+    let mut direct_settings = db.get_app_settings().unwrap();
+    direct_settings.routing_mode = RoutingMode::Direct;
+    direct_settings.active_node_id = Some("n3".to_string());
+    db.save_app_settings(&direct_settings).unwrap();
+    let cm = CoreManager::new(std::env::temp_dir(), std::env::temp_dir());
+    let hm = HealthMonitor::new(db.clone(), cm);
+    let check = hm.check_once().await.unwrap();
+    assert!(check.success);
+    assert_eq!(check.node_name, "DIRECT");
+}

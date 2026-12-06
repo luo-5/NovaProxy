@@ -3,6 +3,7 @@ package com.novaproxy.androidvpn
 import android.app.Activity
 import android.content.Intent
 import android.net.VpnService
+import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import androidx.core.content.ContextCompat
 import app.tauri.annotation.ActivityCallback
@@ -10,8 +11,10 @@ import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.util.concurrent.TimeUnit
 
 @InvokeArg
 class StartVpnArgs {
@@ -25,6 +28,52 @@ class StartVpnArgs {
 
 @TauriPlugin
 class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
+
+    private val pendingLinksLock = Any()
+    private val pendingDeepLinks = mutableListOf<String>()
+
+    private fun isSupportedDeepLink(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val lower = url.trim().lowercase()
+        return lower.startsWith("novaproxy://") || lower.startsWith("clash://")
+    }
+
+    private fun enqueueDeepLink(url: String) {
+        val trimmed = url.trim()
+        synchronized(pendingLinksLock) {
+            if (!pendingDeepLinks.contains(trimmed)) {
+                pendingDeepLinks.add(trimmed)
+            }
+        }
+    }
+
+    override fun load(webView: WebView) {
+        super.load(webView)
+        // C-04: Propagate OS VPN revocation or unexpected tunnel exit back to frontend/Rust
+        NovaProxyVpnService.onVpnStateLost = { reason ->
+            trigger("vpn-revoked", JSObject().put("reason", reason))
+        }
+        // C-05: Capture cold-start deep-link intent so frontend can drain it reliably once mounted
+        val coldUrl = activity.intent?.dataString
+        if (isSupportedDeepLink(coldUrl) && coldUrl != null) {
+            enqueueDeepLink(coldUrl)
+            trigger("deep-link", JSObject().put("url", coldUrl))
+        }
+    }
+
+    @Command
+    fun takePendingDeepLinks(invoke: Invoke) {
+        val drained = synchronized(pendingLinksLock) {
+            val copy = pendingDeepLinks.toList()
+            pendingDeepLinks.clear()
+            copy
+        }
+        val arr = JSArray()
+        for (url in drained) {
+            arr.put(url)
+        }
+        invoke.resolve(JSObject().put("urls", arr))
+    }
 
     @Command
     fun prepareVpn(invoke: Invoke) {
@@ -51,6 +100,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                 return
             }
 
+            val latch = NovaProxyVpnService.prepareStartLatch()
             val svcIntent = Intent(activity, NovaProxyVpnService::class.java).apply {
                 action = NovaProxyVpnService.ACTION_START
                 putExtra(NovaProxyVpnService.EXTRA_MIXED_PORT, args.mixedPort)
@@ -62,7 +112,22 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             }
 
             ContextCompat.startForegroundService(activity, svcIntent)
-            invoke.resolve(JSObject().put("started", true))
+            // C-04: Wait on a background thread for VpnService.Builder.establish() result
+            Thread({
+                try {
+                    val completed = latch.await(3, TimeUnit.SECONDS)
+                    val err = NovaProxyVpnService.consumeStartError()
+                    if (err != null) {
+                        invoke.reject(err)
+                    } else if (!completed && !NovaProxyVpnService.isRunningFlag.get()) {
+                        invoke.reject("Timed out waiting for Android VpnService to establish tunnel")
+                    } else {
+                        invoke.resolve(JSObject().put("started", true))
+                    }
+                } catch (ex: Exception) {
+                    invoke.reject("Interrupted while waiting for VpnService startup: ${ex.message}")
+                }
+            }, "novaproxy-vpn-start-wait").start()
         } catch (ex: Exception) {
             invoke.reject("Failed to start VpnService: ${ex.message}")
         }
@@ -71,10 +136,14 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun stopVpn(invoke: Invoke) {
         try {
-            val svcIntent = Intent(activity, NovaProxyVpnService::class.java).apply {
-                action = NovaProxyVpnService.ACTION_STOP
+            // C-04: Stop active service instance directly without calling startService() in background
+            val stoppedDirect = NovaProxyVpnService.stopActiveInstance()
+            if (!stoppedDirect && NovaProxyVpnService.isRunningFlag.get()) {
+                val svcIntent = Intent(activity, NovaProxyVpnService::class.java).apply {
+                    action = NovaProxyVpnService.ACTION_STOP
+                }
+                activity.stopService(svcIntent)
             }
-            activity.startService(svcIntent)
             invoke.resolve(JSObject().put("stopped", true))
         } catch (ex: Exception) {
             invoke.reject("Failed to stop VpnService: ${ex.message}")
@@ -106,8 +175,8 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val url = intent.dataString ?: return
-        val lower = url.lowercase()
-        if (lower.startsWith("novaproxy://") || lower.startsWith("clash://")) {
+        if (isSupportedDeepLink(url)) {
+            enqueueDeepLink(url)
             trigger("deep-link", JSObject().put("url", url))
         }
     }

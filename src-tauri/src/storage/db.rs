@@ -49,6 +49,20 @@ const MIGRATIONS: &[Migration] = &[
 ];
 
 /// Thread-safe SQLite storage manager
+fn escape_like_pattern(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
@@ -284,10 +298,16 @@ impl Database {
     }
 
     pub fn delete_subscription(&self, id: &str) -> StorageResult<bool> {
-        let conn = self.conn.lock();
-        let group_prefix = format!("sub:{id}:%");
-        conn.execute("DELETE FROM groups WHERE id LIKE ?1", params![group_prefix])?;
-        let affected = conn.execute("DELETE FROM subscriptions WHERE id = ?1", params![id])?;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let escaped_id = escape_like_pattern(id);
+        let group_prefix = format!("sub:{escaped_id}:%");
+        tx.execute(
+            "DELETE FROM groups WHERE id LIKE ?1 ESCAPE '\\'",
+            params![group_prefix],
+        )?;
+        let affected = tx.execute("DELETE FROM subscriptions WHERE id = ?1", params![id])?;
+        tx.commit()?;
         Ok(affected > 0)
     }
 
@@ -428,8 +448,12 @@ impl Database {
             let mut conn = self.conn.lock();
             let tx = conn.transaction()?;
             if let Some(sub_id) = subscription_id {
-                let group_prefix = format!("sub:{sub_id}:%");
-                tx.execute("DELETE FROM groups WHERE id LIKE ?1", params![group_prefix])?;
+                let escaped_id = escape_like_pattern(sub_id);
+                let group_prefix = format!("sub:{escaped_id}:%");
+                tx.execute(
+                    "DELETE FROM groups WHERE id LIKE ?1 ESCAPE '\\'",
+                    params![group_prefix],
+                )?;
             }
             for grp in &synced {
                 let node_ids_json = serde_json::to_string(&grp.node_ids)?;
@@ -614,8 +638,34 @@ impl Database {
     }
 
     pub fn delete_node(&self, id: &str) -> StorageResult<bool> {
-        let conn = self.conn.lock();
-        let affected = conn.execute("DELETE FROM nodes WHERE id = ?1", params![id])?;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let affected = tx.execute("DELETE FROM nodes WHERE id = ?1", params![id])?;
+        if affected > 0 {
+            let group_rows: Vec<(String, String)> = {
+                let mut stmt = tx.prepare("SELECT id, node_ids_json FROM groups")?;
+                let iter = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                let mut rows = Vec::new();
+                for r in iter {
+                    rows.push(r?);
+                }
+                rows
+            };
+            for (gid, json_str) in group_rows {
+                if let Ok(mut ids) = serde_json::from_str::<Vec<String>>(&json_str) {
+                    let before = ids.len();
+                    ids.retain(|nid| nid != id);
+                    if ids.len() != before {
+                        let updated_json = serde_json::to_string(&ids)?;
+                        tx.execute(
+                            "UPDATE groups SET node_ids_json = ?1 WHERE id = ?2",
+                            params![updated_json, gid],
+                        )?;
+                    }
+                }
+            }
+        }
+        tx.commit()?;
         Ok(affected > 0)
     }
 
@@ -629,15 +679,35 @@ impl Database {
         incoming_nodes: Vec<ProxyNode>,
     ) -> StorageResult<Vec<ProxyNode>> {
         let existing = self.list_nodes_by_subscription(subscription_id)?;
-        let merged =
+        let existing_ids: std::collections::HashSet<&str> =
+            existing.iter().map(|n| n.id.as_str()).collect();
+        let mut merged =
             crate::parser::merge_subscription_nodes(subscription_id, &existing, incoming_nodes);
-
-        let keep_ids: std::collections::HashSet<&str> =
-            merged.iter().map(|n| n.id.as_str()).collect();
 
         let now = Utc::now().timestamp();
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
+
+        // Avoid sort_order interleaving across different subscriptions:
+        // assign newly added nodes (or a brand-new subscription) a contiguous range after the current max.
+        let global_max_sort: i32 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(sort_order), -1) FROM nodes WHERE subscription_id IS NULL OR subscription_id != ?1",
+                params![subscription_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(-1);
+        let existing_max_sort: i32 = existing.iter().map(|n| n.sort_order).max().unwrap_or(-1);
+        let mut next_sort = global_max_sort.max(existing_max_sort) + 1;
+        for node in &mut merged {
+            if !existing_ids.contains(node.id.as_str()) {
+                node.sort_order = next_sort;
+                next_sort += 1;
+            }
+        }
+
+        let keep_ids: std::collections::HashSet<&str> =
+            merged.iter().map(|n| n.id.as_str()).collect();
 
         for old in &existing {
             if !keep_ids.contains(old.id.as_str()) {
@@ -707,6 +777,9 @@ impl Database {
         }
 
         let mut saved = Vec::with_capacity(deduped.len());
+        let now = Utc::now().timestamp();
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
         for mut node in deduped {
             let fp = node.compute_fingerprint();
             if let Some(prev) = existing_manual_by_fp.get(&fp) {
@@ -721,9 +794,42 @@ impl Database {
                 max_sort_order += 1;
                 node.sort_order = max_sort_order;
             }
-            self.upsert_node(&node)?;
+            let node_json = serde_json::to_string(&node)?;
+            tx.execute(
+                "INSERT INTO nodes (
+                    id, name, server, port, protocol, subscription_id, group_id,
+                    fingerprint, latency_ms, sort_order, node_json, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    server = excluded.server,
+                    port = excluded.port,
+                    protocol = excluded.protocol,
+                    subscription_id = excluded.subscription_id,
+                    group_id = excluded.group_id,
+                    fingerprint = excluded.fingerprint,
+                    latency_ms = excluded.latency_ms,
+                    sort_order = excluded.sort_order,
+                    node_json = excluded.node_json,
+                    updated_at = excluded.updated_at",
+                params![
+                    node.id,
+                    node.name,
+                    node.server,
+                    node.port,
+                    node.protocol.as_str(),
+                    node.subscription_id,
+                    node.group_id,
+                    fp,
+                    node.latency,
+                    node.sort_order,
+                    node_json,
+                    now,
+                ],
+            )?;
             saved.push(node);
         }
+        tx.commit()?;
 
         Ok(saved)
     }
@@ -753,6 +859,14 @@ impl Database {
             params![node_id, now, latency_ms, test_type, error_msg],
         )?;
         let id = tx.last_insert_rowid();
+        // Periodically prune old latency_history rows (every 100 inserts) to bound DB growth
+        if id % 100 == 0 {
+            let cutoff_ms = now - 30 * 24 * 3600 * 1000;
+            let _ = tx.execute(
+                "DELETE FROM latency_history WHERE tested_at < ?1 OR id NOT IN (SELECT id FROM latency_history ORDER BY id DESC LIMIT 5000)",
+                params![cutoff_ms],
+            );
+        }
         tx.commit()?;
 
         Ok(LatencyRecord {
@@ -763,6 +877,50 @@ impl Database {
             test_type: test_type.to_string(),
             error_msg: error_msg.map(ToString::to_string),
         })
+    }
+
+    /// Records a batch of latency measurements in a single SQLite transaction and prunes stale history.
+    pub fn record_latencies_batch(
+        &self,
+        entries: &[(String, Option<i64>, String, Option<String>)],
+    ) -> StorageResult<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now().timestamp_millis();
+        let now_secs = now / 1000;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+
+        for (node_id, latency_ms, test_type, error_msg) in entries {
+            tx.execute(
+                "UPDATE nodes SET latency_ms = ?1, updated_at = ?2 WHERE id = ?3",
+                params![latency_ms, now_secs, node_id],
+            )?;
+            tx.execute(
+                "INSERT INTO latency_history (node_id, tested_at, latency_ms, test_type, error_msg)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![node_id, now, latency_ms, test_type, error_msg.as_deref()],
+            )?;
+        }
+
+        let cutoff_ms = now - 30 * 24 * 3600 * 1000;
+        let _ = tx.execute(
+            "DELETE FROM latency_history WHERE tested_at < ?1 OR id NOT IN (SELECT id FROM latency_history ORDER BY id DESC LIMIT 5000)",
+            params![cutoff_ms],
+        );
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Explicitly prunes `latency_history` to retain at most `max_rows` recent records.
+    pub fn prune_latency_history(&self, max_rows: usize) -> StorageResult<usize> {
+        let conn = self.conn.lock();
+        let deleted = conn.execute(
+            "DELETE FROM latency_history WHERE id NOT IN (SELECT id FROM latency_history ORDER BY id DESC LIMIT ?1)",
+            params![max_rows as i64],
+        )?;
+        Ok(deleted)
     }
 
     pub fn get_latency_history(

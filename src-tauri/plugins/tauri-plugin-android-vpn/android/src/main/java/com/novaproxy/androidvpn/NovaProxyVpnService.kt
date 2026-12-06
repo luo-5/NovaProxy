@@ -12,6 +12,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import hev.htproxy.TProxyService
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 
 class NovaProxyVpnService : VpnService() {
@@ -43,6 +44,39 @@ class NovaProxyVpnService : VpnService() {
         private const val NOTIFICATION_ID = 1001
 
         val isRunningFlag = AtomicBoolean(false)
+        @Volatile
+        var activeInstance: NovaProxyVpnService? = null
+        @Volatile
+        var onVpnStateLost: ((String) -> Unit)? = null
+        @Volatile
+        private var startResultLatch: CountDownLatch? = null
+        @Volatile
+        private var startResultError: String? = null
+
+        fun prepareStartLatch(): CountDownLatch {
+            startResultError = null
+            val latch = CountDownLatch(1)
+            startResultLatch = latch
+            return latch
+        }
+
+        fun consumeStartError(): String? = startResultError
+
+        private fun signalStartResult(error: String?) {
+            startResultError = error
+            startResultLatch?.countDown()
+        }
+
+        /**
+         * Stops the active VpnService instance directly without calling `Context.startService`,
+         * preventing `IllegalStateException` / `BackgroundServiceStartNotAllowedException` on Android 8+.
+         */
+        fun stopActiveInstance(): Boolean {
+            val inst = activeInstance ?: return false
+            inst.stopTunnel()
+            inst.stopSelf()
+            return true
+        }
 
         fun getTrafficStats(): Pair<Long, Long> {
             return try {
@@ -68,6 +102,7 @@ class NovaProxyVpnService : VpnService() {
     private var tunnelThread: Thread? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        activeInstance = this
         // Never restart with a null intent after LMK kills the app + libsingbox.so,
         // otherwise a zombie TUN interface blackholes device-wide traffic.
         if (intent == null || intent.action != ACTION_START) {
@@ -204,6 +239,7 @@ class NovaProxyVpnService : VpnService() {
                 val pfd = builder.establish()
                 if (pfd == null) {
                     Log.e(TAG, "VpnService.Builder.establish() returned null (missing consent)")
+                    signalStartResult("VpnService.Builder.establish() returned null (VPN permission missing or revoked)")
                     stopSelf()
                     return
                 }
@@ -261,6 +297,7 @@ class NovaProxyVpnService : VpnService() {
                         }
                         if (unexpectedExit) {
                             Log.w(TAG, "TProxyService exited unexpectedly; tearing down VpnService to avoid blackhole")
+                            onVpnStateLost?.invoke("Android VPN tunnel exited unexpectedly")
                             stopSelf()
                         }
                     }
@@ -269,8 +306,10 @@ class NovaProxyVpnService : VpnService() {
                 worker.isDaemon = true
                 tunnelThread = worker
                 worker.start()
+                signalStartResult(null)
             } catch (ex: Exception) {
                 Log.e(TAG, "Failed to start Android VPN tunnel: ${ex.message}", ex)
+                signalStartResult("Failed to start Android VPN tunnel: ${ex.message}")
                 stopTunnelLocked()
                 stopSelf()
             }
@@ -313,12 +352,16 @@ class NovaProxyVpnService : VpnService() {
     override fun onRevoke() {
         Log.w(TAG, "VPN permission revoked by OS or another VPN app")
         stopTunnel()
+        onVpnStateLost?.invoke("VPN permission revoked by system or another VPN app")
         stopSelf()
         super.onRevoke()
     }
 
     override fun onDestroy() {
         stopTunnel()
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         super.onDestroy()
     }
 }

@@ -54,20 +54,29 @@ pub fn is_port_available(port: u16, allow_lan: bool) -> bool {
     }
 }
 
-/// Finds the first available TCP port starting at `start_port`
-pub fn find_available_port(start_port: u16, allow_lan: bool) -> Result<u16, ProcessError> {
+/// Finds the first available TCP port starting at `start_port`, skipping any `excluded` ports.
+pub fn find_available_port_excluding(
+    start_port: u16,
+    allow_lan: bool,
+    excluded: &[u16],
+) -> Result<u16, ProcessError> {
     let base = start_port.max(1024);
     for port in base..=u16::MAX {
-        if is_port_available(port, allow_lan) {
+        if !excluded.contains(&port) && is_port_available(port, allow_lan) {
             return Ok(port);
         }
     }
     for port in 10000..base {
-        if is_port_available(port, allow_lan) {
+        if !excluded.contains(&port) && is_port_available(port, allow_lan) {
             return Ok(port);
         }
     }
     Err(ProcessError::NoAvailablePort(start_port))
+}
+
+/// Finds the first available TCP port starting at `start_port`
+pub fn find_available_port(start_port: u16, allow_lan: bool) -> Result<u16, ProcessError> {
+    find_available_port_excluding(start_port, allow_lan, &[])
 }
 
 /// Checks and resolves port conflicts across JSON (sing-box / Xray) and YAML (Mihomo) configs.
@@ -78,15 +87,40 @@ pub fn resolve_and_patch_core_ports(
     allow_lan: bool,
     auto_fallback: bool,
 ) -> Result<PortResolution, ProcessError> {
+    resolve_and_patch_core_ports_with_reserved(
+        core,
+        config_raw,
+        preferred_port,
+        allow_lan,
+        auto_fallback,
+        &[],
+    )
+}
+
+/// Checks and resolves port conflicts while avoiding any ports listed in `reserved_ports`
+/// (such as an upstream relay core's mixed or Clash API port).
+pub fn resolve_and_patch_core_ports_with_reserved(
+    core: CoreType,
+    config_raw: &str,
+    preferred_port: u16,
+    allow_lan: bool,
+    auto_fallback: bool,
+    reserved_ports: &[u16],
+) -> Result<PortResolution, ProcessError> {
     match core {
-        CoreType::SingBox | CoreType::Xray => {
-            resolve_and_patch_config_port(config_raw, preferred_port, allow_lan, auto_fallback)
-        }
-        CoreType::Mihomo => resolve_and_patch_mihomo_yaml_ports(
+        CoreType::SingBox | CoreType::Xray => resolve_and_patch_config_port_with_reserved(
             config_raw,
             preferred_port,
             allow_lan,
             auto_fallback,
+            reserved_ports,
+        ),
+        CoreType::Mihomo => resolve_and_patch_mihomo_yaml_ports_with_reserved(
+            config_raw,
+            preferred_port,
+            allow_lan,
+            auto_fallback,
+            reserved_ports,
         ),
     }
 }
@@ -99,6 +133,22 @@ pub fn resolve_and_patch_config_port(
     preferred_port: u16,
     allow_lan: bool,
     auto_fallback: bool,
+) -> Result<PortResolution, ProcessError> {
+    resolve_and_patch_config_port_with_reserved(
+        config_raw,
+        preferred_port,
+        allow_lan,
+        auto_fallback,
+        &[],
+    )
+}
+
+fn resolve_and_patch_config_port_with_reserved(
+    config_raw: &str,
+    preferred_port: u16,
+    allow_lan: bool,
+    auto_fallback: bool,
+    reserved_ports: &[u16],
 ) -> Result<PortResolution, ProcessError> {
     let clean = config_raw.trim_start_matches('\u{feff}');
     let mut json_val: Value =
@@ -128,14 +178,16 @@ pub fn resolve_and_patch_config_port(
         .and_then(|p| u16::try_from(p).ok())
         .unwrap_or(preferred_port);
 
-    let (actual_port, reassigned) = if is_port_available(detected_port, allow_lan) {
+    let (actual_port, reassigned) = if !reserved_ports.contains(&detected_port)
+        && is_port_available(detected_port, allow_lan)
+    {
         (detected_port, false)
     } else {
         if !auto_fallback {
             return Err(ProcessError::PortInUse(detected_port));
         }
         let next_start = detected_port.saturating_add(1);
-        let new_port = find_available_port(next_start, allow_lan)?;
+        let new_port = find_available_port_excluding(next_start, allow_lan, reserved_ports)?;
         if let (Some(idx), Some(inbounds)) = (
             primary_idx,
             json_val.get_mut("inbounds").and_then(|v| v.as_array_mut()),
@@ -153,7 +205,8 @@ pub fn resolve_and_patch_config_port(
 
     // Check secondary JSON socket inbounds (excluding primary_idx) against conflict or collision
     if auto_fallback {
-        let mut used_ports = vec![actual_port];
+        let mut used_ports = reserved_ports.to_vec();
+        used_ports.push(actual_port);
         if let Some(inbounds) = json_val.get_mut("inbounds").and_then(|v| v.as_array_mut()) {
             for (idx, inb) in inbounds.iter_mut().enumerate() {
                 if Some(idx) == primary_idx {
@@ -173,14 +226,12 @@ pub fn resolve_and_patch_config_port(
                 {
                     let mut chosen = p;
                     if used_ports.contains(&p) || !is_port_available(p, allow_lan) {
-                        let mut start = p.max(actual_port).saturating_add(1);
-                        while let Ok(free) = find_available_port(start, allow_lan) {
-                            if !used_ports.contains(&free) {
-                                chosen = free;
-                                inb[key] = Value::from(free);
-                                break;
-                            }
-                            start = free.saturating_add(1);
+                        let start = p.max(actual_port).saturating_add(1);
+                        if let Ok(free) =
+                            find_available_port_excluding(start, allow_lan, &used_ports)
+                        {
+                            chosen = free;
+                            inb[key] = Value::from(free);
                         }
                     }
                     used_ports.push(chosen);
@@ -188,17 +239,21 @@ pub fn resolve_and_patch_config_port(
             }
         }
 
-        // Check sing-box experimental.clash_api.external_controller port on conflict
+        // Check sing-box experimental.clash_api.external_controller port against ALL used_ports
         if let Some(ctrl) = json_val
             .pointer("/experimental/clash_api/external_controller")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
         {
             if let Some((host, api_port)) = parse_host_port(&ctrl) {
-                if api_port == actual_port || !is_port_available(api_port, false) {
-                    if let Ok(free) =
-                        find_available_port(api_port.max(actual_port).saturating_add(1), false)
-                    {
+                let mut chosen_api = api_port;
+                if used_ports.contains(&api_port) || !is_port_available(api_port, false) {
+                    if let Ok(free) = find_available_port_excluding(
+                        api_port.max(actual_port).saturating_add(1),
+                        false,
+                        &used_ports,
+                    ) {
+                        chosen_api = free;
                         if let Some(slot) =
                             json_val.pointer_mut("/experimental/clash_api/external_controller")
                         {
@@ -206,6 +261,7 @@ pub fn resolve_and_patch_config_port(
                         }
                     }
                 }
+                used_ports.push(chosen_api);
             }
         }
     }
@@ -228,11 +284,12 @@ fn parse_host_port(addr: &str) -> Option<(&str, u16)> {
     Some((host, port))
 }
 
-fn resolve_and_patch_mihomo_yaml_ports(
+fn resolve_and_patch_mihomo_yaml_ports_with_reserved(
     config_raw: &str,
     preferred_port: u16,
     allow_lan: bool,
     auto_fallback: bool,
+    reserved_ports: &[u16],
 ) -> Result<PortResolution, ProcessError> {
     let clean = config_raw.trim_start_matches('\u{feff}');
     let mut detected_mixed: Option<u16> = None;
@@ -255,22 +312,33 @@ fn resolve_and_patch_mihomo_yaml_ports(
     }
 
     let req_port = detected_mixed.unwrap_or(preferred_port);
-    let (actual_port, reassigned) = if is_port_available(req_port, allow_lan) {
-        (req_port, false)
-    } else {
-        if !auto_fallback {
-            return Err(ProcessError::PortInUse(req_port));
-        }
-        let next = req_port.saturating_add(1);
-        (find_available_port(next, allow_lan)?, true)
-    };
+    let (actual_port, reassigned) =
+        if !reserved_ports.contains(&req_port) && is_port_available(req_port, allow_lan) {
+            (req_port, false)
+        } else {
+            if !auto_fallback {
+                return Err(ProcessError::PortInUse(req_port));
+            }
+            let next = req_port.saturating_add(1);
+            (
+                find_available_port_excluding(next, allow_lan, reserved_ports)?,
+                true,
+            )
+        };
+
+    let mut used_ports = reserved_ports.to_vec();
+    used_ports.push(actual_port);
 
     let new_ctrl = if auto_fallback {
         detected_ctrl.as_ref().and_then(|(host, api_port)| {
-            if *api_port == actual_port || !is_port_available(*api_port, false) {
-                find_available_port((*api_port).max(actual_port).saturating_add(1), false)
-                    .ok()
-                    .map(|p| format!("{host}:{p}"))
+            if used_ports.contains(api_port) || !is_port_available(*api_port, false) {
+                find_available_port_excluding(
+                    (*api_port).max(actual_port).saturating_add(1),
+                    false,
+                    &used_ports,
+                )
+                .ok()
+                .map(|p| format!("{host}:{p}"))
             } else {
                 None
             }
