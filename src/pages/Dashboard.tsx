@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from "react";
+import React, { useEffect, useState, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { open as openExternalUrl } from "@tauri-apps/plugin-shell";
 import {
@@ -26,10 +26,10 @@ import {
   coreStatus,
   coreStop,
   getAppSettings,
-  saveAppSettings,
   getSysproxyStatus,
   setSysproxy,
   isProcessElevated,
+  checkWintunStatus,
   requestAdminRelaunch,
   listNodes,
   selectActiveNode,
@@ -62,7 +62,7 @@ export const Dashboard: React.FC = () => {
   const isPageVisible = usePageVisibility();
   const {
     isConnected,
-    setIsConnected,
+    setCoreStatus,
     systemProxy,
     setSystemProxy,
     tunMode,
@@ -73,6 +73,7 @@ export const Dashboard: React.FC = () => {
     setActiveNode,
     appSettings,
     setAppSettings,
+    patchSettings,
     trafficHistory,
     addTrafficPoint,
     setCurrentTab,
@@ -82,6 +83,7 @@ export const Dashboard: React.FC = () => {
   const [status, setStatus] = useState<CoreStatusInfo | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
   const [isElevated, setIsElevated] = useState<boolean>(false);
+  const [tunReady, setTunReady] = useState<boolean>(false);
   const [androidVpnStatus, setAndroidVpnStatus] = useState<AndroidVpnStatus | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [health, setHealth] = useState<ComponentsHealth | null>(null);
@@ -101,28 +103,32 @@ export const Dashboard: React.FC = () => {
   const [switchingNodeId, setSwitchingNodeId] = useState<string | null>(null);
   const [testingNodeIds, setTestingNodeIds] = useState<Set<string>>(new Set());
   const [testingAllNodes, setTestingAllNodes] = useState<boolean>(false);
+  const syncSeqRef = useRef<number>(0);
+  const opLockRef = useRef<boolean>(false);
 
-  // Initial load & live resync helper (also refreshes after background failover / sysproxy updates)
+  // Initial load & live resync helper with monotonic seq guard against out-of-order overwrites (F-07)
   useEffect(() => {
     let active = true;
 
     const syncDashboardState = async (coreState?: CoreStatusInfo) => {
+      const seq = ++syncSeqRef.current;
       try {
-        const [settingsRes, elevatedRes, sysproxyRes, statusRes, nodesRes] =
+        const [settingsRes, elevatedRes, sysproxyRes, statusRes, nodesRes, wintunRes] =
           await Promise.allSettled([
             getAppSettings(),
             isProcessElevated(),
             getSysproxyStatus(),
             coreState ? Promise.resolve(coreState) : coreStatus(),
             listNodes(),
+            checkWintunStatus(),
           ]);
-        if (!active) return;
+        if (!active || seq !== syncSeqRef.current) return;
 
         const currentStatus =
           statusRes.status === "fulfilled" ? statusRes.value : null;
         if (currentStatus) {
           setStatus(currentStatus);
-          setIsConnected(currentStatus.lifecycle.state === "running");
+          setCoreStatus(currentStatus);
         }
         const running = currentStatus?.lifecycle.state === "running";
 
@@ -135,7 +141,7 @@ export const Dashboard: React.FC = () => {
             setTunMode(true);
             setSystemProxy(false);
             setRoutingMode(normalized.routing_mode);
-            void saveAppSettings(normalized).catch(() => {});
+            void patchSettings({ tun_mode: true, system_proxy: false }).catch(() => {});
           } else {
             setAppSettings(loadedSettings);
             setTunMode(platformInfo?.os === "android" ? true : loadedSettings.tun_mode);
@@ -146,10 +152,13 @@ export const Dashboard: React.FC = () => {
         if (elevatedRes.status === "fulfilled") {
           setIsElevated(elevatedRes.value);
         }
+        if (wintunRes.status === "fulfilled") {
+          setTunReady(wintunRes.value.ready);
+        }
 
         if (platformInfo?.os === "android") {
           const vpnRes = await getAndroidVpnStatus().catch(() => null);
-          if (active && vpnRes) setAndroidVpnStatus(vpnRes);
+          if (active && seq === syncSeqRef.current && vpnRes) setAndroidVpnStatus(vpnRes);
         }
 
         if (platformInfo?.os === "android") {
@@ -211,7 +220,7 @@ export const Dashboard: React.FC = () => {
       window.removeEventListener("novaproxy:nodes-updated", onNodesUpdated);
       if (unlisten) unlisten();
     };
-  }, [setAppSettings, setIsConnected, setRoutingMode, setActiveNode, setSystemProxy, setTunMode, platformInfo?.os]);
+  }, [setAppSettings, patchSettings, setCoreStatus, setRoutingMode, setActiveNode, setSystemProxy, setTunMode, platformInfo?.os]);
 
   // Periodic traffic sampling (automatically pauses when app is backgrounded or hidden to tray)
   useEffect(() => {
@@ -256,67 +265,74 @@ export const Dashboard: React.FC = () => {
   const isWindows = !platformInfo || platformInfo.os === "windows";
   const isLinux = platformInfo?.os === "linux";
 
-  const startCoreNow = async () => {
+  const runSingleFlightOp = async (fn: () => Promise<void>) => {
+    if (opLockRef.current) return;
+    opLockRef.current = true;
     setBusy(true);
-    setErrorMsg(null);
     try {
-      const s = await coreStart();
-      setStatus(s);
-      const running = s.lifecycle.state === "running";
-      setIsConnected(running);
-      if (running) {
-        const snap = await getSysproxyStatus().catch(() => null);
-        if (snap) setSystemProxy(snap.enabled);
-      }
-    } catch (err) {
-      setErrorMsg(String(err));
-      void logFrontendEvent("error", "Dashboard.connect", String(err));
+      await fn();
     } finally {
+      opLockRef.current = false;
       setBusy(false);
     }
   };
 
-  const switchToSysproxyAndStart = async () => {
+  const startCoreInner = async () => {
+    setErrorMsg(null);
     try {
-      await setSysproxy(true);
-      if (appSettings) {
-        const updated = {
-          ...appSettings,
-          system_proxy: true,
-          tun_mode: false,
-        };
-        await saveAppSettings(updated);
-        setAppSettings(updated);
+      const s = await coreStart();
+      setStatus(s);
+      setCoreStatus(s);
+      const running = s.lifecycle.state === "running";
+      if (running) {
+        const snap = await getSysproxyStatus().catch(() => null);
+        if (snap && !isAndroid) setSystemProxy(snap.enabled);
       }
-      setSystemProxy(true);
-      setTunMode(false);
-      await startCoreNow();
     } catch (err) {
       setErrorMsg(String(err));
+      void logFrontendEvent("error", "Dashboard.connect", String(err));
     }
+  };
+
+  const startCoreNow = async () => {
+    await runSingleFlightOp(startCoreInner);
+  };
+
+  // F-07: Persist sysproxy mode first and let backend apply OS proxy ONLY after core starts
+  const switchToSysproxyAndStart = async () => {
+    await runSingleFlightOp(async () => {
+      setErrorMsg(null);
+      try {
+        await patchSettings({ system_proxy: true, tun_mode: false });
+        setSystemProxy(true);
+        setTunMode(false);
+        await startCoreInner();
+      } catch (err) {
+        setErrorMsg(String(err));
+      }
+    });
   };
 
   // Handle hero connect toggle
   const handleToggleConnect = async () => {
-    if (busy) return;
+    if (opLockRef.current || busy) return;
     if (isConnected) {
-      setBusy(true);
-      setErrorMsg(null);
-      try {
-        const s = await coreStop();
-        setStatus(s);
-        setIsConnected(false);
-        const freshSettings = await getAppSettings().catch(() => null);
-        if (freshSettings) {
-          setAppSettings(freshSettings);
-          setSystemProxy(freshSettings.system_proxy);
+      await runSingleFlightOp(async () => {
+        setErrorMsg(null);
+        try {
+          const s = await coreStop();
+          setStatus(s);
+          setCoreStatus(s);
+          const freshSettings = await getAppSettings().catch(() => null);
+          if (freshSettings) {
+            setAppSettings(freshSettings);
+            setSystemProxy(freshSettings.system_proxy);
+          }
+        } catch (err) {
+          setErrorMsg(String(err));
+          void logFrontendEvent("error", "Dashboard.connect", String(err));
         }
-      } catch (err) {
-        setErrorMsg(String(err));
-        void logFrontendEvent("error", "Dashboard.connect", String(err));
-      } finally {
-        setBusy(false);
-      }
+      });
       return;
     }
 
@@ -326,12 +342,17 @@ export const Dashboard: React.FC = () => {
     }
 
     if (tunMode) {
-      const elevatedNow =
-        isElevated || (await isProcessElevated().catch(() => false));
-      if (elevatedNow && !isElevated) {
-        setIsElevated(true);
-      }
-      if (!elevatedNow) {
+      // B-09: On Linux (setcap) and desktop, check actual TUN readiness (`checkWintunStatus().ready`)
+      const readyNow =
+        tunReady ||
+        (await checkWintunStatus()
+          .then((w) => {
+            setTunReady(w.ready);
+            setIsElevated(w.elevated);
+            return w.ready;
+          })
+          .catch(() => false));
+      if (!readyNow) {
         await activateTunMode(true);
         return;
       }
@@ -347,76 +368,63 @@ export const Dashboard: React.FC = () => {
   };
 
   const activateTunMode = async (autoConnectAfter = false) => {
-    setErrorMsg(null);
-    try {
-      if (isAndroid) {
-        const granted = await prepareAndroidVpn();
-        const vpnRes = await getAndroidVpnStatus().catch(() => null);
-        if (vpnRes) setAndroidVpnStatus(vpnRes);
-        if (!granted) {
-          setErrorMsg(t("dashboard.androidVpnNeedsPermission"));
+    await runSingleFlightOp(async () => {
+      setErrorMsg(null);
+      try {
+        if (isAndroid) {
+          const granted = await prepareAndroidVpn();
+          const vpnRes = await getAndroidVpnStatus().catch(() => null);
+          if (vpnRes) setAndroidVpnStatus(vpnRes);
+          if (!granted) {
+            setErrorMsg(t("dashboard.androidVpnNeedsPermission"));
+            return;
+          }
+          await patchSettings({ tun_mode: true, system_proxy: false });
+          setTunMode(true);
+          setSystemProxy(false);
+          if (isConnected || autoConnectAfter) {
+            await startCoreInner();
+          }
           return;
         }
-        if (appSettings) {
-          const updated = { ...appSettings, tun_mode: true, system_proxy: false };
-          await saveAppSettings(updated);
-          setAppSettings(updated);
+
+        const wintun = await checkWintunStatus().catch(() => null);
+        const readyNow = wintun ? wintun.ready : tunReady || isElevated;
+        if (wintun) {
+          setTunReady(wintun.ready);
+          setIsElevated(wintun.elevated);
         }
+
+        // B-09: Linux grants setcap once if !readyNow, then clears sysproxy and restarts core if running
+        if (isLinux && !readyNow) {
+          const postCap = await grantTunCapabilities();
+          setTunReady(postCap.ready);
+          setIsElevated(postCap.elevated);
+          void getComponentsHealth().then(setHealth).catch(() => {});
+          if (!postCap.ready) {
+            setErrorMsg(postCap.message);
+            return;
+          }
+        } else if (!isLinux && !readyNow) {
+          setElevationPrompt({
+            open: true,
+            autoConnect: autoConnectAfter || isConnected,
+          });
+          return;
+        }
+
+        await setSysproxy(false).catch(() => {});
+        await patchSettings({ tun_mode: true, system_proxy: false });
         setTunMode(true);
         setSystemProxy(false);
         if (isConnected || autoConnectAfter) {
-          await startCoreNow();
+          await startCoreInner();
         }
-        return;
+      } catch (err) {
+        setErrorMsg(String(err));
+        void logFrontendEvent("error", "Dashboard.tun", String(err));
       }
-
-      const elevatedNow =
-        isElevated || (await isProcessElevated().catch(() => false));
-      if (elevatedNow && !isElevated) {
-        setIsElevated(true);
-      }
-
-      if (isLinux && !elevatedNow) {
-        await grantTunCapabilities();
-        const elevated = await isProcessElevated().catch(() => true);
-        setIsElevated(elevated);
-        void getComponentsHealth().then(setHealth).catch(() => {});
-        if (appSettings) {
-          const updated = { ...appSettings, tun_mode: true, system_proxy: false };
-          await saveAppSettings(updated);
-          setAppSettings(updated);
-        }
-        setTunMode(true);
-        setSystemProxy(false);
-        if (autoConnectAfter && !isConnected) {
-          await startCoreNow();
-        }
-        return;
-      }
-
-      if (!elevatedNow) {
-        setElevationPrompt({
-          open: true,
-          autoConnect: autoConnectAfter || isConnected,
-        });
-        return;
-      }
-
-      await setSysproxy(false).catch(() => {});
-      if (appSettings) {
-        const updated = { ...appSettings, tun_mode: true, system_proxy: false };
-        await saveAppSettings(updated);
-        setAppSettings(updated);
-      }
-      setTunMode(true);
-      setSystemProxy(false);
-      if (isConnected || autoConnectAfter) {
-        await startCoreNow();
-      }
-    } catch (err) {
-      setErrorMsg(String(err));
-      void logFrontendEvent("error", "Dashboard.tun", String(err));
-    }
+    });
   };
 
   const currentTrafficMode: "direct" | "sysproxy" | "tun" = tunMode
@@ -426,65 +434,85 @@ export const Dashboard: React.FC = () => {
     : "direct";
 
   const handleTrafficModeChange = async (mode: "direct" | "sysproxy" | "tun") => {
-    if (mode === currentTrafficMode) return;
-    setErrorMsg(null);
-    try {
-      if (mode === "direct") {
-        const wasTun = tunMode;
-        if (!isAndroid) {
-          await setSysproxy(false).catch(() => {});
-        }
-        if (appSettings) {
-          const updated = { ...appSettings, system_proxy: false, tun_mode: false };
-          await saveAppSettings(updated);
-          setAppSettings(updated);
-        }
-        setSystemProxy(false);
-        setTunMode(false);
-        if (isConnected && wasTun) {
-          const s = await coreStart();
-          setStatus(s);
-        }
-      } else if (mode === "sysproxy") {
-        const wasTun = tunMode;
-        const snap = await setSysproxy(true);
-        if (appSettings) {
-          const updated = { ...appSettings, system_proxy: true, tun_mode: false };
-          await saveAppSettings(updated);
-          setAppSettings(updated);
-        }
-        setTunMode(false);
-        setSystemProxy(isConnected ? snap.enabled : true);
-        if (isConnected && wasTun) {
-          const s = await coreStart();
-          setStatus(s);
-        }
-      } else {
-        await activateTunMode(false);
-      }
-    } catch (err) {
-      setErrorMsg(String(err));
-      void logFrontendEvent("error", "Dashboard.trafficMode", String(err));
+    if (mode === currentTrafficMode || opLockRef.current || busy) return;
+    if (mode === "tun") {
+      await activateTunMode(false);
+      return;
     }
+    await runSingleFlightOp(async () => {
+      setErrorMsg(null);
+      try {
+        if (mode === "direct") {
+          const wasTun = tunMode;
+          if (!isAndroid) {
+            await setSysproxy(false).catch(() => {});
+          }
+          await patchSettings({ system_proxy: false, tun_mode: false });
+          setSystemProxy(false);
+          setTunMode(false);
+          if (isConnected && wasTun) {
+            await startCoreInner();
+          }
+        } else if (mode === "sysproxy") {
+          const wasTun = tunMode;
+          await patchSettings({ system_proxy: true, tun_mode: false });
+          setTunMode(false);
+          if (isConnected) {
+            if (wasTun) {
+              await startCoreInner();
+            } else {
+              const snap = await setSysproxy(true);
+              setSystemProxy(snap.enabled);
+            }
+          } else {
+            setSystemProxy(true);
+          }
+        }
+      } catch (err) {
+        setErrorMsg(String(err));
+        void logFrontendEvent("error", "Dashboard.trafficMode", String(err));
+      }
+    });
   };
 
+  // F-07: Download ONLY components listed in `health.missing_components` with independent try/catch
   const handleDownloadMissingComponents = async () => {
     if (!health || downloadingComponents) return;
     setDownloadingComponents(true);
     setErrorMsg(null);
+    const errors: string[] = [];
     try {
-      const missingCores = health.cores.filter((c) => !c.installed);
-      for (const coreStatus of missingCores) {
-        await installCoreUpdate(coreStatus.core, isConnected);
+      const missingSet = new Set(health.missing_components.map((m) => m.toLowerCase()));
+      const requiredMissingCores = health.cores.filter(
+        (c) =>
+          !c.installed &&
+          (missingSet.has(c.core.toLowerCase()) ||
+            missingSet.has(`${c.core.toLowerCase()}.exe`))
+      );
+      for (const coreInfo of requiredMissingCores) {
+        try {
+          await installCoreUpdate(coreInfo.core, isConnected);
+        } catch (err) {
+          errors.push(`${coreInfo.core}: ${String(err)}`);
+        }
       }
-      if (isWindows && !health.wintun.wintun_present) {
-        await installWintunDriver(isConnected);
+      if (isWindows && !health.wintun.wintun_present && missingSet.has("wintun.dll")) {
+        try {
+          await installWintunDriver(isConnected);
+        } catch (err) {
+          errors.push(`wintun.dll: ${String(err)}`);
+        }
       }
-      const refreshed = await getComponentsHealth();
-      setHealth(refreshed);
-    } catch (err) {
-      setErrorMsg(String(err));
-      void logFrontendEvent("error", "Dashboard.downloadComponents", String(err));
+      const refreshed = await getComponentsHealth().catch(() => null);
+      if (refreshed) {
+        setHealth(refreshed);
+        setTunReady(refreshed.wintun.ready);
+      }
+      if (errors.length > 0) {
+        const msg = errors.join("; ");
+        setErrorMsg(msg);
+        void logFrontendEvent("error", "Dashboard.downloadComponents", msg);
+      }
     } finally {
       setDownloadingComponents(false);
     }
@@ -498,22 +526,21 @@ export const Dashboard: React.FC = () => {
     }
   };
 
-  // Change routing mode
+  // Change routing mode (serialized with single-flight lock + patchSettings)
   const handleRoutingModeChange = async (mode: "rule" | "global" | "direct") => {
-    try {
-      setRoutingMode(mode);
-      if (appSettings) {
-        const updated = { ...appSettings, routing_mode: mode };
-        await saveAppSettings(updated);
-        setAppSettings(updated);
+    if (mode === routingMode || opLockRef.current || busy) return;
+    await runSingleFlightOp(async () => {
+      setErrorMsg(null);
+      try {
+        setRoutingMode(mode);
+        await patchSettings({ routing_mode: mode });
         if (isConnected) {
-          const s = await coreStart();
-          setStatus(s);
+          await startCoreInner();
         }
+      } catch (err) {
+        setErrorMsg(String(err));
       }
-    } catch (err) {
-      setErrorMsg(String(err));
-    }
+    });
   };
 
   // Quick node switching from Dashboard bottom sheet
@@ -524,12 +551,16 @@ export const Dashboard: React.FC = () => {
     try {
       await selectActiveNode(node.id);
       setActiveNode(node);
-      if (appSettings) {
-        setAppSettings({ ...appSettings, active_node_id: node.id });
+      const latestSettings = await getAppSettings().catch(() => null);
+      if (latestSettings) {
+        setAppSettings(latestSettings);
       }
       if (isConnected) {
         const s = await coreStatus().catch(() => null);
-        if (s) setStatus(s);
+        if (s) {
+          setStatus(s);
+          setCoreStatus(s);
+        }
       }
       setNodeSheetOpen(false);
     } catch (err) {
@@ -547,8 +578,9 @@ export const Dashboard: React.FC = () => {
       setAllNodes((prev) =>
         prev.map((n) => (n.id === nodeId ? { ...n, latency: ms ?? -1 } : n))
       );
-      if (activeNode?.id === nodeId) {
-        setActiveNode({ ...activeNode, latency: ms ?? -1 });
+      const latestActive = useAppStore.getState().activeNode;
+      if (latestActive?.id === nodeId) {
+        setActiveNode({ ...latestActive, latency: ms ?? -1 });
       }
     } catch {
       setAllNodes((prev) =>
@@ -574,8 +606,12 @@ export const Dashboard: React.FC = () => {
           latencyMap.has(n.id) ? { ...n, latency: latencyMap.get(n.id) ?? -1 } : n
         )
       );
-      if (activeNode && latencyMap.has(activeNode.id)) {
-        setActiveNode({ ...activeNode, latency: latencyMap.get(activeNode.id) ?? -1 });
+      const latestActive = useAppStore.getState().activeNode;
+      if (latestActive && latencyMap.has(latestActive.id)) {
+        setActiveNode({
+          ...latestActive,
+          latency: latencyMap.get(latestActive.id) ?? -1,
+        });
       }
     } catch (err) {
       setErrorMsg(String(err));
@@ -614,8 +650,10 @@ export const Dashboard: React.FC = () => {
         </div>
       )}
 
-      {/* Windows IPv4 Forwarding / Hotspot TUN Conflict Banner */}
-      {status?.tun_routing_warning && !isAndroid && (
+      {/* Windows IPv4 Forwarding / Hotspot TUN Conflict Banner (runtime + pre-flight B-06) */}
+      {(status?.tun_routing_warning ||
+        (isWindows && tunMode && (health?.wintun.forwarding_interfaces?.length ?? 0) > 0)) &&
+        !isAndroid && (
         <div className="p-3.5 md:p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
@@ -625,13 +663,18 @@ export const Dashboard: React.FC = () => {
               </span>
               <span className="text-[11px] text-amber-200/85 block">
                 {t("dashboard.tunLoopWarningDesc")}
+                {!status?.tun_routing_warning &&
+                health?.wintun.forwarding_interfaces?.length
+                  ? ` (${health.wintun.forwarding_interfaces.join(", ")})`
+                  : ""}
               </span>
             </div>
           </div>
           <button
             type="button"
+            disabled={busy}
             onClick={() => void switchToSysproxyAndStart()}
-            className="px-3.5 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 font-semibold text-xs transition-colors shrink-0"
+            className="px-3.5 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 font-semibold text-xs transition-colors disabled:opacity-50 shrink-0"
           >
             {t("dashboard.tunLoopSwitchSysproxy")}
           </button>

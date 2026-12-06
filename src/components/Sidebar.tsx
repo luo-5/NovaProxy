@@ -14,7 +14,7 @@ import {
   Sun,
 } from "lucide-react";
 import { useAppStore, NavTab } from "../stores/appStore";
-import { getAppVersion, saveAppSettings } from "../lib/ipc";
+import { getAppVersion } from "../lib/ipc";
 import { pushOverlayBackHandler } from "../lib/mobileBackStack";
 
 export const Sidebar: React.FC = () => {
@@ -23,8 +23,9 @@ export const Sidebar: React.FC = () => {
     currentTab,
     setCurrentTab,
     isConnected,
+    coreStatus,
     appSettings,
-    setAppSettings,
+    patchSettings,
     platformInfo,
     theme,
     setTheme,
@@ -151,12 +152,11 @@ export const Sidebar: React.FC = () => {
 
   const handleToggleTheme = () => {
     const next = theme === "dark" ? "light" : "dark";
+    const prev = theme;
     setTheme(next);
-    if (appSettings) {
-      const updated = { ...appSettings, theme: next };
-      setAppSettings(updated);
-      void saveAppSettings(updated).catch(() => {});
-    }
+    void patchSettings({ theme: next }).catch(() => {
+      setTheme(prev);
+    });
   };
 
   const navItems: { id: NavTab; label: string; icon: React.ReactNode }[] = [
@@ -263,7 +263,7 @@ export const Sidebar: React.FC = () => {
               </span>
             </div>
             <span className="text-muted-foreground font-mono tabular-nums">
-              :{appSettings?.mixed_port ?? 7890}
+              :{coreStatus?.actual_mixed_port ?? appSettings?.mixed_port ?? 7890}
             </span>
           </div>
           <div className="px-2 text-[10px] text-muted-foreground/60 text-center">
@@ -439,7 +439,7 @@ export const Sidebar: React.FC = () => {
                     </span>
                   </div>
                   <span className="text-muted-foreground font-mono tabular-nums shrink-0 ml-1">
-                    :{appSettings?.mixed_port ?? 7890}
+                    :{coreStatus?.actual_mixed_port ?? appSettings?.mixed_port ?? 7890}
                   </span>
                 </div>
                 <button

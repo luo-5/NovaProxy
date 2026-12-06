@@ -362,6 +362,7 @@
     "unregisterClashScheme": "Unregister clash://",
     "clashSchemeEnabled": "clash:// URL scheme associated with NovaProxy",
     "clashSchemeDisabled": "clash:// URL scheme association removed",
+    "clashSchemeMacosManaged": "Managed statically by macOS Info.plist / LaunchServices",
     "coreUpdaterTitle": "Core Binaries & In-App Updater",
     "updateViaProxy": "Download updates via active proxy",
     "installed": "Installed",

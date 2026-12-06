@@ -57,6 +57,8 @@ export const Connections: React.FC = () => {
   useEffect(() => {
     if (!isConnected) {
       setConnections([]);
+      setDownloadTotal(0);
+      setUploadTotal(0);
       return;
     }
     if (!isPageVisible) {
@@ -129,11 +131,19 @@ export const Connections: React.FC = () => {
         }
       }
       if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const host = (c.metadata.host || c.metadata.destinationIP || "").toLowerCase();
-        const rule = (c.rule || "").toLowerCase();
-        const chain = (c.chains || []).join(" ").toLowerCase();
-        if (!host.includes(q) && !rule.includes(q) && !chain.includes(q)) {
+        const q = searchQuery.trim().toLowerCase();
+        const haystack = [
+          c.metadata.host || "",
+          c.metadata.destinationIP || "",
+          c.metadata.sourceIP || "",
+          c.metadata.process || "",
+          c.metadata.processPath || "",
+          c.rule || "",
+          (c.chains || []).join(" "),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(q)) {
           return false;
         }
       }

@@ -33,7 +33,6 @@ import {
   coreStop,
   exportDiagnosticBundle,
   getAppSettings,
-  saveAppSettings,
   getCoreDefaultConfig,
   getEffectiveRuntimeConfig,
   getLogFiles,
@@ -84,12 +83,14 @@ const DEFAULT_MINIMAL_SINGBOX_CONFIG = JSON.stringify(
 
 export const Logs: React.FC = () => {
   const { t, i18n } = useTranslation();
-  const { setIsConnected, appSettings, setAppSettings, platformInfo } = useAppStore();
+  const { setCoreStatus, appSettings, setAppSettings, patchSettings, platformInfo } = useAppStore();
 
   const [status, setStatus] = useState<CoreStatusInfo | null>(null);
   const [logs, setLogs] = useState<CoreLogEntry[]>([]);
   const [selectedCore, setSelectedCore] = useState<CoreType>("sing-box");
+  const [coreManuallySelected, setCoreManuallySelected] = useState<boolean>(false);
   const [mixedPort, setMixedPort] = useState<number>(7890);
+  const [mixedPortInput, setMixedPortInput] = useState<string>("7890");
   const [logLevel, setLogLevel] = useState<LogLevel>(appSettings?.log_level ?? "info");
   const [verboseDiagnostics, setVerboseDiagnostics] = useState<boolean>(
     appSettings?.verbose_diagnostics ?? false
@@ -140,7 +141,9 @@ export const Logs: React.FC = () => {
   const toastTimerRef = useRef<number | null>(null);
   const pendingLogsRef = useRef<CoreLogEntry[]>([]);
   const seenSeqRef = useRef<Set<number>>(new Set());
+  const maxSeqRef = useRef<number>(0);
   const flushTimerRef = useRef<number | null>(null);
+  const wasHiddenRef = useRef<boolean>(false);
 
   const flushPendingLogs = useCallback(() => {
     if (flushTimerRef.current !== null) {
@@ -163,9 +166,31 @@ export const Logs: React.FC = () => {
     });
   }, []);
 
+  // F-08: When returning from tray/background, backfill any logs emitted while hidden
   useEffect(() => {
-    if (isPageVisible) {
-      flushPendingLogs();
+    if (!isPageVisible) {
+      wasHiddenRef.current = true;
+      return;
+    }
+    flushPendingLogs();
+    if (wasHiddenRef.current) {
+      wasHiddenRef.current = false;
+      const since = maxSeqRef.current > 0 ? maxSeqRef.current : undefined;
+      coreLogs(since, 500)
+        .then((entries) => {
+          if (!entries || entries.length === 0) return;
+          let added = false;
+          for (const entry of entries) {
+            if (entry.seq > maxSeqRef.current) maxSeqRef.current = entry.seq;
+            if (!seenSeqRef.current.has(entry.seq)) {
+              seenSeqRef.current.add(entry.seq);
+              pendingLogsRef.current.push(entry);
+              added = true;
+            }
+          }
+          if (added) flushPendingLogs();
+        })
+        .catch(() => {});
     }
   }, [isPageVisible, flushPendingLogs]);
 
@@ -204,18 +229,24 @@ export const Logs: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    let disposed = false;
+
     Promise.allSettled([coreStatus(), getAppSettings()])
       .then(([statusRes, settingsRes]) => {
+        if (disposed) return;
         const s = statusRes.status === "fulfilled" ? statusRes.value : null;
         const settings = settingsRes.status === "fulfilled" ? settingsRes.value : null;
         if (s) {
           setStatus(s);
-          setIsConnected(s.lifecycle.state === "running");
+          setCoreStatus(s);
         }
         const preferred = s?.active_core ?? settings?.preferred_core;
         if (preferred) setSelectedCore(preferred);
         const port = s?.actual_mixed_port ?? settings?.mixed_port;
-        if (port) setMixedPort(port);
+        if (port) {
+          setMixedPort(port);
+          setMixedPortInput(String(port));
+        }
         if (settings) {
           setAppSettings(settings);
           setLogLevel(settings.log_level);
@@ -226,9 +257,15 @@ export const Logs: React.FC = () => {
 
     coreLogs(undefined, 500)
       .then((entries) => {
+        if (disposed) return;
         const seen = new Set<number>();
-        for (const item of entries) seen.add(item.seq);
+        let maxSeq = 0;
+        for (const item of entries) {
+          seen.add(item.seq);
+          if (item.seq > maxSeq) maxSeq = item.seq;
+        }
         seenSeqRef.current = seen;
+        maxSeqRef.current = maxSeq;
         pendingLogsRef.current = [];
         setLogs(entries);
       })
@@ -236,7 +273,7 @@ export const Logs: React.FC = () => {
 
     getCoreDefaultConfig(7890)
       .then((cfg) => {
-        if (cfg) setConfigText(cfg);
+        if (!disposed && cfg) setConfigText(cfg);
       })
       .catch(() => {});
 
@@ -246,6 +283,8 @@ export const Logs: React.FC = () => {
     let unlistenStatus: (() => void) | undefined;
 
     onCoreLog((entry) => {
+      if (disposed) return;
+      if (entry.seq > maxSeqRef.current) maxSeqRef.current = entry.seq;
       if (seenSeqRef.current.has(entry.seq)) return;
       seenSeqRef.current.add(entry.seq);
       pendingLogsRef.current.push(entry);
@@ -258,23 +297,30 @@ export const Logs: React.FC = () => {
       }
     })
       .then((fn) => {
-        unlistenLog = fn;
+        if (disposed) fn();
+        else unlistenLog = fn;
       })
       .catch(() => {});
 
     onCoreStatusChange((newStatus) => {
+      if (disposed) return;
       setStatus(newStatus);
-      setIsConnected(newStatus.lifecycle.state === "running");
+      setCoreStatus(newStatus);
       if (newStatus.active_core) setSelectedCore(newStatus.active_core);
-      if (newStatus.actual_mixed_port) setMixedPort(newStatus.actual_mixed_port);
+      if (newStatus.actual_mixed_port) {
+        setMixedPort(newStatus.actual_mixed_port);
+        setMixedPortInput(String(newStatus.actual_mixed_port));
+      }
       void refreshDiagnostics();
     })
       .then((fn) => {
-        unlistenStatus = fn;
+        if (disposed) fn();
+        else unlistenStatus = fn;
       })
       .catch(() => {});
 
     return () => {
+      disposed = true;
       if (unlistenLog) unlistenLog();
       if (unlistenStatus) unlistenStatus();
       if (flushTimerRef.current !== null) {
@@ -285,7 +331,7 @@ export const Logs: React.FC = () => {
         window.clearTimeout(toastTimerRef.current);
       }
     };
-  }, [refreshDiagnostics, setAppSettings, setIsConnected, flushPendingLogs]);
+  }, [refreshDiagnostics, setAppSettings, setCoreStatus, flushPendingLogs]);
 
   useEffect(() => {
     if (viewMode === "files" && selectedLogFile) {
@@ -301,19 +347,29 @@ export const Logs: React.FC = () => {
     }
   }, [logs, autoScroll, viewMode, isPageVisible]);
 
+  const resolveEffectivePort = () => {
+    const parsed = Number(mixedPortInput.trim());
+    if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+      if (parsed !== mixedPort) setMixedPort(parsed);
+      return parsed;
+    }
+    return mixedPort;
+  };
+
   const handleStart = async () => {
     setBusy(true);
     setErrorMsg(null);
     try {
+      const effectivePort = resolveEffectivePort();
       const s = await coreStart({
-        core_type: selectedCore,
+        core_type: coreManuallySelected || configEdited ? selectedCore : null,
         config_json: configEdited ? configText : null,
-        mixed_port: mixedPort,
-        allow_lan: false,
-        auto_port_fallback: true,
+        mixed_port: effectivePort,
+        allow_lan: appSettings?.allow_lan ?? false,
+        auto_port_fallback: appSettings?.auto_port_fallback ?? true,
       });
       setStatus(s);
-      setIsConnected(s.lifecycle.state === "running");
+      setCoreStatus(s);
       void refreshDiagnostics();
     } catch (err) {
       setErrorMsg(String(err));
@@ -329,7 +385,7 @@ export const Logs: React.FC = () => {
     try {
       const s = await coreStop();
       setStatus(s);
-      setIsConnected(false);
+      setCoreStatus(s);
       void refreshDiagnostics();
     } catch (err) {
       setErrorMsg(String(err));
@@ -342,15 +398,16 @@ export const Logs: React.FC = () => {
     setBusy(true);
     setErrorMsg(null);
     try {
+      const effectivePort = resolveEffectivePort();
       const s = await coreRestart({
-        core_type: selectedCore,
+        core_type: coreManuallySelected || configEdited ? selectedCore : null,
         config_json: configEdited ? configText : null,
-        mixed_port: mixedPort,
-        allow_lan: false,
-        auto_port_fallback: true,
+        mixed_port: effectivePort,
+        allow_lan: appSettings?.allow_lan ?? false,
+        auto_port_fallback: appSettings?.auto_port_fallback ?? true,
       });
       setStatus(s);
-      setIsConnected(s.lifecycle.state === "running");
+      setCoreStatus(s);
       void refreshDiagnostics();
     } catch (err) {
       setErrorMsg(String(err));
@@ -392,10 +449,7 @@ export const Logs: React.FC = () => {
 
   const handlePersistLogSettings = async (partial: Partial<AppSettings>) => {
     try {
-      const base = appSettings ?? (await getAppSettings());
-      const updated: AppSettings = { ...base, ...partial };
-      const saved = await saveAppSettings(updated);
-      setAppSettings(saved);
+      const saved = await patchSettings(partial);
       setLogLevel(saved.log_level);
       setVerboseDiagnostics(Boolean(saved.verbose_diagnostics));
       showToast(
@@ -473,18 +527,24 @@ export const Logs: React.FC = () => {
       viewMode === "files"
         ? diskFileContent
         : filteredLogs.map(formatLogLine).join("\n");
-    navigator.clipboard.writeText(text).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      })
+      .catch((err) => showToast(String(err)));
   };
 
   const handleCopySingleLog = (entry: CoreLogEntry) => {
     const selection = window.getSelection()?.toString();
     if (selection) return;
-    void navigator.clipboard.writeText(formatLogLine(entry)).then(() => {
-      showToast(t("logs.tapLineCopied"));
-    });
+    void navigator.clipboard
+      .writeText(formatLogLine(entry))
+      .then(() => {
+        showToast(t("logs.tapLineCopied"));
+      })
+      .catch((err) => showToast(String(err)));
   };
 
   const isMobile = isMobileViewport || Boolean(platformInfo?.is_mobile);
@@ -665,6 +725,7 @@ export const Logs: React.FC = () => {
             value={selectedCore}
             onChange={(e) => {
               setSelectedCore(e.target.value as CoreType);
+              setCoreManuallySelected(true);
               setConfigEdited(false);
             }}
             className="bg-secondary/70 text-foreground text-xs rounded-xl px-2.5 py-1.5 min-h-[38px] md:min-h-0 border border-border focus:outline-none"
@@ -678,14 +739,24 @@ export const Logs: React.FC = () => {
         <label className="text-xs text-muted-foreground flex items-center gap-1.5">
           <span>Port:</span>
           <input
-            type="number"
-            min={1}
-            max={65535}
-            value={mixedPort}
+            type="text"
+            inputMode="numeric"
+            value={mixedPortInput}
             onChange={(e) => {
-              const v = Number(e.target.value);
+              const raw = e.target.value.replace(/[^\d]/g, "").slice(0, 5);
+              setMixedPortInput(raw);
+              const v = Number(raw);
               if (Number.isInteger(v) && v >= 1 && v <= 65535) {
                 setMixedPort(v);
+              }
+            }}
+            onBlur={() => {
+              const v = Number(mixedPortInput);
+              if (Number.isInteger(v) && v >= 1 && v <= 65535) {
+                setMixedPort(v);
+                setMixedPortInput(String(v));
+              } else {
+                setMixedPortInput(String(mixedPort));
               }
             }}
             className="w-20 bg-secondary/70 text-foreground text-xs font-mono rounded-xl px-2 py-1.5 min-h-[38px] md:min-h-0 border border-border focus:outline-none"
@@ -798,6 +869,7 @@ export const Logs: React.FC = () => {
     { value: "warn", label: "WARN" },
     { value: "info", label: "INFO" },
     { value: "debug", label: "DBG" },
+    { value: "trace", label: "TRC" },
   ] as const;
 
   return (
@@ -986,8 +1058,10 @@ export const Logs: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              void navigator.clipboard.writeText(effectiveConfigText);
-              showToast(t("common.copied"));
+              void navigator.clipboard
+                .writeText(effectiveConfigText)
+                .then(() => showToast(t("common.copied")))
+                .catch((err) => showToast(String(err)));
             }}
             className="min-h-[36px] px-2.5 py-1 rounded-lg bg-secondary hover:bg-secondary/80 text-xs font-medium text-primary"
           >
@@ -1117,6 +1191,7 @@ export const Logs: React.FC = () => {
                 <option value="warn">Warn</option>
                 <option value="error">Error</option>
                 <option value="debug">Debug</option>
+                <option value="trace">Trace</option>
               </select>
             </>
           ) : (

@@ -2,7 +2,7 @@ import type { NavTab } from "../stores/appStore";
 
 interface OverlayEntry {
   id: string;
-  onBack: () => void;
+  onBack: () => boolean | void;
 }
 
 interface NovaHistoryState {
@@ -57,8 +57,14 @@ class MobileBackStackController {
    */
   public handleNativeBack(): boolean {
     if (this.overlayStack.length > 0) {
-      const top = this.overlayStack.pop();
-      top?.onBack();
+      const top = this.overlayStack[this.overlayStack.length - 1];
+      const result = top.onBack();
+      if (result !== false) {
+        const idx = this.overlayStack.lastIndexOf(top);
+        if (idx !== -1) {
+          this.overlayStack.splice(idx, 1);
+        }
+      }
       return true;
     }
 
@@ -77,7 +83,26 @@ class MobileBackStackController {
       return;
     }
 
+    const beforeLen = this.overlayStack.length;
+    const topBefore = beforeLen > 0 ? this.overlayStack[beforeLen - 1] : null;
     this.handleNativeBack();
+    // If the overlay refused to close (e.g. ConfirmSheet is submitting), restore the popped browser history entry
+    if (
+      topBefore &&
+      this.overlayStack.length === beforeLen &&
+      this.overlayStack[this.overlayStack.length - 1] === topBefore &&
+      typeof window !== "undefined" &&
+      !this.isAndroidNativeBridge()
+    ) {
+      try {
+        window.history.pushState(
+          { __novaOverlay: topBefore.id } satisfies NovaHistoryState,
+          ""
+        );
+      } catch {
+        // Ignore history API failures
+      }
+    }
   };
 
   private ensureSubTabHistoryEntry() {
@@ -122,7 +147,7 @@ class MobileBackStackController {
     }
   }
 
-  public pushOverlay(id: string, onBack: () => void): () => void {
+  public pushOverlay(id: string, onBack: () => boolean | void): () => void {
     this.ensureInitialized();
     const entry: OverlayEntry = { id, onBack };
     this.overlayStack.push(entry);
@@ -185,7 +210,10 @@ class MobileBackStackController {
 
 export const mobileBackStack = new MobileBackStackController();
 
-export function pushOverlayBackHandler(id: string, onBack: () => void): () => void {
+export function pushOverlayBackHandler(
+  id: string,
+  onBack: () => boolean | void
+): () => void {
   return mobileBackStack.pushOverlay(id, onBack);
 }
 

@@ -1,6 +1,21 @@
 //! Clash API `/connections` inspection and closing helpers.
 
+use std::sync::OnceLock;
 use std::time::Duration;
+
+fn shared_connections_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_millis(2000))
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
 
 fn empty_connections_json() -> serde_json::Value {
     serde_json::json!({
@@ -16,11 +31,7 @@ pub async fn fetch_clash_connections(
     clash_api_secret: Option<&str>,
 ) -> serde_json::Value {
     let url = format!("http://127.0.0.1:{clash_api_port}/connections");
-    let Ok(client) = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_millis(2000))
-        .build()
-    else {
+    let Ok(client) = shared_connections_client() else {
         return empty_connections_json();
     };
 
@@ -52,11 +63,7 @@ pub async fn close_clash_connection(
         None => format!("http://127.0.0.1:{clash_api_port}/connections"),
     };
 
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_millis(2000))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = shared_connections_client()?;
 
     let mut req = client.delete(&url);
     if let Some(secret) = clash_api_secret.filter(|s| !s.is_empty()) {

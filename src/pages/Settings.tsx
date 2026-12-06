@@ -21,7 +21,6 @@ import { useAppStore } from "../stores/appStore";
 import {
   getAppVersion,
   getAppSettings,
-  saveAppSettings,
   getAutostartStatus,
   setAutostartStatus,
   isProcessElevated,
@@ -49,7 +48,7 @@ import {
 
 export const Settings: React.FC = () => {
   const { t, i18n } = useTranslation();
-  const { theme, setTheme, appSettings, setAppSettings, platformInfo } = useAppStore();
+  const { theme, setTheme, appSettings, setAppSettings, patchSettings, platformInfo } = useAppStore();
 
   const [version, setVersion] = useState<string>("0.0.7");
   const [autostart, setAutostart] = useState<boolean>(false);
@@ -134,14 +133,24 @@ export const Settings: React.FC = () => {
     }, 2500);
   };
 
+  const syncFormFromSettings = (s: AppSettings) => {
+    setPreferredCore(s.preferred_core ?? "");
+    setMixedPortText(String(s.mixed_port));
+    setAllowLan(s.allow_lan);
+    setAutoPortFallback(s.auto_port_fallback);
+    setClashApiPortText(String(s.clash_api_port));
+  };
+
   const handleSaveSettings = async (partial: Partial<AppSettings>, toastOverride?: string) => {
-    if (!appSettings) return;
-    const updated = { ...appSettings, ...partial };
+    const prevSettings = useAppStore.getState().appSettings;
     try {
-      const saved = await saveAppSettings(updated);
-      setAppSettings(saved);
+      const saved = await patchSettings(partial);
+      syncFormFromSettings(saved);
       showToast(toastOverride ?? t("common.success"));
     } catch (err) {
+      if (prevSettings) {
+        syncFormFromSettings(prevSettings);
+      }
       showToast(String(err));
     }
   };
@@ -178,23 +187,29 @@ export const Settings: React.FC = () => {
     }
   };
 
-  const handleLanguageChange = (lang: string) => {
-    i18n.changeLanguage(lang);
-    showToast(
-      t("settings.languageSwitched", { lang: lang === "zh-CN" ? "中文" : "English" })
-    );
+  const handleLanguageChange = async (lang: string) => {
+    const prevLang = i18n.language;
+    await i18n.changeLanguage(lang);
+    try {
+      await patchSettings({ language: lang });
+      showToast(
+        t("settings.languageSwitched", { lang: lang === "zh-CN" ? "中文" : "English" })
+      );
+    } catch (err) {
+      await i18n.changeLanguage(prevLang);
+      showToast(String(err));
+    }
   };
 
   const handleThemeChange = async (nextTheme: "dark" | "light") => {
     if (theme === nextTheme) return;
+    const prevTheme = theme;
     setTheme(nextTheme);
-    if (appSettings) {
-      try {
-        const saved = await saveAppSettings({ ...appSettings, theme: nextTheme });
-        setAppSettings(saved);
-      } catch (err) {
-        showToast(String(err));
-      }
+    try {
+      await patchSettings({ theme: nextTheme });
+    } catch (err) {
+      setTheme(prevTheme);
+      showToast(String(err));
     }
   };
 
@@ -251,6 +266,7 @@ export const Settings: React.FC = () => {
             })
           : t("settings.coreUpToDate", {
               core,
+              version: res.latest_version,
               defaultValue: `${core} 已是最新版本 (${res.latest_version})`,
             })
       );
@@ -328,22 +344,36 @@ export const Settings: React.FC = () => {
   };
 
   const handleToggleClashScheme = async () => {
+    if (platformInfo?.os === "macos") {
+      showToast(
+        t(
+          "settings.clashSchemeMacosManaged",
+          "On macOS, clash:// is declared in Info.plist and managed by LaunchServices."
+        )
+      );
+      return;
+    }
     const next = !(urlSchemeStatus?.clash_registered_to_us ?? false);
     try {
       const updated = await setClashUrlScheme(next);
       setUrlSchemeStatus(updated);
-      if (appSettings) {
-        const saved = await saveAppSettings({
-          ...appSettings,
-          register_clash_scheme: updated.clash_registered_to_us,
-        });
-        setAppSettings(saved);
+      await patchSettings({
+        register_clash_scheme: updated.clash_registered_to_us,
+      });
+      if (updated.clash_registered_to_us !== next) {
+        showToast(
+          t(
+            "settings.clashSchemeMacosManaged",
+            "System URL scheme association is managed by the OS and could not be toggled dynamically."
+          )
+        );
+      } else {
+        showToast(
+          updated.clash_registered_to_us
+            ? t("settings.clashSchemeEnabled")
+            : t("settings.clashSchemeDisabled")
+        );
       }
-      showToast(
-        updated.clash_registered_to_us
-          ? t("settings.clashSchemeEnabled")
-          : t("settings.clashSchemeDisabled")
-      );
     } catch (err) {
       showToast(String(err));
     }
@@ -942,19 +972,25 @@ export const Settings: React.FC = () => {
                   {t("settings.urlSchemeHint")}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={handleToggleClashScheme}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors ${
-                  urlSchemeStatus?.clash_registered_to_us
-                    ? "bg-primary/15 text-primary border border-primary/30"
-                    : "bg-secondary hover:bg-secondary/80 text-foreground"
-                }`}
-              >
-                {urlSchemeStatus?.clash_registered_to_us
-                  ? t("settings.unregisterClashScheme")
-                  : t("settings.registerClashScheme")}
-              </button>
+              {platformInfo?.os === "macos" ? (
+                <span className="px-3 py-1.5 rounded-xl text-xs font-medium bg-secondary/60 text-muted-foreground">
+                  {t("settings.clashSchemeMacosManaged", "Managed by macOS Info.plist")}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleToggleClashScheme}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors ${
+                    urlSchemeStatus?.clash_registered_to_us
+                      ? "bg-primary/15 text-primary border border-primary/30"
+                      : "bg-secondary hover:bg-secondary/80 text-foreground"
+                  }`}
+                >
+                  {urlSchemeStatus?.clash_registered_to_us
+                    ? t("settings.unregisterClashScheme")
+                    : t("settings.registerClashScheme")}
+                </button>
+              )}
             </div>
           </div>
         )}

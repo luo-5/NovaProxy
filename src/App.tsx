@@ -18,13 +18,22 @@ const Logs = lazy(() => import("./pages/Logs").then((m) => ({ default: m.Logs })
 const Settings = lazy(() => import("./pages/Settings").then((m) => ({ default: m.Settings })));
 import { useAppStore } from "./stores/appStore";
 import {
+  coreStatus,
+  coreStop,
   getAppSettings,
   getPlatformInfo,
+  handleDeepLinkUrl,
   importConfigContent,
   importConfigFile,
+  listNodes,
   logFrontendEvent,
+  onAndroidVpnPluginEvent,
+  onCoreFailover,
+  onCoreStatusChange,
   onDeepLinkImport,
   refreshSubscription,
+  takePendingDeepLinks,
+  type Subscription,
 } from "./lib/ipc";
 import { syncTabBackHistory } from "./lib/mobileBackStack";
 
@@ -46,8 +55,19 @@ interface DropToastState {
 }
 
 export const App: React.FC = () => {
-  const { t } = useTranslation();
-  const { currentTab, setCurrentTab, setPlatformInfo, setAppSettings, setTheme } = useAppStore();
+  const { t, i18n } = useTranslation();
+  const {
+    currentTab,
+    setCurrentTab,
+    setPlatformInfo,
+    setAppSettings,
+    setTheme,
+    setSystemProxy,
+    setTunMode,
+    setRoutingMode,
+    setCoreStatus,
+    setActiveNode,
+  } = useAppStore();
   const [deepLinkNotice, setDeepLinkNotice] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [dropToast, setDropToast] = useState<DropToastState | null>(null);
@@ -198,9 +218,89 @@ export const App: React.FC = () => {
       .then((s) => {
         setAppSettings(s);
         setTheme(s.theme === "light" ? "light" : "dark");
+        setSystemProxy(s.system_proxy);
+        setTunMode(s.tun_mode);
+        setRoutingMode(s.routing_mode);
+        // F-10: Restore persisted UI language on startup
+        if (s.language && s.language !== i18n.language) {
+          void i18n.changeLanguage(s.language);
+        }
       })
       .catch(() => undefined);
-  }, [setPlatformInfo, setAppSettings, setTheme]);
+    // F-08: Hydrate initial core status globally so Sidebar/other pages are always in sync
+    coreStatus()
+      .then(setCoreStatus)
+      .catch(() => undefined);
+  }, [
+    i18n,
+    setPlatformInfo,
+    setAppSettings,
+    setTheme,
+    setSystemProxy,
+    setTunMode,
+    setRoutingMode,
+    setCoreStatus,
+  ]);
+
+  // F-08 + F-03 + C-04: Global core status, failover, and Android VPN revocation listeners
+  useEffect(() => {
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+
+    onCoreStatusChange((status) => {
+      if (disposed) return;
+      setCoreStatus(status);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisteners.push(fn);
+      })
+      .catch(() => undefined);
+
+    onCoreFailover((ev) => {
+      if (disposed) return;
+      void Promise.all([getAppSettings(), listNodes()])
+        .then(([settings, nodes]) => {
+          if (disposed) return;
+          setAppSettings(settings);
+          const nextNode = nodes.find((n) => n.id === ev.new_node_id) ?? null;
+          setActiveNode(nextNode);
+        })
+        .catch(() => undefined);
+      showDropToast({
+        kind: "warn",
+        message: `${ev.previous_node_name} -> ${ev.new_node_name} (${ev.reason})`,
+      });
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisteners.push(fn);
+      })
+      .catch(() => undefined);
+
+    // C-04: Stop local proxy core when Android OS or another VPN app revokes VpnService
+    onAndroidVpnPluginEvent<{ reason?: string }>("vpn-revoked", (payload) => {
+      if (disposed) return;
+      void logFrontendEvent(
+        "warn",
+        "android-vpn",
+        `Android VpnService lost: ${payload?.reason ?? "revoked"}`
+      );
+      void coreStop()
+        .then(setCoreStatus)
+        .catch(() => undefined);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisteners.push(fn);
+      })
+      .catch(() => undefined);
+
+    return () => {
+      disposed = true;
+      for (const fn of unlisteners) fn();
+    };
+  }, [setCoreStatus, setAppSettings, setActiveNode, showDropToast]);
 
   useEffect(() => {
     let disposed = false;
@@ -272,10 +372,10 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | undefined;
+    const unlisteners: Array<() => void> = [];
     let dismissTimer: number | undefined;
 
-    onDeepLinkImport((sub) => {
+    const processImportedSub = (sub: Subscription) => {
       if (disposed || !sub) return;
       setDeepLinkNotice(
         t("common.deepLinkImported", {
@@ -284,30 +384,57 @@ export const App: React.FC = () => {
         })
       );
       setCurrentTab("subscriptions");
-      // Automatically pull nodes once for freshly imported deep-link subscription
       refreshSubscription(sub.id)
         .catch((err) => {
           void logFrontendEvent("warn", "deep-link", `Auto-refresh failed: ${String(err)}`);
         })
         .finally(() => {
           window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
+          window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
         });
       window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
       if (dismissTimer) window.clearTimeout(dismissTimer);
       dismissTimer = window.setTimeout(() => setDeepLinkNotice(null), 5000);
+    };
+
+    onDeepLinkImport(processImportedSub)
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisteners.push(fn);
+      })
+      .catch(() => undefined);
+
+    // C-05: Connect Android plugin warm deep-link events to unified handleDeepLinkUrl pipeline
+    onAndroidVpnPluginEvent<{ url?: string }>("deep-link", (payload) => {
+      const url = payload?.url?.trim();
+      if (disposed || !url) return;
+      void handleDeepLinkUrl(url)
+        .then((sub) => {
+          if (sub) processImportedSub(sub);
+        })
+        .catch((err) => {
+          void logFrontendEvent("warn", "deep-link", `Android deep-link import failed: ${String(err)}`);
+        });
     })
       .then((fn) => {
-        if (disposed) {
-          fn();
-        } else {
-          unlisten = fn;
+        if (disposed) fn();
+        else unlisteners.push(fn);
+      })
+      .catch(() => undefined);
+
+    // B-08 + C-05: Drain cold-start / startup-window queued deep links once listeners are mounted
+    takePendingDeepLinks()
+      .then((subs) => {
+        if (disposed) return;
+        for (const sub of subs) {
+          processImportedSub(sub);
         }
       })
       .catch(() => undefined);
 
     return () => {
       disposed = true;
-      if (unlisten) unlisten();
+      for (const fn of unlisteners) fn();
       if (dismissTimer) window.clearTimeout(dismissTimer);
     };
   }, [setCurrentTab, t]);

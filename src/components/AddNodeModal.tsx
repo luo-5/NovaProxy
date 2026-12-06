@@ -124,6 +124,191 @@ function optInt(val: string): number | null {
   return Number.isFinite(n) ? Math.trunc(n) : null;
 }
 
+export function mergeEditedProtocolSettings(
+  prev: ProtocolConfig | null | undefined,
+  next: ProtocolConfig
+): ProtocolConfig {
+  if (!prev || prev.kind !== next.kind) return next;
+  switch (next.kind) {
+    case "shadowsocks": {
+      const p = prev as Extract<ProtocolConfig, { kind: "shadowsocks" }>;
+      return { ...p, ...next, uot: p.uot };
+    }
+    case "vless": {
+      const p = prev as Extract<ProtocolConfig, { kind: "vless" }>;
+      return {
+        ...p,
+        ...next,
+        encryption: p.encryption || next.encryption,
+        packet_encoding: p.packet_encoding,
+      };
+    }
+    case "vmess": {
+      const p = prev as Extract<ProtocolConfig, { kind: "vmess" }>;
+      return {
+        ...p,
+        ...next,
+        global_padding: p.global_padding,
+        authenticated_length: p.authenticated_length,
+        packet_encoding: p.packet_encoding,
+      };
+    }
+    case "hysteria": {
+      const p = prev as Extract<ProtocolConfig, { kind: "hysteria" }>;
+      return {
+        ...p,
+        ...next,
+        recv_window_conn: p.recv_window_conn,
+        recv_window: p.recv_window,
+        disable_mtu_discovery: p.disable_mtu_discovery,
+      };
+    }
+    case "tuic": {
+      const p = prev as Extract<ProtocolConfig, { kind: "tuic" }>;
+      return { ...p, ...next, heartbeat: p.heartbeat };
+    }
+    case "wireguard": {
+      const p = prev as Extract<ProtocolConfig, { kind: "wireguard" }>;
+      return {
+        ...p,
+        ...next,
+        reserved: p.reserved,
+        workers: p.workers,
+        persistent_keepalive: p.persistent_keepalive,
+      };
+    }
+    case "amneziawg": {
+      const p = prev as Extract<ProtocolConfig, { kind: "amneziawg" }>;
+      return {
+        ...p,
+        ...next,
+        reserved: p.reserved,
+        persistent_keepalive: p.persistent_keepalive,
+      };
+    }
+    case "naive": {
+      const p = prev as Extract<ProtocolConfig, { kind: "naive" }>;
+      return {
+        ...p,
+        ...next,
+        extra_headers: p.extra_headers,
+        insecure_concurrency: p.insecure_concurrency,
+      };
+    }
+    case "ssh": {
+      const p = prev as Extract<ProtocolConfig, { kind: "ssh" }>;
+      return {
+        ...p,
+        ...next,
+        host_key: p.host_key,
+        host_key_algorithms: p.host_key_algorithms,
+        client_version: p.client_version,
+      };
+    }
+    case "socks5": {
+      const p = prev as Extract<ProtocolConfig, { kind: "socks5" }>;
+      return { ...p, ...next, udp: p.udp };
+    }
+    case "http": {
+      const p = prev as Extract<ProtocolConfig, { kind: "http" }>;
+      return { ...p, ...next, headers: p.headers };
+    }
+    case "tor": {
+      const p = prev as Extract<ProtocolConfig, { kind: "tor" }>;
+      return { ...p, ...next, torrc: p.torrc };
+    }
+    default:
+      return { ...prev, ...next } as ProtocolConfig;
+  }
+}
+
+export function mergeEditedTransport(
+  prev: TransportConfig | null | undefined,
+  next: TransportConfig | null
+): TransportConfig | null {
+  if (!next || !prev || prev.type !== next.type) return next;
+  switch (next.type) {
+    case "ws": {
+      const p = prev as Extract<TransportConfig, { type: "ws" }>;
+      return {
+        ...p,
+        ...next,
+        headers: p.headers,
+        max_early_data: p.max_early_data,
+        early_data_header_name: p.early_data_header_name,
+      };
+    }
+    case "grpc": {
+      const p = prev as Extract<TransportConfig, { type: "grpc" }>;
+      return { ...p, ...next, multi_mode: p.multi_mode };
+    }
+    case "http": {
+      const p = prev as Extract<TransportConfig, { type: "http" }>;
+      return { ...p, ...next, method: p.method, headers: p.headers };
+    }
+    case "httpupgrade": {
+      const p = prev as Extract<TransportConfig, { type: "httpupgrade" }>;
+      return { ...p, ...next, headers: p.headers };
+    }
+    case "xhttp": {
+      const p = prev as Extract<TransportConfig, { type: "xhttp" }>;
+      return { ...p, ...next, extra: p.extra };
+    }
+    case "mkcp": {
+      const p = prev as Extract<TransportConfig, { type: "mkcp" }>;
+      return {
+        ...p,
+        ...next,
+        mtu: p.mtu,
+        tti: p.tti,
+        uplink_capacity: p.uplink_capacity,
+        downlink_capacity: p.downlink_capacity,
+        congestion: p.congestion,
+      };
+    }
+    case "quic": {
+      const p = prev as Extract<TransportConfig, { type: "quic" }>;
+      return { ...p, ...next, security: p.security, key: p.key, header_type: p.header_type };
+    }
+    default:
+      return next;
+  }
+}
+
+export function mergeEditedTls(
+  prev: TlsConfig | null | undefined,
+  next: TlsConfig | null
+): TlsConfig | null {
+  if (!next || !prev) return next;
+  return {
+    ...prev,
+    ...next,
+    alpn: prev.alpn,
+    ech_config: prev.ech_config,
+    reality: next.reality
+      ? {
+          ...next.reality,
+          spider_x: prev.reality?.spider_x ?? next.reality.spider_x,
+        }
+      : null,
+  };
+}
+
+export function mergeEditedMultiplex(
+  prev: MultiplexConfig | null | undefined,
+  next: MultiplexConfig | null
+): MultiplexConfig | null {
+  if (!next || !prev) return next;
+  return {
+    ...prev,
+    ...next,
+    max_connections: prev.max_connections,
+    min_streams: prev.min_streams,
+    brutal_up_mbps: prev.brutal_up_mbps,
+    brutal_down_mbps: prev.brutal_down_mbps,
+  };
+}
+
 export const AddNodeModal: React.FC<AddNodeModalProps> = ({
   isOpen,
   onClose,
@@ -229,7 +414,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
   // Advanced: TLS / REALITY / Fragment
   const [enableTls, setEnableTls] = useState<boolean>(false);
   const [sni, setSni] = useState<string>("");
-  const [tlsFingerprint, setTlsFingerprint] = useState<string>("chrome");
+  const [tlsFingerprint, setTlsFingerprint] = useState<string>("");
   const [tlsInsecure, setTlsInsecure] = useState<boolean>(false);
   const [tlsFragment, setTlsFragment] = useState<boolean>(false);
   const [realityPubKey, setRealityPubKey] = useState<string>("");
@@ -254,96 +439,98 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
     if (!isOpen) return;
     setErrorMsg(null);
 
+    // Always reset all form fields before either creating a new node or editing a different node (F-01)
+    setShareUri("");
+    setShowAdvanced(false);
+    setName("");
+    setProtocol("shadowsocks");
+    setServer("");
+    setPort("8388");
+    setPassword("");
+    setUsername("");
+    setSsMethod("chacha20-ietf-poly1305");
+    setSsPlugin("");
+    setSsPluginOpts("");
+    setSsrProtocol("origin");
+    setSsrProtocolParam("");
+    setSsrObfs("plain");
+    setSsrObfsParam("");
+    setVmessAlterId("0");
+    setVmessSecurity("auto");
+    setVlessFlow("");
+    setHyProtocol("udp");
+    setUpMbps("");
+    setDownMbps("");
+    setHyObfs("");
+    setHyObfsPassword("");
+    setHyPorts("");
+    setHyHopInterval("");
+    setTuicCongestion("bbr");
+    setTuicUdpMode("native");
+    setTuicZeroRtt(false);
+    setWgPublicKey("");
+    setWgPresharedKey("");
+    setWgLocalAddress("10.0.0.2/32");
+    setWgMtu("1420");
+    setAwgJc("");
+    setAwgJmin("");
+    setAwgJmax("");
+    setAwgS1("");
+    setAwgS2("");
+    setAwgH1("");
+    setAwgH2("");
+    setAwgH3("");
+    setAwgH4("");
+    setMasqueCongestion("");
+    setAnytlsCheckInterval("");
+    setAnytlsTimeout("");
+    setAnytlsMinIdle("");
+    setShadowtlsVersion("3");
+    setShadowtlsInnerProto("shadowsocks");
+    setShadowtlsInnerMethod("aes-256-gcm");
+    setShadowtlsInnerPass("");
+    setNaiveQuic(false);
+    setSnellVersion("4");
+    setSnellObfsMode("");
+    setSnellObfsHost("");
+    setMieruTransport("TCP");
+    setMieruPortRange("");
+    setMieruMux("MULTIPLEXING_LOW");
+    setSshPrivateKey("");
+    setSshPassphrase("");
+    setTrustQuic(true);
+    setTrustHealthCheck(true);
+    setTsControlUrl("");
+    setTsExitNode("");
+    setTsEphemeral(false);
+    setTsAcceptRoutes(true);
+    setTorExecPath("");
+    setTorExtraArgs("");
+    setSudokuAead("chacha20-poly1305");
+    setSudokuPadMin("");
+    setSudokuPadMax("");
+    setSudokuTableType("");
+    setEnableTls(false);
+    setSni("");
+    setTlsFingerprint("");
+    setTlsInsecure(false);
+    setTlsFragment(false);
+    setRealityPubKey("");
+    setRealityShortId("");
+    setTransportType("none");
+    setTransHost("");
+    setTransPath("");
+    setTransServiceName("");
+    setXhttpMode("auto");
+    setMkcpSeed("");
+    setMkcpHeader("none");
+    setMuxEnabled(false);
+    setMuxProtocol("h2mux");
+    setMuxPadding(false);
+    setDialerProxy("");
+
     if (!editNode) {
       setTab("quick");
-      setShareUri("");
-      setShowAdvanced(false);
-      setName("");
-      setProtocol("shadowsocks");
-      setServer("");
-      setPort("8388");
-      setPassword("");
-      setUsername("");
-      setSsMethod("chacha20-ietf-poly1305");
-      setSsPlugin("");
-      setSsPluginOpts("");
-      setSsrProtocol("origin");
-      setSsrProtocolParam("");
-      setSsrObfs("plain");
-      setSsrObfsParam("");
-      setVmessAlterId("0");
-      setVmessSecurity("auto");
-      setVlessFlow("");
-      setHyProtocol("udp");
-      setUpMbps("");
-      setDownMbps("");
-      setHyObfs("");
-      setHyObfsPassword("");
-      setHyPorts("");
-      setHyHopInterval("");
-      setTuicCongestion("bbr");
-      setTuicUdpMode("native");
-      setTuicZeroRtt(false);
-      setWgPublicKey("");
-      setWgPresharedKey("");
-      setWgLocalAddress("10.0.0.2/32");
-      setWgMtu("1420");
-      setAwgJc("");
-      setAwgJmin("");
-      setAwgJmax("");
-      setAwgS1("");
-      setAwgS2("");
-      setAwgH1("");
-      setAwgH2("");
-      setAwgH3("");
-      setAwgH4("");
-      setMasqueCongestion("");
-      setAnytlsCheckInterval("");
-      setAnytlsTimeout("");
-      setAnytlsMinIdle("");
-      setShadowtlsVersion("3");
-      setShadowtlsInnerProto("shadowsocks");
-      setShadowtlsInnerMethod("aes-256-gcm");
-      setShadowtlsInnerPass("");
-      setNaiveQuic(false);
-      setSnellVersion("4");
-      setSnellObfsMode("");
-      setSnellObfsHost("");
-      setMieruTransport("TCP");
-      setMieruPortRange("");
-      setMieruMux("MULTIPLEXING_LOW");
-      setSshPrivateKey("");
-      setSshPassphrase("");
-      setTrustQuic(true);
-      setTrustHealthCheck(true);
-      setTsControlUrl("");
-      setTsExitNode("");
-      setTsEphemeral(false);
-      setTsAcceptRoutes(true);
-      setTorExecPath("");
-      setTorExtraArgs("");
-      setSudokuAead("chacha20-poly1305");
-      setSudokuPadMin("");
-      setSudokuPadMax("");
-      setSudokuTableType("");
-      setEnableTls(false);
-      setSni("");
-      setTlsFingerprint("chrome");
-      setTlsInsecure(false);
-      setTlsFragment(false);
-      setRealityPubKey("");
-      setRealityShortId("");
-      setTransportType("none");
-      setTransHost("");
-      setTransPath("");
-      setTransServiceName("");
-      setXhttpMode("auto");
-      setMkcpSeed("");
-      setMkcpHeader("none");
-      setMuxEnabled(false);
-      setMuxProtocol("h2mux");
-      setMuxPadding(false);
-      setDialerProxy("");
       return;
     }
 
@@ -513,7 +700,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
     const tls = editNode.tls;
     setEnableTls(Boolean(tls?.enabled));
     setSni(tls?.server_name ?? "");
-    setTlsFingerprint(tls?.fingerprint ?? "chrome");
+    setTlsFingerprint(tls?.fingerprint ?? "");
     setTlsInsecure(Boolean(tls?.insecure));
     setTlsFragment(Boolean(tls?.fragment));
     setRealityPubKey(tls?.reality?.public_key ?? "");
@@ -624,7 +811,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
           password: secret,
           plugin: ssPlugin.trim() || null,
           plugin_opts: ssPluginOpts.trim() || null,
-          uot: true,
+          uot: null,
         };
       case "shadowsocksr":
         if (!secret) {
@@ -986,7 +1173,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
       server_name: sni.trim() || cleanServer || null,
       insecure: tlsInsecure,
       alpn: [],
-      fingerprint: tlsFingerprint.trim() || "chrome",
+      fingerprint: tlsFingerprint.trim() || null,
       reality: hasReality
         ? {
             public_key: realityPubKey.trim(),
@@ -1012,22 +1199,26 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
       setErrorMsg(t("proxies.invalidServerPort"));
       return;
     }
-    const settings = buildProtocolSettings(password.trim());
-    if (!settings) return;
+    const builtSettings = buildProtocolSettings(password.trim());
+    if (!builtSettings) return;
+    const settings = mergeEditedProtocolSettings(editNode?.settings, builtSettings);
 
-    const resolvedTls = buildTls(cleanServer);
-    const resolvedTransport = buildTransport();
-    const resolvedMux: MultiplexConfig | null = muxEnabled
-      ? {
-          enabled: true,
-          protocol: muxProtocol || "h2mux",
-          max_connections: null,
-          min_streams: null,
-          padding: muxPadding,
-          brutal_up_mbps: null,
-          brutal_down_mbps: null,
-        }
-      : null;
+    const resolvedTls = mergeEditedTls(editNode?.tls, buildTls(cleanServer));
+    const resolvedTransport = mergeEditedTransport(editNode?.transport, buildTransport());
+    const resolvedMux: MultiplexConfig | null = mergeEditedMultiplex(
+      editNode?.multiplex,
+      muxEnabled
+        ? {
+            enabled: true,
+            protocol: muxProtocol || "h2mux",
+            max_connections: null,
+            min_streams: null,
+            padding: muxPadding,
+            brutal_up_mbps: null,
+            brutal_down_mbps: null,
+          }
+        : null
+    );
 
     setLoading(true);
     setErrorMsg(null);
@@ -1279,6 +1470,16 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                     <option value="aes-128-gcm">aes-128-gcm</option>
                     <option value="2022-blake3-aes-128-gcm">2022-blake3-aes-128-gcm</option>
                     <option value="2022-blake3-aes-256-gcm">2022-blake3-aes-256-gcm</option>
+                    {![
+                      "chacha20-ietf-poly1305",
+                      "aes-256-gcm",
+                      "aes-128-gcm",
+                      "2022-blake3-aes-128-gcm",
+                      "2022-blake3-aes-256-gcm",
+                      "aes-256-cfb",
+                      "rc4-md5",
+                    ].includes(ssMethod) &&
+                      ssMethod && <option value={ssMethod}>{ssMethod}</option>}
                     {protocol === "shadowsocksr" && (
                       <>
                         <option value="aes-256-cfb">aes-256-cfb</option>
@@ -2010,6 +2211,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                         <option value="httpupgrade">HTTPUpgrade</option>
                         <option value="xhttp">XHTTP (SplitHTTP)</option>
                         <option value="mkcp">mKCP</option>
+                        <option value="quic">QUIC</option>
                       </select>
 
                       {(transportType === "tcp" ||
@@ -2094,6 +2296,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                               onChange={(e) => setTlsFingerprint(e.target.value)}
                               className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
                             >
+                              <option value="">uTLS: None (Default)</option>
                               <option value="chrome">uTLS: chrome</option>
                               <option value="firefox">uTLS: firefox</option>
                               <option value="safari">uTLS: safari</option>

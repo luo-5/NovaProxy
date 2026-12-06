@@ -5,7 +5,7 @@ import { pushOverlayBackHandler } from "../lib/mobileBackStack";
 
 export interface MobileSheetProps {
   isOpen: boolean;
-  onClose: () => void;
+  onClose: () => boolean | void;
   title: string;
   subtitle?: string;
   icon?: React.ReactNode;
@@ -59,9 +59,9 @@ const MobileSheetContent: React.FC<MobileSheetContentProps> = ({
     };
 
     dialog.addEventListener("cancel", handleCancel);
-    const releaseBackHandler = pushOverlayBackHandler(`sheet-${titleId}`, () => {
-      onCloseRef.current();
-    });
+    const releaseBackHandler = pushOverlayBackHandler(`sheet-${titleId}`, () =>
+      onCloseRef.current()
+    );
 
     return () => {
       dialog.removeEventListener("cancel", handleCancel);
@@ -221,8 +221,9 @@ export const ConfirmSheet: React.FC<ConfirmSheetProps> = ({
   };
 
   const handleClose = () => {
-    if (submitting) return;
+    if (submitting) return false;
     onCancel();
+    return true;
   };
 
   const confirmColorClass = destructive

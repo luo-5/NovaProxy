@@ -1082,6 +1082,73 @@ pub fn save_app_settings(
     Ok(settings)
 }
 
+/// Pure helper that merges a partial JSON patch into `AppSettings` and reports whether
+/// any core-affecting field changed (F-02).
+pub fn merge_app_settings_patch(
+    current: &AppSettings,
+    patch: &serde_json::Value,
+) -> Result<(AppSettings, bool), String> {
+    let Some(patch_map) = patch.as_object() else {
+        return Err("patch_app_settings expects a JSON object".to_string());
+    };
+    let mut merged_val = serde_json::to_value(current).map_err(|e| e.to_string())?;
+    let Some(base_map) = merged_val.as_object_mut() else {
+        return Err("Failed to serialize current AppSettings as JSON object".to_string());
+    };
+
+    let mut affects_core_config = false;
+    for (k, v) in patch_map {
+        base_map.insert(k.clone(), v.clone());
+        if !matches!(
+            k.as_str(),
+            "theme" | "language" | "minimize_to_tray" | "auto_start" | "register_clash_scheme"
+        ) {
+            affects_core_config = true;
+        }
+    }
+
+    let updated: AppSettings = serde_json::from_value(merged_val).map_err(|e| e.to_string())?;
+    Ok((updated, affects_core_config))
+}
+
+/// Atomically merges a partial JSON patch into the latest persisted `AppSettings` (F-02),
+/// preventing stale frontend snapshots from reverting `active_node_id` or concurrent edits.
+#[tauri::command]
+pub fn patch_app_settings(
+    state: State<'_, AppState>,
+    patch: serde_json::Value,
+) -> Result<AppSettings, String> {
+    let current = state.db.get_app_settings().map_err(|e| e.to_string())?;
+    let (updated, affects_core_config) = merge_app_settings_patch(&current, &patch)?;
+    state
+        .db
+        .save_app_settings(&updated)
+        .map_err(|e| e.to_string())?;
+
+    if patch
+        .as_object()
+        .is_some_and(|m| m.contains_key("routing_mode"))
+    {
+        if let Ok(mut routing_settings) = state.db.get_routing_settings() {
+            if routing_settings.mode != updated.routing_mode {
+                routing_settings.mode = updated.routing_mode;
+                if let Err(e) = state.db.save_routing_settings(&routing_settings) {
+                    tracing::warn!("Failed to sync routing_mode into routing_settings: {}", e);
+                }
+            }
+        }
+    }
+    set_verbose_logging(
+        cfg!(novaproxy_debug_diagnostics)
+            || updated.verbose_diagnostics
+            || matches!(updated.log_level, LogLevel::Debug | LogLevel::Trace),
+    );
+    if affects_core_config {
+        state.core_manager.mark_config_dirty();
+    }
+    Ok(updated)
+}
+
 #[tauri::command]
 pub async fn test_node_latency(
     state: State<'_, AppState>,
@@ -1977,5 +2044,37 @@ mod wave1_tests {
         let active_overseas_v6 = vec!["https://[2606:4700:4700::1111]/dns-query".to_string()];
         let picked_v4 = select_android_vpn_dns(Some(&active_overseas_v6), Some(&dns), false);
         assert_eq!(picked_v4, "8.8.8.8");
+    }
+
+    #[test]
+    fn test_merge_app_settings_patch_preserves_active_node_and_dirty_flag() {
+        let base = AppSettings {
+            active_node_id: Some("node-latest".to_string()),
+            mixed_port: 7890,
+            ..Default::default()
+        };
+
+        // UI-only patch preserves active_node_id and does NOT dirty core config
+        let (ui_patched, dirty_ui) = merge_app_settings_patch(
+            &base,
+            &serde_json::json!({ "theme": "light", "language": "en-US" }),
+        )
+        .expect("UI patch");
+        assert_eq!(ui_patched.active_node_id.as_deref(), Some("node-latest"));
+        assert_eq!(ui_patched.theme, "light");
+        assert_eq!(ui_patched.language, "en-US");
+        assert!(!dirty_ui);
+
+        // Core-affecting patch marks config dirty while still preserving active_node_id
+        let (port_patched, dirty_port) =
+            merge_app_settings_patch(&ui_patched, &serde_json::json!({ "mixed_port": 17890 }))
+                .expect("port patch");
+        assert_eq!(port_patched.active_node_id.as_deref(), Some("node-latest"));
+        assert_eq!(port_patched.mixed_port, 17890);
+        assert_eq!(port_patched.language, "en-US");
+        assert!(dirty_port);
+
+        // Non-object patch is rejected
+        assert!(merge_app_settings_patch(&base, &serde_json::json!([1, 2, 3])).is_err());
     }
 }

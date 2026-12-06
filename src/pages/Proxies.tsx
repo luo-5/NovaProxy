@@ -124,20 +124,27 @@ export const Proxies: React.FC = () => {
     };
   }, [fetchAll]);
 
+  const [switchingNodeId, setSwitchingNodeId] = useState<string | null>(null);
+
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
 
     const updateMetrics = () => {
       setViewportHeight(el.clientHeight || 520);
-      setGridColumns(el.clientWidth >= 680 ? 2 : 1);
+      // F-09: Match Tailwind `md:grid-cols-2` breakpoint (>= 768px) identically so virtual row math never drifts
+      setGridColumns(window.innerWidth >= 768 ? 2 : 1);
     };
     updateMetrics();
 
     const ro = new ResizeObserver(updateMetrics);
     ro.observe(el);
-    return () => ro.disconnect();
-  }, [loading, nodes.length]);
+    window.addEventListener("resize", updateMetrics);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", updateMetrics);
+    };
+  }, [loading, nodes.length, searchQuery, selectedSubId, selectedGroupId, selectedProtocol]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -192,14 +199,22 @@ export const Proxies: React.FC = () => {
     }
   };
 
-  // Select active node
+  // Select active node with re-entrancy lock & appSettings sync (F-02, F-09)
   const handleSelectActive = async (node: ProxyNode) => {
+    if (switchingNodeId) return;
+    setSwitchingNodeId(node.id);
     try {
       await selectActiveNode(node.id);
       setActiveNode(node);
+      const curSettings = useAppStore.getState().appSettings;
+      if (curSettings) {
+        useAppStore.getState().setAppSettings({ ...curSettings, active_node_id: node.id });
+      }
       showToast(t("proxies.selectedToast", { name: node.name }));
     } catch (err) {
       showToast(String(err));
+    } finally {
+      setSwitchingNodeId(null);
     }
   };
 
@@ -219,8 +234,9 @@ export const Proxies: React.FC = () => {
         else next.delete(id);
         return next;
       });
-      if (activeNode?.id === id) {
-        setActiveNode({ ...activeNode, latency: ms });
+      const latestActive = useAppStore.getState().activeNode;
+      if (latestActive?.id === id) {
+        setActiveNode({ ...latestActive, latency: ms });
       }
       if (ms === null) {
         showToast(t("proxies.pingFailed"));
@@ -255,8 +271,10 @@ export const Proxies: React.FC = () => {
         }
         return next;
       });
-      if (activeNode && map.has(activeNode.id)) {
-        setActiveNode({ ...activeNode, latency: map.get(activeNode.id)! });
+      // F-09: Read latest activeNode from store instead of stale closure from before batch test
+      const latestActive = useAppStore.getState().activeNode;
+      if (latestActive && map.has(latestActive.id)) {
+        setActiveNode({ ...latestActive, latency: map.get(latestActive.id)! });
       }
       showToast(
         t("proxies.testCompleted", {
@@ -300,6 +318,10 @@ export const Proxies: React.FC = () => {
       });
       if (activeNode?.id === id) {
         setActiveNode(null);
+        const curSettings = useAppStore.getState().appSettings;
+        if (curSettings?.active_node_id === id) {
+          useAppStore.getState().setAppSettings({ ...curSettings, active_node_id: null });
+        }
       }
       listGroups().then(setGroups).catch(() => {});
       showToast(t("proxies.nodeDeleted"));
@@ -310,21 +332,28 @@ export const Proxies: React.FC = () => {
     }
   };
 
-  // Batch delete selected (confirmed via ConfirmSheet)
+  // Batch delete selected (strictly intersected with currently visible filteredNodes, F-13)
   const executeBatchDelete = async () => {
-    if (selectedIds.size === 0) {
+    const visibleIdSet = new Set(filteredNodes.map((n) => n.id));
+    const targetIds = Array.from(selectedIds).filter((id) => visibleIdSet.has(id));
+    if (targetIds.length === 0) {
       setBatchDeleteOpen(false);
       return;
     }
     const deleted = new Set<string>();
-    for (const id of selectedIds) {
+    for (const id of targetIds) {
       const ok = await deleteNode(id).catch(() => false);
       if (ok) deleted.add(id);
     }
     if (deleted.size > 0) {
       setNodes((prev) => prev.filter((n) => !deleted.has(n.id)));
-      if (activeNode && deleted.has(activeNode.id)) {
+      const latestActive = useAppStore.getState().activeNode;
+      if (latestActive && deleted.has(latestActive.id)) {
         setActiveNode(null);
+        const curSettings = useAppStore.getState().appSettings;
+        if (curSettings?.active_node_id && deleted.has(curSettings.active_node_id)) {
+          useAppStore.getState().setAppSettings({ ...curSettings, active_node_id: null });
+        }
       }
       listGroups().then(setGroups).catch(() => {});
     }
@@ -433,11 +462,28 @@ export const Proxies: React.FC = () => {
     return Array.from(set);
   }, [nodes]);
 
+  // F-13: Prune hidden selections whenever the filtered list changes so users never delete unseen nodes
+  useEffect(() => {
+    const visibleSet = new Set(filteredNodes.map((n) => n.id));
+    setSelectedIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (visibleSet.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [filteredNodes]);
+
   const selectAll = () => {
-    if (selectedIds.size === filteredNodes.length) {
+    const filteredIds = filteredNodes.map((n) => n.id);
+    const allFilteredSelected =
+      filteredIds.length > 0 && filteredIds.every((id) => selectedIds.has(id));
+    if (allFilteredSelected) {
       setSelectedIds(new Set());
     } else {
-      setSelectedIds(new Set(filteredNodes.map((n) => n.id)));
+      setSelectedIds(new Set(filteredIds));
     }
   };
 
@@ -1397,8 +1443,12 @@ export const Proxies: React.FC = () => {
           setIsAddOpen(false);
           setEditNode(null);
         }}
-        onSuccess={() => {
+        onSuccess={(savedNode) => {
           const wasEdit = Boolean(editNode);
+          const latestActive = useAppStore.getState().activeNode;
+          if (wasEdit && savedNode && latestActive?.id === savedNode.id) {
+            setActiveNode(savedNode);
+          }
           fetchAll();
           showToast(wasEdit ? t("proxies.nodeUpdated") : t("common.success"));
         }}

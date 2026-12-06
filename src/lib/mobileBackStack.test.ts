@@ -159,4 +159,40 @@ describe("mobileBackStack", () => {
 
     expect(window.__novaHandleAndroidBack?.()).toBe(false);
   });
+
+  it("retains overlay on stack when onBack returns false (e.g. ConfirmSheet submitting) (F-13)", () => {
+    const win = createMockWindow();
+    const returned = vi.fn();
+    let submitting = true;
+    const onSheetBack = vi.fn(() => {
+      if (submitting) return false;
+      return true;
+    });
+
+    syncTabBackHistory("dashboard", returned);
+    syncTabBackHistory("proxies", returned);
+    pushOverlayBackHandler("confirm-sheet", onSheetBack);
+    expect(mobileBackStack.getOverlayDepth()).toBe(1);
+
+    // Press back while submitting: consumed, but NOT popped from stack!
+    expect(window.__novaHandleAndroidBack?.()).toBe(true);
+    expect(onSheetBack).toHaveBeenCalledTimes(1);
+    expect(mobileBackStack.getOverlayDepth()).toBe(1);
+    expect(returned).not.toHaveBeenCalled();
+
+    // Browser popstate while submitting also retains entry and restores history
+    win.history.back();
+    expect(onSheetBack).toHaveBeenCalledTimes(2);
+    expect(mobileBackStack.getOverlayDepth()).toBe(1);
+
+    // Once submission completes, back pops the overlay cleanly
+    submitting = false;
+    expect(window.__novaHandleAndroidBack?.()).toBe(true);
+    expect(onSheetBack).toHaveBeenCalledTimes(3);
+    expect(mobileBackStack.getOverlayDepth()).toBe(0);
+
+    // Next back returns to dashboard
+    expect(window.__novaHandleAndroidBack?.()).toBe(true);
+    expect(returned).toHaveBeenCalledTimes(1);
+  });
 });

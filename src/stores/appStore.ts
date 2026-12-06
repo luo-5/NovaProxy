@@ -1,10 +1,12 @@
 import { create } from "zustand";
 import type {
   AppSettings,
+  CoreStatusInfo,
   PlatformInfo,
   ProxyNode,
   RoutingMode,
 } from "../types/bindings";
+import { patchAppSettings as ipcPatchAppSettings } from "../lib/ipc";
 
 export type NavTab =
   | "dashboard"
@@ -28,6 +30,9 @@ interface AppState {
   isConnected: boolean;
   setIsConnected: (connected: boolean) => void;
 
+  coreStatus: CoreStatusInfo | null;
+  setCoreStatus: (status: CoreStatusInfo | null) => void;
+
   systemProxy: boolean;
   setSystemProxy: (enabled: boolean) => void;
 
@@ -45,6 +50,7 @@ interface AppState {
 
   appSettings: AppSettings | null;
   setAppSettings: (settings: AppSettings) => void;
+  patchSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
 
   trafficHistory: TrafficPoint[];
   addTrafficPoint: (up: number, down: number) => void;
@@ -102,6 +108,13 @@ export const useAppStore = create<AppState>((set) => ({
   isConnected: false,
   setIsConnected: (connected) => set({ isConnected: connected }),
 
+  coreStatus: null,
+  setCoreStatus: (status) =>
+    set({
+      coreStatus: status,
+      isConnected: status ? status.lifecycle.state === "running" : false,
+    }),
+
   systemProxy: false,
   setSystemProxy: (enabled) => set({ systemProxy: enabled }),
 
@@ -122,6 +135,20 @@ export const useAppStore = create<AppState>((set) => ({
 
   appSettings: null,
   setAppSettings: (settings) => set({ appSettings: settings }),
+  patchSettings: async (patch) => {
+    const saved = await ipcPatchAppSettings(patch);
+    set((state) => ({
+      appSettings: saved,
+      systemProxy: saved.system_proxy,
+      tunMode: saved.tun_mode,
+      routingMode: saved.routing_mode,
+      theme: saved.theme === "light" ? "light" : saved.theme === "dark" ? "dark" : state.theme,
+    }));
+    if (saved.theme === "light" || saved.theme === "dark") {
+      applyThemeToDocument(saved.theme);
+    }
+    return saved;
+  },
 
   trafficHistory: Array.from({ length: 30 }, (_, i) => ({
     time: `${i}s`,

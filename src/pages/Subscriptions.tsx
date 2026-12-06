@@ -86,6 +86,8 @@ export const Subscriptions: React.FC = () => {
     try {
       const report = await refreshSubscription(id);
       await fetchSubs();
+      window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
+      window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       showToast(t("subscriptions.subUpdatedCount", { count: report.nodes.length }));
     } catch (err) {
       showToast(t("subscriptions.subUpdateFailed", { err: String(err) }));
@@ -107,6 +109,7 @@ export const Subscriptions: React.FC = () => {
     try {
       for (const sub of subscriptions) {
         if (!sub.enabled) continue;
+        if (sub.url.toLowerCase().startsWith("local://")) continue;
         try {
           const report = await refreshSubscription(sub.id);
           totalImported += report.nodes.length;
@@ -115,6 +118,8 @@ export const Subscriptions: React.FC = () => {
         }
       }
       await fetchSubs();
+      window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
+      window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       showToast(
         t("subscriptions.allSubsUpdated", { count: totalImported, failed: failedCount })
       );
@@ -159,6 +164,7 @@ export const Subscriptions: React.FC = () => {
         return;
       }
       const report = await importClipboardNodes(text);
+      window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       showToast(t("subscriptions.importSuccess", { count: report.nodes.length }));
     } catch (err) {
       showToast(t("subscriptions.importFailed", { err: String(err) }));
@@ -177,6 +183,9 @@ export const Subscriptions: React.FC = () => {
       for (const text of found) {
         const rep = await importClipboardNodes(text).catch(() => null);
         if (rep) count += rep.nodes.length;
+      }
+      if (count > 0) {
+        window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       }
       showToast(t("subscriptions.scanComplete", { count }));
     } catch (err) {
@@ -496,9 +505,12 @@ export const Subscriptions: React.FC = () => {
       <AddSubscriptionModal
         isOpen={isAddOpen}
         onClose={() => setIsAddOpen(false)}
-        onSuccess={() => {
-          fetchSubs();
+        onSuccess={(saved) => {
+          void fetchSubs();
           showToast(t("subscriptions.subAdded"));
+          if (!saved.url.toLowerCase().startsWith("local://")) {
+            void handleRefreshSub(saved.id);
+          }
         }}
       />
 

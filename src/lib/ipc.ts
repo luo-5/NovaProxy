@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { addPluginListener, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppReleaseCheckResult,
@@ -182,6 +182,33 @@ export async function onCoreStatusChange(
   });
 }
 
+export interface FailoverEventPayload {
+  previous_node_id: string;
+  previous_node_name: string;
+  new_node_id: string;
+  new_node_name: string;
+  failure_count: number;
+  reason: string;
+}
+
+export async function onCoreFailover(
+  handler: (event: FailoverEventPayload) => void
+): Promise<UnlistenFn> {
+  return await listen<FailoverEventPayload>("core://failover", (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function onAndroidVpnPluginEvent<T>(
+  eventName: string,
+  handler: (payload: T) => void
+): Promise<UnlistenFn> {
+  const listener = await addPluginListener<T>("android-vpn", eventName, handler);
+  return () => {
+    void listener.unregister();
+  };
+}
+
 // ==================== Phase P2: Share Links, Subscriptions & QR Code ====================
 
 export async function parseLink(uri: string): Promise<ProxyNode> {
@@ -339,6 +366,10 @@ export async function handleDeepLinkUrl(
   return await invoke<Subscription | null>("handle_deep_link_url", { uri });
 }
 
+export async function takePendingDeepLinks(): Promise<Subscription[]> {
+  return await invoke<Subscription[]>("take_pending_deep_links");
+}
+
 // ==================== Phase P5: App Settings, Latency & Traffic ====================
 
 export interface CoreTraffic {
@@ -384,6 +415,22 @@ export async function saveAppSettings(
   settings: AppSettings
 ): Promise<AppSettings> {
   return await invoke<AppSettings>("save_app_settings", { settings });
+}
+
+let settingsPatchChain: Promise<unknown> = Promise.resolve();
+
+/**
+ * Serialized partial update against backend `patch_app_settings` (F-02):
+ * eliminates stale frontend snapshots overwriting `active_node_id` or concurrent edits.
+ */
+export function patchAppSettings(
+  patch: Partial<AppSettings>
+): Promise<AppSettings> {
+  const run = settingsPatchChain.then(() =>
+    invoke<AppSettings>("patch_app_settings", { patch })
+  );
+  settingsPatchChain = run.catch(() => {});
+  return run;
 }
 
 export async function testNodeLatency(

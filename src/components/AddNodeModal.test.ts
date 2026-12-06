@@ -1,0 +1,199 @@
+import { describe, expect, it } from "vitest";
+import {
+  mergeEditedMultiplex,
+  mergeEditedProtocolSettings,
+  mergeEditedTls,
+  mergeEditedTransport,
+} from "./AddNodeModal";
+import type {
+  MultiplexConfig,
+  ProtocolConfig,
+  TlsConfig,
+  TransportConfig,
+} from "../lib/ipc";
+
+describe("AddNodeModal lossless edit merge helpers (F-01)", () => {
+  it("preserves WireGuard reserved, workers, and persistent_keepalive when renaming/editing", () => {
+    const prev: ProtocolConfig = {
+      kind: "wireguard",
+      private_key: "old-priv",
+      public_key: "old-pub",
+      preshared_key: "old-psk",
+      local_address: ["172.16.0.2/32"],
+      mtu: 1280,
+      reserved: [12, 34, 56],
+      workers: 4,
+      persistent_keepalive: 25,
+    };
+    const next: ProtocolConfig = {
+      kind: "wireguard",
+      private_key: "new-priv",
+      public_key: "old-pub",
+      preshared_key: null,
+      local_address: ["172.16.0.2/32"],
+      mtu: 1420,
+      reserved: null,
+      workers: null,
+      persistent_keepalive: null,
+    };
+
+    const merged = mergeEditedProtocolSettings(prev, next);
+    expect(merged.kind).toBe("wireguard");
+    if (merged.kind === "wireguard") {
+      expect(merged.private_key).toBe("new-priv");
+      expect(merged.mtu).toBe(1420);
+      expect(merged.reserved).toEqual([12, 34, 56]);
+      expect(merged.workers).toBe(4);
+      expect(merged.persistent_keepalive).toBe(25);
+    }
+  });
+
+  it("preserves Shadowsocks uot=false and VLESS encryption/packet_encoding", () => {
+    const ssPrev: ProtocolConfig = {
+      kind: "shadowsocks",
+      method: "2022-blake3-aes-128-gcm",
+      password: "secret",
+      plugin: null,
+      plugin_opts: null,
+      uot: false,
+    };
+    const ssNext: ProtocolConfig = {
+      kind: "shadowsocks",
+      method: "2022-blake3-aes-128-gcm",
+      password: "secret",
+      plugin: null,
+      plugin_opts: null,
+      uot: true,
+    };
+    const ssMerged = mergeEditedProtocolSettings(ssPrev, ssNext);
+    expect(ssMerged.kind === "shadowsocks" && ssMerged.uot).toBe(false);
+
+    const vlessPrev: ProtocolConfig = {
+      kind: "vless",
+      uuid: "11111111-1111-1111-1111-111111111111",
+      flow: "xtls-rprx-vision",
+      encryption: "mlkem768x25519plus.native",
+      packet_encoding: "xudp",
+    };
+    const vlessNext: ProtocolConfig = {
+      kind: "vless",
+      uuid: "11111111-1111-1111-1111-111111111111",
+      flow: "xtls-rprx-vision",
+      encryption: "none",
+      packet_encoding: null,
+    };
+    const vlessMerged = mergeEditedProtocolSettings(vlessPrev, vlessNext);
+    expect(vlessMerged.kind).toBe("vless");
+    if (vlessMerged.kind === "vless") {
+      expect(vlessMerged.encryption).toBe("mlkem768x25519plus.native");
+      expect(vlessMerged.packet_encoding).toBe("xudp");
+    }
+  });
+
+  it("preserves WS headers/early_data and XHTTP extra JSON", () => {
+    const wsPrev: TransportConfig = {
+      type: "ws",
+      path: "/ws",
+      host: "cdn.example.com",
+      headers: { "X-Custom": "1" },
+      max_early_data: 2048,
+      early_data_header_name: "Sec-WebSocket-Protocol",
+    };
+    const wsNext: TransportConfig = {
+      type: "ws",
+      path: "/ws2",
+      host: "cdn.example.com",
+      headers: {},
+      max_early_data: null,
+      early_data_header_name: null,
+    };
+    const wsMerged = mergeEditedTransport(wsPrev, wsNext);
+    expect(wsMerged?.type).toBe("ws");
+    if (wsMerged?.type === "ws") {
+      expect(wsMerged.path).toBe("/ws2");
+      expect(wsMerged.headers).toEqual({ "X-Custom": "1" });
+      expect(wsMerged.max_early_data).toBe(2048);
+      expect(wsMerged.early_data_header_name).toBe("Sec-WebSocket-Protocol");
+    }
+
+    const xhttpPrev: TransportConfig = {
+      type: "xhttp",
+      path: "/x",
+      host: "x.example.com",
+      mode: "packet-up",
+      extra: '{"scMaxEachPostBytes":1000000}',
+    };
+    const xhttpNext: TransportConfig = {
+      type: "xhttp",
+      path: "/x2",
+      host: "x.example.com",
+      mode: "packet-up",
+      extra: null,
+    };
+    const xhttpMerged = mergeEditedTransport(xhttpPrev, xhttpNext);
+    expect(xhttpMerged?.type === "xhttp" && xhttpMerged.extra).toBe(
+      '{"scMaxEachPostBytes":1000000}'
+    );
+  });
+
+  it("preserves TLS alpn, ech_config, reality.spider_x and Multiplex brutal settings", () => {
+    const tlsPrev: TlsConfig = {
+      enabled: true,
+      server_name: "example.com",
+      insecure: false,
+      alpn: ["h2", "http/1.1"],
+      fingerprint: null,
+      reality: {
+        public_key: "pub",
+        short_id: "abcd",
+        spider_x: "/secret-spider",
+      },
+      ech_config: "ech-base64",
+      fragment: true,
+    };
+    const tlsNext: TlsConfig = {
+      enabled: true,
+      server_name: "new.example.com",
+      insecure: false,
+      alpn: [],
+      fingerprint: null,
+      reality: {
+        public_key: "pub",
+        short_id: "abcd",
+        spider_x: null,
+      },
+      ech_config: null,
+      fragment: true,
+    };
+    const tlsMerged = mergeEditedTls(tlsPrev, tlsNext);
+    expect(tlsMerged?.server_name).toBe("new.example.com");
+    expect(tlsMerged?.alpn).toEqual(["h2", "http/1.1"]);
+    expect(tlsMerged?.ech_config).toBe("ech-base64");
+    expect(tlsMerged?.fingerprint).toBeNull();
+    expect(tlsMerged?.reality?.spider_x).toBe("/secret-spider");
+
+    const muxPrev: MultiplexConfig = {
+      enabled: true,
+      protocol: "h2mux",
+      max_connections: 4,
+      min_streams: 2,
+      padding: true,
+      brutal_up_mbps: 100,
+      brutal_down_mbps: 500,
+    };
+    const muxNext: MultiplexConfig = {
+      enabled: true,
+      protocol: "smux",
+      max_connections: null,
+      min_streams: null,
+      padding: false,
+      brutal_up_mbps: null,
+      brutal_down_mbps: null,
+    };
+    const muxMerged = mergeEditedMultiplex(muxPrev, muxNext);
+    expect(muxMerged?.protocol).toBe("smux");
+    expect(muxMerged?.max_connections).toBe(4);
+    expect(muxMerged?.min_streams).toBe(2);
+    expect(muxMerged?.brutal_down_mbps).toBe(500);
+  });
+});

@@ -1,9 +1,13 @@
 //! Live Clash API `/traffic` monitor.
-//! Reads a single NDJSON line from the chunked streaming endpoint with `.no_proxy()`
-//! so active system proxy settings never loop back into traffic queries.
+//! Maintains a single shared `reqwest::Client` and a reusable persistent streaming reader
+//! per `(clash_api_port, secret)` to avoid per-second TCP `TIME_WAIT` storms (F-12).
 
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 #[cfg(test)]
 use ts_rs::TS;
 
@@ -16,56 +20,184 @@ pub struct TrafficSnapshot {
     pub down: u64,
 }
 
-/// Fetches the current upload/download byte rate snapshot from Clash API `/traffic`.
+fn shared_traffic_client() -> Option<&'static reqwest::Client> {
+    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .connect_timeout(Duration::from_millis(800))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+struct TrafficStreamState {
+    key: (u16, String),
+    latest: TrafficSnapshot,
+    has_sample: bool,
+    last_polled: Instant,
+    generation: u64,
+}
+
+struct StreamManager {
+    state: Mutex<Option<TrafficStreamState>>,
+    sample_notify: Arc<Notify>,
+    gen_seq: AtomicU64,
+}
+
+fn stream_manager() -> &'static StreamManager {
+    static MGR: OnceLock<StreamManager> = OnceLock::new();
+    MGR.get_or_init(|| StreamManager {
+        state: Mutex::new(None),
+        sample_notify: Arc::new(Notify::new()),
+        gen_seq: AtomicU64::new(1),
+    })
+}
+
+fn spawn_traffic_stream_reader(port: u16, secret: String, generation: u64) {
+    tokio::spawn(async move {
+        let Some(client) = shared_traffic_client() else {
+            return;
+        };
+        let url = format!("http://127.0.0.1:{port}/traffic");
+        let mut req = client.get(&url);
+        if !secret.is_empty() {
+            req = req.bearer_auth(&secret);
+        }
+        let Ok(Ok(mut resp)) = tokio::time::timeout(Duration::from_millis(1200), req.send()).await
+        else {
+            clear_if_generation(generation);
+            return;
+        };
+        if !resp.status().is_success() {
+            clear_if_generation(generation);
+            return;
+        }
+
+        let mut buffer = Vec::with_capacity(256);
+        loop {
+            // Stop idle stream automatically when no caller has polled for 6 seconds
+            let still_active = {
+                let guard = stream_manager().state.lock();
+                match guard.as_ref() {
+                    Some(st) if st.generation == generation => {
+                        st.last_polled.elapsed() < Duration::from_secs(6)
+                    }
+                    _ => false,
+                }
+            };
+            if !still_active {
+                break;
+            }
+
+            let next_chunk = tokio::time::timeout(Duration::from_secs(3), resp.chunk()).await;
+            match next_chunk {
+                Ok(Ok(Some(chunk))) => {
+                    buffer.extend_from_slice(&chunk);
+                    while let Some(nl_pos) = buffer.iter().position(|&b| b == b'\n') {
+                        let line = String::from_utf8_lossy(&buffer[..nl_pos]);
+                        if let Ok(snapshot) = serde_json::from_str::<TrafficSnapshot>(line.trim()) {
+                            let mut guard = stream_manager().state.lock();
+                            if let Some(st) = guard.as_mut() {
+                                if st.generation == generation {
+                                    st.latest = snapshot;
+                                    st.has_sample = true;
+                                }
+                            }
+                            stream_manager().sample_notify.notify_waiters();
+                        }
+                        buffer.drain(..=nl_pos);
+                    }
+                    if buffer.len() > 8192 {
+                        buffer.clear();
+                    }
+                }
+                Ok(Ok(None)) => {
+                    if !buffer.is_empty() {
+                        let text = String::from_utf8_lossy(&buffer);
+                        if let Ok(snapshot) = serde_json::from_str::<TrafficSnapshot>(text.trim()) {
+                            let mut guard = stream_manager().state.lock();
+                            if let Some(st) = guard.as_mut() {
+                                if st.generation == generation {
+                                    st.latest = snapshot;
+                                    st.has_sample = true;
+                                }
+                            }
+                            stream_manager().sample_notify.notify_waiters();
+                        }
+                    }
+                    break;
+                }
+                _ => break,
+            }
+        }
+        clear_if_generation(generation);
+    });
+}
+
+fn clear_if_generation(generation: u64) {
+    let mut guard = stream_manager().state.lock();
+    if guard.as_ref().is_some_and(|st| st.generation == generation) {
+        *guard = None;
+    }
+}
+
+/// Fetches the current upload/download byte rate snapshot from Clash API `/traffic`,
+/// reusing a persistent background stream to eliminate repeated connection teardown.
 pub async fn fetch_clash_traffic(
     clash_api_port: u16,
     clash_api_secret: Option<&str>,
 ) -> TrafficSnapshot {
-    let url = format!("http://127.0.0.1:{clash_api_port}/traffic");
-    let Ok(client) = reqwest::Client::builder()
-        .no_proxy()
-        .connect_timeout(Duration::from_millis(600))
-        .timeout(Duration::from_millis(1600))
-        .build()
-    else {
-        return TrafficSnapshot::default();
-    };
+    let secret = clash_api_secret.unwrap_or("").to_string();
+    let key = (clash_api_port, secret.clone());
+    let mgr = stream_manager();
 
-    let mut req = client.get(&url);
-    if let Some(secret) = clash_api_secret.filter(|s| !s.is_empty()) {
-        req = req.bearer_auth(secret);
-    }
-
-    let Ok(mut resp) = req.send().await else {
-        return TrafficSnapshot::default();
-    };
-    if !resp.status().is_success() {
-        return TrafficSnapshot::default();
-    }
-
-    let mut buffer = Vec::with_capacity(256);
-    while let Ok(Some(chunk)) = resp.chunk().await {
-        buffer.extend_from_slice(&chunk);
-        if let Some(nl_pos) = buffer.iter().position(|&b| b == b'\n') {
-            let line = String::from_utf8_lossy(&buffer[..nl_pos]);
-            if let Ok(snapshot) = serde_json::from_str::<TrafficSnapshot>(line.trim()) {
-                return snapshot;
+    let (need_spawn, gen_id, cached_ready) = {
+        let mut guard = mgr.state.lock();
+        let now = Instant::now();
+        match guard.as_mut() {
+            Some(st) if st.key == key => {
+                st.last_polled = now;
+                if st.has_sample {
+                    (false, st.generation, Some(st.latest))
+                } else {
+                    (false, st.generation, None)
+                }
             }
-            buffer.drain(..=nl_pos);
+            _ => {
+                let gen_id = mgr.gen_seq.fetch_add(1, Ordering::SeqCst);
+                *guard = Some(TrafficStreamState {
+                    key,
+                    latest: TrafficSnapshot::default(),
+                    has_sample: false,
+                    last_polled: now,
+                    generation: gen_id,
+                });
+                (true, gen_id, None)
+            }
         }
-        if buffer.len() > 8192 {
-            break;
-        }
+    };
+
+    if let Some(snap) = cached_ready {
+        return snap;
     }
 
-    if !buffer.is_empty() {
-        let text = String::from_utf8_lossy(&buffer);
-        if let Ok(snapshot) = serde_json::from_str::<TrafficSnapshot>(text.trim()) {
-            return snapshot;
-        }
+    let notified = mgr.sample_notify.notified();
+    if need_spawn {
+        spawn_traffic_stream_reader(clash_api_port, secret, gen_id);
     }
 
-    TrafficSnapshot::default()
+    // Wait briefly for the first NDJSON sample from the persistent stream
+    let _ = tokio::time::timeout(Duration::from_millis(1400), notified).await;
+
+    let guard = mgr.state.lock();
+    guard
+        .as_ref()
+        .filter(|st| st.generation == gen_id && st.has_sample)
+        .map(|st| st.latest)
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

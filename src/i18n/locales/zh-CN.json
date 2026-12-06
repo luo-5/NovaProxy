@@ -362,6 +362,7 @@
     "unregisterClashScheme": "取消接管 clash://",
     "clashSchemeEnabled": "已注册 clash:// 一键导入关联",
     "clashSchemeDisabled": "已移除 clash:// 协议关联",
+    "clashSchemeMacosManaged": "macOS 下 clash:// 由应用 Info.plist / LaunchServices 统一托管，无需手动开关",
     "coreUpdaterTitle": "代理内核版本与在线更新",
     "updateViaProxy": "通过当前代理下载更新",
     "installed": "已安装",

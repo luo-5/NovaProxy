@@ -1,4 +1,4 @@
-import React, { useId, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Network, AlertCircle } from "lucide-react";
 import { upsertRoutingRule, type RuleItem, type RuleType, type RuleAction } from "../lib/ipc";
@@ -8,12 +8,14 @@ interface AddRuleModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: (rule: RuleItem) => void;
+  nextSortOrder?: number;
 }
 
 export const AddRuleModal: React.FC<AddRuleModalProps> = ({
   isOpen,
   onClose,
   onSuccess,
+  nextSortOrder = 0,
 }) => {
   const { t } = useTranslation();
   const formId = useId();
@@ -22,6 +24,14 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
   const [action, setAction] = useState<"Proxy" | "Direct" | "Block">("Proxy");
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setRuleType("domain_suffix");
+    setRulePattern("");
+    setAction("Proxy");
+    setErrorMsg(null);
+  }, [isOpen]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -47,7 +57,7 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
         action: ruleAction,
         enabled: true,
         description: null,
-        sort_order: 0,
+        sort_order: nextSortOrder,
       };
 
       const saved = await upsertRoutingRule(item);

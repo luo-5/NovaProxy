@@ -1,7 +1,7 @@
-import React, { useId, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Rss, AlertCircle } from "lucide-react";
-import { upsertSubscription, refreshSubscription, type Subscription } from "../lib/ipc";
+import { upsertSubscription, type Subscription } from "../lib/ipc";
 import { MobileSheet } from "./MobileSheet";
 
 interface AddSubscriptionModalProps {
@@ -23,6 +23,15 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
   const [updateIntervalMins, setUpdateIntervalMins] = useState<number>(1440);
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setName("");
+    setUrl("");
+    setUserAgent("clash.meta");
+    setUpdateIntervalMins(1440);
+    setErrorMsg(null);
+  }, [isOpen]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -52,8 +61,6 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
       };
 
       const saved = await upsertSubscription(sub);
-      // Immediately trigger initial refresh in the background
-      refreshSubscription(saved.id).catch(() => {});
       onSuccess(saved);
       onClose();
     } catch (err) {

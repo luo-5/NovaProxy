@@ -26,12 +26,16 @@ import {
 import { reorderItemsById, reorderItemsByIndex } from "../lib/listHelpers";
 import { AddRuleModal } from "../components/AddRuleModal";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
+import { useAppStore } from "../stores/appStore";
 
 export const Rules: React.FC = () => {
   const { t } = useTranslation();
+  const { isConnected } = useAppStore();
 
   const [routingSettings, setRoutingSettings] = useState<RoutingSettings | null>(null);
   const [dnsSettings, setDnsSettings] = useState<DnsSettings | null>(null);
+  const dnsSettingsRef = useRef<DnsSettings | null>(null);
+  const dnsSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [rules, setRules] = useState<RuleItem[]>([]);
   const [activeTab, setActiveTab] = useState<"routing" | "dns">("routing");
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
@@ -50,6 +54,7 @@ export const Rules: React.FC = () => {
         listRoutingRules(),
       ]);
       setRoutingSettings(rSettings);
+      dnsSettingsRef.current = dSettings;
       setDnsSettings(dSettings);
       setDomesticDnsInput(dSettings.domestic_dns.join(", "));
       setRemoteDnsInput(dSettings.remote_dns.join(", "));
@@ -86,7 +91,9 @@ export const Rules: React.FC = () => {
     try {
       const saved = await saveRoutingSettings(updated);
       setRoutingSettings(saved);
-      showToast(t("rules.routingSaved"));
+      showToast(
+        isConnected ? t("settings.restartNeededHint") : t("rules.routingSaved")
+      );
     } catch (err) {
       showToast(String(err));
     }
@@ -134,23 +141,38 @@ export const Rules: React.FC = () => {
     }
   };
 
-  // Save DNS settings
-  const handleSaveDns = async (partial: Partial<DnsSettings>) => {
-    if (!dnsSettings) return;
-    const updated = { ...dnsSettings, ...partial };
-    try {
-      const saved = await saveDnsSettings(updated);
-      setDnsSettings(saved);
-      setDomesticDnsInput(saved.domestic_dns.join(", "));
-      setRemoteDnsInput(saved.remote_dns.join(", "));
-      showToast(t("rules.dnsSaved"));
-    } catch (err) {
-      showToast(String(err));
-    }
+  // Save DNS settings (serialized through dnsSettingsRef to prevent blur + click races)
+  const handleSaveDns = (partial: Partial<DnsSettings>) => {
+    const run = async () => {
+      const base = dnsSettingsRef.current;
+      if (!base) return;
+      const updated = { ...base, ...partial };
+      dnsSettingsRef.current = updated;
+      setDnsSettings(updated);
+      try {
+        const saved = await saveDnsSettings(updated);
+        dnsSettingsRef.current = saved;
+        setDnsSettings(saved);
+        setDomesticDnsInput(saved.domestic_dns.join(", "));
+        setRemoteDnsInput(saved.remote_dns.join(", "));
+        showToast(
+          isConnected ? t("settings.restartNeededHint") : t("rules.dnsSaved")
+        );
+      } catch (err) {
+        dnsSettingsRef.current = base;
+        setDnsSettings(base);
+        setDomesticDnsInput(base.domestic_dns.join(", "));
+        setRemoteDnsInput(base.remote_dns.join(", "));
+        showToast(String(err));
+      }
+    };
+    dnsSaveQueueRef.current = dnsSaveQueueRef.current.then(run, run);
+    return dnsSaveQueueRef.current;
   };
 
   const commitDnsField = (field: "domestic_dns" | "remote_dns") => {
-    if (!dnsSettings) return;
+    const current = dnsSettingsRef.current;
+    if (!current) return;
     const raw = field === "domestic_dns" ? domesticDnsInput : remoteDnsInput;
     const list = raw
       .split(",")
@@ -158,11 +180,11 @@ export const Rules: React.FC = () => {
       .filter(Boolean);
     if (list.length === 0) {
       showToast(t("rules.dnsRequiredError"));
-      setDomesticDnsInput(dnsSettings.domestic_dns.join(", "));
-      setRemoteDnsInput(dnsSettings.remote_dns.join(", "));
+      setDomesticDnsInput(current.domestic_dns.join(", "));
+      setRemoteDnsInput(current.remote_dns.join(", "));
       return;
     }
-    const prevList = dnsSettings[field];
+    const prevList = current[field];
     if (
       prevList.length === list.length &&
       prevList.every((v, idx) => v === list[idx])
@@ -658,9 +680,14 @@ export const Rules: React.FC = () => {
       <AddRuleModal
         isOpen={isAddOpen}
         onClose={() => setIsAddOpen(false)}
+        nextSortOrder={
+          rules.reduce((max, r) => Math.max(max, r.sort_order), -1) + 1
+        }
         onSuccess={() => {
           fetchAll();
-          showToast(t("rules.ruleAdded"));
+          showToast(
+            isConnected ? t("settings.restartNeededHint") : t("rules.ruleAdded")
+          );
         }}
       />
     </div>

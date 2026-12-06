@@ -660,6 +660,7 @@ pub fn run() {
             commands::take_pending_deep_links,
             commands::get_app_settings,
             commands::save_app_settings,
+            commands::patch_app_settings,
             commands::test_node_latency,
             commands::test_all_nodes_latency,
             commands::select_active_node,
