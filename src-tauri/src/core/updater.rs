@@ -32,6 +32,8 @@ pub enum UpdaterError {
     BinaryMissingInArchive(String),
     #[error("SHA-256 checksum mismatch: expected {expected}, got {actual}")]
     ChecksumMismatch { expected: String, actual: String },
+    #[error("SHA-256 checksum verification unavailable: {0}")]
+    ChecksumUnavailable(String),
     #[error("Archive error: {0}")]
     Archive(String),
     #[error("Unsupported operation on this platform: {0}")]
@@ -188,6 +190,63 @@ pub async fn verify_core_binary_exec_cached(
         return Ok(ver);
     }
     verify_core_binary_exec(core, binary_path).await
+}
+
+/// Selects the most specific official SHA-256 checksum asset for `target_asset_name`,
+/// strictly excluding detached signatures (`.sig`, `.asc`, `.minisig`, etc.) and
+/// architecture-specific checksums belonging to other archives.
+fn select_checksum_asset<'a>(
+    assets: &'a [GithubAsset],
+    target_asset_name: &str,
+) -> Option<&'a GithubAsset> {
+    let target_lower = target_asset_name.to_ascii_lowercase();
+    let is_excluded = |lower: &str| {
+        lower.ends_with(".sig")
+            || lower.ends_with(".asc")
+            || lower.ends_with(".minisig")
+            || lower.ends_with(".pem")
+            || lower.ends_with(".pub")
+            || lower.ends_with(".sbom")
+            || lower.ends_with(".json")
+            || lower.ends_with(".zst")
+            || lower.ends_with(".gz")
+            || lower.ends_with(".zip")
+            || lower.ends_with(".exe")
+            || lower.ends_with(".deb")
+            || lower.ends_with(".rpm")
+    };
+
+    for suffix in [".dgst", ".sha256", ".sha256sum", ".sha256.txt"] {
+        let exact = format!("{target_lower}{suffix}");
+        if let Some(found) = assets.iter().find(|a| a.name.to_ascii_lowercase() == exact) {
+            return Some(found);
+        }
+    }
+
+    assets.iter().find(|a| {
+        let lower = a.name.to_ascii_lowercase();
+        if is_excluded(&lower) {
+            return false;
+        }
+        lower == "checksums.txt"
+            || lower == "checksums"
+            || lower == "sha256sums"
+            || lower == "sha256sums.txt"
+            || lower == "sha256sum.txt"
+            || lower == "sha256.txt"
+            || ((lower.contains("sha256") || lower.contains("checksum"))
+                && !lower.contains(".tar.")
+                && !lower.contains(".zip")
+                && !lower.contains(".gz")
+                && !lower.contains(".deb")
+                && !lower.contains(".rpm")
+                && !lower.contains("amd64")
+                && !lower.contains("arm64")
+                && !lower.contains("386")
+                && !lower.contains("windows")
+                && !lower.contains("linux")
+                && !lower.contains("darwin"))
+    })
 }
 
 /// Parses an official release checksum file (`.dgst` for Xray, `SHA256SUMS` / `checksums.txt` for sing-box/mihomo)
@@ -583,6 +642,9 @@ pub async fn download_wintun_dll(
         };
         let expected_entry = format!("wintun/bin/{arch_sub}/wintun.dll");
 
+        const WINTUN_0_14_1_ZIP_SHA256: &str =
+            "07C256185D6EE3652E09FA55C0B673E2624B565E02C4B9091C79CA7D2F24EF51";
+
         let client = build_http_client(proxy_url)?;
         let bytes = client
             .get("https://www.wintun.net/builds/wintun-0.14.1.zip")
@@ -591,6 +653,14 @@ pub async fn download_wintun_dll(
             .error_for_status()?
             .bytes()
             .await?;
+
+        let actual_zip_sha256 = hex::encode_upper(Sha256::digest(&bytes));
+        if !actual_zip_sha256.eq_ignore_ascii_case(WINTUN_0_14_1_ZIP_SHA256) {
+            return Err(UpdaterError::ChecksumMismatch {
+                expected: WINTUN_0_14_1_ZIP_SHA256.to_string(),
+                actual: actual_zip_sha256,
+            });
+        }
 
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
         let mut dll_bytes: Option<Vec<u8>> = None;
@@ -618,12 +688,7 @@ pub async fn download_wintun_dll(
 
         std::fs::create_dir_all(target_dir)?;
         let dest_path = target_dir.join("wintun.dll");
-        let tmp_path = target_dir.join("wintun.dll.tmp");
-        std::fs::write(&tmp_path, &dll_bytes)?;
-        if let Err(err) = std::fs::rename(&tmp_path, &dest_path) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(UpdaterError::Io(err));
-        }
+        crate::storage::atomic_write_file(&dest_path, &dll_bytes)?;
 
         Ok(dest_path)
     }
@@ -819,23 +884,37 @@ impl CoreUpdater {
                 }
             })?;
 
-            // Look up official checksum sidecar in the same GitHub Release (e.g. Xray `.dgst`, `checksums.txt`, `sha256sums`)
-            let dgst_exact = format!("{}.dgst", asset.name);
-            let checksum_asset = release.assets.iter().find(|a| {
-                a.name.eq_ignore_ascii_case(&dgst_exact)
-                    || a.name.to_ascii_lowercase().contains("sha256")
-                    || a.name.to_ascii_lowercase().contains("checksum")
-            });
+            // Look up official checksum sidecar in the same GitHub Release with strict asset matching
+            // (excluding detached signatures `.sig`/`.asc` and unrelated architecture checksum files).
+            // Fail closed whenever a release publishes a checksum source that fails to download or parse.
+            let checksum_asset = select_checksum_asset(&release.assets, &asset.name);
 
             let expected_archive_sha256 = if let Some(cs_asset) = checksum_asset {
-                match client.get(&cs_asset.browser_download_url).send().await {
-                    Ok(resp) if resp.status().is_success() => resp
-                        .text()
-                        .await
-                        .ok()
-                        .and_then(|txt| parse_release_checksum_for_asset(&txt, &asset.name)),
-                    _ => None,
-                }
+                let resp = client
+                    .get(&cs_asset.browser_download_url)
+                    .send()
+                    .await
+                    .and_then(|r| r.error_for_status())
+                    .map_err(|e| {
+                        UpdaterError::ChecksumUnavailable(format!(
+                            "Failed to download checksum asset '{}': {}",
+                            cs_asset.name, e
+                        ))
+                    })?;
+                let txt = resp.text().await.map_err(|e| {
+                    UpdaterError::ChecksumUnavailable(format!(
+                        "Failed to read checksum asset '{}': {}",
+                        cs_asset.name, e
+                    ))
+                })?;
+                let parsed =
+                    parse_release_checksum_for_asset(&txt, &asset.name).ok_or_else(|| {
+                        UpdaterError::ChecksumUnavailable(format!(
+                            "Checksum asset '{}' does not contain a valid SHA-256 entry for '{}'",
+                            cs_asset.name, asset.name
+                        ))
+                    })?;
+                Some(parsed)
             } else {
                 None
             };
@@ -1222,6 +1301,7 @@ mod tests {
             service_state: crate::system::ServiceState::NotInstalled,
             ready: false,
             message: String::new(),
+            forwarding_interfaces: Vec::new(),
         };
 
         // On lean Windows installs, missing optional xray does NOT fail readiness; missing wintun.dll does.
@@ -1292,5 +1372,31 @@ mod tests {
             Some("0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF".to_string())
         );
         assert_eq!(parse_release_checksum_for_asset(sums, "other.tar.gz"), None);
+    }
+
+    #[test]
+    fn test_select_checksum_asset_excludes_sig_and_wrong_arch() {
+        let mk = |name: &str| GithubAsset {
+            name: name.to_string(),
+            browser_download_url: format!("https://example.invalid/{name}"),
+        };
+        let assets = vec![
+            mk("sing-box-1.14.4-linux-arm64.tar.gz.sha256"),
+            mk("checksums.txt.sig"),
+            mk("checksums.txt.asc"),
+            mk("checksums.txt"),
+        ];
+        let picked = select_checksum_asset(&assets, "sing-box-1.14.4-windows-amd64.zip")
+            .expect("should pick checksums.txt");
+        assert_eq!(picked.name, "checksums.txt");
+
+        let xray_assets = vec![
+            mk("Xray-windows-64.zip.dgst.sig"),
+            mk("Xray-linux-64.zip.dgst"),
+            mk("Xray-windows-64.zip.dgst"),
+        ];
+        let picked_xray =
+            select_checksum_asset(&xray_assets, "Xray-windows-64.zip").expect("pick exact dgst");
+        assert_eq!(picked_xray.name, "Xray-windows-64.zip.dgst");
     }
 }

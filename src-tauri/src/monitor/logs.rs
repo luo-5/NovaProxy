@@ -1,13 +1,15 @@
 use crate::model::{CoreType, LogLevel};
 use chrono::{DateTime, Utc};
-use parking_lot::{Mutex, RwLock};
+use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tracing::field::{Field, Visit};
 use tracing::Subscriber;
 use tracing_subscriber::layer::{Context, Layer};
@@ -86,14 +88,22 @@ pub struct DiagnosticBundleResult {
     pub size_bytes: u64,
 }
 
-/// Redacts common credential patterns (passwords, bearer tokens, URI user:pass, PSKs, private keys)
-/// before storing or exporting logs while preserving host/port/latency troubleshooting metadata.
+/// Redacts common credential patterns (passwords, bearer tokens, URI user:pass, PSKs,
+/// private keys, JSON secrets, Mihomo YAML secrets) before storing or exporting logs
+/// while preserving host/port/latency troubleshooting metadata.
 pub fn sanitize_log_message(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
 
-    // 1. Mask `scheme://credentials@host` userinfo payloads when non-empty
+    // 1. Mask `scheme://credentials@host` userinfo payloads & opaque base64 proxy URIs (`vmess://`, `ssr://`)
     while let Some(scheme_idx) = rest.find("://") {
+        let prefix = &rest[..scheme_idx];
+        let scheme_start = prefix
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let scheme = prefix[scheme_start..].to_ascii_lowercase();
+
         let split_at = scheme_idx + 3;
         out.push_str(&rest[..split_at]);
         rest = &rest[split_at..];
@@ -102,8 +112,29 @@ pub fn sanitize_log_message(input: &str) -> String {
             .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']'))
             .unwrap_or(rest.len());
         let segment = &rest[..boundary];
-        if let Some(at_idx) = segment.find('@') {
-            if !segment[..at_idx].is_empty() && !segment[..at_idx].contains('/') {
+
+        if matches!(scheme.as_str(), "vmess" | "ssr") && !segment.is_empty() {
+            out.push_str("***REDACTED***");
+            rest = &rest[boundary..];
+            continue;
+        }
+
+        // Only inspect the authority portion before query/fragment (`?` or `#`)
+        let authority_end = segment.find(['?', '#']).unwrap_or(segment.len());
+        let authority = &segment[..authority_end];
+        let allows_slash_in_userinfo =
+            matches!(scheme.as_str(), "wireguard" | "wg" | "awg" | "masque");
+
+        let at_opt = if allows_slash_in_userinfo {
+            authority.rfind('@')
+        } else {
+            authority
+                .find('@')
+                .filter(|&idx| !authority[..idx].contains('/'))
+        };
+
+        if let Some(at_idx) = at_opt {
+            if at_idx > 0 {
                 out.push_str("***");
                 out.push_str(&segment[at_idx..]);
                 rest = &rest[boundary..];
@@ -115,7 +146,7 @@ pub fn sanitize_log_message(input: &str) -> String {
     }
     out.push_str(rest);
 
-    // 2. Mask query / JSON secret key-value fields case-insensitively
+    // 2. Mask query secret key-value fields case-insensitively with word-boundary guards
     let mut masked = out;
     for key in [
         "password=",
@@ -124,36 +155,55 @@ pub fn sanitize_log_message(input: &str) -> String {
         "psk=",
         "private_key=",
         "preshared_key=",
+        "pre_shared_key=",
         "clash_api_secret=",
+        "auth_key=",
+        "auth_str=",
+        "auth=",
+        "obfs-password=",
+        "obfs_password=",
+        "pbk=",
+        "sid=",
+        "short_id=",
+        "shortid=",
+        "private_key_passphrase=",
+        "salamander=",
+        "uuid=",
     ] {
         masked = mask_query_key(&masked, key);
     }
+
+    // 3. Mask JSON secret key-value fields (sing-box, Xray, app configs) with proper escape handling
     for json_key in [
         "\"password\":",
         "\"uuid\":",
         "\"psk\":",
         "\"private_key\":",
         "\"preshared_key\":",
+        "\"pre_shared_key\":",
         "\"clash_api_secret\":",
         "\"secret\":",
+        "\"auth_key\":",
+        "\"auth_str\":",
+        "\"private_key_passphrase\":",
+        "\"short_id\":",
+        "\"secretkey\":",
+        "\"presharedkey\":",
+        "\"shortid\":",
+        "\"auth\":",
+        "\"obfs_password\":",
+        "\"salamander\":",
     ] {
-        masked = mask_json_key(&masked, json_key);
+        masked = mask_json_key(&masked, json_key, false);
     }
+    // Xray uses `"id"` for VLESS/VMess user UUIDs/credentials; redact non-numeric credential-like values
+    masked = mask_json_key(&masked, "\"id\":", true);
 
-    if let Some(idx) = masked.to_ascii_lowercase().find("bearer ") {
-        let token_start = idx + "bearer ".len();
-        let tail = &masked[token_start..];
-        let token_end = tail
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '}'))
-            .unwrap_or(tail.len());
-        if token_end > 0 {
-            let mut replaced = String::with_capacity(masked.len());
-            replaced.push_str(&masked[..token_start]);
-            replaced.push_str("***REDACTED***");
-            replaced.push_str(&tail[token_end..]);
-            masked = replaced;
-        }
-    }
+    // 4. Mask Mihomo / YAML credential lines (`password:`, `private-key:`, `uuid:`, `secret:`, etc.)
+    masked = mask_yaml_keys(&masked);
+
+    // 5. Mask all occurrences of `Bearer <token>` case-insensitively
+    masked = mask_bearer_tokens(&masked);
 
     masked
 }
@@ -163,11 +213,19 @@ fn mask_query_key(text: &str, needle: &str) -> String {
     if !lower.contains(needle) {
         return text.to_string();
     }
+    let bytes = text.as_bytes();
     let mut result = String::with_capacity(text.len());
     let mut cursor = 0;
     while let Some(rel) = lower[cursor..].find(needle) {
         let key_start = cursor + rel;
+        let boundary_ok = key_start == 0
+            || !(bytes[key_start - 1].is_ascii_alphanumeric() || bytes[key_start - 1] == b'_');
         let val_start = key_start + needle.len();
+        if !boundary_ok {
+            result.push_str(&text[cursor..val_start]);
+            cursor = val_start;
+            continue;
+        }
         result.push_str(&text[cursor..val_start]);
         let val_tail = &text[val_start..];
         let val_end = val_tail
@@ -182,7 +240,24 @@ fn mask_query_key(text: &str, needle: &str) -> String {
     result
 }
 
-fn mask_json_key(text: &str, needle: &str) -> String {
+fn find_unescaped_json_quote(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                i += 2;
+            }
+            b'"' => return Some(i),
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    None
+}
+
+fn mask_json_key(text: &str, needle: &str, only_credential_like: bool) -> String {
     let lower = text.to_ascii_lowercase();
     if !lower.contains(needle) {
         return text.to_string();
@@ -197,13 +272,143 @@ fn mask_json_key(text: &str, needle: &str) -> String {
         let quote_idx = after_colon + ws_len;
         result.push_str(&text[cursor..quote_idx]);
         if text[quote_idx..].starts_with('"') {
-            if let Some(close_rel) = text[quote_idx + 1..].find('"') {
-                result.push_str("\"***REDACTED***\"");
+            if let Some(close_rel) = find_unescaped_json_quote(&text[quote_idx + 1..]) {
+                let raw_val = &text[quote_idx + 1..quote_idx + 1 + close_rel];
+                let should_redact = if only_credential_like {
+                    raw_val.len() >= 8 && !raw_val.chars().all(|c| c.is_ascii_digit())
+                } else {
+                    !raw_val.is_empty()
+                };
+                if should_redact {
+                    result.push_str("\"***REDACTED***\"");
+                } else {
+                    result.push_str(&text[quote_idx..quote_idx + 1 + close_rel + 1]);
+                }
                 cursor = quote_idx + 1 + close_rel + 1;
                 continue;
             }
         }
         cursor = quote_idx;
+    }
+    result.push_str(&text[cursor..]);
+    result
+}
+
+fn is_sensitive_yaml_key(key: &str) -> bool {
+    matches!(
+        key,
+        "password"
+            | "uuid"
+            | "private-key"
+            | "private_key"
+            | "preshared-key"
+            | "pre-shared-key"
+            | "preshared_key"
+            | "pre_shared_key"
+            | "secret"
+            | "obfs-password"
+            | "obfs_password"
+            | "psk"
+            | "key"
+            | "auth-str"
+            | "auth_str"
+            | "auth-key"
+            | "auth_key"
+            | "short-id"
+            | "short_id"
+            | "passphrase"
+            | "private-key-passphrase"
+            | "private_key_passphrase"
+            | "token"
+            | "auth"
+            | "salamander"
+    )
+}
+
+fn mask_yaml_keys(text: &str) -> String {
+    if !text.contains(':') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    for chunk in text.split_inclusive('\n') {
+        let (line, ending) = if let Some(stripped) = chunk.strip_suffix("\r\n") {
+            (stripped, "\r\n")
+        } else if let Some(stripped) = chunk.strip_suffix('\n') {
+            (stripped, "\n")
+        } else {
+            (chunk, "")
+        };
+
+        let trimmed_start = line.trim_start();
+        // Skip JSON lines / quoted keys already handled by mask_json_key
+        if trimmed_start.starts_with('"')
+            || trimmed_start.starts_with('{')
+            || trimmed_start.starts_with('#')
+        {
+            out.push_str(chunk);
+            continue;
+        }
+
+        let leading_len = line.len() - trimmed_start.len();
+        let after_list_prefix = trimmed_start.strip_prefix("- ").unwrap_or(trimmed_start);
+        let prefix_len = leading_len + (trimmed_start.len() - after_list_prefix.len());
+
+        if let Some(colon_rel) = after_list_prefix.find(':') {
+            let raw_key = &after_list_prefix[..colon_rel];
+            let norm_key = raw_key
+                .trim()
+                .trim_matches('\'')
+                .trim_matches('"')
+                .to_ascii_lowercase();
+            let after_colon = &after_list_prefix[colon_rel + 1..];
+            // Ensure YAML mapping syntax (`key: value` or `key:` with space/tab/end, not `scheme://`)
+            let is_mapping_colon = after_colon.is_empty()
+                || after_colon.starts_with(' ')
+                || after_colon.starts_with('\t');
+            if is_mapping_colon && is_sensitive_yaml_key(&norm_key) {
+                let val_trimmed = after_colon.trim();
+                let is_empty_or_container = val_trimmed.is_empty()
+                    || val_trimmed.starts_with('{')
+                    || val_trimmed.starts_with('[')
+                    || val_trimmed.starts_with('|')
+                    || val_trimmed.starts_with('>')
+                    || matches!(
+                        val_trimmed,
+                        "null" | "~" | "\"\"" | "''" | "\"***REDACTED***\"" | "***REDACTED***"
+                    );
+                if !is_empty_or_container {
+                    out.push_str(&line[..prefix_len + colon_rel + 1]);
+                    out.push_str(" \"***REDACTED***\"");
+                    out.push_str(ending);
+                    continue;
+                }
+            }
+        }
+
+        out.push_str(chunk);
+    }
+    out
+}
+
+fn mask_bearer_tokens(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("bearer ") {
+        return text.to_string();
+    }
+    let mut result = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while let Some(rel) = lower[cursor..].find("bearer ") {
+        let idx = cursor + rel;
+        let token_start = idx + "bearer ".len();
+        result.push_str(&text[cursor..token_start]);
+        let tail = &text[token_start..];
+        let token_end = tail
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '}' | ')'))
+            .unwrap_or(tail.len());
+        if token_end > 0 {
+            result.push_str("***REDACTED***");
+        }
+        cursor = token_start + token_end;
     }
     result.push_str(&text[cursor..]);
     result
@@ -287,23 +492,33 @@ pub fn infer_log_level(line: &str, stream: LogStream) -> LogLevel {
     }
 }
 
+const LOG_WRITER_QUEUE_CAPACITY: usize = 4096;
+const LOG_FLUSH_INTERVAL: Duration = Duration::from_millis(200);
+const LOG_ROTATION_RETRY_BACKOFF: Duration = Duration::from_secs(5);
+const LOG_DEDUP_WINDOW: Duration = Duration::from_secs(2);
+const LOG_DEDUP_ALLOW_BURST: u32 = 3;
+const LOG_RATE_LIMIT_PER_SEC: u32 = 250;
+
+enum LogWriterCommand {
+    Entry(CoreLogEntry),
+    Flush(SyncSender<()>),
+}
+
 struct FileSinkState {
+    log_dir: PathBuf,
     text_writer: Option<BufWriter<File>>,
     text_bytes: u64,
+    text_rot_backoff_until: Option<Instant>,
     json_writer: Option<BufWriter<File>>,
     json_bytes: u64,
+    json_rot_backoff_until: Option<Instant>,
+    dirty: bool,
+    pending_since_flush: usize,
+    last_flush: Instant,
 }
 
-/// Persistent size-rotating dual log writer (`novaproxy.log` + `events.jsonl`)
-#[derive(Clone)]
-pub struct PersistentLogWriter {
-    log_dir: PathBuf,
-    state: Arc<Mutex<FileSinkState>>,
-}
-
-impl PersistentLogWriter {
-    pub fn open(log_dir: impl Into<PathBuf>) -> std::io::Result<Self> {
-        let dir = log_dir.into();
+impl FileSinkState {
+    fn open(dir: PathBuf) -> std::io::Result<Self> {
         fs::create_dir_all(&dir)?;
 
         let text_path = dir.join("novaproxy.log");
@@ -322,46 +537,114 @@ impl PersistentLogWriter {
 
         Ok(Self {
             log_dir: dir,
-            state: Arc::new(Mutex::new(FileSinkState {
-                text_writer: Some(BufWriter::new(text_file)),
-                text_bytes,
-                json_writer: Some(BufWriter::new(json_file)),
-                json_bytes,
-            })),
+            text_writer: Some(BufWriter::with_capacity(32 * 1024, text_file)),
+            text_bytes,
+            text_rot_backoff_until: None,
+            json_writer: Some(BufWriter::with_capacity(32 * 1024, json_file)),
+            json_bytes,
+            json_rot_backoff_until: None,
+            dirty: false,
+            pending_since_flush: 0,
+            last_flush: Instant::now(),
         })
     }
 
-    pub fn log_dir(&self) -> &Path {
-        &self.log_dir
+    fn flush_now(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        if let Some(ref mut w) = self.text_writer {
+            let _ = w.flush();
+        }
+        if let Some(ref mut w) = self.json_writer {
+            let _ = w.flush();
+        }
+        self.dirty = false;
+        self.pending_since_flush = 0;
+        self.last_flush = Instant::now();
     }
 
-    pub fn write_entry(&self, entry: &CoreLogEntry) {
-        let mut g = self.state.lock();
+    fn try_rotate_or_truncate(
+        dir: &Path,
+        stem: &str,
+        ext: &str,
+        writer_slot: &mut Option<BufWriter<File>>,
+        bytes_slot: &mut u64,
+        backoff_slot: &mut Option<Instant>,
+    ) {
+        let now = Instant::now();
+        if let Some(until) = *backoff_slot {
+            if now < until {
+                return;
+            }
+        }
+        if let Some(ref mut w) = writer_slot {
+            let _ = w.flush();
+        }
+        *writer_slot = None;
 
-        if g.text_bytes >= MAX_LOG_FILE_BYTES {
-            g.text_writer = None;
-            rotate_log_archive(&self.log_dir, "novaproxy", "log");
+        let active_path = dir.join(format!("{stem}.{ext}"));
+        if rotate_log_archive(dir, stem, ext) {
             if let Ok(f) = OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(self.log_dir.join("novaproxy.log"))
+                .open(&active_path)
             {
-                g.text_writer = Some(BufWriter::new(f));
-                g.text_bytes = 0;
+                *writer_slot = Some(BufWriter::with_capacity(32 * 1024, f));
+                *bytes_slot = fs::metadata(&active_path).map(|m| m.len()).unwrap_or(0);
+                *backoff_slot = None;
+                return;
             }
         }
 
-        if g.json_bytes >= MAX_LOG_FILE_BYTES {
-            g.json_writer = None;
-            rotate_log_archive(&self.log_dir, "events", "jsonl");
-            if let Ok(f) = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(self.log_dir.join("events.jsonl"))
-            {
-                g.json_writer = Some(BufWriter::new(f));
-                g.json_bytes = 0;
-            }
+        // Fallback when Windows holds a reader handle preventing rename: truncate in-place
+        if let Ok(f) = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&active_path)
+        {
+            *writer_slot = Some(BufWriter::with_capacity(32 * 1024, f));
+            *bytes_slot = 0;
+            *backoff_slot = None;
+            return;
+        }
+
+        // Neither rename nor truncate succeeded; preserve actual byte size and back off
+        if let Ok(f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&active_path)
+        {
+            *writer_slot = Some(BufWriter::with_capacity(32 * 1024, f));
+        }
+        *bytes_slot = fs::metadata(&active_path)
+            .map(|m| m.len())
+            .unwrap_or(*bytes_slot);
+        *backoff_slot = Some(now + LOG_ROTATION_RETRY_BACKOFF);
+    }
+
+    fn write_entry(&mut self, entry: &CoreLogEntry) {
+        if self.text_bytes >= MAX_LOG_FILE_BYTES {
+            Self::try_rotate_or_truncate(
+                &self.log_dir,
+                "novaproxy",
+                "log",
+                &mut self.text_writer,
+                &mut self.text_bytes,
+                &mut self.text_rot_backoff_until,
+            );
+        }
+
+        if self.json_bytes >= MAX_LOG_FILE_BYTES {
+            Self::try_rotate_or_truncate(
+                &self.log_dir,
+                "events",
+                "jsonl",
+                &mut self.json_writer,
+                &mut self.json_bytes,
+                &mut self.json_rot_backoff_until,
+            );
         }
 
         let ts_str = DateTime::<Utc>::from_timestamp_millis(entry.timestamp)
@@ -385,43 +668,138 @@ impl PersistentLogWriter {
             eprintln!("{}", line.trim_end());
         }
 
-        let wrote_text = if let Some(ref mut w) = g.text_writer {
-            if w.write_all(line.as_bytes()).is_ok() {
-                let _ = w.flush();
-                true
-            } else {
-                false
+        // Guard against unbounded file growth when rotation is temporarily blocked by a locked handle
+        let text_blocked = self.text_bytes >= MAX_LOG_FILE_BYTES.saturating_mul(2)
+            && !matches!(entry.level, LogLevel::Error);
+        if !text_blocked {
+            if let Some(ref mut w) = self.text_writer {
+                if w.write_all(line.as_bytes()).is_ok() {
+                    self.text_bytes = self.text_bytes.saturating_add(line.len() as u64);
+                    self.dirty = true;
+                }
             }
-        } else {
-            false
-        };
-        if wrote_text {
-            g.text_bytes = g.text_bytes.saturating_add(line.len() as u64);
         }
 
-        if let Ok(json_line) = serde_json::to_string(entry) {
-            let bytes = format!("{json_line}\n");
-            let wrote_json = if let Some(ref mut w) = g.json_writer {
-                if w.write_all(bytes.as_bytes()).is_ok() {
-                    let _ = w.flush();
-                    true
-                } else {
-                    false
+        let json_blocked = self.json_bytes >= MAX_LOG_FILE_BYTES.saturating_mul(2)
+            && !matches!(entry.level, LogLevel::Error);
+        if !json_blocked {
+            if let Ok(json_line) = serde_json::to_string(entry) {
+                let bytes = format!("{json_line}\n");
+                if let Some(ref mut w) = self.json_writer {
+                    if w.write_all(bytes.as_bytes()).is_ok() {
+                        self.json_bytes = self.json_bytes.saturating_add(bytes.len() as u64);
+                        self.dirty = true;
+                    }
                 }
-            } else {
-                false
-            };
-            if wrote_json {
-                g.json_bytes = g.json_bytes.saturating_add(bytes.len() as u64);
             }
+        }
+
+        self.pending_since_flush += 1;
+        if self.pending_since_flush >= 64
+            || matches!(entry.level, LogLevel::Error)
+            || self.last_flush.elapsed() >= LOG_FLUSH_INTERVAL
+        {
+            self.flush_now();
         }
     }
 }
 
-fn rotate_log_archive(dir: &Path, stem: &str, ext: &str) {
+/// Asynchronous batched size-rotating dual log writer (`novaproxy.log` + `events.jsonl`)
+#[derive(Clone)]
+pub struct PersistentLogWriter {
+    log_dir: PathBuf,
+    tx: SyncSender<LogWriterCommand>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl PersistentLogWriter {
+    pub fn open(log_dir: impl Into<PathBuf>) -> std::io::Result<Self> {
+        let dir = log_dir.into();
+        let mut sink = FileSinkState::open(dir.clone())?;
+        let (tx, rx) = mpsc::sync_channel::<LogWriterCommand>(LOG_WRITER_QUEUE_CAPACITY);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let dropped_bg = dropped.clone();
+
+        std::thread::Builder::new()
+            .name("novaproxy-log-writer".to_string())
+            .spawn(move || loop {
+                match rx.recv_timeout(LOG_FLUSH_INTERVAL) {
+                    Ok(cmd) => {
+                        let mut handle_cmd = |c: LogWriterCommand| match c {
+                            LogWriterCommand::Entry(entry) => {
+                                let dropped_now = dropped_bg.swap(0, Ordering::Relaxed);
+                                if dropped_now > 0 {
+                                    sink.write_entry(&CoreLogEntry {
+                                        seq: entry.seq,
+                                        timestamp: entry.timestamp,
+                                        core: None,
+                                        stream: LogStream::System,
+                                        level: LogLevel::Warn,
+                                        source: Some("monitor::logs".to_string()),
+                                        duration_ms: None,
+                                        message: format!(
+                                            "[log writer] dropped {dropped_now} queued log lines under burst load"
+                                        ),
+                                    });
+                                }
+                                sink.write_entry(&entry);
+                            }
+                            LogWriterCommand::Flush(ack) => {
+                                sink.flush_now();
+                                let _ = ack.try_send(());
+                            }
+                        };
+                        handle_cmd(cmd);
+
+                        // Drain queued batch without blocking
+                        for _ in 0..128 {
+                            match rx.try_recv() {
+                                Ok(next_cmd) => handle_cmd(next_cmd),
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => {
+                        sink.flush_now();
+                    }
+                    Err(RecvTimeoutError::Disconnected) => {
+                        sink.flush_now();
+                        break;
+                    }
+                }
+            })?;
+
+        Ok(Self {
+            log_dir: dir,
+            tx,
+            dropped,
+        })
+    }
+
+    pub fn log_dir(&self) -> &Path {
+        &self.log_dir
+    }
+
+    pub fn write_entry(&self, entry: &CoreLogEntry) {
+        if let Err(TrySendError::Full(_)) = self.tx.try_send(LogWriterCommand::Entry(entry.clone()))
+        {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn flush(&self) {
+        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+        if self.tx.send(LogWriterCommand::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+        }
+    }
+}
+
+fn rotate_log_archive(dir: &Path, stem: &str, ext: &str) -> bool {
+    let active = dir.join(format!("{stem}.{ext}"));
     for idx in (1..=MAX_ROTATED_ARCHIVES).rev() {
         let src = if idx == 1 {
-            dir.join(format!("{stem}.{ext}"))
+            active.clone()
         } else {
             dir.join(format!("{stem}.{}.{ext}", idx - 1))
         };
@@ -430,9 +808,12 @@ fn rotate_log_archive(dir: &Path, stem: &str, ext: &str) {
             if dst.exists() {
                 let _ = fs::remove_file(&dst);
             }
-            let _ = fs::rename(&src, &dst);
+            if fs::rename(&src, &dst).is_err() && idx == 1 {
+                return false;
+            }
         }
     }
+    !active.exists()
 }
 
 pub fn compute_log_dir_bytes(log_dir: &Path) -> u64 {
@@ -498,12 +879,115 @@ pub fn read_log_file_tail(
 
 pub type LiveLogEmitter = Arc<dyn Fn(&CoreLogEntry) + Send + Sync>;
 
+struct LogThrottleState {
+    last_core: Option<CoreType>,
+    last_stream: Option<LogStream>,
+    last_key: String,
+    last_sample: String,
+    repeat_count: u32,
+    suppressed_count: u64,
+    window_start: Instant,
+    rate_window_start: Instant,
+    rate_count: u32,
+    rate_dropped: u64,
+}
+
+impl Default for LogThrottleState {
+    fn default() -> Self {
+        let now = Instant::now();
+        Self {
+            last_core: None,
+            last_stream: None,
+            last_key: String::new(),
+            last_sample: String::new(),
+            repeat_count: 0,
+            suppressed_count: 0,
+            window_start: now,
+            rate_window_start: now,
+            rate_count: 0,
+            rate_dropped: 0,
+        }
+    }
+}
+
+/// Normalizes a core output line for duplicate-storm folding by stripping leading timestamps
+/// and numeric connection IDs (`[459636933 13ms]`, `+0800 2026-...`, `INFO[0001]`).
+fn normalize_dedup_key(msg: &str) -> String {
+    let mut s = msg.trim();
+    // Strip leading ISO/sing-box timestamp prefix like `+0800 2026-12-06 00:12:34 ` or `2026-12-06T... `
+    if s.starts_with('+') || s.starts_with('-') {
+        if let Some(after_tz) = s.find(' ') {
+            let rest = s[after_tz + 1..].trim_start();
+            if rest.len() >= 19
+                && rest.as_bytes()[4] == b'-'
+                && rest.as_bytes()[7] == b'-'
+                && rest.as_bytes()[10] == b' '
+            {
+                s = rest[19..].trim_start();
+            }
+        }
+    } else if s.len() >= 19
+        && s.as_bytes()[4] == b'-'
+        && s.as_bytes()[7] == b'-'
+        && matches!(s.as_bytes()[10], b' ' | b'T')
+    {
+        if let Some(sp) = s.find(' ') {
+            let tail = s[sp + 1..].trim_start();
+            if tail.len() >= 8 && tail.as_bytes()[2] == b':' {
+                s = tail[8..].trim_start();
+            } else {
+                s = tail;
+            }
+        }
+    }
+
+    // Strip leading bracketed connection/sequence numbers like `[123456 12ms]`
+    let mut out = String::with_capacity(s.len().min(200));
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '[' {
+            let mut inner = String::new();
+            let mut closed = false;
+            while let Some(&nc) = chars.peek() {
+                chars.next();
+                if nc == ']' {
+                    closed = true;
+                    break;
+                }
+                inner.push(nc);
+            }
+            if closed
+                && inner.chars().all(|ic| {
+                    ic.is_ascii_digit()
+                        || ic.is_whitespace()
+                        || matches!(ic, 'm' | 's' | '.' | 'µ' | 'u' | 'n')
+                })
+            {
+                out.push_str("[#]");
+            } else {
+                out.push('[');
+                out.push_str(&inner);
+                if closed {
+                    out.push(']');
+                }
+            }
+        } else {
+            out.push(c);
+        }
+        if out.len() >= 200 {
+            break;
+        }
+    }
+    out
+}
+
 struct RingInner {
     capacity: usize,
     next_seq: u64,
     entries: VecDeque<CoreLogEntry>,
     file_writer: Option<PersistentLogWriter>,
     live_emitter: Option<LiveLogEmitter>,
+    throttle: LogThrottleState,
 }
 
 /// Thread-safe bounded ring buffer for core & application logs with optional persistent rolling disk writer.
@@ -528,12 +1012,20 @@ impl LogRingBuffer {
                 entries: VecDeque::with_capacity(cap),
                 file_writer: None,
                 live_emitter: None,
+                throttle: LogThrottleState::default(),
             })),
         }
     }
 
     pub fn attach_file_writer(&self, writer: PersistentLogWriter) {
         self.inner.write().file_writer = Some(writer);
+    }
+
+    pub fn flush_file_writer(&self) {
+        let writer_opt = self.inner.read().file_writer.clone();
+        if let Some(writer) = writer_opt {
+            writer.flush();
+        }
     }
 
     pub fn set_live_emitter(&self, emitter: LiveLogEmitter) {
@@ -579,36 +1071,181 @@ impl LogRingBuffer {
         message: impl Into<String>,
     ) -> CoreLogEntry {
         let sanitized = sanitize_log_message(&message.into());
-        let (entry, writer_opt, emitter_opt) = {
-            let mut guard = self.inner.write();
-            let seq = guard.next_seq;
-            guard.next_seq += 1;
+        let now_ms = Utc::now().timestamp_millis();
+        let is_core_stream = matches!(stream, LogStream::Stdout | LogStream::Stderr);
 
-            let entry = CoreLogEntry {
-                seq,
-                timestamp: Utc::now().timestamp_millis(),
+        let (to_dispatch, return_entry, writer_opt, emitter_opt) = {
+            let mut guard = self.inner.write();
+            let mut emitted: Vec<CoreLogEntry> = Vec::with_capacity(3);
+
+            let push_one = |g: &mut RingInner,
+                            c: Option<CoreType>,
+                            st: LogStream,
+                            lv: LogLevel,
+                            src: Option<String>,
+                            dur: Option<u64>,
+                            msg: String|
+             -> CoreLogEntry {
+                let seq = g.next_seq;
+                g.next_seq += 1;
+                let e = CoreLogEntry {
+                    seq,
+                    timestamp: now_ms,
+                    core: c,
+                    stream: st,
+                    level: lv,
+                    source: src,
+                    duration_ms: dur,
+                    message: msg,
+                };
+                if g.entries.len() >= g.capacity {
+                    g.entries.pop_front();
+                }
+                g.entries.push_back(e.clone());
+                e
+            };
+
+            if is_core_stream {
+                let now = Instant::now();
+                // 1. Per-second core stream rate guard
+                if now.duration_since(guard.throttle.rate_window_start) >= Duration::from_secs(1) {
+                    let prev_dropped = guard.throttle.rate_dropped;
+                    guard.throttle.rate_window_start = now;
+                    guard.throttle.rate_count = 0;
+                    guard.throttle.rate_dropped = 0;
+                    if prev_dropped > 0 {
+                        let summary = push_one(
+                            &mut guard,
+                            core,
+                            LogStream::System,
+                            LogLevel::Warn,
+                            Some("monitor::logs".to_string()),
+                            None,
+                            format!(
+                                "[rate-limited {prev_dropped} noisy core log lines in the last 1s]"
+                            ),
+                        );
+                        emitted.push(summary);
+                    }
+                }
+
+                // 2. Duplicate line folding within 2s window
+                let key = normalize_dedup_key(&sanitized);
+                let same_as_last = guard.throttle.last_core == core
+                    && guard.throttle.last_stream == Some(stream)
+                    && guard.throttle.last_key == key
+                    && now.duration_since(guard.throttle.window_start) < LOG_DEDUP_WINDOW;
+
+                if same_as_last {
+                    guard.throttle.repeat_count = guard.throttle.repeat_count.saturating_add(1);
+                    if guard.throttle.repeat_count > LOG_DEDUP_ALLOW_BURST {
+                        guard.throttle.suppressed_count =
+                            guard.throttle.suppressed_count.saturating_add(1);
+                        let placeholder = CoreLogEntry {
+                            seq: guard.next_seq.saturating_sub(1),
+                            timestamp: now_ms,
+                            core,
+                            stream,
+                            level,
+                            source,
+                            duration_ms,
+                            message: sanitized,
+                        };
+                        let w = guard.file_writer.clone();
+                        let em = guard.live_emitter.clone();
+                        drop(guard);
+                        for e in &emitted {
+                            if let Some(ref writer) = w {
+                                writer.write_entry(e);
+                            }
+                            if let Some(ref emitter) = em {
+                                emitter(e);
+                            }
+                        }
+                        return placeholder;
+                    }
+                } else {
+                    if guard.throttle.suppressed_count > 0 {
+                        let count = guard.throttle.suppressed_count;
+                        let sample = guard.throttle.last_sample.clone();
+                        let prev_core = guard.throttle.last_core;
+                        let summary = push_one(
+                            &mut guard,
+                            prev_core,
+                            LogStream::System,
+                            LogLevel::Warn,
+                            Some("monitor::logs".to_string()),
+                            None,
+                            format!("[suppressed {count} duplicate log lines] {sample}"),
+                        );
+                        emitted.push(summary);
+                    }
+                    guard.throttle.last_core = core;
+                    guard.throttle.last_stream = Some(stream);
+                    guard.throttle.last_key = key;
+                    guard.throttle.last_sample = sanitized.chars().take(160).collect();
+                    guard.throttle.repeat_count = 1;
+                    guard.throttle.suppressed_count = 0;
+                    guard.throttle.window_start = now;
+                }
+
+                guard.throttle.rate_count = guard.throttle.rate_count.saturating_add(1);
+                if guard.throttle.rate_count > LOG_RATE_LIMIT_PER_SEC
+                    && !matches!(level, LogLevel::Error)
+                {
+                    guard.throttle.rate_dropped = guard.throttle.rate_dropped.saturating_add(1);
+                    let placeholder = CoreLogEntry {
+                        seq: guard.next_seq.saturating_sub(1),
+                        timestamp: now_ms,
+                        core,
+                        stream,
+                        level,
+                        source,
+                        duration_ms,
+                        message: sanitized,
+                    };
+                    let w = guard.file_writer.clone();
+                    let em = guard.live_emitter.clone();
+                    drop(guard);
+                    for e in &emitted {
+                        if let Some(ref writer) = w {
+                            writer.write_entry(e);
+                        }
+                        if let Some(ref emitter) = em {
+                            emitter(e);
+                        }
+                    }
+                    return placeholder;
+                }
+            }
+
+            let entry = push_one(
+                &mut guard,
                 core,
                 stream,
                 level,
                 source,
                 duration_ms,
-                message: sanitized,
-            };
-
-            if guard.entries.len() >= guard.capacity {
-                guard.entries.pop_front();
-            }
-            guard.entries.push_back(entry.clone());
-            (entry, guard.file_writer.clone(), guard.live_emitter.clone())
+                sanitized,
+            );
+            emitted.push(entry.clone());
+            (
+                emitted,
+                entry,
+                guard.file_writer.clone(),
+                guard.live_emitter.clone(),
+            )
         };
 
-        if let Some(writer) = writer_opt {
-            writer.write_entry(&entry);
+        for entry in &to_dispatch {
+            if let Some(ref writer) = writer_opt {
+                writer.write_entry(entry);
+            }
+            if let Some(ref emitter) = emitter_opt {
+                emitter(entry);
+            }
         }
-        if let Some(emitter) = emitter_opt {
-            emitter(&entry);
-        }
-        entry
+        return_entry
     }
 
     /// Retrieves log entries optionally filtered by `since_seq` (exclusive) and `limit` (most recent N)
@@ -846,6 +1483,7 @@ mod tests {
             Some(142),
             "Started proxy with password=secret_pw",
         );
+        ring.flush_file_writer();
 
         let files = list_log_files(&dir);
         assert!(files.iter().any(|f| f.name == "novaproxy.log"));
@@ -855,6 +1493,73 @@ mod tests {
         assert!(tail.contains("[core::manager] (142ms)"));
         assert!(!tail.contains("secret_pw"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_sanitize_all_cores_credentials_and_yaml() {
+        let singbox = r#"{"pre_shared_key":"wg-psk-123","auth_key":"tuic-auth","auth_str":"hy1-auth","private_key_passphrase":"ssh\"pass","short_id":"a1b2c3d4"}"#;
+        let clean_sb = sanitize_log_message(singbox);
+        assert!(!clean_sb.contains("wg-psk-123"));
+        assert!(!clean_sb.contains("tuic-auth"));
+        assert!(!clean_sb.contains("hy1-auth"));
+        assert!(!clean_sb.contains("ssh\\\"pass"));
+        assert!(!clean_sb.contains("a1b2c3d4"));
+
+        let xray = r#"{"secretKey":"xray-sec","preSharedKey":"xray-psk","id":"11111111-2222-3333-4444-555555555555","auth":"xray-auth","shortId":"deadbeef"}"#;
+        let clean_xr = sanitize_log_message(xray);
+        assert!(!clean_xr.contains("xray-sec"));
+        assert!(!clean_xr.contains("xray-psk"));
+        assert!(!clean_xr.contains("11111111-2222-3333-4444-555555555555"));
+        assert!(!clean_xr.contains("xray-auth"));
+        assert!(!clean_xr.contains("deadbeef"));
+
+        let mihomo_yaml = "secret: api-secret-99\nproxies:\n  - name: WG\n    private-key: abc/def+123=\n    preshared-key: psk999\n    password: mihomo_pw\n    uuid: 99999999-aaaa-bbbb-cccc-dddddddddddd\n    obfs-password: obfs_pw\n";
+        let clean_yaml = sanitize_log_message(mihomo_yaml);
+        assert!(!clean_yaml.contains("api-secret-99"));
+        assert!(!clean_yaml.contains("abc/def+123="));
+        assert!(!clean_yaml.contains("psk999"));
+        assert!(!clean_yaml.contains("mihomo_pw"));
+        assert!(!clean_yaml.contains("99999999-aaaa-bbbb-cccc-dddddddddddd"));
+        assert!(!clean_yaml.contains("obfs_pw"));
+        assert!(clean_yaml.contains("name: WG"));
+
+        let multi_bearer = "Authorization: Bearer tok_one and proxy Authorization: Bearer tok_two";
+        let clean_bearer = sanitize_log_message(multi_bearer);
+        assert!(!clean_bearer.contains("tok_one"));
+        assert!(!clean_bearer.contains("tok_two"));
+
+        let wg_uri = "wireguard://ab/cd+ef==@8.163.94.138:41820?preshared_key=wgpsk#GZ";
+        let clean_wg = sanitize_log_message(wg_uri);
+        assert!(!clean_wg.contains("ab/cd+ef=="));
+        assert!(!clean_wg.contains("wgpsk"));
+        assert!(clean_wg.contains("8.163.94.138:41820"));
+
+        let vmess_uri = "import vmess://eyJ2IjoiMiIsInBzIjoic2VjcmV0In0= done";
+        let clean_vmess = sanitize_log_message(vmess_uri);
+        assert!(!clean_vmess.contains("eyJ2IjoiMiIsInBzIjoic2VjcmV0In0="));
+    }
+
+    #[test]
+    fn test_duplicate_log_storm_folding() {
+        let buf = LogRingBuffer::new(100);
+        for i in 0..50 {
+            buf.push(
+                Some(CoreType::SingBox),
+                LogStream::Stdout,
+                format!("+0800 2026-12-06 00:12:{:02} WARN [{i} 1ms] IPv4 forwarding is enabled on WLAN", i % 60),
+            );
+        }
+        buf.push(
+            Some(CoreType::SingBox),
+            LogStream::Stdout,
+            "+0800 2026-12-06 00:13:00 INFO sing-box recovered",
+        );
+        let entries = buf.list(None, None);
+        // First 3 emitted + 1 summary + 1 final line = 5 entries instead of 51
+        assert_eq!(entries.len(), 5);
+        assert!(entries
+            .iter()
+            .any(|e| e.message.contains("suppressed 47 duplicate")));
     }
 
     #[test]

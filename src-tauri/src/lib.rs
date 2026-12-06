@@ -52,6 +52,44 @@ impl CoreEventSink for TauriEventSink {
 
     fn on_status_change(&self, status: &CoreStatusInfo) {
         let _ = self.app_handle.emit("core://status", status);
+        // Automatically roll back system proxy / Android VPN on unexpected crash so the host
+        // never gets stranded pointing at a dead loopback port, and re-sync system proxy if
+        // auto-recovery reassigned the mixed inbound port.
+        if let Some(state) = self.app_handle.try_state::<AppState>() {
+            match status.lifecycle {
+                core::CoreLifecycleState::Crashed { .. } => {
+                    if state.sysproxy_manager.is_active() {
+                        if let Err(err) = state.sysproxy_manager.restore_original() {
+                            tracing::warn!(
+                                "Failed to restore system proxy after core crash: {}",
+                                err
+                            );
+                        }
+                    }
+                    #[cfg(target_os = "android")]
+                    if let Err(err) = self.app_handle.android_vpn().stop_vpn() {
+                        tracing::warn!("Failed to stop Android VPN after core crash: {}", err);
+                    }
+                }
+                core::CoreLifecycleState::Running => {
+                    if let Ok(settings) = state.db.get_app_settings() {
+                        if settings.system_proxy && !settings.tun_mode {
+                            let port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
+                            let srv = format!("127.0.0.1:{}", port);
+                            if state.sysproxy_manager.is_active() {
+                                if let Err(err) = state.sysproxy_manager.set_proxy(&srv, None) {
+                                    tracing::warn!(
+                                        "Failed to re-sync system proxy port after core recovery: {}",
+                                        err
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -297,9 +335,20 @@ pub fn run() {
             let db = Database::open(&db_path)
                 .map_err(|e| std::io::Error::other(format!("Failed to open database: {}", e)))?;
 
-            // Periodic database integrity verification & snapshot
-            let _ = db.check_integrity();
-            let _ = db.backup_database(app_data_dir.join("novaproxy.backup.db"));
+            // Periodic database integrity verification & snapshot (never overwrite a good backup with a corrupt DB)
+            match db.check_integrity() {
+                Ok(true) => {
+                    if let Err(err) = db.backup_database(app_data_dir.join("novaproxy.backup.db")) {
+                        eprintln!("Failed to create database snapshot backup: {}", err);
+                    }
+                }
+                Ok(false) => {
+                    eprintln!("SQLite integrity_check failed; preserving existing backup without overwriting");
+                }
+                Err(err) => {
+                    eprintln!("SQLite integrity_check error ({}); skipping backup overwrite", err);
+                }
+            }
 
             let cores_dir = resolve_cores_dir(app);
             let work_dir = app_data_dir.join("runtime");

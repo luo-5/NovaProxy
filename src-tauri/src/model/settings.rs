@@ -42,6 +42,7 @@ impl LogLevel {
 /// Global application settings
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(TS))]
+#[serde(default)]
 pub struct AppSettings {
     pub mixed_port: u16,
     #[serde(default)]
@@ -88,7 +89,7 @@ impl Default for AppSettings {
             routing_mode: RoutingMode::Rule,
             preferred_core: None,
             tun_mode: cfg!(target_os = "android"),
-            system_proxy: false,
+            system_proxy: !cfg!(target_os = "android"),
             active_node_id: None,
             auto_port_fallback: true,
             register_clash_scheme: false,

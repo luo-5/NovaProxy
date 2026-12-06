@@ -4,7 +4,9 @@ use crate::core::process::{
     extract_clash_api_port, find_available_port, patch_relay_outbound_port,
     resolve_and_patch_core_ports, JobObject, ProcessError,
 };
-use crate::generator::dns::resolve_effective_dns_for_node;
+use crate::generator::dns::{
+    adapt_dns_for_tun_ipv4_only, node_lacks_ipv6, resolve_effective_dns_for_node,
+};
 use crate::generator::{
     generate_core_config_with_resolved_ips, generate_multi_core_relay_with_resolved_ips,
     GeneratorError,
@@ -148,6 +150,12 @@ pub struct CoreStartRequest {
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
     pub effective_remote_dns: Option<Vec<String>>,
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub effective_ipv6: Option<bool>,
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub tun_mode: Option<bool>,
 }
 
 /// Event callback sink for broadcasting logs and status transitions to Tauri frontend
@@ -183,6 +191,7 @@ struct StateInner {
     config_generation: u64,
     started_generation: Option<u64>,
     active_effective_remote_dns: Option<Vec<String>>,
+    active_effective_ipv6: bool,
 }
 
 /// Central manager for proxy core processes, logs, telemetry, and capabilities
@@ -192,6 +201,7 @@ pub struct CoreManager {
     override_cores_dir: Arc<RwLock<Option<PathBuf>>>,
     work_dir: PathBuf,
     state: Arc<Mutex<StateInner>>,
+    lifecycle_lock: Arc<AsyncMutex<()>>,
     child_holder: Arc<AsyncMutex<Option<RunningChild>>>,
     stop_notify: Arc<Notify>,
     instance_seq: Arc<AtomicU64>,
@@ -222,7 +232,9 @@ impl CoreManager {
                 config_generation: 1,
                 started_generation: None,
                 active_effective_remote_dns: None,
+                active_effective_ipv6: true,
             })),
+            lifecycle_lock: Arc::new(AsyncMutex::new(())),
             child_holder: Arc::new(AsyncMutex::new(None)),
             stop_notify: Arc::new(Notify::new()),
             instance_seq: Arc::new(AtomicU64::new(1)),
@@ -264,6 +276,10 @@ impl CoreManager {
 
     pub fn active_effective_remote_dns(&self) -> Option<Vec<String>> {
         self.state.lock().active_effective_remote_dns.clone()
+    }
+
+    pub fn active_effective_ipv6(&self) -> bool {
+        self.state.lock().active_effective_ipv6
     }
 
     pub fn set_event_sink(&self, sink: Arc<dyn CoreEventSink>) {
@@ -403,7 +419,7 @@ impl CoreManager {
             .and_then(|id| nodes.iter().find(|n| n.id == id))
             .or_else(|| nodes.first());
 
-        let (effective_dns, detected_region, dns_adapted) =
+        let (mut effective_dns, detected_region, dns_adapted) =
             resolve_effective_dns_for_node(dns, active_node, resolved_node_ips);
         if dns_adapted {
             if let Some(node) = active_node {
@@ -417,6 +433,22 @@ impl CoreManager {
                 );
             }
         }
+
+        // On Android, VpnService captures device TUN traffic even though the child core runs
+        // without a kernel TUN inbound; still force IPv4-only DNS for IPv4-only WireGuard nodes
+        // so dual-stack websites never blackhole on IPv6.
+        let ipv4_only_node = active_node.map(node_lacks_ipv6).unwrap_or(false);
+        #[cfg(target_os = "android")]
+        if ipv4_only_node {
+            effective_dns = adapt_dns_for_tun_ipv4_only(&effective_dns, active_node);
+        }
+        #[cfg(not(target_os = "android"))]
+        if settings.tun_mode && ipv4_only_node {
+            effective_dns = adapt_dns_for_tun_ipv4_only(&effective_dns, active_node);
+        }
+
+        let effective_ipv6 = settings.ipv6 && !effective_dns.disable_ipv6 && !ipv4_only_node;
+        let requested_tun_mode = settings.tun_mode;
         let dns = &effective_dns;
 
         let req_port = Some(mixed_port.unwrap_or(settings.mixed_port));
@@ -487,6 +519,8 @@ impl CoreManager {
                 allow_lan: req_lan,
                 auto_port_fallback: req_fallback,
                 effective_remote_dns: Some(effective_dns.remote_dns.clone()),
+                effective_ipv6: Some(effective_ipv6),
+                tun_mode: Some(requested_tun_mode),
                 ..Default::default()
             });
         };
@@ -553,6 +587,8 @@ impl CoreManager {
                 upstream_config_json: Some(relay.upstream_config),
                 relay_port: Some(relay.relay_port),
                 effective_remote_dns: Some(effective_dns.remote_dns.clone()),
+                effective_ipv6: Some(effective_ipv6),
+                tun_mode: Some(requested_tun_mode),
             });
         }
 
@@ -573,6 +609,8 @@ impl CoreManager {
             allow_lan: req_lan,
             auto_port_fallback: req_fallback,
             effective_remote_dns: Some(effective_dns.remote_dns.clone()),
+            effective_ipv6: Some(effective_ipv6),
+            tun_mode: Some(requested_tun_mode),
             ..Default::default()
         })
     }
@@ -620,15 +658,27 @@ impl CoreManager {
         Ok(snapshot)
     }
 
+    fn start_locked_boxed(
+        &self,
+        req: CoreStartRequest,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<CoreStatusInfo, ManagerError>> + Send + '_>,
+    > {
+        Box::pin(self.start_locked(req))
+    }
+
     /// Starts the proxy core with pre-flight configuration check, automatic port conflict resolution,
-    /// Windows Job Object binding, and real-time stdout/stderr capture.
+    /// Windows Job Object binding, readiness verification, and real-time stdout/stderr capture.
     pub fn start(
         &self,
         req: CoreStartRequest,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<CoreStatusInfo, ManagerError>> + Send + '_>,
     > {
-        Box::pin(self.start_inner(req))
+        Box::pin(async move {
+            let _lifecycle = self.lifecycle_lock.lock().await;
+            self.start_locked_boxed(req).await
+        })
     }
 
     fn mark_crashed(&self, core: Option<CoreType>, exit_code: Option<i32>, reason: &str) {
@@ -692,18 +742,18 @@ impl CoreManager {
         }
     }
 
-    async fn start_inner(&self, req: CoreStartRequest) -> Result<CoreStatusInfo, ManagerError> {
+    async fn start_locked(&self, req: CoreStartRequest) -> Result<CoreStatusInfo, ManagerError> {
         let start_total_timer = Instant::now();
         let target_generation = self.state.lock().config_generation;
 
-        // If already running or starting, stop cleanly first
+        // If already running or starting, stop cleanly first while holding lifecycle_lock
         {
             let current = self.state.lock().status.lifecycle.clone();
             if matches!(
                 current,
                 CoreLifecycleState::Running | CoreLifecycleState::Starting
             ) {
-                self.stop().await?;
+                self.stop_locked().await?;
             }
         }
 
@@ -711,6 +761,11 @@ impl CoreManager {
         let preferred_port = req.mixed_port.unwrap_or(7890);
         let allow_lan = req.allow_lan.unwrap_or(false);
         let auto_fallback = req.auto_port_fallback.unwrap_or(true);
+        let preflight_tun_warning = if req.tun_mode == Some(true) {
+            crate::system::format_windows_ipv4_forwarding_warning()
+        } else {
+            None
+        };
 
         // Transition to Starting
         {
@@ -729,14 +784,24 @@ impl CoreManager {
             guard.status.upstream_pid = None;
             guard.status.relay_port = req.relay_port;
             guard.status.actual_clash_api_port = None;
-            guard.status.tun_routing_warning = None;
+            guard.status.tun_routing_warning = preflight_tun_warning.clone();
             guard.started_generation = None;
             guard.stopping_intentionally = false;
             guard.active_effective_remote_dns = req.effective_remote_dns.clone();
+            guard.active_effective_ipv6 = req.effective_ipv6.unwrap_or(true);
             guard.last_start_request = Some(req.clone());
             let snap = guard.status.clone();
             drop(guard);
             self.emit_status(&snap);
+        }
+
+        if let Some(ref warn_msg) = preflight_tun_warning {
+            self.emit_log(
+                Some(core),
+                LogStream::System,
+                LogLevel::Warn,
+                format!("[TUN Pre-flight] {warn_msg}"),
+            );
         }
 
         self.emit_log(
@@ -755,7 +820,14 @@ impl CoreManager {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| default_minimal_singbox_config(preferred_port));
 
-        std::fs::create_dir_all(&self.work_dir)?;
+        if let Err(e) = std::fs::create_dir_all(&self.work_dir) {
+            self.mark_crashed(
+                Some(core),
+                None,
+                &format!("Failed to prepare runtime dir: {e}"),
+            );
+            return Err(ManagerError::Io(e));
+        }
 
         // Optional Stage 0: Prepare, check, and resolve ports for upstream cooperative relay core
         let mut prepared_upstream: Option<(CoreType, PathBuf, PathBuf, u16)> = None;
@@ -804,7 +876,17 @@ impl CoreManager {
             let up_cfg_path =
                 self.work_dir
                     .join(format!("runtime_upstream_{}.{}", up_core.as_str(), up_ext));
-            crate::storage::atomic_write_file(&up_cfg_path, up_port_res.config_content.as_bytes())?;
+            if let Err(e) = crate::storage::atomic_write_file(
+                &up_cfg_path,
+                up_port_res.config_content.as_bytes(),
+            ) {
+                self.mark_crashed(
+                    Some(up_core),
+                    None,
+                    &format!("Failed to write upstream config: {e}"),
+                );
+                return Err(ManagerError::Io(e));
+            }
             let up_bin = self.binary_path(up_core);
             if let Err(e) = check_core_config(up_core, &up_bin, &up_cfg_path, &self.work_dir).await
             {
@@ -874,7 +956,16 @@ impl CoreManager {
         let config_path = self
             .work_dir
             .join(format!("runtime_{}.{}", core.as_str(), ext));
-        crate::storage::atomic_write_file(&config_path, port_res.config_content.as_bytes())?;
+        if let Err(e) =
+            crate::storage::atomic_write_file(&config_path, port_res.config_content.as_bytes())
+        {
+            self.mark_crashed(
+                Some(core),
+                None,
+                &format!("Failed to write runtime config: {e}"),
+            );
+            return Err(ManagerError::Io(e));
+        }
 
         // 3. Run pre-flight `check` command (`sing-box check`, `mihomo -t`, `xray run -test`)
         let spawn_timer = Instant::now();
@@ -949,6 +1040,7 @@ impl CoreManager {
             let ready_deadline = Instant::now() + Duration::from_millis(1200);
             loop {
                 if let Ok(Some(early_exit)) = up_proc.try_wait() {
+                    job.terminate();
                     let reason = format!(
                         "Upstream {} exited prematurely with code {:?}",
                         up_core,
@@ -1021,6 +1113,67 @@ impl CoreManager {
         // 5. Attach primary stdout and stderr readers to ring buffer + event sink
         self.attach_pipe_readers(core, &mut child);
 
+        // 5.5 Verify primary core does not exit immediately (e.g. missing TUN privilege / bind failure)
+        // and wait briefly until its local mixed inbound starts accepting connections.
+        let primary_ready_deadline = Instant::now() + Duration::from_millis(1500);
+        loop {
+            if let Ok(Some(early_exit)) = child.try_wait() {
+                if let Some(mut up) = upstream_child {
+                    let _ = up.kill().await;
+                    let _ = tokio::time::timeout(Duration::from_secs(1), up.wait()).await;
+                }
+                job.terminate();
+                let reason = format!(
+                    "Core {} exited prematurely during startup (exit code: {:?})",
+                    core,
+                    early_exit.code()
+                );
+                self.mark_crashed(Some(core), early_exit.code(), &reason);
+                self.telemetry.record_core_start(CoreStartSample {
+                    timestamp: Utc::now().timestamp_millis(),
+                    core,
+                    upstream_core: upstream_core_out,
+                    config_gen_ms: 0,
+                    port_resolve_ms,
+                    spawn_ms: spawn_timer.elapsed().as_millis() as u64,
+                    total_ms: start_total_timer.elapsed().as_millis() as u64,
+                    port_reassigned: port_res.reassigned,
+                    success: false,
+                    error: Some(reason.clone()),
+                });
+                return Err(ManagerError::Process(ProcessError::SpawnFailed(
+                    std::io::Error::other(reason),
+                )));
+            }
+            if let Some(ref mut up) = upstream_child {
+                if let Ok(Some(up_exit)) = up.try_wait() {
+                    let _ = child.kill().await;
+                    let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+                    job.terminate();
+                    let reason = format!(
+                        "Upstream core {:?} exited while primary {} was starting (exit code: {:?})",
+                        upstream_core_out,
+                        core,
+                        up_exit.code()
+                    );
+                    self.mark_crashed(upstream_core_out, up_exit.code(), &reason);
+                    return Err(ManagerError::Process(ProcessError::SpawnFailed(
+                        std::io::Error::other(reason),
+                    )));
+                }
+            }
+            if tokio::net::TcpStream::connect(("127.0.0.1", port_res.actual_port))
+                .await
+                .is_ok()
+            {
+                break;
+            }
+            if Instant::now() >= primary_ready_deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
         let instance_id = self.instance_seq.fetch_add(1, Ordering::SeqCst);
 
         {
@@ -1034,25 +1187,40 @@ impl CoreManager {
             });
         }
 
-        // 6. Transition to Running
-        let running_status = {
+        // 6. Transition to Running (holding lifecycle_lock guarantees no interleaved stop())
+        let transition_res = {
             let mut guard = self.state.lock();
             guard.active_instance_id = instance_id;
             guard
                 .status
                 .lifecycle
-                .transition_to(CoreLifecycleState::Running)?;
-            guard.status.pid = Some(pid);
-            guard.status.started_at = Some(Utc::now().timestamp_millis());
-            guard.status.actual_mixed_port = Some(port_res.actual_port);
-            guard.status.port_reassigned = port_res.reassigned;
-            guard.status.config_path = Some(config_path.display().to_string());
-            guard.status.upstream_core = upstream_core_out;
-            guard.status.upstream_pid = upstream_pid;
-            guard.status.relay_port = actual_relay_port;
-            guard.status.actual_clash_api_port = actual_clash_api_port;
-            guard.started_generation = Some(target_generation);
-            guard.status.clone()
+                .transition_to(CoreLifecycleState::Running)
+                .map(|()| {
+                    guard.status.pid = Some(pid);
+                    guard.status.started_at = Some(Utc::now().timestamp_millis());
+                    guard.status.actual_mixed_port = Some(port_res.actual_port);
+                    guard.status.port_reassigned = port_res.reassigned;
+                    guard.status.config_path = Some(config_path.display().to_string());
+                    guard.status.upstream_core = upstream_core_out;
+                    guard.status.upstream_pid = upstream_pid;
+                    guard.status.relay_port = actual_relay_port;
+                    guard.status.actual_clash_api_port = actual_clash_api_port;
+                    guard.started_generation = Some(target_generation);
+                    guard.status.clone()
+                })
+        };
+        let running_status = match transition_res {
+            Ok(status) => status,
+            Err(err) => {
+                if let Some(mut running) = self.child_holder.lock().await.take() {
+                    let _ = running.child.kill().await;
+                    if let Some(mut up) = running.upstream_child.take() {
+                        let _ = up.kill().await;
+                    }
+                    running._job.terminate();
+                }
+                return Err(err);
+            }
         };
         self.emit_status(&running_status);
 
@@ -1227,16 +1395,18 @@ impl CoreManager {
                             let mgr = self.clone();
                             tokio::spawn(async move {
                                 tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                                let stopping = mgr.state.lock().stopping_intentionally;
-                                if !stopping {
-                                    let start_fut: std::pin::Pin<
-                                        Box<
-                                            dyn std::future::Future<
-                                                    Output = Result<CoreStatusInfo, ManagerError>,
-                                                > + Send,
-                                        >,
-                                    > = Box::pin(mgr.start(req));
-                                    match start_fut.await {
+                                let _lifecycle = mgr.lifecycle_lock.lock().await;
+                                let can_recover = {
+                                    let g = mgr.state.lock();
+                                    g.active_instance_id == watched_instance_id
+                                        && !g.stopping_intentionally
+                                        && matches!(
+                                            g.status.lifecycle,
+                                            CoreLifecycleState::Crashed { .. }
+                                        )
+                                };
+                                if can_recover {
+                                    match mgr.start_locked_boxed(req).await {
                                         Ok(_) => {
                                             mgr.emit_log(
                                                 Some(core),
@@ -1288,16 +1458,23 @@ impl CoreManager {
 
     /// Stops the currently running core process cleanly
     pub async fn stop(&self) -> Result<CoreStatusInfo, ManagerError> {
+        let _lifecycle = self.lifecycle_lock.lock().await;
+        self.stop_locked().await
+    }
+
+    async fn stop_locked(&self) -> Result<CoreStatusInfo, ManagerError> {
         let current_core = {
             let mut guard = self.state.lock();
             match guard.status.lifecycle {
                 CoreLifecycleState::Stopped => return Ok(guard.status.clone()),
                 CoreLifecycleState::Crashed { .. } => {
+                    guard.stopping_intentionally = true;
                     guard
                         .status
                         .lifecycle
                         .transition_to(CoreLifecycleState::Stopped)?;
                     guard.status.pid = None;
+                    guard.status.upstream_pid = None;
                     let snap = guard.status.clone();
                     drop(guard);
                     self.emit_status(&snap);
@@ -1323,11 +1500,9 @@ impl CoreManager {
         self.stop_notify.notify_waiters();
 
         if let Some(mut running) = self.child_holder.lock().await.take() {
-            let _ = running.child.kill().await;
-            let _ = tokio::time::timeout(Duration::from_secs(3), running.child.wait()).await;
+            gracefully_stop_child(&mut running.child).await;
             if let Some(mut up) = running.upstream_child.take() {
-                let _ = up.kill().await;
-                let _ = tokio::time::timeout(Duration::from_secs(3), up.wait()).await;
+                gracefully_stop_child(&mut up).await;
             }
             running._job.terminate();
         }
@@ -1361,11 +1536,37 @@ impl CoreManager {
         Ok(stopped_status)
     }
 
-    /// Restarts the core with the given request
+    /// Restarts the core with the given request under the same lifecycle mutex
     pub async fn restart(&self, req: CoreStartRequest) -> Result<CoreStatusInfo, ManagerError> {
-        self.stop().await?;
-        self.start(req).await
+        let _lifecycle = self.lifecycle_lock.lock().await;
+        self.stop_locked().await?;
+        self.start_locked(req).await
     }
+}
+
+/// Stops a child proxy core gracefully on Unix (SIGTERM -> wait up to 2s -> SIGKILL)
+/// so TUN routes and OS DNS are restored cleanly; on Windows terminates and waits.
+async fn gracefully_stop_child(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    {
+        if let Some(pid) = child.id() {
+            let raw = pid as i32;
+            if raw > 0 {
+                unsafe {
+                    let _ = libc::kill(-raw, libc::SIGTERM);
+                    let _ = libc::kill(raw, libc::SIGTERM);
+                }
+            }
+        }
+        if tokio::time::timeout(Duration::from_secs(2), child.wait())
+            .await
+            .is_ok()
+        {
+            return;
+        }
+    }
+    let _ = child.kill().await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
 }
 
 #[cfg(test)]

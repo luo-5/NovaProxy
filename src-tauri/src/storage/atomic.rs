@@ -39,22 +39,68 @@ pub fn atomic_write_file(path: impl AsRef<Path>, content: &[u8]) -> std::io::Res
         return Err(e);
     }
 
-    // Attempt rename. On Windows, if target exists and direct rename fails,
-    // remove target first and then rename.
-    if target.exists() {
-        if std::fs::rename(&temp_path, target).is_err() {
-            let _ = std::fs::remove_file(target);
-            if let Err(e) = std::fs::rename(&temp_path, target) {
-                let _ = std::fs::remove_file(&temp_path);
-                return Err(e);
-            }
-        }
-    } else if let Err(e) = std::fs::rename(&temp_path, target) {
+    // Atomically replace target without ever deleting the existing target first.
+    // On Windows, transient antivirus/reader handles may cause `rename` to fail briefly,
+    // so retry with `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` and short backoff.
+    let replace_res = replace_file_safely(&temp_path, target);
+    if let Err(e) = replace_res {
         let _ = std::fs::remove_file(&temp_path);
         return Err(e);
     }
 
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn replace_file_safely(temp_path: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            lp_existing_file_name: *const u16,
+            lp_new_file_name: *const u16,
+            dw_flags: u32,
+        ) -> i32;
+    }
+
+    let src_wide: Vec<u16> = temp_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let dst_wide: Vec<u16> = target
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let mut last_err = None;
+    for attempt in 0..6u32 {
+        let ok = unsafe {
+            MoveFileExW(
+                src_wide.as_ptr(),
+                dst_wide.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok != 0 {
+            return Ok(());
+        }
+        last_err = Some(std::io::Error::last_os_error());
+        std::thread::sleep(std::time::Duration::from_millis(
+            10 * (1u64 << attempt.min(4)),
+        ));
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("MoveFileExW failed")))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn replace_file_safely(temp_path: &Path, target: &Path) -> std::io::Result<()> {
+    std::fs::rename(temp_path, target)
 }
 
 #[cfg(test)]

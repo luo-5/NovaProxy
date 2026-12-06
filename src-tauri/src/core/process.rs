@@ -784,25 +784,26 @@ mod unix_job {
                 return;
             }
             let pids = self.pids.lock().clone();
+            let mut alive = Vec::new();
             for pid in &pids {
                 let raw = *pid as i32;
                 if raw > 0 {
                     unsafe {
                         // Signal both process group and direct PID gracefully first.
-                        let _ = libc::kill(-raw, libc::SIGTERM);
-                        let _ = libc::kill(raw, libc::SIGTERM);
+                        let pg_alive = libc::kill(-raw, libc::SIGTERM) == 0;
+                        let pid_alive = libc::kill(raw, libc::SIGTERM) == 0;
+                        if pg_alive || pid_alive {
+                            alive.push(raw);
+                        }
                     }
                 }
             }
-            if !pids.is_empty() {
+            if !alive.is_empty() {
                 std::thread::sleep(std::time::Duration::from_millis(60));
-                for pid in &pids {
-                    let raw = *pid as i32;
-                    if raw > 0 {
-                        unsafe {
-                            let _ = libc::kill(-raw, libc::SIGKILL);
-                            let _ = libc::kill(raw, libc::SIGKILL);
-                        }
+                for raw in alive {
+                    unsafe {
+                        let _ = libc::kill(-raw, libc::SIGKILL);
+                        let _ = libc::kill(raw, libc::SIGKILL);
                     }
                 }
             }

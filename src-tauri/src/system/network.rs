@@ -6,7 +6,7 @@
 use crate::monitor::TelemetryTracker;
 use crate::system::sysproxy::SystemProxyManager;
 #[cfg(target_os = "windows")]
-use std::sync::atomic::AtomicUsize;
+use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 #[cfg(not(target_os = "windows"))]
@@ -31,12 +31,14 @@ mod win32 {
 
     pub const WAIT_OBJECT_0: u32 = 0;
     pub const WAIT_TIMEOUT: u32 = 258;
-    #[allow(dead_code)]
-    pub const INFINITE: u32 = 0xFFFF_FFFF;
+    pub const WAIT_FAILED: u32 = 0xFFFF_FFFF;
+    pub const ERROR_IO_PENDING: u32 = 997;
+    pub const INVALID_HANDLE_VALUE: isize = -1;
 
     #[link(name = "iphlpapi")]
     extern "system" {
         pub fn NotifyAddrChange(handle: *mut Handle, overlapped: *mut Overlapped) -> Dword;
+        pub fn CancelIPChangeNotify(notify_overlapped: *const Overlapped) -> i32;
     }
 
     #[link(name = "kernel32")]
@@ -73,7 +75,7 @@ pub struct NetworkChangeListener {
     telemetry: Option<TelemetryTracker>,
     running: Arc<AtomicBool>,
     #[cfg(target_os = "windows")]
-    stop_event: Arc<AtomicUsize>,
+    stop_event: Arc<Mutex<Option<usize>>>,
 }
 
 impl NetworkChangeListener {
@@ -83,7 +85,7 @@ impl NetworkChangeListener {
             telemetry: None,
             running: Arc::new(AtomicBool::new(false)),
             #[cfg(target_os = "windows")]
-            stop_event: Arc::new(AtomicUsize::new(0)),
+            stop_event: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -93,7 +95,7 @@ impl NetworkChangeListener {
             telemetry: Some(telemetry),
             running: Arc::new(AtomicBool::new(false)),
             #[cfg(target_os = "windows")]
-            stop_event: Arc::new(AtomicUsize::new(0)),
+            stop_event: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -105,10 +107,12 @@ impl NetworkChangeListener {
         self.running.store(false, Ordering::SeqCst);
         #[cfg(target_os = "windows")]
         {
-            let raw_h = self.stop_event.load(Ordering::SeqCst);
-            if raw_h != 0 {
-                unsafe {
-                    win32::SetEvent(raw_h as win32::Handle);
+            let guard = self.stop_event.lock();
+            if let Some(raw_h) = *guard {
+                if raw_h != 0 {
+                    unsafe {
+                        win32::SetEvent(raw_h as win32::Handle);
+                    }
                 }
             }
         }
@@ -131,30 +135,93 @@ impl NetworkChangeListener {
                     let change_h =
                         unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
 
-                    listener.stop_event.store(stop_h as usize, Ordering::SeqCst);
+                    if stop_h.is_null() || change_h.is_null() {
+                        if !stop_h.is_null() {
+                            unsafe { CloseHandle(stop_h) };
+                        }
+                        if !change_h.is_null() {
+                            unsafe { CloseHandle(change_h) };
+                        }
+                        listener.running.store(false, Ordering::SeqCst);
+                        tracing::error!("CreateEventW failed for network change listener");
+                        return;
+                    }
 
-                    let mut overlapped = Overlapped {
+                    {
+                        let mut guard = listener.stop_event.lock();
+                        *guard = Some(stop_h as usize);
+                        // If stop() was already called before stop_h was published, signal immediately
+                        if !listener.running.load(Ordering::SeqCst) {
+                            unsafe { SetEvent(stop_h) };
+                        }
+                    }
+
+                    // Heap-pin Overlapped for stable address during async Win32 IRP
+                    let mut overlapped = Box::new(Overlapped {
                         h_event: change_h,
                         ..Default::default()
-                    };
+                    });
 
                     let handles = [stop_h, change_h];
                     let mut pending_notify = false;
+                    let mut active_handle_out: Handle = std::ptr::null_mut();
+
+                    let close_notify_handle = |h: &mut Handle| {
+                        if !h.is_null() && (*h as isize) != INVALID_HANDLE_VALUE {
+                            unsafe {
+                                CloseHandle(*h);
+                            }
+                        }
+                        *h = std::ptr::null_mut();
+                    };
 
                     while listener.running.load(Ordering::SeqCst) {
-                        let mut handle_out: Handle = std::ptr::null_mut();
                         unsafe {
                             if !pending_notify {
+                                close_notify_handle(&mut active_handle_out);
                                 ResetEvent(change_h);
-                                let _ = NotifyAddrChange(&mut handle_out, &mut overlapped);
-                                pending_notify = true;
+                                overlapped.internal = 0;
+                                overlapped.internal_high = 0;
+                                overlapped.offset = 0;
+                                overlapped.offset_high = 0;
+                                overlapped.h_event = change_h;
+
+                                let mut handle_out: Handle = std::ptr::null_mut();
+                                let rc = NotifyAddrChange(&mut handle_out, &mut *overlapped);
+                                if rc == ERROR_IO_PENDING {
+                                    active_handle_out = handle_out;
+                                    pending_notify = true;
+                                } else if rc == 0 {
+                                    active_handle_out = handle_out;
+                                    close_notify_handle(&mut active_handle_out);
+                                    if let Some(ref t) = listener.telemetry {
+                                        t.record_network_change();
+                                    }
+                                    if listener.sysproxy.is_active() {
+                                        let _ = SystemProxyManager::refresh_wininet();
+                                    }
+                                    continue;
+                                } else {
+                                    tracing::warn!(
+                                        code = rc,
+                                        "NotifyAddrChange returned unexpected status; backing off"
+                                    );
+                                    let wait_stop =
+                                        WaitForMultipleObjects(1, handles.as_ptr(), 0, 2000);
+                                    if wait_stop == WAIT_OBJECT_0 || wait_stop == WAIT_FAILED {
+                                        break;
+                                    }
+                                    continue;
+                                }
                             }
+
                             let wait_res = WaitForMultipleObjects(2, handles.as_ptr(), 0, 3000);
 
                             if wait_res == WAIT_OBJECT_0 {
                                 break;
                             } else if wait_res == WAIT_OBJECT_0 + 1 {
                                 pending_notify = false;
+                                close_notify_handle(&mut active_handle_out);
                                 if let Some(ref t) = listener.telemetry {
                                     t.record_network_change();
                                 }
@@ -167,15 +234,35 @@ impl NetworkChangeListener {
                                 }
                             } else if wait_res == WAIT_TIMEOUT {
                                 continue;
+                            } else if wait_res == WAIT_FAILED {
+                                tracing::warn!(
+                                    "WaitForMultipleObjects returned WAIT_FAILED; exiting listener"
+                                );
+                                break;
                             }
                         }
                     }
 
+                    // CRITICAL: Cancel any pending async kernel IRP BEFORE freeing `overlapped` or `change_h`
+                    if pending_notify {
+                        unsafe {
+                            let _ = CancelIPChangeNotify(&*overlapped);
+                        }
+                    }
+                    close_notify_handle(&mut active_handle_out);
+
+                    // Hold stop_event lock while clearing and closing stop_h so stop() never calls SetEvent on a closed handle
+                    {
+                        let mut guard = listener.stop_event.lock();
+                        *guard = None;
+                        unsafe {
+                            CloseHandle(stop_h);
+                        }
+                    }
                     unsafe {
-                        CloseHandle(stop_h);
                         CloseHandle(change_h);
                     }
-                    listener.stop_event.store(0, Ordering::SeqCst);
+                    drop(overlapped);
                 }
 
                 #[cfg(not(target_os = "windows"))]

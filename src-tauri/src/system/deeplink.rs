@@ -134,15 +134,35 @@ impl Drop for SingleInstanceGuard {
 }
 
 #[cfg(target_os = "windows")]
+#[repr(C)]
+struct SecurityAttributes {
+    n_length: u32,
+    lp_security_descriptor: *mut std::ffi::c_void,
+    b_inherit_handle: i32,
+}
+
+#[cfg(target_os = "windows")]
 #[link(name = "kernel32")]
 extern "system" {
     fn CreateMutexW(
-        lp_mutex_attributes: *mut std::ffi::c_void,
+        lp_mutex_attributes: *mut SecurityAttributes,
         b_initial_owner: i32,
         lp_name: *const u16,
     ) -> *mut std::ffi::c_void;
     fn GetLastError() -> u32;
     fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
+    fn LocalFree(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "advapi32")]
+extern "system" {
+    fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        string_security_descriptor: *const u16,
+        string_sd_revision: u32,
+        security_descriptor: *mut *mut std::ffi::c_void,
+        security_descriptor_size: *mut u32,
+    ) -> i32;
 }
 
 /// Parses a deep link URL (e.g. `novaproxy://install-config?url=...` or `clash://install-config?url=...`).
@@ -330,28 +350,83 @@ where
     #[cfg(target_os = "windows")]
     let mutex_handle: isize = {
         use super::sysproxy::win32::to_wide;
+        const ERROR_ACCESS_DENIED: u32 = 5;
         const ERROR_ALREADY_EXISTS: u32 = 183;
+        const SDDL_REVISION_1: u32 = 1;
+
+        // Grant Authenticated Users & Administrators SYNCHRONIZE/MUTEX access inside the
+        // session-scoped `Local\` namespace so a non-elevated second instance can observe
+        // an elevated primary instance cleanly instead of bypassing single-instance enforcement.
+        let sddl_wide = to_wide("D:(A;;0x001F0001;;;AU)(A;;0x001F0001;;;BA)(A;;0x001F0001;;;SY)");
+        let mut sd_ptr: *mut std::ffi::c_void = null_mut();
+        let has_sd = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl_wide.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd_ptr,
+                null_mut(),
+            ) != 0
+                && !sd_ptr.is_null()
+        };
+        let mut sec_attr = SecurityAttributes {
+            n_length: std::mem::size_of::<SecurityAttributes>() as u32,
+            lp_security_descriptor: sd_ptr,
+            b_inherit_handle: 0,
+        };
+        let sa_ptr = if has_sd {
+            &mut sec_attr as *mut SecurityAttributes
+        } else {
+            null_mut()
+        };
 
         let wide_name = to_wide(mutex_name);
         let mut acquired = 0isize;
+        let mut forwarded = false;
         for attempt in 0..=max_retries {
-            let handle = unsafe { CreateMutexW(null_mut(), 0, wide_name.as_ptr()) };
-            if !handle.is_null() {
-                let err = unsafe { GetLastError() };
-                if err == ERROR_ALREADY_EXISTS {
-                    unsafe {
-                        CloseHandle(handle);
-                    }
+            let handle = unsafe { CreateMutexW(sa_ptr, 0, wide_name.as_ptr()) };
+            let err = unsafe { GetLastError() };
+            if handle.is_null() {
+                if err == ERROR_ACCESS_DENIED || err == ERROR_ALREADY_EXISTS {
                     if attempt < max_retries {
                         std::thread::sleep(Duration::from_millis(150));
                         continue;
                     }
                     let _ = forward_to_ipc_endpoint(&endpoint_file, deep_link);
-                    return Ok(SingleInstanceOutcome::ForwardedToExisting);
+                    forwarded = true;
+                    break;
                 }
+                if has_sd {
+                    unsafe {
+                        LocalFree(sd_ptr);
+                    }
+                }
+                return Err(SystemError::General(format!(
+                    "CreateMutexW failed with Win32 error {}",
+                    err
+                )));
+            }
+            if err == ERROR_ALREADY_EXISTS {
+                unsafe {
+                    CloseHandle(handle);
+                }
+                if attempt < max_retries {
+                    std::thread::sleep(Duration::from_millis(150));
+                    continue;
+                }
+                let _ = forward_to_ipc_endpoint(&endpoint_file, deep_link);
+                forwarded = true;
+                break;
             }
             acquired = handle as isize;
             break;
+        }
+        if has_sd {
+            unsafe {
+                LocalFree(sd_ptr);
+            }
+        }
+        if forwarded {
+            return Ok(SingleInstanceOutcome::ForwardedToExisting);
         }
         acquired
     };

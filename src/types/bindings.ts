@@ -156,7 +156,7 @@ export type SysProxySnapshot = { enabled: boolean, server: string | null, bypass
 
 export type ServiceState = "not_installed" | "stopped" | "running" | "paused";
 
-export type WintunStatus = { elevated: boolean, wintun_present: boolean, wintun_path: string | null, service_state: ServiceState, ready: boolean, message: string, };
+export type WintunStatus = { elevated: boolean, wintun_present: boolean, wintun_path: string | null, service_state: ServiceState, ready: boolean, message: string, forwarding_interfaces: Array<string>, };
 
 export type UrlSchemeStatus = { novaproxy_registered: boolean, clash_registered_to_us: boolean, };
 

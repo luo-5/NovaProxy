@@ -68,6 +68,145 @@ pub struct WintunStatus {
     pub service_state: ServiceState,
     pub ready: bool,
     pub message: String,
+    #[serde(default)]
+    pub forwarding_interfaces: Vec<String>,
+}
+
+/// Detects connected non-loopback Windows IPv4 interfaces that have `IPv4 forwarding` enabled,
+/// which causes TUN routing loops (`IPv4 forwarding is enabled on <iface>`).
+/// Uses native Win32 `iphlpapi::GetIpInterfaceTable` directly (zero shell/`netsh` invocation).
+pub fn detect_windows_ipv4_forwarding_interfaces() -> Vec<String> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        Vec::new()
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        const AF_INET: u16 = 2;
+        const NO_ERROR: u32 = 0;
+        const IF_TYPE_SOFTWARE_LOOPBACK: u16 = 24;
+        const NDIS_IF_MAX_STRING_SIZE: usize = 256;
+
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct MibIpInterfaceRow {
+            family: u16,
+            interface_luid: u64,
+            interface_index: u32,
+            max_reassembly_size: u32,
+            interface_identifier: u64,
+            min_router_advertisement_interval: u32,
+            max_router_advertisement_interval: u32,
+            advertising_enabled: u8,
+            forwarding_enabled: u8,
+            weak_host_send: u8,
+            weak_host_receive: u8,
+            use_automatic_metric: u8,
+            use_neighbor_unreachability_detection: u8,
+            managed_address_configuration_supported: u8,
+            other_stateful_configuration_supported: u8,
+            advertise_default_route: u8,
+            router_discovery_behavior: i32,
+            dad_transmits: u32,
+            base_reachable_time: u32,
+            retransmit_time: u32,
+            path_mtu_discovery_timeout: u32,
+            link_local_address_behavior: i32,
+            link_local_address_timeout: u32,
+            zone_indices: [u32; 16],
+            site_prefix_length: u32,
+            metric: u32,
+            nl_mtu: u32,
+            connected: u8,
+            supports_wake_up_patterns: u8,
+            supports_neighbor_discovery: u8,
+            supports_router_discovery: u8,
+            reachable_time: u32,
+            transmit_offload: u8,
+            receive_offload: u8,
+            disable_default_routes: u8,
+        }
+
+        #[repr(C)]
+        struct MibIpInterfaceTable {
+            num_entries: u32,
+            table: [MibIpInterfaceRow; 1],
+        }
+
+        #[link(name = "iphlpapi")]
+        extern "system" {
+            fn GetIpInterfaceTable(family: u16, table: *mut *mut MibIpInterfaceTable) -> u32;
+            fn FreeMibTable(memory: *mut std::ffi::c_void);
+            fn ConvertInterfaceLuidToAlias(
+                interface_luid: *const u64,
+                interface_alias: *mut u16,
+                length: usize,
+            ) -> u32;
+        }
+
+        let mut table_ptr: *mut MibIpInterfaceTable = std::ptr::null_mut();
+        let rc = unsafe { GetIpInterfaceTable(AF_INET, &mut table_ptr) };
+        if rc != NO_ERROR || table_ptr.is_null() {
+            return Vec::new();
+        }
+
+        let mut results = Vec::new();
+        unsafe {
+            let count = (*table_ptr).num_entries as usize;
+            let first = (*table_ptr).table.as_ptr();
+            let rows = std::slice::from_raw_parts(first, count);
+            for row in rows {
+                if row.forwarding_enabled == 0 || row.connected == 0 {
+                    continue;
+                }
+                let if_type = ((row.interface_luid >> 48) & 0xFFFF) as u16;
+                if if_type == IF_TYPE_SOFTWARE_LOOPBACK {
+                    continue;
+                }
+                let mut alias_buf = [0u16; NDIS_IF_MAX_STRING_SIZE + 1];
+                let alias = if ConvertInterfaceLuidToAlias(
+                    &row.interface_luid,
+                    alias_buf.as_mut_ptr(),
+                    alias_buf.len(),
+                ) == NO_ERROR
+                {
+                    let nul = alias_buf
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(alias_buf.len());
+                    String::from_utf16_lossy(&alias_buf[..nul])
+                } else {
+                    format!("ifIndex#{}", row.interface_index)
+                };
+                let lower = alias.to_ascii_lowercase();
+                if lower.contains("novaproxy-tun")
+                    || lower.contains("loopback")
+                    || lower.contains("vethernet")
+                {
+                    continue;
+                }
+                if !results.contains(&alias) {
+                    results.push(alias);
+                }
+            }
+            FreeMibTable(table_ptr as *mut std::ffi::c_void);
+        }
+        results
+    }
+}
+
+/// Formats a user-facing pre-flight TUN routing warning if Windows IPv4 forwarding is enabled
+/// on any connected physical network interface.
+pub fn format_windows_ipv4_forwarding_warning() -> Option<String> {
+    let ifaces = detect_windows_ipv4_forwarding_interfaces();
+    if ifaces.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "IPv4 forwarding is enabled on {} (may cause TUN routing loops; switch to System Proxy or disable IPv4 forwarding on that interface)",
+        ifaces.join(", ")
+    ))
 }
 
 /// Inspects OS privilege / TUN driver readiness for the active platform.
@@ -104,13 +243,18 @@ pub fn check_wintun_status_with_dirs(
         let wintun_present = found_path.is_some();
         let wintun_path = found_path.map(|p| p.to_string_lossy().to_string());
 
-        let message = match (can_privilege, wintun_present) {
-            (true, true) => "Windows TUN prerequisites satisfied (Wintun ready)".to_string(),
-            (true, false) => {
+        let forwarding_interfaces = detect_windows_ipv4_forwarding_interfaces();
+        let message = match (can_privilege, wintun_present, forwarding_interfaces.is_empty()) {
+            (true, true, false) => format!(
+                "Windows TUN ready, but IPv4 forwarding is enabled on {} (may cause TUN loops; consider System Proxy)",
+                forwarding_interfaces.join(", ")
+            ),
+            (true, true, true) => "Windows TUN prerequisites satisfied (Wintun ready)".to_string(),
+            (true, false, _) => {
                 "Elevated privileges ready; sing-box/mihomo will load or unpack Wintun on TUN start"
                     .to_string()
             }
-            (false, _) => {
+            (false, _, _) => {
                 "Administrator privileges required for TUN adapter creation on Windows".to_string()
             }
         };
@@ -122,6 +266,7 @@ pub fn check_wintun_status_with_dirs(
             service_state,
             ready: can_privilege,
             message,
+            forwarding_interfaces,
         }
     }
 
@@ -153,6 +298,7 @@ pub fn check_wintun_status_with_dirs(
             service_state,
             ready,
             message,
+            forwarding_interfaces: Vec::new(),
         }
     }
 
@@ -172,6 +318,7 @@ pub fn check_wintun_status_with_dirs(
             service_state,
             ready: can_privilege,
             message,
+            forwarding_interfaces: Vec::new(),
         }
     }
 
@@ -187,6 +334,7 @@ pub fn check_wintun_status_with_dirs(
             message:
                 "Android VpnService + hev-socks5-tunnel ready (OS consent prompted on connect)"
                     .to_string(),
+            forwarding_interfaces: Vec::new(),
         }
     }
 
@@ -205,6 +353,7 @@ pub fn check_wintun_status_with_dirs(
             service_state,
             ready: false,
             message: "Unsupported platform for TUN inspection".to_string(),
+            forwarding_interfaces: Vec::new(),
         }
     }
 }
@@ -263,6 +412,16 @@ mod tests {
         let tun = TunSettings::default();
         assert!(!tun.interface_name.is_empty());
         assert!(tun.auto_route);
+    }
+
+    #[test]
+    fn test_detect_windows_ipv4_forwarding_interfaces_safe() {
+        let ifaces = detect_windows_ipv4_forwarding_interfaces();
+        for name in &ifaces {
+            let lower = name.to_ascii_lowercase();
+            assert!(!lower.contains("loopback"));
+            assert!(!lower.contains("novaproxy-tun"));
+        }
     }
 
     #[cfg(target_os = "windows")]

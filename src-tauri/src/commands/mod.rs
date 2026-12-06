@@ -106,38 +106,6 @@ async fn resolve_target_node_ips(
     addrs.map(|addr| addr.ip()).take(8).collect()
 }
 
-fn plan_core_request_from_db(
-    state: &AppState,
-    explicit_core: Option<CoreType>,
-    mixed_port: Option<u16>,
-    allow_lan: Option<bool>,
-    auto_port_fallback: Option<bool>,
-    active_node_id: Option<&str>,
-) -> Result<CoreStartRequest, String> {
-    let app_settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
-    let nodes = state.db.list_nodes().map_err(|e| e.to_string())?;
-    let groups = state.db.list_groups().map_err(|e| e.to_string())?;
-    let dns = state.db.get_dns_settings().map_err(|e| e.to_string())?;
-    let mut routing = state.db.get_routing_settings().map_err(|e| e.to_string())?;
-    routing.mode = app_settings.routing_mode;
-
-    state
-        .core_manager
-        .plan_start_request(
-            explicit_core,
-            mixed_port,
-            allow_lan,
-            auto_port_fallback,
-            &nodes,
-            &groups,
-            &app_settings,
-            &dns,
-            &routing,
-            active_node_id,
-        )
-        .map_err(|e| e.to_string())
-}
-
 fn sync_sysproxy_after_start(state: &AppState, status: &CoreStatusInfo) {
     if !matches!(status.lifecycle, CoreLifecycleState::Running) {
         return;
@@ -167,6 +135,78 @@ fn clear_stale_active_node(state: &AppState, deleted_node_id: Option<&str>) {
     }
 }
 
+fn rollback_proxies_on_failure(app: &AppHandle, state: &AppState) {
+    stop_android_vpn_if_active(app);
+    if state.sysproxy_manager.is_active() {
+        if let Err(e) = state.sysproxy_manager.restore_original() {
+            tracing::warn!("Failed to restore system proxy on failure rollback: {}", e);
+        }
+    }
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn extract_dns_ip_from_entry(entry: &str, allow_ipv6: bool) -> Option<String> {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if let Ok(parsed) = url::Url::parse(trimmed) {
+        parsed.host_str()?.trim_matches(['[', ']']).to_string()
+    } else if let Some(stripped) = trimmed.strip_prefix('[') {
+        stripped.split(']').next()?.to_string()
+    } else if trimmed.parse::<std::net::IpAddr>().is_ok() {
+        trimmed.to_string()
+    } else if let Some((host, port)) = trimmed.rsplit_once(':') {
+        if port.chars().all(|c| c.is_ascii_digit()) && !host.contains(':') {
+            host.to_string()
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        trimmed.to_string()
+    };
+
+    let ip = candidate.parse::<std::net::IpAddr>().ok()?;
+    if !allow_ipv6 && ip.is_ipv6() {
+        return None;
+    }
+    Some(ip.to_string())
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn select_android_vpn_dns(
+    active_remote: Option<&[String]>,
+    dns: Option<&DnsSettings>,
+    allow_ipv6: bool,
+) -> String {
+    let pick_ip = |list: &[String]| -> Option<String> {
+        list.iter()
+            .find_map(|entry| extract_dns_ip_from_entry(entry, allow_ipv6))
+    };
+
+    let remote_is_domestic = active_remote
+        .and_then(|list| list.first())
+        .or_else(|| dns.and_then(|d| d.remote_dns.first()))
+        .map(|entry| crate::generator::dns::is_domestic_dns_entry(entry))
+        .unwrap_or(false);
+
+    if let Some(ip) = active_remote.and_then(pick_ip) {
+        return ip;
+    }
+
+    if remote_is_domestic {
+        if let Some(ip) = dns.and_then(|d| pick_ip(&d.domestic_dns)) {
+            return ip;
+        }
+        return "223.5.5.5".to_string();
+    }
+
+    if let Some(ip) = dns.and_then(|d| pick_ip(&d.remote_dns)) {
+        return ip;
+    }
+    "1.1.1.1".to_string()
+}
+
 fn sync_android_vpn_after_start(
     app: &AppHandle,
     state: &AppState,
@@ -184,36 +224,12 @@ fn sync_android_vpn_after_start(
         }
         let dns = state.db.get_dns_settings().ok();
         let active_remote = state.core_manager.active_effective_remote_dns();
-        let pick_ip = |list: &[String]| -> Option<String> {
-            list.iter().find_map(|entry| {
-                let trimmed = entry.trim();
-                if trimmed.parse::<std::net::IpAddr>().is_ok() {
-                    Some(trimmed.to_string())
-                } else {
-                    None
-                }
-            })
-        };
-        let remote_is_domestic = active_remote
-            .as_deref()
-            .and_then(|list| list.first())
-            .or_else(|| dns.as_ref().and_then(|d| d.remote_dns.first()))
-            .map(|entry| crate::generator::dns::is_domestic_dns_entry(entry))
-            .unwrap_or(false);
-        let dns_server = active_remote
-            .as_deref()
-            .and_then(&pick_ip)
-            .or_else(|| dns.as_ref().and_then(|d| pick_ip(&d.remote_dns)))
-            .or_else(|| {
-                if remote_is_domestic {
-                    dns.as_ref()
-                        .and_then(|d| pick_ip(&d.domestic_dns))
-                        .or_else(|| Some("223.5.5.5".to_string()))
-                } else {
-                    None
-                }
-            })
-            .or_else(|| Some("1.1.1.1".to_string()));
+        let effective_ipv6 = state.core_manager.active_effective_ipv6();
+        let dns_server = Some(select_android_vpn_dns(
+            active_remote.as_deref(),
+            dns.as_ref(),
+            effective_ipv6,
+        ));
         let port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
         let log_file = Some(
             state
@@ -232,7 +248,7 @@ fn sync_android_vpn_after_start(
         };
         vpn.start_vpn(tauri_plugin_android_vpn::StartVpnOptions {
             mixed_port: port,
-            ipv6: settings.ipv6,
+            ipv6: effective_ipv6,
             mtu: 8500,
             dns_server,
             log_file,
@@ -393,14 +409,17 @@ pub async fn core_start(
         .await?;
     }
     ensure_required_cores_installed(&state, &req).await?;
-    let status = state
-        .core_manager
-        .start(req)
-        .await
-        .map_err(|e| e.to_string())?;
+    let status = match state.core_manager.start(req).await {
+        Ok(s) => s,
+        Err(e) => {
+            rollback_proxies_on_failure(&app, &state);
+            return Err(e.to_string());
+        }
+    };
     sync_sysproxy_after_start(&state, &status);
     if let Err(err) = sync_android_vpn_after_start(&app, &state, &status) {
         let _ = state.core_manager.stop().await;
+        rollback_proxies_on_failure(&app, &state);
         return Err(err);
     }
     Ok(status)
@@ -444,14 +463,17 @@ pub async fn core_restart(
         .await?;
     }
     ensure_required_cores_installed(&state, &req).await?;
-    let status = state
-        .core_manager
-        .restart(req)
-        .await
-        .map_err(|e| e.to_string())?;
+    let status = match state.core_manager.restart(req).await {
+        Ok(s) => s,
+        Err(e) => {
+            rollback_proxies_on_failure(&app, &state);
+            return Err(e.to_string());
+        }
+    };
     sync_sysproxy_after_start(&state, &status);
     if let Err(err) = sync_android_vpn_after_start(&app, &state, &status) {
         let _ = state.core_manager.stop().await;
+        rollback_proxies_on_failure(&app, &state);
         return Err(err);
     }
     Ok(status)
@@ -882,7 +904,25 @@ pub fn set_sysproxy(state: State<'_, AppState>, enabled: bool) -> Result<SysProx
             .clear_proxy()
             .map_err(|e| e.to_string())?
     } else {
-        SystemProxyManager::query_current().map_err(|e| e.to_string())?
+        // Also clear orphaned loopback proxy left behind by an earlier hard crash/power-loss
+        let cur = SystemProxyManager::query_current().map_err(|e| e.to_string())?;
+        let points_to_local_mixed = cur.enabled
+            && cur.server.as_deref().is_some_and(|srv| {
+                let s = srv.trim().to_ascii_lowercase();
+                let expected_port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
+                s == format!("127.0.0.1:{expected_port}")
+                    || s == format!("localhost:{expected_port}")
+                    || s == format!("127.0.0.1:{}", settings.mixed_port)
+                    || s == "127.0.0.1:7890"
+            });
+        if points_to_local_mixed {
+            state
+                .sysproxy_manager
+                .clear_proxy()
+                .map_err(|e| e.to_string())?
+        } else {
+            cur
+        }
     };
 
     Ok(snap)
@@ -1186,13 +1226,19 @@ pub async fn select_active_node(
             }
         }
 
-        let new_status = state
-            .core_manager
-            .restart(planned)
-            .await
-            .map_err(|e| e.to_string())?;
+        let new_status = match state.core_manager.restart(planned).await {
+            Ok(s) => s,
+            Err(e) => {
+                rollback_proxies_on_failure(&app, &state);
+                return Err(e.to_string());
+            }
+        };
         sync_sysproxy_after_start(&state, &new_status);
-        sync_android_vpn_after_start(&app, &state, &new_status)?;
+        if let Err(err) = sync_android_vpn_after_start(&app, &state, &new_status) {
+            let _ = state.core_manager.stop().await;
+            rollback_proxies_on_failure(&app, &state);
+            return Err(err);
+        }
     }
     Ok(())
 }
@@ -1390,6 +1436,7 @@ pub async fn check_core_update(
 
 #[tauri::command]
 pub async fn install_core_update(
+    app: AppHandle,
     state: State<'_, AppState>,
     core: CoreType,
     use_proxy: Option<bool>,
@@ -1412,6 +1459,7 @@ pub async fn install_core_update(
         || prev_status.upstream_core == Some(core));
 
     if restart_needed {
+        stop_android_vpn_if_active(&app);
         state.core_manager.stop().await.map_err(|e| e.to_string())?;
     }
 
@@ -1421,7 +1469,7 @@ pub async fn install_core_update(
         .map_err(|e| e.to_string());
 
     if restart_needed {
-        if let Ok(req) = plan_core_request_with_auto_download(
+        let restarted = match plan_core_request_with_auto_download(
             &state,
             None,
             prev_status.requested_port,
@@ -1431,7 +1479,17 @@ pub async fn install_core_update(
         )
         .await
         {
-            let _ = state.core_manager.start(req).await;
+            Ok(req) => match state.core_manager.start(req).await {
+                Ok(new_status) => {
+                    sync_sysproxy_after_start(&state, &new_status);
+                    sync_android_vpn_after_start(&app, &state, &new_status).is_ok()
+                }
+                Err(_) => false,
+            },
+            Err(_) => false,
+        };
+        if !restarted {
+            rollback_proxies_on_failure(&app, &state);
         }
     }
 
@@ -1638,75 +1696,191 @@ pub fn export_diagnostics_report(state: State<'_, AppState>) -> Result<serde_jso
 }
 
 #[tauri::command]
-pub fn export_diagnostic_bundle(
+pub async fn export_diagnostic_bundle(
     state: State<'_, AppState>,
 ) -> Result<DiagnosticBundleResult, String> {
+    use std::io::{BufRead, Seek, SeekFrom};
+
+    // Flush asynchronous log writer before snapshotting log files
+    state.core_manager.logs_buffer().flush_file_writer();
+
     let exports_dir = state.app_data_dir.join("exports");
-    std::fs::create_dir_all(&exports_dir).map_err(|e| e.to_string())?;
-
-    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
-    let filename = format!("novaproxy-diag-{stamp}.zip");
-    let zip_path = exports_dir.join(&filename);
-    let tmp_path = exports_dir.join(format!("{filename}.tmp"));
-
     let diag_val = build_redacted_diagnostics_value(&state)?;
     let diag_json = serde_json::to_string_pretty(&diag_val).map_err(|e| e.to_string())?;
 
-    {
-        let file = std::fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
-        let mut zip = zip::ZipWriter::new(file);
-        let opts = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
+    // Resolve active node IPs asynchronously so effective_config reflects actual runtime DNS/TUN adaptation
+    let (effective_cfg_opt, upstream_cfg_opt) = {
+        let settings = state.db.get_app_settings().ok();
+        let nodes = state.db.list_nodes().ok();
+        let groups = state.db.list_groups().ok();
+        let dns = state.db.get_dns_settings().ok();
+        let routing = state.db.get_routing_settings().ok();
+        if let (Some(settings), Some(nodes), Some(groups), Some(dns), Some(mut routing)) =
+            (settings, nodes, groups, dns, routing)
+        {
+            routing.mode = settings.routing_mode;
+            let resolved_ips = resolve_target_node_ips(&nodes, &settings, &dns, None).await;
+            match state.core_manager.plan_start_request_with_resolved_ips(
+                None,
+                None,
+                None,
+                None,
+                &nodes,
+                &groups,
+                &settings,
+                &dns,
+                &routing,
+                None,
+                &resolved_ips,
+            ) {
+                Ok(planned) => (
+                    planned.config_json.map(|c| sanitize_log_message(&c)),
+                    planned
+                        .upstream_config_json
+                        .map(|c| sanitize_log_message(&c)),
+                ),
+                Err(_) => (None, None),
+            }
+        } else {
+            (None, None)
+        }
+    };
 
-        zip.start_file("diagnostics.json", opts)
-            .map_err(|e| e.to_string())?;
-        zip.write_all(diag_json.as_bytes())
-            .map_err(|e| e.to_string())?;
+    let log_dir = state
+        .core_manager
+        .logs_buffer()
+        .log_dir()
+        .unwrap_or_else(|| state.app_data_dir.join("logs"));
 
-        if let Ok(planned) = plan_core_request_from_db(&state, None, None, None, None, None) {
-            if let Some(cfg) = planned.config_json {
-                let sanitized_cfg = sanitize_log_message(&cfg);
+    tokio::task::spawn_blocking(move || -> Result<DiagnosticBundleResult, String> {
+        const MAX_EXPORT_BYTES_PER_LOG: u64 = 8 * 1024 * 1024;
+
+        std::fs::create_dir_all(&exports_dir).map_err(|e| e.to_string())?;
+        let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+        let filename = format!("novaproxy-diag-{stamp}.zip");
+        let zip_path = exports_dir.join(&filename);
+        let tmp_path = exports_dir.join(format!("{filename}.tmp"));
+
+        {
+            let file = std::fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+
+            zip.start_file("diagnostics.json", opts)
+                .map_err(|e| e.to_string())?;
+            zip.write_all(diag_json.as_bytes())
+                .map_err(|e| e.to_string())?;
+
+            if let Some(cfg) = effective_cfg_opt {
                 if zip.start_file("effective_config.txt", opts).is_ok() {
-                    let _ = zip.write_all(sanitized_cfg.as_bytes());
+                    let _ = zip.write_all(cfg.as_bytes());
                 }
             }
-        }
+            if let Some(up_cfg) = upstream_cfg_opt {
+                if zip.start_file("effective_upstream_config.txt", opts).is_ok() {
+                    let _ = zip.write_all(up_cfg.as_bytes());
+                }
+            }
 
-        let log_dir = state
-            .core_manager
-            .logs_buffer()
-            .log_dir()
-            .unwrap_or_else(|| state.app_data_dir.join("logs"));
-        for lf in list_log_files(&log_dir) {
-            let src = log_dir.join(&lf.name);
-            if let Ok(raw) = std::fs::read_to_string(&src) {
-                let sanitized = sanitize_log_message(&raw);
+            // Stream each log file line-by-line (capped to trailing 8 MiB per file) to avoid OOM
+            for lf in list_log_files(&log_dir) {
+                let src = log_dir.join(&lf.name);
+                let Ok(mut f) = std::fs::File::open(&src) else {
+                    continue;
+                };
+                let file_len = f.metadata().map(|m| m.len()).unwrap_or(0);
+                let truncated = file_len > MAX_EXPORT_BYTES_PER_LOG;
+                if truncated {
+                    let _ = f.seek(SeekFrom::Start(file_len - MAX_EXPORT_BYTES_PER_LOG));
+                }
                 let archive_name = format!("logs/{}", lf.name);
-                if zip.start_file(&archive_name, opts).is_ok() {
-                    let _ = zip.write_all(sanitized.as_bytes());
+                if zip.start_file(&archive_name, opts).is_err() {
+                    continue;
+                }
+                let mut reader = std::io::BufReader::with_capacity(64 * 1024, f);
+                let mut line_buf = Vec::with_capacity(4096);
+                if truncated {
+                    // Discard partial first line after seek
+                    let _ = reader.read_until(b'\n', &mut line_buf);
+                    let _ = zip.write_all(
+                        format!(
+                            "[diagnostic export truncated: showing trailing {} bytes of {} bytes]\n",
+                            MAX_EXPORT_BYTES_PER_LOG, file_len
+                        )
+                        .as_bytes(),
+                    );
+                }
+                loop {
+                    line_buf.clear();
+                    match reader.read_until(b'\n', &mut line_buf) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            let line_str = String::from_utf8_lossy(&line_buf);
+                            let clean = sanitize_log_message(&line_str);
+                            if zip.write_all(clean.as_bytes()).is_err() {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
                 }
             }
+
+            zip.finish().map_err(|e| e.to_string())?;
         }
 
-        zip.finish().map_err(|e| e.to_string())?;
-    }
+        if zip_path.exists() {
+            let _ = std::fs::remove_file(&zip_path);
+        }
+        std::fs::rename(&tmp_path, &zip_path).map_err(|e| e.to_string())?;
+        let size_bytes = std::fs::metadata(&zip_path).map(|m| m.len()).unwrap_or(0);
 
-    if zip_path.exists() {
-        let _ = std::fs::remove_file(&zip_path);
-    }
-    std::fs::rename(&tmp_path, &zip_path).map_err(|e| e.to_string())?;
-    let size_bytes = std::fs::metadata(&zip_path).map(|m| m.len()).unwrap_or(0);
+        tracing::info!(
+            target: "novaproxy::diagnostics",
+            "Exported redacted diagnostic bundle to {} ({} bytes)",
+            zip_path.display(),
+            size_bytes
+        );
 
-    tracing::info!(
-        target: "novaproxy::diagnostics",
-        "Exported redacted diagnostic bundle to {} ({} bytes)",
-        zip_path.display(),
-        size_bytes
-    );
-
-    Ok(DiagnosticBundleResult {
-        path: zip_path.to_string_lossy().to_string(),
-        filename,
-        size_bytes,
+        Ok(DiagnosticBundleResult {
+            path: zip_path.to_string_lossy().to_string(),
+            filename,
+            size_bytes,
+        })
     })
+    .await
+    .map_err(|e| format!("Diagnostic bundle export task failed: {e}"))?
+}
+
+#[cfg(test)]
+mod wave1_tests {
+    use super::*;
+
+    #[test]
+    fn test_select_android_vpn_dns_cn_priority_and_ipv4_only() {
+        let dns = DnsSettings {
+            remote_dns: vec!["8.8.8.8".to_string(), "1.1.1.1".to_string()],
+            domestic_dns: vec![
+                "https://[2400:3200::1]/dns-query".to_string(),
+                "https://223.5.5.5/dns-query".to_string(),
+            ],
+            ..Default::default()
+        };
+
+        // CN active remote DoH with domain name must NOT fall back to overseas raw IP 8.8.8.8
+        let active_cn_domain = vec!["https://dns.alidns.com/dns-query".to_string()];
+        let picked_cn = select_android_vpn_dns(Some(&active_cn_domain), Some(&dns), false);
+        assert_eq!(picked_cn, "223.5.5.5");
+
+        // CN active remote DoH with IPv4 extracts IP directly
+        let active_cn_ip = vec!["https://1.12.12.12/dns-query".to_string()];
+        let picked_cn_ip = select_android_vpn_dns(Some(&active_cn_ip), Some(&dns), false);
+        assert_eq!(picked_cn_ip, "1.12.12.12");
+
+        // Overseas IPv4-only ignores IPv6 remote DNS
+        let active_overseas_v6 = vec!["https://[2606:4700:4700::1111]/dns-query".to_string()];
+        let picked_v4 = select_android_vpn_dns(Some(&active_overseas_v6), Some(&dns), false);
+        assert_eq!(picked_v4, "8.8.8.8");
+    }
 }

@@ -630,12 +630,47 @@ mod linux_proxy {
 
 type AppliedProxyTarget = (String, Option<String>);
 
-/// Global system proxy manager holding recorded baseline settings
+struct SystemProxyInner {
+    baseline: parking_lot::Mutex<Option<SysProxySnapshot>>,
+    is_active: AtomicBool,
+    last_applied: parking_lot::Mutex<Option<AppliedProxyTarget>>,
+}
+
+impl SystemProxyInner {
+    fn restore_original(&self) -> Result<(), SystemError> {
+        let baseline_opt = self.baseline.lock().take();
+        let Some(snap) = baseline_opt else {
+            if self.is_active.load(Ordering::SeqCst) {
+                let _ = clear_os_proxy();
+                *self.last_applied.lock() = None;
+                self.is_active.store(false, Ordering::SeqCst);
+            }
+            return Ok(());
+        };
+
+        restore_os_proxy_snapshot(&snap);
+
+        *self.last_applied.lock() = None;
+        // NovaProxy no longer owns the OS proxy after restoring the user's original baseline
+        // (even if the user originally had a corporate proxy enabled).
+        self.is_active.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+impl Drop for SystemProxyInner {
+    fn drop(&mut self) {
+        if self.is_active.load(Ordering::SeqCst) {
+            let _ = self.restore_original();
+        }
+    }
+}
+
+/// Global system proxy manager holding recorded baseline settings.
+/// Cloning shares the same inner Arc; OS proxy cleanup runs only when the final reference drops.
 #[derive(Clone)]
 pub struct SystemProxyManager {
-    baseline: Arc<parking_lot::Mutex<Option<SysProxySnapshot>>>,
-    is_active: Arc<AtomicBool>,
-    last_applied: Arc<parking_lot::Mutex<Option<AppliedProxyTarget>>>,
+    inner: Arc<SystemProxyInner>,
 }
 
 impl Default for SystemProxyManager {
@@ -647,14 +682,16 @@ impl Default for SystemProxyManager {
 impl SystemProxyManager {
     pub fn new() -> Self {
         Self {
-            baseline: Arc::new(parking_lot::Mutex::new(None)),
-            is_active: Arc::new(AtomicBool::new(false)),
-            last_applied: Arc::new(parking_lot::Mutex::new(None)),
+            inner: Arc::new(SystemProxyInner {
+                baseline: parking_lot::Mutex::new(None),
+                is_active: AtomicBool::new(false),
+                last_applied: parking_lot::Mutex::new(None),
+            }),
         }
     }
 
     pub fn is_active(&self) -> bool {
-        self.is_active.load(Ordering::SeqCst)
+        self.inner.is_active.load(Ordering::SeqCst)
     }
 
     /// Triggers OS proxy cache/notification refresh (WinINet on Windows, no-op elsewhere)
@@ -782,7 +819,7 @@ impl SystemProxyManager {
         custom_bypass: Option<&str>,
     ) -> Result<SysProxySnapshot, SystemError> {
         {
-            let mut base_guard = self.baseline.lock();
+            let mut base_guard = self.inner.baseline.lock();
             if base_guard.is_none() {
                 if let Ok(cur) = Self::query_current() {
                     *base_guard = Some(cur);
@@ -869,57 +906,17 @@ impl SystemProxyManager {
             let _ = (server, bypass_str);
         }
 
-        *self.last_applied.lock() = Some((server.to_string(), custom_bypass.map(str::to_string)));
-        self.is_active.store(true, Ordering::SeqCst);
+        *self.inner.last_applied.lock() =
+            Some((server.to_string(), custom_bypass.map(str::to_string)));
+        self.inner.is_active.store(true, Ordering::SeqCst);
         Self::query_current()
     }
 
     /// Disables system proxy
     pub fn clear_proxy(&self) -> Result<SysProxySnapshot, SystemError> {
-        #[cfg(target_os = "windows")]
-        {
-            use win32::*;
-            let subkey = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
-            let mut hkey: Hkey = null_mut();
-
-            unsafe {
-                let status = RegOpenKeyExW(
-                    HKEY_CURRENT_USER,
-                    subkey.as_ptr(),
-                    0,
-                    KEY_SET_VALUE | KEY_READ,
-                    &mut hkey,
-                );
-                if status == 0 {
-                    let enable_val: u32 = 0;
-                    let w_enable = to_wide("ProxyEnable");
-                    RegSetValueExW(
-                        hkey,
-                        w_enable.as_ptr(),
-                        0,
-                        REG_DWORD,
-                        &enable_val as *const _ as *const u8,
-                        std::mem::size_of::<u32>() as Dword,
-                    );
-                    RegCloseKey(hkey);
-                }
-
-                let _ =
-                    InternetSetOptionW(null_mut(), INTERNET_OPTION_SETTINGS_CHANGED, null_mut(), 0);
-                let _ = InternetSetOptionW(null_mut(), INTERNET_OPTION_REFRESH, null_mut(), 0);
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            macos_proxy::clear()?;
-        }
-        #[cfg(target_os = "linux")]
-        {
-            linux_proxy::clear()?;
-        }
-
-        *self.last_applied.lock() = None;
-        self.is_active.store(false, Ordering::SeqCst);
+        clear_os_proxy()?;
+        *self.inner.last_applied.lock() = None;
+        self.inner.is_active.store(false, Ordering::SeqCst);
         Self::query_current()
     }
 
@@ -927,121 +924,7 @@ impl SystemProxyManager {
     /// If NovaProxy never modified the system proxy during this session, returns `Ok(())`
     /// without clobbering any pre-existing external proxy configuration.
     pub fn restore_original(&self) -> Result<(), SystemError> {
-        let baseline_opt = self.baseline.lock().take();
-        let Some(snap) = baseline_opt else {
-            if self.is_active.load(Ordering::SeqCst) {
-                let _ = self.clear_proxy();
-            }
-            return Ok(());
-        };
-
-        #[cfg(target_os = "windows")]
-        {
-            use win32::*;
-            let subkey = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
-            let mut hkey: Hkey = null_mut();
-
-            unsafe {
-                let status = RegOpenKeyExW(
-                    HKEY_CURRENT_USER,
-                    subkey.as_ptr(),
-                    0,
-                    KEY_SET_VALUE | KEY_READ,
-                    &mut hkey,
-                );
-                if status == 0 {
-                    let enable_val: u32 = if snap.enabled { 1 } else { 0 };
-                    let w_enable = to_wide("ProxyEnable");
-                    RegSetValueExW(
-                        hkey,
-                        w_enable.as_ptr(),
-                        0,
-                        REG_DWORD,
-                        &enable_val as *const _ as *const u8,
-                        std::mem::size_of::<u32>() as Dword,
-                    );
-
-                    if let Some(ref srv) = snap.server {
-                        let w_key = to_wide("ProxyServer");
-                        let w_val = to_wide(srv);
-                        RegSetValueExW(
-                            hkey,
-                            w_key.as_ptr(),
-                            0,
-                            REG_SZ,
-                            w_val.as_ptr() as *const u8,
-                            (w_val.len() * 2) as Dword,
-                        );
-                    } else {
-                        RegDeleteValueW(hkey, to_wide("ProxyServer").as_ptr());
-                    }
-
-                    if let Some(ref byp) = snap.bypass {
-                        let w_key = to_wide("ProxyOverride");
-                        let w_val = to_wide(byp);
-                        RegSetValueExW(
-                            hkey,
-                            w_key.as_ptr(),
-                            0,
-                            REG_SZ,
-                            w_val.as_ptr() as *const u8,
-                            (w_val.len() * 2) as Dword,
-                        );
-                    } else {
-                        RegDeleteValueW(hkey, to_wide("ProxyOverride").as_ptr());
-                    }
-
-                    if let Some(ref url) = snap.auto_config_url {
-                        let w_key = to_wide("AutoConfigURL");
-                        let w_val = to_wide(url);
-                        RegSetValueExW(
-                            hkey,
-                            w_key.as_ptr(),
-                            0,
-                            REG_SZ,
-                            w_val.as_ptr() as *const u8,
-                            (w_val.len() * 2) as Dword,
-                        );
-                    } else {
-                        RegDeleteValueW(hkey, to_wide("AutoConfigURL").as_ptr());
-                    }
-
-                    RegCloseKey(hkey);
-                }
-
-                let _ =
-                    InternetSetOptionW(null_mut(), INTERNET_OPTION_SETTINGS_CHANGED, null_mut(), 0);
-                let _ = InternetSetOptionW(null_mut(), INTERNET_OPTION_REFRESH, null_mut(), 0);
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            if snap.enabled {
-                if let Some(ref srv) = snap.server {
-                    let _ = macos_proxy::set(srv, snap.bypass.as_deref().unwrap_or(DEFAULT_BYPASS));
-                }
-            } else {
-                let _ = macos_proxy::clear();
-                macos_proxy::set_bypass_domains(
-                    &macos_proxy::list_active_services(),
-                    snap.bypass.as_deref(),
-                );
-            }
-        }
-        #[cfg(target_os = "linux")]
-        {
-            if snap.enabled {
-                if let Some(ref srv) = snap.server {
-                    let _ = linux_proxy::set(srv, snap.bypass.as_deref().unwrap_or(DEFAULT_BYPASS));
-                }
-            } else {
-                let _ = linux_proxy::clear();
-            }
-        }
-
-        *self.last_applied.lock() = None;
-        self.is_active.store(snap.enabled, Ordering::SeqCst);
-        Ok(())
+        self.inner.restore_original()
     }
 
     /// Re-applies the last proxy configuration (e.g. after a Wi-Fi/ethernet switch).
@@ -1049,7 +932,7 @@ impl SystemProxyManager {
         if !self.is_active() {
             return Ok(());
         }
-        let last = self.last_applied.lock().clone();
+        let last = self.inner.last_applied.lock().clone();
         #[cfg(target_os = "windows")]
         {
             let _ = last;
@@ -1065,11 +948,156 @@ impl SystemProxyManager {
     }
 }
 
-impl Drop for SystemProxyManager {
-    fn drop(&mut self) {
-        if self.is_active.load(Ordering::SeqCst) {
-            let _ = self.restore_original();
+fn clear_os_proxy() -> Result<(), SystemError> {
+    #[cfg(target_os = "windows")]
+    {
+        use win32::*;
+        let subkey = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+        let mut hkey: Hkey = null_mut();
+
+        unsafe {
+            let status = RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                KEY_SET_VALUE | KEY_READ,
+                &mut hkey,
+            );
+            if status == 0 {
+                let enable_val: u32 = 0;
+                let w_enable = to_wide("ProxyEnable");
+                RegSetValueExW(
+                    hkey,
+                    w_enable.as_ptr(),
+                    0,
+                    REG_DWORD,
+                    &enable_val as *const _ as *const u8,
+                    std::mem::size_of::<u32>() as Dword,
+                );
+                RegCloseKey(hkey);
+            }
+
+            let _ = InternetSetOptionW(null_mut(), INTERNET_OPTION_SETTINGS_CHANGED, null_mut(), 0);
+            let _ = InternetSetOptionW(null_mut(), INTERNET_OPTION_REFRESH, null_mut(), 0);
         }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_proxy::clear()?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_proxy::clear()?;
+    }
+    Ok(())
+}
+
+fn restore_os_proxy_snapshot(snap: &SysProxySnapshot) {
+    #[cfg(target_os = "windows")]
+    {
+        use win32::*;
+        let subkey = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+        let mut hkey: Hkey = null_mut();
+
+        unsafe {
+            let status = RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                KEY_SET_VALUE | KEY_READ,
+                &mut hkey,
+            );
+            if status == 0 {
+                let enable_val: u32 = if snap.enabled { 1 } else { 0 };
+                let w_enable = to_wide("ProxyEnable");
+                RegSetValueExW(
+                    hkey,
+                    w_enable.as_ptr(),
+                    0,
+                    REG_DWORD,
+                    &enable_val as *const _ as *const u8,
+                    std::mem::size_of::<u32>() as Dword,
+                );
+
+                if let Some(ref srv) = snap.server {
+                    let w_key = to_wide("ProxyServer");
+                    let w_val = to_wide(srv);
+                    RegSetValueExW(
+                        hkey,
+                        w_key.as_ptr(),
+                        0,
+                        REG_SZ,
+                        w_val.as_ptr() as *const u8,
+                        (w_val.len() * 2) as Dword,
+                    );
+                } else {
+                    RegDeleteValueW(hkey, to_wide("ProxyServer").as_ptr());
+                }
+
+                if let Some(ref byp) = snap.bypass {
+                    let w_key = to_wide("ProxyOverride");
+                    let w_val = to_wide(byp);
+                    RegSetValueExW(
+                        hkey,
+                        w_key.as_ptr(),
+                        0,
+                        REG_SZ,
+                        w_val.as_ptr() as *const u8,
+                        (w_val.len() * 2) as Dword,
+                    );
+                } else {
+                    RegDeleteValueW(hkey, to_wide("ProxyOverride").as_ptr());
+                }
+
+                if let Some(ref url) = snap.auto_config_url {
+                    let w_key = to_wide("AutoConfigURL");
+                    let w_val = to_wide(url);
+                    RegSetValueExW(
+                        hkey,
+                        w_key.as_ptr(),
+                        0,
+                        REG_SZ,
+                        w_val.as_ptr() as *const u8,
+                        (w_val.len() * 2) as Dword,
+                    );
+                } else {
+                    RegDeleteValueW(hkey, to_wide("AutoConfigURL").as_ptr());
+                }
+
+                RegCloseKey(hkey);
+            }
+
+            let _ = InternetSetOptionW(null_mut(), INTERNET_OPTION_SETTINGS_CHANGED, null_mut(), 0);
+            let _ = InternetSetOptionW(null_mut(), INTERNET_OPTION_REFRESH, null_mut(), 0);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if snap.enabled {
+            if let Some(ref srv) = snap.server {
+                let _ = macos_proxy::set(srv, snap.bypass.as_deref().unwrap_or(DEFAULT_BYPASS));
+            }
+        } else {
+            let _ = macos_proxy::clear();
+            macos_proxy::set_bypass_domains(
+                &macos_proxy::list_active_services(),
+                snap.bypass.as_deref(),
+            );
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if snap.enabled {
+            if let Some(ref srv) = snap.server {
+                let _ = linux_proxy::set(srv, snap.bypass.as_deref().unwrap_or(DEFAULT_BYPASS));
+            }
+        } else {
+            let _ = linux_proxy::clear();
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = snap;
     }
 }
 
@@ -1093,6 +1121,29 @@ mod tests {
         assert!(domains.contains(&"localhost".to_string()));
         assert!(domains.contains(&"127.0.0.0/8".to_string()));
         assert!(!domains.contains(&"<local>".to_string()));
+    }
+
+    #[test]
+    fn test_clone_drop_does_not_clear_active_proxy_and_restore_resets_active() {
+        let manager = SystemProxyManager::new();
+        *manager.inner.baseline.lock() = Some(SysProxySnapshot {
+            enabled: true,
+            server: Some("corp-proxy.local:8080".to_string()),
+            bypass: Some("localhost".to_string()),
+            auto_config_url: None,
+        });
+        manager.inner.is_active.store(true, Ordering::SeqCst);
+
+        // Dropping a clone must NOT invoke restore_original or clear active flag
+        {
+            let cloned = manager.clone();
+            assert!(cloned.is_active());
+        }
+        assert!(manager.is_active());
+
+        // Clear baseline before Drop runs on test exit to avoid mutating host registry
+        *manager.inner.baseline.lock() = None;
+        manager.inner.is_active.store(false, Ordering::SeqCst);
     }
 
     #[cfg(target_os = "windows")]

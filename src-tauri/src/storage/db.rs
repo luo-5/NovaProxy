@@ -157,14 +157,55 @@ impl Database {
         Ok(result.eq_ignore_ascii_case("ok"))
     }
 
-    /// Backs up the SQLite database to a snapshot file using VACUUM INTO
+    /// Backs up the SQLite database to a snapshot file using VACUUM INTO via a staged temp file
+    /// so an existing known-good backup is never destroyed if backup creation fails.
     pub fn backup_database(&self, backup_path: impl AsRef<Path>) -> StorageResult<()> {
-        let path_str = backup_path.as_ref().to_string_lossy().to_string();
-        if backup_path.as_ref().exists() {
-            let _ = std::fs::remove_file(backup_path.as_ref());
+        let target = backup_path.as_ref();
+        if let Some(parent) = target.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
         }
-        let conn = self.conn.lock();
-        conn.execute("VACUUM INTO ?1", params![path_str])?;
+        let temp_name = format!(
+            "{}.tmp.{}",
+            target
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("backup.db"),
+            uuid::Uuid::new_v4()
+        );
+        let temp_path = target.with_file_name(temp_name);
+        let temp_str = temp_path.to_string_lossy().to_string();
+
+        let vacuum_res = {
+            let conn = self.conn.lock();
+            conn.execute("VACUUM INTO ?1", params![temp_str])
+        };
+        if let Err(err) = vacuum_res {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(StorageError::from(err));
+        }
+
+        let replace_res = if target.exists() {
+            #[cfg(target_os = "windows")]
+            {
+                // Read-through via MoveFileExW by renaming temp over target
+                let content = std::fs::read(&temp_path)?;
+                let r = crate::storage::atomic_write_file(target, &content);
+                let _ = std::fs::remove_file(&temp_path);
+                r
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                std::fs::rename(&temp_path, target)
+            }
+        } else {
+            std::fs::rename(&temp_path, target)
+        };
+        if let Err(err) = replace_res {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(StorageError::from(err));
+        }
         Ok(())
     }
 
@@ -501,23 +542,34 @@ impl Database {
     pub fn list_nodes(&self) -> StorageResult<Vec<ProxyNode>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT node_json, latency_ms, sort_order
+            "SELECT id, node_json, latency_ms, sort_order
              FROM nodes ORDER BY sort_order ASC, created_at ASC",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                r.get::<_, Option<i64>>(1)?,
-                r.get::<_, i32>(2)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, i32>(3)?,
             ))
         })?;
         let mut nodes = Vec::new();
         for row in rows {
-            let (json_str, latency_ms, sort_order) = row?;
-            let mut node: ProxyNode = serde_json::from_str(&json_str)?;
-            node.latency = latency_ms;
-            node.sort_order = sort_order;
-            nodes.push(node);
+            let (row_id, json_str, latency_ms, sort_order) = row?;
+            match serde_json::from_str::<ProxyNode>(&json_str) {
+                Ok(mut node) => {
+                    node.latency = latency_ms;
+                    node.sort_order = sort_order;
+                    nodes.push(node);
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        node_id = %row_id,
+                        error = %err,
+                        "Skipping corrupted node row during list_nodes"
+                    );
+                }
+            }
         }
         Ok(nodes)
     }
@@ -528,23 +580,35 @@ impl Database {
     ) -> StorageResult<Vec<ProxyNode>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT node_json, latency_ms, sort_order
+            "SELECT id, node_json, latency_ms, sort_order
              FROM nodes WHERE subscription_id = ?1 ORDER BY sort_order ASC, created_at ASC",
         )?;
         let rows = stmt.query_map(params![subscription_id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                r.get::<_, Option<i64>>(1)?,
-                r.get::<_, i32>(2)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, i32>(3)?,
             ))
         })?;
         let mut nodes = Vec::new();
         for row in rows {
-            let (json_str, latency_ms, sort_order) = row?;
-            let mut node: ProxyNode = serde_json::from_str(&json_str)?;
-            node.latency = latency_ms;
-            node.sort_order = sort_order;
-            nodes.push(node);
+            let (row_id, json_str, latency_ms, sort_order) = row?;
+            match serde_json::from_str::<ProxyNode>(&json_str) {
+                Ok(mut node) => {
+                    node.latency = latency_ms;
+                    node.sort_order = sort_order;
+                    nodes.push(node);
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        node_id = %row_id,
+                        subscription_id = %subscription_id,
+                        error = %err,
+                        "Skipping corrupted node row during list_nodes_by_subscription"
+                    );
+                }
+            }
         }
         Ok(nodes)
     }
@@ -1196,5 +1260,31 @@ mod tests {
 
         assert!(db.delete_subscription("sub-grp").unwrap());
         assert!(db.get_group("sub:sub-grp:auto-grp").unwrap().is_none());
+    }
+
+    #[test]
+    fn test_app_settings_partial_json_and_list_nodes_skips_corrupt_rows() {
+        let db = Database::open_in_memory().unwrap();
+        // Partial legacy AppSettings JSON missing newer/base fields should deserialize cleanly
+        let partial: AppSettings = serde_json::from_str(r#"{"mixed_port":17890}"#).unwrap();
+        assert_eq!(partial.mixed_port, 17890);
+        assert_eq!(partial.clash_api_port, 9090);
+        assert_eq!(partial.system_proxy, !cfg!(target_os = "android"));
+
+        // Insert 1 good node + 1 corrupted node JSON row directly; list_nodes must still succeed
+        let good = sample_node("good-1", None);
+        db.upsert_node(&good).unwrap();
+        {
+            let conn = db.conn.lock();
+            conn.execute(
+                "INSERT INTO nodes (id, subscription_id, name, protocol, server, port, fingerprint, node_json, sort_order)
+                 VALUES ('bad-1', NULL, 'Bad', 'vless', '2.2.2.2', 443, 'fp-bad', '{not-valid-json', 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let listed = db.list_nodes().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "good-1");
     }
 }

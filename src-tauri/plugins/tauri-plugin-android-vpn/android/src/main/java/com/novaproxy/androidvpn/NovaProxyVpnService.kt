@@ -6,7 +6,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -26,6 +25,8 @@ class NovaProxyVpnService : VpnService() {
         const val EXTRA_DNS_SERVER = "dns_server"
         const val EXTRA_LOG_FILE = "log_file"
         const val EXTRA_LOG_LEVEL = "log_level"
+
+        private const val MAX_HEV_LOG_BYTES = 2L * 1024L * 1024L
 
         private fun normalizeLogLevel(raw: String?): String {
             return when (raw?.trim()?.lowercase()) {
@@ -60,31 +61,57 @@ class NovaProxyVpnService : VpnService() {
         }
     }
 
+    private val tunnelLock = Any()
+    @Volatile
+    private var stopRequested = false
     private var tunInterface: ParcelFileDescriptor? = null
     private var tunnelThread: Thread? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        // Never restart with a null intent after LMK kills the app + libsingbox.so,
+        // otherwise a zombie TUN interface blackholes device-wide traffic.
+        if (intent == null || intent.action != ACTION_START) {
             stopTunnel()
             stopSelf()
             return START_NOT_STICKY
         }
 
-        val mixedPort = intent?.getIntExtra(EXTRA_MIXED_PORT, 7890) ?: 7890
-        val ipv6 = intent?.getBooleanExtra(EXTRA_IPV6, false) ?: false
-        val mtu = intent?.getIntExtra(EXTRA_MTU, 1500) ?: 1500
-        val dnsServer = intent?.getStringExtra(EXTRA_DNS_SERVER) ?: "1.1.1.1"
-        val logFile = intent?.getStringExtra(EXTRA_LOG_FILE)
+        val mixedPort = intent.getIntExtra(EXTRA_MIXED_PORT, 7890)
+        val ipv6 = intent.getBooleanExtra(EXTRA_IPV6, false)
+        val mtu = intent.getIntExtra(EXTRA_MTU, 1500)
+        val dnsServer = intent.getStringExtra(EXTRA_DNS_SERVER) ?: "1.1.1.1"
+        val logFile = intent.getStringExtra(EXTRA_LOG_FILE)
             ?: File(filesDir, "logs/hev-tunnel.log").absolutePath
-        val logLevel = normalizeLogLevel(intent?.getStringExtra(EXTRA_LOG_LEVEL))
+        val logLevel = normalizeLogLevel(intent.getStringExtra(EXTRA_LOG_LEVEL))
 
         promoteForeground(mixedPort)
         startTunnel(mixedPort, ipv6, mtu, dnsServer, logFile, logLevel)
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun resolveAppLabel(): String =
         applicationInfo.loadLabel(packageManager).toString().ifBlank { "NovaProxy" }
+
+    private fun rotateHevLogIfOversized(logFilePath: String) {
+        try {
+            val file = File(logFilePath)
+            val parent = file.parentFile
+            if (parent != null && !parent.exists()) {
+                parent.mkdirs()
+            }
+            if (file.exists() && file.length() > MAX_HEV_LOG_BYTES) {
+                val backup = File("${logFilePath}.1")
+                if (backup.exists()) {
+                    backup.delete()
+                }
+                if (!file.renameTo(backup)) {
+                    file.writeText("")
+                }
+            }
+        } catch (ex: Exception) {
+            Log.w(TAG, "Failed to rotate hev tunnel log: ${ex.message}")
+        }
+    }
 
     private fun promoteForeground(mixedPort: Int) {
         val appLabel = resolveAppLabel()
@@ -145,106 +172,142 @@ class NovaProxyVpnService : VpnService() {
         logFilePath: String,
         logLevel: String
     ) {
-        stopTunnel()
-
-        try {
-            val appLabel = resolveAppLabel()
-            val builder = Builder()
-                .setSession(appLabel)
-                .setMtu(mtu)
-                .addAddress("172.19.0.1", 30)
-                .addRoute("0.0.0.0", 0)
-                .addDnsServer(dnsServer)
-
-            if (ipv6) {
-                builder.addAddress("fdfe:dcba:9876::1", 126)
-                builder.addRoute("::", 0)
-            }
+        synchronized(tunnelLock) {
+            stopTunnelLocked()
+            stopRequested = false
 
             try {
-                // Exempt NovaProxy and child proxy binaries to eliminate loopback routing loops.
-                builder.addDisallowedApplication(packageName)
-            } catch (ex: Exception) {
-                Log.w(TAG, "addDisallowedApplication failed: ${ex.message}")
-            }
+                val appLabel = resolveAppLabel()
+                val builder = Builder()
+                    .setSession(appLabel)
+                    .setMtu(mtu)
+                    .addAddress("172.19.0.1", 30)
+                    .addRoute("0.0.0.0", 0)
+                    .addDnsServer(dnsServer)
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                builder.setMetered(false)
-                builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", mixedPort))
-            }
-
-            val pfd = builder.establish()
-            if (pfd == null) {
-                Log.e(TAG, "VpnService.Builder.establish() returned null (missing consent)")
-                stopSelf()
-                return
-            }
-            tunInterface = pfd
-
-            val logParent = File(logFilePath).parentFile
-            if (logParent != null && !logParent.exists()) {
-                logParent.mkdirs()
-            }
-
-            val tunnelCfg = buildString {
-                appendLine("tunnel:")
-                appendLine("  mtu: $mtu")
-                appendLine("  ipv4: 172.19.0.1")
                 if (ipv6) {
-                    appendLine("  ipv6: 'fdfe:dcba:9876::1'")
+                    builder.addAddress("fdfe:dcba:9876::1", 126)
+                    builder.addRoute("::", 0)
                 }
-                appendLine("socks5:")
-                appendLine("  port: $mixedPort")
-                appendLine("  address: '127.0.0.1'")
-                appendLine("  udp: 'udp'")
-                appendLine("misc:")
-                appendLine("  task-stack-size: 81920")
-                appendLine("  connect-timeout: 5000")
-                appendLine("  read-write-timeout: 60000")
-                appendLine("  log-file: '$logFilePath'")
-                appendLine("  log-level: '$logLevel'")
-            }
 
-            val cfgFile = File(filesDir, "hev-socks5-tunnel.yml")
-            cfgFile.writeText(tunnelCfg, Charsets.UTF_8)
-
-            val rawFd = pfd.fd
-            isRunningFlag.set(true)
-
-            val worker = Thread({
                 try {
-                    Log.i(TAG, "Starting TProxyService on fd=$rawFd port=$mixedPort")
-                    TProxyService.TProxyStartService(cfgFile.absolutePath, rawFd)
-                } catch (t: Throwable) {
-                    Log.e(TAG, "TProxyService failed: ${t.message}", t)
-                } finally {
-                    isRunningFlag.set(false)
+                    // Exempt NovaProxy and child proxy binaries to eliminate loopback routing loops.
+                    builder.addDisallowedApplication(packageName)
+                } catch (ex: Exception) {
+                    Log.w(TAG, "addDisallowedApplication failed: ${ex.message}")
                 }
-            }, "novaproxy-hev-tunnel")
-            worker.isDaemon = true
-            worker.start()
-            tunnelThread = worker
-        } catch (ex: Exception) {
-            Log.e(TAG, "Failed to start Android VPN tunnel: ${ex.message}", ex)
-            stopTunnel()
-            stopSelf()
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    builder.setMetered(false)
+                }
+
+                val pfd = builder.establish()
+                if (pfd == null) {
+                    Log.e(TAG, "VpnService.Builder.establish() returned null (missing consent)")
+                    stopSelf()
+                    return
+                }
+                tunInterface = pfd
+
+                rotateHevLogIfOversized(logFilePath)
+
+                val tunnelCfg = buildString {
+                    appendLine("tunnel:")
+                    appendLine("  mtu: $mtu")
+                    appendLine("  ipv4: 172.19.0.1")
+                    if (ipv6) {
+                        appendLine("  ipv6: 'fdfe:dcba:9876::1'")
+                    }
+                    appendLine("socks5:")
+                    appendLine("  port: $mixedPort")
+                    appendLine("  address: '127.0.0.1'")
+                    appendLine("  udp: 'udp'")
+                    appendLine("misc:")
+                    appendLine("  task-stack-size: 81920")
+                    appendLine("  connect-timeout: 5000")
+                    appendLine("  read-write-timeout: 60000")
+                    appendLine("  log-file: '$logFilePath'")
+                    appendLine("  log-level: '$logLevel'")
+                }
+
+                val cfgFile = File(filesDir, "hev-socks5-tunnel.yml")
+                cfgFile.writeText(tunnelCfg, Charsets.UTF_8)
+
+                val rawFd = pfd.fd
+                isRunningFlag.set(true)
+
+                var workerRef: Thread? = null
+                val worker = Thread({
+                    try {
+                        Log.i(TAG, "Starting TProxyService on fd=$rawFd port=$mixedPort ipv6=$ipv6 dns=$dnsServer")
+                        TProxyService.TProxyStartService(cfgFile.absolutePath, rawFd)
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "TProxyService failed: ${t.message}", t)
+                    } finally {
+                        var unexpectedExit = false
+                        synchronized(tunnelLock) {
+                            if (tunnelThread === workerRef) {
+                                isRunningFlag.set(false)
+                                tunnelThread = null
+                                if (!stopRequested) {
+                                    unexpectedExit = true
+                                    try {
+                                        tunInterface?.close()
+                                    } catch (_: Throwable) {
+                                    }
+                                    tunInterface = null
+                                }
+                            }
+                        }
+                        if (unexpectedExit) {
+                            Log.w(TAG, "TProxyService exited unexpectedly; tearing down VpnService to avoid blackhole")
+                            stopSelf()
+                        }
+                    }
+                }, "novaproxy-hev-tunnel")
+                workerRef = worker
+                worker.isDaemon = true
+                tunnelThread = worker
+                worker.start()
+            } catch (ex: Exception) {
+                Log.e(TAG, "Failed to start Android VPN tunnel: ${ex.message}", ex)
+                stopTunnelLocked()
+                stopSelf()
+            }
         }
     }
 
     private fun stopTunnel() {
+        synchronized(tunnelLock) {
+            stopTunnelLocked()
+        }
+    }
+
+    private fun stopTunnelLocked() {
+        stopRequested = true
         isRunningFlag.set(false)
+        val prevThread = tunnelThread
+        // Unconditionally signal TProxyStopService before joining the native thread
+        // so native hev-socks5-tunnel global state tears down cleanly before closing tunInterface.
         try {
-            if (TProxyService.TProxyIsRunning()) {
-                TProxyService.TProxyStopService()
-            }
+            TProxyService.TProxyStopService()
         } catch (_: Throwable) {
+        }
+        if (prevThread != null && prevThread !== Thread.currentThread()) {
+            try {
+                prevThread.join(2000)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
         }
         try {
             tunInterface?.close()
         } catch (_: Throwable) {
         }
         tunInterface = null
-        tunnelThread = null
+        if (tunnelThread === prevThread) {
+            tunnelThread = null
+        }
     }
 
     override fun onRevoke() {
