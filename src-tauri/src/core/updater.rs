@@ -200,6 +200,7 @@ pub async fn verify_core_binary_exec_cached(
 /// Selects the most specific official SHA-256 checksum asset for `target_asset_name`,
 /// strictly excluding detached signatures (`.sig`, `.asc`, `.minisig`, etc.) and
 /// architecture-specific checksums belonging to other archives.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn select_checksum_asset<'a>(
     assets: &'a [GithubAsset],
     target_asset_name: &str,

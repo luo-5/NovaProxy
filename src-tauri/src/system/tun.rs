@@ -276,7 +276,7 @@ pub fn check_wintun_status_with_dirs(
         let wintun_present = tun_dev.exists();
         // B-09: Resolve the actual effective binary for each TUN-capable core (override takes precedence over bundled)
         // so an updated binary whose xattr was cleared is NOT falsely reported as ready due to an old bundled binary.
-        let effective_bin = |name: &str| -> PathBuf {
+        let effective_bin = |name: &str| -> std::path::PathBuf {
             if let Some(ov) = override_cores_dir {
                 let candidate = ov.join(name);
                 if candidate.is_file() {

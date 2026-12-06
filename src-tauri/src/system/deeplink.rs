@@ -61,8 +61,6 @@ struct GuardInner {
     mutex_handle: isize,
     #[cfg(all(unix, not(target_os = "android")))]
     lock_file: Option<File>,
-    #[cfg(all(unix, not(target_os = "android")))]
-    lock_path: PathBuf,
     running: Arc<AtomicBool>,
     listen_port: u16,
 }
@@ -479,7 +477,7 @@ where
     };
 
     #[cfg(all(unix, not(target_os = "android")))]
-    let (lock_file, lock_path) = {
+    let lock_file = {
         std::fs::create_dir_all(app_data_dir)?;
         let lp = app_data_dir.join("novaproxy.lock");
         let mut acquired_file = None;
@@ -503,7 +501,7 @@ where
             acquired_file = Some(f);
             break;
         }
-        (acquired_file, lp)
+        acquired_file
     };
 
     #[cfg(not(any(target_os = "windows", all(unix, not(target_os = "android")))))]
@@ -518,8 +516,6 @@ where
             mutex_handle,
             #[cfg(all(unix, not(target_os = "android")))]
             lock_file,
-            #[cfg(all(unix, not(target_os = "android")))]
-            lock_path,
             running,
             listen_port,
         })),

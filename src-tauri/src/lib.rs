@@ -7,7 +7,9 @@ pub mod parser;
 pub mod storage;
 pub mod system;
 
-use commands::{enqueue_deep_link_subscription, AppState};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use commands::enqueue_deep_link_subscription;
+use commands::AppState;
 use core::{CoreEventSink, CoreManager, CoreStatusInfo};
 use model::LogLevel;
 use monitor::{
@@ -175,17 +177,16 @@ fn install_sysproxy_panic_hook(sysproxy: SystemProxyManager) {
     }));
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn focus_main_window(app: &AppHandle) {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    let _ = app;
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn handle_incoming_deep_link(app: &AppHandle, uri: Option<String>) {
     focus_main_window(app);
     if let Some(raw_uri) = uri {
