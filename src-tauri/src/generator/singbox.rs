@@ -94,7 +94,8 @@ pub fn generate_singbox_config_with_resolved_ips(
             "clash_api": clash_api,
             "cache_file": {
                 "enabled": true,
-                "store_fakeip": true
+                "store_fakeip": true,
+                "cache_id": "novaproxy-1"
             }
         }),
     );
@@ -438,7 +439,8 @@ pub fn generate_singbox_config_with_resolved_ips(
     let mut proxy_selector = json!({
         "type": "selector",
         "tag": "proxy",
-        "outbounds": main_selector_outbounds
+        "outbounds": main_selector_outbounds,
+        "interrupt_exist_connections": true
     });
     if let Some(def) = default_outbound {
         proxy_selector["default"] = Value::String(def);
@@ -1334,6 +1336,8 @@ mod tests {
         assert!(cfg.contains("\"endpoints\""));
         assert!(cfg.contains("\"node-wg\""));
         assert!(cfg.contains("\"store_fakeip\": true"));
+        assert!(cfg.contains("\"cache_id\": \"novaproxy-1\""));
+        assert!(cfg.contains("\"interrupt_exist_connections\": true"));
     }
 
     #[test]

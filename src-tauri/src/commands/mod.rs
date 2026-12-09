@@ -135,6 +135,23 @@ fn clear_stale_active_node(state: &AppState, deleted_node_id: Option<&str>) {
     }
 }
 
+/// Keeps SQLite `active_node_id` in sync with the implicit `nodes.first()` fallback chosen by
+/// `plan_start_request_with_resolved_ips` when `active_node_id` was previously unset or stale.
+fn ensure_active_node_persisted_when_unset(state: &AppState) {
+    if let (Ok(mut settings), Ok(nodes)) = (state.db.get_app_settings(), state.db.list_nodes()) {
+        let valid_active = settings
+            .active_node_id
+            .as_deref()
+            .is_some_and(|id| nodes.iter().any(|n| n.id == id));
+        if !valid_active {
+            if let Some(first) = nodes.first() {
+                settings.active_node_id = Some(first.id.clone());
+                let _ = state.db.save_app_settings(&settings);
+            }
+        }
+    }
+}
+
 fn rollback_proxies_on_failure(app: &AppHandle, state: &AppState) {
     stop_android_vpn_if_active(app);
     if state.sysproxy_manager.is_active() {
@@ -397,7 +414,8 @@ pub async fn core_start(
     request: Option<CoreStartRequest>,
 ) -> Result<CoreStatusInfo, String> {
     let mut req = request.unwrap_or_default();
-    if req.config_json.is_none() {
+    let auto_planned = req.config_json.is_none();
+    if auto_planned {
         req = plan_core_request_with_auto_download(
             &state,
             req.core_type,
@@ -416,6 +434,9 @@ pub async fn core_start(
             return Err(e.to_string());
         }
     };
+    if auto_planned {
+        ensure_active_node_persisted_when_unset(&state);
+    }
     sync_sysproxy_after_start(&state, &status);
     if let Err(err) = sync_android_vpn_after_start(&app, &state, &status) {
         let _ = state.core_manager.stop().await;
@@ -451,7 +472,8 @@ pub async fn core_restart(
 ) -> Result<CoreStatusInfo, String> {
     stop_android_vpn_if_active(&app);
     let mut req = request.unwrap_or_default();
-    if req.config_json.is_none() {
+    let auto_planned = req.config_json.is_none();
+    if auto_planned {
         req = plan_core_request_with_auto_download(
             &state,
             req.core_type,
@@ -470,6 +492,9 @@ pub async fn core_restart(
             return Err(e.to_string());
         }
     };
+    if auto_planned {
+        ensure_active_node_persisted_when_unset(&state);
+    }
     sync_sysproxy_after_start(&state, &status);
     if let Err(err) = sync_android_vpn_after_start(&app, &state, &status) {
         let _ = state.core_manager.stop().await;
@@ -1316,7 +1341,7 @@ pub async fn select_active_node(
                         .map_err(|e| e.to_string())?;
                     state
                         .core_manager
-                        .update_last_start_request_after_hot_switch(planned);
+                        .record_hot_switch(active_core, &id, planned);
                     tracing::info!(
                         "Successfully hot-switched active proxy node to {} ({:?}/{:?})",
                         node.name,

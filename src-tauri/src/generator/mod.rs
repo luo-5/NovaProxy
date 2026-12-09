@@ -99,6 +99,7 @@ pub struct MultiCoreRelayConfig {
     pub upstream_core: CoreType,
     pub upstream_config: String,
     pub relay_port: u16,
+    pub primary_active_tag: String,
 }
 
 /// Generates a two-tier multi-core relay configuration when a selected node requires
@@ -289,11 +290,20 @@ pub fn generate_multi_core_relay_with_resolved_ips(
         &primary_resolved_ips,
     )?;
 
+    let primary_active_tag = match primary_core {
+        CoreType::Mihomo => mihomo::resolve_mihomo_proxy_names(&merged_nodes)
+            .get(&relay_node.id)
+            .cloned()
+            .unwrap_or_else(|| relay_node.name.clone()),
+        _ => relay_node.id.clone(),
+    };
+
     Ok(MultiCoreRelayConfig {
         primary_core,
         primary_config: primary_cfg,
         upstream_core,
         upstream_config: upstream_cfg,
         relay_port,
+        primary_active_tag,
     })
 }

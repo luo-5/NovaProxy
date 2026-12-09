@@ -129,6 +129,10 @@ pub fn generate_mihomo_config_with_resolved_ips(
             out.push_str(&format!("secret: \"{}\"\n", escape_yaml(secret)));
         }
     }
+    // Never allow Mihomo's cache.db to silently override our generated PROXY/GLOBAL active node.
+    out.push_str("profile:\n");
+    out.push_str("  store-selected: false\n");
+    out.push_str("  store-fake-ip: true\n");
     out.push_str("geox-url:\n");
     out.push_str("  geoip: \"https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat\"\n");
     out.push_str("  geosite: \"https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat\"\n");
@@ -1445,5 +1449,6 @@ mod tests {
         assert!(cfg.contains("name: \"SS Node\""));
         assert!(cfg.contains("name: \"SSR Node\""));
         assert!(cfg.contains("name: PROXY"));
+        assert!(cfg.contains("profile:\n  store-selected: false\n  store-fake-ip: true\n"));
     }
 }

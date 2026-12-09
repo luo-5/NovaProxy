@@ -498,7 +498,7 @@ impl HealthMonitor {
                     .is_ok()
                     {
                         self.core_manager
-                            .update_last_start_request_after_hot_switch(req.clone());
+                            .record_hot_switch(active_core, &chosen.id, req.clone());
                         switched_hot = true;
                     }
                 }

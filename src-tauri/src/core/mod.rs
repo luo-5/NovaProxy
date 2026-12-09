@@ -12,8 +12,9 @@ pub use capabilities::{
     SelectionReason,
 };
 pub use hot_reload::{
+    fetch_clash_group_selected, fetch_clash_group_selected_timeout, reconcile_startup_selector,
     try_hot_reload_config, try_hot_switch_for_core, try_hot_switch_proxy, try_smart_hot_switch,
-    try_smart_hot_switch_candidates,
+    try_smart_hot_switch_candidates, StartupReconcileOutcome,
 };
 pub use manager::{
     CoreEventSink, CoreLifecycleState, CoreManager, CoreStartRequest, CoreStatusInfo, ManagerError,
