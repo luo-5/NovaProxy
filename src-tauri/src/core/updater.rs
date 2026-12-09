@@ -7,9 +7,11 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::time::{Duration, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use thiserror::Error;
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 #[cfg(test)]
 use ts_rs::TS;
@@ -40,6 +42,18 @@ pub enum UpdaterError {
     UnsupportedOnPlatform(String),
     #[error("Verification failed and rolled back to previous binary for {core}: {reason}")]
     VerificationFailedRolledBack { core: CoreType, reason: String },
+    #[error("No compatible installer asset found for {os}/{arch} in release {tag}")]
+    AppAssetNotFound {
+        os: String,
+        arch: String,
+        tag: String,
+    },
+    #[error("App update download was cancelled")]
+    Cancelled,
+    #[error("Downloaded installer failed validation: {0}")]
+    InvalidInstaller(String),
+    #[error("Failed to launch installer: {0}")]
+    LaunchFailed(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,6 +108,51 @@ pub struct AppReleaseCheckResult {
     pub has_update: bool,
     pub release_url: String,
     pub published_at: Option<String>,
+    #[serde(default)]
+    pub release_notes: Option<String>,
+    #[serde(default)]
+    pub asset_name: Option<String>,
+    #[serde(default)]
+    pub download_url: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub asset_size: Option<u64>,
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
+    #[serde(default)]
+    pub can_auto_install: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct AppUpdateProgress {
+    pub stage: String,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub downloaded_bytes: u64,
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub total_bytes: Option<u64>,
+    pub percent: Option<u8>,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct AppUpdateInstallResult {
+    pub status: String,
+    pub installer_path: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub target_install_dir: Option<String>,
+    pub will_exit: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct DownloadedAppInstaller {
+    pub release: AppReleaseCheckResult,
+    pub installer_path: PathBuf,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,7 +164,7 @@ pub struct ComponentsHealth {
     pub all_ready: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct GithubRelease {
     tag_name: String,
     #[serde(default)]
@@ -113,13 +172,17 @@ struct GithubRelease {
     #[serde(default)]
     published_at: Option<String>,
     #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
     assets: Vec<GithubAsset>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct GithubAsset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    size: Option<u64>,
 }
 
 /// Builds a `reqwest::Client` optionally routed through the current local proxy (B-10):
@@ -200,7 +263,6 @@ pub async fn verify_core_binary_exec_cached(
 /// Selects the most specific official SHA-256 checksum asset for `target_asset_name`,
 /// strictly excluding detached signatures (`.sig`, `.asc`, `.minisig`, etc.) and
 /// architecture-specific checksums belonging to other archives.
-#[cfg_attr(target_os = "android", allow(dead_code))]
 fn select_checksum_asset<'a>(
     assets: &'a [GithubAsset],
     target_asset_name: &str,
@@ -581,21 +643,366 @@ pub fn summarize_components_health(
     }
 }
 
-/// Checks GitHub Releases for a newer version of NovaProxy itself.
-pub async fn check_app_update(
-    proxy_url: Option<&str>,
-) -> Result<AppReleaseCheckResult, UpdaterError> {
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
-    let client = build_http_client(proxy_url)?;
-    let url = "https://api.github.com/repos/luo-5/NovaProxy/releases/latest";
-    let release: GithubRelease = client
-        .get(url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+fn detect_linux_pkg_preference() -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("APPIMAGE").is_some() {
+            return Some("appimage");
+        }
+        if let Ok(os_release) = std::fs::read_to_string("/etc/os-release") {
+            let lower = os_release.to_ascii_lowercase();
+            if lower.contains("debian")
+                || lower.contains("ubuntu")
+                || lower.contains("linuxmint")
+                || lower.contains("pop!_os")
+                || lower.contains("kali")
+                || lower.contains("raspbian")
+            {
+                return Some("deb");
+            }
+            if lower.contains("fedora")
+                || lower.contains("rhel")
+                || lower.contains("centos")
+                || lower.contains("rocky")
+                || lower.contains("almalinux")
+                || lower.contains("opensuse")
+                || lower.contains("suse")
+            {
+                return Some("rpm");
+            }
+        }
+        Some("appimage")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
 
+fn is_candidate_release_installer(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    !(lower.contains("novaproxy-debug")
+        || lower.ends_with(".txt")
+        || lower.ends_with(".sha256")
+        || lower.ends_with(".sig")
+        || lower.ends_with(".asc")
+        || lower.ends_with("-portable.zip")
+        || lower.ends_with("-portable.tar.gz")
+        || lower.ends_with(".app.tar.gz"))
+}
+
+fn select_app_release_asset_for<'a>(
+    os: &str,
+    arch: &str,
+    linux_pkg_hint: Option<&str>,
+    assets: &'a [GithubAsset],
+) -> Option<&'a GithubAsset> {
+    let candidates: Vec<&GithubAsset> = assets
+        .iter()
+        .filter(|a| is_candidate_release_installer(&a.name))
+        .collect();
+
+    match (os, arch) {
+        ("windows", "x86_64") => candidates
+            .iter()
+            .copied()
+            .find(|a| {
+                let l = a.name.to_ascii_lowercase();
+                l.ends_with("_x64-setup.exe") || l.ends_with("-x64-setup.exe")
+            })
+            .or_else(|| {
+                candidates.iter().copied().find(|a| {
+                    let l = a.name.to_ascii_lowercase();
+                    (l.contains("x64") || l.contains("amd64") || l.contains("x86_64"))
+                        && l.ends_with("-setup.exe")
+                })
+            }),
+        ("windows", "aarch64") => candidates
+            .iter()
+            .copied()
+            .find(|a| {
+                let l = a.name.to_ascii_lowercase();
+                l.ends_with("_arm64-setup.exe") || l.ends_with("-arm64-setup.exe")
+            })
+            .or_else(|| {
+                candidates.iter().copied().find(|a| {
+                    let l = a.name.to_ascii_lowercase();
+                    (l.contains("arm64") || l.contains("aarch64")) && l.ends_with("-setup.exe")
+                })
+            }),
+        ("android", _) => candidates
+            .iter()
+            .copied()
+            .find(|a| {
+                a.name
+                    .to_ascii_lowercase()
+                    .ends_with("-android-universal.apk")
+            })
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .copied()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with(".apk"))
+            }),
+        ("macos", "aarch64") => candidates.iter().copied().find(|a| {
+            let l = a.name.to_ascii_lowercase();
+            (l.contains("aarch64") || l.contains("arm64")) && l.ends_with(".dmg")
+        }),
+        ("macos", "x86_64") => candidates.iter().copied().find(|a| {
+            let l = a.name.to_ascii_lowercase();
+            (l.contains("x64") || l.contains("x86_64") || l.contains("amd64"))
+                && l.ends_with(".dmg")
+        }),
+        ("linux", "x86_64") => {
+            let find_ext = |ext: &str| {
+                candidates.iter().copied().find(|a| {
+                    let l = a.name.to_ascii_lowercase();
+                    (l.contains("amd64") || l.contains("x86_64")) && l.ends_with(ext)
+                })
+            };
+            let order: [&str; 3] = match linux_pkg_hint {
+                Some("deb") => [".deb", ".appimage", ".rpm"],
+                Some("rpm") => [".rpm", ".appimage", ".deb"],
+                _ => [".appimage", ".deb", ".rpm"],
+            };
+            order.into_iter().find_map(find_ext)
+        }
+        ("linux", "aarch64") => {
+            let find_ext = |ext: &str| {
+                candidates.iter().copied().find(|a| {
+                    let l = a.name.to_ascii_lowercase();
+                    (l.contains("arm64") || l.contains("aarch64")) && l.ends_with(ext)
+                })
+            };
+            let order: [&str; 3] = match linux_pkg_hint {
+                Some("rpm") => [".rpm", ".deb", ".appimage"],
+                Some("appimage") => [".appimage", ".deb", ".rpm"],
+                _ => [".deb", ".rpm", ".appimage"],
+            };
+            order.into_iter().find_map(find_ext)
+        }
+        _ => None,
+    }
+}
+
+fn sanitize_asset_filename(asset_name: &str) -> Result<String, UpdaterError> {
+    let fname = Path::new(asset_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty() && !s.contains('/') && !s.contains('\\') && *s != "." && *s != ".."
+        })
+        .ok_or_else(|| {
+            UpdaterError::InvalidInstaller(format!(
+                "Invalid release asset filename: '{asset_name}'"
+            ))
+        })?;
+    Ok(fname.to_string())
+}
+
+/// Validates installer extension and leading/trailing file magic bytes to guard against
+/// corrupted files, truncated transfers, or HTML error pages before invoking OS installers.
+pub fn verify_installer_file_magic(path: &Path, asset_name: &str) -> Result<(), UpdaterError> {
+    use std::io::{Seek, SeekFrom};
+
+    let lower = asset_name.to_ascii_lowercase();
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len < 64 {
+        return Err(UpdaterError::InvalidInstaller(format!(
+            "Installer '{asset_name}' is unexpectedly small ({len} bytes)"
+        )));
+    }
+    let mut head = [0u8; 64];
+    file.read_exact(&mut head)?;
+
+    if lower.ends_with(".exe") {
+        if !head.starts_with(b"MZ") {
+            return Err(UpdaterError::InvalidInstaller(
+                "Windows installer does not start with valid PE 'MZ' magic bytes".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    if lower.ends_with(".apk") {
+        if !head.starts_with(b"PK\x03\x04") {
+            return Err(UpdaterError::InvalidInstaller(
+                "Android APK does not start with valid ZIP 'PK' magic bytes".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    if lower.ends_with(".deb") {
+        if !head.starts_with(b"!<arch>\n") {
+            return Err(UpdaterError::InvalidInstaller(
+                "Debian package does not start with valid ar archive magic bytes".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    if lower.ends_with(".rpm") {
+        if !head.starts_with(&[0xED, 0xAB, 0xEE, 0xDB]) {
+            return Err(UpdaterError::InvalidInstaller(
+                "RPM package does not start with valid RPM magic bytes".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    if lower.ends_with(".appimage") {
+        if !head.starts_with(b"\x7FELF") {
+            return Err(UpdaterError::InvalidInstaller(
+                "AppImage does not start with valid ELF magic bytes".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    if lower.ends_with(".dmg") {
+        if len < 512 {
+            return Err(UpdaterError::InvalidInstaller(
+                "macOS DMG image is too small to contain a valid UDIF trailer".to_string(),
+            ));
+        }
+        let head_str = String::from_utf8_lossy(&head).to_ascii_lowercase();
+        if head_str.trim_start().starts_with("<html")
+            || head_str.trim_start().starts_with("<!doctype")
+        {
+            return Err(UpdaterError::InvalidInstaller(
+                "macOS DMG download returned an HTML error page instead of a disk image"
+                    .to_string(),
+            ));
+        }
+        let mut trailer = [0u8; 4];
+        file.seek(SeekFrom::End(-512))?;
+        file.read_exact(&mut trailer)?;
+        let valid_dmg = &trailer == b"koly"
+            || head.starts_with(b"BZh")
+            || head.starts_with(b"\x78\x9C")
+            || head.starts_with(b"\x78\x01")
+            || head.starts_with(b"\xFD7zXZ\0")
+            || head.starts_with(b"koly");
+        if !valid_dmg {
+            return Err(UpdaterError::InvalidInstaller(
+                "macOS DMG image lacks a recognized UDIF/compressed header".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+
+    Err(UpdaterError::InvalidInstaller(format!(
+        "Unsupported installer extension for '{asset_name}'"
+    )))
+}
+
+/// Normalizes a Windows installation directory path for NSIS `/D=<path>`:
+/// strips extended-length `\\?\` prefix and trailing path separators (preserving drive roots like `C:\`)
+/// and rejects control characters or embedded double quotes.
+pub fn normalize_windows_install_dir(raw_dir: &Path) -> Option<String> {
+    let raw = raw_dir.to_str()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let stripped = raw
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| raw.strip_prefix(r"\\?\").map(str::to_string))
+        .unwrap_or_else(|| raw.to_string());
+    let mut normalized = stripped.replace('/', "\\");
+    while normalized.len() > 3 && normalized.ends_with('\\') {
+        normalized.pop();
+    }
+    if normalized.is_empty() || normalized.chars().any(|c| c.is_control() || c == '"') {
+        return None;
+    }
+    Some(normalized)
+}
+
+/// Constructs the NSIS `/D=<dir>` command-line token.
+/// Per NSIS specification, `/D=` MUST be the final argument and MUST NOT be quoted even when the
+/// path contains spaces or non-ASCII characters (use `CommandExt::raw_arg` on Windows).
+pub fn build_windows_nsis_dir_arg(install_dir: &Path) -> Option<String> {
+    normalize_windows_install_dir(install_dir).map(|dir| format!("/D={dir}"))
+}
+
+/// Resolves the directory containing the currently running NovaProxy executable.
+pub fn resolve_current_install_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+}
+
+/// Launches the downloaded Windows NSIS installer in interactive GUI mode (never `/S`),
+/// passing `/D=<install_dir>` as the final unquoted raw argument so the wizard defaults
+/// to the existing installation directory.
+#[cfg(target_os = "windows")]
+pub fn launch_windows_nsis_installer(
+    installer_path: &Path,
+    install_dir: Option<&Path>,
+) -> Result<Option<String>, UpdaterError> {
+    use std::os::windows::process::CommandExt;
+
+    if !installer_path.exists() {
+        return Err(UpdaterError::LaunchFailed(format!(
+            "Installer not found at {}",
+            installer_path.display()
+        )));
+    }
+    let normalized_dir = install_dir.and_then(normalize_windows_install_dir);
+    let mut cmd = std::process::Command::new(installer_path);
+    if let Some(dir_arg) = install_dir.and_then(build_windows_nsis_dir_arg) {
+        // NSIS requires /D=<path> as the last unquoted argument; raw_arg bypasses Rust's
+        // automatic quoting when paths contain spaces.
+        cmd.raw_arg(dir_arg);
+    }
+    cmd.spawn()
+        .map_err(|e| UpdaterError::LaunchFailed(format!("Failed to launch NSIS setup: {e}")))?;
+    Ok(normalized_dir)
+}
+
+async fn fetch_release_asset_sha256(
+    client: &reqwest::Client,
+    release: &GithubRelease,
+    asset_name: &str,
+) -> Result<String, UpdaterError> {
+    let checksum_asset = select_checksum_asset(&release.assets, asset_name).ok_or_else(|| {
+        UpdaterError::ChecksumUnavailable(format!(
+            "Release '{}' does not publish SHA256SUMS.txt for '{}'",
+            release.tag_name, asset_name
+        ))
+    })?;
+    let txt = match client
+        .get(&checksum_asset.browser_download_url)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+    {
+        Ok(resp) => resp.text().await.map_err(|e| {
+            UpdaterError::ChecksumUnavailable(format!(
+                "Failed to read checksum asset '{}': {}",
+                checksum_asset.name, e
+            ))
+        })?,
+        Err(primary_err) => {
+            return Err(UpdaterError::ChecksumUnavailable(format!(
+                "Failed to download checksum asset '{}': {}",
+                checksum_asset.name, primary_err
+            )));
+        }
+    };
+    parse_release_checksum_for_asset(&txt, asset_name).ok_or_else(|| {
+        UpdaterError::ChecksumUnavailable(format!(
+            "Checksum asset '{}' does not contain a valid SHA-256 entry for '{}'",
+            checksum_asset.name, asset_name
+        ))
+    })
+}
+
+fn build_app_release_check_result(
+    release: &GithubRelease,
+    matched_asset: Option<&GithubAsset>,
+    expected_sha256: Option<String>,
+) -> AppReleaseCheckResult {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
     let curr_norm = normalize_version_tag(&current_version);
     let latest_norm = normalize_version_tag(&release.tag_name);
     let has_update = match (
@@ -606,19 +1013,335 @@ pub async fn check_app_update(
         _ => curr_norm != latest_norm,
     };
 
-    let release_url = release.html_url.unwrap_or_else(|| {
+    let release_url = release.html_url.clone().unwrap_or_else(|| {
         format!(
             "https://github.com/luo-5/NovaProxy/releases/tag/{}",
             release.tag_name
         )
     });
 
-    Ok(AppReleaseCheckResult {
+    let can_auto_install = matched_asset.is_some();
+    AppReleaseCheckResult {
         current_version,
-        latest_version: release.tag_name,
+        latest_version: release.tag_name.clone(),
         has_update,
         release_url,
-        published_at: release.published_at,
+        published_at: release.published_at.clone(),
+        release_notes: release
+            .body
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(4000).collect()),
+        asset_name: matched_asset.map(|a| a.name.clone()),
+        download_url: matched_asset.map(|a| a.browser_download_url.clone()),
+        asset_size: matched_asset.and_then(|a| a.size),
+        expected_sha256,
+        can_auto_install,
+    }
+}
+
+/// Checks GitHub Releases for a newer version of NovaProxy itself, resolving the matching
+/// platform installer asset and official SHA-256 digest from `SHA256SUMS.txt`.
+pub async fn check_app_update(
+    proxy_url: Option<&str>,
+) -> Result<AppReleaseCheckResult, UpdaterError> {
+    let client = build_http_client(proxy_url)?;
+    let url = "https://api.github.com/repos/luo-5/NovaProxy/releases/latest";
+    let release: GithubRelease = client
+        .get(url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+
+    let linux_hint = detect_linux_pkg_preference();
+    let matched_asset = select_app_release_asset_for(
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        linux_hint,
+        &release.assets,
+    );
+
+    let expected_sha256 = if let Some(asset) = matched_asset {
+        match fetch_release_asset_sha256(&client, &release, &asset.name).await {
+            Ok(hex_hash) => Some(hex_hash),
+            Err(err) => {
+                tracing::warn!(
+                    asset = %asset.name,
+                    error = %err,
+                    "Failed to prefetch SHA256SUMS.txt during update check"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    Ok(build_app_release_check_result(
+        &release,
+        matched_asset,
+        expected_sha256,
+    ))
+}
+
+async fn stream_download_to_part<F>(
+    client: &reqwest::Client,
+    url: &str,
+    part_path: &Path,
+    fallback_total: Option<u64>,
+    cancel_flag: &AtomicBool,
+    on_progress: &mut F,
+) -> Result<(String, u64), UpdaterError>
+where
+    F: FnMut(AppUpdateProgress),
+{
+    let mut response = client.get(url).send().await?.error_for_status()?;
+    let total_bytes = response.content_length().or(fallback_total);
+
+    if part_path.exists() {
+        let _ = std::fs::remove_file(part_path);
+    }
+    let mut file = tokio::fs::File::create(part_path).await?;
+    let mut hasher = Sha256::new();
+    let mut downloaded: u64 = 0;
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut last_percent: Option<u8> = None;
+
+    on_progress(AppUpdateProgress {
+        stage: "downloading".to_string(),
+        downloaded_bytes: 0,
+        total_bytes,
+        percent: total_bytes.map(|_| 0),
+        message: None,
+    });
+
+    while let Some(chunk) = response.chunk().await? {
+        if cancel_flag.load(Ordering::Relaxed) {
+            drop(file);
+            let _ = std::fs::remove_file(part_path);
+            on_progress(AppUpdateProgress {
+                stage: "cancelled".to_string(),
+                downloaded_bytes: downloaded,
+                total_bytes,
+                percent: total_bytes.and_then(|t| {
+                    downloaded
+                        .saturating_mul(100)
+                        .checked_div(t)
+                        .map(|p| p.min(100) as u8)
+                }),
+                message: Some("Download cancelled".to_string()),
+            });
+            return Err(UpdaterError::Cancelled);
+        }
+        file.write_all(&chunk).await?;
+        hasher.update(&chunk);
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+
+        let pct = total_bytes.and_then(|t| {
+            downloaded
+                .saturating_mul(100)
+                .checked_div(t)
+                .map(|p| p.min(100) as u8)
+        });
+        let pct_advanced = pct.is_some() && pct != last_percent;
+        if pct_advanced || last_emit.elapsed() >= Duration::from_millis(120) {
+            last_emit = Instant::now();
+            last_percent = pct;
+            on_progress(AppUpdateProgress {
+                stage: "downloading".to_string(),
+                downloaded_bytes: downloaded,
+                total_bytes,
+                percent: pct,
+                message: None,
+            });
+        }
+    }
+
+    file.flush().await?;
+    drop(file);
+
+    on_progress(AppUpdateProgress {
+        stage: "downloading".to_string(),
+        downloaded_bytes: downloaded,
+        total_bytes: total_bytes.or(Some(downloaded)),
+        percent: Some(100),
+        message: None,
+    });
+
+    Ok((hex::encode_upper(hasher.finalize()), downloaded))
+}
+
+fn cleanup_stale_update_files(updates_dir: &Path, keep_file_name: &str) {
+    let Ok(entries) = std::fs::read_dir(updates_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy() != keep_file_name {
+            let path = entry.path();
+            if path.is_file() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// Downloads and strictly verifies (Fail-Closed SHA-256 + installer magic bytes) the latest
+/// NovaProxy installer for the current OS/architecture into `updates_dir`.
+/// Reuses an already-downloaded installer in `updates_dir` if its SHA-256 & magic bytes match
+/// (avoiding duplicate downloads when retrying after Android permission grants).
+pub async fn download_app_update_installer<F>(
+    updates_dir: &Path,
+    proxy_url: Option<&str>,
+    cancel_flag: Arc<AtomicBool>,
+    mut on_progress: F,
+) -> Result<DownloadedAppInstaller, UpdaterError>
+where
+    F: FnMut(AppUpdateProgress),
+{
+    on_progress(AppUpdateProgress {
+        stage: "checking".to_string(),
+        downloaded_bytes: 0,
+        total_bytes: None,
+        percent: None,
+        message: None,
+    });
+
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Err(UpdaterError::Cancelled);
+    }
+
+    let client = build_http_client(proxy_url)?;
+    let api_url = "https://api.github.com/repos/luo-5/NovaProxy/releases/latest";
+    let release: GithubRelease = client
+        .get(api_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+
+    let linux_hint = detect_linux_pkg_preference();
+    let asset = select_app_release_asset_for(
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        linux_hint,
+        &release.assets,
+    )
+    .ok_or_else(|| UpdaterError::AppAssetNotFound {
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        tag: release.tag_name.clone(),
+    })?;
+
+    // Fail-Closed: official SHA-256 from SHA256SUMS.txt is strictly mandatory for app updates.
+    let expected_sha256 = fetch_release_asset_sha256(&client, &release, &asset.name).await?;
+    let safe_name = sanitize_asset_filename(&asset.name)?;
+    std::fs::create_dir_all(updates_dir)?;
+
+    let final_path = updates_dir.join(&safe_name);
+    let check_result =
+        build_app_release_check_result(&release, Some(asset), Some(expected_sha256.clone()));
+
+    // Reuse previously verified installer if intact (e.g. Android retry after enabling unknown sources)
+    if final_path.is_file() {
+        if let Ok(existing_sha) = compute_file_sha256(&final_path) {
+            if existing_sha.eq_ignore_ascii_case(&expected_sha256)
+                && verify_installer_file_magic(&final_path, &safe_name).is_ok()
+            {
+                let size = std::fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
+                on_progress(AppUpdateProgress {
+                    stage: "verifying".to_string(),
+                    downloaded_bytes: size,
+                    total_bytes: Some(size),
+                    percent: Some(100),
+                    message: Some("Verified cached installer".to_string()),
+                });
+                return Ok(DownloadedAppInstaller {
+                    release: check_result,
+                    installer_path: final_path,
+                    sha256: existing_sha,
+                });
+            }
+        }
+        let _ = std::fs::remove_file(&final_path);
+    }
+
+    let part_path = updates_dir.join(format!("{safe_name}.part"));
+    let (actual_sha256, downloaded_bytes) = match stream_download_to_part(
+        &client,
+        &asset.browser_download_url,
+        &part_path,
+        asset.size,
+        &cancel_flag,
+        &mut on_progress,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(UpdaterError::Cancelled) => return Err(UpdaterError::Cancelled),
+        Err(primary_err) => {
+            if cancel_flag.load(Ordering::Relaxed) {
+                let _ = std::fs::remove_file(&part_path);
+                return Err(UpdaterError::Cancelled);
+            }
+            // Safe mirror fallback because integrity is cryptographically pinned to official SHA256SUMS.txt
+            let mirror_url = format!("https://ghfast.top/{}", asset.browser_download_url);
+            tracing::warn!(
+                asset = %safe_name,
+                error = %primary_err,
+                "Direct GitHub installer download failed; falling back to verified mirror"
+            );
+            stream_download_to_part(
+                &client,
+                &mirror_url,
+                &part_path,
+                asset.size,
+                &cancel_flag,
+                &mut on_progress,
+            )
+            .await
+            .map_err(|mirror_err| match mirror_err {
+                UpdaterError::Cancelled => UpdaterError::Cancelled,
+                _ => primary_err,
+            })?
+        }
+    };
+
+    on_progress(AppUpdateProgress {
+        stage: "verifying".to_string(),
+        downloaded_bytes,
+        total_bytes: asset.size.or(Some(downloaded_bytes)),
+        percent: Some(100),
+        message: None,
+    });
+
+    if !actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
+        let _ = std::fs::remove_file(&part_path);
+        return Err(UpdaterError::ChecksumMismatch {
+            expected: expected_sha256,
+            actual: actual_sha256,
+        });
+    }
+
+    if let Err(err) = verify_installer_file_magic(&part_path, &safe_name) {
+        let _ = std::fs::remove_file(&part_path);
+        return Err(err);
+    }
+
+    if final_path.exists() {
+        let _ = std::fs::remove_file(&final_path);
+    }
+    std::fs::rename(&part_path, &final_path)?;
+    cleanup_stale_update_files(updates_dir, &safe_name);
+
+    Ok(DownloadedAppInstaller {
+        release: check_result,
+        installer_path: final_path,
+        sha256: actual_sha256,
     })
 }
 
@@ -1402,6 +2125,7 @@ mod tests {
         let mk = |name: &str| GithubAsset {
             name: name.to_string(),
             browser_download_url: format!("https://example.invalid/{name}"),
+            size: Some(1024),
         };
         let assets = vec![
             mk("sing-box-1.14.4-linux-arm64.tar.gz.sha256"),
@@ -1421,5 +2145,249 @@ mod tests {
         let picked_xray =
             select_checksum_asset(&xray_assets, "Xray-windows-64.zip").expect("pick exact dgst");
         assert_eq!(picked_xray.name, "Xray-windows-64.zip.dgst");
+    }
+
+    #[test]
+    fn test_select_app_release_asset_all_platforms_excludes_debug_and_portable() {
+        let mk = |name: &str| GithubAsset {
+            name: name.to_string(),
+            browser_download_url: format!(
+                "https://github.com/luo-5/NovaProxy/releases/download/v0.0.9/{name}"
+            ),
+            size: Some(25_000_000),
+        };
+        let assets = vec![
+            mk("NovaProxy-Debug_0.0.9_x64-setup.exe"),
+            mk("NovaProxy-Debug_0.0.9_arm64-setup.exe"),
+            mk("NovaProxy-Debug-0.0.9-android-universal.apk"),
+            mk("NovaProxy-Debug_0.0.9_aarch64.dmg"),
+            mk("NovaProxy-Debug_0.0.9_amd64.AppImage"),
+            mk("NovaProxy-0.0.9-windows-x64-portable.zip"),
+            mk("NovaProxy-0.0.9-windows-arm64-portable.zip"),
+            mk("NovaProxy-0.0.9-macos-arm64.app.tar.gz"),
+            mk("NovaProxy-0.0.9-linux-amd64-portable.tar.gz"),
+            mk("NovaProxy_0.0.9_x64-setup.exe"),
+            mk("NovaProxy_0.0.9_arm64-setup.exe"),
+            mk("NovaProxy-0.0.9-android-universal.apk"),
+            mk("NovaProxy_0.0.9_aarch64.dmg"),
+            mk("NovaProxy_0.0.9_x64.dmg"),
+            mk("NovaProxy_0.0.9_amd64.AppImage"),
+            mk("NovaProxy_0.0.9_amd64.deb"),
+            mk("NovaProxy-0.0.9-1.x86_64.rpm"),
+            mk("NovaProxy_0.0.9_arm64.deb"),
+            mk("NovaProxy-0.0.9-1.aarch64.rpm"),
+            mk("SHA256SUMS.txt"),
+        ];
+
+        assert_eq!(
+            select_app_release_asset_for("windows", "x86_64", None, &assets)
+                .map(|a| a.name.as_str()),
+            Some("NovaProxy_0.0.9_x64-setup.exe")
+        );
+        assert_eq!(
+            select_app_release_asset_for("windows", "aarch64", None, &assets)
+                .map(|a| a.name.as_str()),
+            Some("NovaProxy_0.0.9_arm64-setup.exe")
+        );
+        assert_eq!(
+            select_app_release_asset_for("android", "aarch64", None, &assets)
+                .map(|a| a.name.as_str()),
+            Some("NovaProxy-0.0.9-android-universal.apk")
+        );
+        assert_eq!(
+            select_app_release_asset_for("macos", "aarch64", None, &assets)
+                .map(|a| a.name.as_str()),
+            Some("NovaProxy_0.0.9_aarch64.dmg")
+        );
+        assert_eq!(
+            select_app_release_asset_for("macos", "x86_64", None, &assets).map(|a| a.name.as_str()),
+            Some("NovaProxy_0.0.9_x64.dmg")
+        );
+        assert_eq!(
+            select_app_release_asset_for("linux", "x86_64", Some("appimage"), &assets)
+                .map(|a| a.name.as_str()),
+            Some("NovaProxy_0.0.9_amd64.AppImage")
+        );
+        assert_eq!(
+            select_app_release_asset_for("linux", "x86_64", Some("deb"), &assets)
+                .map(|a| a.name.as_str()),
+            Some("NovaProxy_0.0.9_amd64.deb")
+        );
+        assert_eq!(
+            select_app_release_asset_for("linux", "x86_64", Some("rpm"), &assets)
+                .map(|a| a.name.as_str()),
+            Some("NovaProxy-0.0.9-1.x86_64.rpm")
+        );
+        assert_eq!(
+            select_app_release_asset_for("linux", "aarch64", Some("deb"), &assets)
+                .map(|a| a.name.as_str()),
+            Some("NovaProxy_0.0.9_arm64.deb")
+        );
+        assert_eq!(
+            select_app_release_asset_for("linux", "aarch64", Some("rpm"), &assets)
+                .map(|a| a.name.as_str()),
+            Some("NovaProxy-0.0.9-1.aarch64.rpm")
+        );
+
+        let sums = select_checksum_asset(&assets, "NovaProxy_0.0.9_x64-setup.exe")
+            .expect("should select SHA256SUMS.txt");
+        assert_eq!(sums.name, "SHA256SUMS.txt");
+    }
+
+    #[test]
+    fn test_windows_nsis_dir_arg_with_spaces_and_chinese() {
+        let spaced = Path::new(r"C:\Program Files\NovaProxy Client\");
+        assert_eq!(
+            build_windows_nsis_dir_arg(spaced).as_deref(),
+            Some(r"/D=C:\Program Files\NovaProxy Client")
+        );
+
+        let chinese = Path::new(r"\\?\D:\工具软件\NovaProxy 客户端\");
+        assert_eq!(
+            build_windows_nsis_dir_arg(chinese).as_deref(),
+            Some(r"/D=D:\工具软件\NovaProxy 客户端")
+        );
+
+        let drive_root = Path::new(r"C:\");
+        assert_eq!(
+            build_windows_nsis_dir_arg(drive_root).as_deref(),
+            Some(r"/D=C:\")
+        );
+
+        // Must never contain quotes or control chars
+        assert!(build_windows_nsis_dir_arg(Path::new(r#"C:\Bad"Dir"#)).is_none());
+        assert!(build_windows_nsis_dir_arg(Path::new("C:\\Bad\nDir")).is_none());
+    }
+
+    #[test]
+    fn test_verify_installer_file_magic_and_fail_closed() {
+        let dir =
+            std::env::temp_dir().join(format!("novaproxy_magic_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let exe = dir.join("NovaProxy_0.0.9_x64-setup.exe");
+        let mut pe = vec![0u8; 128];
+        pe[0] = b'M';
+        pe[1] = b'Z';
+        std::fs::write(&exe, &pe).unwrap();
+        assert!(verify_installer_file_magic(&exe, "NovaProxy_0.0.9_x64-setup.exe").is_ok());
+
+        let html_fake_exe = dir.join("fake_setup.exe");
+        std::fs::write(
+            &html_fake_exe,
+            format!("<!DOCTYPE html><html>{}</html>", "x".repeat(120)),
+        )
+        .unwrap();
+        assert!(
+            verify_installer_file_magic(&html_fake_exe, "NovaProxy_0.0.9_x64-setup.exe").is_err()
+        );
+
+        let apk = dir.join("NovaProxy-0.0.9-android-universal.apk");
+        let mut zip_bytes = vec![0u8; 128];
+        zip_bytes[0..4].copy_from_slice(b"PK\x03\x04");
+        std::fs::write(&apk, &zip_bytes).unwrap();
+        assert!(verify_installer_file_magic(&apk, "NovaProxy-0.0.9-android-universal.apk").is_ok());
+        assert!(
+            verify_installer_file_magic(&exe, "NovaProxy-0.0.9-android-universal.apk").is_err()
+        );
+
+        let dmg = dir.join("NovaProxy_0.0.9_aarch64.dmg");
+        let mut dmg_bytes = vec![0u8; 1024];
+        dmg_bytes[512..516].copy_from_slice(b"koly");
+        std::fs::write(&dmg, &dmg_bytes).unwrap();
+        assert!(verify_installer_file_magic(&dmg, "NovaProxy_0.0.9_aarch64.dmg").is_ok());
+
+        let deb = dir.join("NovaProxy_0.0.9_amd64.deb");
+        let mut deb_bytes = vec![0u8; 128];
+        deb_bytes[0..8].copy_from_slice(b"!<arch>\n");
+        std::fs::write(&deb, &deb_bytes).unwrap();
+        assert!(verify_installer_file_magic(&deb, "NovaProxy_0.0.9_amd64.deb").is_ok());
+
+        let rpm = dir.join("NovaProxy-0.0.9-1.x86_64.rpm");
+        let mut rpm_bytes = vec![0u8; 128];
+        rpm_bytes[0..4].copy_from_slice(&[0xED, 0xAB, 0xEE, 0xDB]);
+        std::fs::write(&rpm, &rpm_bytes).unwrap();
+        assert!(verify_installer_file_magic(&rpm, "NovaProxy-0.0.9-1.x86_64.rpm").is_ok());
+
+        let appimage = dir.join("NovaProxy_0.0.9_amd64.AppImage");
+        let mut elf_bytes = vec![0u8; 128];
+        elf_bytes[0..4].copy_from_slice(b"\x7FELF");
+        std::fs::write(&appimage, &elf_bytes).unwrap();
+        assert!(verify_installer_file_magic(&appimage, "NovaProxy_0.0.9_amd64.AppImage").is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_stream_download_progress_and_cancel_cleans_part_file() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let mut payload = vec![b'A'; 4096];
+        payload[0] = b'M';
+        payload[1] = b'Z';
+        let expected_sha = hex::encode_upper(Sha256::digest(&payload));
+        let payload_clone = payload.clone();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut req_buf = [0u8; 1024];
+                    let _ = stream.read(&mut req_buf).await;
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload_clone.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(&payload_clone[..1024]).await;
+                    let _ = stream.flush().await;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    let _ = stream.write_all(&payload_clone[1024..]).await;
+                    let _ = stream.shutdown().await;
+                }
+            }
+        });
+
+        let dir =
+            std::env::temp_dir().join(format!("novaproxy_stream_dl_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part_ok = dir.join("setup.exe.part");
+        let client = build_http_client(None).unwrap();
+        let url = format!("http://{addr}/NovaProxy_0.0.9_x64-setup.exe");
+
+        // 1. Successful streaming download computes matching SHA-256 and emits progress
+        let cancel_false = AtomicBool::new(false);
+        let mut events: Vec<AppUpdateProgress> = Vec::new();
+        let (actual_sha, bytes) =
+            stream_download_to_part(&client, &url, &part_ok, None, &cancel_false, &mut |p| {
+                events.push(p)
+            })
+            .await
+            .expect("stream download succeeds");
+        assert_eq!(bytes, 4096);
+        assert_eq!(actual_sha, expected_sha);
+        assert!(events.iter().any(|e| e.stage == "downloading"));
+        assert_eq!(events.last().and_then(|e| e.percent), Some(100));
+        assert!(verify_installer_file_magic(&part_ok, "NovaProxy_0.0.9_x64-setup.exe").is_ok());
+
+        // 2. Cancelled download aborts and removes partial file
+        let part_cancel = dir.join("cancel.exe.part");
+        let cancel_true = AtomicBool::new(true);
+        let mut cancel_events: Vec<AppUpdateProgress> = Vec::new();
+        let err =
+            stream_download_to_part(&client, &url, &part_cancel, None, &cancel_true, &mut |p| {
+                cancel_events.push(p)
+            })
+            .await
+            .expect_err("cancelled download should return Err");
+        assert!(matches!(err, UpdaterError::Cancelled));
+        assert!(!part_cancel.exists());
+        assert!(cancel_events.iter().any(|e| e.stage == "cancelled"));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

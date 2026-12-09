@@ -2572,3 +2572,106 @@ async fn test_wave2_generator_fixes_d02_to_d13_with_binary_checks() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn test_verbose_diagnostics_elevates_all_three_cores_log_level() {
+    let nodes = sample_test_nodes();
+    let dns = DnsSettings::default();
+    let routing = RoutingSettings::default();
+
+    // 1. Default settings: verbose_diagnostics = false -> info across all 3 cores
+    let normal_settings = AppSettings::default();
+    assert!(!normal_settings.verbose_diagnostics);
+    assert_eq!(normal_settings.log_level, LogLevel::Info);
+
+    let sb_normal: serde_json::Value = serde_json::from_str(
+        &generate_core_config(
+            CoreType::SingBox,
+            &nodes,
+            &[],
+            &normal_settings,
+            &dns,
+            &routing,
+            Some("node-vless"),
+        )
+        .expect("singbox normal"),
+    )
+    .unwrap();
+    assert_eq!(sb_normal["log"]["level"], "info");
+
+    let mh_normal = generate_core_config(
+        CoreType::Mihomo,
+        &nodes,
+        &[],
+        &normal_settings,
+        &dns,
+        &routing,
+        Some("node-ss"),
+    )
+    .expect("mihomo normal");
+    assert!(mh_normal.contains("log-level: info\n"));
+
+    let xr_normal: serde_json::Value = serde_json::from_str(
+        &generate_core_config(
+            CoreType::Xray,
+            &nodes,
+            &[],
+            &normal_settings,
+            &dns,
+            &routing,
+            Some("node-vless"),
+        )
+        .expect("xray normal"),
+    )
+    .unwrap();
+    assert_eq!(xr_normal["log"]["loglevel"], "info");
+
+    // 2. verbose_diagnostics = true while log_level stays info -> effective debug across all 3 cores
+    let verbose_settings = AppSettings {
+        verbose_diagnostics: true,
+        ..AppSettings::default()
+    };
+    assert_eq!(verbose_settings.log_level, LogLevel::Info);
+
+    let sb_verbose: serde_json::Value = serde_json::from_str(
+        &generate_core_config(
+            CoreType::SingBox,
+            &nodes,
+            &[],
+            &verbose_settings,
+            &dns,
+            &routing,
+            Some("node-vless"),
+        )
+        .expect("singbox verbose"),
+    )
+    .unwrap();
+    assert_eq!(sb_verbose["log"]["level"], "debug");
+
+    let mh_verbose = generate_core_config(
+        CoreType::Mihomo,
+        &nodes,
+        &[],
+        &verbose_settings,
+        &dns,
+        &routing,
+        Some("node-ss"),
+    )
+    .expect("mihomo verbose");
+    assert!(mh_verbose.contains("log-level: debug\n"));
+
+    let xr_verbose: serde_json::Value = serde_json::from_str(
+        &generate_core_config(
+            CoreType::Xray,
+            &nodes,
+            &[],
+            &verbose_settings,
+            &dns,
+            &routing,
+            Some("node-vless"),
+        )
+        .expect("xray verbose"),
+    )
+    .unwrap();
+    assert_eq!(xr_verbose["log"]["loglevel"], "debug");
+}

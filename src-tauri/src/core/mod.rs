@@ -25,8 +25,13 @@ pub use process::{
     resolve_and_patch_config_port, resolve_and_patch_core_ports,
     resolve_and_patch_core_ports_with_reserved, JobObject, PortResolution, ProcessError,
 };
+#[cfg(target_os = "windows")]
+pub use updater::launch_windows_nsis_installer;
 pub use updater::{
-    apply_binary_update_with_rollback, check_app_update, compute_file_sha256, download_wintun_dll,
-    summarize_components_health, AppReleaseCheckResult, ComponentsHealth, CoreBinaryStatus,
-    CoreLockEntry, CoreUpdateCheckResult, CoreUpdateResult, CoreUpdater, UpdaterError,
+    apply_binary_update_with_rollback, build_windows_nsis_dir_arg, check_app_update,
+    compute_file_sha256, download_app_update_installer, download_wintun_dll,
+    normalize_windows_install_dir, resolve_current_install_dir, summarize_components_health,
+    verify_installer_file_magic, AppReleaseCheckResult, AppUpdateInstallResult, AppUpdateProgress,
+    ComponentsHealth, CoreBinaryStatus, CoreLockEntry, CoreUpdateCheckResult, CoreUpdateResult,
+    CoreUpdater, DownloadedAppInstaller, UpdaterError,
 };

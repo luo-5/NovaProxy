@@ -1,6 +1,5 @@
 import React, { useEffect, useState, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { open as openExternalUrl } from "@tauri-apps/plugin-shell";
 import {
   Power,
   ArrowUp,
@@ -12,7 +11,6 @@ import {
   Server,
   AlertCircle,
   AlertTriangle,
-  ExternalLink,
   Cpu,
   Download,
   Sparkles,
@@ -46,7 +44,6 @@ import {
   checkAppUpdate,
   logFrontendEvent,
   type AndroidVpnStatus,
-  type AppReleaseCheckResult,
   type ComponentsHealth,
   type CoreStatusInfo,
   type ProxyNode,
@@ -55,6 +52,7 @@ import { formatSpeed, formatLatency, getProtocolBadge } from "../lib/utils";
 import { SpeedChart } from "../components/SpeedChart";
 import { QuickNodeSheet } from "../components/QuickNodeSheet";
 import { MobileSheet } from "../components/MobileSheet";
+import { AppUpdatePanel } from "../components/AppUpdatePanel";
 import { usePageVisibility } from "../hooks/usePageVisibility";
 
 export const Dashboard: React.FC = () => {
@@ -78,6 +76,8 @@ export const Dashboard: React.FC = () => {
     addTrafficPoint,
     setCurrentTab,
     platformInfo,
+    appUpdateInfo,
+    setAppUpdateInfo,
   } = useAppStore();
 
   const [status, setStatus] = useState<CoreStatusInfo | null>(null);
@@ -87,7 +87,6 @@ export const Dashboard: React.FC = () => {
   const [androidVpnStatus, setAndroidVpnStatus] = useState<AndroidVpnStatus | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [health, setHealth] = useState<ComponentsHealth | null>(null);
-  const [appUpdate, setAppUpdate] = useState<AppReleaseCheckResult | null>(null);
   const [downloadingComponents, setDownloadingComponents] = useState<boolean>(false);
   const [startWarningOpen, setStartWarningOpen] = useState<boolean>(false);
   const [elevationPrompt, setElevationPrompt] = useState<{
@@ -200,7 +199,7 @@ export const Dashboard: React.FC = () => {
 
     checkAppUpdate()
       .then((res) => {
-        if (active) setAppUpdate(res);
+        if (active) setAppUpdateInfo(res);
       })
       .catch(() => {});
 
@@ -220,7 +219,7 @@ export const Dashboard: React.FC = () => {
       window.removeEventListener("novaproxy:nodes-updated", onNodesUpdated);
       if (unlisten) unlisten();
     };
-  }, [setAppSettings, patchSettings, setCoreStatus, setRoutingMode, setActiveNode, setSystemProxy, setTunMode, platformInfo?.os]);
+  }, [setAppSettings, patchSettings, setCoreStatus, setRoutingMode, setActiveNode, setSystemProxy, setTunMode, setAppUpdateInfo, platformInfo?.os]);
 
   // Periodic traffic sampling (automatically pauses when app is backgrounded or hidden to tray)
   useEffect(() => {
@@ -518,14 +517,6 @@ export const Dashboard: React.FC = () => {
     }
   };
 
-  const handleOpenReleaseUrl = async (url: string) => {
-    try {
-      await openExternalUrl(url);
-    } catch {
-      window.open(url, "_blank", "noreferrer");
-    }
-  };
-
   // Change routing mode (serialized with single-flight lock + patchSettings)
   const handleRoutingModeChange = async (mode: "rule" | "global" | "direct") => {
     if (mode === routingMode || opLockRef.current || busy) return;
@@ -709,45 +700,12 @@ export const Dashboard: React.FC = () => {
             </span>
           </button>
         </div>
-      ) : appUpdate?.has_update ? (
-        <div className="p-3.5 md:p-4 rounded-2xl bg-primary/10 border border-primary/25 text-foreground text-xs flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Sparkles className="w-4 h-4 text-primary shrink-0" />
-            <div>
-              <span className="font-semibold block">
-                {t("dashboard.appUpdateTitle", { version: `v${appUpdate.latest_version}` })}
-              </span>
-              <span className="text-[11px] text-muted-foreground">
-                {t("dashboard.appUpdateSubtitle", {
-                  current: `v${appUpdate.current_version}`,
-                  latest: `v${appUpdate.latest_version}`,
-                })}
-              </span>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <a
-              href={appUpdate.release_url}
-              target="_blank"
-              rel="noreferrer"
-              onClick={(e) => {
-                e.preventDefault();
-                void handleOpenReleaseUrl(appUpdate.release_url);
-              }}
-              className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>{t("dashboard.viewRelease")}</span>
-            </a>
-            <button
-              type="button"
-              onClick={() => setCurrentTab("settings")}
-              className="px-3 py-1.5 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-medium transition-colors"
-            >
-              {t("dashboard.goToCoreUpdates")}
-            </button>
-          </div>
-        </div>
+      ) : appUpdateInfo?.has_update ? (
+        <AppUpdatePanel
+          release={appUpdateInfo}
+          useProxy={isConnected}
+          onMessage={() => setErrorMsg(null)}
+        />
       ) : null}
 
       {/* Hero Connect Switch & Speed Curves */}
@@ -1063,7 +1021,7 @@ export const Dashboard: React.FC = () => {
                 className={`font-sans text-[10px] md:text-[11px] px-2 py-0.5 rounded-full border font-medium flex items-center gap-1 transition-colors ${
                   health.missing_components.length > 0
                     ? "bg-amber-500/10 border-amber-500/30 text-amber-400 hover:bg-amber-500/20"
-                    : appUpdate?.has_update
+                    : appUpdateInfo?.has_update
                     ? "bg-primary/10 border-primary/30 text-primary hover:bg-primary/20"
                     : "bg-emerald-500/10 border-emerald-500/20 text-emerald-400 hover:bg-emerald-500/20"
                 }`}
@@ -1077,7 +1035,7 @@ export const Dashboard: React.FC = () => {
                       })}
                     </span>
                   </>
-                ) : appUpdate?.has_update ? (
+                ) : appUpdateInfo?.has_update ? (
                   <>
                     <Sparkles className="w-3 h-3" />
                     <span>{t("dashboard.checkUpdatesPill")}</span>

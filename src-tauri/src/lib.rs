@@ -11,7 +11,6 @@ pub mod system;
 use commands::enqueue_deep_link_subscription;
 use commands::AppState;
 use core::{CoreEventSink, CoreManager, CoreStatusInfo};
-use model::LogLevel;
 use monitor::{
     set_verbose_logging, CoreLogEntry, HealthMonitor, NovaTracingLayer, PersistentLogWriter,
 };
@@ -265,11 +264,7 @@ fn resolve_cores_dir(app: &tauri::App) -> PathBuf {
         .join("cores")
 }
 
-const APP_DATA_DIR_NAME: &str = if cfg!(novaproxy_debug_diagnostics) {
-    "NovaProxy-Debug"
-} else {
-    "NovaProxy"
-};
+const APP_DATA_DIR_NAME: &str = "NovaProxy";
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -414,11 +409,7 @@ pub fn run() {
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let _ = enable_tun_flag;
 
-            set_verbose_logging(
-                cfg!(novaproxy_debug_diagnostics)
-                    || loaded_settings.verbose_diagnostics
-                    || matches!(loaded_settings.log_level, LogLevel::Debug | LogLevel::Trace),
-            );
+            set_verbose_logging(loaded_settings.should_enable_verbose_logging());
 
             // Initialize persistent rolling log files + tracing layer before starting monitors
             let log_dir = app_data_dir.join("logs");
@@ -436,7 +427,7 @@ pub fn run() {
             core_manager.set_event_sink(sink);
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            if !cfg!(novaproxy_debug_diagnostics) {
+            {
                 let register_clash = db
                     .get_app_settings()
                     .map(|s| s.register_clash_scheme)
@@ -484,13 +475,7 @@ pub fn run() {
                     .item(&quit_i)
                     .build()?;
 
-                let mut tray_builder = TrayIconBuilder::new().menu(&menu).tooltip(
-                    if cfg!(novaproxy_debug_diagnostics) {
-                        "NovaProxy [DEBUG]"
-                    } else {
-                        "NovaProxy"
-                    },
-                );
+                let mut tray_builder = TrayIconBuilder::new().menu(&menu).tooltip("NovaProxy");
                 if let Some(icon) = app.default_window_icon().cloned().or_else(|| {
                     image::load_from_memory(include_bytes!("../icons/tray.png"))
                         .ok()
@@ -554,13 +539,6 @@ pub fn run() {
                 }
             }
 
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            if cfg!(novaproxy_debug_diagnostics) {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.set_title("NovaProxy [DEBUG]");
-                }
-            }
-
             let app_data_dir_for_handles = app_data_dir.clone();
             let _ = &app_data_dir_for_handles;
             app.manage(AppState {
@@ -568,6 +546,8 @@ pub fn run() {
                 core_manager,
                 sysproxy_manager: sysproxy_manager.clone(),
                 app_data_dir,
+                app_update_cancel: Arc::new(AtomicBool::new(false)),
+                app_update_in_progress: Arc::new(AtomicBool::new(false)),
             });
 
             app.manage(RuntimeHandles {
@@ -679,6 +659,8 @@ pub fn run() {
             commands::get_components_health,
             commands::install_wintun_driver,
             commands::check_app_update,
+            commands::download_and_install_app_update,
+            commands::cancel_app_update_download,
             commands::check_database_integrity,
             commands::backup_database,
             commands::export_diagnostics_report,

@@ -122,7 +122,11 @@ export type CoreUpdateCheckResult = { core: CoreType, current_version: string | 
 
 export type CoreUpdateResult = { core: CoreType, previous_version: string | null, new_version: string, sha256: string, };
 
-export type AppReleaseCheckResult = { current_version: string, latest_version: string, has_update: boolean, release_url: string, published_at: string | null, };
+export type AppReleaseCheckResult = { current_version: string, latest_version: string, has_update: boolean, release_url: string, published_at: string | null, release_notes: string | null, asset_name: string | null, download_url: string | null, asset_size: number | null, expected_sha256: string | null, can_auto_install: boolean, };
+
+export type AppUpdateProgress = { stage: string, downloaded_bytes: number, total_bytes: number | null, percent: number | null, message: string | null, };
+
+export type AppUpdateInstallResult = { status: string, installer_path: string, sha256: string, target_install_dir: string | null, will_exit: boolean, message: string, };
 
 export type ComponentsHealth = { cores: Array<CoreBinaryStatus>, wintun: WintunStatus, missing_components: Array<string>, all_ready: boolean, };
 

@@ -28,6 +28,7 @@ import {
   listNodes,
   logFrontendEvent,
   onAndroidVpnPluginEvent,
+  onAppUpdateProgress,
   onCoreFailover,
   onCoreStatusChange,
   onDeepLinkImport,
@@ -67,6 +68,7 @@ export const App: React.FC = () => {
     setRoutingMode,
     setCoreStatus,
     setActiveNode,
+    applyAppUpdateProgress,
   } = useAppStore();
   const [deepLinkNotice, setDeepLinkNotice] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState<boolean>(false);
@@ -250,6 +252,16 @@ export const App: React.FC = () => {
     onCoreStatusChange((status) => {
       if (disposed) return;
       setCoreStatus(status);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisteners.push(fn);
+      })
+      .catch(() => undefined);
+
+    onAppUpdateProgress((progress) => {
+      if (disposed) return;
+      applyAppUpdateProgress(progress);
     })
       .then((fn) => {
         if (disposed) fn();

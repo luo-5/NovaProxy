@@ -9,6 +9,8 @@ Default permissions for NovaProxy Android VPN bridge
 - `allow-stop-vpn`
 - `allow-get-vpn-status`
 - `allow-get-native-lib-dir`
+- `allow-can-request-package-installs`
+- `allow-install-apk`
 
 ## Permission Table
 
@@ -18,6 +20,32 @@ Default permissions for NovaProxy Android VPN bridge
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`android-vpn:allow-can-request-package-installs`
+
+</td>
+<td>
+
+Enables the can_request_package_installs command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:deny-can-request-package-installs`
+
+</td>
+<td>
+
+Denies the can_request_package_installs command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>
@@ -67,6 +95,32 @@ Enables the get_vpn_status command without any pre-configured scope.
 <td>
 
 Denies the get_vpn_status command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:allow-install-apk`
+
+</td>
+<td>
+
+Enables the install_apk command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:deny-install-apk`
+
+</td>
+<td>
+
+Denies the install_apk command without any pre-configured scope.
 
 </td>
 </tr>

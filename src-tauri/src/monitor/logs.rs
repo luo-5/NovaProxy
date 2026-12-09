@@ -17,18 +17,12 @@ use tracing_subscriber::layer::{Context, Layer};
 use ts_rs::TS;
 
 pub const DEFAULT_LOG_RING_CAPACITY: usize = 2000;
-const MAX_LOG_FILE_BYTES: u64 = if cfg!(novaproxy_debug_diagnostics) {
-    10 * 1024 * 1024
-} else {
-    4 * 1024 * 1024
-};
-const MAX_ROTATED_ARCHIVES: usize = if cfg!(novaproxy_debug_diagnostics) {
-    6
-} else {
-    4
-};
+pub const NORMAL_MAX_LOG_FILE_BYTES: u64 = 4 * 1024 * 1024;
+pub const VERBOSE_MAX_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024;
+pub const NORMAL_MAX_ROTATED_ARCHIVES: usize = 4;
+pub const VERBOSE_MAX_ROTATED_ARCHIVES: usize = 6;
 
-static VERBOSE_LOGGING: AtomicBool = AtomicBool::new(cfg!(novaproxy_debug_diagnostics));
+static VERBOSE_LOGGING: AtomicBool = AtomicBool::new(false);
 
 pub fn set_verbose_logging(enabled: bool) {
     VERBOSE_LOGGING.store(enabled, Ordering::Relaxed);
@@ -36,6 +30,22 @@ pub fn set_verbose_logging(enabled: bool) {
 
 pub fn is_verbose_logging() -> bool {
     VERBOSE_LOGGING.load(Ordering::Relaxed)
+}
+
+pub fn current_max_log_file_bytes() -> u64 {
+    if is_verbose_logging() {
+        VERBOSE_MAX_LOG_FILE_BYTES
+    } else {
+        NORMAL_MAX_LOG_FILE_BYTES
+    }
+}
+
+pub fn current_max_rotated_archives() -> usize {
+    if is_verbose_logging() {
+        VERBOSE_MAX_ROTATED_ARCHIVES
+    } else {
+        NORMAL_MAX_ROTATED_ARCHIVES
+    }
 }
 
 /// Origin stream of a log line
@@ -625,7 +635,8 @@ impl FileSinkState {
     }
 
     fn write_entry(&mut self, entry: &CoreLogEntry) {
-        if self.text_bytes >= MAX_LOG_FILE_BYTES {
+        let max_file_bytes = current_max_log_file_bytes();
+        if self.text_bytes >= max_file_bytes {
             Self::try_rotate_or_truncate(
                 &self.log_dir,
                 "novaproxy",
@@ -636,7 +647,7 @@ impl FileSinkState {
             );
         }
 
-        if self.json_bytes >= MAX_LOG_FILE_BYTES {
+        if self.json_bytes >= max_file_bytes {
             Self::try_rotate_or_truncate(
                 &self.log_dir,
                 "events",
@@ -664,12 +675,9 @@ impl FileSinkState {
             "{ts_str} [{level_label:<5}] [{src_tag}]{dur_suffix} {}\n",
             entry.message
         );
-        if cfg!(novaproxy_debug_diagnostics) {
-            eprintln!("{}", line.trim_end());
-        }
 
         // Guard against unbounded file growth when rotation is temporarily blocked by a locked handle
-        let text_blocked = self.text_bytes >= MAX_LOG_FILE_BYTES.saturating_mul(2)
+        let text_blocked = self.text_bytes >= max_file_bytes.saturating_mul(2)
             && !matches!(entry.level, LogLevel::Error);
         if !text_blocked {
             if let Some(ref mut w) = self.text_writer {
@@ -680,7 +688,7 @@ impl FileSinkState {
             }
         }
 
-        let json_blocked = self.json_bytes >= MAX_LOG_FILE_BYTES.saturating_mul(2)
+        let json_blocked = self.json_bytes >= max_file_bytes.saturating_mul(2)
             && !matches!(entry.level, LogLevel::Error);
         if !json_blocked {
             if let Ok(json_line) = serde_json::to_string(entry) {
@@ -797,7 +805,8 @@ impl PersistentLogWriter {
 
 fn rotate_log_archive(dir: &Path, stem: &str, ext: &str) -> bool {
     let active = dir.join(format!("{stem}.{ext}"));
-    for idx in (1..=MAX_ROTATED_ARCHIVES).rev() {
+    let max_archives = current_max_rotated_archives();
+    for idx in (1..=max_archives).rev() {
         let src = if idx == 1 {
             active.clone()
         } else {
@@ -1347,9 +1356,9 @@ impl<S: Subscriber> Layer<S> for NovaTracingLayer {
 
         let verbose = is_verbose_logging();
         if !verbose {
-            // Keep noisy third-party crate debug/info traces and our own trace events out of the user diagnostics stream
+            // In normal mode keep noisy third-party crate logs and our own debug/trace diagnostics out of disk logs
             if (!is_ours && matches!(level, LogLevel::Info | LogLevel::Debug | LogLevel::Trace))
-                || (is_ours && matches!(level, LogLevel::Trace))
+                || (is_ours && matches!(level, LogLevel::Debug | LogLevel::Trace))
             {
                 return;
             }
@@ -1565,11 +1574,60 @@ mod tests {
     #[test]
     fn test_verbose_logging_toggle() {
         let original = is_verbose_logging();
-        set_verbose_logging(true);
-        assert!(is_verbose_logging());
+
         set_verbose_logging(false);
         assert!(!is_verbose_logging());
+        assert_eq!(current_max_log_file_bytes(), NORMAL_MAX_LOG_FILE_BYTES);
+        assert_eq!(current_max_rotated_archives(), NORMAL_MAX_ROTATED_ARCHIVES);
+
+        set_verbose_logging(true);
+        assert!(is_verbose_logging());
+        assert_eq!(current_max_log_file_bytes(), VERBOSE_MAX_LOG_FILE_BYTES);
+        assert_eq!(current_max_rotated_archives(), VERBOSE_MAX_ROTATED_ARCHIVES);
+
+        set_verbose_logging(false);
+        assert!(!is_verbose_logging());
+        assert_eq!(current_max_log_file_bytes(), NORMAL_MAX_LOG_FILE_BYTES);
+        assert_eq!(current_max_rotated_archives(), NORMAL_MAX_ROTATED_ARCHIVES);
+
         set_verbose_logging(original);
         assert_eq!(is_verbose_logging(), original);
+    }
+
+    #[test]
+    fn test_tracing_layer_respects_runtime_verbose_flag() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let original = is_verbose_logging();
+        let ring = LogRingBuffer::new(64);
+        let subscriber = tracing_subscriber::registry().with(NovaTracingLayer::new(ring.clone()));
+
+        tracing::subscriber::with_default(subscriber, || {
+            set_verbose_logging(false);
+            tracing::debug!(target: "novaproxy::test", "hidden_in_normal_mode");
+            tracing::info!(target: "novaproxy::test", "visible_in_normal_mode");
+
+            set_verbose_logging(true);
+            tracing::debug!(target: "novaproxy::test", "visible_in_verbose_mode");
+            tracing::trace!(target: "novaproxy::test", "trace_in_verbose_mode");
+        });
+
+        set_verbose_logging(original);
+
+        let entries = ring.list(None, None);
+        assert!(entries
+            .iter()
+            .any(|e| e.message.contains("visible_in_normal_mode")));
+        assert!(!entries
+            .iter()
+            .any(|e| e.message.contains("hidden_in_normal_mode")));
+        let dbg_entry = entries
+            .iter()
+            .find(|e| e.message.contains("visible_in_verbose_mode"))
+            .expect("debug event should be captured in verbose mode");
+        assert!(dbg_entry.message.contains('@'));
+        assert!(entries
+            .iter()
+            .any(|e| e.message.contains("trace_in_verbose_mode")));
     }
 }

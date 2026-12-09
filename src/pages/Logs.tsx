@@ -95,6 +95,13 @@ export const Logs: React.FC = () => {
   const [verboseDiagnostics, setVerboseDiagnostics] = useState<boolean>(
     appSettings?.verbose_diagnostics ?? false
   );
+
+  useEffect(() => {
+    if (appSettings) {
+      setLogLevel(appSettings.log_level);
+      setVerboseDiagnostics(Boolean(appSettings.verbose_diagnostics));
+    }
+  }, [appSettings]);
   const [showEffectiveConfig, setShowEffectiveConfig] = useState<boolean>(false);
   const [effectiveConfigText, setEffectiveConfigText] = useState<string>("");
   const [loadingEffectiveConfig, setLoadingEffectiveConfig] = useState<boolean>(false);

@@ -387,10 +387,16 @@
       "description": "Permission identifier",
       "oneOf": [
         {
-          "description": "Default permissions for NovaProxy Android VPN bridge\n#### This default permission set includes:\n\n- `allow-prepare-vpn`\n- `allow-start-vpn`\n- `allow-stop-vpn`\n- `allow-get-vpn-status`\n- `allow-get-native-lib-dir`",
+          "description": "Default permissions for NovaProxy Android VPN bridge\n#### This default permission set includes:\n\n- `allow-prepare-vpn`\n- `allow-start-vpn`\n- `allow-stop-vpn`\n- `allow-get-vpn-status`\n- `allow-get-native-lib-dir`\n- `allow-can-request-package-installs`\n- `allow-install-apk`",
           "type": "string",
           "const": "android-vpn:default",
-          "markdownDescription": "Default permissions for NovaProxy Android VPN bridge\n#### This default permission set includes:\n\n- `allow-prepare-vpn`\n- `allow-start-vpn`\n- `allow-stop-vpn`\n- `allow-get-vpn-status`\n- `allow-get-native-lib-dir`"
+          "markdownDescription": "Default permissions for NovaProxy Android VPN bridge\n#### This default permission set includes:\n\n- `allow-prepare-vpn`\n- `allow-start-vpn`\n- `allow-stop-vpn`\n- `allow-get-vpn-status`\n- `allow-get-native-lib-dir`\n- `allow-can-request-package-installs`\n- `allow-install-apk`"
+        },
+        {
+          "description": "Enables the can_request_package_installs command without any pre-configured scope.",
+          "type": "string",
+          "const": "android-vpn:allow-can-request-package-installs",
+          "markdownDescription": "Enables the can_request_package_installs command without any pre-configured scope."
         },
         {
           "description": "Enables the get_native_lib_dir command without any pre-configured scope.",
@@ -403,6 +409,12 @@
           "type": "string",
           "const": "android-vpn:allow-get-vpn-status",
           "markdownDescription": "Enables the get_vpn_status command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the install_apk command without any pre-configured scope.",
+          "type": "string",
+          "const": "android-vpn:allow-install-apk",
+          "markdownDescription": "Enables the install_apk command without any pre-configured scope."
         },
         {
           "description": "Enables the prepare_vpn command without any pre-configured scope.",
@@ -423,6 +435,12 @@
           "markdownDescription": "Enables the stop_vpn command without any pre-configured scope."
         },
         {
+          "description": "Denies the can_request_package_installs command without any pre-configured scope.",
+          "type": "string",
+          "const": "android-vpn:deny-can-request-package-installs",
+          "markdownDescription": "Denies the can_request_package_installs command without any pre-configured scope."
+        },
+        {
           "description": "Denies the get_native_lib_dir command without any pre-configured scope.",
           "type": "string",
           "const": "android-vpn:deny-get-native-lib-dir",
@@ -433,6 +451,12 @@
           "type": "string",
           "const": "android-vpn:deny-get-vpn-status",
           "markdownDescription": "Denies the get_vpn_status command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the install_apk command without any pre-configured scope.",
+          "type": "string",
+          "const": "android-vpn:deny-install-apk",
+          "markdownDescription": "Denies the install_apk command without any pre-configured scope."
         },
         {
           "description": "Denies the prepare_vpn command without any pre-configured scope.",

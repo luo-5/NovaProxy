@@ -13,9 +13,10 @@ pub use subscription::*;
 
 #[cfg(test)]
 use crate::core::{
-    AppReleaseCheckResult, CapabilityRule, ComponentsHealth, CoreBinaryStatus, CoreCapabilities,
-    CoreLifecycleState, CoreLockEntry, CoreSelection, CoreStartRequest, CoreStatusInfo,
-    CoreUpdateCheckResult, CoreUpdateResult, SelectionReason,
+    AppReleaseCheckResult, AppUpdateInstallResult, AppUpdateProgress, CapabilityRule,
+    ComponentsHealth, CoreBinaryStatus, CoreCapabilities, CoreLifecycleState, CoreLockEntry,
+    CoreSelection, CoreStartRequest, CoreStatusInfo, CoreUpdateCheckResult, CoreUpdateResult,
+    SelectionReason,
 };
 #[cfg(test)]
 use crate::monitor::{
@@ -100,6 +101,8 @@ pub fn generate_typescript_bindings() -> String {
         CoreUpdateCheckResult::decl(),
         CoreUpdateResult::decl(),
         AppReleaseCheckResult::decl(),
+        AppUpdateProgress::decl(),
+        AppUpdateInstallResult::decl(),
         ComponentsHealth::decl(),
         LatencyTestMode::decl(),
         TrafficSnapshot::decl(),

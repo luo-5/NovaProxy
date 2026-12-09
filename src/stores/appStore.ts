@@ -1,12 +1,26 @@
 import { create } from "zustand";
 import type {
+  AppReleaseCheckResult,
   AppSettings,
+  AppUpdateInstallResult,
+  AppUpdateProgress,
   CoreStatusInfo,
   PlatformInfo,
   ProxyNode,
   RoutingMode,
 } from "../types/bindings";
-import { patchAppSettings as ipcPatchAppSettings } from "../lib/ipc";
+import {
+  cancelAppUpdateDownload as ipcCancelAppUpdateDownload,
+  downloadAndInstallAppUpdate as ipcDownloadAndInstallAppUpdate,
+  patchAppSettings as ipcPatchAppSettings,
+} from "../lib/ipc";
+import {
+  INITIAL_APP_UPDATE_UI_STATE,
+  reduceAppUpdateError,
+  reduceAppUpdateInstallResult,
+  reduceAppUpdateProgress,
+  type AppUpdateUiState,
+} from "../lib/appUpdater";
 
 export type NavTab =
   | "dashboard"
@@ -60,6 +74,14 @@ interface AppState {
 
   platformInfo: PlatformInfo | null;
   setPlatformInfo: (info: PlatformInfo) => void;
+
+  appUpdateInfo: AppReleaseCheckResult | null;
+  setAppUpdateInfo: (info: AppReleaseCheckResult | null) => void;
+  appUpdateUi: AppUpdateUiState;
+  applyAppUpdateProgress: (progress: AppUpdateProgress) => void;
+  startAppUpdate: (useProxy?: boolean) => Promise<AppUpdateInstallResult | null>;
+  cancelAppUpdate: () => Promise<void>;
+  resetAppUpdateUi: () => void;
 }
 
 declare global {
@@ -101,7 +123,7 @@ function applyThemeToDocument(theme: "dark" | "light") {
   }
 }
 
-export const useAppStore = create<AppState>((set) => ({
+export const useAppStore = create<AppState>((set, get) => ({
   currentTab: "dashboard",
   setCurrentTab: (tab) => set({ currentTab: tab }),
 
@@ -174,4 +196,46 @@ export const useAppStore = create<AppState>((set) => ({
 
   platformInfo: null,
   setPlatformInfo: (info) => set({ platformInfo: info }),
+
+  appUpdateInfo: null,
+  setAppUpdateInfo: (info) => set({ appUpdateInfo: info }),
+  appUpdateUi: INITIAL_APP_UPDATE_UI_STATE,
+  applyAppUpdateProgress: (progress) =>
+    set((state) => ({
+      appUpdateUi: reduceAppUpdateProgress(state.appUpdateUi, progress),
+    })),
+  startAppUpdate: async (useProxy) => {
+    if (get().appUpdateUi.running) return null;
+    set({
+      appUpdateUi: {
+        running: true,
+        stage: "checking",
+        downloadedBytes: 0,
+        totalBytes: get().appUpdateInfo?.asset_size ?? null,
+        percent: null,
+        error: null,
+        notice: null,
+      },
+    });
+    try {
+      const res = await ipcDownloadAndInstallAppUpdate(useProxy);
+      set((state) => ({
+        appUpdateUi: reduceAppUpdateInstallResult(state.appUpdateUi, res),
+      }));
+      return res;
+    } catch (err) {
+      set((state) => ({
+        appUpdateUi: reduceAppUpdateError(state.appUpdateUi, err),
+      }));
+      throw err;
+    }
+  },
+  cancelAppUpdate: async () => {
+    try {
+      await ipcCancelAppUpdateDownload();
+    } catch {
+      // ignore cancellation transport errors
+    }
+  },
+  resetAppUpdateUi: () => set({ appUpdateUi: INITIAL_APP_UPDATE_UI_STATE }),
 }));

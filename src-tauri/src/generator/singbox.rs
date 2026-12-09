@@ -74,7 +74,7 @@ pub fn generate_singbox_config_with_resolved_ips(
     root.insert(
         "log".to_string(),
         json!({
-            "level": settings.log_level.as_str(),
+            "level": settings.effective_log_level().as_str(),
             "timestamp": true
         }),
     );

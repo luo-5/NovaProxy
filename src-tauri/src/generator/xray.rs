@@ -44,7 +44,7 @@ pub fn generate_xray_config_with_dns(
     let mut root = Map::new();
 
     // 1. Log section
-    let log_level_str = match settings.log_level {
+    let log_level_str = match settings.effective_log_level() {
         crate::model::settings::LogLevel::Trace | crate::model::settings::LogLevel::Debug => {
             "debug"
         }

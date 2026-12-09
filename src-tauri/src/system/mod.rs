@@ -58,7 +58,7 @@ fn detect_distro() -> Option<String> {
 }
 
 pub fn detect_platform_info() -> PlatformInfo {
-    let is_debug_build = cfg!(any(debug_assertions, novaproxy_debug_diagnostics));
+    let is_debug_build = cfg!(debug_assertions);
     PlatformInfo {
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),

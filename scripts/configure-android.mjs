@@ -10,11 +10,10 @@ const manifestPath = path.join(androidAppDir, "src", "main", "AndroidManifest.xm
 const buildGradlePath = path.join(androidAppDir, "build.gradle.kts");
 const stringsXmlPath = path.join(androidAppDir, "src", "main", "res", "values", "strings.xml");
 
-const isDebugFlavor = process.argv.includes("--debug-flavor");
 const localDebugSignRelease = process.argv.includes("--local-debug-sign-release");
-const targetAppId = isDebugFlavor ? "com.novaproxy.app.debug" : "com.novaproxy.app";
-const targetAppName = isDebugFlavor ? "NovaProxy Debug" : "NovaProxy";
-const targetActivityTitle = isDebugFlavor ? "NovaProxy [DEBUG]" : "NovaProxy";
+const targetAppId = "com.novaproxy.app";
+const targetAppName = "NovaProxy";
+const targetActivityTitle = "NovaProxy";
 
 if (!fs.existsSync(manifestPath) || !fs.existsSync(buildGradlePath)) {
   console.error("Android project not initialized yet. Run `pnpm tauri android init` first.");
@@ -22,8 +21,15 @@ if (!fs.existsSync(manifestPath) || !fs.existsSync(buildGradlePath)) {
 }
 
 // 1. Ensure AndroidManifest.xml enables extractNativeLibs=true (required for Android 10+ W^X
-//    execution of bundled core .so binaries inside nativeLibraryDir) and handles novaproxy:// / clash:// links.
+//    execution of bundled core .so binaries inside nativeLibraryDir), declares REQUEST_INSTALL_PACKAGES
+//    + FileProvider for in-app APK updates, and handles novaproxy:// / clash:// links.
 let manifest = fs.readFileSync(manifestPath, "utf8");
+if (!manifest.includes("android.permission.REQUEST_INSTALL_PACKAGES")) {
+  manifest = manifest.replace(
+    /<uses-permission\s+android:name="android\.permission\.INTERNET"\s*\/>/,
+    '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />'
+  );
+}
 if (!manifest.includes("android:extractNativeLibs")) {
   manifest = manifest.replace(
     /<application\b/,
@@ -55,8 +61,41 @@ manifest = manifest.replace(
   'android:name="com.novaproxy.app.MainActivity"'
 );
 
+// Ensure FileProvider points to @xml/novaproxy_file_paths (exposing cacheDir/updates/ for APK installs)
+const xmlDir = path.join(androidAppDir, "src", "main", "res", "xml");
+fs.mkdirSync(xmlDir, { recursive: true });
+const filePathsXmlPath = path.join(xmlDir, "novaproxy_file_paths.xml");
+const filePathsXml = `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="novaproxy_updates" path="updates/" />
+    <cache-path name="my_cache_images" path="." />
+    <files-path name="novaproxy_files" path="." />
+    <external-path name="my_images" path="." />
+</paths>
+`;
+fs.writeFileSync(filePathsXmlPath, filePathsXml, "utf8");
+
+if (manifest.includes("androidx.core.content.FileProvider")) {
+  manifest = manifest.replace(
+    /android:resource="@xml\/file_paths"/g,
+    'android:resource="@xml/novaproxy_file_paths"'
+  );
+} else {
+  const providerXml = `
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="\${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/novaproxy_file_paths" />
+        </provider>`;
+  manifest = manifest.replace(/<\/application>/, `${providerXml}\n    </application>`);
+}
+
 fs.writeFileSync(manifestPath, manifest, "utf8");
-console.log("Updated AndroidManifest.xml cleanly.");
+console.log("Updated AndroidManifest.xml and res/xml/novaproxy_file_paths.xml cleanly.");
 
 if (fs.existsSync(stringsXmlPath)) {
   let stringsXml = fs.readFileSync(stringsXmlPath, "utf8");
@@ -69,7 +108,7 @@ if (fs.existsSync(stringsXmlPath)) {
     `<string name="main_activity_title">${targetActivityTitle}</string>`
   );
   fs.writeFileSync(stringsXmlPath, stringsXml, "utf8");
-  console.log(`Updated strings.xml for ${isDebugFlavor ? "debug" : "release"} flavor.`);
+  console.log("Updated strings.xml cleanly.");
 }
 
 // 1A. Patch MainActivity.kt to apply systemBars + IME WindowInsets padding so Android 14/15
@@ -211,13 +250,31 @@ gradle = gradle.replace(/applicationId\s*=\s*"[^"]+"/, `applicationId = "${targe
 // RustPlugin.kt productFlavors (arm64, arm, x86_64, universal) enforce exact ABI filtering.
 gradle = gradle.replace(/\r?\n?\s*ndk\s*\{\s*abiFilters\s*\+=\s*listOf\([^)]*\)\s*\}/g, "");
 
-// Configure release buildType with R8 code + resource shrinking (and optional local debug signing for on-device profiling)
-const releaseSignLine = localDebugSignRelease
+// Configure persistent release signing via environment variables (ANDROID_KEYSTORE_PATH,
+// ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) so in-place APK upgrades
+// always share a stable signing certificate, while keeping optional --local-debug-sign-release.
+const desiredSigningBlock = `    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("ANDROID_KEYSTORE_PATH") ?: ""
+            val ksPass = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""
+            val keyAliasVal = System.getenv("ANDROID_KEY_ALIAS") ?: ""
+            val keyPass = System.getenv("ANDROID_KEY_PASSWORD") ?: ""
+            if (ksPath.isNotBlank() && file(ksPath).exists() && ksPass.isNotBlank() && keyAliasVal.isNotBlank() && keyPass.isNotBlank()) {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = keyAliasVal
+                keyPassword = keyPass
+            }
+        }
+    }`;
+
+const releaseSignBlock = localDebugSignRelease
   ? '\n            signingConfig = signingConfigs.getByName("debug")'
-  : "";
+  : `\n            val relSign = signingConfigs.findByName("release")\n            if (relSign?.storeFile?.exists() == true) {\n                signingConfig = relSign\n            }`;
+
 const desiredReleaseBlock = `getByName("release") {
             isMinifyEnabled = true
-            isShrinkResources = true${releaseSignLine}
+            isShrinkResources = true${releaseSignBlock}
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 *fileTree(".") {
@@ -247,6 +304,12 @@ function replaceBalancedBlock(source, marker, replacement) {
   }
   if (end === -1) return source;
   return source.slice(0, start) + replacement + source.slice(end);
+}
+
+if (gradle.includes("signingConfigs {")) {
+  gradle = replaceBalancedBlock(gradle, "signingConfigs {", desiredSigningBlock.trimStart());
+} else if (gradle.includes("buildTypes {")) {
+  gradle = gradle.replace(/(\s*)buildTypes\s*\{/, `\n${desiredSigningBlock}\n$1buildTypes {`);
 }
 
 gradle = replaceBalancedBlock(gradle, 'getByName("release")', desiredReleaseBlock);

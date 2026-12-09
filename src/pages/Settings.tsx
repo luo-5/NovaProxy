@@ -16,8 +16,14 @@ import {
   Link2,
   CheckCircle2,
   HardDrive,
+  RotateCcw,
 } from "lucide-react";
 import { useAppStore } from "../stores/appStore";
+import { AppUpdatePanel } from "../components/AppUpdatePanel";
+import {
+  deriveVerboseDiagnosticsUiSummary,
+  normalizeVersionDisplay,
+} from "../lib/appUpdater";
 import {
   getAppVersion,
   getAppSettings,
@@ -31,6 +37,8 @@ import {
   getCoreVersions,
   checkCoreUpdate,
   installCoreUpdate,
+  checkAppUpdate,
+  coreRestart,
   checkWintunStatus,
   installWintunDriver,
   grantTunCapabilities,
@@ -48,9 +56,20 @@ import {
 
 export const Settings: React.FC = () => {
   const { t, i18n } = useTranslation();
-  const { theme, setTheme, appSettings, setAppSettings, patchSettings, platformInfo } = useAppStore();
+  const {
+    theme,
+    setTheme,
+    appSettings,
+    setAppSettings,
+    patchSettings,
+    platformInfo,
+    isConnected,
+    setCoreStatus,
+    appUpdateInfo,
+    setAppUpdateInfo,
+  } = useAppStore();
 
-  const [version, setVersion] = useState<string>("0.0.8");
+  const [version, setVersion] = useState<string>("0.0.9");
   const [autostart, setAutostart] = useState<boolean>(false);
   const [isElevated, setIsElevated] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -61,6 +80,12 @@ export const Settings: React.FC = () => {
   const [allowLan, setAllowLan] = useState<boolean>(false);
   const [autoPortFallback, setAutoPortFallback] = useState<boolean>(true);
   const [clashApiPortText, setClashApiPortText] = useState<string>("9090");
+  const [verboseDiagnostics, setVerboseDiagnostics] = useState<boolean>(
+    appSettings?.verbose_diagnostics ?? false
+  );
+  const [verboseRestartNeeded, setVerboseRestartNeeded] = useState<boolean>(false);
+  const [restartingCore, setRestartingCore] = useState<boolean>(false);
+  const [checkingAppUpdate, setCheckingAppUpdate] = useState<boolean>(false);
   const toastTimerRef = useRef<number | null>(null);
 
   // Core Updater & System Readiness state
@@ -92,7 +117,7 @@ export const Settings: React.FC = () => {
   useEffect(() => {
     getAppVersion()
       .then((ver) => setVersion(ver))
-      .catch(() => setVersion("0.0.8"));
+      .catch(() => setVersion("0.0.9"));
 
     getAutostartStatus()
       .then(setAutostart)
@@ -110,6 +135,7 @@ export const Settings: React.FC = () => {
         setAllowLan(s.allow_lan);
         setAutoPortFallback(s.auto_port_fallback);
         setClashApiPortText(String(s.clash_api_port));
+        setVerboseDiagnostics(Boolean(s.verbose_diagnostics));
       })
       .catch(() => {});
 
@@ -139,7 +165,73 @@ export const Settings: React.FC = () => {
     setAllowLan(s.allow_lan);
     setAutoPortFallback(s.auto_port_fallback);
     setClashApiPortText(String(s.clash_api_port));
+    setVerboseDiagnostics(Boolean(s.verbose_diagnostics));
   };
+
+  useEffect(() => {
+    if (appSettings) {
+      setVerboseDiagnostics(Boolean(appSettings.verbose_diagnostics));
+    }
+  }, [appSettings]);
+
+  const handleToggleVerboseDiagnostics = async () => {
+    const next = !verboseDiagnostics;
+    setVerboseDiagnostics(next);
+    try {
+      const saved = await patchSettings({ verbose_diagnostics: next });
+      syncFormFromSettings(saved);
+      if (isConnected) {
+        setVerboseRestartNeeded(true);
+        showToast(t("settings.verboseLoggingRestartPrompt"));
+      } else {
+        setVerboseRestartNeeded(false);
+        showToast(
+          next
+            ? t("settings.verboseLoggingEnabledToast")
+            : t("settings.verboseLoggingDisabledToast")
+        );
+      }
+    } catch (err) {
+      setVerboseDiagnostics(!next);
+      showToast(String(err));
+    }
+  };
+
+  const handleRestartCoreForVerbose = async () => {
+    if (restartingCore) return;
+    setRestartingCore(true);
+    try {
+      const nextStatus = await coreRestart();
+      setCoreStatus(nextStatus);
+      setVerboseRestartNeeded(false);
+      showToast(t("settings.coreRestarted"));
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setRestartingCore(false);
+    }
+  };
+
+  const handleCheckAppUpdate = async () => {
+    if (checkingAppUpdate) return;
+    setCheckingAppUpdate(true);
+    try {
+      const res = await checkAppUpdate(updateViaProxy);
+      setAppUpdateInfo(res);
+      const latestLabel = normalizeVersionDisplay(res.latest_version);
+      showToast(
+        res.has_update
+          ? t("settings.appUpdateFound", { version: latestLabel })
+          : t("settings.appUpToDate", { version: latestLabel })
+      );
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setCheckingAppUpdate(false);
+    }
+  };
+
+  const verboseSummary = deriveVerboseDiagnosticsUiSummary(verboseDiagnostics);
 
   const handleSaveSettings = async (partial: Partial<AppSettings>, toastOverride?: string) => {
     const prevSettings = useAppStore.getState().appSettings;
@@ -637,6 +729,58 @@ export const Settings: React.FC = () => {
             {t("settings.diagnosticsTitle", "Diagnostics & Disaster Recovery")}
           </h3>
           <div className="bg-card border border-border rounded-2xl divide-y divide-border/60 overflow-hidden">
+            <div className="px-3.5 py-3 space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-semibold text-foreground">
+                      {t("settings.verboseLoggingTitle")}
+                    </span>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded-md font-mono font-semibold ${
+                        verboseDiagnostics
+                          ? "bg-amber-500/15 text-amber-400"
+                          : "bg-secondary text-muted-foreground"
+                      }`}
+                    >
+                      {verboseSummary.badge}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    {t("settings.verboseLoggingDesc")}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={verboseDiagnostics}
+                  aria-label={t("settings.verboseLoggingTitle")}
+                  onClick={() => void handleToggleVerboseDiagnostics()}
+                  className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 shrink-0 ${
+                    verboseDiagnostics ? "bg-primary" : "bg-secondary"
+                  }`}
+                >
+                  <span
+                    className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                      verboseDiagnostics ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+              {verboseRestartNeeded && isConnected && (
+                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[11px] flex items-center justify-between gap-2">
+                  <span>{t("settings.verboseLoggingRestartPrompt")}</span>
+                  <button
+                    type="button"
+                    disabled={restartingCore}
+                    onClick={() => void handleRestartCoreForVerbose()}
+                    className="px-2.5 py-1 rounded-lg bg-amber-500 text-zinc-950 font-semibold text-[11px] shrink-0 disabled:opacity-50"
+                  >
+                    {restartingCore ? t("settings.restartingCore") : t("settings.restartCoreNow")}
+                  </button>
+                </div>
+              )}
+            </div>
             <button
               type="button"
               onClick={handleVerifyDb}
@@ -670,10 +814,10 @@ export const Settings: React.FC = () => {
           </div>
         </div>
 
-        {/* 5. About */}
+        {/* 5. About & App Updates */}
         <div>
           <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-1 mb-1.5">
-            {t("settings.about")}
+            {t("settings.aboutAndUpdates")}
           </h3>
           <div className="bg-card border border-border rounded-2xl divide-y divide-border/60 overflow-hidden">
             <div className="px-3.5 py-3 min-h-[48px] flex items-center justify-between gap-3 text-xs">
@@ -691,6 +835,38 @@ export const Settings: React.FC = () => {
               <span className="font-mono text-xs px-2.5 py-1 rounded-xl bg-secondary text-foreground shrink-0">
                 v{version}
               </span>
+            </div>
+            <div className="px-3.5 py-2.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">
+                  {appUpdateInfo && !appUpdateInfo.has_update
+                    ? t("settings.appUpToDate", {
+                        version: normalizeVersionDisplay(appUpdateInfo.latest_version),
+                      })
+                    : t("settings.version")}
+                </span>
+                <button
+                  type="button"
+                  disabled={checkingAppUpdate}
+                  onClick={() => void handleCheckAppUpdate()}
+                  className="flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${checkingAppUpdate ? "animate-spin" : ""}`} />
+                  <span>
+                    {checkingAppUpdate
+                      ? t("settings.checkingAppUpdate")
+                      : t("settings.checkAppUpdate")}
+                  </span>
+                </button>
+              </div>
+              {appUpdateInfo?.has_update && (
+                <AppUpdatePanel
+                  compact
+                  release={appUpdateInfo}
+                  useProxy={updateViaProxy}
+                  onMessage={showToast}
+                />
+              )}
             </div>
           </div>
         </div>
@@ -1228,6 +1404,63 @@ export const Settings: React.FC = () => {
           <span>{t("settings.diagnosticsTitle", "Diagnostics & Disaster Recovery")}</span>
         </h3>
 
+        <div className="p-4 rounded-xl bg-secondary/30 border border-border space-y-3">
+          <div className="flex items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-semibold text-foreground">
+                  {t("settings.verboseLoggingTitle")}
+                </span>
+                <span
+                  className={`text-[10px] px-2 py-0.5 rounded-full font-mono font-semibold ${
+                    verboseDiagnostics
+                      ? "bg-amber-500/15 text-amber-400"
+                      : "bg-secondary text-muted-foreground"
+                  }`}
+                >
+                  {verboseSummary.badge}
+                </span>
+              </div>
+              <p className="text-[11px] text-muted-foreground leading-relaxed">
+                {t("settings.verboseLoggingDesc")}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={verboseDiagnostics}
+              aria-label={t("settings.verboseLoggingTitle")}
+              onClick={() => void handleToggleVerboseDiagnostics()}
+              className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 shrink-0 ${
+                verboseDiagnostics ? "bg-primary" : "bg-secondary"
+              }`}
+            >
+              <span
+                className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                  verboseDiagnostics ? "translate-x-5" : "translate-x-0"
+                }`}
+              />
+            </button>
+          </div>
+
+          {verboseRestartNeeded && isConnected && (
+            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex flex-wrap items-center justify-between gap-3">
+              <span>{t("settings.verboseLoggingRestartPrompt")}</span>
+              <button
+                type="button"
+                disabled={restartingCore}
+                onClick={() => void handleRestartCoreForVerbose()}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs transition-colors disabled:opacity-50 shrink-0"
+              >
+                <RotateCcw className={`w-3.5 h-3.5 ${restartingCore ? "animate-spin" : ""}`} />
+                <span>
+                  {restartingCore ? t("settings.restartingCore") : t("settings.restartCoreNow")}
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
           <button
             type="button"
@@ -1258,12 +1491,39 @@ export const Settings: React.FC = () => {
         </div>
       </div>
 
-      {/* 5. About & Version */}
+      {/* 5. About & App Updates */}
       <div className="bg-card border border-border rounded-2xl p-6 shadow-sm space-y-4">
-        <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
-          <Info className="w-4 h-4 text-primary" />
-          <span>{t("settings.about")}</span>
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
+            <Info className="w-4 h-4 text-primary" />
+            <span>{t("settings.aboutAndUpdates")}</span>
+          </h3>
+          <div className="flex items-center gap-2">
+            {appUpdateInfo && !appUpdateInfo.has_update && (
+              <span className="text-[11px] px-2.5 py-1 rounded-xl bg-emerald-500/10 text-emerald-400 font-medium flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>
+                  {t("settings.appUpToDate", {
+                    version: normalizeVersionDisplay(appUpdateInfo.latest_version),
+                  })}
+                </span>
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={checkingAppUpdate}
+              onClick={() => void handleCheckAppUpdate()}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingAppUpdate ? "animate-spin" : ""}`} />
+              <span>
+                {checkingAppUpdate
+                  ? t("settings.checkingAppUpdate")
+                  : t("settings.checkAppUpdate")}
+              </span>
+            </button>
+          </div>
+        </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
           <div>
@@ -1281,6 +1541,14 @@ export const Settings: React.FC = () => {
             v{version}
           </span>
         </div>
+
+        {appUpdateInfo?.has_update && (
+          <AppUpdatePanel
+            release={appUpdateInfo}
+            useProxy={updateViaProxy}
+            onMessage={showToast}
+          />
+        )}
       </div>
       </div>
     </div>

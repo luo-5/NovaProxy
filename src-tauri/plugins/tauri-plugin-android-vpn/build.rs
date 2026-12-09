@@ -4,6 +4,8 @@ const COMMANDS: &[&str] = &[
     "stop_vpn",
     "get_vpn_status",
     "get_native_lib_dir",
+    "can_request_package_installs",
+    "install_apk",
 ];
 
 fn main() {

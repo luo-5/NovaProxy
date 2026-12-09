@@ -198,3 +198,156 @@ async fn test_tun_mode_config_generation_and_binary_check() {
             .expect("mihomo TUN config must pass validation");
     }
 }
+
+#[test]
+fn test_verbose_logging_disk_output_diff_normal_vs_verbose() {
+    use novaproxy_lib::monitor::{
+        current_max_log_file_bytes, current_max_rotated_archives, is_verbose_logging,
+        set_verbose_logging, LogRingBuffer, NovaTracingLayer, PersistentLogWriter,
+        NORMAL_MAX_LOG_FILE_BYTES, NORMAL_MAX_ROTATED_ARCHIVES, VERBOSE_MAX_LOG_FILE_BYTES,
+        VERBOSE_MAX_ROTATED_ARCHIVES,
+    };
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let orig = is_verbose_logging();
+    let dir = std::env::temp_dir().join(format!(
+        "novaproxy_verbose_disk_test_{}",
+        uuid::Uuid::new_v4()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let writer = PersistentLogWriter::open(&dir).expect("open persistent log writer");
+    let ring = LogRingBuffer::new(128);
+    ring.attach_file_writer(writer);
+    let subscriber = tracing_subscriber::registry().with(NovaTracingLayer::new(ring.clone()));
+
+    tracing::subscriber::with_default(subscriber, || {
+        set_verbose_logging(false);
+        assert_eq!(current_max_log_file_bytes(), NORMAL_MAX_LOG_FILE_BYTES);
+        assert_eq!(current_max_rotated_archives(), NORMAL_MAX_ROTATED_ARCHIVES);
+        tracing::info!(target: "novaproxy::disktest", "normal_mode_info_marker");
+        tracing::debug!(target: "novaproxy::disktest", "normal_mode_debug_suppressed");
+
+        set_verbose_logging(true);
+        assert_eq!(current_max_log_file_bytes(), VERBOSE_MAX_LOG_FILE_BYTES);
+        assert_eq!(current_max_rotated_archives(), VERBOSE_MAX_ROTATED_ARCHIVES);
+        tracing::debug!(target: "novaproxy::disktest", "verbose_mode_debug_captured");
+        tracing::trace!(target: "novaproxy::disktest", "verbose_mode_trace_captured");
+
+        set_verbose_logging(false);
+        tracing::debug!(target: "novaproxy::disktest", "restored_normal_debug_suppressed");
+    });
+
+    ring.flush_file_writer();
+    set_verbose_logging(orig);
+
+    let log_text = std::fs::read_to_string(dir.join("novaproxy.log")).expect("read novaproxy.log");
+    assert!(log_text.contains("normal_mode_info_marker"));
+    assert!(!log_text.contains("normal_mode_debug_suppressed"));
+    assert!(log_text.contains("verbose_mode_debug_captured"));
+    assert!(log_text.contains("verbose_mode_trace_captured"));
+    assert!(!log_text.contains("restored_normal_debug_suppressed"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Live end-to-end verification against GitHub `luo-5/NovaProxy/releases/latest` (manual run via `--ignored`).
+#[tokio::test]
+#[ignore]
+async fn test_live_github_app_update_download_verify_and_nsis_args() {
+    use novaproxy_lib::core::{
+        build_windows_nsis_dir_arg, check_app_update, download_app_update_installer,
+        verify_installer_file_magic, AppUpdateProgress,
+    };
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    let proxy = std::env::var("NOVAPROXY_TEST_PROXY").ok();
+    let check = check_app_update(proxy.as_deref())
+        .await
+        .expect("live check_app_update should succeed");
+    println!(
+        "[LIVE CHECK] latest={} asset={:?} size={:?} sha256={:?} can_auto_install={}",
+        check.latest_version,
+        check.asset_name,
+        check.asset_size,
+        check.expected_sha256,
+        check.can_auto_install
+    );
+    assert!(check.can_auto_install);
+    assert!(check.asset_name.is_some());
+    assert!(check
+        .expected_sha256
+        .as_ref()
+        .is_some_and(|h| h.len() == 64));
+
+    let updates_dir = std::env::temp_dir().join(format!(
+        "novaproxy_live_update_test_{}",
+        uuid::Uuid::new_v4()
+    ));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut progress_count = 0usize;
+    let mut saw_verifying = false;
+
+    let downloaded = download_app_update_installer(
+        &updates_dir,
+        proxy.as_deref(),
+        cancel.clone(),
+        |p: AppUpdateProgress| {
+            progress_count += 1;
+            if p.stage == "verifying" {
+                saw_verifying = true;
+            }
+        },
+    )
+    .await
+    .expect("live installer download + SHA-256 verification should succeed");
+    println!(
+        "[LIVE DOWNLOAD] path={} sha256={} progress_events={}",
+        downloaded.installer_path.display(),
+        downloaded.sha256,
+        progress_count
+    );
+    assert!(downloaded.installer_path.is_file());
+    assert!(saw_verifying);
+    assert!(progress_count >= 2);
+    verify_installer_file_magic(
+        &downloaded.installer_path,
+        downloaded
+            .installer_path
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap(),
+    )
+    .expect("live installer magic bytes valid");
+
+    // Second invocation must reuse verified cached file without re-downloading
+    let mut cached_stages = Vec::new();
+    let reused = download_app_update_installer(&updates_dir, proxy.as_deref(), cancel, |p| {
+        cached_stages.push(p.stage);
+    })
+    .await
+    .expect("cached reuse should succeed");
+    assert_eq!(reused.installer_path, downloaded.installer_path);
+    assert!(!cached_stages.iter().any(|s| s == "downloading"));
+
+    // Verify raw_arg unquoted NSIS /D= argument with spaces & Chinese path on Windows
+    let sample_dir = std::path::Path::new(r"D:\应用 软件\NovaProxy 客户端");
+    let raw_arg = build_windows_nsis_dir_arg(sample_dir).expect("nsis /D= arg");
+    assert_eq!(raw_arg, r"/D=D:\应用 软件\NovaProxy 客户端");
+    assert!(!raw_arg.contains('"'));
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("cmd.exe")
+            .args(["/C", "echo"])
+            .raw_arg(&raw_arg)
+            .output()
+            .expect("echo raw_arg");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        println!("[LIVE WIN32 RAW_ARG] {stdout}");
+        assert!(stdout.contains("/D=D:\\"));
+        assert!(!stdout.contains("\"/D="));
+    }
+
+    let _ = std::fs::remove_dir_all(&updates_dir);
+}

@@ -1,21 +1,7 @@
 use std::path::PathBuf;
 
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(novaproxy_debug_diagnostics)");
-    println!("cargo:rerun-if-env-changed=NOVAPROXY_DEBUG_DIAGNOSTICS");
     println!("cargo:rerun-if-changed=icons/icon.ico");
-
-    let debug_diag_env = std::env::var("NOVAPROXY_DEBUG_DIAGNOSTICS")
-        .map(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(false);
-    if debug_diag_env || std::env::var_os("CARGO_FEATURE_DEBUG_DIAGNOSTICS").is_some() {
-        println!("cargo:rustc-cfg=novaproxy_debug_diagnostics");
-    }
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();

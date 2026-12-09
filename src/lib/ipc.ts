@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppReleaseCheckResult,
   AppSettings,
+  AppUpdateInstallResult,
+  AppUpdateProgress,
   ComponentsHealth,
   CoreBinaryStatus,
   CoreLogEntry,
@@ -36,6 +38,8 @@ export type {
   AnyTlsConfig,
   AppReleaseCheckResult,
   AppSettings,
+  AppUpdateInstallResult,
+  AppUpdateProgress,
   CapabilityRule,
   ComponentsHealth,
   CoreBinaryStatus,
@@ -586,6 +590,26 @@ export async function checkAppUpdate(
   useProxy?: boolean
 ): Promise<AppReleaseCheckResult> {
   return await invoke<AppReleaseCheckResult>("check_app_update", { useProxy });
+}
+
+export async function downloadAndInstallAppUpdate(
+  useProxy?: boolean
+): Promise<AppUpdateInstallResult> {
+  return await invoke<AppUpdateInstallResult>("download_and_install_app_update", {
+    useProxy,
+  });
+}
+
+export async function cancelAppUpdateDownload(): Promise<void> {
+  return await invoke<void>("cancel_app_update_download");
+}
+
+export function onAppUpdateProgress(
+  handler: (progress: AppUpdateProgress) => void
+): Promise<UnlistenFn> {
+  return listen<AppUpdateProgress>("app://update-progress", (event) => {
+    handler(event.payload);
+  });
 }
 
 export async function importConfigFile(

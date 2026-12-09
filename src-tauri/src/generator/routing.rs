@@ -85,8 +85,6 @@ fn tun_bypass_processes() -> &'static [&'static str] {
         &[
             "NovaProxy.exe",
             "novaproxy.exe",
-            "NovaProxy-Debug.exe",
-            "novaproxy-debug.exe",
             "sing-box.exe",
             "mihomo.exe",
             "xray.exe",
@@ -94,15 +92,7 @@ fn tun_bypass_processes() -> &'static [&'static str] {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        &[
-            "NovaProxy",
-            "novaproxy",
-            "NovaProxy-Debug",
-            "novaproxy-debug",
-            "sing-box",
-            "mihomo",
-            "xray",
-        ]
+        &["NovaProxy", "novaproxy", "sing-box", "mihomo", "xray"]
     }
 }
 
@@ -910,17 +900,19 @@ mod tests {
     }
 
     #[test]
-    fn test_tun_bypass_processes_include_debug_binaries() {
+    fn test_tun_bypass_processes_include_app_and_core_binaries() {
         let procs = tun_bypass_processes();
         #[cfg(target_os = "windows")]
         {
-            assert!(procs.contains(&"NovaProxy-Debug.exe"));
-            assert!(procs.contains(&"novaproxy-debug.exe"));
+            assert!(procs.contains(&"NovaProxy.exe"));
+            assert!(procs.contains(&"novaproxy.exe"));
+            assert!(procs.contains(&"sing-box.exe"));
         }
         #[cfg(not(target_os = "windows"))]
         {
-            assert!(procs.contains(&"NovaProxy-Debug"));
-            assert!(procs.contains(&"novaproxy-debug"));
+            assert!(procs.contains(&"NovaProxy"));
+            assert!(procs.contains(&"novaproxy"));
+            assert!(procs.contains(&"sing-box"));
         }
 
         let sb_tun =

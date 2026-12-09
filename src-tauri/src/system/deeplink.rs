@@ -25,11 +25,7 @@ use url::Url;
 const FOCUS_COMMAND: &str = "__NOVAPROXY_FOCUS__";
 pub const INSTANCE_IPC_FILENAME: &str = "instance_ipc.json";
 #[cfg(target_os = "windows")]
-const INSTANCE_MUTEX_NAME: &str = if cfg!(novaproxy_debug_diagnostics) {
-    r"Local\NovaProxy_Debug_SingleInstance_Mutex_v1"
-} else {
-    r"Local\NovaProxy_SingleInstance_Mutex_v1"
-};
+const INSTANCE_MUTEX_NAME: &str = r"Local\NovaProxy_SingleInstance_Mutex_v1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeepLinkAction {
@@ -536,18 +532,10 @@ where
 }
 
 #[cfg(target_os = "linux")]
-const LINUX_DESKTOP_FILENAME: &str = if cfg!(novaproxy_debug_diagnostics) {
-    "novaproxy-debug.desktop"
-} else {
-    "novaproxy.desktop"
-};
+const LINUX_DESKTOP_FILENAME: &str = "novaproxy.desktop";
 
 #[cfg(target_os = "linux")]
-const LINUX_DESKTOP_NAME: &str = if cfg!(novaproxy_debug_diagnostics) {
-    "NovaProxy Debug"
-} else {
-    "NovaProxy"
-};
+const LINUX_DESKTOP_NAME: &str = "NovaProxy";
 
 #[cfg(target_os = "linux")]
 fn linux_desktop_scheme_path() -> Option<PathBuf> {

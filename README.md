@@ -5,7 +5,7 @@
 **Next-Generation Cross-Platform Multi-Core VPN & Proxy Orchestrator**  
 下一代全平台多内核 VPN / 代理客户端（Windows · macOS · Linux · Android）
 
-[![Version](https://img.shields.io/badge/Version-v0.0.8-emerald.svg)](releases)
+[![Version](https://img.shields.io/badge/Version-v0.0.9-emerald.svg)](releases)
 [![Rust](https://img.shields.io/badge/Rust-1.80+-orange.svg?logo=rust)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2.1-24C8D8.svg?logo=tauri)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-18-61DAFB.svg?logo=react)](https://react.dev/)
@@ -53,8 +53,9 @@
 - **Deep Link, Drag-and-Drop & Multi-Format Subscription Engine**:
   - One-click import via `novaproxy://install-config?url=...` and `clash://install-config?url=...`, plus **global window drag-and-drop & file picker** for local `.yaml`, `.yml`, `.json`, `.conf`, and `.txt` profiles.
   - Parses Base64, Clash YAML (with strategy groups), sing-box JSON (`outbounds` + `endpoints`), **Xray JSON** (`outbounds`), SIP008, and **WireGuard / AmneziaWG** `.conf` INI with fingerprint deduplication.
-- **Debug Diagnostics Builds & One-Click Privilege/Component Management**:
-  - Publishes dedicated **side-by-side coexisting `NovaProxy-Debug` direct installers & portable archives** across all 4 platforms—Windows (`NovaProxy-Debug_*_setup.exe`), macOS (`NovaProxy-Debug_*.dmg`), Linux (`.deb`, `.rpm`, `.AppImage`), and Android (`com.novaproxy.app.debug` APK)—with isolated app data directories/IDs, verbose tracing, larger rotating logs (`10 MiB x 6`), live log-level switching, and redacted config/bundle export.
+- **Runtime Detailed Logging & In-App Self-Updater**:
+  - Toggle **Detailed Logging (Diagnostics Mode)** at runtime inside Settings (off by default at normal `info` / `4 MiB × 4` rotation; enabling immediately captures detailed tracing, elevates core/tunnel logging to `debug` without overwriting your saved level, and expands rotation to `10 MiB × 6`), eliminating the need for separate Debug builds.
+  - One-click **in-app update** across Windows, Android, macOS, and Linux with live progress, Fail-Closed `SHA256SUMS.txt` & magic-bytes verification, interactive Windows NSIS upgrade preserving your previous install directory (`/D=<prev_dir>`), and native Android `FileProvider` package installer handoff backed by persistent Release signing.
   - Seamless one-click elevation handoff (single-instance lock release + `--elevated-relaunch`), bundled/user core fallback detection, and in-app `wintun.dll` / core downloader from the Dashboard.
 
 ### Architecture
@@ -127,8 +128,9 @@ flowchart TD
 - **深层链接、全局拖拽导入与多格式订阅引擎**：
   - 支持 `novaproxy://install-config?url=...` 与 `clash://install-config?url=...` 单实例唤醒导入，并支持**全局窗口拖拽或文件选择导入**本地 `.yaml` / `.yml` / `.json` / `.conf` / `.txt` 配置文件。
   - 智能解析 Base64、Clash YAML（含智能策略组）、sing-box JSON（`outbounds` + `endpoints`）、**Xray JSON**、SIP008、**WireGuard / AmneziaWG** `.conf` INI 并按指纹增量同步去重。
-- **全平台 Debug 详细日志版与一站式提权/组件管理**：
-  - 针对 **Windows / macOS / Linux / Android** 同步发布可与正式版**并存直装**的专属 **`NovaProxy-Debug`** 安装包与便携包（Windows `NovaProxy-Debug_*_setup.exe`、macOS `.dmg`、Linux `.deb` / `.rpm` / `.AppImage`、Android 独立包名 `com.novaproxy.app.debug` APK），数据目录/进程锁与正式版完全隔离，内置默认 Debug 级别、10 MiB × 6 滚动日志、控制台/终端追踪、日志目录一键直达与脱敏生效配置查看。
+- **设置页运行时详细日志开关与应用内原路径覆盖更新**：
+  - 设置页内置「详细日志（诊断模式）」运行时开关（默认关闭，普通 `info` 日志 + `4 MiB × 4` 轮转；开启后立即记录详细追踪日志、自动将代理内核与隧道提升至 `debug` 且不覆盖原级别设定、动态放宽至 `10 MiB × 6` 轮转），无需再维护独立 `NovaProxy-Debug` 构建包。
+  - 覆盖 Windows / Android / macOS / Linux 的软件内一键更新：流式下载实时进度 + `SHA256SUMS.txt` Fail-Closed 校验 + 文件头魔数验签；Windows 优雅停核还原代理后交互式拉起 NSIS 安装向导并默认回填原安装路径（`/D=<原路径>`）；Android 经 `FileProvider` 直接拉起系统应用更新确认页并采用固定正式 Release 密钥签名，支持永久平滑覆盖升级。
   - 支持单实例锁无缝交接的一键弹窗提权（自动重开并启用 TUN）、系统代理与 TUN 左右互斥切换、新手启动未开接管提醒，以及主页直接检测并一键下载缺失内核或 `wintun.dll`。
 
 ---
@@ -183,7 +185,7 @@ cargo test -- --test-threads=4
 
 ### 5. 打包桌面端与 Android APK
 ```powershell
-# Windows 构建 NSIS 安装包 (产物: src-tauri/target/release/bundle/nsis/NovaProxy_0.0.8_x64-setup.exe)
+# Windows 构建 NSIS 安装包 (产物: src-tauri/target/release/bundle/nsis/NovaProxy_0.0.9_x64-setup.exe)
 pnpm tauri build --bundles nsis
 
 # Android 构建通用 APK (arm64-v8a + x86_64)

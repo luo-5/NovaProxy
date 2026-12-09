@@ -81,11 +81,7 @@ impl Default for AppSettings {
             clash_api_secret: None,
             allow_lan: false,
             ipv6: true,
-            log_level: if cfg!(novaproxy_debug_diagnostics) {
-                LogLevel::Debug
-            } else {
-                LogLevel::Info
-            },
+            log_level: LogLevel::Info,
             routing_mode: RoutingMode::Rule,
             preferred_core: None,
             tun_mode: cfg!(target_os = "android"),
@@ -93,12 +89,63 @@ impl Default for AppSettings {
             active_node_id: None,
             auto_port_fallback: true,
             register_clash_scheme: false,
-            verbose_diagnostics: cfg!(novaproxy_debug_diagnostics),
+            verbose_diagnostics: false,
             language: "zh-CN".to_string(),
             theme: "dark".to_string(),
         }
     }
 }
 
+impl AppSettings {
+    /// Returns the effective log level passed to proxy cores and Android `hev-socks5-tunnel`.
+    /// When runtime `verbose_diagnostics` is enabled, elevates `info`/`warn`/`error` to `debug`
+    /// without mutating the user's persisted `log_level` field (preserving `trace` if explicitly set).
+    pub fn effective_log_level(&self) -> LogLevel {
+        if self.verbose_diagnostics {
+            match self.log_level {
+                LogLevel::Trace => LogLevel::Trace,
+                _ => LogLevel::Debug,
+            }
+        } else {
+            self.log_level
+        }
+    }
+
+    /// Whether runtime verbose tracing & expanded log rotation (`10 MiB x 6`) should be active.
+    pub fn should_enable_verbose_logging(&self) -> bool {
+        self.verbose_diagnostics || matches!(self.log_level, LogLevel::Debug | LogLevel::Trace)
+    }
+}
+
 /// Backward-compatible alias for `AppSettings`
 pub type Settings = AppSettings;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_verbose_diagnostics_default_and_effective_log_level() {
+        let mut settings = AppSettings::default();
+        assert!(!settings.verbose_diagnostics);
+        assert_eq!(settings.log_level, LogLevel::Info);
+        assert_eq!(settings.effective_log_level(), LogLevel::Info);
+        assert!(!settings.should_enable_verbose_logging());
+
+        // Enabling verbose diagnostics elevates effective core level to debug without overwriting log_level
+        settings.verbose_diagnostics = true;
+        assert_eq!(settings.log_level, LogLevel::Info);
+        assert_eq!(settings.effective_log_level(), LogLevel::Debug);
+        assert!(settings.should_enable_verbose_logging());
+
+        // Disabling restores the saved normal info level automatically
+        settings.verbose_diagnostics = false;
+        assert_eq!(settings.effective_log_level(), LogLevel::Info);
+        assert!(!settings.should_enable_verbose_logging());
+
+        // Explicit trace is preserved when verbose diagnostics is on
+        settings.log_level = LogLevel::Trace;
+        settings.verbose_diagnostics = true;
+        assert_eq!(settings.effective_log_level(), LogLevel::Trace);
+    }
+}

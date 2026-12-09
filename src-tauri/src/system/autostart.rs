@@ -13,32 +13,16 @@ use std::path::PathBuf;
 use std::ptr::null_mut;
 
 #[cfg(target_os = "windows")]
-const RUN_KEY_NAME: &str = if cfg!(novaproxy_debug_diagnostics) {
-    "NovaProxy-Debug"
-} else {
-    "NovaProxy"
-};
+const RUN_KEY_NAME: &str = "NovaProxy";
 
 #[cfg(target_os = "macos")]
-const MACOS_PLIST_LABEL: &str = if cfg!(novaproxy_debug_diagnostics) {
-    "com.novaproxy.app.debug"
-} else {
-    "com.novaproxy.app"
-};
+const MACOS_PLIST_LABEL: &str = "com.novaproxy.app";
 
 #[cfg(target_os = "linux")]
-const LINUX_AUTOSTART_FILENAME: &str = if cfg!(novaproxy_debug_diagnostics) {
-    "novaproxy-debug.desktop"
-} else {
-    "novaproxy.desktop"
-};
+const LINUX_AUTOSTART_FILENAME: &str = "novaproxy.desktop";
 
 #[cfg(target_os = "linux")]
-const LINUX_AUTOSTART_NAME: &str = if cfg!(novaproxy_debug_diagnostics) {
-    "NovaProxy Debug"
-} else {
-    "NovaProxy"
-};
+const LINUX_AUTOSTART_NAME: &str = "NovaProxy";
 
 #[cfg(target_os = "windows")]
 mod win32 {

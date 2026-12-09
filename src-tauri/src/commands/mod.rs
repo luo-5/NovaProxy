@@ -3,7 +3,8 @@
 
 use crate::core::{
     check_app_update as fetch_app_release_update, default_minimal_singbox_config,
-    download_wintun_dll, summarize_components_health, AppReleaseCheckResult, ComponentsHealth,
+    download_app_update_installer, download_wintun_dll, summarize_components_health,
+    AppReleaseCheckResult, AppUpdateInstallResult, AppUpdateProgress, ComponentsHealth,
     CoreBinaryStatus, CoreLifecycleState, CoreManager, CoreStartRequest, CoreStatusInfo,
     CoreUpdateCheckResult, CoreUpdateResult, CoreUpdater,
 };
@@ -37,8 +38,12 @@ use crate::system::{
 };
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, State};
+#[cfg(target_os = "android")]
+use tauri::Manager;
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_android_vpn::{AndroidVpnExt, AndroidVpnStatus};
 
 pub struct AppState {
@@ -46,6 +51,8 @@ pub struct AppState {
     pub core_manager: CoreManager,
     pub sysproxy_manager: SystemProxyManager,
     pub app_data_dir: PathBuf,
+    pub app_update_cancel: Arc<AtomicBool>,
+    pub app_update_in_progress: Arc<AtomicBool>,
 }
 
 #[tauri::command]
@@ -256,13 +263,7 @@ pub(crate) fn sync_android_vpn_after_start(
                 .to_string_lossy()
                 .to_string(),
         );
-        let effective_log_level = if cfg!(novaproxy_debug_diagnostics)
-            && !matches!(settings.log_level, LogLevel::Trace)
-        {
-            "debug".to_string()
-        } else {
-            settings.log_level.as_str().to_string()
-        };
+        let effective_log_level = settings.effective_log_level().as_str().to_string();
         vpn.start_vpn(tauri_plugin_android_vpn::StartVpnOptions {
             mixed_port: port,
             ipv6: effective_ipv6,
@@ -1098,11 +1099,7 @@ pub fn save_app_settings(
             }
         }
     }
-    set_verbose_logging(
-        cfg!(novaproxy_debug_diagnostics)
-            || settings.verbose_diagnostics
-            || matches!(settings.log_level, LogLevel::Debug | LogLevel::Trace),
-    );
+    set_verbose_logging(settings.should_enable_verbose_logging());
     state.core_manager.mark_config_dirty();
     Ok(settings)
 }
@@ -1163,11 +1160,7 @@ pub fn patch_app_settings(
             }
         }
     }
-    set_verbose_logging(
-        cfg!(novaproxy_debug_diagnostics)
-            || updated.verbose_diagnostics
-            || matches!(updated.log_level, LogLevel::Debug | LogLevel::Trace),
-    );
+    set_verbose_logging(updated.should_enable_verbose_logging());
     if affects_core_config {
         state.core_manager.mark_config_dirty();
     }
@@ -1577,6 +1570,327 @@ pub async fn check_app_update(
     fetch_app_release_update(proxy_url.as_deref())
         .await
         .map_err(|e| e.to_string())
+}
+
+struct UpdateInProgressGuard(Arc<AtomicBool>);
+
+impl Drop for UpdateInProgressGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+#[tauri::command]
+pub fn cancel_app_update_download(state: State<'_, AppState>) -> Result<(), String> {
+    state.app_update_cancel.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn download_and_install_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    use_proxy: Option<bool>,
+) -> Result<AppUpdateInstallResult, String> {
+    if state
+        .app_update_in_progress
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("An application update download is already in progress".to_string());
+    }
+    let _in_progress_guard = UpdateInProgressGuard(state.app_update_in_progress.clone());
+    state.app_update_cancel.store(false, Ordering::SeqCst);
+
+    #[cfg(target_os = "android")]
+    let updates_dir = app
+        .path()
+        .cache_dir()
+        .unwrap_or_else(|_| state.app_data_dir.clone())
+        .join("updates");
+    #[cfg(not(target_os = "android"))]
+    let updates_dir = state.app_data_dir.join("updates");
+
+    let proxy_url = resolve_updater_proxy_url(&state, use_proxy);
+    let cancel_flag = state.app_update_cancel.clone();
+    let progress_app = app.clone();
+
+    let downloaded = match download_app_update_installer(
+        &updates_dir,
+        proxy_url.as_deref(),
+        cancel_flag,
+        move |progress| {
+            let _ = progress_app.emit("app://update-progress", &progress);
+        },
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            let stage = if matches!(err, crate::core::UpdaterError::Cancelled) {
+                "cancelled"
+            } else {
+                "failed"
+            };
+            let _ = app.emit(
+                "app://update-progress",
+                AppUpdateProgress {
+                    stage: stage.to_string(),
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                    percent: None,
+                    message: Some(err.to_string()),
+                },
+            );
+            return Err(err.to_string());
+        }
+    };
+
+    let installer_path = downloaded.installer_path;
+    let installer_path_str = installer_path.to_string_lossy().to_string();
+    let sha256 = downloaded.sha256;
+
+    #[cfg(target_os = "windows")]
+    {
+        let install_dir = crate::core::resolve_current_install_dir();
+        tracing::info!(
+            installer = %installer_path.display(),
+            install_dir = ?install_dir,
+            sha256 = %sha256,
+            "Verified Windows installer; stopping core and launching interactive NSIS setup"
+        );
+
+        let _ = state.core_manager.stop().await;
+        if state.sysproxy_manager.is_active() {
+            if let Err(err) = state.sysproxy_manager.restore_original() {
+                tracing::warn!("Failed to restore system proxy before app update: {}", err);
+            }
+        }
+        state.core_manager.logs_buffer().flush_file_writer();
+        crate::release_single_instance_lock(&app);
+
+        let launched_dir = match crate::core::launch_windows_nsis_installer(
+            &installer_path,
+            install_dir.as_deref(),
+        ) {
+            Ok(dir) => dir,
+            Err(err) => {
+                crate::reacquire_single_instance_lock(&app);
+                let _ = app.emit(
+                    "app://update-progress",
+                    AppUpdateProgress {
+                        stage: "failed".to_string(),
+                        downloaded_bytes: 0,
+                        total_bytes: None,
+                        percent: None,
+                        message: Some(err.to_string()),
+                    },
+                );
+                return Err(err.to_string());
+            }
+        };
+
+        let _ = app.emit(
+            "app://update-progress",
+            AppUpdateProgress {
+                stage: "launching".to_string(),
+                downloaded_bytes: downloaded.release.asset_size.unwrap_or(0),
+                total_bytes: downloaded.release.asset_size,
+                percent: Some(100),
+                message: Some("Installer launched; closing NovaProxy for upgrade".to_string()),
+            },
+        );
+
+        let exit_app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(450)).await;
+            exit_app.exit(0);
+        });
+
+        Ok(AppUpdateInstallResult {
+            status: "installer_launched".to_string(),
+            installer_path: installer_path_str,
+            sha256,
+            target_install_dir: launched_dir,
+            will_exit: true,
+            message: "Windows installer launched with previous installation path; exiting app..."
+                .to_string(),
+        })
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        let can_install = app
+            .android_vpn()
+            .can_request_package_installs()
+            .unwrap_or(false);
+        if !can_install {
+            let res = app.android_vpn().install_apk(&installer_path_str)?;
+            let _ = app.emit(
+                "app://update-progress",
+                AppUpdateProgress {
+                    stage: "permission_required".to_string(),
+                    downloaded_bytes: downloaded.release.asset_size.unwrap_or(0),
+                    total_bytes: downloaded.release.asset_size,
+                    percent: Some(100),
+                    message: Some(res.message.clone()),
+                },
+            );
+            return Ok(AppUpdateInstallResult {
+                status: "permission_required".to_string(),
+                installer_path: installer_path_str,
+                sha256,
+                target_install_dir: None,
+                will_exit: false,
+                message: res.message,
+            });
+        }
+
+        tracing::info!(
+            installer = %installer_path.display(),
+            sha256 = %sha256,
+            "Verified Android APK; stopping VPN/core and opening Android PackageInstaller"
+        );
+        stop_android_vpn_if_active(&app);
+        let _ = state.core_manager.stop().await;
+        state.core_manager.logs_buffer().flush_file_writer();
+
+        let res = app.android_vpn().install_apk(&installer_path_str)?;
+        let stage = if res.status == "permission_required" {
+            "permission_required"
+        } else {
+            "launching"
+        };
+        let _ = app.emit(
+            "app://update-progress",
+            AppUpdateProgress {
+                stage: stage.to_string(),
+                downloaded_bytes: downloaded.release.asset_size.unwrap_or(0),
+                total_bytes: downloaded.release.asset_size,
+                percent: Some(100),
+                message: Some(res.message.clone()),
+            },
+        );
+        Ok(AppUpdateInstallResult {
+            status: if res.status == "permission_required" {
+                "permission_required".to_string()
+            } else {
+                "installer_launched".to_string()
+            },
+            installer_path: installer_path_str,
+            sha256,
+            target_install_dir: None,
+            will_exit: false,
+            message: res.message,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        tracing::info!(
+            installer = %installer_path.display(),
+            sha256 = %sha256,
+            "Verified macOS DMG; stopping core and opening disk image"
+        );
+        let _ = state.core_manager.stop().await;
+        if state.sysproxy_manager.is_active() {
+            let _ = state.sysproxy_manager.restore_original();
+        }
+        state.core_manager.logs_buffer().flush_file_writer();
+
+        std::process::Command::new("open")
+            .arg(&installer_path)
+            .spawn()
+            .map_err(|e| format!("Failed to mount macOS DMG installer: {e}"))?;
+
+        let _ = app.emit(
+            "app://update-progress",
+            AppUpdateProgress {
+                stage: "launching".to_string(),
+                downloaded_bytes: downloaded.release.asset_size.unwrap_or(0),
+                total_bytes: downloaded.release.asset_size,
+                percent: Some(100),
+                message: Some("Opened verified macOS DMG installer".to_string()),
+            },
+        );
+        Ok(AppUpdateInstallResult {
+            status: "opened_externally".to_string(),
+            installer_path: installer_path_str,
+            sha256,
+            target_install_dir: None,
+            will_exit: false,
+            message:
+                "Mounted verified macOS DMG; drag NovaProxy to Applications to finish updating."
+                    .to_string(),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let lower_name = installer_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_appimage = lower_name.ends_with(".appimage");
+        if is_appimage {
+            crate::core::process::ensure_executable(&installer_path);
+        }
+
+        let open_target = if is_appimage {
+            updates_dir.clone()
+        } else {
+            installer_path.clone()
+        };
+        let open_res = std::process::Command::new("xdg-open")
+            .arg(&open_target)
+            .spawn();
+        if open_res.is_err() && !is_appimage {
+            let _ = std::process::Command::new("xdg-open")
+                .arg(&updates_dir)
+                .spawn();
+        }
+
+        let _ = app.emit(
+            "app://update-progress",
+            AppUpdateProgress {
+                stage: "launching".to_string(),
+                downloaded_bytes: downloaded.release.asset_size.unwrap_or(0),
+                total_bytes: downloaded.release.asset_size,
+                percent: Some(100),
+                message: Some(format!("Verified package ready at {installer_path_str}")),
+            },
+        );
+        Ok(AppUpdateInstallResult {
+            status: "opened_externally".to_string(),
+            installer_path: installer_path_str.clone(),
+            sha256,
+            target_install_dir: Some(updates_dir.to_string_lossy().to_string()),
+            will_exit: false,
+            message: if is_appimage {
+                format!("Verified AppImage saved and marked executable at {installer_path_str}")
+            } else {
+                format!("Opened verified Linux package at {installer_path_str}")
+            },
+        })
+    }
+
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "linux"
+    )))]
+    {
+        Ok(AppUpdateInstallResult {
+            status: "opened_externally".to_string(),
+            installer_path: installer_path_str,
+            sha256,
+            target_install_dir: None,
+            will_exit: false,
+            message: "Verified installer downloaded.".to_string(),
+        })
+    }
 }
 
 #[tauri::command]

@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P12 全部完成 + **`v0.0.8`（全仓 56 项深度审计缺陷 Wave 1~4 全量修复、桌面端默认系统代理与 Win32 `IPv4 forwarding` 原生预检、以及 `sing-box` `cache.db` / `Mihomo` `store-selected` 节点出站漂移双保险防覆盖与启动强校准）** 已完成
+- **当前阶段**：P0 ~ P13 全部完成 + **`v0.0.9`（设置页运行时「详细日志模式」开关 + 取消独立 Debug 包 + 四平台应用内流式下载/SHA-256 校验/原路径覆盖更新 + Android 固定正式密钥签名）** 已完成
 - **当前执行模型**：Antigravity
-- **下一动作**：已全面同步至 `v0.0.8`，推送 `master` 与 Tag `v0.0.8` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台并存正式版与直装 Debug 详细日志版**
-- **版本产物**：NovaProxy v0.0.8（正式版 + 全平台并存直装 `NovaProxy-Debug` 详细日志诊断版）
+- **下一动作**：已全面同步至 `v0.0.9`，推送 `master` 与 Tag `v0.0.9` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台正式版与 `SHA256SUMS.txt`**
+- **版本产物**：NovaProxy v0.0.9（全平台正式版 + Android 固定正式签名 APK）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
@@ -183,3 +183,9 @@
   - **桌面端并存 Overlay 与运行时隔离**：新增 `src-tauri/tauri.debug.conf.json`（`productName: "NovaProxy-Debug"`、`mainBinaryName: "novaproxy-debug"`、`identifier: "com.novaproxy.app.debug"`）；在 `lib.rs`、`system/deeplink.rs`、`system/autostart.rs`、`generator/routing.rs` 中将 Debug 数据目录（`NovaProxy-Debug`）、单实例互斥锁、开机自启项、Linux `.desktop` 与 TUN 放行进程名完全与正式版隔离，并禁止 Debug 版抢占正式版 URL Scheme。
   - **Android 端并存构建**：`scripts/configure-android.mjs` 支持 `--debug-flavor`（切换 `applicationId` 至 `com.novaproxy.app.debug`、`app_name` 至 `NovaProxy Debug` 并保持 JNI `namespace` 与显式 `MainActivity` 完整不破坏），`NovaProxyVpnService.kt` 动态读取应用标签用于前台通知与 VPN 会话名。
   - **四平台 Release 工作流升级**：`.github/workflows/release.yml` 为 Windows（NSIS `.exe` + 便携 ZIP）、macOS（`.dmg` + `.app.tar.gz`）、Linux（`.deb` / `.rpm` / `.AppImage` + 便携包）与 Android（`.apk`）全部产出可与正式版并存直接安装的 `NovaProxy-Debug` 包，并加入 Linux `.deb`/`.rpm` 文件冲突扫描与 Android `aapt2` 双包名自动化校验。
+
+### 阶段 P13：运行时详细日志开关、软件内应用更新与 Android 固定签名（`v0.0.9`）- 【已完成】
+- **2026-12-10 `v0.0.9` 体验与发版流水线升级**：
+  - **运行时详细日志开关 + 取消独立 Debug 构建**：`AppSettings::effective_log_level()` 在开启 `verbose_diagnostics` 时自动将 `sing-box`、`mihomo`、`xray` 与 Android `hev-socks5-tunnel` 有效日志级别提升至 `debug`（不覆盖用户原 `log_level`，关闭即恢复 `info`），`PersistentLogWriter` 动态切换 `4 MiB × 4` ↔ `10 MiB × 6` 轮转上限；`Settings.tsx` 桌面/移动两套布局补齐拨动开关与运行中内核一键重启入口；全面清理 `tauri.debug.conf.json`、`--debug-flavor`、`novaproxy_debug_diagnostics` 残留及 `.github/workflows/release.yml` 中的独立 `NovaProxy-Debug` 构建任务。
+  - **跨平台软件内应用更新**：扩展 `AppReleaseCheckResult`、`AppUpdateProgress`、`AppUpdateInstallResult` 与流式下载取消/缓存复用机制，强制校验官方 `SHA256SUMS.txt` 与各平台安装包魔数（Fail-Closed）；Windows 优雅停核还原系统代理并释放单实例锁后，通过 Win32 `raw_arg` 传入末尾不加引号的 `/D=<原安装目录>` 交互式拉起 NSIS 安装向导；Android 补齐 `REQUEST_INSTALL_PACKAGES`、`FileProvider`（`novaproxy_file_paths.xml`）及 `AndroidVpnPlugin.installApk`（含 Android 8+ 未知应用授权跳转与免重下续装）；macOS/Linux 自动校验并打开 `.dmg`/`.deb`/`.rpm`/`.AppImage`；仪表盘横幅与设置页「关于与软件更新」接入统一进度条、失败重试与浏览器兜底链接。
+  - **Android 正式版固定签名**：在 `scripts/configure-android.mjs` 与 `.github/workflows/release.yml` 接入 GitHub Secrets（`ANDROID_KEYSTORE_BASE64` 等 4 项），正式生成 RSA-4096 固定签名证书并完成 Gradle `universalRelease` 签名验证，自 `v0.0.9` 起永久支持 Android 应用内无缝覆盖升级。

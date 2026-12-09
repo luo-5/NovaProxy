@@ -2,10 +2,14 @@ package com.novaproxy.androidvpn
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.net.VpnService
+import android.os.Build
+import android.provider.Settings
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -14,6 +18,7 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 @InvokeArg
@@ -24,6 +29,11 @@ class StartVpnArgs {
     var dnsServer: String? = null
     var logFile: String? = null
     var logLevel: String? = null
+}
+
+@InvokeArg
+class InstallApkArgs {
+    var path: String = ""
 }
 
 @TauriPlugin
@@ -170,6 +180,75 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             put("path", activity.applicationInfo.nativeLibraryDir)
         }
         invoke.resolve(obj)
+    }
+
+    @Command
+    fun canRequestPackageInstalls(invoke: Invoke) {
+        val allowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            activity.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+        invoke.resolve(JSObject().put("allowed", allowed))
+    }
+
+    @Command
+    fun installApk(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(InstallApkArgs::class.java)
+            val rawPath = args.path.trim()
+            if (rawPath.isEmpty()) {
+                invoke.reject("APK file path is required")
+                return
+            }
+            val apkFile = File(rawPath)
+            if (!apkFile.isFile || !apkFile.canRead()) {
+                invoke.reject("APK file not found or unreadable: $rawPath")
+                return
+            }
+            if (!apkFile.name.lowercase().endsWith(".apk")) {
+                invoke.reject("File is not an Android APK: ${apkFile.name}")
+                return
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !activity.packageManager.canRequestPackageInstalls()
+            ) {
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${activity.packageName}")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(settingsIntent)
+                val obj = JSObject().apply {
+                    put("status", "permission_required")
+                    put(
+                        "message",
+                        "Please allow 'Install unknown apps' for NovaProxy in system settings, then return and tap Update again."
+                    )
+                }
+                invoke.resolve(obj)
+                return
+            }
+
+            val authority = "${activity.packageName}.fileprovider"
+            val apkUri = FileProvider.getUriForFile(activity, authority, apkFile)
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activity.startActivity(installIntent)
+
+            val obj = JSObject().apply {
+                put("status", "launched")
+                put("message", "Android system package installer opened.")
+            }
+            invoke.resolve(obj)
+        } catch (ex: Exception) {
+            invoke.reject("Failed to launch Android APK installer: ${ex.message}")
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

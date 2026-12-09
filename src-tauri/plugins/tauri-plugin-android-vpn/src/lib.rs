@@ -45,6 +45,20 @@ struct NativeLibDirResponse {
     path: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidInstallApkResult {
+    pub status: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+struct CanInstallPackagesResponse {
+    allowed: bool,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -149,6 +163,35 @@ impl<R: Runtime> AndroidVpn<R> {
             Ok(Vec::new())
         }
     }
+
+    pub fn can_request_package_installs(&self) -> Result<bool, String> {
+        #[cfg(target_os = "android")]
+        {
+            let res: CanInstallPackagesResponse = self
+                .handle
+                .run_mobile_plugin("canRequestPackageInstalls", serde_json::json!({}))
+                .map_err(|e| e.to_string())?;
+            Ok(res.allowed)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Ok(false)
+        }
+    }
+
+    pub fn install_apk(&self, path: &str) -> Result<AndroidInstallApkResult, String> {
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin("installApk", serde_json::json!({ "path": path }))
+                .map_err(|e| e.to_string())
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = path;
+            Err("APK installation is only available on Android".to_string())
+        }
+    }
 }
 
 pub trait AndroidVpnExt<R: Runtime> {
@@ -186,6 +229,19 @@ fn get_native_lib_dir<R: Runtime>(app: AppHandle<R>) -> Result<Option<String>, S
     app.android_vpn().get_native_lib_dir()
 }
 
+#[tauri::command]
+fn can_request_package_installs<R: Runtime>(app: AppHandle<R>) -> Result<bool, String> {
+    app.android_vpn().can_request_package_installs()
+}
+
+#[tauri::command]
+fn install_apk<R: Runtime>(
+    app: AppHandle<R>,
+    path: String,
+) -> Result<AndroidInstallApkResult, String> {
+    app.android_vpn().install_apk(&path)
+}
+
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("android-vpn")
         .invoke_handler(tauri::generate_handler![
@@ -194,6 +250,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             stop_vpn,
             get_vpn_status,
             get_native_lib_dir,
+            can_request_package_installs,
+            install_apk,
         ])
         .setup(|app, api| {
             #[cfg(target_os = "android")]

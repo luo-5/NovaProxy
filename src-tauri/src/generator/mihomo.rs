@@ -109,7 +109,7 @@ pub fn generate_mihomo_config_with_resolved_ips(
             crate::model::settings::RoutingMode::Rule => "rule",
         }
     ));
-    let mihomo_log_level = match settings.log_level {
+    let mihomo_log_level = match settings.effective_log_level() {
         crate::model::settings::LogLevel::Trace | crate::model::settings::LogLevel::Debug => {
             "debug"
         }

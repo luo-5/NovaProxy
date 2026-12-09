@@ -1,6 +1,6 @@
 [package]
 name = "novaproxy"
-version = "0.0.8"
+version = "0.0.9"
 description = "High-performance cross-platform multi-core VPN client"
 authors = ["NovaProxy Team"]
 license = "MIT"
@@ -9,9 +9,6 @@ edition = "2021"
 [lib]
 name = "novaproxy_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
-
-[features]
-debug-diagnostics = []
 
 [[bin]]
 name = "novaproxy"

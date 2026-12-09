@@ -8,4 +8,6 @@ permissions = [
     "allow-stop-vpn",
     "allow-get-vpn-status",
     "allow-get-native-lib-dir",
+    "allow-can-request-package-installs",
+    "allow-install-apk",
 ]
