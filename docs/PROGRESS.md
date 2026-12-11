@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P13 全部完成 + **`v0.0.9`（设置页运行时「详细日志模式」开关 + 取消独立 Debug 包 + 四平台应用内流式下载/SHA-256 校验/原路径覆盖更新 + Android 固定正式密钥签名）** 已完成
+- **当前阶段**：P0 ~ P14 全部完成 + **`v0.0.10`（Android VPN 生命周期与主线程 ANR 根治、原生剪贴板一键导入与离线 ZXing 摄像头扫码/相册识码）** 已完成
 - **当前执行模型**：Antigravity
-- **下一动作**：已全面同步至 `v0.0.9`，推送 `master` 与 Tag `v0.0.9` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台正式版与 `SHA256SUMS.txt`**
-- **版本产物**：NovaProxy v0.0.9（全平台正式版 + Android 固定正式签名 APK）
+- **下一动作**：已全面同步至 `v0.0.10`，推送 `master` 与 Tag `v0.0.10` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台正式版与 `SHA256SUMS.txt`**
+- **版本产物**：NovaProxy v0.0.10（全平台正式版 + Android 固定正式签名 APK）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
@@ -189,3 +189,9 @@
   - **运行时详细日志开关 + 取消独立 Debug 构建**：`AppSettings::effective_log_level()` 在开启 `verbose_diagnostics` 时自动将 `sing-box`、`mihomo`、`xray` 与 Android `hev-socks5-tunnel` 有效日志级别提升至 `debug`（不覆盖用户原 `log_level`，关闭即恢复 `info`），`PersistentLogWriter` 动态切换 `4 MiB × 4` ↔ `10 MiB × 6` 轮转上限；`Settings.tsx` 桌面/移动两套布局补齐拨动开关与运行中内核一键重启入口；全面清理 `tauri.debug.conf.json`、`--debug-flavor`、`novaproxy_debug_diagnostics` 残留及 `.github/workflows/release.yml` 中的独立 `NovaProxy-Debug` 构建任务。
   - **跨平台软件内应用更新**：扩展 `AppReleaseCheckResult`、`AppUpdateProgress`、`AppUpdateInstallResult` 与流式下载取消/缓存复用机制，强制校验官方 `SHA256SUMS.txt` 与各平台安装包魔数（Fail-Closed）；Windows 优雅停核还原系统代理并释放单实例锁后，通过 Win32 `raw_arg` 传入末尾不加引号的 `/D=<原安装目录>` 交互式拉起 NSIS 安装向导；Android 补齐 `REQUEST_INSTALL_PACKAGES`、`FileProvider`（`novaproxy_file_paths.xml`）及 `AndroidVpnPlugin.installApk`（含 Android 8+ 未知应用授权跳转与免重下续装）；macOS/Linux 自动校验并打开 `.dmg`/`.deb`/`.rpm`/`.AppImage`；仪表盘横幅与设置页「关于与软件更新」接入统一进度条、失败重试与浏览器兜底链接。
   - **Android 正式版固定签名**：在 `scripts/configure-android.mjs` 与 `.github/workflows/release.yml` 接入 GitHub Secrets（`ANDROID_KEYSTORE_BASE64` 等 4 项），正式生成 RSA-4096 固定签名证书并完成 Gradle `universalRelease` 签名验证，自 `v0.0.9` 起永久支持 Android 应用内无缝覆盖升级。
+
+### 阶段 P14：Android VPN 稳定化、原生剪贴板与离线二维码导入（`v0.0.10`）- 【已完成】
+- **2026-12-11 `v0.0.10` 移动端稳定性与导入体验修复**：
+  - **Android VPN 生命周期与主线程 ANR 根治**：反汇编确认 `TProxyService.TProxyStartService` 为非阻塞异步创建原生 pthread；重构 `NovaProxyVpnService.kt` 与 `AndroidVpnPlugin.kt`，引入全局单线程串行执行器 `vpnExecutor`、启动返回值校验 + `150ms` 健康复检 + `500ms` 守护看门狗，并将 `TProxyStopService()`（含 `pthread_join`）与 `tunInterface.close()` 严格顺序化且全部移出主线程，彻底消除启动 56ms 自杀、`onDestroy` 主线程 ANR 及 43% CPU 空转；同时在 `build.rs` 与 `default.toml` 补齐 `register_listener` / `remove_listener` 权限声明。
+  - **Android 原生剪贴板读写与智能导入**：在 `AndroidVpnPlugin.kt` 新增 `readClipboardText` / `writeClipboardText` 原生通道并封装跨端 `src/lib/clipboard.ts`，解决 Android System WebView 拦截 `navigator.clipboard` 导致的剪贴板导入失败；新增 `src/lib/importPayload.ts`（含 Vitest 单测）统一支持 `novaproxy://` / `clash://` 深链、单行 `http(s)://` 订阅地址与分享链接/YAML/JSON 配置一键导入。
+  - **移动端离线二维码导入（摄像头扫码 + 相册识码）**：引入离线 ZXing（`zxing-android-embedded` + `zxing/core`）与竖屏 `NovaQrCaptureActivity`，实现相机权限自动申请扫码（`scanQrCode`）与相册选图采样解码（`pickAndDecodeQrImage`）；补齐「订阅管理」2×2 快捷导入栏、「节点列表」快速导入弹窗与双语文案，并在小米 Redmi K70（Android 16）正式签名 Release APK 上完成真机端到端实测验收。

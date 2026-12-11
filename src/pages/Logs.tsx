@@ -52,6 +52,7 @@ import {
 } from "../lib/ipc";
 import { formatBytes } from "../lib/utils";
 import { useAppStore } from "../stores/appStore";
+import { writeClipboardText } from "../lib/clipboard";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { MobileSheet } from "../components/MobileSheet";
 import { usePageVisibility } from "../hooks/usePageVisibility";
@@ -534,8 +535,7 @@ export const Logs: React.FC = () => {
       viewMode === "files"
         ? diskFileContent
         : filteredLogs.map(formatLogLine).join("\n");
-    navigator.clipboard
-      .writeText(text)
+    writeClipboardText(text)
       .then(() => {
         setCopied(true);
         setTimeout(() => setCopied(false), 2000);
@@ -546,8 +546,7 @@ export const Logs: React.FC = () => {
   const handleCopySingleLog = (entry: CoreLogEntry) => {
     const selection = window.getSelection()?.toString();
     if (selection) return;
-    void navigator.clipboard
-      .writeText(formatLogLine(entry))
+    void writeClipboardText(formatLogLine(entry))
       .then(() => {
         showToast(t("logs.tapLineCopied"));
       })
@@ -1065,8 +1064,7 @@ export const Logs: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              void navigator.clipboard
-                .writeText(effectiveConfigText)
+              void writeClipboardText(effectiveConfigText)
                 .then(() => showToast(t("common.copied")))
                 .catch((err) => showToast(String(err)));
             }}

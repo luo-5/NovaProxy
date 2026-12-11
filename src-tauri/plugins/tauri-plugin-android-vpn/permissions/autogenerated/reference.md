@@ -11,6 +11,12 @@ Default permissions for NovaProxy Android VPN bridge
 - `allow-get-native-lib-dir`
 - `allow-can-request-package-installs`
 - `allow-install-apk`
+- `allow-read-clipboard-text`
+- `allow-write-clipboard-text`
+- `allow-scan-qr-code`
+- `allow-pick-and-decode-qr-image`
+- `allow-register-listener`
+- `allow-remove-listener`
 
 ## Permission Table
 
@@ -128,6 +134,32 @@ Denies the install_apk command without any pre-configured scope.
 <tr>
 <td>
 
+`android-vpn:allow-pick-and-decode-qr-image`
+
+</td>
+<td>
+
+Enables the pick_and_decode_qr_image command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:deny-pick-and-decode-qr-image`
+
+</td>
+<td>
+
+Denies the pick_and_decode_qr_image command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `android-vpn:allow-prepare-vpn`
 
 </td>
@@ -147,6 +179,110 @@ Enables the prepare_vpn command without any pre-configured scope.
 <td>
 
 Denies the prepare_vpn command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:allow-read-clipboard-text`
+
+</td>
+<td>
+
+Enables the read_clipboard_text command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:deny-read-clipboard-text`
+
+</td>
+<td>
+
+Denies the read_clipboard_text command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:allow-register-listener`
+
+</td>
+<td>
+
+Enables the register_listener command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:deny-register-listener`
+
+</td>
+<td>
+
+Denies the register_listener command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:allow-remove-listener`
+
+</td>
+<td>
+
+Enables the remove_listener command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:deny-remove-listener`
+
+</td>
+<td>
+
+Denies the remove_listener command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:allow-scan-qr-code`
+
+</td>
+<td>
+
+Enables the scan_qr_code command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:deny-scan-qr-code`
+
+</td>
+<td>
+
+Denies the scan_qr_code command without any pre-configured scope.
 
 </td>
 </tr>
@@ -199,6 +335,32 @@ Enables the stop_vpn command without any pre-configured scope.
 <td>
 
 Denies the stop_vpn command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:allow-write-clipboard-text`
+
+</td>
+<td>
+
+Enables the write_clipboard_text command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:deny-write-clipboard-text`
+
+</td>
+<td>
+
+Denies the write_clipboard_text command without any pre-configured scope.
 
 </td>
 </tr>

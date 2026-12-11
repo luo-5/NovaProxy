@@ -19,6 +19,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { useAppStore } from "../stores/appStore";
+import { writeClipboardText } from "../lib/clipboard";
 import { AppUpdatePanel } from "../components/AppUpdatePanel";
 import {
   deriveVerboseDiagnosticsUiSummary,
@@ -69,7 +70,7 @@ export const Settings: React.FC = () => {
     setAppUpdateInfo,
   } = useAppStore();
 
-  const [version, setVersion] = useState<string>("0.0.9");
+  const [version, setVersion] = useState<string>("0.0.10");
   const [autostart, setAutostart] = useState<boolean>(false);
   const [isElevated, setIsElevated] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -117,7 +118,7 @@ export const Settings: React.FC = () => {
   useEffect(() => {
     getAppVersion()
       .then((ver) => setVersion(ver))
-      .catch(() => setVersion("0.0.9"));
+      .catch(() => setVersion("0.0.10"));
 
     getAutostartStatus()
       .then(setAutostart)
@@ -322,7 +323,7 @@ export const Settings: React.FC = () => {
     try {
       const report = await exportDiagnosticsReport();
       const jsonStr = JSON.stringify(report, null, 2);
-      await navigator.clipboard.writeText(jsonStr);
+      await writeClipboardText(jsonStr);
       showToast(t("settings.diagnosticsCopied", "Sanitized diagnostics report copied to clipboard."));
     } catch (e) {
       showToast(`Error: ${String(e)}`);

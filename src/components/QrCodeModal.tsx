@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Copy, Check, QrCode } from "lucide-react";
 import { encodeNodeQr, exportNodeLink, type ProxyNode } from "../lib/ipc";
+import { writeClipboardText } from "../lib/clipboard";
 import { MobileSheet } from "./MobileSheet";
 
 interface QrCodeModalProps {
@@ -46,8 +47,7 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
 
   const handleCopy = () => {
     if (!shareLink) return;
-    navigator.clipboard
-      .writeText(shareLink)
+    writeClipboardText(shareLink)
       .then(() => {
         setCopyError(false);
         setCopied(true);

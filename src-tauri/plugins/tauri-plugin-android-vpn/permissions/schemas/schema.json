@@ -343,6 +343,18 @@
           "markdownDescription": "Denies the install_apk command without any pre-configured scope."
         },
         {
+          "description": "Enables the pick_and_decode_qr_image command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-pick-and-decode-qr-image",
+          "markdownDescription": "Enables the pick_and_decode_qr_image command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the pick_and_decode_qr_image command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-pick-and-decode-qr-image",
+          "markdownDescription": "Denies the pick_and_decode_qr_image command without any pre-configured scope."
+        },
+        {
           "description": "Enables the prepare_vpn command without any pre-configured scope.",
           "type": "string",
           "const": "allow-prepare-vpn",
@@ -353,6 +365,54 @@
           "type": "string",
           "const": "deny-prepare-vpn",
           "markdownDescription": "Denies the prepare_vpn command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the read_clipboard_text command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-read-clipboard-text",
+          "markdownDescription": "Enables the read_clipboard_text command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the read_clipboard_text command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-read-clipboard-text",
+          "markdownDescription": "Denies the read_clipboard_text command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the register_listener command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-register-listener",
+          "markdownDescription": "Enables the register_listener command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the register_listener command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-register-listener",
+          "markdownDescription": "Denies the register_listener command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the remove_listener command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-remove-listener",
+          "markdownDescription": "Enables the remove_listener command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the remove_listener command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-remove-listener",
+          "markdownDescription": "Denies the remove_listener command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the scan_qr_code command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-scan-qr-code",
+          "markdownDescription": "Enables the scan_qr_code command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the scan_qr_code command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-scan-qr-code",
+          "markdownDescription": "Denies the scan_qr_code command without any pre-configured scope."
         },
         {
           "description": "Enables the start_vpn command without any pre-configured scope.",
@@ -379,10 +439,22 @@
           "markdownDescription": "Denies the stop_vpn command without any pre-configured scope."
         },
         {
-          "description": "Default permissions for NovaProxy Android VPN bridge\n#### This default permission set includes:\n\n- `allow-prepare-vpn`\n- `allow-start-vpn`\n- `allow-stop-vpn`\n- `allow-get-vpn-status`\n- `allow-get-native-lib-dir`\n- `allow-can-request-package-installs`\n- `allow-install-apk`",
+          "description": "Enables the write_clipboard_text command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-write-clipboard-text",
+          "markdownDescription": "Enables the write_clipboard_text command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the write_clipboard_text command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-write-clipboard-text",
+          "markdownDescription": "Denies the write_clipboard_text command without any pre-configured scope."
+        },
+        {
+          "description": "Default permissions for NovaProxy Android VPN bridge\n#### This default permission set includes:\n\n- `allow-prepare-vpn`\n- `allow-start-vpn`\n- `allow-stop-vpn`\n- `allow-get-vpn-status`\n- `allow-get-native-lib-dir`\n- `allow-can-request-package-installs`\n- `allow-install-apk`\n- `allow-read-clipboard-text`\n- `allow-write-clipboard-text`\n- `allow-scan-qr-code`\n- `allow-pick-and-decode-qr-image`\n- `allow-register-listener`\n- `allow-remove-listener`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Default permissions for NovaProxy Android VPN bridge\n#### This default permission set includes:\n\n- `allow-prepare-vpn`\n- `allow-start-vpn`\n- `allow-stop-vpn`\n- `allow-get-vpn-status`\n- `allow-get-native-lib-dir`\n- `allow-can-request-package-installs`\n- `allow-install-apk`"
+          "markdownDescription": "Default permissions for NovaProxy Android VPN bridge\n#### This default permission set includes:\n\n- `allow-prepare-vpn`\n- `allow-start-vpn`\n- `allow-stop-vpn`\n- `allow-get-vpn-status`\n- `allow-get-native-lib-dir`\n- `allow-can-request-package-installs`\n- `allow-install-apk`\n- `allow-read-clipboard-text`\n- `allow-write-clipboard-text`\n- `allow-scan-qr-code`\n- `allow-pick-and-decode-qr-image`\n- `allow-register-listener`\n- `allow-remove-listener`"
         }
       ]
     }

@@ -19,8 +19,11 @@ import {
   MoreVertical,
   ArrowUpDown,
   X,
+  Image as ImageIcon,
 } from "lucide-react";
 import { useAppStore } from "../stores/appStore";
+import { readClipboardText, writeClipboardText } from "../lib/clipboard";
+import { importSmartPayload } from "../lib/importPayload";
 import {
   listNodes,
   listSubscriptions,
@@ -31,7 +34,8 @@ import {
   testAllNodesLatency,
   exportNodeLink,
   importConfigContent,
-  importClipboardNodes,
+  scanMobileQr,
+  pickMobileQrImage,
   type LatencyTestMode,
   type NodeGroup,
   type ProxyNode,
@@ -184,18 +188,73 @@ export const Proxies: React.FC = () => {
   const handleImportClipboard = async () => {
     setIsQuickImportOpen(false);
     try {
-      const text = await navigator.clipboard.readText();
+      const text = await readClipboardText();
       if (!text.trim()) {
         showToast(t("common.clipboardEmpty"));
         return;
       }
-      const report = await importClipboardNodes(text);
+      const outcome = await importSmartPayload(text);
       window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
       window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       await fetchAll();
-      showToast(t("subscriptions.importSuccess", { count: report.nodes.length }));
+      showToast(
+        outcome.kind === "subscription"
+          ? t("subscriptions.subImportedCount", {
+              name: outcome.subscriptionName ?? "Subscription",
+              count: outcome.count,
+            })
+          : t("subscriptions.importSuccess", { count: outcome.count })
+      );
     } catch (err) {
       showToast(t("subscriptions.importFailed", { err: String(err) }));
+    }
+  };
+
+  const handleScanMobileQr = async () => {
+    setIsQuickImportOpen(false);
+    try {
+      const res = await scanMobileQr();
+      if (res.cancelled || !res.content.trim()) {
+        return;
+      }
+      const outcome = await importSmartPayload(res.content);
+      window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
+      window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
+      await fetchAll();
+      showToast(
+        outcome.kind === "subscription"
+          ? t("subscriptions.subImportedCount", {
+              name: outcome.subscriptionName ?? "Subscription",
+              count: outcome.count,
+            })
+          : t("subscriptions.importSuccess", { count: outcome.count })
+      );
+    } catch (err) {
+      showToast(t("subscriptions.scanFailed", { err: String(err) }));
+    }
+  };
+
+  const handlePickMobileQrImage = async () => {
+    setIsQuickImportOpen(false);
+    try {
+      const res = await pickMobileQrImage();
+      if (res.cancelled || !res.content.trim()) {
+        return;
+      }
+      const outcome = await importSmartPayload(res.content);
+      window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
+      window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
+      await fetchAll();
+      showToast(
+        outcome.kind === "subscription"
+          ? t("subscriptions.subImportedCount", {
+              name: outcome.subscriptionName ?? "Subscription",
+              count: outcome.count,
+            })
+          : t("subscriptions.importSuccess", { count: outcome.count })
+      );
+    } catch (err) {
+      showToast(t("subscriptions.scanFailed", { err: String(err) }));
     }
   };
 
@@ -293,7 +352,7 @@ export const Proxies: React.FC = () => {
   const copyShareLink = async (node: ProxyNode) => {
     try {
       const link = await exportNodeLink(node);
-      await navigator.clipboard.writeText(link);
+      await writeClipboardText(link);
       showToast(t("common.copied"));
     } catch (err) {
       showToast(String(err));
@@ -1274,6 +1333,42 @@ export const Proxies: React.FC = () => {
               </span>
               <span className="block text-[11px] text-muted-foreground truncate">
                 {t("proxies.importFromClipboardDesc")}
+              </span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleScanMobileQr}
+            className="w-full min-h-[52px] px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-left hover:bg-secondary/70 active:bg-secondary transition-colors"
+          >
+            <span className="w-9 h-9 rounded-xl bg-sky-500/10 text-sky-500 flex items-center justify-center shrink-0">
+              <QrCode className="w-4 h-4" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-semibold text-foreground">
+                {t("proxies.scanQrImport")}
+              </span>
+              <span className="block text-[11px] text-muted-foreground truncate">
+                {t("proxies.scanQrImportDesc")}
+              </span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePickMobileQrImage}
+            className="w-full min-h-[52px] px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-left hover:bg-secondary/70 active:bg-secondary transition-colors"
+          >
+            <span className="w-9 h-9 rounded-xl bg-violet-500/10 text-violet-500 flex items-center justify-center shrink-0">
+              <ImageIcon className="w-4 h-4" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-semibold text-foreground">
+                {t("proxies.pickQrImageImport")}
+              </span>
+              <span className="block text-[11px] text-muted-foreground truncate">
+                {t("proxies.pickQrImageImportDesc")}
               </span>
             </span>
           </button>

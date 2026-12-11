@@ -6,6 +6,12 @@ const COMMANDS: &[&str] = &[
     "get_native_lib_dir",
     "can_request_package_installs",
     "install_apk",
+    "read_clipboard_text",
+    "write_clipboard_text",
+    "scan_qr_code",
+    "pick_and_decode_qr_image",
+    "register_listener",
+    "remove_listener",
 ];
 
 fn main() {

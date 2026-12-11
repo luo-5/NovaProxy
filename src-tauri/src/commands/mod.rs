@@ -44,7 +44,7 @@ use std::time::Duration;
 #[cfg(target_os = "android")]
 use tauri::Manager;
 use tauri::{AppHandle, Emitter, State};
-use tauri_plugin_android_vpn::{AndroidVpnExt, AndroidVpnStatus};
+use tauri_plugin_android_vpn::{AndroidQrScanResult, AndroidVpnExt, AndroidVpnStatus};
 
 pub struct AppState {
     pub db: Database,
@@ -769,6 +769,26 @@ pub fn decode_qr_image_base64(image_base64: String) -> Result<Vec<String>, Strin
 #[tauri::command]
 pub fn scan_screen_qr() -> Result<Vec<String>, String> {
     decode_qr_from_screen().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn read_clipboard_text(app: AppHandle) -> Result<String, String> {
+    app.android_vpn().read_clipboard_text()
+}
+
+#[tauri::command]
+pub fn write_clipboard_text(app: AppHandle, text: String) -> Result<(), String> {
+    app.android_vpn().write_clipboard_text(&text)
+}
+
+#[tauri::command]
+pub fn scan_mobile_qr(app: AppHandle) -> Result<AndroidQrScanResult, String> {
+    app.android_vpn().scan_qr_code()
+}
+
+#[tauri::command]
+pub fn pick_mobile_qr_image(app: AppHandle) -> Result<AndroidQrScanResult, String> {
+    app.android_vpn().pick_and_decode_qr_image()
 }
 
 // ==================== Phase P3: Routing, DNS & Config Generation ====================

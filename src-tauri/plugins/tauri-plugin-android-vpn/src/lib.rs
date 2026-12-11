@@ -52,6 +52,21 @@ pub struct AndroidInstallApkResult {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidQrScanResult {
+    pub content: String,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+struct ClipboardTextResponse {
+    #[serde(default)]
+    text: String,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -192,6 +207,63 @@ impl<R: Runtime> AndroidVpn<R> {
             Err("APK installation is only available on Android".to_string())
         }
     }
+
+    pub fn read_clipboard_text(&self) -> Result<String, String> {
+        #[cfg(target_os = "android")]
+        {
+            let res: ClipboardTextResponse = self
+                .handle
+                .run_mobile_plugin("readClipboardText", serde_json::json!({}))
+                .map_err(|e| e.to_string())?;
+            Ok(res.text)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Err("native_clipboard_unsupported".to_string())
+        }
+    }
+
+    pub fn write_clipboard_text(&self, text: &str) -> Result<(), String> {
+        #[cfg(target_os = "android")]
+        {
+            let _: serde_json::Value = self
+                .handle
+                .run_mobile_plugin("writeClipboardText", serde_json::json!({ "text": text }))
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = text;
+            Err("native_clipboard_unsupported".to_string())
+        }
+    }
+
+    pub fn scan_qr_code(&self) -> Result<AndroidQrScanResult, String> {
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin("scanQrCode", serde_json::json!({}))
+                .map_err(|e| e.to_string())
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Err("Mobile QR scanner is only available on Android".to_string())
+        }
+    }
+
+    pub fn pick_and_decode_qr_image(&self) -> Result<AndroidQrScanResult, String> {
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin("pickAndDecodeQrImage", serde_json::json!({}))
+                .map_err(|e| e.to_string())
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Err("Mobile QR image picker is only available on Android".to_string())
+        }
+    }
 }
 
 pub trait AndroidVpnExt<R: Runtime> {
@@ -242,6 +314,26 @@ fn install_apk<R: Runtime>(
     app.android_vpn().install_apk(&path)
 }
 
+#[tauri::command]
+fn read_clipboard_text<R: Runtime>(app: AppHandle<R>) -> Result<String, String> {
+    app.android_vpn().read_clipboard_text()
+}
+
+#[tauri::command]
+fn write_clipboard_text<R: Runtime>(app: AppHandle<R>, text: String) -> Result<(), String> {
+    app.android_vpn().write_clipboard_text(&text)
+}
+
+#[tauri::command]
+fn scan_qr_code<R: Runtime>(app: AppHandle<R>) -> Result<AndroidQrScanResult, String> {
+    app.android_vpn().scan_qr_code()
+}
+
+#[tauri::command]
+fn pick_and_decode_qr_image<R: Runtime>(app: AppHandle<R>) -> Result<AndroidQrScanResult, String> {
+    app.android_vpn().pick_and_decode_qr_image()
+}
+
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("android-vpn")
         .invoke_handler(tauri::generate_handler![
@@ -252,6 +344,10 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             get_native_lib_dir,
             can_request_package_installs,
             install_apk,
+            read_clipboard_text,
+            write_clipboard_text,
+            scan_qr_code,
+            pick_and_decode_qr_image,
         ])
         .setup(|app, api| {
             #[cfg(target_os = "android")]

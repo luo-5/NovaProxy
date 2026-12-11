@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-scan-qr-code"
+description = "Enables the scan_qr_code command without any pre-configured scope."
+commands.allow = ["scan_qr_code"]
+
+[[permission]]
+identifier = "deny-scan-qr-code"
+description = "Denies the scan_qr_code command without any pre-configured scope."
+commands.deny = ["scan_qr_code"]

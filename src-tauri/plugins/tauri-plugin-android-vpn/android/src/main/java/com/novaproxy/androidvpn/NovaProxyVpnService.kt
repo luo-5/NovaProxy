@@ -9,10 +9,13 @@ import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.util.Log
 import hev.htproxy.TProxyService
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class NovaProxyVpnService : VpnService() {
@@ -53,6 +56,15 @@ class NovaProxyVpnService : VpnService() {
         @Volatile
         private var startResultError: String? = null
 
+        // Single-threaded serial executor for all native TProxyService & TUN fd lifecycle operations.
+        // Prevents main-thread ANR (pthread_join in TProxyStopService) and guarantees strict ordering
+        // across overlapping Service restarts or onDestroy/onStartCommand transitions.
+        private val vpnExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "novaproxy-vpn-io").apply {
+                isDaemon = true
+            }
+        }
+
         fun prepareStartLatch(): CountDownLatch {
             startResultError = null
             val latch = CountDownLatch(1)
@@ -68,12 +80,21 @@ class NovaProxyVpnService : VpnService() {
         }
 
         /**
-         * Stops the active VpnService instance directly without calling `Context.startService`,
-         * preventing `IllegalStateException` / `BackgroundServiceStartNotAllowedException` on Android 8+.
+         * Stops the active VpnService instance on the dedicated VPN executor and awaits completion
+         * (must be called from a background thread, never the main UI thread).
          */
-        fun stopActiveInstance(): Boolean {
+        fun stopActiveInstanceAndAwait(timeoutMs: Long = 3500L): Boolean {
             val inst = activeInstance ?: return false
-            inst.stopTunnel()
+            inst.stopRequested = true
+            isRunningFlag.set(false)
+            val future = vpnExecutor.submit {
+                inst.stopTunnelInternal()
+            }
+            try {
+                future.get(timeoutMs, TimeUnit.MILLISECONDS)
+            } catch (ex: Exception) {
+                Log.w(TAG, "Timed out or interrupted waiting for VPN tunnel stop: ${ex.message}")
+            }
             inst.stopSelf()
             return true
         }
@@ -95,19 +116,23 @@ class NovaProxyVpnService : VpnService() {
         }
     }
 
-    private val tunnelLock = Any()
+    private val stateLock = Any()
     @Volatile
     private var stopRequested = false
     private var tunInterface: ParcelFileDescriptor? = null
-    private var tunnelThread: Thread? = null
+    private var nativeStarted = false
+    private var startedAtElapsedMs = 0L
+    private var activeSessionId = 0L
+    private var watchdogThread: Thread? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         activeInstance = this
         // Never restart with a null intent after LMK kills the app + libsingbox.so,
         // otherwise a zombie TUN interface blackholes device-wide traffic.
         if (intent == null || intent.action != ACTION_START) {
-            stopTunnel()
-            stopSelf()
+            stopRequested = true
+            isRunningFlag.set(false)
+            stopTunnelAsync { stopSelf() }
             return START_NOT_STICKY
         }
 
@@ -119,8 +144,11 @@ class NovaProxyVpnService : VpnService() {
             ?: File(filesDir, "logs/hev-tunnel.log").absolutePath
         val logLevel = normalizeLogLevel(intent.getStringExtra(EXTRA_LOG_LEVEL))
 
+        // Must promote foreground on main thread promptly (<5s Android 8+ requirement)
         promoteForeground(mixedPort)
-        startTunnel(mixedPort, ipv6, mtu, dnsServer, logFile, logLevel)
+        vpnExecutor.execute {
+            startTunnelOnExecutor(mixedPort, ipv6, mtu, dnsServer, logFile, logLevel)
+        }
         return START_NOT_STICKY
     }
 
@@ -199,7 +227,7 @@ class NovaProxyVpnService : VpnService() {
         }
     }
 
-    private fun startTunnel(
+    private fun startTunnelOnExecutor(
         mixedPort: Int,
         ipv6: Boolean,
         mtu: Int,
@@ -207,161 +235,248 @@ class NovaProxyVpnService : VpnService() {
         logFilePath: String,
         logLevel: String
     ) {
-        synchronized(tunnelLock) {
-            stopTunnelLocked()
-            stopRequested = false
+        // Ensure any previous native tunnel and TUN fd are cleanly torn down first.
+        stopTunnelInternal()
+        stopRequested = false
+
+        try {
+            val appLabel = resolveAppLabel()
+            val builder = Builder()
+                .setSession(appLabel)
+                .setMtu(mtu)
+                .addAddress("172.19.0.1", 30)
+                .addRoute("0.0.0.0", 0)
+                .addDnsServer(dnsServer)
+
+            if (ipv6) {
+                builder.addAddress("fdfe:dcba:9876::1", 126)
+                builder.addRoute("::", 0)
+            }
 
             try {
-                val appLabel = resolveAppLabel()
-                val builder = Builder()
-                    .setSession(appLabel)
-                    .setMtu(mtu)
-                    .addAddress("172.19.0.1", 30)
-                    .addRoute("0.0.0.0", 0)
-                    .addDnsServer(dnsServer)
+                // Exempt NovaProxy and child proxy binaries to eliminate loopback routing loops.
+                builder.addDisallowedApplication(packageName)
+            } catch (ex: Exception) {
+                Log.w(TAG, "addDisallowedApplication failed: ${ex.message}")
+            }
 
-                if (ipv6) {
-                    builder.addAddress("fdfe:dcba:9876::1", 126)
-                    builder.addRoute("::", 0)
-                }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                builder.setMetered(false)
+            }
 
-                try {
-                    // Exempt NovaProxy and child proxy binaries to eliminate loopback routing loops.
-                    builder.addDisallowedApplication(packageName)
-                } catch (ex: Exception) {
-                    Log.w(TAG, "addDisallowedApplication failed: ${ex.message}")
-                }
+            val pfd = builder.establish()
+            if (pfd == null) {
+                Log.e(TAG, "VpnService.Builder.establish() returned null (missing consent)")
+                signalStartResult("VpnService.Builder.establish() returned null (VPN permission missing or revoked)")
+                stopSelf()
+                return
+            }
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    builder.setMetered(false)
-                }
-
-                val pfd = builder.establish()
-                if (pfd == null) {
-                    Log.e(TAG, "VpnService.Builder.establish() returned null (missing consent)")
-                    signalStartResult("VpnService.Builder.establish() returned null (VPN permission missing or revoked)")
-                    stopSelf()
-                    return
-                }
+            val sessionId: Long
+            synchronized(stateLock) {
                 tunInterface = pfd
+                activeSessionId += 1
+                sessionId = activeSessionId
+            }
 
-                rotateHevLogIfOversized(logFilePath)
+            rotateHevLogIfOversized(logFilePath)
 
-                val tunnelCfg = buildString {
-                    appendLine("tunnel:")
-                    appendLine("  mtu: $mtu")
-                    appendLine("  ipv4: 172.19.0.1")
-                    if (ipv6) {
-                        appendLine("  ipv6: 'fdfe:dcba:9876::1'")
-                    }
-                    appendLine("socks5:")
-                    appendLine("  port: $mixedPort")
-                    appendLine("  address: '127.0.0.1'")
-                    appendLine("  udp: 'udp'")
-                    appendLine("misc:")
-                    appendLine("  task-stack-size: 81920")
-                    appendLine("  connect-timeout: 5000")
-                    appendLine("  read-write-timeout: 60000")
-                    appendLine("  log-file: '$logFilePath'")
-                    appendLine("  log-level: '$logLevel'")
+            val tunnelCfg = buildString {
+                appendLine("tunnel:")
+                appendLine("  mtu: $mtu")
+                appendLine("  ipv4: 172.19.0.1")
+                if (ipv6) {
+                    appendLine("  ipv6: 'fdfe:dcba:9876::1'")
                 }
+                appendLine("socks5:")
+                appendLine("  port: $mixedPort")
+                appendLine("  address: '127.0.0.1'")
+                appendLine("  udp: 'udp'")
+                appendLine("misc:")
+                appendLine("  task-stack-size: 81920")
+                appendLine("  connect-timeout: 5000")
+                appendLine("  read-write-timeout: 60000")
+                appendLine("  log-file: '$logFilePath'")
+                appendLine("  log-level: '$logLevel'")
+            }
 
-                val cfgFile = File(filesDir, "hev-socks5-tunnel.yml")
-                cfgFile.writeText(tunnelCfg, Charsets.UTF_8)
+            val cfgFile = File(filesDir, "hev-socks5-tunnel.yml")
+            cfgFile.writeText(tunnelCfg, Charsets.UTF_8)
 
-                val rawFd = pfd.fd
-                isRunningFlag.set(true)
-
-                var workerRef: Thread? = null
-                val worker = Thread({
+            val rawFd = pfd.fd
+            Log.i(TAG, "Starting TProxyService on fd=$rawFd port=$mixedPort ipv6=$ipv6 dns=$dnsServer")
+            // TProxyStartService is non-blocking: it spawns the native pthread and returns true/false immediately.
+            val started = TProxyService.TProxyStartService(cfgFile.absolutePath, rawFd)
+            if (!started) {
+                Log.e(TAG, "TProxyStartService returned false")
+                synchronized(stateLock) {
+                    nativeStarted = false
+                    isRunningFlag.set(false)
+                    activeSessionId += 1
                     try {
-                        Log.i(TAG, "Starting TProxyService on fd=$rawFd port=$mixedPort ipv6=$ipv6 dns=$dnsServer")
-                        TProxyService.TProxyStartService(cfgFile.absolutePath, rawFd)
-                    } catch (t: Throwable) {
-                        Log.e(TAG, "TProxyService failed: ${t.message}", t)
-                    } finally {
-                        var unexpectedExit = false
-                        synchronized(tunnelLock) {
-                            if (tunnelThread === workerRef) {
-                                isRunningFlag.set(false)
-                                tunnelThread = null
-                                if (!stopRequested) {
-                                    unexpectedExit = true
-                                    try {
-                                        tunInterface?.close()
-                                    } catch (_: Throwable) {
-                                    }
-                                    tunInterface = null
-                                }
-                            }
+                        tunInterface?.close()
+                    } catch (_: Throwable) {
+                    }
+                    tunInterface = null
+                }
+                signalStartResult("TProxyStartService failed to start native tunnel thread")
+                stopSelf()
+                return
+            }
+
+            synchronized(stateLock) {
+                nativeStarted = true
+                startedAtElapsedMs = SystemClock.elapsedRealtime()
+                isRunningFlag.set(true)
+            }
+
+            // Brief startup health check: allow native pthread to parse config & initialize event loop,
+            // then verify it did not exit immediately due to malformed config or bind failure.
+            try {
+                Thread.sleep(150)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+
+            val stillCurrent = synchronized(stateLock) {
+                !stopRequested && activeSessionId == sessionId
+            }
+            if (!stillCurrent) {
+                stopTunnelInternal()
+                signalStartResult("Android VPN startup was cancelled")
+                stopSelf()
+                return
+            }
+
+            if (!TProxyService.TProxyIsRunning()) {
+                Log.e(TAG, "hev-socks5-tunnel exited immediately after startup")
+                stopTunnelInternal()
+                signalStartResult("hev-socks5-tunnel exited immediately after startup (check hev-socks5-tunnel.log)")
+                stopSelf()
+                return
+            }
+
+            signalStartResult(null)
+            startWatchdog(sessionId)
+        } catch (ex: Exception) {
+            Log.e(TAG, "Failed to start Android VPN tunnel: ${ex.message}", ex)
+            signalStartResult("Failed to start Android VPN tunnel: ${ex.message}")
+            stopTunnelInternal()
+            stopSelf()
+        }
+    }
+
+    private fun startWatchdog(sessionId: Long) {
+        val thread = Thread({
+            while (true) {
+                try {
+                    Thread.sleep(500)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                val active = synchronized(stateLock) {
+                    !stopRequested && activeSessionId == sessionId
+                }
+                if (!active) {
+                    break
+                }
+                val running = try {
+                    TProxyService.TProxyIsRunning()
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!running) {
+                    Log.w(TAG, "TProxyService exited unexpectedly; tearing down VpnService to avoid blackhole")
+                    vpnExecutor.execute {
+                        val shouldNotify = synchronized(stateLock) {
+                            !stopRequested && activeSessionId == sessionId
                         }
-                        if (unexpectedExit) {
-                            Log.w(TAG, "TProxyService exited unexpectedly; tearing down VpnService to avoid blackhole")
+                        if (shouldNotify) {
+                            stopTunnelInternal()
                             onVpnStateLost?.invoke("Android VPN tunnel exited unexpectedly")
                             stopSelf()
                         }
                     }
-                }, "novaproxy-hev-tunnel")
-                workerRef = worker
-                worker.isDaemon = true
-                tunnelThread = worker
-                worker.start()
-                signalStartResult(null)
-            } catch (ex: Exception) {
-                Log.e(TAG, "Failed to start Android VPN tunnel: ${ex.message}", ex)
-                signalStartResult("Failed to start Android VPN tunnel: ${ex.message}")
-                stopTunnelLocked()
-                stopSelf()
+                    break
+                }
             }
+        }, "novaproxy-hev-watchdog").apply {
+            isDaemon = true
+        }
+        synchronized(stateLock) {
+            watchdogThread?.interrupt()
+            watchdogThread = thread
+        }
+        thread.start()
+    }
+
+    private fun stopTunnelAsync(onComplete: (() -> Unit)?) {
+        vpnExecutor.execute {
+            stopTunnelInternal()
+            onComplete?.invoke()
         }
     }
 
-    private fun stopTunnel() {
-        synchronized(tunnelLock) {
-            stopTunnelLocked()
+    private fun stopTunnelInternal() {
+        val wasNativeStarted: Boolean
+        val startedAt: Long
+        synchronized(stateLock) {
+            stopRequested = true
+            isRunningFlag.set(false)
+            activeSessionId += 1
+            watchdogThread?.interrupt()
+            watchdogThread = null
+            wasNativeStarted = nativeStarted
+            startedAt = startedAtElapsedMs
+            nativeStarted = false
         }
-    }
 
-    private fun stopTunnelLocked() {
-        stopRequested = true
-        isRunningFlag.set(false)
-        val prevThread = tunnelThread
-        // Unconditionally signal TProxyStopService before joining the native thread
-        // so native hev-socks5-tunnel global state tears down cleanly before closing tunInterface.
-        try {
-            TProxyService.TProxyStopService()
-        } catch (_: Throwable) {
-        }
-        if (prevThread != null && prevThread !== Thread.currentThread()) {
+        if (wasNativeStarted) {
             try {
-                prevThread.join(2000)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
+                if (TProxyService.TProxyIsRunning()) {
+                    val elapsed = SystemClock.elapsedRealtime() - startedAt
+                    if (elapsed in 0 until 250L) {
+                        try {
+                            Thread.sleep(250L - elapsed)
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                        }
+                    }
+                }
+                // Joins the native pthread; must run on vpnExecutor, never on the main UI thread.
+                TProxyService.TProxyStopService()
+            } catch (t: Throwable) {
+                Log.w(TAG, "TProxyStopService threw: ${t.message}")
             }
         }
-        try {
-            tunInterface?.close()
-        } catch (_: Throwable) {
+
+        val fdToClose = synchronized(stateLock) {
+            val pfd = tunInterface
+            tunInterface = null
+            pfd
         }
-        tunInterface = null
-        if (tunnelThread === prevThread) {
-            tunnelThread = null
+        try {
+            fdToClose?.close()
+        } catch (_: Throwable) {
         }
     }
 
     override fun onRevoke() {
         Log.w(TAG, "VPN permission revoked by OS or another VPN app")
-        stopTunnel()
+        stopRequested = true
+        isRunningFlag.set(false)
+        stopTunnelAsync { stopSelf() }
         onVpnStateLost?.invoke("VPN permission revoked by system or another VPN app")
-        stopSelf()
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        stopTunnel()
+        stopRequested = true
+        isRunningFlag.set(false)
         if (activeInstance === this) {
             activeInstance = null
         }
+        stopTunnelAsync(null)
         super.onDestroy()
     }
 }

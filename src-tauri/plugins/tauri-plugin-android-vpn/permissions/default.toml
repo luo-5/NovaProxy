@@ -10,4 +10,10 @@ permissions = [
     "allow-get-native-lib-dir",
     "allow-can-request-package-installs",
     "allow-install-apk",
+    "allow-read-clipboard-text",
+    "allow-write-clipboard-text",
+    "allow-scan-qr-code",
+    "allow-pick-and-decode-qr-image",
+    "allow-register-listener",
+    "allow-remove-listener",
 ]

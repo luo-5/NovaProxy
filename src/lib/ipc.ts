@@ -285,6 +285,27 @@ export async function scanScreenQr(): Promise<string[]> {
   return await invoke<string[]>("scan_screen_qr");
 }
 
+export interface AndroidQrScanResult {
+  content: string;
+  cancelled: boolean;
+}
+
+export async function readNativeClipboardText(): Promise<string> {
+  return await invoke<string>("read_clipboard_text");
+}
+
+export async function writeNativeClipboardText(text: string): Promise<void> {
+  return await invoke<void>("write_clipboard_text", { text });
+}
+
+export async function scanMobileQr(): Promise<AndroidQrScanResult> {
+  return await invoke<AndroidQrScanResult>("scan_mobile_qr");
+}
+
+export async function pickMobileQrImage(): Promise<AndroidQrScanResult> {
+  return await invoke<AndroidQrScanResult>("pick_mobile_qr_image");
+}
+
 // ==================== Phase P3: Routing, DNS & Config Generation ====================
 
 export async function getRoutingSettings(): Promise<RoutingSettings> {

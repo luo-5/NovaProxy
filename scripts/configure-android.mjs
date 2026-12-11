@@ -351,6 +351,8 @@ const proguardRules = `# NovaProxy R8 / ProGuard keep rules (auto-managed by scr
 -keep class app.tauri.** { *; }
 -keep class * extends android.net.VpnService { *; }
 -keep class com.fasterxml.jackson.** { *; }
+-keep class com.journeyapps.barcodescanner.** { *; }
+-keep class com.google.zxing.** { *; }
 -dontwarn kotlin.annotations.**
 -dontwarn com.fasterxml.jackson.**
 `;

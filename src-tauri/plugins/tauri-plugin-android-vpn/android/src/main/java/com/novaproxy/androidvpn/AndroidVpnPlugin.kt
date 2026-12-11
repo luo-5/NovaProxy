@@ -1,7 +1,14 @@
 package com.novaproxy.androidvpn
 
+import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -13,12 +20,25 @@ import androidx.core.content.FileProvider
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.GlobalHistogramBinarizer
+import com.google.zxing.common.HybridBinarizer
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanIntentResult
+import com.journeyapps.barcodescanner.ScanOptions
 import java.io.File
+import java.util.EnumMap
 import java.util.concurrent.TimeUnit
 
 @InvokeArg
@@ -36,7 +56,16 @@ class InstallApkArgs {
     var path: String = ""
 }
 
-@TauriPlugin
+@InvokeArg
+class WriteClipboardArgs {
+    var text: String = ""
+}
+
+@TauriPlugin(
+    permissions = [
+        Permission(strings = [Manifest.permission.CAMERA], alias = "camera")
+    ]
+)
 class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
 
     private val pendingLinksLock = Any()
@@ -125,7 +154,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             // C-04: Wait on a background thread for VpnService.Builder.establish() result
             Thread({
                 try {
-                    val completed = latch.await(3, TimeUnit.SECONDS)
+                    val completed = latch.await(5, TimeUnit.SECONDS)
                     val err = NovaProxyVpnService.consumeStartError()
                     if (err != null) {
                         invoke.reject(err)
@@ -145,19 +174,22 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun stopVpn(invoke: Invoke) {
-        try {
-            // C-04: Stop active service instance directly without calling startService() in background
-            val stoppedDirect = NovaProxyVpnService.stopActiveInstance()
-            if (!stoppedDirect && NovaProxyVpnService.isRunningFlag.get()) {
-                val svcIntent = Intent(activity, NovaProxyVpnService::class.java).apply {
-                    action = NovaProxyVpnService.ACTION_STOP
+        Thread({
+            try {
+                // C-04: Stop active service instance on background thread without calling startService()
+                // or blocking the main UI thread during TProxyStopService pthread_join.
+                val stoppedDirect = NovaProxyVpnService.stopActiveInstanceAndAwait(3500L)
+                if (!stoppedDirect && NovaProxyVpnService.isRunningFlag.get()) {
+                    val svcIntent = Intent(activity, NovaProxyVpnService::class.java).apply {
+                        action = NovaProxyVpnService.ACTION_STOP
+                    }
+                    activity.stopService(svcIntent)
                 }
-                activity.stopService(svcIntent)
+                invoke.resolve(JSObject().put("stopped", true))
+            } catch (ex: Exception) {
+                invoke.reject("Failed to stop VpnService: ${ex.message}")
             }
-            invoke.resolve(JSObject().put("stopped", true))
-        } catch (ex: Exception) {
-            invoke.reject("Failed to stop VpnService: ${ex.message}")
-        }
+        }, "novaproxy-vpn-stop").start()
     }
 
     @Command
@@ -248,6 +280,195 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(obj)
         } catch (ex: Exception) {
             invoke.reject("Failed to launch Android APK installer: ${ex.message}")
+        }
+    }
+
+    @Command
+    fun readClipboardText(invoke: Invoke) {
+        activity.runOnUiThread {
+            try {
+                val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val clip = cm?.primaryClip
+                val text = if (clip != null && clip.itemCount > 0) {
+                    clip.getItemAt(0)?.coerceToText(activity)?.toString() ?: ""
+                } else {
+                    ""
+                }
+                invoke.resolve(JSObject().put("text", text))
+            } catch (ex: Exception) {
+                invoke.reject("Failed to read Android clipboard: ${ex.message}")
+            }
+        }
+    }
+
+    @Command
+    fun writeClipboardText(invoke: Invoke) {
+        val text = try {
+            invoke.parseArgs(WriteClipboardArgs::class.java).text
+        } catch (ex: Exception) {
+            invoke.reject("Invalid clipboard payload: ${ex.message}")
+            return
+        }
+        activity.runOnUiThread {
+            try {
+                val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                if (cm == null) {
+                    invoke.reject("ClipboardManager unavailable")
+                    return@runOnUiThread
+                }
+                cm.setPrimaryClip(ClipData.newPlainText("NovaProxy", text))
+                invoke.resolve(JSObject().put("ok", true))
+            } catch (ex: Exception) {
+                invoke.reject("Failed to write Android clipboard: ${ex.message}")
+            }
+        }
+    }
+
+    private fun hasCameraPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            activity,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    @Command
+    fun scanQrCode(invoke: Invoke) {
+        if (!hasCameraPermission()) {
+            requestPermissionForAlias("camera", invoke, "onCameraPermissionResult")
+            return
+        }
+        launchQrScanner(invoke)
+    }
+
+    @PermissionCallback
+    fun onCameraPermissionResult(invoke: Invoke) {
+        if (hasCameraPermission()) {
+            launchQrScanner(invoke)
+        } else {
+            invoke.reject("Camera permission is required to scan QR codes")
+        }
+    }
+
+    private fun launchQrScanner(invoke: Invoke) {
+        try {
+            val options = ScanOptions().apply {
+                setCaptureActivity(NovaQrCaptureActivity::class.java)
+                setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                setBeepEnabled(false)
+                setOrientationLocked(true)
+                setPrompt("Scan QR code")
+            }
+            val scanIntent = ScanContract().createIntent(activity, options)
+            startActivityForResult(invoke, scanIntent, "onQrScanResult")
+        } catch (ex: Exception) {
+            invoke.reject("Failed to start QR scanner: ${ex.message}")
+        }
+    }
+
+    @ActivityCallback
+    fun onQrScanResult(invoke: Invoke, result: ActivityResult) {
+        val parsed = ScanIntentResult.parseActivityResult(result.resultCode, result.data)
+        val content = parsed.contents?.trim()
+        if (content.isNullOrEmpty()) {
+            invoke.resolve(JSObject().put("content", "").put("cancelled", true))
+        } else {
+            invoke.resolve(JSObject().put("content", content).put("cancelled", false))
+        }
+    }
+
+    @Command
+    fun pickAndDecodeQrImage(invoke: Invoke) {
+        try {
+            val pickerIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "image/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+            }
+            startActivityForResult(invoke, pickerIntent, "onQrImagePicked")
+        } catch (ex: Exception) {
+            invoke.reject("Failed to open image picker: ${ex.message}")
+        }
+    }
+
+    @ActivityCallback
+    fun onQrImagePicked(invoke: Invoke, result: ActivityResult) {
+        val imageUri = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || imageUri == null) {
+            invoke.resolve(JSObject().put("content", "").put("cancelled", true))
+            return
+        }
+
+        Thread({
+            try {
+                val decoded = decodeQrFromUri(imageUri)
+                if (decoded.isNullOrEmpty()) {
+                    invoke.reject("No valid QR code found in image")
+                } else {
+                    invoke.resolve(JSObject().put("content", decoded).put("cancelled", false))
+                }
+            } catch (ex: Exception) {
+                invoke.reject("Failed to decode QR image: ${ex.message}")
+            }
+        }, "novaproxy-qr-decode").start()
+    }
+
+    private fun decodeQrFromUri(uri: Uri): String? {
+        val boundsOpts = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        activity.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOpts)
+        }
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+            throw IllegalArgumentException("Unreadable or unsupported image format")
+        }
+
+        var sampleSize = 1
+        val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+        while (maxDim / sampleSize > 1600) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val bitmap = activity.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: throw IllegalArgumentException("Failed to decode selected image")
+
+        try {
+            val w = bitmap.width
+            val h = bitmap.height
+            val pixels = IntArray(w * h)
+            bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+            val source = RGBLuminanceSource(w, h, pixels)
+
+            val hints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
+                put(DecodeHintType.TRY_HARDER, true)
+                put(DecodeHintType.POSSIBLE_FORMATS, listOf(BarcodeFormat.QR_CODE))
+                put(DecodeHintType.CHARACTER_SET, "UTF-8")
+            }
+            val reader = MultiFormatReader()
+
+            val attempts = listOf(
+                BinaryBitmap(HybridBinarizer(source)),
+                BinaryBitmap(GlobalHistogramBinarizer(source)),
+                BinaryBitmap(HybridBinarizer(source.invert()))
+            )
+            for (binaryBitmap in attempts) {
+                try {
+                    val res = reader.decode(binaryBitmap, hints)
+                    val text = res.text?.trim()
+                    if (!text.isNullOrEmpty()) {
+                        return text
+                    }
+                } catch (_: Exception) {
+                    reader.reset()
+                }
+            }
+            return null
+        } finally {
+            bitmap.recycle()
         }
     }
 

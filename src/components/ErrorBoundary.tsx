@@ -1,6 +1,7 @@
 import { Component, ErrorInfo, ReactNode } from "react";
 import { AlertTriangle, RefreshCw, Copy, Check } from "lucide-react";
 import { logFrontendEvent } from "../lib/ipc";
+import { writeClipboardText } from "../lib/clipboard";
 
 interface Props {
   children: ReactNode;
@@ -45,7 +46,7 @@ export class ErrorBoundary extends Component<Props, State> {
     const { error, errorInfo } = this.state;
     const text = `[NovaProxy Error Report]\nError: ${error?.message}\nStack: ${error?.stack}\nComponent Stack: ${errorInfo?.componentStack}`;
     try {
-      await navigator.clipboard.writeText(text);
+      await writeClipboardText(text);
       this.setState({ copied: true });
       setTimeout(() => this.setState({ copied: false }), 2000);
     } catch {

@@ -10,6 +10,7 @@ import {
   Calendar,
   HardDrive,
   FileUp,
+  Image as ImageIcon,
 } from "lucide-react";
 import {
   getAppSettings,
@@ -17,12 +18,15 @@ import {
   listSubscriptions,
   deleteSubscription,
   refreshSubscription,
-  importClipboardNodes,
   importConfigContent,
   scanScreenQr,
+  scanMobileQr,
+  pickMobileQrImage,
   upsertSubscription,
   type Subscription,
 } from "../lib/ipc";
+import { readClipboardText } from "../lib/clipboard";
+import { importSmartPayload } from "../lib/importPayload";
 import { useAppStore } from "../stores/appStore";
 import { formatBytes, formatRelativeTime } from "../lib/utils";
 import { AddSubscriptionModal } from "../components/AddSubscriptionModal";
@@ -158,20 +162,77 @@ export const Subscriptions: React.FC = () => {
   // Import from clipboard
   const handleImportClipboard = async () => {
     try {
-      const text = await navigator.clipboard.readText();
+      const text = await readClipboardText();
       if (!text.trim()) {
         showToast(t("common.clipboardEmpty"));
         return;
       }
-      const report = await importClipboardNodes(text);
+      const outcome = await importSmartPayload(text);
+      await fetchSubs();
+      window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
       window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
-      showToast(t("subscriptions.importSuccess", { count: report.nodes.length }));
+      showToast(
+        outcome.kind === "subscription"
+          ? t("subscriptions.subImportedCount", {
+              name: outcome.subscriptionName ?? "Subscription",
+              count: outcome.count,
+            })
+          : t("subscriptions.importSuccess", { count: outcome.count })
+      );
     } catch (err) {
       showToast(t("subscriptions.importFailed", { err: String(err) }));
     }
   };
 
-  // Scan screen QR
+  // Mobile camera QR scan
+  const handleScanMobileQr = async () => {
+    try {
+      const res = await scanMobileQr();
+      if (res.cancelled || !res.content.trim()) {
+        return;
+      }
+      const outcome = await importSmartPayload(res.content);
+      await fetchSubs();
+      window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
+      window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
+      showToast(
+        outcome.kind === "subscription"
+          ? t("subscriptions.subImportedCount", {
+              name: outcome.subscriptionName ?? "Subscription",
+              count: outcome.count,
+            })
+          : t("subscriptions.importSuccess", { count: outcome.count })
+      );
+    } catch (err) {
+      showToast(t("subscriptions.scanFailed", { err: String(err) }));
+    }
+  };
+
+  // Mobile gallery QR image decode
+  const handlePickMobileQrImage = async () => {
+    try {
+      const res = await pickMobileQrImage();
+      if (res.cancelled || !res.content.trim()) {
+        return;
+      }
+      const outcome = await importSmartPayload(res.content);
+      await fetchSubs();
+      window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
+      window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
+      showToast(
+        outcome.kind === "subscription"
+          ? t("subscriptions.subImportedCount", {
+              name: outcome.subscriptionName ?? "Subscription",
+              count: outcome.count,
+            })
+          : t("subscriptions.importSuccess", { count: outcome.count })
+      );
+    } catch (err) {
+      showToast(t("subscriptions.scanFailed", { err: String(err) }));
+    }
+  };
+
+  // Scan screen QR (desktop)
   const handleScanScreenQr = async () => {
     try {
       const found = await scanScreenQr();
@@ -181,10 +242,12 @@ export const Subscriptions: React.FC = () => {
       }
       let count = 0;
       for (const text of found) {
-        const rep = await importClipboardNodes(text).catch(() => null);
-        if (rep) count += rep.nodes.length;
+        const outcome = await importSmartPayload(text).catch(() => null);
+        if (outcome) count += outcome.count;
       }
       if (count > 0) {
+        await fetchSubs();
+        window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
         window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       }
       showToast(t("subscriptions.scanComplete", { count }));
@@ -270,7 +333,7 @@ export const Subscriptions: React.FC = () => {
         </div>
       )}
 
-      {/* Mobile Quick Import Bar */}
+      {/* Mobile Quick Import Bar (2x2) */}
       <div className="grid grid-cols-2 gap-2.5 md:hidden">
         <button
           type="button"
@@ -282,10 +345,26 @@ export const Subscriptions: React.FC = () => {
         </button>
         <button
           type="button"
+          onClick={handleScanMobileQr}
+          className="min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 bg-card border border-border text-foreground text-xs font-medium rounded-xl hover:bg-secondary/60 active:scale-[0.99] transition-all shadow-sm"
+        >
+          <QrCode className="w-4 h-4 text-sky-500 shrink-0" />
+          <span className="truncate">{t("subscriptions.scanQrCamera")}</span>
+        </button>
+        <button
+          type="button"
+          onClick={handlePickMobileQrImage}
+          className="min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 bg-card border border-border text-foreground text-xs font-medium rounded-xl hover:bg-secondary/60 active:scale-[0.99] transition-all shadow-sm"
+        >
+          <ImageIcon className="w-4 h-4 text-violet-500 shrink-0" />
+          <span className="truncate">{t("subscriptions.pickQrImage")}</span>
+        </button>
+        <button
+          type="button"
           onClick={() => fileInputRef.current?.click()}
           className="min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 bg-card border border-border text-foreground text-xs font-medium rounded-xl hover:bg-secondary/60 active:scale-[0.99] transition-all shadow-sm"
         >
-          <FileUp className="w-4 h-4 text-primary shrink-0" />
+          <FileUp className="w-4 h-4 text-amber-500 shrink-0" />
           <span className="truncate">{t("subscriptions.importLocalFile")}</span>
         </button>
       </div>
