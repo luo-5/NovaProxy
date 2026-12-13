@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P14 全部完成 + **`v0.0.10`（Android VPN 生命周期与主线程 ANR 根治、原生剪贴板一键导入与离线 ZXing 摄像头扫码/相册识码）** 已完成
+- **当前阶段**：P0 ~ P15 全部完成 + **`v0.0.11`（自动故障转移隔离重构、节点记忆与订阅稳定 ID 保留、Win32 网络监听去刷屏、Hysteria 2 参数透传与单栈 IPv4 出口防护）** 已完成
 - **当前执行模型**：Antigravity
-- **下一动作**：已全面同步至 `v0.0.10`，推送 `master` 与 Tag `v0.0.10` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台正式版与 `SHA256SUMS.txt`**
-- **版本产物**：NovaProxy v0.0.10（全平台正式版 + Android 固定正式签名 APK）
+- **下一动作**：已全面同步至 `v0.0.11`，推送 `master` 与 Tag `v0.0.11` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台正式版与 `SHA256SUMS.txt`**
+- **版本产物**：NovaProxy v0.0.11（全平台正式版 + Android 固定正式签名 APK）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
@@ -195,3 +195,9 @@
   - **Android VPN 生命周期与主线程 ANR 根治**：反汇编确认 `TProxyService.TProxyStartService` 为非阻塞异步创建原生 pthread；重构 `NovaProxyVpnService.kt` 与 `AndroidVpnPlugin.kt`，引入全局单线程串行执行器 `vpnExecutor`、启动返回值校验 + `150ms` 健康复检 + `500ms` 守护看门狗，并将 `TProxyStopService()`（含 `pthread_join`）与 `tunInterface.close()` 严格顺序化且全部移出主线程，彻底消除启动 56ms 自杀、`onDestroy` 主线程 ANR 及 43% CPU 空转；同时在 `build.rs` 与 `default.toml` 补齐 `register_listener` / `remove_listener` 权限声明。
   - **Android 原生剪贴板读写与智能导入**：在 `AndroidVpnPlugin.kt` 新增 `readClipboardText` / `writeClipboardText` 原生通道并封装跨端 `src/lib/clipboard.ts`，解决 Android System WebView 拦截 `navigator.clipboard` 导致的剪贴板导入失败；新增 `src/lib/importPayload.ts`（含 Vitest 单测）统一支持 `novaproxy://` / `clash://` 深链、单行 `http(s)://` 订阅地址与分享链接/YAML/JSON 配置一键导入。
   - **移动端离线二维码导入（摄像头扫码 + 相册识码）**：引入离线 ZXing（`zxing-android-embedded` + `zxing/core`）与竖屏 `NovaQrCaptureActivity`，实现相机权限自动申请扫码（`scanQrCode`）与相册选图采样解码（`pickAndDecodeQrImage`）；补齐「订阅管理」2×2 快捷导入栏、「节点列表」快速导入弹窗与双语文案，并在小米 Redmi K70（Android 16）正式签名 Release APK 上完成真机端到端实测验收。
+
+### 阶段 P15：自动故障转移隔离、节点持久记忆与核心稳定性加固（`v0.0.11`）- 【已完成】
+- **2026-12-13 `v0.0.11` 节点记忆、防乱跳与运行稳定性全面加固**：
+  - **重构 `monitor::health` 自动故障转移**：新增 `auto_failover_enabled`（默认关闭）与 `failover_failure_threshold`（默认 `4`）设置开关；每次判死要求双目标探测均失败，接入网络变化与休眠唤醒后 30 秒抑制窗口；严格隔离海外节点与 `ChinaMainland`/内网节点防止跨区回落；临时故障转移不再覆写用户偏好 `active_node_id`，并在原节点恢复后支持自动切回与仪表盘一键切回。
+  - **节点记忆与订阅刷新稳定保留 ID**：`merge_subscription_nodes` 采用 4 层贪心 1 对 1 匹配原地保留 `nodes.id` 与用户元数据，移除节点时优先回退同订阅/同区域；消除 `sing-box` `cache.db` 与 UI 双状态源漂移（`cache_id` 代际隔离 + 启动后 2s Clash API `GET/PUT /proxies/proxy` 校准；Mihomo 显式 `profile.store-selected: false`）；隔离 `auto`/`AUTO`/`FALLBACK` 测速组避免国内节点混入并设 `tolerance: 100`、`interrupt_exist_connections: false`。
+  - **三项高频稳定性与吞吐修复**：Windows 网络监听弃用 `NotifyAddrChange` 改为 `NotifyIpInterfaceChange` + `NotifyUnicastIpAddressChange` + `CancelMibChangeNotify2` 消除 `code=6` 刷屏；完整解析并透传 Hysteria 2 的 `up`/`down`、`mport`/`ports` 与 `hop-interval`；为单栈 IPv4 出口提供 `AAAA -> predefined NOERROR`、仅 IPv4 Fake-IP、`ip_version: 6` 拒绝规则及运行时一键切换横幅。

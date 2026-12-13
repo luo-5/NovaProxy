@@ -20,9 +20,9 @@ use crate::core::{
 };
 #[cfg(test)]
 use crate::monitor::{
-    CoreLogEntry, CoreStartSample, CrashSample, DiagnosticBundleResult, FrontendErrorSample,
-    InsightSeverity, LatencyTestMode, LogFileInfo, LogStream, OptimizationInsight,
-    ProtocolLatencyStats, TelemetrySummary, TrafficSnapshot,
+    CoreLogEntry, CoreStartSample, CrashSample, DiagnosticBundleResult, FailoverEvent,
+    FrontendErrorSample, HealthAlertEvent, InsightSeverity, LatencyTestMode, LogFileInfo,
+    LogStream, OptimizationInsight, ProtocolLatencyStats, TelemetrySummary, TrafficSnapshot,
 };
 #[cfg(test)]
 use crate::parser::{
@@ -83,6 +83,8 @@ pub fn generate_typescript_bindings() -> String {
         LogFileInfo::decl(),
         DiagnosticBundleResult::decl(),
         CoreStartSample::decl(),
+        FailoverEvent::decl(),
+        HealthAlertEvent::decl(),
         ProtocolLatencyStats::decl(),
         FrontendErrorSample::decl(),
         CrashSample::decl(),

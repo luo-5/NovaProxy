@@ -122,7 +122,15 @@
     "quickSwitchTitle": "快捷切换节点",
     "quickSwitchCount": "共 {{count}} 个节点",
     "quickSwitchEmpty": "暂无可用节点，请先添加节点或导入订阅",
-    "manageAllNodes": "管理节点"
+    "manageAllNodes": "管理节点",
+    "failoverToast": "已临时故障转移：{{from}} → {{to}}（原首选节点 {{preferred}} 已保留）",
+    "failbackToast": "原首选节点已恢复并自动切回：{{from}} → {{to}}",
+    "healthAlertToast": "节点「{{node}}」连续 {{count}} 次健康探测失败（已关闭自动切线，可手动切换）",
+    "failoverBannerTitle": "当前处于临时故障转移模式：{{current}}",
+    "failoverBannerDesc": "您的原首选节点「{{preferred}}」未被覆写，下次重启仍会优先启动原节点。",
+    "failoverSwitchBack": "一键切回原节点",
+    "ipv6EgressWarningTitle": "检测到当前节点可能不支持 IPv6 出口",
+    "ipv6EgressSwitchIpv4Only": "切换为仅 IPv4 出口"
   },
   "proxies": {
     "title": "节点列表",
@@ -274,7 +282,9 @@
     "noCustomRules": "暂无自定义规则，点击“添加规则”即可新建。",
     "privateIpDesc": "直连局域网、127.0.0.1、10.0.0.0/8、192.168.0.0/16",
     "mainlandDirectDesc": "直连 GeoSite:cn 域名与 GeoIP:cn 网段",
-    "adBlockDesc": "拦截常见广告域名与追踪遥测"
+    "adBlockDesc": "拦截常见广告域名与追踪遥测",
+    "ipv4OnlyEgress": "仅 IPv4 出口（屏蔽 AAAA 与 IPv6 流量）",
+    "ipv4OnlyEgressDesc": "节点无公网 IPv6 出口时建议开启，避免大量 no IPv4 address available 报错"
   },
   "connections": {
     "title": "实时连接",
@@ -421,6 +431,11 @@
     "checkingAppUpdate": "检查中...",
     "appUpToDate": "当前已是最新版本 ({{version}})",
     "appUpdateFound": "发现新版本 {{version}}",
-    "appUpdateManualOnly": "当前系统未匹配到自动安装包，请前往 Release 页面手动下载"
+    "appUpdateManualOnly": "当前系统未匹配到自动安装包，请前往 Release 页面手动下载",
+    "autoFailoverTitle": "自动故障转移（Auto-Failover）",
+    "autoFailoverDesc": "默认关闭。开启后仅在同区域/同订阅内临时切线，严禁海外节点回落到国内节点，且不覆盖原首选节点。",
+    "failoverThresholdLabel": "连续双目标探测失败阈值",
+    "ipv4OnlyEgress": "仅 IPv4 出口（屏蔽 IPv6 报错）",
+    "ipv4OnlyEgressDesc": "关闭 IPv6 出站并向核心下发 AAAA 屏蔽规则，适合无 IPv6 出口的单栈节点。"
   }
 }

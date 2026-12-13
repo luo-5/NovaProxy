@@ -377,9 +377,10 @@ pub fn deduplicate_nodes(nodes: Vec<ProxyNode>) -> Vec<ProxyNode> {
 }
 
 /// Incrementally merges newly parsed subscription nodes with the subscription's existing nodes:
-/// - Matches by `compute_fingerprint()`
+/// - Matches by 4-tier greedy 1-to-1 matching (`fingerprint` -> `(protocol, server, port)` ->
+///   `(protocol, name)` -> exact `name`) so node `id` stays stable across parameter/IP/port refreshes
 /// - Preserves existing `id`, user-customized `name`, `sort_order`, `latency`, `group_id`,
-///   `dialer_proxy`, and `preferred_core`
+///   `dialer_proxy`, and `preferred_core` while updating server/port/tls/transport/settings in place
 /// - Assigns `subscription_id` to all resulting nodes
 pub fn merge_subscription_nodes(
     subscription_id: &str,
@@ -388,25 +389,88 @@ pub fn merge_subscription_nodes(
 ) -> Vec<ProxyNode> {
     let deduped_incoming = deduplicate_nodes(incoming_nodes);
 
-    // Map fingerprint -> existing node
-    let mut existing_by_fp = std::collections::HashMap::with_capacity(existing_nodes.len());
     let mut max_sort_order = existing_nodes
         .iter()
         .map(|n| n.sort_order)
         .max()
         .unwrap_or(-1);
 
-    for existing in existing_nodes {
-        existing_by_fp.insert(existing.compute_fingerprint(), existing);
-    }
+    let existing_fps: Vec<String> = existing_nodes
+        .iter()
+        .map(ProxyNode::compute_fingerprint)
+        .collect();
+    let mut claimed_existing_ids: HashSet<String> = HashSet::with_capacity(existing_nodes.len());
 
     let mut merged = Vec::with_capacity(deduped_incoming.len());
 
     for mut incoming in deduped_incoming {
-        let fp = incoming.compute_fingerprint();
+        let incoming_fp = incoming.compute_fingerprint();
+        let incoming_server = incoming.server.trim().to_ascii_lowercase();
+        let incoming_name = incoming.name.trim().to_string();
         incoming.subscription_id = Some(subscription_id.to_string());
 
-        if let Some(prev) = existing_by_fp.get(&fp) {
+        // Tier 1: Exact SHA-256 fingerprint match
+        let matched_idx = existing_nodes
+            .iter()
+            .enumerate()
+            .find(|(idx, prev)| {
+                !claimed_existing_ids.contains(&prev.id) && existing_fps[*idx] == incoming_fp
+            })
+            .map(|(idx, _)| idx)
+            // Tier 2: Stable business key `(protocol, server, port)`, preferring identical name
+            .or_else(|| {
+                let mut best: Option<usize> = None;
+                for (idx, prev) in existing_nodes.iter().enumerate() {
+                    if claimed_existing_ids.contains(&prev.id) {
+                        continue;
+                    }
+                    if prev.protocol == incoming.protocol
+                        && prev.port == incoming.port
+                        && prev.server.trim().to_ascii_lowercase() == incoming_server
+                    {
+                        if !incoming_name.is_empty() && prev.name.trim() == incoming_name {
+                            return Some(idx);
+                        }
+                        if best.is_none() {
+                            best = Some(idx);
+                        }
+                    }
+                }
+                best
+            })
+            // Tier 3: `(protocol, exact name)` when provider rotates server IP/port/credentials
+            .or_else(|| {
+                if incoming_name.is_empty() {
+                    return None;
+                }
+                existing_nodes
+                    .iter()
+                    .enumerate()
+                    .find(|(_, prev)| {
+                        !claimed_existing_ids.contains(&prev.id)
+                            && prev.protocol == incoming.protocol
+                            && prev.name.trim() == incoming_name
+                    })
+                    .map(|(idx, _)| idx)
+            })
+            // Tier 4: exact `name` within the same subscription when protocol changes in place
+            .or_else(|| {
+                if incoming_name.is_empty() {
+                    return None;
+                }
+                existing_nodes
+                    .iter()
+                    .enumerate()
+                    .find(|(_, prev)| {
+                        !claimed_existing_ids.contains(&prev.id)
+                            && prev.name.trim() == incoming_name
+                    })
+                    .map(|(idx, _)| idx)
+            });
+
+        if let Some(idx) = matched_idx {
+            let prev = &existing_nodes[idx];
+            claimed_existing_ids.insert(prev.id.clone());
             incoming.id = prev.id.clone();
             if !prev.name.trim().is_empty() {
                 incoming.name = prev.name.clone();
@@ -735,5 +799,59 @@ proxies:
         assert_eq!(res2.subscription.id, res1.subscription.id);
         assert_eq!(res2.report.nodes.len(), 2);
         assert_eq!(db.list_subscriptions().expect("list subs").len(), 1);
+    }
+
+    #[test]
+    fn test_merge_subscription_nodes_preserves_id_and_user_metadata() {
+        use crate::model::node::{ProtocolConfig, ProtocolType, VlessConfig};
+
+        let make_node = |id: &str, name: &str, server: &str, port: u16| ProxyNode {
+            id: id.to_string(),
+            name: name.to_string(),
+            server: server.to_string(),
+            port,
+            protocol: ProtocolType::Vless,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::Vless(VlessConfig {
+                uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+                flow: None,
+                encryption: "none".to_string(),
+                packet_encoding: None,
+            }),
+            subscription_id: Some("sub-1".to_string()),
+            group_id: Some("grp-1".to_string()),
+            latency: Some(88),
+            dialer_proxy: Some("relay-1".to_string()),
+            preferred_core: Some(crate::model::CoreType::SingBox),
+            sort_order: 3,
+            multiplex: None,
+        };
+
+        let existing = vec![make_node(
+            "stable-uuid-1",
+            "US-Reality-01",
+            "198.51.100.1",
+            443,
+        )];
+
+        // Provider rotates server IP/port while keeping node name
+        let mut incoming_node = make_node("fresh-uuid-99", "US-Reality-01", "198.51.100.2", 8443);
+        incoming_node.latency = None;
+        incoming_node.sort_order = 0;
+        incoming_node.preferred_core = None;
+
+        let merged = merge_subscription_nodes("sub-1", &existing, vec![incoming_node]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].id, "stable-uuid-1");
+        assert_eq!(merged[0].server, "198.51.100.2");
+        assert_eq!(merged[0].port, 8443);
+        assert_eq!(merged[0].latency, Some(88));
+        assert_eq!(merged[0].sort_order, 3);
+        assert_eq!(merged[0].dialer_proxy.as_deref(), Some("relay-1"));
+        assert_eq!(
+            merged[0].preferred_core,
+            Some(crate::model::CoreType::SingBox)
+        );
     }
 }

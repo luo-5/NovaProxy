@@ -435,19 +435,12 @@ pub fn run() {
                 let _ = register_url_schemes_with_options(register_clash);
             }
 
-            // Background monitors: network interface changes & active node health probe
-            let net_listener = Arc::new(NetworkChangeListener::with_telemetry(
-                sysproxy_manager.clone(),
-                core_manager.telemetry().clone(),
-            ));
-            if let Err(err) = net_listener.clone().start() {
-                tracing::error!(error = %err, "Failed to start network change listener");
-            }
-
+            // Background monitors: active node health probe & network interface changes
             let failover_app = app.handle().clone();
+            let alert_app = app.handle().clone();
             let health_monitor = Arc::new(
-                HealthMonitor::new(db.clone(), core_manager.clone()).with_failover_callback(
-                    move |event, restarted_status| {
+                HealthMonitor::new(db.clone(), core_manager.clone())
+                    .with_failover_callback(move |event, restarted_status| {
                         let _ = failover_app.emit("core://failover", event);
                         if let Some(status) = restarted_status {
                             if let Some(state) = failover_app.try_state::<AppState>() {
@@ -459,10 +452,26 @@ pub fn run() {
                                 );
                             }
                         }
-                    },
-                ),
+                    })
+                    .with_health_alert_callback(move |alert| {
+                        let _ = alert_app.emit("core://health-alert", alert);
+                    }),
             );
             tauri::async_runtime::spawn(health_monitor.clone().run_loop());
+
+            let hm_for_net = health_monitor.clone();
+            let net_listener = Arc::new(
+                NetworkChangeListener::with_telemetry(
+                    sysproxy_manager.clone(),
+                    core_manager.telemetry().clone(),
+                )
+                .with_change_callback(move || {
+                    hm_for_net.notify_network_or_resume_event("network_interface_change");
+                }),
+            );
+            if let Err(err) = net_listener.clone().start() {
+                tracing::error!(error = %err, "Failed to start network change listener");
+            }
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {

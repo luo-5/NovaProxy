@@ -15,6 +15,8 @@ import type {
   CoreUpdateResult,
   DiagnosticBundleResult,
   DnsSettings,
+  FailoverEvent,
+  HealthAlertEvent,
   LatencyTestMode,
   LocalConfigImportResult,
   LogFileInfo,
@@ -186,19 +188,20 @@ export async function onCoreStatusChange(
   });
 }
 
-export interface FailoverEventPayload {
-  previous_node_id: string;
-  previous_node_name: string;
-  new_node_id: string;
-  new_node_name: string;
-  failure_count: number;
-  reason: string;
-}
+export type FailoverEventPayload = FailoverEvent;
 
 export async function onCoreFailover(
   handler: (event: FailoverEventPayload) => void
 ): Promise<UnlistenFn> {
   return await listen<FailoverEventPayload>("core://failover", (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function onCoreHealthAlert(
+  handler: (event: HealthAlertEvent) => void
+): Promise<UnlistenFn> {
+  return await listen<HealthAlertEvent>("core://health-alert", (event) => {
     handler(event.payload);
   });
 }

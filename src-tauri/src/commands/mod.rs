@@ -128,6 +128,86 @@ pub(crate) fn sync_sysproxy_after_start(state: &AppState, status: &CoreStatusInf
     }
 }
 
+/// Selects the safest fallback node when the previously active node was deleted/removed:
+/// 1. Same subscription (preferring compatible region -> lowest positive latency -> `sort_order`)
+/// 2. Compatible region across remaining nodes (never falling back from Overseas to ChinaMainland)
+/// 3. First available node
+pub(crate) fn pick_fallback_node<'a>(
+    nodes: &'a [ProxyNode],
+    preferred_sub_id: Option<&str>,
+    preferred_region: Option<crate::generator::dns::NodeRegion>,
+) -> Option<&'a ProxyNode> {
+    use crate::generator::dns::{detect_node_region, is_domestic_or_lan_node, NodeRegion};
+
+    if nodes.is_empty() {
+        return None;
+    }
+
+    let region_compatible = |candidate: &ProxyNode| -> bool {
+        let Some(pref) = preferred_region else {
+            return true;
+        };
+        let cand_region = detect_node_region(&candidate.server, &[]);
+        let cand_domestic = is_domestic_or_lan_node(candidate, &[]);
+        match pref {
+            NodeRegion::ChinaMainland => cand_region == NodeRegion::ChinaMainland || cand_domestic,
+            NodeRegion::Overseas | NodeRegion::Unknown => {
+                cand_region != NodeRegion::ChinaMainland && !cand_domestic
+            }
+        }
+    };
+
+    let rank_slice = |pool: Vec<&'a ProxyNode>| -> Option<&'a ProxyNode> {
+        let mut ranked = pool;
+        ranked.sort_by(|a, b| {
+            let a_exact_reg = preferred_region
+                .map(|r| detect_node_region(&a.server, &[]) == r)
+                .unwrap_or(false);
+            let b_exact_reg = preferred_region
+                .map(|r| detect_node_region(&b.server, &[]) == r)
+                .unwrap_or(false);
+            b_exact_reg
+                .cmp(&a_exact_reg)
+                .then_with(
+                    || match (a.latency.filter(|&v| v > 0), b.latency.filter(|&v| v > 0)) {
+                        (Some(la), Some(lb)) => la.cmp(&lb),
+                        (Some(_), None) => std::cmp::Ordering::Less,
+                        (None, Some(_)) => std::cmp::Ordering::Greater,
+                        (None, None) => std::cmp::Ordering::Equal,
+                    },
+                )
+                .then_with(|| a.sort_order.cmp(&b.sort_order))
+        });
+        ranked.into_iter().next()
+    };
+
+    if let Some(sub_id) = preferred_sub_id {
+        let same_sub_compat: Vec<&ProxyNode> = nodes
+            .iter()
+            .filter(|n| n.subscription_id.as_deref() == Some(sub_id) && region_compatible(n))
+            .collect();
+        if let Some(chosen) = rank_slice(same_sub_compat) {
+            return Some(chosen);
+        }
+        let same_sub_any: Vec<&ProxyNode> = nodes
+            .iter()
+            .filter(|n| n.subscription_id.as_deref() == Some(sub_id))
+            .collect();
+        if let Some(chosen) = rank_slice(same_sub_any) {
+            return Some(chosen);
+        }
+    }
+
+    if preferred_region.is_some() {
+        let compat_any: Vec<&ProxyNode> = nodes.iter().filter(|n| region_compatible(n)).collect();
+        if let Some(chosen) = rank_slice(compat_any) {
+            return Some(chosen);
+        }
+    }
+
+    nodes.first()
+}
+
 fn clear_stale_active_node(state: &AppState, deleted_node_id: Option<&str>) {
     if let Ok(mut settings) = state.db.get_app_settings() {
         let should_clear = match (deleted_node_id, settings.active_node_id.as_deref()) {
@@ -142,8 +222,9 @@ fn clear_stale_active_node(state: &AppState, deleted_node_id: Option<&str>) {
     }
 }
 
-/// Keeps SQLite `active_node_id` in sync with the implicit `nodes.first()` fallback chosen by
-/// `plan_start_request_with_resolved_ips` when `active_node_id` was previously unset or stale.
+/// Keeps SQLite `active_node_id` in sync with a smart fallback node when `active_node_id`
+/// was previously unset or stale (never blindly defaulting to `sort_order=0` domestic node
+/// when overseas subscription nodes exist).
 fn ensure_active_node_persisted_when_unset(state: &AppState) {
     if let (Ok(mut settings), Ok(nodes)) = (state.db.get_app_settings(), state.db.list_nodes()) {
         let valid_active = settings
@@ -151,8 +232,8 @@ fn ensure_active_node_persisted_when_unset(state: &AppState) {
             .as_deref()
             .is_some_and(|id| nodes.iter().any(|n| n.id == id));
         if !valid_active {
-            if let Some(first) = nodes.first() {
-                settings.active_node_id = Some(first.id.clone());
+            if let Some(chosen) = pick_fallback_node(&nodes, None, None) {
+                settings.active_node_id = Some(chosen.id.clone());
                 let _ = state.db.save_app_settings(&settings);
             }
         }
@@ -735,6 +816,18 @@ pub async fn refresh_subscription(
         .upsert_subscription(&sub)
         .map_err(|e| e.to_string())?;
 
+    let prev_settings = state.db.get_app_settings().ok();
+    let prev_active_node = prev_settings
+        .as_ref()
+        .and_then(|s| s.active_node_id.as_deref())
+        .and_then(|nid| state.db.get_node(nid).ok().flatten());
+    let prev_sub_id = prev_active_node
+        .as_ref()
+        .and_then(|n| n.subscription_id.clone());
+    let prev_region = prev_active_node
+        .as_ref()
+        .map(|n| crate::generator::dns::detect_node_region(&n.server, &[]));
+
     let parsed_nodes = report.nodes.clone();
     let synced_nodes = state
         .db
@@ -746,7 +839,30 @@ pub async fn refresh_subscription(
         .sync_groups(Some(&sub.id), &parsed_nodes, &synced_nodes, report.groups)
         .map_err(|e| e.to_string())?;
     report.nodes = synced_nodes;
-    clear_stale_active_node(&state, None);
+
+    if let Ok(mut settings) = state.db.get_app_settings() {
+        if let Some(ref active_id) = settings.active_node_id {
+            let still_exists = matches!(state.db.get_node(active_id), Ok(Some(_)));
+            if !still_exists {
+                let all_nodes = state.db.list_nodes().unwrap_or_default();
+                let preferred_sub = prev_sub_id.as_deref().or(Some(sub.id.as_str()));
+                if let Some(fallback) = pick_fallback_node(&all_nodes, preferred_sub, prev_region) {
+                    tracing::info!(
+                        target: "novaproxy::subscription",
+                        "Previously selected node '{}' was removed by subscription '{}'; falling back to '{}' ({})",
+                        active_id,
+                        sub.name,
+                        fallback.name,
+                        fallback.id
+                    );
+                    settings.active_node_id = Some(fallback.id.clone());
+                } else {
+                    settings.active_node_id = None;
+                }
+                let _ = state.db.save_app_settings(&settings);
+            }
+        }
+    }
     state.core_manager.mark_config_dirty();
     Ok(report)
 }
@@ -870,6 +986,16 @@ pub fn save_dns_settings(
         .db
         .save_dns_settings(&settings)
         .map_err(|e| e.to_string())?;
+    let expected_ipv6 =
+        !(settings.disable_ipv6 || settings.strategy == crate::model::DnsStrategy::Ipv4Only);
+    if let Ok(mut app_settings) = state.db.get_app_settings() {
+        if app_settings.ipv6 != expected_ipv6 {
+            app_settings.ipv6 = expected_ipv6;
+            if let Err(e) = state.db.save_app_settings(&app_settings) {
+                tracing::warn!("Failed to sync ipv6 into app_settings: {}", e);
+            }
+        }
+    }
     state.core_manager.mark_config_dirty();
     Ok(settings)
 }
@@ -1102,6 +1228,36 @@ pub fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettings, Strin
     state.db.get_app_settings().map_err(|e| e.to_string())
 }
 
+fn sync_dns_ipv6_from_app_settings(db: &crate::storage::Database, ipv6: bool) {
+    if let Ok(mut dns_settings) = db.get_dns_settings() {
+        let mut changed = false;
+        if ipv6 {
+            if dns_settings.disable_ipv6 {
+                dns_settings.disable_ipv6 = false;
+                changed = true;
+            }
+            if dns_settings.strategy == crate::model::DnsStrategy::Ipv4Only {
+                dns_settings.strategy = crate::model::DnsStrategy::PreferIpv4;
+                changed = true;
+            }
+        } else {
+            if !dns_settings.disable_ipv6 {
+                dns_settings.disable_ipv6 = true;
+                changed = true;
+            }
+            if dns_settings.strategy != crate::model::DnsStrategy::Ipv4Only {
+                dns_settings.strategy = crate::model::DnsStrategy::Ipv4Only;
+                changed = true;
+            }
+        }
+        if changed {
+            if let Err(e) = db.save_dns_settings(&dns_settings) {
+                tracing::warn!("Failed to sync ipv6 into dns_settings: {}", e);
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub fn save_app_settings(
     state: State<'_, AppState>,
@@ -1119,6 +1275,7 @@ pub fn save_app_settings(
             }
         }
     }
+    sync_dns_ipv6_from_app_settings(&state.db, settings.ipv6);
     set_verbose_logging(settings.should_enable_verbose_logging());
     state.core_manager.mark_config_dirty();
     Ok(settings)
@@ -1143,7 +1300,13 @@ pub fn merge_app_settings_patch(
         base_map.insert(k.clone(), v.clone());
         if !matches!(
             k.as_str(),
-            "theme" | "language" | "minimize_to_tray" | "auto_start" | "register_clash_scheme"
+            "theme"
+                | "language"
+                | "minimize_to_tray"
+                | "auto_start"
+                | "register_clash_scheme"
+                | "auto_failover_enabled"
+                | "failover_failure_threshold"
         ) {
             affects_core_config = true;
         }
@@ -1179,6 +1342,9 @@ pub fn patch_app_settings(
                 }
             }
         }
+    }
+    if patch.as_object().is_some_and(|m| m.contains_key("ipv6")) {
+        sync_dns_ipv6_from_app_settings(&state.db, updated.ipv6);
     }
     set_verbose_logging(updated.should_enable_verbose_logging());
     if affects_core_config {

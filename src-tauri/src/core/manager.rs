@@ -5,9 +5,7 @@ use crate::core::process::{
     extract_clash_api_port, find_available_port, patch_relay_outbound_port,
     resolve_and_patch_core_ports, JobObject, ProcessError,
 };
-use crate::generator::dns::{
-    adapt_dns_for_tun_ipv4_only, node_lacks_ipv6, resolve_effective_dns_for_node,
-};
+use crate::generator::dns::{resolve_effective_dns_for_node, resolve_effective_ipv4_only_dns};
 use crate::generator::{
     generate_core_config_with_resolved_ips, generate_multi_core_relay_with_resolved_ips,
     GeneratorError,
@@ -127,6 +125,16 @@ pub struct CoreStatusInfo {
     pub actual_clash_api_port: Option<u16>,
     #[serde(default)]
     pub tun_routing_warning: Option<String>,
+    #[serde(default)]
+    pub preferred_node_id: Option<String>,
+    #[serde(default)]
+    pub runtime_active_node_id: Option<String>,
+    #[serde(default)]
+    pub is_failover_active: bool,
+    #[serde(default)]
+    pub failover_reason: Option<String>,
+    #[serde(default)]
+    pub ipv6_egress_warning: Option<String>,
 }
 
 /// Request payload for `core_start`
@@ -173,6 +181,18 @@ pub struct CoreStartRequest {
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
     pub expected_proxy_tags: Vec<String>,
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub preferred_node_id: Option<String>,
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub runtime_active_node_id: Option<String>,
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub is_failover_active: bool,
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub failover_reason: Option<String>,
 }
 
 const SINGBOX_SELECTOR_STATE_FILE: &str = "singbox_selector_state.json";
@@ -359,6 +379,7 @@ struct StateInner {
     active_clash_api_secret: Option<String>,
     active_routing_mode: Option<crate::model::RoutingMode>,
     active_tun_excluded_ips: Option<Vec<std::net::IpAddr>>,
+    ipv6_egress_error_count: u32,
 }
 
 /// Central manager for proxy core processes, logs, telemetry, and capabilities
@@ -406,6 +427,7 @@ impl CoreManager {
                 active_clash_api_secret: None,
                 active_routing_mode: None,
                 active_tun_excluded_ips: None,
+                ipv6_egress_error_count: 0,
             })),
             lifecycle_lock: Arc::new(AsyncMutex::new(())),
             child_holder: Arc::new(AsyncMutex::new(None)),
@@ -444,12 +466,53 @@ impl CoreManager {
     }
 
     /// Updates crash-recovery metadata and sing-box selector cache tracking immediately after
-    /// a Clash API hot-switch so subsequent restarts or offline switches never drift.
+    /// a manual Clash API hot-switch so subsequent restarts or offline switches never drift.
     pub fn record_hot_switch(&self, core: CoreType, switched_tag: &str, req: CoreStartRequest) {
-        self.update_last_start_request_after_hot_switch(req);
+        let snap = {
+            let mut guard = self.state.lock();
+            guard.last_start_request = Some(req);
+            if !switched_tag.trim().is_empty() {
+                let tag = switched_tag.to_string();
+                guard.status.preferred_node_id = Some(tag.clone());
+                guard.status.runtime_active_node_id = Some(tag);
+            }
+            guard.status.is_failover_active = false;
+            guard.status.failover_reason = None;
+            guard.status.ipv6_egress_warning = None;
+            guard.ipv6_egress_error_count = 0;
+            guard.status.clone()
+        };
         if core == CoreType::SingBox && !switched_tag.trim().is_empty() {
             record_singbox_selector_state(&self.work_dir, Some(switched_tag.to_string()), false);
         }
+        self.emit_status(&snap);
+    }
+
+    /// Updates runtime status after an automatic failover hot-switch WITHOUT overwriting the user's
+    /// `preferred_node_id` preference.
+    pub fn record_failover_hot_switch(
+        &self,
+        core: CoreType,
+        preferred_id: &str,
+        runtime_id: &str,
+        reason: &str,
+        req: CoreStartRequest,
+    ) {
+        let snap = {
+            let mut guard = self.state.lock();
+            guard.last_start_request = Some(req);
+            guard.status.preferred_node_id = Some(preferred_id.to_string());
+            guard.status.runtime_active_node_id = Some(runtime_id.to_string());
+            guard.status.is_failover_active = true;
+            guard.status.failover_reason = Some(reason.to_string());
+            guard.status.ipv6_egress_warning = None;
+            guard.ipv6_egress_error_count = 0;
+            guard.status.clone()
+        };
+        if core == CoreType::SingBox && !runtime_id.trim().is_empty() {
+            record_singbox_selector_state(&self.work_dir, Some(runtime_id.to_string()), false);
+        }
+        self.emit_status(&snap);
     }
 
     pub fn reset_crash_count(&self) {
@@ -619,7 +682,7 @@ impl CoreManager {
             .and_then(|id| nodes.iter().find(|n| n.id == id))
             .or_else(|| nodes.first());
 
-        let (mut effective_dns, detected_region, dns_adapted) =
+        let (effective_dns, detected_region, dns_adapted) =
             resolve_effective_dns_for_node(dns, active_node, resolved_node_ips);
         if dns_adapted {
             if let Some(node) = active_node {
@@ -634,20 +697,11 @@ impl CoreManager {
             }
         }
 
-        // On Android, VpnService captures device TUN traffic even though the child core runs
-        // without a kernel TUN inbound; still force IPv4-only DNS for IPv4-only WireGuard nodes
-        // so dual-stack websites never blackhole on IPv6.
-        let ipv4_only_node = active_node.map(node_lacks_ipv6).unwrap_or(false);
-        #[cfg(target_os = "android")]
-        if ipv4_only_node {
-            effective_dns = adapt_dns_for_tun_ipv4_only(&effective_dns, active_node);
-        }
-        #[cfg(not(target_os = "android"))]
-        if settings.tun_mode && ipv4_only_node {
-            effective_dns = adapt_dns_for_tun_ipv4_only(&effective_dns, active_node);
-        }
-
-        let effective_ipv6 = settings.ipv6 && !effective_dns.disable_ipv6 && !ipv4_only_node;
+        // Enforce IPv4-only DNS & egress whenever settings.ipv6 is false, dns.disable_ipv6/Ipv4Only is set,
+        // or the active node is an IPv4-only WireGuard/AmneziaWG tunnel.
+        let (effective_dns, ipv4_only_egress) =
+            resolve_effective_ipv4_only_dns(settings, &effective_dns, active_node);
+        let effective_ipv6 = !ipv4_only_egress;
         let requested_tun_mode = settings.tun_mode;
         let cached_clash_secret = settings.clash_api_secret.clone();
         let cached_routing_mode = Some(routing.mode);
@@ -735,6 +789,10 @@ impl CoreManager {
                 routing_mode: cached_routing_mode,
                 tun_excluded_ips: cached_tun_ips,
                 config_gen_ms: plan_timer.elapsed().as_millis() as u64,
+                preferred_node_id: target_node_id.map(str::to_string),
+                runtime_active_node_id: target_node_id.map(str::to_string),
+                is_failover_active: false,
+                failover_reason: None,
                 ..Default::default()
             });
         };
@@ -808,6 +866,10 @@ impl CoreManager {
                 tun_excluded_ips: cached_tun_ips,
                 config_gen_ms: plan_timer.elapsed().as_millis() as u64,
                 expected_proxy_tags: vec![relay.primary_active_tag.clone()],
+                preferred_node_id: Some(node.id.clone()),
+                runtime_active_node_id: Some(node.id.clone()),
+                is_failover_active: false,
+                failover_reason: None,
             });
         }
 
@@ -853,6 +915,10 @@ impl CoreManager {
             tun_excluded_ips: cached_tun_ips,
             config_gen_ms: plan_timer.elapsed().as_millis() as u64,
             expected_proxy_tags,
+            preferred_node_id: Some(node.id.clone()),
+            runtime_active_node_id: Some(node.id.clone()),
+            is_failover_active: false,
+            failover_reason: None,
             ..Default::default()
         })
     }
@@ -935,10 +1001,8 @@ impl CoreManager {
     }
 
     fn inspect_core_output_line(&self, line: &str) {
-        if line
-            .to_ascii_lowercase()
-            .contains("ipv4 forwarding is enabled on")
-        {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("ipv4 forwarding is enabled on") {
             let snap_opt = {
                 let mut guard = self.state.lock();
                 if matches!(
@@ -948,6 +1012,33 @@ impl CoreManager {
                 {
                     guard.status.tun_routing_warning = Some(line.trim().to_string());
                     Some(guard.status.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(snap) = snap_opt {
+                self.emit_status(&snap);
+            }
+        } else if lower.contains("remote error: no ipv4 address available") {
+            let snap_opt = {
+                let mut guard = self.state.lock();
+                if guard.active_effective_ipv6
+                    && matches!(
+                        guard.status.lifecycle,
+                        CoreLifecycleState::Running | CoreLifecycleState::Starting
+                    )
+                    && guard.status.ipv6_egress_warning.is_none()
+                {
+                    guard.ipv6_egress_error_count = guard.ipv6_egress_error_count.saturating_add(1);
+                    if guard.ipv6_egress_error_count >= 3 {
+                        guard.status.ipv6_egress_warning = Some(
+                            "Active node has no IPv6 egress (remote error: no IPv4 address available)"
+                                .to_string(),
+                        );
+                        Some(guard.status.clone())
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 }
@@ -1027,6 +1118,12 @@ impl CoreManager {
             guard.status.relay_port = req.relay_port;
             guard.status.actual_clash_api_port = None;
             guard.status.tun_routing_warning = preflight_tun_warning.clone();
+            guard.status.preferred_node_id = req.preferred_node_id.clone();
+            guard.status.runtime_active_node_id = req.runtime_active_node_id.clone();
+            guard.status.is_failover_active = req.is_failover_active;
+            guard.status.failover_reason = req.failover_reason.clone();
+            guard.status.ipv6_egress_warning = None;
+            guard.ipv6_egress_error_count = 0;
             guard.started_generation = None;
             guard.stopping_intentionally = false;
             guard.active_effective_remote_dns = req.effective_remote_dns.clone();
@@ -1497,7 +1594,7 @@ impl CoreManager {
                     clash_port,
                     req.clash_api_secret.as_deref(),
                     &expected_refs,
-                    Duration::from_millis(700),
+                    Duration::from_millis(2000),
                 )
                 .await
                 {
@@ -1523,12 +1620,19 @@ impl CoreManager {
                         }
                     }
                     Ok(Some(outcome)) => {
-                        tracing::debug!(
+                        tracing::info!(
                             "[Selector Guard] Startup selector '{}' verified on {} -> '{}'",
                             outcome.verified_group,
                             core,
                             outcome.selected
                         );
+                        if core == CoreType::SingBox {
+                            record_singbox_selector_state(
+                                &self.work_dir,
+                                Some(outcome.selected),
+                                false,
+                            );
+                        }
                     }
                     Ok(None) => {}
                     Err(err) => {
@@ -1914,6 +2018,12 @@ impl CoreManager {
             guard.status.relay_port = None;
             guard.status.actual_clash_api_port = None;
             guard.status.tun_routing_warning = None;
+            guard.status.preferred_node_id = None;
+            guard.status.runtime_active_node_id = None;
+            guard.status.is_failover_active = false;
+            guard.status.failover_reason = None;
+            guard.status.ipv6_egress_warning = None;
+            guard.ipv6_egress_error_count = 0;
             guard.started_generation = None;
             guard.stopping_intentionally = false;
             guard.status.clone()

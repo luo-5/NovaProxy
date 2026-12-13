@@ -70,7 +70,7 @@ export const Settings: React.FC = () => {
     setAppUpdateInfo,
   } = useAppStore();
 
-  const [version, setVersion] = useState<string>("0.0.10");
+  const [version, setVersion] = useState<string>("0.0.11");
   const [autostart, setAutostart] = useState<boolean>(false);
   const [isElevated, setIsElevated] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -83,6 +83,15 @@ export const Settings: React.FC = () => {
   const [clashApiPortText, setClashApiPortText] = useState<string>("9090");
   const [verboseDiagnostics, setVerboseDiagnostics] = useState<boolean>(
     appSettings?.verbose_diagnostics ?? false
+  );
+  const [autoFailoverEnabled, setAutoFailoverEnabled] = useState<boolean>(
+    appSettings?.auto_failover_enabled ?? false
+  );
+  const [failoverThreshold, setFailoverThreshold] = useState<number>(
+    appSettings?.failover_failure_threshold ?? 4
+  );
+  const [ipv6Enabled, setIpv6Enabled] = useState<boolean>(
+    appSettings?.ipv6 ?? false
   );
   const [verboseRestartNeeded, setVerboseRestartNeeded] = useState<boolean>(false);
   const [restartingCore, setRestartingCore] = useState<boolean>(false);
@@ -118,7 +127,7 @@ export const Settings: React.FC = () => {
   useEffect(() => {
     getAppVersion()
       .then((ver) => setVersion(ver))
-      .catch(() => setVersion("0.0.10"));
+      .catch(() => setVersion("0.0.11"));
 
     getAutostartStatus()
       .then(setAutostart)
@@ -137,6 +146,9 @@ export const Settings: React.FC = () => {
         setAutoPortFallback(s.auto_port_fallback);
         setClashApiPortText(String(s.clash_api_port));
         setVerboseDiagnostics(Boolean(s.verbose_diagnostics));
+        setAutoFailoverEnabled(Boolean(s.auto_failover_enabled));
+        setFailoverThreshold(s.failover_failure_threshold || 4);
+        setIpv6Enabled(Boolean(s.ipv6));
       })
       .catch(() => {});
 
@@ -167,11 +179,17 @@ export const Settings: React.FC = () => {
     setAutoPortFallback(s.auto_port_fallback);
     setClashApiPortText(String(s.clash_api_port));
     setVerboseDiagnostics(Boolean(s.verbose_diagnostics));
+    setAutoFailoverEnabled(Boolean(s.auto_failover_enabled));
+    setFailoverThreshold(s.failover_failure_threshold || 4);
+    setIpv6Enabled(Boolean(s.ipv6));
   };
 
   useEffect(() => {
     if (appSettings) {
       setVerboseDiagnostics(Boolean(appSettings.verbose_diagnostics));
+      setAutoFailoverEnabled(Boolean(appSettings.auto_failover_enabled));
+      setFailoverThreshold(appSettings.failover_failure_threshold || 4);
+      setIpv6Enabled(Boolean(appSettings.ipv6));
     }
   }, [appSettings]);
 
@@ -595,6 +613,70 @@ export const Settings: React.FC = () => {
                 className="w-4 h-4 rounded border-border text-primary focus:ring-0"
               />
             </label>
+
+            <label className="px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3 cursor-pointer select-none">
+              <div className="min-w-0 pr-2">
+                <span className="text-xs font-medium text-foreground block">
+                  {t("settings.ipv4OnlyEgress")}
+                </span>
+                <span className="text-[11px] text-muted-foreground block">
+                  {t("settings.ipv4OnlyEgressDesc")}
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={!ipv6Enabled}
+                onChange={(e) => {
+                  const nextIpv6 = !e.target.checked;
+                  setIpv6Enabled(nextIpv6);
+                  void handleSaveSettings({ ipv6: nextIpv6 }, t("settings.restartNeededHint"));
+                }}
+                className="w-4 h-4 rounded border-border text-primary focus:ring-0 shrink-0"
+              />
+            </label>
+
+            <div className="px-3.5 py-2.5 min-h-[48px] space-y-2">
+              <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
+                <div className="min-w-0 pr-2">
+                  <span className="text-xs font-medium text-foreground block">
+                    {t("settings.autoFailoverTitle")}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground block">
+                    {t("settings.autoFailoverDesc")}
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={autoFailoverEnabled}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setAutoFailoverEnabled(next);
+                    void handleSaveSettings({ auto_failover_enabled: next });
+                  }}
+                  className="w-4 h-4 rounded border-border text-primary focus:ring-0 shrink-0"
+                />
+              </label>
+              {autoFailoverEnabled && (
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span className="text-[11px] text-muted-foreground">
+                    {t("settings.failoverThresholdLabel")}
+                  </span>
+                  <select
+                    value={failoverThreshold}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setFailoverThreshold(val);
+                      void handleSaveSettings({ failover_failure_threshold: val });
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-secondary/50 border border-border text-xs font-mono"
+                  >
+                    <option value={4}>4</option>
+                    <option value={6}>6</option>
+                    <option value={8}>8</option>
+                  </select>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -971,6 +1053,66 @@ export const Settings: React.FC = () => {
               />
               <span>{t("settings.autoPortFallback")}</span>
             </label>
+
+            <label className="flex items-start gap-2.5 text-xs cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={!ipv6Enabled}
+                onChange={(e) => {
+                  const nextIpv6 = !e.target.checked;
+                  setIpv6Enabled(nextIpv6);
+                  void handleSaveSettings({ ipv6: nextIpv6 }, t("settings.restartNeededHint"));
+                }}
+                className="mt-0.5 rounded border-border text-primary focus:ring-0"
+              />
+              <div>
+                <span className="block">{t("settings.ipv4OnlyEgress")}</span>
+                <span className="text-[11px] text-muted-foreground block">
+                  {t("settings.ipv4OnlyEgressDesc")}
+                </span>
+              </div>
+            </label>
+
+            <div className="space-y-2 pt-1">
+              <label className="flex items-start gap-2.5 text-xs cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={autoFailoverEnabled}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setAutoFailoverEnabled(next);
+                    void handleSaveSettings({ auto_failover_enabled: next });
+                  }}
+                  className="mt-0.5 rounded border-border text-primary focus:ring-0"
+                />
+                <div>
+                  <span className="block">{t("settings.autoFailoverTitle")}</span>
+                  <span className="text-[11px] text-muted-foreground block">
+                    {t("settings.autoFailoverDesc")}
+                  </span>
+                </div>
+              </label>
+              {autoFailoverEnabled && (
+                <div className="flex items-center gap-2 pl-6 text-xs">
+                  <span className="text-[11px] text-muted-foreground">
+                    {t("settings.failoverThresholdLabel")}
+                  </span>
+                  <select
+                    value={failoverThreshold}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setFailoverThreshold(val);
+                      void handleSaveSettings({ failover_failure_threshold: val });
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-secondary/50 border border-border text-xs font-mono"
+                  >
+                    <option value={4}>4</option>
+                    <option value={6}>6</option>
+                    <option value={8}>8</option>
+                  </select>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>

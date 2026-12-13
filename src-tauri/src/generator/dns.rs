@@ -3,7 +3,7 @@
 use crate::generator::cn_ip::{is_cn_ip, is_non_public_ip};
 use crate::model::node::{ProtocolConfig, ProxyNode};
 use crate::model::routing::{DnsSettings, DnsStrategy, RoutingSettings};
-use crate::model::settings::RoutingMode;
+use crate::model::settings::{AppSettings, RoutingMode};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -207,6 +207,25 @@ pub fn resolve_target_node<'a>(
         .or_else(|| nodes.first())
 }
 
+/// Returns `true` when the node is in China Mainland or is a manually added private/LAN endpoint
+/// (which must be isolated from the global overseas `auto` urltest group).
+pub fn is_domestic_or_lan_node(node: &ProxyNode, resolved_ips: &[IpAddr]) -> bool {
+    if detect_node_region(&node.server, resolved_ips) == NodeRegion::ChinaMainland {
+        return true;
+    }
+    if node.subscription_id.is_none() {
+        let host = node
+            .server
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return is_non_public_ip(ip);
+        }
+    }
+    false
+}
+
 /// Returns `true` when the node is a WireGuard/AmneziaWG endpoint configured with IPv4-only local addresses.
 pub fn node_lacks_ipv6(node: &ProxyNode) -> bool {
     let addrs = match &node.settings {
@@ -215,6 +234,27 @@ pub fn node_lacks_ipv6(node: &ProxyNode) -> bool {
         _ => return false,
     };
     !addrs.is_empty() && addrs.iter().all(|a| !a.contains(':'))
+}
+
+/// Computes effective DNS & IPv4-only egress flag by combining user settings (`settings.ipv6`,
+/// `dns.disable_ipv6`, `dns.strategy == Ipv4Only`) and IPv4-only WireGuard/AmneziaWG constraints.
+pub fn resolve_effective_ipv4_only_dns(
+    settings: &AppSettings,
+    dns: &DnsSettings,
+    active_node: Option<&ProxyNode>,
+) -> (DnsSettings, bool) {
+    let ipv4_only = !settings.ipv6
+        || dns.disable_ipv6
+        || dns.strategy == DnsStrategy::Ipv4Only
+        || active_node.map(node_lacks_ipv6).unwrap_or(false);
+    if ipv4_only {
+        let mut adjusted = dns.clone();
+        adjusted.strategy = DnsStrategy::Ipv4Only;
+        adjusted.disable_ipv6 = true;
+        (adjusted, true)
+    } else {
+        (dns.clone(), false)
+    }
 }
 
 /// Forces IPv4-only DNS resolution when an IPv4-only WireGuard tunnel cannot forward IPv6 packets.
@@ -386,6 +426,7 @@ pub fn generate_singbox_dns_for_routing(dns: &DnsSettings, routing: &RoutingSett
     servers.push(remote_dns_obj);
 
     // 3. Fake-IP DNS server if enabled (disabled in Direct mode)
+    let ipv4_only = dns.disable_ipv6 || dns.strategy == DnsStrategy::Ipv4Only;
     let use_fake_ip = dns.fake_ip && !is_direct_mode;
     if use_fake_ip {
         let mut fakeip_obj = json!({
@@ -393,13 +434,22 @@ pub fn generate_singbox_dns_for_routing(dns: &DnsSettings, routing: &RoutingSett
             "tag": "dns-fakeip",
             "inet4_range": dns.fake_ip_range
         });
-        if !dns.disable_ipv6 {
+        if !ipv4_only {
             fakeip_obj["inet6_range"] = json!("fc00::/18");
         }
         servers.push(fakeip_obj);
     }
 
     let mut rules = Vec::new();
+    // When IPv4-only egress is active, immediately answer AAAA queries with empty NOERROR so
+    // dual-stack apps connect over IPv4 without hitting `remote error: no IPv4 address available`.
+    if ipv4_only && !is_direct_mode {
+        rules.push(json!({
+            "query_type": ["AAAA"],
+            "action": "predefined",
+            "rcode": "NOERROR"
+        }));
+    }
     // Bypass Fake-IP for LAN / mDNS / local login & NTP/STUN probes
     if use_fake_ip {
         rules.push(json!({
@@ -422,7 +472,7 @@ pub fn generate_singbox_dns_for_routing(dns: &DnsSettings, routing: &RoutingSett
 
     // Inbound dns hijacking & fakeip query matching
     if use_fake_ip {
-        let query_types = if dns.disable_ipv6 {
+        let query_types = if ipv4_only {
             json!(["A"])
         } else {
             json!(["A", "AAAA"])

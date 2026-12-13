@@ -148,7 +148,7 @@ async fn test_health_monitor_failover_integration() {
     let node2 = ProxyNode {
         id: "healthy-2".into(),
         name: "Healthy Fallback Node 2".into(),
-        server: "127.0.0.1".into(),
+        server: "103.226.153.2".into(),
         port: 48992,
         protocol: ProtocolType::Vless,
         tls: None,
@@ -173,6 +173,7 @@ async fn test_health_monitor_failover_integration() {
 
     let mut settings = db.get_app_settings().unwrap();
     settings.active_node_id = Some("fail-1".into());
+    settings.auto_failover_enabled = true;
     db.save_app_settings(&settings).unwrap();
 
     let monitor = HealthMonitor::new(db.clone(), core_manager).with_config(
@@ -198,9 +199,11 @@ async fn test_health_monitor_failover_integration() {
     let event = triggered_failover.unwrap();
     assert_eq!(event.previous_node_id, "fail-1");
     assert_eq!(event.new_node_id, "healthy-2");
+    assert_eq!(event.preferred_node_id, "fail-1");
 
+    // Preferred node in DB is preserved across temporary failover
     let updated_settings = db.get_app_settings().unwrap();
-    assert_eq!(updated_settings.active_node_id, Some("healthy-2".into()));
+    assert_eq!(updated_settings.active_node_id, Some("fail-1".into()));
 }
 
 #[test]

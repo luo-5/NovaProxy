@@ -9,7 +9,7 @@ pub mod telemetry;
 pub mod traffic;
 
 pub use connections::{close_clash_connection, fetch_clash_connections};
-pub use health::{FailoverEvent, HealthCheckResult, HealthError, HealthMonitor};
+pub use health::{FailoverEvent, HealthAlertEvent, HealthCheckResult, HealthError, HealthMonitor};
 pub use latency::{
     tcp_ping, test_nodes_batch, test_nodes_batch_with_dns, test_single_node_latency,
     test_single_node_latency_with_dns, LatencyTestMode, DEFAULT_LATENCY_TEST_URL,

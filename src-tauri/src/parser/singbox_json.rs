@@ -378,9 +378,7 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
                     Some(o) => (j_string(o, "type"), j_string(o, "password")),
                     None => (None, None),
                 };
-                let normalized_ports = if server_ports.is_empty() {
-                    None
-                } else {
+                let normalized_ports = if !server_ports.is_empty() {
                     Some(
                         server_ports
                             .iter()
@@ -388,24 +386,42 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
                             .collect::<Vec<_>>()
                             .join(","),
                     )
+                } else {
+                    j_string(obj, "ports")
+                        .or_else(|| j_string(obj, "mport"))
+                        .map(|s| s.replace(':', "-"))
+                        .filter(|s| !s.is_empty())
                 };
-                let hop_interval = j_string(obj, "hop_interval").and_then(|s| {
-                    let t = s.trim().to_ascii_lowercase();
-                    if let Some(m) = t.strip_suffix('m') {
-                        m.trim().parse::<u32>().ok().map(|v| v * 60)
-                    } else if let Some(sec) = t.strip_suffix('s') {
-                        sec.trim().parse::<u32>().ok()
-                    } else {
-                        t.parse::<u32>().ok()
-                    }
-                });
+                let hop_interval = j_string(obj, "hop_interval")
+                    .or_else(|| j_string(obj, "hop-interval"))
+                    .and_then(|s| crate::parser::hysteria::parse_duration_secs(&s));
+                let up_mbps = j_u32(obj, "up_mbps")
+                    .filter(|&v| v > 0)
+                    .or_else(|| {
+                        j_string(obj, "up_mbps")
+                            .and_then(|s| crate::parser::hysteria::parse_bandwidth_mbps(&s))
+                    })
+                    .or_else(|| {
+                        j_string(obj, "up")
+                            .and_then(|s| crate::parser::hysteria::parse_bandwidth_mbps(&s))
+                    });
+                let down_mbps = j_u32(obj, "down_mbps")
+                    .filter(|&v| v > 0)
+                    .or_else(|| {
+                        j_string(obj, "down_mbps")
+                            .and_then(|s| crate::parser::hysteria::parse_bandwidth_mbps(&s))
+                    })
+                    .or_else(|| {
+                        j_string(obj, "down")
+                            .and_then(|s| crate::parser::hysteria::parse_bandwidth_mbps(&s))
+                    });
                 (
                     ProtocolType::Hysteria2,
                     ProtocolConfig::Hysteria2(Hysteria2Config {
                         password: j_string(obj, "password")
                             .ok_or(ParseError::MissingField("password"))?,
-                        up_mbps: j_u32(obj, "up_mbps"),
-                        down_mbps: j_u32(obj, "down_mbps"),
+                        up_mbps,
+                        down_mbps,
                         obfs_type,
                         obfs_password,
                         ports: normalized_ports,

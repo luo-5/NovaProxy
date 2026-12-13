@@ -174,7 +174,10 @@ export const Dashboard: React.FC = () => {
           if (nodes.length === 0) {
             setActiveNode(null);
           } else {
-            const activeId = loadedSettings?.active_node_id;
+            const activeId =
+              running && currentStatus?.is_failover_active && currentStatus.runtime_active_node_id
+                ? currentStatus.runtime_active_node_id
+                : loadedSettings?.active_node_id;
             const found = activeId ? nodes.find((n) => n.id === activeId) : undefined;
             setActiveNode(found || nodes[0]);
           }
@@ -668,6 +671,71 @@ export const Dashboard: React.FC = () => {
             className="px-3.5 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 font-semibold text-xs transition-colors disabled:opacity-50 shrink-0"
           >
             {t("dashboard.tunLoopSwitchSysproxy")}
+          </button>
+        </div>
+      )}
+
+      {/* Temporary Auto-Failover Active Banner */}
+      {isConnected && status?.is_failover_active && (() => {
+        const runtimeNode = allNodes.find((n) => n.id === status.runtime_active_node_id);
+        const preferredNode = allNodes.find((n) => n.id === status.preferred_node_id);
+        return (
+          <div className="p-3.5 md:p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <div className="min-w-0">
+                <span className="font-semibold text-amber-300 block">
+                  {t("dashboard.failoverBannerTitle", {
+                    current: runtimeNode?.name ?? status.runtime_active_node_id ?? "-",
+                  })}
+                </span>
+                <span className="text-[11px] text-amber-200/85 block">
+                  {t("dashboard.failoverBannerDesc", {
+                    preferred: preferredNode?.name ?? status.preferred_node_id ?? "-",
+                  })}
+                </span>
+              </div>
+            </div>
+            {preferredNode && (
+              <button
+                type="button"
+                disabled={busy || Boolean(switchingNodeId)}
+                onClick={() => void handleQuickSelectNode(preferredNode)}
+                className="px-3.5 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 font-semibold text-xs transition-colors disabled:opacity-50 shrink-0"
+              >
+                {t("dashboard.failoverSwitchBack")}
+              </button>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Single-Stack IPv4-Only Egress Warning Banner */}
+      {isConnected && status?.ipv6_egress_warning && (
+        <div className="p-3.5 md:p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <div className="min-w-0">
+              <span className="font-semibold text-amber-300 block">
+                {t("dashboard.ipv6EgressWarningTitle")}
+              </span>
+              <span className="text-[11px] text-amber-200/85 block">
+                {status.ipv6_egress_warning}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void runSingleFlightOp(async () => {
+                await patchSettings({ ipv6: false });
+                await startCoreInner();
+              })
+            }
+            className="px-3.5 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 font-semibold text-xs transition-colors disabled:opacity-50 shrink-0"
+          >
+            {t("dashboard.ipv6EgressSwitchIpv4Only")}
           </button>
         </div>
       )}

@@ -1,11 +1,11 @@
 //! sing-box 1.14 configuration generator
 
 use crate::generator::dns::{
-    adapt_dns_for_tun_ipv4_only, collect_tun_route_exclude_addresses, detect_node_region,
-    generate_singbox_dns_for_routing, node_lacks_ipv6, resolve_latency_probe_url,
+    collect_tun_route_exclude_addresses, detect_node_region, generate_singbox_dns_for_routing,
+    is_domestic_or_lan_node, resolve_effective_ipv4_only_dns, resolve_latency_probe_url,
     resolve_target_node,
 };
-use crate::generator::routing::generate_singbox_route_with_targets;
+use crate::generator::routing::generate_singbox_route_with_egress;
 use crate::model::node::{
     ProtocolConfig, ProxyNode, RealityConfig, TlsConfig, TransportConfig, TransportKind,
 };
@@ -57,17 +57,8 @@ pub fn generate_singbox_config_with_resolved_ips(
     let active_region = active_node
         .map(|n| detect_node_region(&n.server, resolved_node_ips))
         .unwrap_or(crate::generator::dns::NodeRegion::Unknown);
-    let default_probe_url = resolve_latency_probe_url(
-        active_region,
-        "https://www.gstatic.com/generate_204",
-        "https://www.gstatic.com/generate_204",
-    );
-    let ipv4_only_wg = active_node.map(node_lacks_ipv6).unwrap_or(false);
-    let effective_dns = if settings.tun_mode && ipv4_only_wg {
-        adapt_dns_for_tun_ipv4_only(dns, active_node)
-    } else {
-        dns.clone()
-    };
+    let (effective_dns, ipv4_only_egress) =
+        resolve_effective_ipv4_only_dns(settings, dns, active_node);
     let dns = &effective_dns;
 
     // 1. Log section
@@ -94,7 +85,7 @@ pub fn generate_singbox_config_with_resolved_ips(
             "clash_api": clash_api,
             "cache_file": {
                 "enabled": true,
-                "store_fakeip": true,
+                "store_fakeip": dns.fake_ip && routing.mode != RoutingMode::Direct,
                 "cache_id": "novaproxy-1"
             }
         }),
@@ -117,7 +108,7 @@ pub fn generate_singbox_config_with_resolved_ips(
 
     if settings.tun_mode {
         let mut tun_addrs = vec!["172.19.0.1/30"];
-        if settings.ipv6 && !dns.disable_ipv6 && !ipv4_only_wg {
+        if !ipv4_only_egress {
             tun_addrs.push("fdfe:dcba:9876::1/126");
         }
         let mut tun_inbound = json!({
@@ -349,18 +340,36 @@ pub fn generate_singbox_config_with_resolved_ips(
     // Proxy groups
     let mut group_tags = Vec::new();
 
-    // Auto urltest group
-    let auto_proxies = if all_proxy_tags.is_empty() {
+    // Auto urltest group (strictly isolated from ChinaMainland / manual LAN nodes)
+    let node_by_id: HashMap<&str, &ProxyNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let overseas_auto_proxies: Vec<String> = all_proxy_tags
+        .iter()
+        .filter(|tag| {
+            let Some(node) = node_by_id.get(tag.as_str()) else {
+                return true;
+            };
+            let ips = if active_node.is_some_and(|a| a.id == node.id) {
+                resolved_node_ips
+            } else {
+                &[][..]
+            };
+            !is_domestic_or_lan_node(node, ips)
+        })
+        .cloned()
+        .collect();
+    let auto_proxies = if overseas_auto_proxies.is_empty() {
         vec!["direct".to_string()]
     } else {
-        all_proxy_tags.clone()
+        overseas_auto_proxies
     };
     outbounds.push(json!({
         "type": "urltest",
         "tag": "auto",
         "outbounds": auto_proxies,
-        "url": default_probe_url,
-        "interval": "5m"
+        "url": "https://www.gstatic.com/generate_204",
+        "interval": "5m",
+        "tolerance": 100,
+        "interrupt_exist_connections": false
     }));
     group_tags.push("auto".to_string());
 
@@ -406,6 +415,8 @@ pub fn generate_singbox_config_with_resolved_ips(
             g_obj["url"] = json!(effective_url);
             let int_secs = g.interval_secs.unwrap_or(300).max(10);
             g_obj["interval"] = json!(format!("{}s", int_secs));
+            g_obj["tolerance"] = json!(100);
+            g_obj["interrupt_exist_connections"] = json!(false);
         }
 
         outbounds.push(g_obj);
@@ -470,11 +481,12 @@ pub fn generate_singbox_config_with_resolved_ips(
     valid_route_tags.insert("block".to_string());
     root.insert(
         "route".to_string(),
-        generate_singbox_route_with_targets(
+        generate_singbox_route_with_egress(
             routing,
             "proxy",
             settings.tun_mode,
             Some(&valid_route_tags),
+            ipv4_only_egress,
         ),
     );
 
@@ -683,7 +695,7 @@ fn compile_singbox_outbound(
             });
             if let Some(ports_raw) = &hy2.ports {
                 let server_ports: Vec<String> = ports_raw
-                    .split(',')
+                    .split([',', '/', ';'])
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(|p| {
@@ -1381,5 +1393,204 @@ mod tests {
 
         assert!(cfg.contains("\"pre_shared_key\""));
         assert!(!cfg.contains("\"preshared_key\""));
+    }
+
+    #[test]
+    fn test_singbox_auto_group_isolates_domestic_and_adds_tolerance() {
+        let us_node = ProxyNode {
+            id: "us-1".to_string(),
+            name: "US Node".to_string(),
+            server: "103.226.153.1".to_string(),
+            port: 443,
+            protocol: crate::model::node::ProtocolType::Vless,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::Vless(VlessConfig {
+                uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+                flow: None,
+                encryption: "none".to_string(),
+                packet_encoding: None,
+            }),
+            subscription_id: Some("sub-1".to_string()),
+            group_id: None,
+            latency: Some(120),
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 1,
+            multiplex: None,
+        };
+        let cn_node = ProxyNode {
+            id: "cn-wg".to_string(),
+            name: "GZ-WG".to_string(),
+            server: "8.163.94.138".to_string(),
+            port: 41820,
+            protocol: crate::model::node::ProtocolType::WireGuard,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::WireGuard(WireGuardConfig {
+                private_key: "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=".to_string(),
+                public_key: "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI=".to_string(),
+                preshared_key: None,
+                local_address: vec!["10.0.0.2/32".to_string()],
+                reserved: None,
+                mtu: Some(1408),
+                workers: None,
+                persistent_keepalive: None,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: Some(15),
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+        };
+
+        let cfg_str = generate_singbox_config(
+            &[cn_node, us_node],
+            &[],
+            &AppSettings::default(),
+            &DnsSettings::default(),
+            &RoutingSettings::default(),
+            Some("us-1"),
+        )
+        .unwrap();
+
+        let cfg: serde_json::Value = serde_json::from_str(&cfg_str).unwrap();
+        let outbounds = cfg["outbounds"].as_array().unwrap();
+        let auto_group = outbounds
+            .iter()
+            .find(|o| o["tag"] == "auto" && o["type"] == "urltest")
+            .expect("auto urltest outbound");
+        let auto_members: Vec<&str> = auto_group["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(auto_members, vec!["us-1"]);
+        assert_eq!(auto_group["tolerance"].as_u64(), Some(100));
+        assert_eq!(
+            auto_group["interrupt_exist_connections"].as_bool(),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn test_singbox_ipv4_only_and_hysteria2_real_binary_check() {
+        use crate::model::node::{Hysteria2Config, TlsConfig};
+
+        let hy2_node = ProxyNode {
+            id: "hy2-1".to_string(),
+            name: "US-Hy2".to_string(),
+            server: "198.51.100.20".to_string(),
+            port: 443,
+            protocol: crate::model::node::ProtocolType::Hysteria2,
+            tls: Some(TlsConfig {
+                enabled: true,
+                server_name: Some("hy2.example.invalid".to_string()),
+                insecure: false,
+                alpn: vec!["h3".to_string()],
+                fingerprint: None,
+                reality: None,
+                ech_config: None,
+                fragment: None,
+            }),
+            transport: None,
+            settings: ProtocolConfig::Hysteria2(Hysteria2Config {
+                password: "secret".to_string(),
+                ports: Some("20000-30000".to_string()),
+                hop_interval: Some(30),
+                up_mbps: Some(100),
+                down_mbps: Some(500),
+                obfs_type: None,
+                obfs_password: None,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+        };
+
+        let settings = AppSettings {
+            ipv6: false,
+            ..Default::default()
+        };
+        let dns = DnsSettings::default();
+        let routing = RoutingSettings::default();
+
+        let cfg_str =
+            generate_singbox_config(&[hy2_node], &[], &settings, &dns, &routing, Some("hy2-1"))
+                .unwrap();
+
+        let cfg: serde_json::Value = serde_json::from_str(&cfg_str).unwrap();
+        let outbounds = cfg["outbounds"].as_array().unwrap();
+        let hy2_out = outbounds
+            .iter()
+            .find(|o| o["tag"] == "hy2-1")
+            .expect("hy2 outbound");
+        assert_eq!(hy2_out["up_mbps"].as_u64(), Some(100));
+        assert_eq!(hy2_out["down_mbps"].as_u64(), Some(500));
+        assert_eq!(hy2_out["hop_interval"].as_str(), Some("30s"));
+        assert_eq!(
+            hy2_out["server_ports"]
+                .as_array()
+                .unwrap()
+                .first()
+                .and_then(|v| v.as_str()),
+            Some("20000:30000")
+        );
+
+        let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+        assert!(dns_rules.iter().any(|r| {
+            r["query_type"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|q| q == "AAAA"))
+                && r["action"] == "predefined"
+                && r["rcode"] == "NOERROR"
+        }));
+        let route_rules = cfg["route"]["rules"].as_array().unwrap();
+        assert!(route_rules
+            .iter()
+            .any(|r| r["ip_version"] == 6 && r["action"] == "reject"));
+
+        let singbox_bin = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("cores")
+            .join(if cfg!(windows) {
+                "sing-box.exe"
+            } else {
+                "sing-box"
+            });
+        if singbox_bin.exists() {
+            let tmp_path = std::env::temp_dir().join(format!(
+                "novaproxy_test_sb_check_{}.json",
+                std::process::id()
+            ));
+            std::fs::write(&tmp_path, &cfg_str).unwrap();
+            let output = std::process::Command::new(&singbox_bin)
+                .args(["check", "-c", tmp_path.to_string_lossy().as_ref()])
+                .output()
+                .expect("run sing-box check");
+            let _ = std::fs::remove_file(&tmp_path);
+            let combined = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                output.status.success(),
+                "sing-box check failed: {}",
+                combined
+            );
+            assert!(
+                !combined.contains("WARN"),
+                "sing-box check emitted warnings: {}",
+                combined
+            );
+        }
     }
 }

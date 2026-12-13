@@ -135,6 +135,18 @@ pub fn generate_singbox_route_with_targets(
     tun_mode: bool,
     valid_tags: Option<&HashSet<String>>,
 ) -> Value {
+    generate_singbox_route_with_egress(routing, proxy_tag, tun_mode, valid_tags, false)
+}
+
+/// Generates sing-box 1.14 route configuration block with optional TUN bypass, valid outbound tag
+/// validation, and IPv4-only egress IPv6 rejection.
+pub fn generate_singbox_route_with_egress(
+    routing: &RoutingSettings,
+    proxy_tag: &str,
+    tun_mode: bool,
+    valid_tags: Option<&HashSet<String>>,
+    ipv4_only_egress: bool,
+) -> Value {
     let mut rules = Vec::new();
 
     // 1. Sniff and hijack DNS
@@ -161,6 +173,9 @@ pub fn generate_singbox_route_with_targets(
             rules.push(json!({ "outbound": "direct" }));
         }
         RoutingMode::Global => {
+            if ipv4_only_egress {
+                rules.push(json!({ "ip_version": 6, "action": "reject" }));
+            }
             rules.push(json!({ "outbound": proxy_tag }));
         }
         RoutingMode::Rule => {
@@ -264,6 +279,11 @@ pub fn generate_singbox_route_with_targets(
                     "url": format!("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geoip/{name}.srs"),
                     "update_interval": "24h"
                 }));
+            }
+
+            // Reject remaining IPv6 traffic destined for the proxy when IPv4-only egress is active
+            if ipv4_only_egress {
+                rules.push(json!({ "ip_version": 6, "action": "reject" }));
             }
         }
     }
@@ -415,6 +435,26 @@ pub fn generate_mihomo_rules_yaml_with_targets(
     id_to_yaml_name: Option<&HashMap<String, String>>,
     valid_targets: Option<&HashSet<String>>,
 ) -> String {
+    generate_mihomo_rules_yaml_with_egress(
+        routing,
+        proxy_tag,
+        tun_mode,
+        id_to_yaml_name,
+        valid_targets,
+        false,
+    )
+}
+
+/// Generates Mihomo (Clash.Meta) YAML rule-providers and rules with TUN scoping, valid target
+/// mapping, and optional IPv4-only egress IPv6 rejection.
+pub fn generate_mihomo_rules_yaml_with_egress(
+    routing: &RoutingSettings,
+    proxy_tag: &str,
+    tun_mode: bool,
+    id_to_yaml_name: Option<&HashMap<String, String>>,
+    valid_targets: Option<&HashSet<String>>,
+    ipv4_only_egress: bool,
+) -> String {
     let mut out = String::new();
 
     let mut extra_geosite_tags = BTreeSet::new();
@@ -528,6 +568,9 @@ pub fn generate_mihomo_rules_yaml_with_targets(
             out.push_str("  - MATCH,DIRECT\n");
         }
         RoutingMode::Global => {
+            if ipv4_only_egress {
+                out.push_str("  - IP-CIDR6,::/0,REJECT,no-resolve\n");
+            }
             out.push_str(&format!("  - MATCH,{}\n", proxy_tag));
         }
         RoutingMode::Rule => {
@@ -653,6 +696,9 @@ pub fn generate_mihomo_rules_yaml_with_targets(
             if routing.cn_direct {
                 out.push_str("  - RULE-SET,cn-domain,DIRECT\n");
                 out.push_str("  - RULE-SET,cn-ip,DIRECT,no-resolve\n");
+            }
+            if ipv4_only_egress {
+                out.push_str("  - IP-CIDR6,::/0,REJECT,no-resolve\n");
             }
 
             let final_target = resolve_rule_mode_final_mihomo(routing, proxy_tag);

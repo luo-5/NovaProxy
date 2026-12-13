@@ -67,8 +67,16 @@ pub struct AppSettings {
     pub register_clash_scheme: bool,
     #[serde(default)]
     pub verbose_diagnostics: bool,
+    #[serde(default)]
+    pub auto_failover_enabled: bool,
+    #[serde(default = "default_failover_failure_threshold")]
+    pub failover_failure_threshold: u32,
     pub language: String,
     pub theme: String,
+}
+
+fn default_failover_failure_threshold() -> u32 {
+    4
 }
 
 impl Default for AppSettings {
@@ -90,6 +98,8 @@ impl Default for AppSettings {
             auto_port_fallback: true,
             register_clash_scheme: false,
             verbose_diagnostics: false,
+            auto_failover_enabled: false,
+            failover_failure_threshold: default_failover_failure_threshold(),
             language: "zh-CN".to_string(),
             theme: "dark".to_string(),
         }
@@ -147,5 +157,17 @@ mod tests {
         settings.log_level = LogLevel::Trace;
         settings.verbose_diagnostics = true;
         assert_eq!(settings.effective_log_level(), LogLevel::Trace);
+    }
+
+    #[test]
+    fn test_auto_failover_defaults_and_backward_compat_deserialization() {
+        let defaults = AppSettings::default();
+        assert!(!defaults.auto_failover_enabled);
+        assert_eq!(defaults.failover_failure_threshold, 4);
+
+        let legacy_json = r#"{"mixed_port":7890,"clash_api_port":9090}"#;
+        let parsed: AppSettings = serde_json::from_str(legacy_json).expect("legacy AppSettings");
+        assert!(!parsed.auto_failover_enabled);
+        assert_eq!(parsed.failover_failure_threshold, 4);
     }
 }

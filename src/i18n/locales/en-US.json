@@ -122,7 +122,15 @@
     "quickSwitchTitle": "Quick Switch Node",
     "quickSwitchCount": "{{count}} nodes",
     "quickSwitchEmpty": "No nodes yet. Add a node or import a subscription first.",
-    "manageAllNodes": "Manage Nodes"
+    "manageAllNodes": "Manage Nodes",
+    "failoverToast": "Temporary failover: {{from}} → {{to}} (preferred {{preferred}} preserved)",
+    "failbackToast": "Preferred node recovered and restored: {{from}} → {{to}}",
+    "healthAlertToast": "Node '{{node}}' failed {{count}} consecutive health probes (auto-failover is off)",
+    "failoverBannerTitle": "Temporary Failover Active: {{current}}",
+    "failoverBannerDesc": "Your preferred node '{{preferred}}' is preserved and will be used on next restart.",
+    "failoverSwitchBack": "Switch Back",
+    "ipv6EgressWarningTitle": "Active node may lack IPv6 egress",
+    "ipv6EgressSwitchIpv4Only": "Switch to IPv4-Only"
   },
   "proxies": {
     "title": "Proxy Nodes",
@@ -274,7 +282,9 @@
     "noCustomRules": "No custom rules defined. Click \"Add Rule\" to insert custom routing.",
     "privateIpDesc": "Direct LAN, 127.0.0.1, 10.0.0.0/8, 192.168.0.0/16",
     "mainlandDirectDesc": "Direct GeoSite:cn domains and GeoIP:cn CIDRs",
-    "adBlockDesc": "Drop known trackers and malicious telemetry"
+    "adBlockDesc": "Drop known trackers and malicious telemetry",
+    "ipv4OnlyEgress": "IPv4-Only Egress (Block AAAA & IPv6)",
+    "ipv4OnlyEgressDesc": "Recommended for IPv4-only proxy servers to prevent 'no IPv4 address available' errors"
   },
   "connections": {
     "title": "Active Connections",
@@ -421,6 +431,11 @@
     "checkingAppUpdate": "Checking...",
     "appUpToDate": "NovaProxy is up to date ({{version}})",
     "appUpdateFound": "New version {{version}} available",
-    "appUpdateManualOnly": "No automatic installer matched this platform; please download from GitHub Releases."
+    "appUpdateManualOnly": "No automatic installer matched this platform; please download from GitHub Releases.",
+    "autoFailoverTitle": "Auto-Failover",
+    "autoFailoverDesc": "Off by default. Temporarily switches within the same region/subscription only, never falls back overseas nodes to China Mainland, and never overwrites your preferred node.",
+    "failoverThresholdLabel": "Consecutive dual-probe failure threshold",
+    "ipv4OnlyEgress": "IPv4-Only Egress (Suppress IPv6 errors)",
+    "ipv4OnlyEgressDesc": "Disables IPv6 outbound & blocks AAAA queries for single-stack IPv4 proxy nodes."
   }
 }

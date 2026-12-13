@@ -2309,7 +2309,7 @@ async fn test_wave2_generator_fixes_d02_to_d13_with_binary_checks() {
         &settings,
         &dns,
         &routing,
-        Some("node-wg-ka"),
+        Some("node-vless-http"),
     )
     .expect("generate wave2 singbox config");
     let sb_json: serde_json::Value = serde_json::from_str(&sb_cfg).unwrap();
@@ -2343,6 +2343,37 @@ async fn test_wave2_generator_fixes_d02_to_d13_with_binary_checks() {
         .find(|s| s["tag"] == "dns-fakeip")
         .unwrap();
     assert_eq!(fakeip_srv["inet6_range"], "fc00::/18");
+
+    // Single-stack WG active node automatically suppresses FakeIP inet6_range & blocks AAAA
+    let sb_wg_cfg = generate_core_config(
+        CoreType::SingBox,
+        &sb_nodes,
+        &[],
+        &settings,
+        &dns,
+        &routing,
+        Some("node-wg-ka"),
+    )
+    .expect("generate single-stack wg singbox config");
+    let sb_wg_json: serde_json::Value = serde_json::from_str(&sb_wg_cfg).unwrap();
+    let wg_fakeip_srv = sb_wg_json["dns"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tag"] == "dns-fakeip")
+        .unwrap();
+    assert!(wg_fakeip_srv.get("inet6_range").is_none());
+    assert!(sb_wg_json["dns"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| {
+            r["query_type"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|q| q == "AAAA"))
+                && r["action"] == "predefined"
+                && r["rcode"] == "NOERROR"
+        }));
     // D-10: default_outbound direct + bare IP normalized to /32
     assert_eq!(sb_json["route"]["final"], "direct");
     assert!(sb_cfg.contains("198.51.100.55/32"));

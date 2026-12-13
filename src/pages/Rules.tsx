@@ -672,6 +672,48 @@ export const Rules: React.FC = () => {
                 </span>
               </button>
             </div>
+
+            {/* IPv4-Only Egress Switch */}
+            {(() => {
+              const ipv4OnlyActive =
+                dnsSettings.disable_ipv6 || dnsSettings.strategy === "ipv4_only";
+              return (
+                <div className="p-3.5 md:p-4 min-h-[48px] rounded-xl bg-secondary/30 border border-border flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="text-xs font-semibold block">
+                      {t("rules.ipv4OnlyEgress")}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">
+                      {t("rules.ipv4OnlyEgressDesc")}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !ipv4OnlyActive;
+                      void handleSaveDns({
+                        disable_ipv6: next,
+                        strategy: next ? "ipv4_only" : "prefer_ipv4",
+                      });
+                    }}
+                    aria-label={t("rules.ipv4OnlyEgress")}
+                    className="min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-end shrink-0"
+                  >
+                    <span
+                      className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 ${
+                        ipv4OnlyActive ? "bg-primary" : "bg-secondary"
+                      }`}
+                    >
+                      <span
+                        className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                          ipv4OnlyActive ? "translate-x-5" : "translate-x-0"
+                        }`}
+                      />
+                    </span>
+                  </button>
+                </div>
+              );
+            })()}
           </div>
         )
       )}

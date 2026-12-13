@@ -1,6 +1,6 @@
 //! Cross-platform Network Change Listener
 //! Listens for network interface, adapter, and IP routing changes:
-//! - Windows: Win32 `NotifyAddrChange` + WinINet refresh
+//! - Windows: Win32 `NotifyIpInterfaceChange` + `NotifyUnicastIpAddressChange` + WinINet refresh
 //! - macOS / Linux / Android: lightweight default-route/interface IP watcher
 
 use crate::monitor::TelemetryTracker;
@@ -18,27 +18,35 @@ mod win32 {
 
     pub type Handle = *mut c_void;
     pub type Dword = u32;
+    pub type MibChangeCallback = unsafe extern "system" fn(
+        caller_context: *mut c_void,
+        row: *const c_void,
+        notification_type: u32,
+    );
 
-    #[repr(C)]
-    #[derive(Default)]
-    pub struct Overlapped {
-        pub internal: usize,
-        pub internal_high: usize,
-        pub offset: u32,
-        pub offset_high: u32,
-        pub h_event: Handle,
-    }
-
+    pub const AF_UNSPEC: u16 = 0;
+    pub const NO_ERROR: u32 = 0;
     pub const WAIT_OBJECT_0: u32 = 0;
     pub const WAIT_TIMEOUT: u32 = 258;
     pub const WAIT_FAILED: u32 = 0xFFFF_FFFF;
-    pub const ERROR_IO_PENDING: u32 = 997;
-    pub const INVALID_HANDLE_VALUE: isize = -1;
 
     #[link(name = "iphlpapi")]
     extern "system" {
-        pub fn NotifyAddrChange(handle: *mut Handle, overlapped: *mut Overlapped) -> Dword;
-        pub fn CancelIPChangeNotify(notify_overlapped: *const Overlapped) -> i32;
+        pub fn NotifyIpInterfaceChange(
+            family: u16,
+            callback: MibChangeCallback,
+            caller_context: *const c_void,
+            initial_notification: u8,
+            notification_handle: *mut Handle,
+        ) -> Dword;
+        pub fn NotifyUnicastIpAddressChange(
+            family: u16,
+            callback: MibChangeCallback,
+            caller_context: *const c_void,
+            initial_notification: u8,
+            notification_handle: *mut Handle,
+        ) -> Dword;
+        pub fn CancelMibChangeNotify2(notification_handle: Handle) -> Dword;
     }
 
     #[link(name = "kernel32")]
@@ -60,6 +68,17 @@ mod win32 {
         ) -> u32;
         pub fn CloseHandle(h_object: Handle) -> i32;
     }
+
+    /// Lock-free Win32 callback invoked by IP Helper when an interface or unicast IP changes.
+    pub unsafe extern "system" fn on_mib_network_change(
+        caller_context: *mut c_void,
+        _row: *const c_void,
+        _notification_type: u32,
+    ) {
+        if !caller_context.is_null() {
+            SetEvent(caller_context as Handle);
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -69,10 +88,13 @@ fn probe_outbound_local_ip() -> Option<String> {
     sock.local_addr().ok().map(|a| a.ip().to_string())
 }
 
+type ChangeCallback = Arc<dyn Fn() + Send + Sync>;
+
 pub struct NetworkChangeListener {
     #[cfg_attr(target_os = "android", allow(dead_code))]
     sysproxy: SystemProxyManager,
     telemetry: Option<TelemetryTracker>,
+    on_change: Option<ChangeCallback>,
     running: Arc<AtomicBool>,
     #[cfg(target_os = "windows")]
     stop_event: Arc<Mutex<Option<usize>>>,
@@ -83,6 +105,7 @@ impl NetworkChangeListener {
         Self {
             sysproxy,
             telemetry: None,
+            on_change: None,
             running: Arc::new(AtomicBool::new(false)),
             #[cfg(target_os = "windows")]
             stop_event: Arc::new(Mutex::new(None)),
@@ -93,10 +116,19 @@ impl NetworkChangeListener {
         Self {
             sysproxy,
             telemetry: Some(telemetry),
+            on_change: None,
             running: Arc::new(AtomicBool::new(false)),
             #[cfg(target_os = "windows")]
             stop_event: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn with_change_callback<F>(mut self, cb: F) -> Self
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        self.on_change = Some(Arc::new(cb));
+        self
     }
 
     pub fn is_running(&self) -> bool {
@@ -150,106 +182,97 @@ impl NetworkChangeListener {
                     {
                         let mut guard = listener.stop_event.lock();
                         *guard = Some(stop_h as usize);
-                        // If stop() was already called before stop_h was published, signal immediately
                         if !listener.running.load(Ordering::SeqCst) {
                             unsafe { SetEvent(stop_h) };
                         }
                     }
 
-                    // Heap-pin Overlapped for stable address during async Win32 IRP
-                    let mut overlapped = Box::new(Overlapped {
-                        h_event: change_h,
-                        ..Default::default()
-                    });
+                    let mut if_notify_handle: Handle = std::ptr::null_mut();
+                    let mut ip_notify_handle: Handle = std::ptr::null_mut();
+
+                    let rc_if = unsafe {
+                        NotifyIpInterfaceChange(
+                            AF_UNSPEC,
+                            on_mib_network_change,
+                            change_h as *const std::ffi::c_void,
+                            0,
+                            &mut if_notify_handle,
+                        )
+                    };
+                    if rc_if != NO_ERROR {
+                        tracing::warn!(code = rc_if, "NotifyIpInterfaceChange registration failed");
+                        if_notify_handle = std::ptr::null_mut();
+                    }
+
+                    let rc_ip = unsafe {
+                        NotifyUnicastIpAddressChange(
+                            AF_UNSPEC,
+                            on_mib_network_change,
+                            change_h as *const std::ffi::c_void,
+                            0,
+                            &mut ip_notify_handle,
+                        )
+                    };
+                    if rc_ip != NO_ERROR {
+                        tracing::warn!(
+                            code = rc_ip,
+                            "NotifyUnicastIpAddressChange registration failed"
+                        );
+                        ip_notify_handle = std::ptr::null_mut();
+                    }
 
                     let handles = [stop_h, change_h];
-                    let mut pending_notify = false;
-                    let mut active_handle_out: Handle = std::ptr::null_mut();
-
-                    let close_notify_handle = |h: &mut Handle| {
-                        if !h.is_null() && (*h as isize) != INVALID_HANDLE_VALUE {
-                            unsafe {
-                                CloseHandle(*h);
-                            }
-                        }
-                        *h = std::ptr::null_mut();
-                    };
-
                     while listener.running.load(Ordering::SeqCst) {
-                        unsafe {
-                            if !pending_notify {
-                                close_notify_handle(&mut active_handle_out);
+                        let wait_res =
+                            unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 5000) };
+
+                        if wait_res == WAIT_OBJECT_0 {
+                            break;
+                        } else if wait_res == WAIT_OBJECT_0 + 1 {
+                            // Coalesce burst IP/interface events over 500ms while remaining stoppable
+                            let stop_during_debounce =
+                                unsafe { WaitForMultipleObjects(1, &stop_h, 0, 500) };
+                            if stop_during_debounce == WAIT_OBJECT_0 {
+                                break;
+                            }
+                            unsafe {
                                 ResetEvent(change_h);
-                                overlapped.internal = 0;
-                                overlapped.internal_high = 0;
-                                overlapped.offset = 0;
-                                overlapped.offset_high = 0;
-                                overlapped.h_event = change_h;
-
-                                let mut handle_out: Handle = std::ptr::null_mut();
-                                let rc = NotifyAddrChange(&mut handle_out, &mut *overlapped);
-                                if rc == ERROR_IO_PENDING {
-                                    active_handle_out = handle_out;
-                                    pending_notify = true;
-                                } else if rc == 0 {
-                                    active_handle_out = handle_out;
-                                    close_notify_handle(&mut active_handle_out);
-                                    if let Some(ref t) = listener.telemetry {
-                                        t.record_network_change();
-                                    }
-                                    if listener.sysproxy.is_active() {
-                                        let _ = SystemProxyManager::refresh_wininet();
-                                    }
-                                    continue;
-                                } else {
-                                    tracing::warn!(
-                                        code = rc,
-                                        "NotifyAddrChange returned unexpected status; backing off"
-                                    );
-                                    let wait_stop =
-                                        WaitForMultipleObjects(1, handles.as_ptr(), 0, 2000);
-                                    if wait_stop == WAIT_OBJECT_0 || wait_stop == WAIT_FAILED {
-                                        break;
-                                    }
-                                    continue;
-                                }
                             }
-
-                            let wait_res = WaitForMultipleObjects(2, handles.as_ptr(), 0, 3000);
-
-                            if wait_res == WAIT_OBJECT_0 {
-                                break;
-                            } else if wait_res == WAIT_OBJECT_0 + 1 {
-                                pending_notify = false;
-                                close_notify_handle(&mut active_handle_out);
-                                if let Some(ref t) = listener.telemetry {
-                                    t.record_network_change();
-                                }
-                                tracing::info!("Network interface or address change detected");
-                                if listener.sysproxy.is_active() {
-                                    let _ = SystemProxyManager::refresh_wininet();
-                                    tracing::debug!(
-                                        "Refreshed WinINet proxy settings after network change"
-                                    );
-                                }
-                            } else if wait_res == WAIT_TIMEOUT {
-                                continue;
-                            } else if wait_res == WAIT_FAILED {
-                                tracing::warn!(
-                                    "WaitForMultipleObjects returned WAIT_FAILED; exiting listener"
+                            if let Some(ref t) = listener.telemetry {
+                                t.record_network_change();
+                            }
+                            if let Some(ref cb) = listener.on_change {
+                                cb();
+                            }
+                            tracing::info!("Network interface or address change detected");
+                            if listener.sysproxy.is_active() {
+                                let _ = SystemProxyManager::refresh_wininet();
+                                tracing::debug!(
+                                    "Refreshed WinINet proxy settings after network change"
                                 );
-                                break;
                             }
+                        } else if wait_res == WAIT_TIMEOUT {
+                            continue;
+                        } else if wait_res == WAIT_FAILED {
+                            tracing::warn!(
+                                "WaitForMultipleObjects returned WAIT_FAILED; exiting listener"
+                            );
+                            break;
                         }
                     }
 
-                    // CRITICAL: Cancel any pending async kernel IRP BEFORE freeing `overlapped` or `change_h`
-                    if pending_notify {
+                    // CRITICAL: Cancel MIB notifications BEFORE closing `change_h`, because
+                    // `CancelMibChangeNotify2` waits for any in-flight callback to finish.
+                    if !if_notify_handle.is_null() {
                         unsafe {
-                            let _ = CancelIPChangeNotify(&*overlapped);
+                            let _ = CancelMibChangeNotify2(if_notify_handle);
                         }
                     }
-                    close_notify_handle(&mut active_handle_out);
+                    if !ip_notify_handle.is_null() {
+                        unsafe {
+                            let _ = CancelMibChangeNotify2(ip_notify_handle);
+                        }
+                    }
 
                     // Hold stop_event lock while clearing and closing stop_h so stop() never calls SetEvent on a closed handle
                     {
@@ -262,7 +285,6 @@ impl NetworkChangeListener {
                     unsafe {
                         CloseHandle(change_h);
                     }
-                    drop(overlapped);
                 }
 
                 #[cfg(not(target_os = "windows"))]
@@ -278,6 +300,9 @@ impl NetworkChangeListener {
                             if current_ip != last_ip {
                                 if let Some(ref t) = listener.telemetry {
                                     t.record_network_change();
+                                }
+                                if let Some(ref cb) = listener.on_change {
+                                    cb();
                                 }
                                 tracing::info!(
                                     prev = ?last_ip,
@@ -331,6 +356,24 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(50));
         listener.stop();
         let _ = handle.join();
+        assert!(!listener.is_running());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_windows_network_listener_sustained_without_code6() {
+        let sysproxy = SystemProxyManager::new();
+        let telemetry = TelemetryTracker::new();
+        let listener = Arc::new(NetworkChangeListener::with_telemetry(sysproxy, telemetry));
+        let handle = listener
+            .clone()
+            .start()
+            .expect("spawn windows network change listener");
+        assert!(listener.is_running());
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        assert!(listener.is_running());
+        listener.stop();
+        handle.join().expect("join network listener thread");
         assert!(!listener.is_running());
     }
 }

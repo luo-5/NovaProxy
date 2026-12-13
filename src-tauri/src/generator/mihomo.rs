@@ -1,11 +1,11 @@
 //! Mihomo (Clash.Meta) YAML configuration generator
 
 use crate::generator::dns::{
-    adapt_dns_for_tun_ipv4_only, collect_tun_route_exclude_addresses, detect_node_region,
-    generate_mihomo_dns_yaml_with_options, node_lacks_ipv6, resolve_latency_probe_url,
+    collect_tun_route_exclude_addresses, detect_node_region, generate_mihomo_dns_yaml_with_options,
+    is_domestic_or_lan_node, resolve_effective_ipv4_only_dns, resolve_latency_probe_url,
     resolve_target_node,
 };
-use crate::generator::routing::generate_mihomo_rules_yaml_with_targets;
+use crate::generator::routing::generate_mihomo_rules_yaml_with_egress;
 use crate::model::node::{
     MultiplexConfig, ProtocolConfig, ProxyNode, RealityConfig, TlsConfig, TransportConfig,
 };
@@ -85,17 +85,8 @@ pub fn generate_mihomo_config_with_resolved_ips(
     let active_region = active_node
         .map(|n| detect_node_region(&n.server, resolved_node_ips))
         .unwrap_or(crate::generator::dns::NodeRegion::Unknown);
-    let default_probe_url = resolve_latency_probe_url(
-        active_region,
-        "https://www.gstatic.com/generate_204",
-        "https://www.gstatic.com/generate_204",
-    );
-    let ipv4_only_wg = active_node.map(node_lacks_ipv6).unwrap_or(false);
-    let effective_dns = if settings.tun_mode && ipv4_only_wg {
-        adapt_dns_for_tun_ipv4_only(dns, active_node)
-    } else {
-        dns.clone()
-    };
+    let (effective_dns, ipv4_only_egress) =
+        resolve_effective_ipv4_only_dns(settings, dns, active_node);
     let dns = &effective_dns;
 
     // 1. Basic configuration header
@@ -118,7 +109,7 @@ pub fn generate_mihomo_config_with_resolved_ips(
         crate::model::settings::LogLevel::Error => "error",
     };
     out.push_str(&format!("log-level: {mihomo_log_level}\n"));
-    let allow_ipv6 = settings.ipv6 && !dns.disable_ipv6 && !ipv4_only_wg;
+    let allow_ipv6 = !ipv4_only_egress;
     out.push_str(&format!("ipv6: {}\n", allow_ipv6));
     out.push_str(&format!(
         "external-controller: 127.0.0.1:{}\n",
@@ -252,7 +243,23 @@ pub fn generate_mihomo_config_with_resolved_ips(
     // 4. Proxy Groups section
     out.push_str("proxy-groups:\n");
 
-    let auto_candidates = valid_proxy_names.clone();
+    let overseas_candidates: Vec<String> = nodes
+        .iter()
+        .filter_map(|node| {
+            let yaml_name = valid_id_to_name.get(&node.id)?;
+            let ips = if active_node.is_some_and(|a| a.id == node.id) {
+                resolved_node_ips
+            } else {
+                &[][..]
+            };
+            (!is_domestic_or_lan_node(node, ips)).then(|| yaml_name.clone())
+        })
+        .collect();
+    let auto_candidates = if overseas_candidates.is_empty() {
+        vec!["DIRECT".to_string()]
+    } else {
+        overseas_candidates
+    };
 
     // Disambiguate user group names against built-in groups and proxy names
     let mut group_used = used_names;
@@ -298,8 +305,9 @@ pub fn generate_mihomo_config_with_resolved_ips(
     // AUTO group (url-test)
     out.push_str("  - name: AUTO\n");
     out.push_str("    type: url-test\n");
-    out.push_str(&format!("    url: {default_probe_url}\n"));
+    out.push_str("    url: https://www.gstatic.com/generate_204\n");
     out.push_str("    interval: 300\n");
+    out.push_str("    tolerance: 100\n");
     out.push_str("    proxies:\n");
     for name in &auto_candidates {
         out.push_str(&format!("      - \"{}\"\n", escape_yaml(name)));
@@ -308,7 +316,7 @@ pub fn generate_mihomo_config_with_resolved_ips(
     // FALLBACK group
     out.push_str("  - name: FALLBACK\n");
     out.push_str("    type: fallback\n");
-    out.push_str(&format!("    url: {default_probe_url}\n"));
+    out.push_str("    url: https://www.gstatic.com/generate_204\n");
     out.push_str("    interval: 300\n");
     out.push_str("    proxies:\n");
     for name in &auto_candidates {
@@ -387,12 +395,13 @@ pub fn generate_mihomo_config_with_resolved_ips(
     for (_, g_name) in &resolved_groups {
         valid_rule_targets.insert(g_name.clone());
     }
-    out.push_str(&generate_mihomo_rules_yaml_with_targets(
+    out.push_str(&generate_mihomo_rules_yaml_with_egress(
         routing,
         "PROXY",
         settings.tun_mode,
         Some(&valid_id_to_name),
         Some(&valid_rule_targets),
+        ipv4_only_egress,
     ));
 
     Ok(out)
@@ -1450,5 +1459,84 @@ mod tests {
         assert!(cfg.contains("name: \"SSR Node\""));
         assert!(cfg.contains("name: PROXY"));
         assert!(cfg.contains("profile:\n  store-selected: false\n  store-fake-ip: true\n"));
+    }
+
+    #[test]
+    fn test_mihomo_auto_group_isolates_domestic_and_ipv4_only_rejects_ipv6() {
+        let us_node = ProxyNode {
+            id: "us-1".to_string(),
+            name: "US-Node-01".to_string(),
+            server: "103.226.153.1".to_string(),
+            port: 443,
+            protocol: crate::model::node::ProtocolType::Shadowsocks,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::Shadowsocks(ShadowsocksConfig {
+                method: "aes-256-gcm".to_string(),
+                password: "password123".to_string(),
+                plugin: None,
+                plugin_opts: None,
+                uot: None,
+            }),
+            subscription_id: Some("sub-1".to_string()),
+            group_id: None,
+            latency: Some(120),
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 1,
+            multiplex: None,
+        };
+        let cn_node = ProxyNode {
+            id: "cn-1".to_string(),
+            name: "GZ-CN-01".to_string(),
+            server: "8.163.94.138".to_string(),
+            port: 8388,
+            protocol: crate::model::node::ProtocolType::Shadowsocks,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::Shadowsocks(ShadowsocksConfig {
+                method: "aes-256-gcm".to_string(),
+                password: "password123".to_string(),
+                plugin: None,
+                plugin_opts: None,
+                uot: None,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: Some(15),
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+        };
+
+        let settings = AppSettings {
+            ipv6: false,
+            ..Default::default()
+        };
+        let dns = DnsSettings::default();
+        let routing = RoutingSettings::default();
+
+        let cfg = generate_mihomo_config(
+            &[cn_node, us_node],
+            &[],
+            &settings,
+            &dns,
+            &routing,
+            Some("us-1"),
+        )
+        .unwrap();
+
+        assert!(cfg.contains("profile:\n  store-selected: false"));
+        assert!(cfg.contains("tolerance: 100"));
+        assert!(cfg.contains("IP-CIDR6,::/0,REJECT,no-resolve"));
+
+        let auto_section = cfg
+            .split("  - name: AUTO\n")
+            .nth(1)
+            .and_then(|s| s.split("  - name: FALLBACK\n").next())
+            .expect("AUTO proxy group section");
+        assert!(auto_section.contains("US-Node-01"));
+        assert!(!auto_section.contains("GZ-CN-01"));
     }
 }

@@ -30,6 +30,7 @@ import {
   onAndroidVpnPluginEvent,
   onAppUpdateProgress,
   onCoreFailover,
+  onCoreHealthAlert,
   onCoreStatusChange,
   onDeepLinkImport,
   refreshSubscription,
@@ -271,17 +272,43 @@ export const App: React.FC = () => {
 
     onCoreFailover((ev) => {
       if (disposed) return;
-      void Promise.all([getAppSettings(), listNodes()])
-        .then(([settings, nodes]) => {
+      void Promise.all([getAppSettings(), listNodes(), coreStatus()])
+        .then(([settings, nodes, status]) => {
           if (disposed) return;
           setAppSettings(settings);
+          setCoreStatus(status);
           const nextNode = nodes.find((n) => n.id === ev.new_node_id) ?? null;
           setActiveNode(nextNode);
         })
         .catch(() => undefined);
       showDropToast({
+        kind: ev.is_failback ? "success" : "warn",
+        message: ev.is_failback
+          ? t("dashboard.failbackToast", {
+              from: ev.previous_node_name,
+              to: ev.new_node_name,
+            })
+          : t("dashboard.failoverToast", {
+              from: ev.previous_node_name,
+              to: ev.new_node_name,
+              preferred: ev.preferred_node_name,
+            }),
+      });
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisteners.push(fn);
+      })
+      .catch(() => undefined);
+
+    onCoreHealthAlert((alert) => {
+      if (disposed) return;
+      showDropToast({
         kind: "warn",
-        message: `${ev.previous_node_name} -> ${ev.new_node_name} (${ev.reason})`,
+        message: t("dashboard.healthAlertToast", {
+          node: alert.node_name,
+          count: alert.failure_count,
+        }),
       });
     })
       .then((fn) => {

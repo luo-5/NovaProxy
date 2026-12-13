@@ -612,21 +612,49 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
                 None,
             )
         }
-        "hysteria2" => {
+        "hysteria2" | "hy2" => {
             let password =
                 get_string(map, "password").ok_or(ParseError::MissingField("password"))?;
             let tls = parse_clash_tls(map, true);
+            let parse_bw_key = |key: &str| -> Option<u32> {
+                get_string(map, key)
+                    .and_then(|s| crate::parser::hysteria::parse_bandwidth_mbps(&s))
+                    .or_else(|| get_u32_mbps(map, key).filter(|&v| v > 0))
+            };
+            let up_mbps = parse_bw_key("up")
+                .or_else(|| parse_bw_key("up-mbps"))
+                .or_else(|| parse_bw_key("up_mbps"))
+                .or_else(|| parse_bw_key("upmbps"));
+            let down_mbps = parse_bw_key("down")
+                .or_else(|| parse_bw_key("down-mbps"))
+                .or_else(|| parse_bw_key("down_mbps"))
+                .or_else(|| parse_bw_key("downmbps"));
+            let ports = ["ports", "mport", "server-ports", "server_ports"]
+                .iter()
+                .find_map(|key| {
+                    let vec = get_string_vec(map, key);
+                    if !vec.is_empty() {
+                        Some(vec.join(","))
+                    } else {
+                        get_string(map, key)
+                    }
+                })
+                .filter(|s| !s.is_empty());
+            let hop_interval = get_string(map, "hop-interval")
+                .or_else(|| get_string(map, "hop_interval"))
+                .or_else(|| get_string(map, "hopinterval"))
+                .and_then(|s| crate::parser::hysteria::parse_duration_secs(&s));
             (
                 ProtocolType::Hysteria2,
                 ProtocolConfig::Hysteria2(Hysteria2Config {
                     password,
-                    up_mbps: get_u32_mbps(map, "up"),
-                    down_mbps: get_u32_mbps(map, "down"),
+                    up_mbps,
+                    down_mbps,
                     obfs_type: get_string(map, "obfs"),
-                    obfs_password: get_string(map, "obfs-password"),
-                    ports: get_string(map, "ports").or_else(|| get_string(map, "mport")),
-                    hop_interval: get_u32_mbps(map, "hop-interval")
-                        .or_else(|| get_u32_mbps(map, "hop_interval")),
+                    obfs_password: get_string(map, "obfs-password")
+                        .or_else(|| get_string(map, "obfs_password")),
+                    ports,
+                    hop_interval,
                 }),
                 tls,
                 None,

@@ -1,6 +1,8 @@
 //! Xray-core 26.10 configuration generator
 
-use crate::generator::dns::generate_xray_dns_for_routing;
+use crate::generator::dns::{
+    generate_xray_dns_for_routing, resolve_effective_ipv4_only_dns, resolve_target_node,
+};
 use crate::generator::routing::generate_xray_routing_with_targets;
 use crate::model::node::{
     ProtocolConfig, ProxyNode, RealityConfig, TransportConfig, TransportKind,
@@ -60,10 +62,12 @@ pub fn generate_xray_config_with_dns(
     );
 
     // 1.5 DNS section (prevents DNS pollution on standalone Xray)
-    if dns.enabled {
+    let active_node = resolve_target_node(nodes, active_node_id);
+    let (effective_dns, _ipv4_only) = resolve_effective_ipv4_only_dns(settings, dns, active_node);
+    if effective_dns.enabled {
         root.insert(
             "dns".to_string(),
-            generate_xray_dns_for_routing(dns, routing),
+            generate_xray_dns_for_routing(&effective_dns, routing),
         );
     }
 

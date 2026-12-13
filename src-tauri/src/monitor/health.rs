@@ -4,7 +4,9 @@
 
 use crate::core::manager::{CoreLifecycleState, CoreStatusInfo};
 use crate::core::CoreManager;
-use crate::generator::dns::{detect_node_region, resolve_latency_probe_url, NodeRegion};
+use crate::generator::dns::{
+    detect_node_region, is_domestic_or_lan_node, resolve_latency_probe_url, NodeRegion,
+};
 use crate::model::{CoreType, ProxyNode, RoutingMode};
 use crate::monitor::latency::{
     is_udp_only_node, probe_clash_api_delay, probe_url_via_socks_proxy, resolve_node_ips_for_probe,
@@ -20,6 +22,11 @@ use std::time::Duration;
 use thiserror::Error;
 #[cfg(test)]
 use ts_rs::TS;
+
+pub const DEFAULT_SECONDARY_OVERSEAS_PROBE_URL: &str = "https://cp.cloudflare.com/generate_204";
+pub const DEFAULT_SECONDARY_CN_PROBE_URL: &str =
+    "http://connectivitycheck.platform.hicloud.com/generate_204";
+pub const NETWORK_OR_RESUME_SUPPRESS_MS: i64 = 30_000;
 
 #[derive(Debug, Error)]
 pub enum HealthError {
@@ -50,25 +57,63 @@ pub struct FailoverEvent {
     pub previous_node_name: String,
     pub new_node_id: String,
     pub new_node_name: String,
+    #[serde(default)]
+    pub preferred_node_id: String,
+    #[serde(default)]
+    pub preferred_node_name: String,
+    #[serde(default)]
+    pub is_failback: bool,
+    pub failure_count: u32,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct HealthAlertEvent {
+    pub node_id: String,
+    pub node_name: String,
     pub failure_count: u32,
     pub reason: String,
 }
 
 type FailoverCallback = Arc<dyn Fn(&FailoverEvent, Option<&CoreStatusInfo>) + Send + Sync>;
+type HealthAlertCallback = Arc<dyn Fn(&HealthAlertEvent) + Send + Sync>;
 
 pub struct HealthMonitor {
     db: Database,
     core_manager: CoreManager,
     running: Arc<AtomicBool>,
     consecutive_failures: Arc<AtomicU32>,
+    preferred_recovery_streak: Arc<AtomicU32>,
     failure_context: Arc<RwLock<(String, Option<i64>)>>,
     last_failover_at: Arc<AtomicI64>,
+    last_alert_at: Arc<AtomicI64>,
+    suppress_failover_until_ms: Arc<AtomicI64>,
     max_failures: u32,
+    explicit_max_failures: bool,
     check_interval: Duration,
     probe_timeout: Duration,
     failover_cooldown: Duration,
+    alert_cooldown: Duration,
     last_result: Arc<RwLock<Option<HealthCheckResult>>>,
     on_failover: Option<FailoverCallback>,
+    on_health_alert: Option<HealthAlertCallback>,
+}
+
+/// Returns `(primary_probe_url, secondary_probe_url)` for a node based on its detected region.
+pub fn resolve_health_probe_urls(
+    node: &ProxyNode,
+    resolved_ips: &[std::net::IpAddr],
+) -> (&'static str, &'static str) {
+    let region = detect_node_region(&node.server, resolved_ips);
+    let primary =
+        resolve_latency_probe_url(region, DEFAULT_LATENCY_TEST_URL, DEFAULT_LATENCY_TEST_URL);
+    let secondary = if region == NodeRegion::ChinaMainland {
+        DEFAULT_SECONDARY_CN_PROBE_URL
+    } else {
+        DEFAULT_SECONDARY_OVERSEAS_PROBE_URL
+    };
+    (primary, secondary)
 }
 
 /// Selects an appropriate HTTP 204 health probe URL for a node based on its resolved region.
@@ -76,8 +121,22 @@ pub fn resolve_health_probe_url(
     node: &ProxyNode,
     resolved_ips: &[std::net::IpAddr],
 ) -> &'static str {
-    let region = detect_node_region(&node.server, resolved_ips);
-    resolve_latency_probe_url(region, DEFAULT_LATENCY_TEST_URL, DEFAULT_LATENCY_TEST_URL)
+    resolve_health_probe_urls(node, resolved_ips).0
+}
+
+/// Strictly isolates China Mainland nodes from Overseas/Unknown nodes during automatic failover:
+/// - `ChinaMainland` nodes may only failover to `ChinaMainland` nodes
+/// - `Overseas` / `Unknown` nodes must NEVER failover to `ChinaMainland` nodes
+pub fn is_failover_region_compatible(
+    current_region: NodeRegion,
+    candidate_region: NodeRegion,
+) -> bool {
+    match (current_region, candidate_region) {
+        (NodeRegion::ChinaMainland, NodeRegion::ChinaMainland) => true,
+        (NodeRegion::ChinaMainland, _) => false,
+        (_, NodeRegion::ChinaMainland) => false,
+        _ => true,
+    }
 }
 
 impl HealthMonitor {
@@ -87,14 +146,20 @@ impl HealthMonitor {
             core_manager,
             running: Arc::new(AtomicBool::new(false)),
             consecutive_failures: Arc::new(AtomicU32::new(0)),
+            preferred_recovery_streak: Arc::new(AtomicU32::new(0)),
             failure_context: Arc::new(RwLock::new((String::new(), None))),
             last_failover_at: Arc::new(AtomicI64::new(0)),
-            max_failures: 2,
+            last_alert_at: Arc::new(AtomicI64::new(0)),
+            suppress_failover_until_ms: Arc::new(AtomicI64::new(0)),
+            max_failures: 4,
+            explicit_max_failures: false,
             check_interval: Duration::from_secs(30),
             probe_timeout: Duration::from_millis(3000),
-            failover_cooldown: Duration::from_secs(30),
+            failover_cooldown: Duration::from_secs(60),
+            alert_cooldown: Duration::from_secs(300),
             last_result: Arc::new(RwLock::new(None)),
             on_failover: None,
+            on_health_alert: None,
         }
     }
 
@@ -104,6 +169,33 @@ impl HealthMonitor {
     {
         self.on_failover = Some(Arc::new(cb));
         self
+    }
+
+    pub fn with_health_alert_callback<F>(mut self, cb: F) -> Self
+    where
+        F: Fn(&HealthAlertEvent) + Send + Sync + 'static,
+    {
+        self.on_health_alert = Some(Arc::new(cb));
+        self
+    }
+
+    /// Suppresses failover counting and switching for 30s after a network interface change or system wake.
+    pub fn notify_network_or_resume_event(&self, reason: &str) {
+        let until = Utc::now().timestamp_millis() + NETWORK_OR_RESUME_SUPPRESS_MS;
+        self.suppress_failover_until_ms
+            .store(until, Ordering::SeqCst);
+        self.consecutive_failures.store(0, Ordering::SeqCst);
+        tracing::info!(
+            target: "monitor::health",
+            "Health failover suppressed for {}s due to {}",
+            NETWORK_OR_RESUME_SUPPRESS_MS / 1000,
+            reason
+        );
+    }
+
+    pub fn is_suppressed(&self) -> bool {
+        let until = self.suppress_failover_until_ms.load(Ordering::SeqCst);
+        until > Utc::now().timestamp_millis()
     }
 
     fn sync_failure_context(&self, node_id: &str, started_at: Option<i64>) {
@@ -124,6 +216,7 @@ impl HealthMonitor {
         self.check_interval = interval;
         self.probe_timeout = probe_timeout;
         self.max_failures = max_failures;
+        self.explicit_max_failures = true;
         self
     }
 
@@ -144,7 +237,58 @@ impl HealthMonitor {
         self.consecutive_failures.load(Ordering::SeqCst)
     }
 
-    /// Performs a single probe check of the currently active node.
+    fn effective_failure_threshold(&self, settings: &crate::model::AppSettings) -> u32 {
+        if self.explicit_max_failures {
+            self.max_failures.max(1)
+        } else {
+            settings.failover_failure_threshold.clamp(2, 10)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn probe_single_url_for_node(
+        &self,
+        node: &ProxyNode,
+        probe_url: &str,
+        core_status: &CoreStatusInfo,
+        settings: &crate::model::AppSettings,
+        effective_mode: RoutingMode,
+        region: NodeRegion,
+        mihomo_name: Option<&str>,
+    ) -> Result<i64, String> {
+        let runtime_secret = self.core_manager.active_clash_api_secret();
+        if core_status.active_core != Some(CoreType::Xray) && core_status.upstream_core.is_none() {
+            if let Some(clash_port) = core_status.actual_clash_api_port {
+                let relay_tag = format!("relay-{}", node.id);
+                let mut candidates: Vec<&str> = Vec::with_capacity(4);
+                if let Some(mname) = mihomo_name {
+                    candidates.push(mname);
+                }
+                candidates.push(node.id.as_str());
+                candidates.push(node.name.as_str());
+                candidates.push(relay_tag.as_str());
+
+                let clash_res = probe_clash_api_delay(
+                    clash_port,
+                    runtime_secret.as_deref(),
+                    &candidates,
+                    probe_url,
+                    self.probe_timeout,
+                )
+                .await;
+                if clash_res.is_ok() {
+                    return clash_res;
+                }
+                if region == NodeRegion::ChinaMainland && effective_mode == RoutingMode::Rule {
+                    return clash_res;
+                }
+            }
+        }
+        let mixed_port = core_status.actual_mixed_port.unwrap_or(settings.mixed_port);
+        probe_url_via_socks_proxy(mixed_port, probe_url, self.probe_timeout).await
+    }
+
+    /// Performs a single probe check of the currently running node (with dual-target confirmation).
     pub async fn check_once(&self) -> Result<HealthCheckResult, HealthError> {
         let settings = self.db.get_app_settings()?;
         let core_status = self.core_manager.status();
@@ -165,75 +309,73 @@ impl HealthMonitor {
             });
         }
 
-        let active_id = match settings.active_node_id {
-            Some(ref id) => id.clone(),
-            None => {
-                return Err(HealthError::General("No active node configured".into()));
-            }
-        };
+        let runtime_id = core_status
+            .runtime_active_node_id
+            .clone()
+            .or_else(|| settings.active_node_id.clone())
+            .ok_or_else(|| HealthError::General("No active node configured".into()))?;
 
-        self.sync_failure_context(&active_id, core_status.started_at);
+        self.sync_failure_context(&runtime_id, core_status.started_at);
 
         let node = self
             .db
-            .get_node(&active_id)?
-            .ok_or_else(|| HealthError::General(format!("Active node not found: {active_id}")))?;
+            .get_node(&runtime_id)?
+            .ok_or_else(|| HealthError::General(format!("Active node not found: {runtime_id}")))?;
+
+        if self.is_suppressed() {
+            return Ok(HealthCheckResult {
+                node_id: node.id,
+                node_name: node.name,
+                latency_ms: None,
+                success: true,
+                error: Some("Health probe suppressed during network/resume cooldown".to_string()),
+            });
+        }
 
         let probe_res = if matches!(core_status.lifecycle, CoreLifecycleState::Running) {
             let resolved_ips = resolve_node_ips_for_probe(&node).await;
             let region = detect_node_region(&node.server, &resolved_ips);
-            let probe_url = resolve_health_probe_url(&node, &resolved_ips);
-            let runtime_secret = self.core_manager.active_clash_api_secret();
+            let (primary_url, secondary_url) = resolve_health_probe_urls(&node, &resolved_ips);
+            let mihomo_name = if core_status.active_core == Some(CoreType::Mihomo) {
+                self.db.list_nodes().ok().and_then(|all_nodes| {
+                    crate::generator::mihomo::resolve_mihomo_proxy_names(&all_nodes)
+                        .remove(&node.id)
+                })
+            } else {
+                None
+            };
 
-            if core_status.active_core != Some(CoreType::Xray)
-                && core_status.upstream_core.is_none()
-            {
-                if let Some(clash_port) = core_status.actual_clash_api_port {
-                    let relay_tag = format!("relay-{}", node.id);
-                    let mihomo_name = if core_status.active_core == Some(CoreType::Mihomo) {
-                        self.db.list_nodes().ok().and_then(|all_nodes| {
-                            crate::generator::mihomo::resolve_mihomo_proxy_names(&all_nodes)
-                                .remove(&node.id)
-                        })
-                    } else {
-                        None
-                    };
-                    let mut candidates: Vec<&str> = Vec::with_capacity(4);
-                    if let Some(ref mname) = mihomo_name {
-                        candidates.push(mname.as_str());
-                    }
-                    candidates.push(node.id.as_str());
-                    candidates.push(node.name.as_str());
-                    candidates.push(relay_tag.as_str());
+            let first = self
+                .probe_single_url_for_node(
+                    &node,
+                    primary_url,
+                    &core_status,
+                    &settings,
+                    effective_mode,
+                    region,
+                    mihomo_name.as_deref(),
+                )
+                .await;
 
-                    let clash_res = probe_clash_api_delay(
-                        clash_port,
-                        runtime_secret.as_deref(),
-                        &candidates,
-                        probe_url,
-                        self.probe_timeout,
+            if first.is_ok() {
+                first
+            } else {
+                let second = self
+                    .probe_single_url_for_node(
+                        &node,
+                        secondary_url,
+                        &core_status,
+                        &settings,
+                        effective_mode,
+                        region,
+                        mihomo_name.as_deref(),
                     )
                     .await;
-                    if clash_res.is_ok() {
-                        clash_res
-                    } else if region == NodeRegion::ChinaMainland
-                        && effective_mode == RoutingMode::Rule
-                    {
-                        // F-03: Never fall back to SOCKS probing a CN URL in Rule mode, because
-                        // `cn_direct` routes `miui.com` directly and produces a false positive.
-                        clash_res
-                    } else {
-                        let mixed_port =
-                            core_status.actual_mixed_port.unwrap_or(settings.mixed_port);
-                        probe_url_via_socks_proxy(mixed_port, probe_url, self.probe_timeout).await
-                    }
-                } else {
-                    let mixed_port = core_status.actual_mixed_port.unwrap_or(settings.mixed_port);
-                    probe_url_via_socks_proxy(mixed_port, probe_url, self.probe_timeout).await
+                match (first, second) {
+                    (_, Ok(ms)) => Ok(ms),
+                    (Err(e1), Err(e2)) => Err(format!("primary: {e1}; secondary: {e2}")),
+                    (Ok(ms), _) => Ok(ms),
                 }
-            } else {
-                let mixed_port = core_status.actual_mixed_port.unwrap_or(settings.mixed_port);
-                probe_url_via_socks_proxy(mixed_port, probe_url, self.probe_timeout).await
             }
         } else {
             tcp_ping(&node.server, node.port, self.probe_timeout).await
@@ -241,12 +383,12 @@ impl HealthMonitor {
 
         // Re-verify node/run instance did not change while awaiting the probe
         let post_status = self.core_manager.status();
-        let post_active_id = self
-            .db
-            .get_app_settings()
-            .ok()
-            .and_then(|s| s.active_node_id);
-        if post_active_id.as_deref() != Some(active_id.as_str())
+        let post_settings = self.db.get_app_settings().ok();
+        let post_runtime_id = post_status
+            .runtime_active_node_id
+            .clone()
+            .or_else(|| post_settings.and_then(|s| s.active_node_id));
+        if post_runtime_id.as_deref() != Some(runtime_id.as_str())
             || post_status.started_at != core_status.started_at
         {
             self.consecutive_failures.store(0, Ordering::SeqCst);
@@ -272,13 +414,13 @@ impl HealthMonitor {
             error: err_msg.clone(),
         };
 
-        // Record in DB
         let _ = self
             .db
             .record_latency(&node.id, latency_ms, "health_probe", err_msg.as_deref());
 
         *self.last_result.write() = Some(res.clone());
 
+        let threshold = self.effective_failure_threshold(&settings);
         if success {
             self.consecutive_failures.store(0, Ordering::SeqCst);
         } else {
@@ -288,17 +430,192 @@ impl HealthMonitor {
                 node.name,
                 node.id,
                 count,
-                self.max_failures
+                threshold
             );
         }
 
         Ok(res)
     }
 
-    /// Evaluates if failover is required and switches to the next best node.
+    async fn apply_runtime_node_switch(
+        &self,
+        target: &ProxyNode,
+        all_nodes: &[ProxyNode],
+        settings: &crate::model::AppSettings,
+        preferred_id: &str,
+        is_failover: bool,
+        failover_reason: Option<&str>,
+    ) -> Result<Option<CoreStatusInfo>, HealthError> {
+        let live_status = self.core_manager.status();
+        if !matches!(live_status.lifecycle, CoreLifecycleState::Running) {
+            return Ok(None);
+        }
+
+        let effective_mode = self
+            .core_manager
+            .active_routing_mode()
+            .unwrap_or(settings.routing_mode);
+        let groups = self.db.list_groups()?;
+        let dns = self.db.get_dns_settings()?;
+        let mut routing = self.db.get_routing_settings()?;
+        routing.mode = settings.routing_mode;
+        let resolved_ips = resolve_node_ips_for_probe(target).await;
+
+        let mut req = self
+            .core_manager
+            .plan_start_request_with_resolved_ips(
+                None,
+                live_status.requested_port,
+                Some(settings.allow_lan),
+                Some(settings.auto_port_fallback),
+                all_nodes,
+                &groups,
+                settings,
+                &dns,
+                &routing,
+                Some(&target.id),
+                &resolved_ips,
+            )
+            .map_err(|e| HealthError::General(e.to_string()))?;
+
+        req.preferred_node_id = Some(preferred_id.to_string());
+        req.runtime_active_node_id = Some(target.id.clone());
+        req.is_failover_active = is_failover;
+        req.failover_reason = failover_reason.map(ToString::to_string);
+
+        let dns_changed =
+            self.core_manager.active_effective_remote_dns() != req.effective_remote_dns;
+        let ipv6_changed =
+            self.core_manager.active_effective_ipv6() != req.effective_ipv6.unwrap_or(true);
+        let tun_ips_changed = self.core_manager.active_tun_excluded_ips() != req.tun_excluded_ips;
+
+        let topology_matches = !self.core_manager.is_config_dirty()
+            && !dns_changed
+            && !ipv6_changed
+            && !tun_ips_changed
+            && live_status.active_core == req.core_type
+            && live_status.upstream_core == req.upstream_core_type
+            && req.upstream_core_type.is_none()
+            && live_status.actual_clash_api_port.is_some();
+
+        if topology_matches {
+            if let (Some(active_core), Some(clash_port)) =
+                (live_status.active_core, live_status.actual_clash_api_port)
+            {
+                let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names(all_nodes);
+                let mut candidate_storage: Vec<String> = Vec::with_capacity(3);
+                if matches!(active_core, CoreType::Mihomo) {
+                    if let Some(mname) = mihomo_names.get(&target.id) {
+                        candidate_storage.push(mname.clone());
+                    }
+                }
+                candidate_storage.push(target.id.clone());
+                candidate_storage.push(target.name.clone());
+                let candidate_refs: Vec<&str> =
+                    candidate_storage.iter().map(String::as_str).collect();
+                let runtime_secret = self.core_manager.active_clash_api_secret();
+
+                if crate::core::try_hot_switch_for_core(
+                    active_core,
+                    effective_mode,
+                    clash_port,
+                    runtime_secret.as_deref(),
+                    &candidate_refs,
+                )
+                .await
+                .is_ok()
+                {
+                    if is_failover {
+                        self.core_manager.record_failover_hot_switch(
+                            active_core,
+                            preferred_id,
+                            &target.id,
+                            failover_reason.unwrap_or("Failover active"),
+                            req,
+                        );
+                    } else {
+                        self.core_manager
+                            .record_hot_switch(active_core, &target.id, req);
+                    }
+                    return Ok(None);
+                }
+            }
+        }
+
+        let new_status = self
+            .core_manager
+            .restart(req)
+            .await
+            .map_err(|e| HealthError::General(e.to_string()))?;
+        Ok(Some(new_status))
+    }
+
+    /// Evaluates if failover is required and temporarily switches to a safe, healthy node
+    /// WITHOUT mutating the user's persisted `app_settings.active_node_id`.
     pub async fn evaluate_failover(&self) -> Result<Option<FailoverEvent>, HealthError> {
+        if self.is_suppressed() {
+            return Ok(None);
+        }
+
+        let settings = self.db.get_app_settings()?;
+        let threshold = self.effective_failure_threshold(&settings);
         let failures = self.consecutive_failures.load(Ordering::SeqCst);
-        if failures < self.max_failures {
+        if failures < threshold {
+            return Ok(None);
+        }
+
+        let effective_mode = self
+            .core_manager
+            .active_routing_mode()
+            .unwrap_or(settings.routing_mode);
+        if effective_mode == RoutingMode::Direct {
+            self.consecutive_failures.store(0, Ordering::SeqCst);
+            return Ok(None);
+        }
+
+        let status = self.core_manager.status();
+        let preferred_id = status
+            .preferred_node_id
+            .clone()
+            .or_else(|| settings.active_node_id.clone())
+            .unwrap_or_default();
+        let runtime_id = status
+            .runtime_active_node_id
+            .clone()
+            .or_else(|| settings.active_node_id.clone())
+            .unwrap_or_default();
+
+        let all_nodes = self.db.list_nodes()?;
+        let runtime_node = all_nodes.iter().find(|n| n.id == runtime_id);
+        let preferred_node = all_nodes.iter().find(|n| n.id == preferred_id);
+        let runtime_name = runtime_node
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| runtime_id.clone());
+        let preferred_name = preferred_node
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| preferred_id.clone());
+
+        // Default-off auto-failover: emit an alert notification only, never silently switch nodes.
+        if !settings.auto_failover_enabled {
+            let now_ts = Utc::now().timestamp_millis();
+            let last_alert = self.last_alert_at.load(Ordering::SeqCst);
+            let alert_cd_ms = self.alert_cooldown.as_millis() as i64;
+            if last_alert == 0 || now_ts.saturating_sub(last_alert) >= alert_cd_ms {
+                self.last_alert_at.store(now_ts, Ordering::SeqCst);
+                let reason = format!(
+                    "Node '{}' failed {} consecutive dual-target health checks (auto-failover is off)",
+                    runtime_name, failures
+                );
+                tracing::warn!(target: "monitor::health", "{}", reason);
+                if let Some(ref cb) = self.on_health_alert {
+                    cb(&HealthAlertEvent {
+                        node_id: runtime_id,
+                        node_name: runtime_name,
+                        failure_count: failures,
+                        reason,
+                    });
+                }
+            }
             return Ok(None);
         }
 
@@ -312,68 +629,81 @@ impl HealthMonitor {
             }
         }
 
-        let mut settings = self.db.get_app_settings()?;
-        let effective_mode = self
-            .core_manager
-            .active_routing_mode()
-            .unwrap_or(settings.routing_mode);
-        if effective_mode == RoutingMode::Direct {
-            self.consecutive_failures.store(0, Ordering::SeqCst);
-            return Ok(None);
-        }
-
-        let active_id = settings.active_node_id.clone().unwrap_or_default();
-        let all_nodes = self.db.list_nodes()?;
-
         if all_nodes.is_empty() {
             return Err(HealthError::NoHealthyNode);
         }
 
-        let current_node = all_nodes.iter().find(|n| n.id == active_id);
-        let current_name = current_node
-            .map(|n| n.name.clone())
-            .unwrap_or_else(|| active_id.clone());
+        let current_ips = match runtime_node {
+            Some(n) => resolve_node_ips_for_probe(n).await,
+            None => Vec::new(),
+        };
+        let current_region = runtime_node
+            .map(|n| detect_node_region(&n.server, &current_ips))
+            .unwrap_or(NodeRegion::Unknown);
+        let current_sub_id = runtime_node.and_then(|n| n.subscription_id.as_deref());
 
-        // Filter candidates to those runnable on currently available cores (F-03)
         let available_cores = self.core_manager.available_cores();
-        let mut candidates: Vec<_> = all_nodes
-            .iter()
-            .filter(|n| n.id != active_id)
-            .filter(|n| {
-                self.core_manager
-                    .capabilities()
-                    .select_core_for_node(
-                        n,
-                        n.preferred_core.or(settings.preferred_core),
-                        &available_cores,
-                    )
-                    .is_ok()
-            })
-            .cloned()
-            .collect();
+        let mut candidates: Vec<(ProxyNode, NodeRegion, bool)> = Vec::new();
+        for n in &all_nodes {
+            if n.id == runtime_id {
+                continue;
+            }
+            if self
+                .core_manager
+                .capabilities()
+                .select_core_for_node(
+                    n,
+                    n.preferred_core.or(settings.preferred_core),
+                    &available_cores,
+                )
+                .is_err()
+            {
+                continue;
+            }
+            let cand_region = detect_node_region(&n.server, &[]);
+            if !is_failover_region_compatible(current_region, cand_region) {
+                continue;
+            }
+            if current_region != NodeRegion::ChinaMainland && is_domestic_or_lan_node(n, &[]) {
+                continue;
+            }
+            let same_sub = current_sub_id
+                .zip(n.subscription_id.as_deref())
+                .is_some_and(|(a, b)| a == b);
+            candidates.push((n.clone(), cand_region, same_sub));
+        }
 
         if candidates.is_empty() {
             return Err(HealthError::NoHealthyNode);
         }
 
-        // Rank candidates: nodes with lower latency first; None latency last
-        candidates.sort_by(|a, b| match (a.latency, b.latency) {
-            (Some(la), Some(lb)) => la.cmp(&lb),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
+        // Rank: same subscription -> exact same region -> lowest positive latency
+        candidates.sort_by(|(a, a_reg, a_sub), (b, b_reg, b_sub)| {
+            b_sub
+                .cmp(a_sub)
+                .then_with(|| (*b_reg == current_region).cmp(&(*a_reg == current_region)))
+                .then_with(
+                    || match (a.latency.filter(|&v| v > 0), b.latency.filter(|&v| v > 0)) {
+                        (Some(la), Some(lb)) => la.cmp(&lb),
+                        (Some(_), None) => std::cmp::Ordering::Less,
+                        (None, Some(_)) => std::cmp::Ordering::Greater,
+                        (None, None) => std::cmp::Ordering::Equal,
+                    },
+                )
+                .then_with(|| a.sort_order.cmp(&b.sort_order))
         });
 
-        let status = self.core_manager.status();
         let core_was_running = matches!(status.lifecycle, CoreLifecycleState::Running);
-
-        // When core is running, probe up to top 3 candidates for liveness before committing switch
-        let mut chosen = candidates[0].clone();
+        let mut chosen: Option<ProxyNode> = None;
         if core_was_running {
             let runtime_secret = self.core_manager.active_clash_api_secret();
             let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names(&all_nodes);
-            for cand in candidates.iter().take(3) {
+            for (cand, _, _) in candidates.iter().take(5) {
                 let cand_ips = resolve_node_ips_for_probe(cand).await;
+                let cand_region = detect_node_region(&cand.server, &cand_ips);
+                if !is_failover_region_compatible(current_region, cand_region) {
+                    continue;
+                }
                 let probe_url = resolve_health_probe_url(cand, &cand_ips);
                 let alive = if let Some(clash_port) = status.actual_clash_api_port {
                     let mut cands_ref: Vec<&str> = Vec::with_capacity(3);
@@ -405,140 +735,202 @@ impl HealthMonitor {
                     true
                 };
                 if alive {
-                    chosen = cand.clone();
+                    chosen = Some(cand.clone());
                     break;
                 }
             }
+        } else {
+            chosen = candidates.into_iter().next().map(|(n, _, _)| n);
         }
 
+        let Some(chosen) = chosen else {
+            return Err(HealthError::NoHealthyNode);
+        };
+
+        let reason = format!(
+            "Active node failed {} consecutive dual-target health checks",
+            failures
+        );
         tracing::info!(
-            "Auto-failover triggered: replacing '{}' with '{}' ({})",
-            current_name,
+            "Auto-failover triggered: temporarily switching '{}' -> '{}' ({}) while preserving preferred '{}'",
+            runtime_name,
             chosen.name,
-            chosen.id
+            chosen.id,
+            preferred_name
         );
 
         let mut restarted_status: Option<CoreStatusInfo> = None;
-
-        // If core was running, perform hot-switch or restart BEFORE persisting DB active_node_id
         if core_was_running {
-            // TOCTOU guard: do not resurrect if user intentionally stopped the core during probe
             let live_status = self.core_manager.status();
             if !matches!(live_status.lifecycle, CoreLifecycleState::Running) {
                 self.consecutive_failures.store(0, Ordering::SeqCst);
                 return Ok(None);
             }
-
-            let nodes = self.db.list_nodes()?;
-            let groups = self.db.list_groups()?;
-            let dns = self.db.get_dns_settings()?;
-            let mut routing = self.db.get_routing_settings()?;
-            routing.mode = settings.routing_mode;
-            let resolved_ips = resolve_node_ips_for_probe(&chosen).await;
-
-            let req = self
-                .core_manager
-                .plan_start_request_with_resolved_ips(
-                    None,
-                    live_status.requested_port,
-                    Some(settings.allow_lan),
-                    Some(settings.auto_port_fallback),
-                    &nodes,
-                    &groups,
+            restarted_status = self
+                .apply_runtime_node_switch(
+                    &chosen,
+                    &all_nodes,
                     &settings,
-                    &dns,
-                    &routing,
-                    Some(&chosen.id),
-                    &resolved_ips,
+                    &preferred_id,
+                    true,
+                    Some(&reason),
                 )
-                .map_err(|e| HealthError::General(e.to_string()))?;
-
-            let dns_changed =
-                self.core_manager.active_effective_remote_dns() != req.effective_remote_dns;
-            let ipv6_changed =
-                self.core_manager.active_effective_ipv6() != req.effective_ipv6.unwrap_or(true);
-            let tun_ips_changed =
-                self.core_manager.active_tun_excluded_ips() != req.tun_excluded_ips;
-
-            let topology_matches = !self.core_manager.is_config_dirty()
-                && !dns_changed
-                && !ipv6_changed
-                && !tun_ips_changed
-                && live_status.active_core == req.core_type
-                && live_status.upstream_core == req.upstream_core_type
-                && req.upstream_core_type.is_none()
-                && live_status.actual_clash_api_port.is_some();
-
-            let mut switched_hot = false;
-            if topology_matches {
-                if let (Some(active_core), Some(clash_port)) =
-                    (live_status.active_core, live_status.actual_clash_api_port)
-                {
-                    let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names(&nodes);
-                    let mut candidate_storage: Vec<String> = Vec::with_capacity(3);
-                    if matches!(active_core, CoreType::Mihomo) {
-                        if let Some(mname) = mihomo_names.get(&chosen.id) {
-                            candidate_storage.push(mname.clone());
-                        }
-                    }
-                    candidate_storage.push(chosen.id.clone());
-                    candidate_storage.push(chosen.name.clone());
-                    let candidate_refs: Vec<&str> =
-                        candidate_storage.iter().map(String::as_str).collect();
-                    let runtime_secret = self.core_manager.active_clash_api_secret();
-
-                    if crate::core::try_hot_switch_for_core(
-                        active_core,
-                        effective_mode,
-                        clash_port,
-                        runtime_secret.as_deref(),
-                        &candidate_refs,
-                    )
-                    .await
-                    .is_ok()
-                    {
-                        self.core_manager
-                            .record_hot_switch(active_core, &chosen.id, req.clone());
-                        switched_hot = true;
-                    }
-                }
-            }
-
-            if !switched_hot {
-                let new_status = self
-                    .core_manager
-                    .restart(req)
-                    .await
-                    .map_err(|e| HealthError::General(e.to_string()))?;
-                restarted_status = Some(new_status);
-            }
+                .await?;
         }
 
-        // Persist active_node_id only after core switch/restart succeeds (or while offline)
-        settings.active_node_id = Some(chosen.id.clone());
-        self.db.save_app_settings(&settings)?;
-
-        // Reset failure counter and record failover timestamp for flapping protection
+        // CRITICAL: Never overwrite `app_settings.active_node_id` during failover!
         self.core_manager.telemetry().record_failover();
         self.consecutive_failures.store(0, Ordering::SeqCst);
+        self.preferred_recovery_streak.store(0, Ordering::SeqCst);
         let new_started_at = self.core_manager.status().started_at;
         self.sync_failure_context(&chosen.id, new_started_at);
         self.last_failover_at
             .store(Utc::now().timestamp_millis(), Ordering::SeqCst);
 
         let event = FailoverEvent {
-            previous_node_id: active_id,
-            previous_node_name: current_name,
+            previous_node_id: runtime_id,
+            previous_node_name: runtime_name,
             new_node_id: chosen.id,
             new_node_name: chosen.name,
+            preferred_node_id: preferred_id,
+            preferred_node_name: preferred_name,
+            is_failback: false,
             failure_count: failures,
-            reason: format!("Active node failed {} consecutive health checks", failures),
+            reason,
         };
 
         if let Some(ref cb) = self.on_failover {
             cb(&event, restarted_status.as_ref());
         }
 
+        Ok(Some(event))
+    }
+
+    /// Periodically probes the user's original preferred node during temporary failover and
+    /// switches back automatically after 2 consecutive healthy checks.
+    pub async fn evaluate_failback(&self) -> Result<Option<FailoverEvent>, HealthError> {
+        if self.is_suppressed() {
+            return Ok(None);
+        }
+        let status = self.core_manager.status();
+        if !status.is_failover_active || !matches!(status.lifecycle, CoreLifecycleState::Running) {
+            self.preferred_recovery_streak.store(0, Ordering::SeqCst);
+            return Ok(None);
+        }
+
+        let settings = self.db.get_app_settings()?;
+        let preferred_id = status
+            .preferred_node_id
+            .clone()
+            .or_else(|| settings.active_node_id.clone())
+            .unwrap_or_default();
+        let runtime_id = status.runtime_active_node_id.clone().unwrap_or_default();
+        if preferred_id.is_empty() || preferred_id == runtime_id {
+            self.preferred_recovery_streak.store(0, Ordering::SeqCst);
+            return Ok(None);
+        }
+
+        let all_nodes = self.db.list_nodes()?;
+        let Some(pref_node) = all_nodes.iter().find(|n| n.id == preferred_id).cloned() else {
+            self.preferred_recovery_streak.store(0, Ordering::SeqCst);
+            return Ok(None);
+        };
+        let runtime_name = all_nodes
+            .iter()
+            .find(|n| n.id == runtime_id)
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| runtime_id.clone());
+
+        let pref_ips = resolve_node_ips_for_probe(&pref_node).await;
+        let probe_url = resolve_health_probe_url(&pref_node, &pref_ips);
+        let runtime_secret = self.core_manager.active_clash_api_secret();
+        let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names(&all_nodes);
+
+        let recovered_now = if let Some(clash_port) = status.actual_clash_api_port {
+            let mut cands_ref: Vec<&str> = Vec::with_capacity(3);
+            if status.active_core == Some(CoreType::Mihomo) {
+                if let Some(mn) = mihomo_names.get(&pref_node.id) {
+                    cands_ref.push(mn.as_str());
+                }
+            }
+            cands_ref.push(pref_node.id.as_str());
+            cands_ref.push(pref_node.name.as_str());
+            probe_clash_api_delay(
+                clash_port,
+                runtime_secret.as_deref(),
+                &cands_ref,
+                probe_url,
+                self.probe_timeout.min(Duration::from_millis(2000)),
+            )
+            .await
+            .is_ok()
+        } else if !is_udp_only_node(&pref_node) {
+            tcp_ping(
+                &pref_node.server,
+                pref_node.port,
+                self.probe_timeout.min(Duration::from_millis(1500)),
+            )
+            .await
+            .is_ok()
+        } else {
+            false
+        };
+
+        if !recovered_now {
+            self.preferred_recovery_streak.store(0, Ordering::SeqCst);
+            return Ok(None);
+        }
+
+        let streak = self
+            .preferred_recovery_streak
+            .fetch_add(1, Ordering::SeqCst)
+            + 1;
+        if streak < 2 {
+            return Ok(None);
+        }
+
+        let reason = format!(
+            "Preferred node '{}' recovered ({} consecutive checks)",
+            pref_node.name, streak
+        );
+        let restarted_status = self
+            .apply_runtime_node_switch(
+                &pref_node,
+                &all_nodes,
+                &settings,
+                &preferred_id,
+                false,
+                None,
+            )
+            .await?;
+
+        self.preferred_recovery_streak.store(0, Ordering::SeqCst);
+        self.consecutive_failures.store(0, Ordering::SeqCst);
+        let new_started_at = self.core_manager.status().started_at;
+        self.sync_failure_context(&pref_node.id, new_started_at);
+
+        tracing::info!(
+            target: "monitor::health",
+            "Auto-failback triggered: restored preferred node '{}' ({}) from '{}'",
+            pref_node.name,
+            pref_node.id,
+            runtime_name
+        );
+
+        let event = FailoverEvent {
+            previous_node_id: runtime_id,
+            previous_node_name: runtime_name,
+            new_node_id: pref_node.id.clone(),
+            new_node_name: pref_node.name.clone(),
+            preferred_node_id: pref_node.id,
+            preferred_node_name: pref_node.name,
+            is_failback: true,
+            failure_count: 0,
+            reason,
+        };
+        if let Some(ref cb) = self.on_failover {
+            cb(&event, restarted_status.as_ref());
+        }
         Ok(Some(event))
     }
 
@@ -551,9 +943,17 @@ impl HealthMonitor {
         );
 
         while self.running.load(Ordering::SeqCst) {
+            let before_sleep_ms = Utc::now().timestamp_millis();
             tokio::time::sleep(self.check_interval).await;
             if !self.running.load(Ordering::SeqCst) {
                 break;
+            }
+            let elapsed_wall_ms = Utc::now()
+                .timestamp_millis()
+                .saturating_sub(before_sleep_ms);
+            let resume_threshold_ms = (self.check_interval.as_millis() as i64) + 15_000;
+            if elapsed_wall_ms > resume_threshold_ms {
+                self.notify_network_or_resume_event("system_sleep_resume");
             }
 
             // Only check when the core is actually running
@@ -561,6 +961,7 @@ impl HealthMonitor {
             if matches!(status.lifecycle, CoreLifecycleState::Running) {
                 let _ = self.check_once().await;
                 let _ = self.evaluate_failover().await;
+                let _ = self.evaluate_failback().await;
             }
         }
 
@@ -583,21 +984,45 @@ impl HealthMonitor {
 mod tests {
     use super::*;
     use crate::model::node::{ProtocolConfig, ProtocolType, ProxyNode, VlessConfig};
+    use crate::model::subscription::Subscription;
+    use std::sync::atomic::AtomicUsize;
 
-    #[tokio::test]
-    async fn test_health_monitor_failover_ranking() {
-        let db = Database::open_in_memory().unwrap();
-        let core_manager = CoreManager::new(std::env::temp_dir(), std::env::temp_dir());
+    fn insert_test_sub(db: &Database, id: &str) {
+        db.upsert_subscription(&Subscription {
+            id: id.to_string(),
+            name: id.to_string(),
+            url: format!("https://example.invalid/{id}"),
+            enabled: true,
+            user_agent: None,
+            update_interval_mins: None,
+            use_proxy: false,
+            updated_at: None,
+            upload: None,
+            download: None,
+            total: None,
+            expire: None,
+            home_url: None,
+            sort_order: 0,
+        })
+        .unwrap();
+    }
 
-        let node1 = ProxyNode {
-            id: "node-1".into(),
-            name: "Failing Node".into(),
-            server: "127.0.0.1".into(),
-            port: 19991, // offline
+    fn make_test_node(
+        id: &str,
+        name: &str,
+        server: &str,
+        latency: Option<i64>,
+        sub_id: Option<&str>,
+    ) -> ProxyNode {
+        ProxyNode {
+            id: id.into(),
+            name: name.into(),
+            server: server.into(),
+            port: 443,
             protocol: ProtocolType::Vless,
             tls: None,
             transport: None,
-            subscription_id: None,
+            subscription_id: sub_id.map(str::to_string),
             group_id: None,
             settings: ProtocolConfig::Vless(VlessConfig {
                 uuid: "00000000-0000-0000-0000-000000000001".into(),
@@ -605,113 +1030,179 @@ mod tests {
                 encryption: "none".into(),
                 packet_encoding: None,
             }),
-            latency: None,
+            latency,
             dialer_proxy: None,
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
-        };
+        }
+    }
 
-        let node2 = ProxyNode {
-            id: "node-2".into(),
-            name: "Fast Healthy Node".into(),
-            server: "127.0.0.1".into(),
-            port: 19992,
-            protocol: ProtocolType::Vless,
-            tls: None,
-            transport: None,
-            subscription_id: None,
-            group_id: None,
-            settings: ProtocolConfig::Vless(VlessConfig {
-                uuid: "00000000-0000-0000-0000-000000000002".into(),
-                flow: None,
-                encryption: "none".into(),
-                packet_encoding: None,
-            }),
-            latency: Some(42),
-            dialer_proxy: None,
-            preferred_core: None,
-            sort_order: 1,
-            multiplex: None,
-        };
+    #[tokio::test]
+    async fn test_health_monitor_default_disabled_emits_alert_without_switching() {
+        let db = Database::open_in_memory().unwrap();
+        let core_manager = CoreManager::new(std::env::temp_dir(), std::env::temp_dir());
 
+        insert_test_sub(&db, "sub-1");
+        let node1 = make_test_node(
+            "node-1",
+            "US Node",
+            "103.226.153.1",
+            Some(120),
+            Some("sub-1"),
+        );
+        let node2 = make_test_node(
+            "node-2",
+            "JP Node",
+            "103.226.153.2",
+            Some(42),
+            Some("sub-1"),
+        );
         db.upsert_node(&node1).unwrap();
         db.upsert_node(&node2).unwrap();
 
         let mut settings = db.get_app_settings().unwrap();
+        assert!(!settings.auto_failover_enabled);
+        assert_eq!(settings.failover_failure_threshold, 4);
         settings.active_node_id = Some("node-1".into());
+        db.save_app_settings(&settings).unwrap();
+
+        let alert_count = Arc::new(AtomicUsize::new(0));
+        let alert_count_cb = alert_count.clone();
+        let monitor = HealthMonitor::new(db.clone(), core_manager)
+            .with_config(Duration::from_millis(50), Duration::from_millis(100), 4)
+            .with_health_alert_callback(move |_ev| {
+                alert_count_cb.fetch_add(1, Ordering::SeqCst);
+            });
+
+        monitor.consecutive_failures.store(4, Ordering::SeqCst);
+        let failover = monitor.evaluate_failover().await.unwrap();
+        assert!(failover.is_none());
+        assert_eq!(alert_count.load(Ordering::SeqCst), 1);
+
+        let current_settings = db.get_app_settings().unwrap();
+        assert_eq!(current_settings.active_node_id, Some("node-1".into()));
+    }
+
+    #[tokio::test]
+    async fn test_health_monitor_failover_strict_region_isolation_and_preserves_preferred() {
+        let db = Database::open_in_memory().unwrap();
+        let core_manager = CoreManager::new(std::env::temp_dir(), std::env::temp_dir());
+
+        insert_test_sub(&db, "sub-a");
+        insert_test_sub(&db, "sub-b");
+        // Overseas active node (US)
+        let us_node = make_test_node("us-1", "US Node", "103.226.153.1", Some(160), Some("sub-a"));
+        // Domestic low-latency ChinaMainland node must NEVER be picked for Overseas failover
+        let cn_node = make_test_node("cn-1", "GZ WG", "8.163.94.138", Some(15), None);
+        // Same-subscription overseas node should win over other-subscription overseas node
+        let jp_same_sub = make_test_node(
+            "jp-1",
+            "JP SameSub",
+            "103.226.153.2",
+            Some(90),
+            Some("sub-a"),
+        );
+        let sg_other_sub = make_test_node(
+            "sg-1",
+            "SG OtherSub",
+            "103.226.153.3",
+            Some(50),
+            Some("sub-b"),
+        );
+
+        db.upsert_node(&us_node).unwrap();
+        db.upsert_node(&cn_node).unwrap();
+        db.upsert_node(&jp_same_sub).unwrap();
+        db.upsert_node(&sg_other_sub).unwrap();
+
+        let mut settings = db.get_app_settings().unwrap();
+        settings.active_node_id = Some("us-1".into());
+        settings.auto_failover_enabled = true;
+        settings.failover_failure_threshold = 4;
         db.save_app_settings(&settings).unwrap();
 
         let monitor = HealthMonitor::new(db.clone(), core_manager).with_config(
             Duration::from_millis(50),
             Duration::from_millis(100),
-            2,
+            4,
         );
 
-        // Before failures, no failover
+        // Below threshold (3 < 4): must not failover
+        monitor.consecutive_failures.store(3, Ordering::SeqCst);
+        assert!(monitor.evaluate_failover().await.unwrap().is_none());
+
+        // Reach threshold 4 -> failover to jp-1 (same sub, overseas), NEVER cn-1
+        monitor.consecutive_failures.store(4, Ordering::SeqCst);
         let failover = monitor.evaluate_failover().await.unwrap();
-        assert!(failover.is_none());
+        let event = failover.expect("expected failover event");
+        assert_eq!(event.previous_node_id, "us-1");
+        assert_eq!(event.new_node_id, "jp-1");
+        assert_eq!(event.preferred_node_id, "us-1");
+        assert!(!event.is_failback);
 
-        // Simulate 2 failures
-        monitor.consecutive_failures.store(2, Ordering::SeqCst);
-
-        let failover = monitor.evaluate_failover().await.unwrap();
-        assert!(failover.is_some());
-        let event = failover.unwrap();
-        assert_eq!(event.previous_node_id, "node-1");
-        assert_eq!(event.new_node_id, "node-2");
-
-        // DB active node should now be updated to node-2
+        // DB active_node_id MUST remain us-1 (preferred node never overwritten)
         let current_settings = db.get_app_settings().unwrap();
-        assert_eq!(current_settings.active_node_id, Some("node-2".into()));
-
-        // Consecutive failures should be reset
+        assert_eq!(current_settings.active_node_id, Some("us-1".into()));
         assert_eq!(monitor.get_consecutive_failures(), 0);
     }
 
     #[tokio::test]
-    async fn test_health_monitor_cooldown_prevents_flapping() {
+    async fn test_health_monitor_overseas_refuses_only_domestic_candidate() {
         let db = Database::open_in_memory().unwrap();
         let core_manager = CoreManager::new(std::env::temp_dir(), std::env::temp_dir());
 
-        let node1 = ProxyNode {
-            id: "flap-1".into(),
-            name: "Flap Node 1".into(),
-            server: "127.0.0.1".into(),
-            port: 19991,
-            protocol: ProtocolType::Vless,
-            tls: None,
-            transport: None,
-            subscription_id: None,
-            group_id: None,
-            settings: ProtocolConfig::Vless(VlessConfig {
-                uuid: "00000000-0000-0000-0000-000000000001".into(),
-                flow: None,
-                encryption: "none".into(),
-                packet_encoding: None,
-            }),
-            latency: Some(100),
-            dialer_proxy: None,
-            preferred_core: None,
-            sort_order: 0,
-            multiplex: None,
-        };
-        let mut node2 = node1.clone();
-        node2.id = "flap-2".into();
-        node2.name = "Flap Node 2".into();
-        node2.latency = Some(20);
+        insert_test_sub(&db, "sub-a");
+        let us_node = make_test_node("us-1", "US Node", "103.226.153.1", Some(160), Some("sub-a"));
+        let cn_node = make_test_node("cn-1", "GZ WG", "8.163.94.138", Some(12), None);
+        db.upsert_node(&us_node).unwrap();
+        db.upsert_node(&cn_node).unwrap();
 
+        let mut settings = db.get_app_settings().unwrap();
+        settings.active_node_id = Some("us-1".into());
+        settings.auto_failover_enabled = true;
+        db.save_app_settings(&settings).unwrap();
+
+        let monitor = HealthMonitor::new(db.clone(), core_manager).with_config(
+            Duration::from_millis(50),
+            Duration::from_millis(100),
+            4,
+        );
+        monitor.consecutive_failures.store(4, Ordering::SeqCst);
+        let err = monitor.evaluate_failover().await.unwrap_err();
+        assert!(matches!(err, HealthError::NoHealthyNode));
+    }
+
+    #[tokio::test]
+    async fn test_health_monitor_cooldown_and_suppression_prevent_flapping() {
+        let db = Database::open_in_memory().unwrap();
+        let core_manager = CoreManager::new(std::env::temp_dir(), std::env::temp_dir());
+
+        let node1 = make_test_node("flap-1", "Flap Node 1", "103.226.153.1", Some(100), None);
+        let node2 = make_test_node("flap-2", "Flap Node 2", "103.226.153.2", Some(20), None);
         db.upsert_node(&node1).unwrap();
         db.upsert_node(&node2).unwrap();
+
         let mut settings = db.get_app_settings().unwrap();
         settings.active_node_id = Some("flap-1".into());
+        settings.auto_failover_enabled = true;
         db.save_app_settings(&settings).unwrap();
 
         let monitor = HealthMonitor::new(db, core_manager)
-            .with_config(Duration::from_millis(50), Duration::from_millis(100), 2)
+            .with_config(Duration::from_millis(50), Duration::from_millis(100), 4)
             .with_cooldown(Duration::from_secs(60));
 
-        monitor.consecutive_failures.store(2, Ordering::SeqCst);
+        // Suppression window blocks failover and resets failure streak
+        monitor.consecutive_failures.store(4, Ordering::SeqCst);
+        monitor.notify_network_or_resume_event("test_network_change");
+        assert!(monitor.is_suppressed());
+        assert!(monitor.evaluate_failover().await.unwrap().is_none());
+
+        // Clear suppression manually to test cooldown
+        monitor
+            .suppress_failover_until_ms
+            .store(0, Ordering::SeqCst);
+        monitor.consecutive_failures.store(4, Ordering::SeqCst);
         let first = monitor.evaluate_failover().await.unwrap();
         assert!(first.is_some());
 
@@ -722,38 +1213,60 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_health_probe_url_adapts_by_region() {
-        let mut cn_node = ProxyNode {
-            id: "cn-1".into(),
-            name: "GZ WG".into(),
-            server: "8.163.94.138".into(),
-            port: 41820,
-            protocol: crate::model::ProtocolType::WireGuard,
-            tls: None,
-            transport: None,
-            subscription_id: None,
-            group_id: None,
-            settings: crate::model::ProtocolConfig::Vless(VlessConfig {
-                uuid: "00000000-0000-0000-0000-000000000001".into(),
-                flow: None,
-                encryption: "none".into(),
-                packet_encoding: None,
-            }),
-            latency: None,
-            dialer_proxy: None,
-            preferred_core: None,
-            sort_order: 0,
-            multiplex: None,
-        };
+    fn test_is_failover_region_compatible_matrix() {
+        assert!(is_failover_region_compatible(
+            NodeRegion::Overseas,
+            NodeRegion::Overseas
+        ));
+        assert!(is_failover_region_compatible(
+            NodeRegion::Overseas,
+            NodeRegion::Unknown
+        ));
+        assert!(!is_failover_region_compatible(
+            NodeRegion::Overseas,
+            NodeRegion::ChinaMainland
+        ));
+
+        assert!(is_failover_region_compatible(
+            NodeRegion::ChinaMainland,
+            NodeRegion::ChinaMainland
+        ));
+        assert!(!is_failover_region_compatible(
+            NodeRegion::ChinaMainland,
+            NodeRegion::Overseas
+        ));
+        assert!(!is_failover_region_compatible(
+            NodeRegion::ChinaMainland,
+            NodeRegion::Unknown
+        ));
+
+        assert!(is_failover_region_compatible(
+            NodeRegion::Unknown,
+            NodeRegion::Unknown
+        ));
+        assert!(is_failover_region_compatible(
+            NodeRegion::Unknown,
+            NodeRegion::Overseas
+        ));
+        assert!(!is_failover_region_compatible(
+            NodeRegion::Unknown,
+            NodeRegion::ChinaMainland
+        ));
+    }
+
+    #[test]
+    fn test_resolve_health_probe_urls_adapts_by_region() {
+        let mut cn_node = make_test_node("cn-1", "GZ WG", "8.163.94.138", None, None);
+        let cn_urls = resolve_health_probe_urls(&cn_node, &[]);
         assert_eq!(
-            resolve_health_probe_url(&cn_node, &[]),
+            cn_urls.0,
             crate::generator::dns::DEFAULT_CN_LATENCY_TEST_URL
         );
+        assert_eq!(cn_urls.1, DEFAULT_SECONDARY_CN_PROBE_URL);
 
         cn_node.server = "103.226.153.1".into();
-        assert_eq!(
-            resolve_health_probe_url(&cn_node, &[]),
-            DEFAULT_LATENCY_TEST_URL
-        );
+        let overseas_urls = resolve_health_probe_urls(&cn_node, &[]);
+        assert_eq!(overseas_urls.0, DEFAULT_LATENCY_TEST_URL);
+        assert_eq!(overseas_urls.1, DEFAULT_SECONDARY_OVERSEAS_PROBE_URL);
     }
 }

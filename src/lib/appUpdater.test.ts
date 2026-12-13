@@ -146,6 +146,8 @@ describe("appStore verbose_diagnostics & appUpdate integration", () => {
     auto_port_fallback: true,
     register_clash_scheme: false,
     verbose_diagnostics: false,
+    auto_failover_enabled: false,
+    failover_failure_threshold: 4,
     language: "zh-CN",
     theme: "dark",
   };
@@ -189,5 +191,27 @@ describe("appStore verbose_diagnostics & appUpdate integration", () => {
     vi.mocked(cancelAppUpdateDownload).mockResolvedValueOnce();
     await useAppStore.getState().cancelAppUpdate();
     expect(cancelAppUpdateDownload).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps auto_failover_enabled off by default and preserves active_node_id on patchSettings", async () => {
+    expect(useAppStore.getState().appSettings?.auto_failover_enabled).toBe(false);
+    expect(useAppStore.getState().appSettings?.failover_failure_threshold).toBe(4);
+
+    vi.mocked(patchAppSettings).mockResolvedValueOnce({
+      ...baseSettings,
+      auto_failover_enabled: true,
+      failover_failure_threshold: 6,
+      ipv6: false,
+    });
+
+    const saved = await useAppStore.getState().patchSettings({
+      auto_failover_enabled: true,
+      failover_failure_threshold: 6,
+      ipv6: false,
+    });
+    expect(saved.active_node_id).toBe("node-1");
+    expect(saved.auto_failover_enabled).toBe(true);
+    expect(saved.failover_failure_threshold).toBe(6);
+    expect(saved.ipv6).toBe(false);
   });
 });
