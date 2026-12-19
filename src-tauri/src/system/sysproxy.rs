@@ -558,8 +558,13 @@ mod linux_proxy {
                 return;
             }
         }
-        let http = format!("http://{host}:{port}");
-        let socks = format!("socks5://{host}:{port}");
+        let host_for_url = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]")
+        } else {
+            host.to_string()
+        };
+        let http = format!("http://{host_for_url}:{port}");
+        let socks = format!("socks5://{host_for_url}:{port}");
         let no_proxy = bypass.join(",");
         let content = format!(
             "HTTP_PROXY={http}\nHTTPS_PROXY={http}\nALL_PROXY={socks}\nNO_PROXY={no_proxy}\nhttp_proxy={http}\nhttps_proxy={http}\nall_proxy={socks}\nno_proxy={no_proxy}\n"
@@ -611,8 +616,13 @@ mod linux_proxy {
         }
 
         if let Some(kw) = find_kwriteconfig() {
-            let proxy_url = format!("http://{host}:{port}");
-            let socks_url = format!("socks://{host}:{port}");
+            let host_for_url = if host.contains(':') && !host.starts_with('[') {
+                format!("[{host}]")
+            } else {
+                host.clone()
+            };
+            let proxy_url = format!("http://{host_for_url}:{port}");
+            let socks_url = format!("socks://{host_for_url}:{port}");
             let no_proxy = bypass.join(",");
             for args in [
                 vec![
@@ -720,18 +730,20 @@ struct SystemProxyInner {
 
 impl SystemProxyInner {
     fn restore_original(&self) -> Result<(), SystemError> {
-        let baseline_opt = self.baseline.lock().take();
-        let Some(snap) = baseline_opt else {
+        // NP-P1-01: Keep baseline intact until OS restoration actually succeeds so retries are possible.
+        let snap_opt = self.baseline.lock().clone();
+        let Some(snap) = snap_opt else {
             if self.is_active.load(Ordering::SeqCst) {
-                let _ = clear_os_proxy();
+                clear_os_proxy()?;
                 *self.last_applied.lock() = None;
                 self.is_active.store(false, Ordering::SeqCst);
             }
             return Ok(());
         };
 
-        restore_os_proxy_snapshot(&snap);
+        restore_os_proxy_snapshot(&snap)?;
 
+        *self.baseline.lock() = None;
         *self.last_applied.lock() = None;
         // NovaProxy no longer owns the OS proxy after restoring the user's original baseline
         // (even if the user originally had a corporate proxy enabled).
@@ -931,7 +943,7 @@ impl SystemProxyManager {
 
                 let enable_val: u32 = 1;
                 let w_enable = to_wide("ProxyEnable");
-                RegSetValueExW(
+                let st_en = RegSetValueExW(
                     hkey,
                     w_enable.as_ptr(),
                     0,
@@ -942,7 +954,7 @@ impl SystemProxyManager {
 
                 let w_server_key = to_wide("ProxyServer");
                 let w_server_val = to_wide(server);
-                RegSetValueExW(
+                let st_srv = RegSetValueExW(
                     hkey,
                     w_server_key.as_ptr(),
                     0,
@@ -953,7 +965,7 @@ impl SystemProxyManager {
 
                 let w_bypass_key = to_wide("ProxyOverride");
                 let w_bypass_val = to_wide(bypass_str);
-                RegSetValueExW(
+                let st_byp = RegSetValueExW(
                     hkey,
                     w_bypass_key.as_ptr(),
                     0,
@@ -961,6 +973,22 @@ impl SystemProxyManager {
                     w_bypass_val.as_ptr() as *const u8,
                     (w_bypass_val.len() * 2) as Dword,
                 );
+
+                if st_en != 0 || st_srv != 0 || st_byp != 0 {
+                    RegCloseKey(hkey);
+                    let _ = self.inner.restore_original();
+                    let failed = if st_en != 0 {
+                        st_en
+                    } else if st_srv != 0 {
+                        st_srv
+                    } else {
+                        st_byp
+                    };
+                    return Err(SystemError::Registry(
+                        "RegSetValueExW write".into(),
+                        failed as u32,
+                    ));
+                }
 
                 // Clear AutoConfigURL (PAC) which takes precedence over ProxyServer in WinINet;
                 // original AutoConfigURL is preserved in `baseline` and restored on clear/exit.
@@ -973,7 +1001,9 @@ impl SystemProxyManager {
                     InternetSetOptionW(null_mut(), INTERNET_OPTION_SETTINGS_CHANGED, null_mut(), 0);
                 let ok2 = InternetSetOptionW(null_mut(), INTERNET_OPTION_REFRESH, null_mut(), 0);
                 if ok1 == 0 || ok2 == 0 {
-                    return Err(SystemError::WinINet(GetLastError()));
+                    let err_code = GetLastError();
+                    let _ = self.inner.restore_original();
+                    return Err(SystemError::WinINet(err_code));
                 }
             }
         }
@@ -1076,7 +1106,7 @@ fn clear_os_proxy() -> Result<(), SystemError> {
     Ok(())
 }
 
-fn restore_os_proxy_snapshot(snap: &SysProxySnapshot) {
+fn restore_os_proxy_snapshot(snap: &SysProxySnapshot) -> Result<(), SystemError> {
     #[cfg(target_os = "windows")]
     {
         use win32::*;
@@ -1091,78 +1121,91 @@ fn restore_os_proxy_snapshot(snap: &SysProxySnapshot) {
                 KEY_SET_VALUE | KEY_READ,
                 &mut hkey,
             );
-            if status == 0 {
-                let enable_val: u32 = if snap.enabled { 1 } else { 0 };
-                let w_enable = to_wide("ProxyEnable");
+            if status != 0 {
+                return Err(SystemError::Registry(
+                    "RegOpenKeyExW restore".into(),
+                    status as u32,
+                ));
+            }
+            let enable_val: u32 = if snap.enabled { 1 } else { 0 };
+            let w_enable = to_wide("ProxyEnable");
+            let st_en = RegSetValueExW(
+                hkey,
+                w_enable.as_ptr(),
+                0,
+                REG_DWORD,
+                &enable_val as *const _ as *const u8,
+                std::mem::size_of::<u32>() as Dword,
+            );
+
+            if let Some(ref srv) = snap.server {
+                let w_key = to_wide("ProxyServer");
+                let w_val = to_wide(srv);
                 RegSetValueExW(
                     hkey,
-                    w_enable.as_ptr(),
+                    w_key.as_ptr(),
                     0,
-                    REG_DWORD,
-                    &enable_val as *const _ as *const u8,
-                    std::mem::size_of::<u32>() as Dword,
+                    REG_SZ,
+                    w_val.as_ptr() as *const u8,
+                    (w_val.len() * 2) as Dword,
                 );
-
-                if let Some(ref srv) = snap.server {
-                    let w_key = to_wide("ProxyServer");
-                    let w_val = to_wide(srv);
-                    RegSetValueExW(
-                        hkey,
-                        w_key.as_ptr(),
-                        0,
-                        REG_SZ,
-                        w_val.as_ptr() as *const u8,
-                        (w_val.len() * 2) as Dword,
-                    );
-                } else {
-                    RegDeleteValueW(hkey, to_wide("ProxyServer").as_ptr());
-                }
-
-                if let Some(ref byp) = snap.bypass {
-                    let w_key = to_wide("ProxyOverride");
-                    let w_val = to_wide(byp);
-                    RegSetValueExW(
-                        hkey,
-                        w_key.as_ptr(),
-                        0,
-                        REG_SZ,
-                        w_val.as_ptr() as *const u8,
-                        (w_val.len() * 2) as Dword,
-                    );
-                } else {
-                    RegDeleteValueW(hkey, to_wide("ProxyOverride").as_ptr());
-                }
-
-                if let Some(ref url) = snap.auto_config_url {
-                    let w_key = to_wide("AutoConfigURL");
-                    let w_val = to_wide(url);
-                    RegSetValueExW(
-                        hkey,
-                        w_key.as_ptr(),
-                        0,
-                        REG_SZ,
-                        w_val.as_ptr() as *const u8,
-                        (w_val.len() * 2) as Dword,
-                    );
-                } else {
-                    RegDeleteValueW(hkey, to_wide("AutoConfigURL").as_ptr());
-                }
-
-                RegCloseKey(hkey);
+            } else {
+                RegDeleteValueW(hkey, to_wide("ProxyServer").as_ptr());
             }
 
-            let _ = InternetSetOptionW(null_mut(), INTERNET_OPTION_SETTINGS_CHANGED, null_mut(), 0);
-            let _ = InternetSetOptionW(null_mut(), INTERNET_OPTION_REFRESH, null_mut(), 0);
+            if let Some(ref byp) = snap.bypass {
+                let w_key = to_wide("ProxyOverride");
+                let w_val = to_wide(byp);
+                RegSetValueExW(
+                    hkey,
+                    w_key.as_ptr(),
+                    0,
+                    REG_SZ,
+                    w_val.as_ptr() as *const u8,
+                    (w_val.len() * 2) as Dword,
+                );
+            } else {
+                RegDeleteValueW(hkey, to_wide("ProxyOverride").as_ptr());
+            }
+
+            if let Some(ref url) = snap.auto_config_url {
+                let w_key = to_wide("AutoConfigURL");
+                let w_val = to_wide(url);
+                RegSetValueExW(
+                    hkey,
+                    w_key.as_ptr(),
+                    0,
+                    REG_SZ,
+                    w_val.as_ptr() as *const u8,
+                    (w_val.len() * 2) as Dword,
+                );
+            } else {
+                RegDeleteValueW(hkey, to_wide("AutoConfigURL").as_ptr());
+            }
+
+            RegCloseKey(hkey);
+            if st_en != 0 {
+                return Err(SystemError::Registry(
+                    "RegSetValueExW restore".into(),
+                    st_en as u32,
+                ));
+            }
+
+            let ok1 = InternetSetOptionW(null_mut(), INTERNET_OPTION_SETTINGS_CHANGED, null_mut(), 0);
+            let ok2 = InternetSetOptionW(null_mut(), INTERNET_OPTION_REFRESH, null_mut(), 0);
+            if ok1 == 0 || ok2 == 0 {
+                return Err(SystemError::WinINet(GetLastError()));
+            }
         }
     }
     #[cfg(target_os = "macos")]
     {
         if snap.enabled {
             if let Some(ref srv) = snap.server {
-                let _ = macos_proxy::set(srv, snap.bypass.as_deref().unwrap_or(DEFAULT_BYPASS));
+                macos_proxy::set(srv, snap.bypass.as_deref().unwrap_or(DEFAULT_BYPASS))?;
             }
         } else {
-            let _ = macos_proxy::clear();
+            macos_proxy::clear()?;
             macos_proxy::set_bypass_domains(
                 &macos_proxy::list_active_services(),
                 snap.bypass.as_deref(),
@@ -1183,16 +1226,39 @@ fn restore_os_proxy_snapshot(snap: &SysProxySnapshot) {
     {
         if snap.enabled {
             if let Some(ref srv) = snap.server {
-                let _ = linux_proxy::set(srv, snap.bypass.as_deref().unwrap_or(DEFAULT_BYPASS));
+                linux_proxy::set(srv, snap.bypass.as_deref().unwrap_or(DEFAULT_BYPASS))?;
             }
         } else {
-            let _ = linux_proxy::clear();
+            linux_proxy::clear()?;
+            // Preserve GNOME original ignore-hosts list when restoring disabled proxy state.
+            if let Some(ref byp) = snap.bypass {
+                let domains = normalize_bypass_domains(byp);
+                if !domains.is_empty() {
+                    let formatted_ignore = format!(
+                        "[{}]",
+                        domains
+                            .iter()
+                            .map(|s| format!("'{}'", s.replace('\'', "")))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                    let _ = std::process::Command::new("gsettings")
+                        .args([
+                            "set",
+                            "org.gnome.system.proxy",
+                            "ignore-hosts",
+                            &formatted_ignore,
+                        ])
+                        .status();
+                }
+            }
         }
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = snap;
     }
+    Ok(())
 }
 
 #[cfg(test)]

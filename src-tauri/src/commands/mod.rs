@@ -1077,12 +1077,8 @@ pub fn set_sysproxy(state: State<'_, AppState>, enabled: bool) -> Result<SysProx
     let status = state.core_manager.status();
     let is_running = matches!(status.lifecycle, CoreLifecycleState::Running);
 
-    settings.system_proxy = enabled;
-    state
-        .db
-        .save_app_settings(&settings)
-        .map_err(|e| e.to_string())?;
-
+    // NP-P1-01: Apply OS proxy mutation FIRST before persisting preference; when disabling
+    // without owning the active snapshot, NEVER clear an unrelated third-party/corporate proxy.
     let snap = if enabled {
         if is_running {
             let active_port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
@@ -1092,7 +1088,7 @@ pub fn set_sysproxy(state: State<'_, AppState>, enabled: bool) -> Result<SysProx
                 .set_proxy(&srv, None)
                 .map_err(|e| e.to_string())?
         } else {
-            // Core is stopped: persist preference without pointing Windows WinINet to a dead port.
+            // Core is stopped: persist preference without pointing OS proxy to a dead port.
             SystemProxyManager::query_current().map_err(|e| e.to_string())?
         }
     } else if state.sysproxy_manager.is_active() {
@@ -1101,13 +1097,8 @@ pub fn set_sysproxy(state: State<'_, AppState>, enabled: bool) -> Result<SysProx
             .restore_original()
             .map_err(|e| e.to_string())?;
         SystemProxyManager::query_current().map_err(|e| e.to_string())?
-    } else if is_running {
-        state
-            .sysproxy_manager
-            .clear_proxy()
-            .map_err(|e| e.to_string())?
     } else {
-        // Also clear orphaned loopback proxy left behind by an earlier hard crash/power-loss
+        // Clear orphaned loopback proxy ONLY if it actually points to our configured/active port.
         let cur = SystemProxyManager::query_current().map_err(|e| e.to_string())?;
         let points_to_local_mixed = cur.enabled
             && cur.server.as_deref().is_some_and(|srv| {
@@ -1115,8 +1106,10 @@ pub fn set_sysproxy(state: State<'_, AppState>, enabled: bool) -> Result<SysProx
                 let expected_port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
                 s == format!("127.0.0.1:{expected_port}")
                     || s == format!("localhost:{expected_port}")
+                    || s == format!("[::1]:{expected_port}")
                     || s == format!("127.0.0.1:{}", settings.mixed_port)
-                    || s == "127.0.0.1:7890"
+                    || s == format!("localhost:{}", settings.mixed_port)
+                    || s == format!("[::1]:{}", settings.mixed_port)
             });
         if points_to_local_mixed {
             state
@@ -1127,6 +1120,15 @@ pub fn set_sysproxy(state: State<'_, AppState>, enabled: bool) -> Result<SysProx
             cur
         }
     };
+
+    settings.system_proxy = enabled;
+    if let Err(err) = state.db.save_app_settings(&settings) {
+        // Roll back OS proxy change if persisting preference failed.
+        if enabled && state.sysproxy_manager.is_active() {
+            let _ = state.sysproxy_manager.restore_original();
+        }
+        return Err(err.to_string());
+    }
 
     Ok(snap)
 }
