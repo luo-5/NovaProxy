@@ -476,6 +476,32 @@ pub async fn test_single_node_latency_with_dns(
     test_url: &str,
     timeout_duration: Duration,
 ) -> Result<i64, String> {
+    test_single_node_latency_with_dns_and_mihomo_name(
+        core_manager,
+        node,
+        settings,
+        base_dns,
+        mode,
+        test_url,
+        timeout_duration,
+        None,
+    )
+    .await
+}
+
+/// Probes a single node with an optional disambiguated Mihomo proxy name so duplicate node names
+/// do not probe the wrong live Mihomo outbound (NP-P1-06).
+#[allow(clippy::too_many_arguments)]
+pub async fn test_single_node_latency_with_dns_and_mihomo_name(
+    core_manager: &CoreManager,
+    node: &ProxyNode,
+    settings: &AppSettings,
+    base_dns: Option<&DnsSettings>,
+    mode: LatencyTestMode,
+    test_url: &str,
+    timeout_duration: Duration,
+    mihomo_proxy_name: Option<&str>,
+) -> Result<i64, String> {
     // F-05: UDP-only protocols (WireGuard/Hy2/TUIC/MASQUE/QUIC) cannot respond to TCP SYN pings;
     // automatically promote them to real URL proxy probes.
     if mode == LatencyTestMode::Tcp && !is_udp_only_node(node) {
@@ -505,8 +531,19 @@ pub async fn test_single_node_latency_with_dns(
                 if active_core != CoreType::Xray {
                     let runtime_secret = core_manager.active_clash_api_secret();
                     let relay_tag = format!("relay-{}", node.id);
-                    let candidates = if active_core == CoreType::Mihomo {
-                        vec![node.name.as_str(), node.id.as_str(), relay_tag.as_str()]
+                    let candidates: Vec<&str> = if active_core == CoreType::Mihomo {
+                        let mut c = Vec::with_capacity(4);
+                        if let Some(mname) = mihomo_proxy_name {
+                            c.push(mname);
+                        }
+                        if !c.contains(&node.name.as_str()) {
+                            c.push(node.name.as_str());
+                        }
+                        if !c.contains(&node.id.as_str()) {
+                            c.push(node.id.as_str());
+                        }
+                        c.push(relay_tag.as_str());
+                        c
                     } else {
                         vec![node.id.as_str(), node.name.as_str(), relay_tag.as_str()]
                     };

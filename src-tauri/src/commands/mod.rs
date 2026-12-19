@@ -15,9 +15,9 @@ use crate::model::{
 use crate::monitor::{
     close_clash_connection, fetch_clash_connections, fetch_clash_traffic, list_log_files,
     read_log_file_tail, sanitize_log_message, set_verbose_logging, test_nodes_batch_with_dns,
-    test_single_node_latency_with_dns, CoreLogEntry, DiagnosticBundleResult, LatencyTestMode,
-    LogFileInfo, LogStream, TelemetrySummary, DEFAULT_LATENCY_TEST_URL, DEFAULT_TCP_TIMEOUT_MS,
-    DEFAULT_URL_TIMEOUT_MS,
+    test_single_node_latency_with_dns_and_mihomo_name, CoreLogEntry, DiagnosticBundleResult,
+    LatencyTestMode, LogFileInfo, LogStream, TelemetrySummary, DEFAULT_LATENCY_TEST_URL,
+    DEFAULT_TCP_TIMEOUT_MS, DEFAULT_URL_TIMEOUT_MS,
 };
 use crate::parser::base64::decode_base64_permissive;
 use crate::parser::qrcode::{
@@ -189,23 +189,15 @@ pub(crate) fn pick_fallback_node<'a>(
         if let Some(chosen) = rank_slice(same_sub_compat) {
             return Some(chosen);
         }
-        let same_sub_any: Vec<&ProxyNode> = nodes
-            .iter()
-            .filter(|n| n.subscription_id.as_deref() == Some(sub_id))
-            .collect();
-        if let Some(chosen) = rank_slice(same_sub_any) {
-            return Some(chosen);
-        }
     }
 
     if preferred_region.is_some() {
+        // NP-P1-04: Region compatibility is a hard boundary — never fall back from Overseas to ChinaMainland.
         let compat_any: Vec<&ProxyNode> = nodes.iter().filter(|n| region_compatible(n)).collect();
-        if let Some(chosen) = rank_slice(compat_any) {
-            return Some(chosen);
-        }
+        return rank_slice(compat_any);
     }
 
-    nodes.first()
+    rank_slice(nodes.iter().collect())
 }
 
 fn clear_stale_active_node(state: &AppState, deleted_node_id: Option<&str>) {
@@ -324,6 +316,11 @@ pub(crate) fn sync_android_vpn_after_start(
         }
         let settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
         let vpn = app.android_vpn();
+        // NP-P1-03: Respect Android Direct / local-port-only mode (`tun_mode == false`).
+        if !settings.tun_mode {
+            let _ = vpn.stop_vpn();
+            return Ok(());
+        }
         if !vpn.prepare_vpn()? {
             return Err("Android VPN permission was denied by user".to_string());
         }
@@ -533,8 +530,10 @@ pub async fn core_stop(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<CoreStatusInfo, String> {
-    stop_android_vpn_if_active(&app);
+    // NP-P1-03: Stop core FIRST, then tear down Android VPN & desktop sysproxy so a failed core
+    // stop never leaves traffic blackholed without an active VPN tunnel.
     let status = state.core_manager.stop().await.map_err(|e| e.to_string())?;
+    stop_android_vpn_if_active(&app);
     if state.sysproxy_manager.is_active() {
         if let Err(e) = state.sysproxy_manager.restore_original() {
             tracing::warn!(
@@ -781,14 +780,29 @@ pub fn delete_subscription(state: State<'_, AppState>, id: String) -> Result<boo
     Ok(deleted)
 }
 
-#[tauri::command]
-pub async fn refresh_subscription(
-    state: State<'_, AppState>,
-    id: String,
+fn subscription_refresh_mutex(id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    static LOCKS: OnceLock<parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+        OnceLock::new();
+    let mut map = LOCKS.get_or_init(|| parking_lot::Mutex::new(HashMap::new())).lock();
+    map.entry(id.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+/// Shared single-flight subscription refresh implementation used by both the IPC command
+/// and the background auto-refresh scheduler (NP-P1-06 / NP-P2-02).
+pub async fn refresh_subscription_by_id(
+    db: &Database,
+    core_manager: &CoreManager,
+    id: &str,
 ) -> Result<SubscriptionParseReport, String> {
-    let mut sub = state
-        .db
-        .get_subscription(&id)
+    let lock = subscription_refresh_mutex(id);
+    let _guard = lock.lock().await;
+
+    let mut sub = db
+        .get_subscription(id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Subscription not found: {id}"))?;
 
@@ -799,7 +813,7 @@ pub async fn refresh_subscription(
         );
     }
 
-    let core_status = state.core_manager.status();
+    let core_status = core_manager.status();
     let local_port = if matches!(core_status.lifecycle, CoreLifecycleState::Running) {
         core_status.actual_mixed_port.or(core_status.requested_port)
     } else {
@@ -809,15 +823,13 @@ pub async fn refresh_subscription(
     let (mut report, user_info) = match fetch_and_parse_subscription(&sub, local_port, 15, 2).await
     {
         Ok(res) => {
-            state
-                .core_manager
+            core_manager
                 .telemetry()
                 .record_subscription_refresh(true);
             res
         }
         Err(err) => {
-            state
-                .core_manager
+            core_manager
                 .telemetry()
                 .record_subscription_refresh(false);
             tracing::warn!(
@@ -837,16 +849,13 @@ pub async fn refresh_subscription(
     );
 
     apply_userinfo_to_subscription(&mut sub, &user_info);
-    state
-        .db
-        .upsert_subscription(&sub)
-        .map_err(|e| e.to_string())?;
+    db.upsert_subscription(&sub).map_err(|e| e.to_string())?;
 
-    let prev_settings = state.db.get_app_settings().ok();
+    let prev_settings = db.get_app_settings().ok();
     let prev_active_node = prev_settings
         .as_ref()
         .and_then(|s| s.active_node_id.as_deref())
-        .and_then(|nid| state.db.get_node(nid).ok().flatten());
+        .and_then(|nid| db.get_node(nid).ok().flatten());
     let prev_sub_id = prev_active_node
         .as_ref()
         .and_then(|n| n.subscription_id.clone());
@@ -855,22 +864,20 @@ pub async fn refresh_subscription(
         .map(|n| crate::generator::dns::detect_node_region(&n.server, &[]));
 
     let parsed_nodes = report.nodes.clone();
-    let synced_nodes = state
-        .db
+    let synced_nodes = db
         .sync_subscription_nodes(&sub.id, report.nodes)
         .map_err(|e| e.to_string())?;
 
-    report.groups = state
-        .db
+    report.groups = db
         .sync_groups(Some(&sub.id), &parsed_nodes, &synced_nodes, report.groups)
         .map_err(|e| e.to_string())?;
     report.nodes = synced_nodes;
 
-    if let Ok(mut settings) = state.db.get_app_settings() {
+    if let Ok(mut settings) = db.get_app_settings() {
         if let Some(ref active_id) = settings.active_node_id {
-            let still_exists = matches!(state.db.get_node(active_id), Ok(Some(_)));
+            let still_exists = matches!(db.get_node(active_id), Ok(Some(_)));
             if !still_exists {
-                let all_nodes = state.db.list_nodes().unwrap_or_default();
+                let all_nodes = db.list_nodes().map_err(|e| e.to_string())?;
                 let preferred_sub = prev_sub_id.as_deref().or(Some(sub.id.as_str()));
                 if let Some(fallback) = pick_fallback_node(&all_nodes, preferred_sub, prev_region) {
                     tracing::info!(
@@ -885,12 +892,20 @@ pub async fn refresh_subscription(
                 } else {
                     settings.active_node_id = None;
                 }
-                let _ = state.db.save_app_settings(&settings);
+                let _ = db.save_app_settings(&settings);
             }
         }
     }
-    state.core_manager.mark_config_dirty();
+    core_manager.mark_config_dirty();
     Ok(report)
+}
+
+#[tauri::command]
+pub async fn refresh_subscription(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<SubscriptionParseReport, String> {
+    refresh_subscription_by_id(&state.db, &state.core_manager, &id).await
 }
 
 #[tauri::command]
@@ -1186,6 +1201,8 @@ pub fn set_autostart_status(enabled: bool) -> Result<bool, String> {
 }
 
 /// Helper used by both IPC command and background deep-link wakeup to store a subscription URL.
+/// NP-P1-06: Deduplicates by normalized subscription URL so repeated deep-link deliveries never
+/// create duplicate subscription rows.
 pub fn enqueue_deep_link_subscription(
     db: &Database,
     uri: &str,
@@ -1194,12 +1211,30 @@ pub fn enqueue_deep_link_subscription(
         return Ok(None);
     };
 
+    let normalized_url = action.subscription_url.trim();
+    if let Ok(existing_list) = db.list_subscriptions() {
+        if let Some(mut existing) = existing_list
+            .into_iter()
+            .find(|s| s.url.trim().eq_ignore_ascii_case(normalized_url))
+        {
+            if let Some(ref new_name) = action.name {
+                if !new_name.trim().is_empty() {
+                    existing.name = new_name.trim().to_string();
+                }
+            }
+            existing.enabled = true;
+            db.upsert_subscription(&existing)
+                .map_err(|e| e.to_string())?;
+            return Ok(Some(existing));
+        }
+    }
+
     let sub = Subscription {
         id: format!("sub-{}", uuid::Uuid::new_v4()),
         name: action
             .name
             .unwrap_or_else(|| "Imported Subscription".to_string()),
-        url: action.subscription_url,
+        url: normalized_url.to_string(),
         enabled: true,
         user_agent: Some("clash.meta".to_string()),
         update_interval_mins: Some(1440),
@@ -1329,6 +1364,10 @@ pub fn merge_app_settings_patch(
 
     let mut affects_core_config = false;
     for (k, v) in patch_map {
+        // NP-P1-06: Reject unknown keys so typos/unexpected payloads are never silently accepted.
+        if !base_map.contains_key(k) {
+            return Err(format!("Unknown AppSettings field in patch: '{k}'"));
+        }
         base_map.insert(k.clone(), v.clone());
         if !matches!(
             k.as_str(),
@@ -1344,7 +1383,26 @@ pub fn merge_app_settings_patch(
         }
     }
 
-    let updated: AppSettings = serde_json::from_value(merged_val).map_err(|e| e.to_string())?;
+    let mut updated: AppSettings = serde_json::from_value(merged_val).map_err(|e| e.to_string())?;
+    if updated.mixed_port == 0 {
+        return Err("mixed_port must be between 1 and 65535".to_string());
+    }
+    if updated.clash_api_port == 0 {
+        return Err("clash_api_port must be between 1 and 65535".to_string());
+    }
+    if updated.failover_failure_threshold == 0 {
+        updated.failover_failure_threshold = 1;
+    }
+    // Enforce mutual exclusion when explicitly enabling TUN or System Proxy in patch
+    if patch_map.get("tun_mode").and_then(|v| v.as_bool()) == Some(true)
+        && patch_map.get("system_proxy").is_none()
+    {
+        updated.system_proxy = false;
+    } else if patch_map.get("system_proxy").and_then(|v| v.as_bool()) == Some(true)
+        && patch_map.get("tun_mode").is_none()
+    {
+        updated.tun_mode = false;
+    }
     Ok((updated, affects_core_config))
 }
 
@@ -1413,7 +1471,17 @@ pub async fn test_node_latency(
         LatencyTestMode::Url => Duration::from_millis(DEFAULT_URL_TIMEOUT_MS),
     };
 
-    let res = test_single_node_latency_with_dns(
+    let mihomo_proxy_name = if state.core_manager.status().active_core == Some(CoreType::Mihomo) {
+        state
+            .db
+            .list_nodes()
+            .ok()
+            .and_then(|all| crate::generator::mihomo::resolve_mihomo_proxy_names(&all).remove(&node.id))
+    } else {
+        None
+    };
+
+    let res = test_single_node_latency_with_dns_and_mihomo_name(
         &state.core_manager,
         &node,
         &settings,
@@ -1421,6 +1489,7 @@ pub async fn test_node_latency(
         eff_mode,
         url,
         timeout,
+        mihomo_proxy_name.as_deref(),
     )
     .await;
     let (lat, err) = match res {
@@ -1485,7 +1554,7 @@ pub async fn select_active_node(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<(), String> {
-    let mut settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
+    let settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
     let status = state.core_manager.status();
 
     // If core is running, plan/switch/restart BEFORE persisting active_node_id so a failed
@@ -1551,10 +1620,12 @@ pub async fn select_active_node(
                 .await;
 
                 if hot_res.is_ok() {
-                    settings.active_node_id = Some(id.clone());
+                    // NP-P1-04: Reload latest settings before saving active_node_id so concurrent edits aren't clobbered.
+                    let mut latest = state.db.get_app_settings().map_err(|e| e.to_string())?;
+                    latest.active_node_id = Some(id.clone());
                     state
                         .db
-                        .save_app_settings(&settings)
+                        .save_app_settings(&latest)
                         .map_err(|e| e.to_string())?;
                     state
                         .core_manager
@@ -1581,24 +1652,27 @@ pub async fn select_active_node(
                 return Err(e.to_string());
             }
         };
-        settings.active_node_id = Some(id.clone());
-        state
-            .db
-            .save_app_settings(&settings)
-            .map_err(|e| e.to_string())?;
+        // NP-P1-04: Sync OS proxy & Android VPN regardless of DB write outcome, and reload latest settings first.
         sync_sysproxy_after_start(&state, &new_status);
         if let Err(err) = sync_android_vpn_after_start(&app, &state, &new_status) {
             let _ = state.core_manager.stop().await;
             rollback_proxies_on_failure(&app, &state);
             return Err(err);
         }
+        let mut latest = state.db.get_app_settings().map_err(|e| e.to_string())?;
+        latest.active_node_id = Some(id.clone());
+        state
+            .db
+            .save_app_settings(&latest)
+            .map_err(|e| e.to_string())?;
         return Ok(());
     }
 
-    settings.active_node_id = Some(id);
+    let mut latest = state.db.get_app_settings().map_err(|e| e.to_string())?;
+    latest.active_node_id = Some(id);
     state
         .db
-        .save_app_settings(&settings)
+        .save_app_settings(&latest)
         .map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -1751,10 +1825,18 @@ pub async fn install_wintun_driver(
             CoreLifecycleState::Running | CoreLifecycleState::Starting
         );
 
-    // B-10: Stop active TUN core before replacing wintun.dll so Windows does not reject overwrite with sharing violation
+    // B-10 + NP-P1-04: Stop active TUN core cleanly (propagating stop error) and restore sysproxy
+    // before replacing wintun.dll so Windows does not reject overwrite with sharing violation.
     if tun_running {
+        state
+            .core_manager
+            .stop()
+            .await
+            .map_err(|e| format!("Failed to stop running TUN core before installing Wintun: {e}"))?;
         stop_android_vpn_if_active(&app);
-        let _ = state.core_manager.stop().await;
+        if state.sysproxy_manager.is_active() {
+            let _ = state.sysproxy_manager.restore_original();
+        }
     }
 
     let dl_res = download_wintun_dll(&target_dir, proxy_url.as_deref())
@@ -2519,9 +2601,10 @@ pub async fn export_diagnostic_bundle(
 
         std::fs::create_dir_all(&exports_dir).map_err(|e| e.to_string())?;
         let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
-        let filename = format!("novaproxy-diag-{stamp}.zip");
+        let uniq = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let filename = format!("novaproxy-diag-{stamp}-{uniq}.zip");
         let zip_path = exports_dir.join(&filename);
-        let tmp_path = exports_dir.join(format!("{filename}.tmp"));
+        let tmp_path = exports_dir.join(format!("{filename}.tmp.{uniq}"));
 
         {
             let file = std::fs::File::create(&tmp_path).map_err(|e| e.to_string())?;

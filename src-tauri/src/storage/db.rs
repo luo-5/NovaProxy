@@ -656,7 +656,7 @@ impl Database {
         let affected = tx.execute("DELETE FROM nodes WHERE id = ?1", params![id])?;
         if affected > 0 {
             // Warn if any remaining node references this deleted node as its `dialer_proxy`
-            let mut dep_stmt = tx.prepare("SELECT id, name, dialer_proxy FROM nodes WHERE dialer_proxy IS NOT NULL AND TRIM(dialer_proxy) != ''")?;
+            let mut dep_stmt = tx.prepare("SELECT id, name, node_json FROM nodes")?;
             let dep_rows = dep_stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -665,16 +665,19 @@ impl Database {
                 ))
             })?;
             for row in dep_rows.flatten() {
-                let (dep_id, dep_name, dp) = row;
-                let dp_trim = dp.trim();
-                if dp_trim == id || deleted_name.as_deref().is_some_and(|n| n.trim() == dp_trim) {
-                    tracing::warn!(
-                        target: "novaproxy::storage",
-                        dependent_node_id = %dep_id,
-                        dependent_node_name = %dep_name,
-                        deleted_dialer_id = %id,
-                        "Deleted node was referenced as dialer_proxy; affected chain will fail closed until updated"
-                    );
+                let (dep_id, dep_name, node_json) = row;
+                if let Ok(parsed) = serde_json::from_str::<ProxyNode>(&node_json) {
+                    if let Some(dp) = parsed.dialer_proxy.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        if dp == id || deleted_name.as_deref().is_some_and(|n| n.trim() == dp) {
+                            tracing::warn!(
+                                target: "novaproxy::storage",
+                                dependent_node_id = %dep_id,
+                                dependent_node_name = %dep_name,
+                                deleted_dialer_id = %id,
+                                "Deleted node was referenced as dialer_proxy; affected chain will fail closed until updated"
+                            );
+                        }
+                    }
                 }
             }
             drop(dep_stmt);

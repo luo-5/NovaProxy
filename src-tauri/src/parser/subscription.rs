@@ -395,12 +395,38 @@ pub fn merge_subscription_nodes(
         .max()
         .unwrap_or(-1);
 
-    let existing_fps: Vec<String> = existing_nodes
-        .iter()
-        .map(ProxyNode::compute_fingerprint)
-        .collect();
-    let mut claimed_existing_ids: HashSet<String> = HashSet::with_capacity(existing_nodes.len());
+    // NP-P2-02: O(n) HashMap-indexed 4-tier matching (replaces O(n^2) linear scans).
+    let mut fp_index: HashMap<String, Vec<usize>> = HashMap::with_capacity(existing_nodes.len());
+    let mut host_index: HashMap<(crate::model::ProtocolType, String, u16), Vec<usize>> =
+        HashMap::with_capacity(existing_nodes.len());
+    let mut proto_name_index: HashMap<(crate::model::ProtocolType, String), Vec<usize>> =
+        HashMap::with_capacity(existing_nodes.len());
+    let mut name_index: HashMap<String, Vec<usize>> = HashMap::with_capacity(existing_nodes.len());
 
+    for (idx, prev) in existing_nodes.iter().enumerate() {
+        fp_index
+            .entry(prev.compute_fingerprint())
+            .or_default()
+            .push(idx);
+        host_index
+            .entry((
+                prev.protocol,
+                prev.server.trim().to_ascii_lowercase(),
+                prev.port,
+            ))
+            .or_default()
+            .push(idx);
+        let pname = prev.name.trim().to_string();
+        if !pname.is_empty() {
+            proto_name_index
+                .entry((prev.protocol, pname.clone()))
+                .or_default()
+                .push(idx);
+            name_index.entry(pname).or_default().push(idx);
+        }
+    }
+
+    let mut claimed_existing_ids: HashSet<String> = HashSet::with_capacity(existing_nodes.len());
     let mut merged = Vec::with_capacity(deduped_incoming.len());
 
     for mut incoming in deduped_incoming {
@@ -410,30 +436,27 @@ pub fn merge_subscription_nodes(
         incoming.subscription_id = Some(subscription_id.to_string());
 
         // Tier 1: Exact SHA-256 fingerprint match
-        let matched_idx = existing_nodes
-            .iter()
-            .enumerate()
-            .find(|(idx, prev)| {
-                !claimed_existing_ids.contains(&prev.id) && existing_fps[*idx] == incoming_fp
+        let matched_idx = fp_index
+            .get(&incoming_fp)
+            .and_then(|idxs| {
+                idxs.iter()
+                    .copied()
+                    .find(|&idx| !claimed_existing_ids.contains(&existing_nodes[idx].id))
             })
-            .map(|(idx, _)| idx)
             // Tier 2: Stable business key `(protocol, server, port)`, preferring identical name
             .or_else(|| {
+                let idxs = host_index.get(&(incoming.protocol, incoming_server, incoming.port))?;
                 let mut best: Option<usize> = None;
-                for (idx, prev) in existing_nodes.iter().enumerate() {
+                for &idx in idxs {
+                    let prev = &existing_nodes[idx];
                     if claimed_existing_ids.contains(&prev.id) {
                         continue;
                     }
-                    if prev.protocol == incoming.protocol
-                        && prev.port == incoming.port
-                        && prev.server.trim().to_ascii_lowercase() == incoming_server
-                    {
-                        if !incoming_name.is_empty() && prev.name.trim() == incoming_name {
-                            return Some(idx);
-                        }
-                        if best.is_none() {
-                            best = Some(idx);
-                        }
+                    if !incoming_name.is_empty() && prev.name.trim() == incoming_name {
+                        return Some(idx);
+                    }
+                    if best.is_none() {
+                        best = Some(idx);
                     }
                 }
                 best
@@ -443,29 +466,24 @@ pub fn merge_subscription_nodes(
                 if incoming_name.is_empty() {
                     return None;
                 }
-                existing_nodes
-                    .iter()
-                    .enumerate()
-                    .find(|(_, prev)| {
-                        !claimed_existing_ids.contains(&prev.id)
-                            && prev.protocol == incoming.protocol
-                            && prev.name.trim() == incoming_name
+                proto_name_index
+                    .get(&(incoming.protocol, incoming_name.clone()))
+                    .and_then(|idxs| {
+                        idxs.iter()
+                            .copied()
+                            .find(|&idx| !claimed_existing_ids.contains(&existing_nodes[idx].id))
                     })
-                    .map(|(idx, _)| idx)
             })
             // Tier 4: exact `name` within the same subscription when protocol changes in place
             .or_else(|| {
                 if incoming_name.is_empty() {
                     return None;
                 }
-                existing_nodes
-                    .iter()
-                    .enumerate()
-                    .find(|(_, prev)| {
-                        !claimed_existing_ids.contains(&prev.id)
-                            && prev.name.trim() == incoming_name
-                    })
-                    .map(|(idx, _)| idx)
+                name_index.get(&incoming_name).and_then(|idxs| {
+                    idxs.iter()
+                        .copied()
+                        .find(|&idx| !claimed_existing_ids.contains(&existing_nodes[idx].id))
+                })
             });
 
         if let Some(idx) = matched_idx {
@@ -854,7 +872,16 @@ pub fn import_local_config_into_db(
         return Err("No valid proxy nodes were found in the local config".to_string());
     }
 
-    let local_url = format!("{LOCAL_CONFIG_URL_PREFIX}{clean_name}");
+    let raw_path = std::path::Path::new(file_name);
+    let local_url = match raw_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Some(parent) => {
+            use sha2::Digest as _;
+            let norm_parent = parent.to_string_lossy().replace('\\', "/");
+            let hash = hex::encode(sha2::Sha256::digest(norm_parent.as_bytes()));
+            format!("{LOCAL_CONFIG_URL_PREFIX}{clean_name}#{}", &hash[..12])
+        }
+        None => format!("{LOCAL_CONFIG_URL_PREFIX}{clean_name}"),
+    };
     let display_name = strip_config_extension(&clean_name).trim();
     let display_name = if display_name.is_empty() {
         clean_name.clone()
@@ -946,7 +973,11 @@ proxy-groups:
             .expect("initial local import");
         assert!(!res1.replaced_existing);
         assert!(res1.subscription.id.starts_with("sub-local-"));
-        assert_eq!(res1.subscription.url, "local://my-provider.yaml");
+        assert!(
+            res1.subscription.url.starts_with("local://my-provider.yaml#"),
+            "unexpected local url: {}",
+            res1.subscription.url
+        );
         assert_eq!(res1.subscription.name, "my-provider");
         assert_eq!(res1.report.nodes.len(), 1);
         assert_eq!(res1.report.groups.len(), 1);
@@ -973,12 +1004,20 @@ proxies:
     password: "pass2"
 "#;
 
-        let res2 = import_local_config_into_db(&db, "my-provider.yaml", yaml_v2)
-            .expect("overwrite local import");
+        let res2 = import_local_config_into_db(&db, "/tmp/my-provider.yaml", yaml_v2)
+            .expect("overwrite same-path local import");
         assert!(res2.replaced_existing);
         assert_eq!(res2.subscription.id, res1.subscription.id);
         assert_eq!(res2.report.nodes.len(), 2);
         assert_eq!(db.list_subscriptions().expect("list subs").len(), 1);
+
+        // Same basename from a different directory must NOT overwrite the previous local config (NP-P1-06)
+        let res3 = import_local_config_into_db(&db, "/other/my-provider.yaml", yaml_v1)
+            .expect("distinct-dir local import");
+        assert!(!res3.replaced_existing);
+        assert_ne!(res3.subscription.id, res1.subscription.id);
+        assert_ne!(res3.subscription.url, res1.subscription.url);
+        assert_eq!(db.list_subscriptions().expect("list subs").len(), 2);
     }
 
     #[test]

@@ -409,6 +409,9 @@ export const App: React.FC = () => {
     };
   }, [handleImportFiles, handleImportPaths]);
 
+  const tRef = useRef(t);
+  tRef.current = t;
+
   useEffect(() => {
     let disposed = false;
     const unlisteners: Array<() => void> = [];
@@ -417,7 +420,7 @@ export const App: React.FC = () => {
     const processImportedSub = (sub: Subscription) => {
       if (disposed || !sub) return;
       setDeepLinkNotice(
-        t("common.deepLinkImported", {
+        tRef.current("common.deepLinkImported", {
           name: sub.name,
           defaultValue: `已导入订阅: ${sub.name}`,
         })
@@ -476,7 +479,7 @@ export const App: React.FC = () => {
       for (const fn of unlisteners) fn();
       if (dismissTimer) window.clearTimeout(dismissTimer);
     };
-  }, [setCurrentTab, t]);
+  }, [setCurrentTab]);
 
   return (
     <ErrorBoundary>
