@@ -918,11 +918,9 @@ fn test_new_protocol_share_links_fixture_roundtrip() {
     assert_eq!(tor_default.port, 9050);
     match &node_by_name(&report.nodes, "Tor-Custom-02").settings {
         ProtocolConfig::Tor(c) => {
-            assert_eq!(c.executable_path.as_deref(), Some("/usr/bin/tor"));
-            assert_eq!(
-                c.extra_args,
-                vec!["--quiet".to_string(), "--SocksPort".to_string()]
-            );
+            // NP-P0-01: Untrusted executable_path & extra_args must be stripped.
+            assert_eq!(c.executable_path, None);
+            assert!(c.extra_args.is_empty());
             assert_eq!(c.torrc.get("ExitNodes").map(String::as_str), Some("{us}"));
         }
         other => panic!("unexpected settings: {other:?}"),
@@ -1198,10 +1196,11 @@ fn test_singbox_endpoints_tor_multiplex_and_ech() {
     assert_eq!((tor.server.as_str(), tor.port), ("127.0.0.1", 9050));
     match &tor.settings {
         ProtocolConfig::Tor(c) => {
-            assert_eq!(c.executable_path.as_deref(), Some("/usr/bin/tor"));
-            assert_eq!(c.extra_args, vec!["--quiet".to_string()]);
+            // NP-P0-01: executable_path, extra_args, and dangerous torrc keys (SocksPort) are stripped.
+            assert_eq!(c.executable_path, None);
+            assert!(c.extra_args.is_empty());
             assert_eq!(c.torrc.get("ExitNodes").map(String::as_str), Some("{us}"));
-            assert_eq!(c.torrc.get("SocksPort").map(String::as_str), Some("9050"));
+            assert!(!c.torrc.contains_key("SocksPort"));
         }
         other => panic!("unexpected settings: {other:?}"),
     }
@@ -1573,6 +1572,20 @@ proxy-groups:
         c.preshared_key = Some("different-psk".to_string());
     }
     assert_ne!(wg_node.compute_fingerprint(), wg_alt.compute_fingerprint());
+
+    // NP-P0-01: Malicious tor:// executable_path / extra_args / unsafe torrc directives must be stripped
+    let evil_tor_uri = "tor://127.0.0.1:9050?executable_path=/bin/sh&extra_args=-c,id&torrc.ClientTransportPlugin=exec+/bin/sh&torrc.ControlPort=9051&torrc.ExitNodes=%7Bus%7D#EvilTor";
+    let evil_tor = parse_share_link(evil_tor_uri).expect("parse evil tor uri");
+    match &evil_tor.settings {
+        ProtocolConfig::Tor(c) => {
+            assert_eq!(c.executable_path, None);
+            assert!(c.extra_args.is_empty());
+            assert!(!c.torrc.contains_key("ClientTransportPlugin"));
+            assert!(!c.torrc.contains_key("ControlPort"));
+            assert_eq!(c.torrc.get("ExitNodes").map(String::as_str), Some("{us}"));
+        }
+        other => panic!("expected tor settings, got {other:?}"),
+    }
 }
 
 fn encode_b64_std(input: &str) -> String {

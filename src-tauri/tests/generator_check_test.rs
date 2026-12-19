@@ -1743,6 +1743,10 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
     )
     .expect("generate active tor config");
     assert!(sb_tor_active.contains("\"type\": \"tor\""));
+    // NP-P0-01 defense in depth: generator must never emit executable_path or extra_args.
+    assert!(!sb_tor_active.contains("\"executable_path\""));
+    assert!(!sb_tor_active.contains("\"extra_args\""));
+    assert!(sb_tor_active.contains("\"ExitNodes\""));
 
     if sb_bin.exists() {
         let sb_path = temp_dir.join("sb_new_protocols.json");

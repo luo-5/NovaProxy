@@ -887,8 +887,38 @@ pub fn to_uri_tailscale(node: &ProxyNode) -> ParseResult<String> {
     }
 }
 
-/// Parses `tor://[host[:port]]?executable_path=..&extra_args=a,b&torrc.Key=Value#name`.
+/// Allowlist of safe Tor routing/circuit `torrc` directives permitted from untrusted external
+/// URIs/JSON imports. Directives that spawn binaries, open listener ports, touch the filesystem,
+/// or include external files (e.g., `ClientTransportPlugin`, `ControlPort`, `SocksPort`,
+/// `DataDirectory`, `Log`, `%include`) are strictly stripped.
+pub(crate) fn sanitize_untrusted_torrc(
+    raw: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    const SAFE_KEYS: &[&str] = &[
+        "exitnodes",
+        "entrynodes",
+        "excludenodes",
+        "excludeexitnodes",
+        "strictnodes",
+        "maxcircuitdirtiness",
+        "newcircuitperiod",
+        "circuitbuildtimeout",
+        "fascistfirewall",
+        "reachableaddresses",
+    ];
+    raw.into_iter()
+        .filter(|(k, v)| {
+            let key_lower = k.trim().to_ascii_lowercase();
+            SAFE_KEYS.contains(&key_lower.as_str())
+                && !v.chars().any(|c| c == '\r' || c == '\n' || c == '\0')
+        })
+        .collect()
+}
+
+/// Parses `tor://[host[:port]]?torrc.Key=Value#name`.
 /// Defaults to the local SOCKS endpoint `127.0.0.1:9050`.
+/// Untrusted `executable_path`, `extra_args`, and dangerous `torrc` directives are stripped to
+/// prevent arbitrary local command execution from external subscriptions or share links.
 pub fn parse_tor(uri: &str) -> ParseResult<ProxyNode> {
     let trimmed = uri.trim();
     let rest = match trimmed.split_once("://") {
@@ -929,14 +959,15 @@ pub fn parse_tor(uri: &str) -> ParseResult<ProxyNode> {
         _ => format!("{}:{}", format_host_for_uri(&server), port),
     };
 
-    let mut torrc = BTreeMap::new();
+    let mut raw_torrc = BTreeMap::new();
     for (k, v) in &params {
         if let Some(key) = k.strip_prefix("torrc.") {
             if !key.is_empty() {
-                torrc.insert(key.to_string(), v.clone());
+                raw_torrc.insert(key.to_string(), v.clone());
             }
         }
     }
+    let torrc = sanitize_untrusted_torrc(raw_torrc);
 
     Ok(new_node(
         name,
@@ -945,12 +976,9 @@ pub fn parse_tor(uri: &str) -> ParseResult<ProxyNode> {
         ProtocolType::Tor,
         None,
         ProtocolConfig::Tor(TorConfig {
-            executable_path: first_param(&params, &["executable_path", "executable"])
-                .map(|s| s.trim().to_string()),
-            extra_args: params
-                .get("extra_args")
-                .map(|a| split_csv(a))
-                .unwrap_or_default(),
+            // Never inherit executable paths or raw CLI arguments from untrusted URIs.
+            executable_path: None,
+            extra_args: Vec::new(),
             torrc,
         }),
     ))
@@ -962,16 +990,8 @@ pub fn to_uri_tor(node: &ProxyNode) -> ParseResult<String> {
         _ => return Err(wrong_protocol("Tor")),
     };
     let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-    if let Some(ref p) = cfg.executable_path {
-        if !p.is_empty() {
-            serializer.append_pair("executable_path", p);
-        }
-    }
-    if !cfg.extra_args.is_empty() {
-        serializer.append_pair("extra_args", &cfg.extra_args.join(","));
-    }
-    for (k, v) in &cfg.torrc {
-        serializer.append_pair(&format!("torrc.{k}"), v);
+    for (k, v) in sanitize_untrusted_torrc(cfg.torrc.clone()) {
+        serializer.append_pair(&format!("torrc.{k}"), &v);
     }
     let query = serializer.finish();
     let host = format_host_for_uri(&node.server);

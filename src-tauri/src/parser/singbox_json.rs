@@ -482,19 +482,21 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
             "tor" => (
                 ProtocolType::Tor,
                 ProtocolConfig::Tor(TorConfig {
-                    executable_path: j_string(obj, "executable_path"),
-                    extra_args: j_string_vec(obj, "extra_args"),
-                    torrc: obj
-                        .get("torrc")
-                        .and_then(Value::as_object)
-                        .map(|m| {
-                            m.iter()
-                                .filter_map(|(k, v)| {
-                                    j_scalar_to_string(v).map(|val| (k.clone(), val))
-                                })
-                                .collect::<BTreeMap<String, String>>()
-                        })
-                        .unwrap_or_default(),
+                    // Never inherit executable paths or raw CLI arguments from external sing-box JSON.
+                    executable_path: None,
+                    extra_args: Vec::new(),
+                    torrc: crate::parser::extra_uris::sanitize_untrusted_torrc(
+                        obj.get("torrc")
+                            .and_then(Value::as_object)
+                            .map(|m| {
+                                m.iter()
+                                    .filter_map(|(k, v)| {
+                                        j_scalar_to_string(v).map(|val| (k.clone(), val))
+                                    })
+                                    .collect::<BTreeMap<String, String>>()
+                            })
+                            .unwrap_or_default(),
+                    ),
                 }),
             ),
             "anytls" => (
