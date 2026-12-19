@@ -21,11 +21,11 @@ pub mod xray_json;
 pub use error::{ParseError, ParseResult};
 pub use subscription::{
     apply_userinfo_to_subscription, deduplicate_nodes, fetch_and_parse_subscription,
-    fetch_and_parse_subscription_with_options, import_local_config_into_db,
-    is_private_or_local_ip, merge_subscription_nodes, parse_multiline_links,
-    parse_subscription_content, parse_subscription_userinfo, redact_url_query,
-    validate_public_http_url, LocalConfigImportResult, SubscriptionFormat, SubscriptionParseReport,
-    SubscriptionUserInfo, LOCAL_CONFIG_URL_PREFIX,
+    fetch_and_parse_subscription_with_options, import_local_config_into_db, is_private_or_local_ip,
+    merge_subscription_nodes, parse_multiline_links, parse_subscription_content,
+    parse_subscription_userinfo, redact_url_query, validate_public_http_url,
+    LocalConfigImportResult, SubscriptionFormat, SubscriptionParseReport, SubscriptionUserInfo,
+    LOCAL_CONFIG_URL_PREFIX,
 };
 
 use crate::model::{ProtocolType, ProxyNode};

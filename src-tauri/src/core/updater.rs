@@ -1656,8 +1656,8 @@ impl CoreUpdater {
                     cs_asset.name, e
                 ))
             })?;
-            let expected_archive_sha256 =
-                parse_release_checksum_for_asset(&txt, &asset.name).ok_or_else(|| {
+            let expected_archive_sha256 = parse_release_checksum_for_asset(&txt, &asset.name)
+                .ok_or_else(|| {
                     UpdaterError::ChecksumUnavailable(format!(
                         "Checksum asset '{}' does not contain a valid SHA-256 entry for '{}'",
                         cs_asset.name, asset.name
@@ -2515,10 +2515,8 @@ mod tests {
             "sing-box"
         ));
 
-        let temp_dir = std::env::temp_dir().join(format!(
-            "novaproxy_lock_atomic_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let temp_dir =
+            std::env::temp_dir().join(format!("novaproxy_lock_atomic_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&temp_dir).unwrap();
         let lock_path = temp_dir.join("cores.lock.json");
         let updater = CoreUpdater::new(&temp_dir, &lock_path);
@@ -2533,7 +2531,10 @@ mod tests {
         );
         updater.write_lock_file(&map).expect("atomic lock write");
         let loaded = updater.read_lock_file();
-        assert_eq!(loaded.get("sing-box").map(|e| e.version.as_str()), Some("v1.14.4"));
+        assert_eq!(
+            loaded.get("sing-box").map(|e| e.version.as_str()),
+            Some("v1.14.4")
+        );
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

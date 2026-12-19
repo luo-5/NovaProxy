@@ -667,7 +667,12 @@ impl Database {
             for row in dep_rows.flatten() {
                 let (dep_id, dep_name, node_json) = row;
                 if let Ok(parsed) = serde_json::from_str::<ProxyNode>(&node_json) {
-                    if let Some(dp) = parsed.dialer_proxy.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Some(dp) = parsed
+                        .dialer_proxy
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
                         if dp == id || deleted_name.as_deref().is_some_and(|n| n.trim() == dp) {
                             tracing::warn!(
                                 target: "novaproxy::storage",

@@ -891,9 +891,7 @@ pub fn to_uri_tailscale(node: &ProxyNode) -> ParseResult<String> {
 /// URIs/JSON imports. Directives that spawn binaries, open listener ports, touch the filesystem,
 /// or include external files (e.g., `ClientTransportPlugin`, `ControlPort`, `SocksPort`,
 /// `DataDirectory`, `Log`, `%include`) are strictly stripped.
-pub(crate) fn sanitize_untrusted_torrc(
-    raw: BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
+pub(crate) fn sanitize_untrusted_torrc(raw: BTreeMap<String, String>) -> BTreeMap<String, String> {
     const SAFE_KEYS: &[&str] = &[
         "exitnodes",
         "entrynodes",

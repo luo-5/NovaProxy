@@ -672,8 +672,7 @@ pub fn import_config_file(
     if sym_meta.len() > MAX_LOCAL_CONFIG_BYTES {
         return Err("Local config file exceeds maximum size of 10 MiB".to_string());
     }
-    let file =
-        std::fs::File::open(p).map_err(|e| format!("Failed to open config file: {e}"))?;
+    let file = std::fs::File::open(p).map_err(|e| format!("Failed to open config file: {e}"))?;
     let mut buf = Vec::with_capacity(sym_meta.len().min(MAX_LOCAL_CONFIG_BYTES) as usize);
     file.take(MAX_LOCAL_CONFIG_BYTES + 1)
         .read_to_end(&mut buf)
@@ -785,7 +784,9 @@ fn subscription_refresh_mutex(id: &str) -> Arc<tokio::sync::Mutex<()>> {
     use std::sync::OnceLock;
     static LOCKS: OnceLock<parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
         OnceLock::new();
-    let mut map = LOCKS.get_or_init(|| parking_lot::Mutex::new(HashMap::new())).lock();
+    let mut map = LOCKS
+        .get_or_init(|| parking_lot::Mutex::new(HashMap::new()))
+        .lock();
     map.entry(id.to_string())
         .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
         .clone()
@@ -823,15 +824,11 @@ pub async fn refresh_subscription_by_id(
     let (mut report, user_info) = match fetch_and_parse_subscription(&sub, local_port, 15, 2).await
     {
         Ok(res) => {
-            core_manager
-                .telemetry()
-                .record_subscription_refresh(true);
+            core_manager.telemetry().record_subscription_refresh(true);
             res
         }
         Err(err) => {
-            core_manager
-                .telemetry()
-                .record_subscription_refresh(false);
+            core_manager.telemetry().record_subscription_refresh(false);
             tracing::warn!(
                 target: "novaproxy::subscription",
                 "Failed to refresh subscription '{}': {}",
@@ -1472,11 +1469,9 @@ pub async fn test_node_latency(
     };
 
     let mihomo_proxy_name = if state.core_manager.status().active_core == Some(CoreType::Mihomo) {
-        state
-            .db
-            .list_nodes()
-            .ok()
-            .and_then(|all| crate::generator::mihomo::resolve_mihomo_proxy_names(&all).remove(&node.id))
+        state.db.list_nodes().ok().and_then(|all| {
+            crate::generator::mihomo::resolve_mihomo_proxy_names(&all).remove(&node.id)
+        })
     } else {
         None
     };
@@ -1828,11 +1823,9 @@ pub async fn install_wintun_driver(
     // B-10 + NP-P1-04: Stop active TUN core cleanly (propagating stop error) and restore sysproxy
     // before replacing wintun.dll so Windows does not reject overwrite with sharing violation.
     if tun_running {
-        state
-            .core_manager
-            .stop()
-            .await
-            .map_err(|e| format!("Failed to stop running TUN core before installing Wintun: {e}"))?;
+        state.core_manager.stop().await.map_err(|e| {
+            format!("Failed to stop running TUN core before installing Wintun: {e}")
+        })?;
         stop_android_vpn_if_active(&app);
         if state.sysproxy_manager.is_active() {
             let _ = state.sysproxy_manager.restore_original();
@@ -2345,7 +2338,9 @@ pub fn backup_database(state: State<'_, AppState>, target_path: String) -> Resul
 
     if let Ok(meta) = std::fs::symlink_metadata(&resolved_target) {
         if meta.file_type().is_symlink() || meta.is_dir() {
-            return Err("Refusing to overwrite symlink or directory with database backup".to_string());
+            return Err(
+                "Refusing to overwrite symlink or directory with database backup".to_string(),
+            );
         }
     }
 

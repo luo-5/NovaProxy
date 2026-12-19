@@ -1633,8 +1633,10 @@ mod tests {
             sort_order: 0,
         });
 
-        let mut dns = DnsSettings::default();
-        dns.fake_ip_range = "198.18.0.1/16\n  enable: false".to_string();
+        let dns = DnsSettings {
+            fake_ip_range: "198.18.0.1/16\n  enable: false".to_string(),
+            ..Default::default()
+        };
 
         let cfg = generate_mihomo_config(
             &[node],

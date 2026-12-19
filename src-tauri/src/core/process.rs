@@ -1017,10 +1017,8 @@ mod tests {
             return;
         }
 
-        let temp_dir = std::env::temp_dir().join(format!(
-            "novaproxy_test_cfg_check_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let temp_dir =
+            std::env::temp_dir().join(format!("novaproxy_test_cfg_check_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&temp_dir).unwrap();
 
         let valid_path = temp_dir.join("valid_sb.json");
@@ -1053,10 +1051,8 @@ mod tests {
             return;
         }
 
-        let temp_dir = std::env::temp_dir().join(format!(
-            "novaproxy_test_job_obj_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let temp_dir =
+            std::env::temp_dir().join(format!("novaproxy_test_job_obj_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&temp_dir).unwrap();
 
         let free_port = find_available_port(28900, false).unwrap();

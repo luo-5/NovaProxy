@@ -644,8 +644,8 @@ pub async fn fetch_and_parse_subscription_with_options(
     const MAX_SUBSCRIPTION_BYTES: usize = 10 * 1024 * 1024;
     const MAX_SUBSCRIPTION_NODES: usize = 10_000;
 
-    let validated_url = validate_public_http_url(&sub.url, allow_private_hosts)
-        .map_err(ParseError::Network)?;
+    let validated_url =
+        validate_public_http_url(&sub.url, allow_private_hosts).map_err(ParseError::Network)?;
     let safe_url_display = redact_url_query(validated_url.as_str());
 
     if !allow_private_hosts && !sub.use_proxy {
@@ -974,7 +974,9 @@ proxy-groups:
         assert!(!res1.replaced_existing);
         assert!(res1.subscription.id.starts_with("sub-local-"));
         assert!(
-            res1.subscription.url.starts_with("local://my-provider.yaml#"),
+            res1.subscription
+                .url
+                .starts_with("local://my-provider.yaml#"),
             "unexpected local url: {}",
             res1.subscription.url
         );

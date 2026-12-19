@@ -1191,7 +1191,8 @@ fn restore_os_proxy_snapshot(snap: &SysProxySnapshot) -> Result<(), SystemError>
                 ));
             }
 
-            let ok1 = InternetSetOptionW(null_mut(), INTERNET_OPTION_SETTINGS_CHANGED, null_mut(), 0);
+            let ok1 =
+                InternetSetOptionW(null_mut(), INTERNET_OPTION_SETTINGS_CHANGED, null_mut(), 0);
             let ok2 = InternetSetOptionW(null_mut(), INTERNET_OPTION_REFRESH, null_mut(), 0);
             if ok1 == 0 || ok2 == 0 {
                 return Err(SystemError::WinINet(GetLastError()));

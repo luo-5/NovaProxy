@@ -18,9 +18,9 @@ fn main() {
             .map(|d| PathBuf::from(d).join("novaproxy_app_icon.ico"))
             .unwrap_or_else(|| {
                 let seed = std::env::var("OUT_DIR").unwrap_or_default();
-                let hash = seed
-                    .bytes()
-                    .fold(0xcbf29ce484222325u64, |acc, b| acc.wrapping_mul(0x100000001b3) ^ u64::from(b));
+                let hash = seed.bytes().fold(0xcbf29ce484222325u64, |acc, b| {
+                    acc.wrapping_mul(0x100000001b3) ^ u64::from(b)
+                });
                 std::env::temp_dir().join(format!("novaproxy_app_icon_{hash:016x}.ico"))
             });
 

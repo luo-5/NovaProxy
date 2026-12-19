@@ -1683,7 +1683,10 @@ mod tests {
         ];
         for sample in samples {
             let key = normalize_dedup_key(sample);
-            assert!(!key.is_empty(), "dedup key should be non-empty for {sample}");
+            assert!(
+                !key.is_empty(),
+                "dedup key should be non-empty for {sample}"
+            );
         }
         assert_eq!(
             normalize_dedup_key("+0800 2026-12-06 00:12:34 [12345 10ms] hello"),

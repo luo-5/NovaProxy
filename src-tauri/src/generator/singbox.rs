@@ -984,8 +984,7 @@ fn compile_singbox_outbound(
             });
             // Defense in depth: never emit `executable_path` or `extra_args` into sing-box
             // config, and restrict `torrc` to the safe routing directive allowlist.
-            let safe_torrc =
-                crate::parser::extra_uris::sanitize_untrusted_torrc(tor.torrc.clone());
+            let safe_torrc = crate::parser::extra_uris::sanitize_untrusted_torrc(tor.torrc.clone());
             if !safe_torrc.is_empty() {
                 ob["torrc"] = json!(safe_torrc);
             }

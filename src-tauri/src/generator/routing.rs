@@ -615,10 +615,7 @@ pub fn generate_mihomo_rules_yaml_with_egress(
                 };
                 let target = target_owned.as_str();
 
-                let clean_pat_single = clean_pat
-                    .replace(['\r', '\n'], "")
-                    .trim()
-                    .to_string();
+                let clean_pat_single = clean_pat.replace(['\r', '\n'], "").trim().to_string();
                 let clean_pat = clean_pat_single.as_str();
                 if clean_pat.is_empty() {
                     continue;

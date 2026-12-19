@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P15 全部完成 + **`v0.0.11`（自动故障转移隔离重构、节点记忆与订阅稳定 ID 保留、Win32 网络监听去刷屏、Hysteria 2 参数透传与单栈 IPv4 出口防护）** 已完成
+- **当前阶段**：P0 ~ P16 全部完成 + **`v0.0.12`（多模型三轮深度评审 P0–P3 全量加固、安全边界收敛与移动端仪表盘排版优化）** 已完成
 - **当前执行模型**：Antigravity
-- **下一动作**：已全面同步至 `v0.0.11`，推送 `master` 与 Tag `v0.0.11` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台正式版与 `SHA256SUMS.txt`**
-- **版本产物**：NovaProxy v0.0.11（全平台正式版 + Android 固定正式签名 APK）
+- **下一动作**：已全面同步至 `v0.0.12`，通过 PR 跑通 CI 并合入 `master` 后推送 Tag `v0.0.12` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台正式版与 `SHA256SUMS.txt`**
+- **版本产物**：NovaProxy v0.0.12（全平台正式版 + Android 固定正式签名 APK）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
