@@ -87,7 +87,7 @@ function Verify-ReleaseAssetSha256 {
             $expected = $Matches[1].ToUpperInvariant()
             $actual = (Get-FileHash -Path $ArchivePath -Algorithm SHA256).Hash.ToUpperInvariant()
             if ($actual -ne $expected) {
-                throw "SHA-256 mismatch (API digest) for $AssetName: expected $expected, got $actual"
+                throw "SHA-256 mismatch (API digest) for ${AssetName}: expected $expected, got $actual"
             }
             Write-Host "  -> Verified SHA-256 via GitHub API digest ($AssetName): $actual" -ForegroundColor DarkGreen
             return
@@ -117,7 +117,7 @@ function Verify-ReleaseAssetSha256 {
     }
     $actual = (Get-FileHash -Path $ArchivePath -Algorithm SHA256).Hash.ToUpperInvariant()
     if ($actual -ne $expected) {
-        throw "SHA-256 mismatch for $AssetName: expected $expected, got $actual"
+        throw "SHA-256 mismatch for ${AssetName}: expected $expected, got $actual"
     }
     Write-Host "  -> Verified SHA-256 ($AssetName): $actual" -ForegroundColor DarkGreen
 }

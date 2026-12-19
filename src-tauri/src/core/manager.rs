@@ -2605,17 +2605,19 @@ mod tests {
             .expect("plan start 1");
         let st1 = mgr.start(req1).await.expect("start 1");
         let api_port1 = st1.actual_clash_api_port.expect("clash api port 1");
-        let now1 = crate::core::fetch_clash_group_selected(api_port1, None, "proxy")
+        let secret1 = mgr.active_clash_api_secret();
+        let now1 = crate::core::fetch_clash_group_selected(api_port1, secret1.as_deref(), "proxy")
             .await
             .expect("fetch proxy 1");
         assert_eq!(now1, "node-us");
 
-        crate::core::try_hot_switch_proxy(api_port1, None, "proxy", "node-jp")
+        crate::core::try_hot_switch_proxy(api_port1, secret1.as_deref(), "proxy", "node-jp")
             .await
             .expect("hot switch to node-jp");
-        let now1_after = crate::core::fetch_clash_group_selected(api_port1, None, "proxy")
-            .await
-            .expect("fetch proxy after hot switch");
+        let now1_after =
+            crate::core::fetch_clash_group_selected(api_port1, secret1.as_deref(), "proxy")
+                .await
+                .expect("fetch proxy after hot switch");
         assert_eq!(now1_after, "node-jp");
         assert!(
             work_dir.join("cache.db").is_file(),
@@ -2642,7 +2644,8 @@ mod tests {
             .expect("plan start 2");
         let st2 = mgr.start(req2).await.expect("start 2");
         let api_port2 = st2.actual_clash_api_port.expect("clash api port 2");
-        let now2 = crate::core::fetch_clash_group_selected(api_port2, None, "proxy")
+        let secret2 = mgr.active_clash_api_secret();
+        let now2 = crate::core::fetch_clash_group_selected(api_port2, secret2.as_deref(), "proxy")
             .await
             .expect("fetch proxy 2");
         assert_eq!(
@@ -2676,12 +2679,13 @@ mod tests {
             .expect("plan start 3");
         let st3 = mgr.start(req3).await.expect("start 3");
         let api_port3 = st3.actual_clash_api_port.expect("clash api port 3");
+        let secret3 = mgr.active_clash_api_secret();
         let state_after_start3 = load_singbox_cache_state(&work_dir).expect("state after start 3");
         assert_eq!(
             state_after_start3.cache_id, state_after_stop2.cache_id,
             "same-node clean restart should reuse cache_id to keep FakeIP & RuleSet cache warm"
         );
-        let now3 = crate::core::fetch_clash_group_selected(api_port3, None, "proxy")
+        let now3 = crate::core::fetch_clash_group_selected(api_port3, secret3.as_deref(), "proxy")
             .await
             .expect("fetch proxy 3");
         assert_eq!(now3, "node-us");
