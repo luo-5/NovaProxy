@@ -10,7 +10,7 @@ SINGBOX_VERSION="${SINGBOX_VERSION:-v1.14.4}"
 SINGBOX_TAGS_DESKTOP="with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api"
 # Android uses VpnService + hev-socks5-tunnel into mixed-in, so gVisor TUN stack is not needed
 SINGBOX_TAGS_ANDROID="with_quic,with_utls,with_wireguard,with_clash_api"
-XRAY_VERSION="${XRAY_VERSION:-v26.11.9}"
+XRAY_VERSION="${XRAY_VERSION:-v26.10.31}"
 
 mkdir -p "$OUT_DIR" "$BUILD_ROOT"
 

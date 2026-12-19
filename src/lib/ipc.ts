@@ -590,13 +590,11 @@ export async function checkCoreUpdate(
 
 export async function installCoreUpdate(
   core: CoreType,
-  useProxy?: boolean,
-  expectedSha256?: string
+  useProxy?: boolean
 ): Promise<CoreUpdateResult> {
   return await invoke<CoreUpdateResult>("install_core_update", {
     core,
     useProxy,
-    expectedSha256,
   });
 }
 

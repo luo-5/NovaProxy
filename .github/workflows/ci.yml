@@ -77,6 +77,10 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: Shell Script Syntax Check
+        if: matrix.os == 'ubuntu-22.04'
+        run: bash -n scripts/*.sh
+
       - name: Rust Formatting Check
         if: matrix.os == 'ubuntu-22.04'
         working-directory: src-tauri
@@ -134,7 +138,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-android-${{ runner.os }}-${{ hashFiles('package.json') }}
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'scripts/configure-android.mjs') }}
           restore-keys: |
             gradle-android-${{ runner.os }}-
             gradle-ci-${{ runner.os }}-

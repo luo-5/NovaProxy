@@ -1609,6 +1609,8 @@ pub async fn close_core_connection(
 
 // ==================== Phase P6: System Status & Core Updater ====================
 
+const BUNDLED_CORES_LOCK_JSON: &str = include_str!("../../../cores.lock.json");
+
 fn build_core_updater(state: &AppState) -> CoreUpdater {
     let work_dir = state.core_manager.work_dir();
     let lock_path = work_dir
@@ -1617,12 +1619,10 @@ fn build_core_updater(state: &AppState) -> CoreUpdater {
         .join("cores.lock.json");
 
     if !lock_path.exists() {
-        let bundled_lock = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .map(|p| p.join("cores.lock.json"));
-        if let Some(src) = bundled_lock.filter(|p| p.exists()) {
-            let _ = std::fs::copy(src, &lock_path);
-        }
+        let _ = crate::storage::atomic::atomic_write_file(
+            &lock_path,
+            BUNDLED_CORES_LOCK_JSON.as_bytes(),
+        );
     }
 
     CoreUpdater::new(state.core_manager.effective_updater_cores_dir(), lock_path)
@@ -2127,12 +2127,11 @@ pub async fn install_core_update(
     state: State<'_, AppState>,
     core: CoreType,
     use_proxy: Option<bool>,
-    expected_sha256: Option<String>,
 ) -> Result<CoreUpdateResult, String> {
     let updater = build_core_updater(&state);
     let proxy_url = resolve_updater_proxy_url(&state, use_proxy);
 
-    // Download & extract via running proxy BEFORE stopping a locked binary
+    // Download & verify official release SHA-256 via running proxy BEFORE stopping a locked binary
     let (check, candidate_path) = updater
         .download_core_candidate(core, proxy_url.as_deref())
         .await
@@ -2151,7 +2150,7 @@ pub async fn install_core_update(
     }
 
     let install_res = updater
-        .finalize_candidate_update(core, check, &candidate_path, expected_sha256.as_deref())
+        .finalize_candidate_update(core, check, &candidate_path, None)
         .await
         .map_err(|e| e.to_string());
 
