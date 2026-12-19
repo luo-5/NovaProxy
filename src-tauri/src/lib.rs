@@ -77,13 +77,24 @@ impl CoreEventSink for TauriEventSink {
                         if settings.system_proxy && !settings.tun_mode {
                             let port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
                             let srv = format!("127.0.0.1:{}", port);
-                            if state.sysproxy_manager.is_active() {
-                                if let Err(err) = state.sysproxy_manager.set_proxy(&srv, None) {
-                                    tracing::warn!(
-                                        "Failed to re-sync system proxy port after core recovery: {}",
-                                        err
-                                    );
-                                }
+                            if let Err(err) = state.sysproxy_manager.set_proxy(&srv, None) {
+                                tracing::warn!(
+                                    "Failed to re-sync system proxy after core recovery: {}",
+                                    err
+                                );
+                            }
+                        }
+                        #[cfg(target_os = "android")]
+                        if settings.tun_mode {
+                            if let Err(err) = commands::sync_android_vpn_after_start(
+                                &self.app_handle,
+                                &state,
+                                status,
+                            ) {
+                                tracing::warn!(
+                                    "Failed to re-sync Android VPN after core recovery: {}",
+                                    err
+                                );
                             }
                         }
                     }

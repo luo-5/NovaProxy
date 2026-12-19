@@ -1532,8 +1532,9 @@ impl CoreManager {
         self.attach_pipe_readers(core, &mut child);
 
         // 5.5 Verify primary core does not exit immediately (e.g. missing TUN privilege / bind failure)
-        // and wait briefly until its local mixed inbound starts accepting connections.
-        let primary_ready_deadline = Instant::now() + Duration::from_millis(1500);
+        // and wait until its local mixed inbound starts accepting connections (fail closed on timeout).
+        let primary_ready_deadline = Instant::now() + Duration::from_millis(3000);
+        let mut primary_ready = false;
         loop {
             if let Ok(Some(early_exit)) = child.try_wait() {
                 if let Some(mut up) = upstream_child {
@@ -1584,12 +1585,36 @@ impl CoreManager {
                 .await
                 .is_ok()
             {
+                primary_ready = true;
                 break;
             }
             if Instant::now() >= primary_ready_deadline {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if !primary_ready {
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+            if let Some(mut up) = upstream_child {
+                let _ = up.kill().await;
+                let _ = tokio::time::timeout(Duration::from_secs(1), up.wait()).await;
+            }
+            job.terminate();
+            let reason = format!(
+                "Core {} failed to open local mixed port {} within startup deadline",
+                core, port_res.actual_port
+            );
+            self.mark_crashed(Some(core), None, &reason);
+            record_start_err(
+                port_resolve_ms,
+                spawn_timer.elapsed().as_millis() as u64,
+                port_res.reassigned,
+                &reason,
+            );
+            return Err(ManagerError::Process(ProcessError::SpawnFailed(
+                std::io::Error::other(reason),
+            )));
         }
 
         // 5.6 Post-start Clash API strong verification & self-healing (double insurance):
@@ -1648,15 +1673,27 @@ impl CoreManager {
                     }
                     Ok(None) => {}
                     Err(err) => {
-                        self.emit_log(
-                            Some(core),
-                            LogStream::System,
-                            LogLevel::Warn,
-                            format!(
-                                "[Selector Guard] Unable to verify startup selector on {}: {}",
-                                core, err
-                            ),
+                        let _ = child.kill().await;
+                        let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+                        if let Some(mut up) = upstream_child {
+                            let _ = up.kill().await;
+                            let _ = tokio::time::timeout(Duration::from_secs(1), up.wait()).await;
+                        }
+                        job.terminate();
+                        let reason = format!(
+                            "[Selector Guard] Startup selector verification failed on {}: {}",
+                            core, err
                         );
+                        self.mark_crashed(Some(core), None, &reason);
+                        record_start_err(
+                            port_resolve_ms,
+                            spawn_timer.elapsed().as_millis() as u64,
+                            port_res.reassigned,
+                            &reason,
+                        );
+                        return Err(ManagerError::Process(ProcessError::SpawnFailed(
+                            std::io::Error::other(reason),
+                        )));
                     }
                 }
             }
@@ -1871,30 +1908,38 @@ impl CoreManager {
 
                     if should_retry {
                         if let Some(req) = retry_req {
-                            self.emit_log(
-                                Some(core),
-                                LogStream::System,
-                                LogLevel::Warn,
-                                format!(
-                                    "[Supervisor] Auto-recovering core {} in {}ms (attempt {}/3)...",
-                                    core, backoff_ms, attempt
-                                ),
-                            );
                             let mgr = self.clone();
                             tokio::spawn(async move {
-                                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                                let _lifecycle = mgr.lifecycle_lock.lock().await;
-                                let can_recover = {
-                                    let g = mgr.state.lock();
-                                    g.active_instance_id == watched_instance_id
-                                        && !g.stopping_intentionally
-                                        && matches!(
-                                            g.status.lifecycle,
-                                            CoreLifecycleState::Crashed { .. }
-                                        )
-                                };
-                                if can_recover {
-                                    match mgr.start_locked_boxed(req).await {
+                                for cur_attempt in attempt..=3 {
+                                    let delay_ms = match cur_attempt {
+                                        1 => backoff_ms,
+                                        2 => 2000,
+                                        _ => 4000,
+                                    };
+                                    mgr.emit_log(
+                                        Some(core),
+                                        LogStream::System,
+                                        LogLevel::Warn,
+                                        format!(
+                                            "[Supervisor] Auto-recovering core {} in {}ms (attempt {}/3)...",
+                                            core, delay_ms, cur_attempt
+                                        ),
+                                    );
+                                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                                    let _lifecycle = mgr.lifecycle_lock.lock().await;
+                                    let can_recover = {
+                                        let g = mgr.state.lock();
+                                        g.active_instance_id == watched_instance_id
+                                            && !g.stopping_intentionally
+                                            && matches!(
+                                                g.status.lifecycle,
+                                                CoreLifecycleState::Crashed { .. }
+                                            )
+                                    };
+                                    if !can_recover {
+                                        break;
+                                    }
+                                    match mgr.start_locked_boxed(req.clone()).await {
                                         Ok(_) => {
                                             mgr.emit_log(
                                                 Some(core),
@@ -1905,6 +1950,7 @@ impl CoreManager {
                                                     core
                                                 ),
                                             );
+                                            break;
                                         }
                                         Err(e) => {
                                             mgr.emit_log(
@@ -1912,8 +1958,8 @@ impl CoreManager {
                                                 LogStream::System,
                                                 LogLevel::Error,
                                                 format!(
-                                                    "[Supervisor] Auto-recovery attempt {} failed: {}",
-                                                    attempt, e
+                                                    "[Supervisor] Auto-recovery attempt {}/3 failed: {}",
+                                                    cur_attempt, e
                                                 ),
                                             );
                                         }
@@ -2304,7 +2350,8 @@ mod tests {
             return;
         }
 
-        let work_dir = std::env::temp_dir().join("novaproxy_test_mgr_work");
+        let work_dir =
+            std::env::temp_dir().join(format!("novaproxy_test_mgr_work_{}", uuid::Uuid::new_v4()));
         let mgr = CoreManager::new(cores_dir, work_dir);
 
         let port = find_available_port(29890, false).unwrap();
@@ -2347,7 +2394,10 @@ mod tests {
             return;
         }
 
-        let work_dir = std::env::temp_dir().join("novaproxy_test_mgr_relay_work");
+        let work_dir = std::env::temp_dir().join(format!(
+            "novaproxy_test_mgr_relay_work_{}",
+            uuid::Uuid::new_v4()
+        ));
         let mgr = CoreManager::new(cores_dir, work_dir);
 
         let mixed_port = find_available_port(29910, false).unwrap();
