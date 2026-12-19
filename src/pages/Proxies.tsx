@@ -49,18 +49,20 @@ import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet, MobileSheet } from "../components/MobileSheet";
 
 const CARD_ROW_HEIGHT = 108; // h-[96px] card + 12px gap-3
+const MOBILE_CARD_ROW_HEIGHT = 72; // min-h-[64px] card + 8px gap
 
 type SortOrderMode = "order" | "latency" | "name";
 const SORT_CYCLE: SortOrderMode[] = ["order", "latency", "name"];
 
 export const Proxies: React.FC = () => {
   const { t } = useTranslation();
-  const { activeNode, setActiveNode, isConnected } = useAppStore();
+  const { activeNode, setActiveNode, isConnected, platformInfo } = useAppStore();
 
   const [nodes, setNodes] = useState<ProxyNode[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [groups, setGroups] = useState<NodeGroup[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [testingAll, setTestingAll] = useState<boolean>(false);
   const [testingIds, setTestingIds] = useState<Set<string>>(new Set());
   const [failedIds, setFailedIds] = useState<Set<string>>(new Set());
@@ -87,9 +89,11 @@ export const Proxies: React.FC = () => {
   const toastTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Desktop Virtual Scroll State
+  // Desktop & Mobile Virtual Scroll State
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const mobileScrollRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState<number>(0);
+  const [mobileScrollTop, setMobileScrollTop] = useState<number>(0);
   const [viewportHeight, setViewportHeight] = useState<number>(520);
   const [gridColumns, setGridColumns] = useState<number>(() =>
     typeof window !== "undefined" && window.innerWidth >= 768 ? 2 : 1
@@ -97,6 +101,7 @@ export const Proxies: React.FC = () => {
 
   const fetchAll = useCallback(async () => {
     try {
+      setLoadError(null);
       const [nList, sList, gList] = await Promise.all([
         listNodes(),
         listSubscriptions(),
@@ -105,8 +110,8 @@ export const Proxies: React.FC = () => {
       setNodes(nList);
       setSubscriptions(sList);
       setGroups(gList);
-    } catch {
-      // ignore
+    } catch (err) {
+      setLoadError(String(err));
     } finally {
       setLoading(false);
     }
@@ -503,6 +508,24 @@ export const Proxies: React.FC = () => {
     [filteredNodes, virtualWindow.startIndex, virtualWindow.endIndex]
   );
 
+  const mobileVirtualWindow = useMemo(
+    () =>
+      computeVirtualGridWindow({
+        totalItems: filteredNodes.length,
+        columns: 1,
+        rowHeight: MOBILE_CARD_ROW_HEIGHT,
+        scrollTop: mobileScrollTop,
+        viewportHeight: Math.max(480, viewportHeight),
+        overscanRows: 6,
+      }),
+    [filteredNodes.length, mobileScrollTop, viewportHeight]
+  );
+
+  const mobileVisibleNodes = useMemo(
+    () => filteredNodes.slice(mobileVirtualWindow.startIndex, mobileVirtualWindow.endIndex),
+    [filteredNodes, mobileVirtualWindow.startIndex, mobileVirtualWindow.endIndex]
+  );
+
   // Reset desktop virtual scroll offset when filters shrink list past current scroll position
   useEffect(() => {
     const totalRows = Math.ceil(filteredNodes.length / Math.max(1, gridColumns));
@@ -619,8 +642,28 @@ export const Proxies: React.FC = () => {
 
       {/* Toast Notification */}
       {toastMsg && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 md:left-auto md:translate-x-0 md:bottom-6 md:right-6 z-50 px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium max-w-[90vw] truncate">
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 md:left-auto md:translate-x-0 md:bottom-6 md:right-6 z-50 px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium max-w-[90vw] truncate"
+        >
           {toastMsg}
+        </div>
+      )}
+
+      {loadError && (
+        <div
+          role="alert"
+          className="p-3 rounded-xl bg-destructive/10 border border-destructive/25 text-destructive text-xs flex items-center justify-between gap-3"
+        >
+          <span>{t("common.loadFailed", { err: loadError })}</span>
+          <button
+            type="button"
+            onClick={() => void fetchAll()}
+            className="px-2.5 py-1 rounded-lg bg-destructive/15 hover:bg-destructive/25 font-medium shrink-0"
+          >
+            {t("common.retry")}
+          </button>
         </div>
       )}
 
@@ -678,6 +721,17 @@ export const Proxies: React.FC = () => {
             <FileUp className="w-3.5 h-3.5" />
             <span>{t("subscriptions.importLocalFile")}</span>
           </button>
+
+          {platformInfo?.is_mobile && (
+            <button
+              type="button"
+              onClick={() => setIsQuickImportOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-secondary text-secondary-foreground text-xs font-medium rounded-xl hover:bg-secondary/80 transition-colors"
+            >
+              <QrCode className="w-3.5 h-3.5 text-sky-500" />
+              <span>{t("proxies.scanQrImport")}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1014,9 +1068,20 @@ export const Proxies: React.FC = () => {
         </div>
       ) : (
         <>
-          {/* Mobile High-Density v2rayNG Card List (Natural page flow, zero nested scroll trap) */}
-          <div className="md:hidden space-y-1.5">
-            {filteredNodes.map((node) => {
+          {/* Mobile High-Density Virtualized Card List (NP-P2-02) */}
+          <div
+            ref={mobileScrollRef}
+            onScroll={(e) => setMobileScrollTop(e.currentTarget.scrollTop)}
+            className="md:hidden max-h-[calc(100dvh-210px)] overflow-y-auto pr-0.5"
+          >
+            <div
+              className="space-y-1.5"
+              style={{
+                paddingTop: mobileVirtualWindow.paddingTop,
+                paddingBottom: mobileVirtualWindow.paddingBottom,
+              }}
+            >
+            {mobileVisibleNodes.map((node) => {
               const isActive = activeNode?.id === node.id;
               const isSelected = selectedIds.has(node.id);
               const isTesting = testingIds.has(node.id);
@@ -1040,10 +1105,19 @@ export const Proxies: React.FC = () => {
               return (
                 <div
                   key={node.id}
+                  role="button"
+                  tabIndex={0}
                   onClick={() =>
                     mobileBatchMode ? toggleSelect(node.id) : handleSelectActive(node)
                   }
-                  className={`relative overflow-hidden rounded-xl border transition-colors select-none pl-3 pr-1.5 py-2 min-h-[64px] flex items-center gap-2 ${
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      if (mobileBatchMode) toggleSelect(node.id);
+                      else void handleSelectActive(node);
+                    }
+                  }}
+                  className={`relative overflow-hidden rounded-xl border transition-colors select-none pl-3 pr-1.5 py-2 min-h-[64px] flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                     isActive
                       ? "bg-primary/5 border-primary/60 shadow-sm"
                       : "bg-card border-border/85 active:bg-secondary/40"
@@ -1150,6 +1224,7 @@ export const Proxies: React.FC = () => {
                 </div>
               );
             })}
+            </div>
           </div>
 
           {/* Desktop Virtualized 2-Column Grid (100% preserved) */}
@@ -1179,8 +1254,16 @@ export const Proxies: React.FC = () => {
                   return (
                     <div
                       key={node.id}
+                      role="button"
+                      tabIndex={0}
                       onClick={() => handleSelectActive(node)}
-                      className={`h-[96px] p-3.5 rounded-2xl border transition-all cursor-pointer select-none relative group flex flex-col justify-between ${
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          void handleSelectActive(node);
+                        }
+                      }}
+                      className={`h-[96px] p-3.5 rounded-2xl border transition-all cursor-pointer select-none relative group flex flex-col justify-between focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                         isActive
                           ? "bg-primary/5 border-primary shadow-sm ring-1 ring-primary/30"
                           : "bg-card border-border hover:border-primary/50 hover:shadow-sm"
@@ -1256,7 +1339,7 @@ export const Proxies: React.FC = () => {
                               {hints.isRelayRequired ? `${hints.engineLabel} Relay` : hints.engineLabel}
                             </span>
                           )}
-                          <div className="flex items-center opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity ml-0.5">
+                          <div className="flex items-center opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity ml-0.5">
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1264,6 +1347,7 @@ export const Proxies: React.FC = () => {
                                 setEditNode(node);
                               }}
                               title={t("proxies.editNode")}
+                              aria-label={t("proxies.editNode")}
                               className="p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary"
                             >
                               <Pencil className="w-3.5 h-3.5" />
@@ -1275,6 +1359,7 @@ export const Proxies: React.FC = () => {
                                 setQrNode(node);
                               }}
                               title={t("proxies.showQr")}
+                              aria-label={t("proxies.showQr")}
                               className="p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary"
                             >
                               <QrCode className="w-3.5 h-3.5" />
@@ -1283,6 +1368,7 @@ export const Proxies: React.FC = () => {
                               type="button"
                               onClick={(e) => handleCopyLink(e, node)}
                               title={t("proxies.copyLink")}
+                              aria-label={t("proxies.copyLink")}
                               className="p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary"
                             >
                               <Copy className="w-3.5 h-3.5" />
@@ -1294,6 +1380,7 @@ export const Proxies: React.FC = () => {
                                 setPendingDeleteNode(node);
                               }}
                               title={t("proxies.deleteNode")}
+                              aria-label={t("proxies.deleteNode")}
                               className="p-1 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10"
                             >
                               <Trash2 className="w-3.5 h-3.5" />

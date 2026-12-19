@@ -855,7 +855,7 @@ impl HealthMonitor {
             }
             cands_ref.push(pref_node.id.as_str());
             cands_ref.push(pref_node.name.as_str());
-            probe_clash_api_delay(
+            match probe_clash_api_delay(
                 clash_port,
                 runtime_secret.as_deref(),
                 &cands_ref,
@@ -863,7 +863,19 @@ impl HealthMonitor {
                 self.probe_timeout.min(Duration::from_millis(2000)),
             )
             .await
-            .is_ok()
+            {
+                Ok(_) => true,
+                // NP-P1-06: Inactive Tor/Tailscale nodes are omitted from sing-box outbounds and return 404
+                // on Clash API; fall back to TCP reachability probe instead of deadlocking failback forever.
+                Err(err) if err.contains("404") && !is_udp_only_node(&pref_node) => tcp_ping(
+                    &pref_node.server,
+                    pref_node.port,
+                    self.probe_timeout.min(Duration::from_millis(1500)),
+                )
+                .await
+                .is_ok(),
+                Err(_) => false,
+            }
         } else if !is_udp_only_node(&pref_node) {
             tcp_ping(
                 &pref_node.server,

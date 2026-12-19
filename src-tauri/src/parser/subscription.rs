@@ -395,12 +395,38 @@ pub fn merge_subscription_nodes(
         .max()
         .unwrap_or(-1);
 
-    let existing_fps: Vec<String> = existing_nodes
-        .iter()
-        .map(ProxyNode::compute_fingerprint)
-        .collect();
-    let mut claimed_existing_ids: HashSet<String> = HashSet::with_capacity(existing_nodes.len());
+    // NP-P2-02: O(n) HashMap-indexed 4-tier matching (replaces O(n^2) linear scans).
+    let mut fp_index: HashMap<String, Vec<usize>> = HashMap::with_capacity(existing_nodes.len());
+    let mut host_index: HashMap<(crate::model::ProtocolType, String, u16), Vec<usize>> =
+        HashMap::with_capacity(existing_nodes.len());
+    let mut proto_name_index: HashMap<(crate::model::ProtocolType, String), Vec<usize>> =
+        HashMap::with_capacity(existing_nodes.len());
+    let mut name_index: HashMap<String, Vec<usize>> = HashMap::with_capacity(existing_nodes.len());
 
+    for (idx, prev) in existing_nodes.iter().enumerate() {
+        fp_index
+            .entry(prev.compute_fingerprint())
+            .or_default()
+            .push(idx);
+        host_index
+            .entry((
+                prev.protocol,
+                prev.server.trim().to_ascii_lowercase(),
+                prev.port,
+            ))
+            .or_default()
+            .push(idx);
+        let pname = prev.name.trim().to_string();
+        if !pname.is_empty() {
+            proto_name_index
+                .entry((prev.protocol, pname.clone()))
+                .or_default()
+                .push(idx);
+            name_index.entry(pname).or_default().push(idx);
+        }
+    }
+
+    let mut claimed_existing_ids: HashSet<String> = HashSet::with_capacity(existing_nodes.len());
     let mut merged = Vec::with_capacity(deduped_incoming.len());
 
     for mut incoming in deduped_incoming {
@@ -410,30 +436,27 @@ pub fn merge_subscription_nodes(
         incoming.subscription_id = Some(subscription_id.to_string());
 
         // Tier 1: Exact SHA-256 fingerprint match
-        let matched_idx = existing_nodes
-            .iter()
-            .enumerate()
-            .find(|(idx, prev)| {
-                !claimed_existing_ids.contains(&prev.id) && existing_fps[*idx] == incoming_fp
+        let matched_idx = fp_index
+            .get(&incoming_fp)
+            .and_then(|idxs| {
+                idxs.iter()
+                    .copied()
+                    .find(|&idx| !claimed_existing_ids.contains(&existing_nodes[idx].id))
             })
-            .map(|(idx, _)| idx)
             // Tier 2: Stable business key `(protocol, server, port)`, preferring identical name
             .or_else(|| {
+                let idxs = host_index.get(&(incoming.protocol, incoming_server, incoming.port))?;
                 let mut best: Option<usize> = None;
-                for (idx, prev) in existing_nodes.iter().enumerate() {
+                for &idx in idxs {
+                    let prev = &existing_nodes[idx];
                     if claimed_existing_ids.contains(&prev.id) {
                         continue;
                     }
-                    if prev.protocol == incoming.protocol
-                        && prev.port == incoming.port
-                        && prev.server.trim().to_ascii_lowercase() == incoming_server
-                    {
-                        if !incoming_name.is_empty() && prev.name.trim() == incoming_name {
-                            return Some(idx);
-                        }
-                        if best.is_none() {
-                            best = Some(idx);
-                        }
+                    if !incoming_name.is_empty() && prev.name.trim() == incoming_name {
+                        return Some(idx);
+                    }
+                    if best.is_none() {
+                        best = Some(idx);
                     }
                 }
                 best
@@ -443,29 +466,24 @@ pub fn merge_subscription_nodes(
                 if incoming_name.is_empty() {
                     return None;
                 }
-                existing_nodes
-                    .iter()
-                    .enumerate()
-                    .find(|(_, prev)| {
-                        !claimed_existing_ids.contains(&prev.id)
-                            && prev.protocol == incoming.protocol
-                            && prev.name.trim() == incoming_name
+                proto_name_index
+                    .get(&(incoming.protocol, incoming_name.clone()))
+                    .and_then(|idxs| {
+                        idxs.iter()
+                            .copied()
+                            .find(|&idx| !claimed_existing_ids.contains(&existing_nodes[idx].id))
                     })
-                    .map(|(idx, _)| idx)
             })
             // Tier 4: exact `name` within the same subscription when protocol changes in place
             .or_else(|| {
                 if incoming_name.is_empty() {
                     return None;
                 }
-                existing_nodes
-                    .iter()
-                    .enumerate()
-                    .find(|(_, prev)| {
-                        !claimed_existing_ids.contains(&prev.id)
-                            && prev.name.trim() == incoming_name
-                    })
-                    .map(|(idx, _)| idx)
+                name_index.get(&incoming_name).and_then(|idxs| {
+                    idxs.iter()
+                        .copied()
+                        .find(|&idx| !claimed_existing_ids.contains(&existing_nodes[idx].id))
+                })
             });
 
         if let Some(idx) = matched_idx {
@@ -496,14 +514,157 @@ pub fn merge_subscription_nodes(
     merged
 }
 
-/// Downloads a subscription URL with custom User-Agent, timeout, retry, and optional local proxy,
-/// returning the parsed report and extracted `SubscriptionUserInfo`.
+/// Returns `true` if `ip` belongs to a loopback, private, link-local, CGNAT, ULA, multicast, or unspecified range.
+pub fn is_private_or_local_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || (a == 100 && (64..=127).contains(&b)) // RFC 6598 CGNAT
+                || a == 0
+                || (a == 192 && b == 0)
+                || (a == 198 && (b == 18 || b == 19))
+                || a >= 240
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_private_or_local_ip(std::net::IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg0 & 0xfe00) == 0xfc00 // fc00::/7 ULA
+                || (seg0 & 0xffc0) == 0xfe80 // fe80::/10 link-local
+        }
+    }
+}
+
+/// Redacts query parameters and userinfo from a URL before including it in logs or error messages.
+pub fn redact_url_query(raw: &str) -> String {
+    match reqwest::Url::parse(raw) {
+        Ok(mut u) => {
+            if !u.username().is_empty() {
+                let _ = u.set_username("***");
+            }
+            if u.password().is_some() {
+                let _ = u.set_password(Some("***"));
+            }
+            if u.query().is_some() {
+                u.set_query(Some("[REDACTED]"));
+            }
+            u.set_fragment(None);
+            u.to_string()
+        }
+        Err(_) => "<invalid-url>".to_string(),
+    }
+}
+
+/// Validates that `raw` is an `http://` or `https://` URL and, unless `allow_private` is true,
+/// blocks loopback, RFC1918 private, link-local/cloud metadata, and internal hostnames (NP-P0-06).
+pub fn validate_public_http_url(raw: &str, allow_private: bool) -> Result<reqwest::Url, String> {
+    let trimmed = raw.trim();
+    let parsed = reqwest::Url::parse(trimmed).map_err(|e| format!("Invalid URL: {e}"))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(format!(
+                "Unsupported URL scheme '{other}' (only http/https allowed)"
+            ))
+        }
+    }
+    let Some(host_str) = parsed.host_str() else {
+        return Err("URL is missing a host".to_string());
+    };
+    if allow_private {
+        return Ok(parsed);
+    }
+
+    let host_lower = host_str
+        .trim_end_matches('.')
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if host_lower == "localhost"
+        || host_lower.ends_with(".localhost")
+        || host_lower.ends_with(".local")
+        || host_lower.ends_with(".internal")
+        || host_lower == "metadata.google.internal"
+    {
+        return Err(format!(
+            "Refusing to access local/internal host '{host_lower}'"
+        ));
+    }
+
+    if let Ok(ip) = host_lower.parse::<std::net::IpAddr>() {
+        if is_private_or_local_ip(ip) {
+            return Err(format!(
+                "Refusing to access private/loopback/metadata IP '{ip}'"
+            ));
+        }
+    }
+    Ok(parsed)
+}
+
+/// Downloads a subscription URL with custom User-Agent, timeout, retry, SSRF/redirect guards,
+/// bounded response size (10 MiB), and optional local proxy, returning the parsed report
+/// and extracted `SubscriptionUserInfo`.
 pub async fn fetch_and_parse_subscription(
     sub: &Subscription,
     local_proxy_port: Option<u16>,
     timeout_secs: u64,
     max_retries: usize,
 ) -> ParseResult<(SubscriptionParseReport, SubscriptionUserInfo)> {
+    let allow_private = std::env::var("NOVAPROXY_ALLOW_PRIVATE_SUBSCRIPTIONS")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    fetch_and_parse_subscription_with_options(
+        sub,
+        local_proxy_port,
+        timeout_secs,
+        max_retries,
+        allow_private,
+    )
+    .await
+}
+
+/// Configurable subscription fetcher allowing unit tests to permit local loopback mock servers.
+pub async fn fetch_and_parse_subscription_with_options(
+    sub: &Subscription,
+    local_proxy_port: Option<u16>,
+    timeout_secs: u64,
+    max_retries: usize,
+    allow_private_hosts: bool,
+) -> ParseResult<(SubscriptionParseReport, SubscriptionUserInfo)> {
+    const MAX_SUBSCRIPTION_BYTES: usize = 10 * 1024 * 1024;
+    const MAX_SUBSCRIPTION_NODES: usize = 10_000;
+
+    let validated_url =
+        validate_public_http_url(&sub.url, allow_private_hosts).map_err(ParseError::Network)?;
+    let safe_url_display = redact_url_query(validated_url.as_str());
+
+    if !allow_private_hosts && !sub.use_proxy {
+        if let Some(host) = validated_url.host_str() {
+            let port = validated_url.port_or_known_default().unwrap_or(443);
+            if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
+                for addr in addrs {
+                    if is_private_or_local_ip(addr.ip()) {
+                        return Err(ParseError::Network(format!(
+                            "Subscription host '{}' resolved to private/loopback address '{}' (blocked by SSRF guard)",
+                            host,
+                            addr.ip()
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
     let ua = sub
         .user_agent
         .as_deref()
@@ -513,8 +674,19 @@ pub async fn fetch_and_parse_subscription(
             env!("CARGO_PKG_VERSION")
         ));
 
+    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("Too many redirects (max 5)");
+        }
+        if let Err(reason) = validate_public_http_url(attempt.url().as_str(), allow_private_hosts) {
+            return attempt.error(reason);
+        }
+        attempt.follow()
+    });
+
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs.max(3)))
+        .redirect(redirect_policy)
         .default_headers({
             let mut h = reqwest::header::HeaderMap::new();
             if let Ok(val) = reqwest::header::HeaderValue::from_str(ua) {
@@ -546,15 +718,24 @@ pub async fn fetch_and_parse_subscription(
     let mut last_err = None;
 
     for attempt in 1..=attempts {
-        match client.get(&sub.url).send().await {
-            Ok(resp) => {
+        match client.get(validated_url.clone()).send().await {
+            Ok(mut resp) => {
                 if !resp.status().is_success() {
                     last_err = Some(ParseError::Network(format!(
                         "HTTP status {} from {}",
                         resp.status(),
-                        sub.url
+                        safe_url_display
                     )));
                 } else {
+                    if let Some(cl) = resp.content_length() {
+                        if cl > MAX_SUBSCRIPTION_BYTES as u64 {
+                            return Err(ParseError::Network(format!(
+                                "Subscription response exceeds maximum size of {} MiB",
+                                MAX_SUBSCRIPTION_BYTES / (1024 * 1024)
+                            )));
+                        }
+                    }
+
                     let headers = resp.headers().clone();
                     let mut user_info = headers
                         .get("subscription-userinfo")
@@ -579,16 +760,33 @@ pub async fn fetch_and_parse_subscription(
                         user_info.home_url = Some(web_url);
                     }
 
-                    let body = resp
-                        .text()
+                    let mut raw_bytes = Vec::new();
+                    while let Some(chunk) = resp
+                        .chunk()
                         .await
-                        .map_err(|e| ParseError::Network(e.to_string()))?;
-                    let report = parse_subscription_content(&body)?;
+                        .map_err(|e| ParseError::Network(e.to_string()))?
+                    {
+                        if raw_bytes.len().saturating_add(chunk.len()) > MAX_SUBSCRIPTION_BYTES {
+                            return Err(ParseError::Network(format!(
+                                "Subscription response exceeds maximum size of {} MiB",
+                                MAX_SUBSCRIPTION_BYTES / (1024 * 1024)
+                            )));
+                        }
+                        raw_bytes.extend_from_slice(&chunk);
+                    }
+                    let body = String::from_utf8_lossy(&raw_bytes);
+                    let mut report = parse_subscription_content(&body)?;
+                    if report.nodes.len() > MAX_SUBSCRIPTION_NODES {
+                        report.nodes.truncate(MAX_SUBSCRIPTION_NODES);
+                    }
                     return Ok((report, user_info));
                 }
             }
             Err(e) => {
-                last_err = Some(ParseError::Network(e.to_string()));
+                last_err = Some(ParseError::Network(format!(
+                    "Request to {} failed: {}",
+                    safe_url_display, e
+                )));
             }
         }
 
@@ -674,7 +872,16 @@ pub fn import_local_config_into_db(
         return Err("No valid proxy nodes were found in the local config".to_string());
     }
 
-    let local_url = format!("{LOCAL_CONFIG_URL_PREFIX}{clean_name}");
+    let raw_path = std::path::Path::new(file_name);
+    let local_url = match raw_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Some(parent) => {
+            use sha2::Digest as _;
+            let norm_parent = parent.to_string_lossy().replace('\\', "/");
+            let hash = hex::encode(sha2::Sha256::digest(norm_parent.as_bytes()));
+            format!("{LOCAL_CONFIG_URL_PREFIX}{clean_name}#{}", &hash[..12])
+        }
+        None => format!("{LOCAL_CONFIG_URL_PREFIX}{clean_name}"),
+    };
     let display_name = strip_config_extension(&clean_name).trim();
     let display_name = if display_name.is_empty() {
         clean_name.clone()
@@ -766,7 +973,13 @@ proxy-groups:
             .expect("initial local import");
         assert!(!res1.replaced_existing);
         assert!(res1.subscription.id.starts_with("sub-local-"));
-        assert_eq!(res1.subscription.url, "local://my-provider.yaml");
+        assert!(
+            res1.subscription
+                .url
+                .starts_with("local://my-provider.yaml#"),
+            "unexpected local url: {}",
+            res1.subscription.url
+        );
         assert_eq!(res1.subscription.name, "my-provider");
         assert_eq!(res1.report.nodes.len(), 1);
         assert_eq!(res1.report.groups.len(), 1);
@@ -793,12 +1006,20 @@ proxies:
     password: "pass2"
 "#;
 
-        let res2 = import_local_config_into_db(&db, "my-provider.yaml", yaml_v2)
-            .expect("overwrite local import");
+        let res2 = import_local_config_into_db(&db, "/tmp/my-provider.yaml", yaml_v2)
+            .expect("overwrite same-path local import");
         assert!(res2.replaced_existing);
         assert_eq!(res2.subscription.id, res1.subscription.id);
         assert_eq!(res2.report.nodes.len(), 2);
         assert_eq!(db.list_subscriptions().expect("list subs").len(), 1);
+
+        // Same basename from a different directory must NOT overwrite the previous local config (NP-P1-06)
+        let res3 = import_local_config_into_db(&db, "/other/my-provider.yaml", yaml_v1)
+            .expect("distinct-dir local import");
+        assert!(!res3.replaced_existing);
+        assert_ne!(res3.subscription.id, res1.subscription.id);
+        assert_ne!(res3.subscription.url, res1.subscription.url);
+        assert_eq!(db.list_subscriptions().expect("list subs").len(), 2);
     }
 
     #[test]

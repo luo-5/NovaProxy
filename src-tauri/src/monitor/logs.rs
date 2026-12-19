@@ -871,6 +871,8 @@ pub fn read_log_file_tail(
     file_name: &str,
     tail_lines: usize,
 ) -> Result<String, String> {
+    use std::io::{Read, Seek, SeekFrom};
+
     let safe_name = Path::new(file_name)
         .file_name()
         .and_then(|n| n.to_str())
@@ -879,8 +881,31 @@ pub fn read_log_file_tail(
     if !target.exists() {
         return Err(format!("Log file not found: {safe_name}"));
     }
-    let content = fs::read_to_string(&target).map_err(|e| e.to_string())?;
     let max_lines = tail_lines.clamp(1, 2000);
+    // NP-P2-02: Backward chunked tail read (64 KiB chunks, capped at 4 MiB) to avoid loading huge log files into RAM.
+    let mut file = fs::File::open(&target).map_err(|e| e.to_string())?;
+    let file_len = file.metadata().map_err(|e| e.to_string())?.len();
+    if file_len == 0 {
+        return Ok(String::new());
+    }
+    const CHUNK_SIZE: u64 = 64 * 1024;
+    const MAX_TAIL_BYTES: usize = 4 * 1024 * 1024;
+    let mut pos = file_len;
+    let mut collected: Vec<u8> = Vec::new();
+    let mut newline_count: usize = 0;
+
+    while pos > 0 && newline_count <= max_lines && collected.len() < MAX_TAIL_BYTES {
+        let to_read = pos.min(CHUNK_SIZE) as usize;
+        pos -= to_read as u64;
+        file.seek(SeekFrom::Start(pos)).map_err(|e| e.to_string())?;
+        let mut chunk = vec![0u8; to_read];
+        file.read_exact(&mut chunk).map_err(|e| e.to_string())?;
+        newline_count += chunk.iter().filter(|&&b| b == b'\n').count();
+        chunk.extend_from_slice(&collected);
+        collected = chunk;
+    }
+
+    let content = String::from_utf8_lossy(&collected);
     let lines: Vec<&str> = content.lines().collect();
     let start = lines.len().saturating_sub(max_lines);
     Ok(sanitize_log_message(&lines[start..].join("\n")))
@@ -928,22 +953,36 @@ fn normalize_dedup_key(msg: &str) -> String {
         if let Some(after_tz) = s.find(' ') {
             let rest = s[after_tz + 1..].trim_start();
             if rest.len() >= 19
+                && rest.is_char_boundary(19)
+                && rest.as_bytes()[0..4].iter().all(u8::is_ascii_digit)
                 && rest.as_bytes()[4] == b'-'
                 && rest.as_bytes()[7] == b'-'
                 && rest.as_bytes()[10] == b' '
+                && rest.as_bytes()[13] == b':'
+                && rest.as_bytes()[16] == b':'
             {
-                s = rest[19..].trim_start();
+                if let Some(after_ts) = rest.get(19..) {
+                    s = after_ts.trim_start();
+                }
             }
         }
     } else if s.len() >= 19
+        && s.as_bytes()[0..4].iter().all(u8::is_ascii_digit)
         && s.as_bytes()[4] == b'-'
         && s.as_bytes()[7] == b'-'
         && matches!(s.as_bytes()[10], b' ' | b'T')
     {
         if let Some(sp) = s.find(' ') {
             let tail = s[sp + 1..].trim_start();
-            if tail.len() >= 8 && tail.as_bytes()[2] == b':' {
-                s = tail[8..].trim_start();
+            if tail.len() >= 8
+                && tail.is_char_boundary(8)
+                && tail.as_bytes()[0..2].iter().all(u8::is_ascii_digit)
+                && tail.as_bytes()[2] == b':'
+                && tail.as_bytes()[5] == b':'
+            {
+                if let Some(after_time) = tail.get(8..) {
+                    s = after_time.trim_start();
+                }
             } else {
                 s = tail;
             }
@@ -1629,5 +1668,29 @@ mod tests {
         assert!(entries
             .iter()
             .any(|e| e.message.contains("trace_in_verbose_mode")));
+    }
+
+    #[test]
+    fn test_normalize_dedup_key_multibyte_utf8_no_panic() {
+        // NP-P0-02: multibyte UTF-8 characters straddling byte indices 19 and 8 must never panic.
+        let samples = [
+            "+0800 2026-12-06 中文测试日志消息🚀",
+            "-0500 2026-12-06 12:34:5🎉hello",
+            "2026-12-06 12:中文测试消息",
+            "2026-12-06T12:34:56 12:🎉hello",
+            "+0800 2026-12-06 00:12:34 [12345 10ms] normal line",
+            "2026-12-06 00:12:34 normal line",
+        ];
+        for sample in samples {
+            let key = normalize_dedup_key(sample);
+            assert!(
+                !key.is_empty(),
+                "dedup key should be non-empty for {sample}"
+            );
+        }
+        assert_eq!(
+            normalize_dedup_key("+0800 2026-12-06 00:12:34 [12345 10ms] hello"),
+            normalize_dedup_key("2026-12-06 01:02:03 [99999 20ms] hello")
+        );
     }
 }

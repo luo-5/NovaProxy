@@ -703,7 +703,21 @@ impl CoreManager {
             resolve_effective_ipv4_only_dns(settings, &effective_dns, active_node);
         let effective_ipv6 = !ipv4_only_egress;
         let requested_tun_mode = settings.tun_mode;
-        let cached_clash_secret = settings.clash_api_secret.clone();
+        // NP-P0-05: Always enforce a high-entropy Clash API Bearer secret at runtime when none is configured.
+        let effective_clash_secret = settings
+            .clash_api_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                format!(
+                    "{}{}",
+                    uuid::Uuid::new_v4().simple(),
+                    uuid::Uuid::new_v4().simple()
+                )
+            });
+        let cached_clash_secret = Some(effective_clash_secret.clone());
         let cached_routing_mode = Some(routing.mode);
         let cached_tun_ips = if requested_tun_mode {
             let mut ips = resolved_node_ips.to_vec();
@@ -725,14 +739,12 @@ impl CoreManager {
 
         // On Android, VpnService captures system TUN traffic via hev-socks5-tunnel into our local
         // mixed inbound, so child core configs never spawn a privileged kernel TUN inbound.
+        let mut effective_settings = settings.clone();
+        effective_settings.clash_api_secret = Some(effective_clash_secret);
         #[cfg(target_os = "android")]
-        let effective_settings = {
-            let mut s = settings.clone();
-            s.tun_mode = false;
-            s
-        };
-        #[cfg(not(target_os = "android"))]
-        let effective_settings = settings.clone();
+        {
+            effective_settings.tun_mode = false;
+        }
         let settings = &effective_settings;
 
         let pick_tun_primary = || -> Option<CoreType> {
@@ -790,7 +802,7 @@ impl CoreManager {
                 tun_excluded_ips: cached_tun_ips,
                 config_gen_ms: plan_timer.elapsed().as_millis() as u64,
                 preferred_node_id: target_node_id.map(str::to_string),
-                runtime_active_node_id: target_node_id.map(str::to_string),
+                runtime_active_node_id: None,
                 is_failover_active: false,
                 failover_reason: None,
                 ..Default::default()
@@ -1520,8 +1532,10 @@ impl CoreManager {
         self.attach_pipe_readers(core, &mut child);
 
         // 5.5 Verify primary core does not exit immediately (e.g. missing TUN privilege / bind failure)
-        // and wait briefly until its local mixed inbound starts accepting connections.
-        let primary_ready_deadline = Instant::now() + Duration::from_millis(1500);
+        // and wait until its local mixed inbound starts accepting connections (fail closed on timeout).
+        // Keep headroom for initial remote rule-set fetches on cold start; ready polling returns immediately.
+        let primary_ready_deadline = Instant::now() + Duration::from_millis(15000);
+        let mut primary_ready = false;
         loop {
             if let Ok(Some(early_exit)) = child.try_wait() {
                 if let Some(mut up) = upstream_child {
@@ -1572,12 +1586,36 @@ impl CoreManager {
                 .await
                 .is_ok()
             {
+                primary_ready = true;
                 break;
             }
             if Instant::now() >= primary_ready_deadline {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if !primary_ready {
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+            if let Some(mut up) = upstream_child {
+                let _ = up.kill().await;
+                let _ = tokio::time::timeout(Duration::from_secs(1), up.wait()).await;
+            }
+            job.terminate();
+            let reason = format!(
+                "Core {} failed to open local mixed port {} within startup deadline",
+                core, port_res.actual_port
+            );
+            self.mark_crashed(Some(core), None, &reason);
+            record_start_err(
+                port_resolve_ms,
+                spawn_timer.elapsed().as_millis() as u64,
+                port_res.reassigned,
+                &reason,
+            );
+            return Err(ManagerError::Process(ProcessError::SpawnFailed(
+                std::io::Error::other(reason),
+            )));
         }
 
         // 5.6 Post-start Clash API strong verification & self-healing (double insurance):
@@ -1636,15 +1674,27 @@ impl CoreManager {
                     }
                     Ok(None) => {}
                     Err(err) => {
-                        self.emit_log(
-                            Some(core),
-                            LogStream::System,
-                            LogLevel::Warn,
-                            format!(
-                                "[Selector Guard] Unable to verify startup selector on {}: {}",
-                                core, err
-                            ),
+                        let _ = child.kill().await;
+                        let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+                        if let Some(mut up) = upstream_child {
+                            let _ = up.kill().await;
+                            let _ = tokio::time::timeout(Duration::from_secs(1), up.wait()).await;
+                        }
+                        job.terminate();
+                        let reason = format!(
+                            "[Selector Guard] Startup selector verification failed on {}: {}",
+                            core, err
                         );
+                        self.mark_crashed(Some(core), None, &reason);
+                        record_start_err(
+                            port_resolve_ms,
+                            spawn_timer.elapsed().as_millis() as u64,
+                            port_res.reassigned,
+                            &reason,
+                        );
+                        return Err(ManagerError::Process(ProcessError::SpawnFailed(
+                            std::io::Error::other(reason),
+                        )));
                     }
                 }
             }
@@ -1859,30 +1909,38 @@ impl CoreManager {
 
                     if should_retry {
                         if let Some(req) = retry_req {
-                            self.emit_log(
-                                Some(core),
-                                LogStream::System,
-                                LogLevel::Warn,
-                                format!(
-                                    "[Supervisor] Auto-recovering core {} in {}ms (attempt {}/3)...",
-                                    core, backoff_ms, attempt
-                                ),
-                            );
                             let mgr = self.clone();
                             tokio::spawn(async move {
-                                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                                let _lifecycle = mgr.lifecycle_lock.lock().await;
-                                let can_recover = {
-                                    let g = mgr.state.lock();
-                                    g.active_instance_id == watched_instance_id
-                                        && !g.stopping_intentionally
-                                        && matches!(
-                                            g.status.lifecycle,
-                                            CoreLifecycleState::Crashed { .. }
-                                        )
-                                };
-                                if can_recover {
-                                    match mgr.start_locked_boxed(req).await {
+                                for cur_attempt in attempt..=3 {
+                                    let delay_ms = match cur_attempt {
+                                        1 => backoff_ms,
+                                        2 => 2000,
+                                        _ => 4000,
+                                    };
+                                    mgr.emit_log(
+                                        Some(core),
+                                        LogStream::System,
+                                        LogLevel::Warn,
+                                        format!(
+                                            "[Supervisor] Auto-recovering core {} in {}ms (attempt {}/3)...",
+                                            core, delay_ms, cur_attempt
+                                        ),
+                                    );
+                                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                                    let _lifecycle = mgr.lifecycle_lock.lock().await;
+                                    let can_recover = {
+                                        let g = mgr.state.lock();
+                                        g.active_instance_id == watched_instance_id
+                                            && !g.stopping_intentionally
+                                            && matches!(
+                                                g.status.lifecycle,
+                                                CoreLifecycleState::Crashed { .. }
+                                            )
+                                    };
+                                    if !can_recover {
+                                        break;
+                                    }
+                                    match mgr.start_locked_boxed(req.clone()).await {
                                         Ok(_) => {
                                             mgr.emit_log(
                                                 Some(core),
@@ -1893,6 +1951,7 @@ impl CoreManager {
                                                     core
                                                 ),
                                             );
+                                            break;
                                         }
                                         Err(e) => {
                                             mgr.emit_log(
@@ -1900,8 +1959,8 @@ impl CoreManager {
                                                 LogStream::System,
                                                 LogLevel::Error,
                                                 format!(
-                                                    "[Supervisor] Auto-recovery attempt {} failed: {}",
-                                                    attempt, e
+                                                    "[Supervisor] Auto-recovery attempt {}/3 failed: {}",
+                                                    cur_attempt, e
                                                 ),
                                             );
                                         }
@@ -2292,7 +2351,8 @@ mod tests {
             return;
         }
 
-        let work_dir = std::env::temp_dir().join("novaproxy_test_mgr_work");
+        let work_dir =
+            std::env::temp_dir().join(format!("novaproxy_test_mgr_work_{}", uuid::Uuid::new_v4()));
         let mgr = CoreManager::new(cores_dir, work_dir);
 
         let port = find_available_port(29890, false).unwrap();
@@ -2335,7 +2395,10 @@ mod tests {
             return;
         }
 
-        let work_dir = std::env::temp_dir().join("novaproxy_test_mgr_relay_work");
+        let work_dir = std::env::temp_dir().join(format!(
+            "novaproxy_test_mgr_relay_work_{}",
+            uuid::Uuid::new_v4()
+        ));
         let mgr = CoreManager::new(cores_dir, work_dir);
 
         let mixed_port = find_available_port(29910, false).unwrap();
@@ -2543,17 +2606,19 @@ mod tests {
             .expect("plan start 1");
         let st1 = mgr.start(req1).await.expect("start 1");
         let api_port1 = st1.actual_clash_api_port.expect("clash api port 1");
-        let now1 = crate::core::fetch_clash_group_selected(api_port1, None, "proxy")
+        let secret1 = mgr.active_clash_api_secret();
+        let now1 = crate::core::fetch_clash_group_selected(api_port1, secret1.as_deref(), "proxy")
             .await
             .expect("fetch proxy 1");
         assert_eq!(now1, "node-us");
 
-        crate::core::try_hot_switch_proxy(api_port1, None, "proxy", "node-jp")
+        crate::core::try_hot_switch_proxy(api_port1, secret1.as_deref(), "proxy", "node-jp")
             .await
             .expect("hot switch to node-jp");
-        let now1_after = crate::core::fetch_clash_group_selected(api_port1, None, "proxy")
-            .await
-            .expect("fetch proxy after hot switch");
+        let now1_after =
+            crate::core::fetch_clash_group_selected(api_port1, secret1.as_deref(), "proxy")
+                .await
+                .expect("fetch proxy after hot switch");
         assert_eq!(now1_after, "node-jp");
         assert!(
             work_dir.join("cache.db").is_file(),
@@ -2580,7 +2645,8 @@ mod tests {
             .expect("plan start 2");
         let st2 = mgr.start(req2).await.expect("start 2");
         let api_port2 = st2.actual_clash_api_port.expect("clash api port 2");
-        let now2 = crate::core::fetch_clash_group_selected(api_port2, None, "proxy")
+        let secret2 = mgr.active_clash_api_secret();
+        let now2 = crate::core::fetch_clash_group_selected(api_port2, secret2.as_deref(), "proxy")
             .await
             .expect("fetch proxy 2");
         assert_eq!(
@@ -2614,12 +2680,13 @@ mod tests {
             .expect("plan start 3");
         let st3 = mgr.start(req3).await.expect("start 3");
         let api_port3 = st3.actual_clash_api_port.expect("clash api port 3");
+        let secret3 = mgr.active_clash_api_secret();
         let state_after_start3 = load_singbox_cache_state(&work_dir).expect("state after start 3");
         assert_eq!(
             state_after_start3.cache_id, state_after_stop2.cache_id,
             "same-node clean restart should reuse cache_id to keep FakeIP & RuleSet cache warm"
         );
-        let now3 = crate::core::fetch_clash_group_selected(api_port3, None, "proxy")
+        let now3 = crate::core::fetch_clash_group_selected(api_port3, secret3.as_deref(), "proxy")
             .await
             .expect("fetch proxy 3");
         assert_eq!(now3, "node-us");

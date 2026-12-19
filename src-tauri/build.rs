@@ -9,10 +9,20 @@ fn main() {
     let mut attrs = tauri_build::Attributes::new();
 
     if target_os == "windows" {
-        // Copy icon to an ASCII temporary directory to avoid GNU windres path encoding issues
-        // when workspace paths contain non-ASCII characters.
+        // Copy icon into OUT_DIR when ASCII (avoiding shared %TEMP% races), falling back to a
+        // workspace-hashed %TEMP% file only when OUT_DIR contains non-ASCII characters (windres).
         let icon_source = PathBuf::from("icons/icon.ico");
-        let temp_icon = std::env::temp_dir().join("novaproxy_app_icon.ico");
+        let temp_icon = std::env::var("OUT_DIR")
+            .ok()
+            .filter(|d| d.is_ascii())
+            .map(|d| PathBuf::from(d).join("novaproxy_app_icon.ico"))
+            .unwrap_or_else(|| {
+                let seed = std::env::var("OUT_DIR").unwrap_or_default();
+                let hash = seed.bytes().fold(0xcbf29ce484222325u64, |acc, b| {
+                    acc.wrapping_mul(0x100000001b3) ^ u64::from(b)
+                });
+                std::env::temp_dir().join(format!("novaproxy_app_icon_{hash:016x}.ico"))
+            });
 
         let mut windows_attr = tauri_build::WindowsAttributes::new();
         if icon_source.exists() {

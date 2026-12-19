@@ -263,6 +263,20 @@ where
     None
 }
 
+/// Constant-time string byte equality for IPC bearer tokens.
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 /// Starts a token-authenticated localhost IPC listener for single-instance focus & deep-link delivery.
 pub fn start_ipc_listener<F>(
     endpoint_file: &Path,
@@ -274,6 +288,7 @@ where
 {
     if let Some(parent) = endpoint_file.parent() {
         std::fs::create_dir_all(parent)?;
+        crate::storage::atomic::set_owner_only_dir_perms(parent);
     }
     let listener = TcpListener::bind("127.0.0.1:0").map_err(SystemError::Io)?;
     let port = listener.local_addr().map_err(SystemError::Io)?.port();
@@ -286,11 +301,13 @@ where
     };
     let json = serde_json::to_string(&endpoint)
         .map_err(|e| SystemError::General(format!("IPC serialize failed: {e}")))?;
-    std::fs::write(endpoint_file, json)?;
+    crate::storage::atomic::atomic_write_private_file(endpoint_file, json.as_bytes())?;
 
     std::thread::Builder::new()
         .name("novaproxy-instance-ipc".to_string())
         .spawn(move || {
+            use std::io::Read as _;
+            const MAX_IPC_LINE_BYTES: u64 = 16 * 1024;
             for stream in listener.incoming() {
                 if !running.load(Ordering::SeqCst) {
                     break;
@@ -299,15 +316,20 @@ where
                     continue;
                 };
                 let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+                let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
                 let mut line = String::new();
                 let read_ok = {
-                    let mut reader = BufReader::new(&stream);
-                    reader.read_line(&mut line).is_ok()
+                    let mut limited = (&stream).take(MAX_IPC_LINE_BYTES + 1);
+                    let mut reader = BufReader::new(&mut limited);
+                    reader
+                        .read_line(&mut line)
+                        .map(|n| n > 0 && (n as u64) <= MAX_IPC_LINE_BYTES)
+                        .unwrap_or(false)
                 };
-                if read_ok {
+                if read_ok && line.ends_with('\n') {
                     let trimmed = line.trim_end_matches(['\r', '\n']);
                     if let Some((recv_token, payload)) = trimmed.split_once('\t') {
-                        if recv_token == token {
+                        if constant_time_eq(recv_token, &token) {
                             let _ = stream.write_all(b"OK\n");
                             let msg = if payload == FOCUS_COMMAND || payload.is_empty() {
                                 None
@@ -432,9 +454,19 @@ where
                         std::thread::sleep(Duration::from_millis(150));
                         continue;
                     }
-                    let _ = forward_to_ipc_endpoint(&endpoint_file, deep_link);
-                    forwarded = true;
-                    break;
+                    if forward_to_ipc_endpoint(&endpoint_file, deep_link) {
+                        forwarded = true;
+                        break;
+                    }
+                    if has_sd {
+                        unsafe {
+                            LocalFree(sd_ptr);
+                        }
+                    }
+                    return Err(SystemError::General(
+                        "Existing instance holds mutex but did not acknowledge IPC handoff"
+                            .to_string(),
+                    ));
                 }
                 if has_sd {
                     unsafe {
@@ -454,9 +486,18 @@ where
                     std::thread::sleep(Duration::from_millis(150));
                     continue;
                 }
-                let _ = forward_to_ipc_endpoint(&endpoint_file, deep_link);
-                forwarded = true;
-                break;
+                if forward_to_ipc_endpoint(&endpoint_file, deep_link) {
+                    forwarded = true;
+                    break;
+                }
+                if has_sd {
+                    unsafe {
+                        LocalFree(sd_ptr);
+                    }
+                }
+                return Err(SystemError::General(
+                    "Existing instance holds mutex but did not acknowledge IPC handoff".to_string(),
+                ));
             }
             acquired = handle as isize;
             break;
@@ -491,8 +532,12 @@ where
                     std::thread::sleep(Duration::from_millis(150));
                     continue;
                 }
-                let _ = forward_to_ipc_endpoint(&endpoint_file, deep_link);
-                return Ok(SingleInstanceOutcome::ForwardedToExisting);
+                if forward_to_ipc_endpoint(&endpoint_file, deep_link) {
+                    return Ok(SingleInstanceOutcome::ForwardedToExisting);
+                }
+                return Err(SystemError::General(
+                    "Existing instance holds lock but did not acknowledge IPC handoff".to_string(),
+                ));
             }
             acquired_file = Some(f);
             break;
@@ -551,6 +596,7 @@ fn sync_linux_desktop_entry(include_clash: bool) -> Result<(), SystemError> {
         std::fs::create_dir_all(parent)?;
     }
     let exe = std::env::current_exe()?;
+    let escaped_exe = crate::system::autostart::escape_xdg_exec_arg(&exe.to_string_lossy());
     let mimes = if include_clash {
         "x-scheme-handler/novaproxy;x-scheme-handler/clash;"
     } else {
@@ -566,9 +612,7 @@ fn sync_linux_desktop_entry(include_clash: bool) -> Result<(), SystemError> {
          Terminal=false\n\
          Categories=Network;\n\
          MimeType={}\n",
-        LINUX_DESKTOP_NAME,
-        exe.to_string_lossy(),
-        mimes
+        LINUX_DESKTOP_NAME, escaped_exe, mimes
     );
     std::fs::write(&path, content)?;
     let _ = std::process::Command::new("xdg-mime")

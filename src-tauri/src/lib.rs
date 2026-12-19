@@ -77,13 +77,24 @@ impl CoreEventSink for TauriEventSink {
                         if settings.system_proxy && !settings.tun_mode {
                             let port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
                             let srv = format!("127.0.0.1:{}", port);
-                            if state.sysproxy_manager.is_active() {
-                                if let Err(err) = state.sysproxy_manager.set_proxy(&srv, None) {
-                                    tracing::warn!(
-                                        "Failed to re-sync system proxy port after core recovery: {}",
-                                        err
-                                    );
-                                }
+                            if let Err(err) = state.sysproxy_manager.set_proxy(&srv, None) {
+                                tracing::warn!(
+                                    "Failed to re-sync system proxy after core recovery: {}",
+                                    err
+                                );
+                            }
+                        }
+                        #[cfg(target_os = "android")]
+                        if settings.tun_mode {
+                            if let Err(err) = commands::sync_android_vpn_after_start(
+                                &self.app_handle,
+                                &state,
+                                status,
+                            ) {
+                                tracing::warn!(
+                                    "Failed to re-sync Android VPN after core recovery: {}",
+                                    err
+                                );
                             }
                         }
                     }
@@ -368,6 +379,7 @@ pub fn run() {
                     .unwrap_or_else(|_| std::env::temp_dir().join(APP_DATA_DIR_NAME)),
             };
             std::fs::create_dir_all(&app_data_dir)?;
+            storage::atomic::set_owner_only_dir_perms(&app_data_dir);
 
             let db_path = app_data_dir.join("novaproxy.db");
             let db = Database::open(&db_path)
@@ -458,6 +470,65 @@ pub fn run() {
                     }),
             );
             tauri::async_runtime::spawn(health_monitor.clone().run_loop());
+
+            // NP-P2-02: Lightweight background subscription auto-refresh scheduler.
+            // Checks every 5 minutes after an initial 60s grace window and refreshes at most one
+            // overdue subscription per tick to prevent sleep/wake refresh storms.
+            {
+                let sub_db = db.clone();
+                let sub_cm = core_manager.clone();
+                let sub_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    let mut interval =
+                        tokio::time::interval(std::time::Duration::from_secs(300));
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    loop {
+                        interval.tick().await;
+                        let now_ms = chrono::Utc::now().timestamp_millis();
+                        let Ok(subs) = sub_db.list_subscriptions() else {
+                            continue;
+                        };
+                        for sub in subs {
+                            if !sub.enabled
+                                || sub.url.starts_with(crate::parser::LOCAL_CONFIG_URL_PREFIX)
+                            {
+                                continue;
+                            }
+                            let Some(mins) = sub.update_interval_mins else {
+                                continue;
+                            };
+                            if mins == 0 {
+                                continue;
+                            }
+                            let interval_ms = (mins as i64).saturating_mul(60_000);
+                            let last_ms = sub.updated_at.unwrap_or(0);
+                            if now_ms.saturating_sub(last_ms) >= interval_ms {
+                                match commands::refresh_subscription_by_id(
+                                    &sub_db, &sub_cm, &sub.id,
+                                )
+                                .await
+                                {
+                                    Ok(_) => {
+                                        let _ =
+                                            sub_app.emit("subscription://auto-refreshed", &sub.id);
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            target: "novaproxy::subscription",
+                                            subscription_id = %sub.id,
+                                            error = %err,
+                                            "Background subscription auto-refresh failed"
+                                        );
+                                    }
+                                }
+                                // Refresh at most one overdue subscription per tick (anti-storm).
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
 
             let hm_for_net = health_monitor.clone();
             let net_listener = Arc::new(

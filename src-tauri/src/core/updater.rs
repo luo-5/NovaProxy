@@ -359,6 +359,7 @@ pub async fn verify_core_binary_exec(core: CoreType, binary_path: &Path) -> Resu
     ensure_executable(binary_path);
 
     let mut cmd = Command::new(binary_path);
+    cmd.kill_on_drop(true);
     configure_command_no_window(&mut cmd);
 
     match core {
@@ -1448,15 +1449,32 @@ impl CoreUpdater {
         if !self.lock_file_path.exists() {
             return BTreeMap::new();
         }
-        std::fs::read_to_string(&self.lock_file_path)
-            .ok()
-            .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
-            .unwrap_or_default()
+        match std::fs::read_to_string(&self.lock_file_path) {
+            Ok(s) => match serde_json::from_str(s.trim_start_matches('\u{feff}')) {
+                Ok(map) => map,
+                Err(err) => {
+                    tracing::warn!(
+                        path = %self.lock_file_path.display(),
+                        error = %err,
+                        "Corrupted cores.lock.json detected; ignoring invalid contents"
+                    );
+                    BTreeMap::new()
+                }
+            },
+            Err(err) => {
+                tracing::warn!(
+                    path = %self.lock_file_path.display(),
+                    error = %err,
+                    "Failed to read cores.lock.json"
+                );
+                BTreeMap::new()
+            }
+        }
     }
 
     pub fn write_lock_file(&self, map: &CoresLockMap) -> Result<(), UpdaterError> {
         let json = serde_json::to_string_pretty(map)?;
-        std::fs::write(&self.lock_file_path, json)?;
+        crate::storage::atomic::atomic_write_file(&self.lock_file_path, json.as_bytes())?;
         Ok(())
     }
 
@@ -1505,7 +1523,7 @@ impl CoreUpdater {
         }
 
         let has_update = match &current_version {
-            Some(curr) => normalize_version_tag(curr) != normalize_version_tag(&release.tag_name),
+            Some(curr) => is_newer_version_tag(curr, &release.tag_name),
             None => true,
         };
 
@@ -1613,83 +1631,104 @@ impl CoreUpdater {
                 }
             })?;
 
-            // Look up official checksum sidecar in the same GitHub Release with strict asset matching
-            // (excluding detached signatures `.sig`/`.asc` and unrelated architecture checksum files).
-            // Fail closed whenever a release publishes a checksum source that fails to download or parse.
-            let checksum_asset = select_checksum_asset(&release.assets, &asset.name);
+            // Fail closed: require an official SHA-256 checksum asset in the GitHub Release.
+            let cs_asset = select_checksum_asset(&release.assets, &asset.name).ok_or_else(|| {
+                UpdaterError::ChecksumUnavailable(format!(
+                    "Release '{}' for {} does not publish an official SHA-256 checksum asset for '{}'",
+                    release.tag_name, core, asset.name
+                ))
+            })?;
 
-            let expected_archive_sha256 = if let Some(cs_asset) = checksum_asset {
-                let resp = client
-                    .get(&cs_asset.browser_download_url)
-                    .send()
-                    .await
-                    .and_then(|r| r.error_for_status())
-                    .map_err(|e| {
-                        UpdaterError::ChecksumUnavailable(format!(
-                            "Failed to download checksum asset '{}': {}",
-                            cs_asset.name, e
-                        ))
-                    })?;
-                let txt = resp.text().await.map_err(|e| {
-                    UpdaterError::ChecksumUnavailable(format!(
-                        "Failed to read checksum asset '{}': {}",
-                        cs_asset.name, e
-                    ))
-                })?;
-                let parsed =
-                    parse_release_checksum_for_asset(&txt, &asset.name).ok_or_else(|| {
-                        UpdaterError::ChecksumUnavailable(format!(
-                            "Checksum asset '{}' does not contain a valid SHA-256 entry for '{}'",
-                            cs_asset.name, asset.name
-                        ))
-                    })?;
-                Some(parsed)
-            } else {
-                None
-            };
-
-            // Download official asset first; if direct GitHub fails and we have an official SHA-256 digest,
-            // fall back safely to mirror because integrity is cryptographically pinned by SHA-256.
-            let download_bytes = match client
-                .get(&asset.browser_download_url)
+            let resp = client
+                .get(&cs_asset.browser_download_url)
                 .send()
                 .await
                 .and_then(|r| r.error_for_status())
-            {
-                Ok(resp) => resp.bytes().await?,
-                Err(primary_err) => {
-                    if expected_archive_sha256.is_some() {
-                        let mirror_url =
-                            format!("https://ghfast.top/{}", asset.browser_download_url);
-                        client
-                            .get(&mirror_url)
-                            .send()
-                            .await
-                            .map_err(|_| primary_err)?
-                            .error_for_status()?
-                            .bytes()
-                            .await?
-                    } else {
-                        return Err(UpdaterError::Http(primary_err));
-                    }
-                }
-            };
+                .map_err(|e| {
+                    UpdaterError::ChecksumUnavailable(format!(
+                        "Failed to download checksum asset '{}': {}",
+                        cs_asset.name, e
+                    ))
+                })?;
+            let txt = resp.text().await.map_err(|e| {
+                UpdaterError::ChecksumUnavailable(format!(
+                    "Failed to read checksum asset '{}': {}",
+                    cs_asset.name, e
+                ))
+            })?;
+            let expected_archive_sha256 = parse_release_checksum_for_asset(&txt, &asset.name)
+                .ok_or_else(|| {
+                    UpdaterError::ChecksumUnavailable(format!(
+                        "Checksum asset '{}' does not contain a valid SHA-256 entry for '{}'",
+                        cs_asset.name, asset.name
+                    ))
+                })?;
 
             let temp_dir =
                 std::env::temp_dir().join(format!("novaproxy_updater_{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&temp_dir)?;
             let archive_path = temp_dir.join(&asset.name);
-            std::fs::write(&archive_path, &download_bytes)?;
 
-            if let Some(expected_hex) = expected_archive_sha256 {
-                let actual_hex = compute_file_sha256(&archive_path)?;
-                if !actual_hex.eq_ignore_ascii_case(&expected_hex) {
-                    let _ = std::fs::remove_dir_all(&temp_dir);
-                    return Err(UpdaterError::ChecksumMismatch {
-                        expected: expected_hex,
-                        actual: actual_hex,
-                    });
+            // Download official asset with bounded streaming size; third-party mirror fallback is
+            // disabled by default unless explicitly opted in via `NOVAPROXY_ALLOW_MIRROR_FALLBACK=1`.
+            let allow_mirror = std::env::var("NOVAPROXY_ALLOW_MIRROR_FALLBACK")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            let mut download_resp = match client
+                .get(&asset.browser_download_url)
+                .send()
+                .await
+                .and_then(|r| r.error_for_status())
+            {
+                Ok(resp) => resp,
+                Err(primary_err) => {
+                    if allow_mirror {
+                        let mirror_url =
+                            format!("https://ghfast.top/{}", asset.browser_download_url);
+                        match client
+                            .get(&mirror_url)
+                            .send()
+                            .await
+                            .and_then(|r| r.error_for_status())
+                        {
+                            Ok(r) => r,
+                            Err(_) => {
+                                let _ = std::fs::remove_dir_all(&temp_dir);
+                                return Err(UpdaterError::Http(primary_err));
+                            }
+                        }
+                    } else {
+                        let _ = std::fs::remove_dir_all(&temp_dir);
+                        return Err(UpdaterError::Http(primary_err));
+                    }
                 }
+            };
+
+            const MAX_CORE_ARCHIVE_BYTES: u64 = 150 * 1024 * 1024;
+            let mut out_file = tokio::fs::File::create(&archive_path).await?;
+            let mut written: u64 = 0;
+            while let Some(chunk) = download_resp.chunk().await? {
+                written = written.saturating_add(chunk.len() as u64);
+                if written > MAX_CORE_ARCHIVE_BYTES {
+                    drop(out_file);
+                    let _ = std::fs::remove_dir_all(&temp_dir);
+                    return Err(UpdaterError::Archive(format!(
+                        "Core archive exceeds maximum allowed size of {} MiB",
+                        MAX_CORE_ARCHIVE_BYTES / (1024 * 1024)
+                    )));
+                }
+                out_file.write_all(&chunk).await?;
+            }
+            out_file.flush().await?;
+            drop(out_file);
+
+            let actual_hex = compute_file_sha256(&archive_path)?;
+            if !actual_hex.eq_ignore_ascii_case(&expected_archive_sha256) {
+                let _ = std::fs::remove_dir_all(&temp_dir);
+                return Err(UpdaterError::ChecksumMismatch {
+                    expected: expected_archive_sha256,
+                    actual: actual_hex,
+                });
             }
 
             let ext_suffix = if cfg!(target_os = "windows") {
@@ -1709,9 +1748,7 @@ impl CoreUpdater {
             let lock_map = self.read_lock_file();
             let current_version = lock_map.get(core.as_str()).map(|e| e.version.clone());
             let has_update = match &current_version {
-                Some(curr) => {
-                    normalize_version_tag(curr) != normalize_version_tag(&release.tag_name)
-                }
+                Some(curr) => is_newer_version_tag(curr, &release.tag_name),
                 None => true,
             };
             let check = CoreUpdateCheckResult {
@@ -1762,7 +1799,7 @@ impl CoreUpdater {
                 url: check.download_url,
             },
         );
-        let _ = self.write_lock_file(&lock_map);
+        self.write_lock_file(&lock_map)?;
 
         Ok(CoreUpdateResult {
             core,
@@ -1786,11 +1823,62 @@ impl CoreUpdater {
 }
 
 #[cfg_attr(target_os = "android", allow(dead_code))]
+fn is_newer_version_tag(current: &str, latest: &str) -> bool {
+    let curr_norm = normalize_version_tag(current);
+    let latest_norm = normalize_version_tag(latest);
+    if curr_norm == latest_norm {
+        return false;
+    }
+    if let (Ok(c), Ok(l)) = (
+        semver::Version::parse(&curr_norm),
+        semver::Version::parse(&latest_norm),
+    ) {
+        return l > c;
+    }
+    let parse_tuple = |s: &str| -> Option<Vec<u64>> {
+        let base = s.split('-').next().unwrap_or(s);
+        let nums: Option<Vec<u64>> = base.split('.').map(|p| p.parse::<u64>().ok()).collect();
+        nums.filter(|v| !v.is_empty())
+    };
+    if let (Some(c), Some(l)) = (parse_tuple(&curr_norm), parse_tuple(&latest_norm)) {
+        return l > c;
+    }
+    curr_norm != latest_norm
+}
+
+#[cfg_attr(target_os = "android", allow(dead_code))]
+fn copy_bounded<R: Read, W: std::io::Write>(
+    reader: &mut R,
+    writer: &mut W,
+    max_bytes: u64,
+) -> Result<u64, UpdaterError> {
+    let mut limited = reader.take(max_bytes.saturating_add(1));
+    let written = std::io::copy(&mut limited, writer)?;
+    if written > max_bytes {
+        return Err(UpdaterError::Archive(format!(
+            "Extracted binary exceeds maximum allowed size of {} MiB",
+            max_bytes / (1024 * 1024)
+        )));
+    }
+    Ok(written)
+}
+
+#[cfg_attr(target_os = "android", allow(dead_code))]
+fn is_allowed_windows_core_exe(fname: &str, expected_name: &str, expected_stem: &str) -> bool {
+    fname == expected_name
+        || fname == expected_stem
+        || (fname.starts_with(&format!("{expected_stem}-")) && fname.ends_with(".exe"))
+}
+
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn extract_binary_from_archive(
     archive_path: &Path,
     core: CoreType,
     dest_bin: &Path,
 ) -> Result<(), UpdaterError> {
+    const MAX_EXTRACTED_BINARY_BYTES: u64 = 256 * 1024 * 1024;
+    const MAX_ARCHIVE_ENTRIES: usize = 512;
+
     let lower_name = archive_path
         .file_name()
         .and_then(|n| n.to_str())
@@ -1805,7 +1893,12 @@ fn extract_binary_from_archive(
         let entries = tar_arch
             .entries()
             .map_err(|e| UpdaterError::Archive(e.to_string()))?;
-        for entry_res in entries {
+        for (idx, entry_res) in entries.enumerate() {
+            if idx >= MAX_ARCHIVE_ENTRIES {
+                return Err(UpdaterError::Archive(
+                    "Archive contains too many entries".to_string(),
+                ));
+            }
             let mut entry = entry_res.map_err(|e| UpdaterError::Archive(e.to_string()))?;
             if !entry.header().entry_type().is_file() {
                 continue;
@@ -1820,7 +1913,7 @@ fn extract_binary_from_archive(
                 .to_ascii_lowercase();
             if fname == expected_stem || fname == core.binary_name().to_ascii_lowercase() {
                 let mut out = std::fs::File::create(dest_bin)?;
-                std::io::copy(&mut entry, &mut out)?;
+                copy_bounded(&mut entry, &mut out, MAX_EXTRACTED_BINARY_BYTES)?;
                 ensure_executable(dest_bin);
                 return Ok(());
             }
@@ -1834,13 +1927,18 @@ fn extract_binary_from_archive(
         let file = std::fs::File::open(archive_path)?;
         let mut gz = GzDecoder::new(file);
         let mut out = std::fs::File::create(dest_bin)?;
-        std::io::copy(&mut gz, &mut out)?;
+        copy_bounded(&mut gz, &mut out, MAX_EXTRACTED_BINARY_BYTES)?;
         ensure_executable(dest_bin);
         return Ok(());
     }
 
     let file = std::fs::File::open(archive_path)?;
     let mut archive = zip::ZipArchive::new(file)?;
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        return Err(UpdaterError::Archive(
+            "Zip archive contains too many entries".to_string(),
+        ));
+    }
     let expected_name = core.binary_name().to_ascii_lowercase();
     let expected_stem = core.as_str().to_ascii_lowercase();
 
@@ -1854,12 +1952,14 @@ fn extract_binary_from_archive(
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if fname == expected_name
-            || fname == expected_stem
-            || (cfg!(target_os = "windows") && fname.ends_with(".exe"))
-        {
+        let matched = if cfg!(target_os = "windows") {
+            is_allowed_windows_core_exe(&fname, &expected_name, &expected_stem)
+        } else {
+            fname == expected_name || fname == expected_stem
+        };
+        if matched {
             let mut out = std::fs::File::create(dest_bin)?;
-            std::io::copy(&mut entry, &mut out)?;
+            copy_bounded(&mut entry, &mut out, MAX_EXTRACTED_BINARY_BYTES)?;
             ensure_executable(dest_bin);
             return Ok(());
         }
@@ -2389,5 +2489,52 @@ mod tests {
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_np_p0_03_version_order_and_windows_exe_whitelist() {
+        assert!(is_newer_version_tag("v1.14.4", "v1.14.5"));
+        assert!(!is_newer_version_tag("v1.14.5", "v1.14.4"));
+        assert!(!is_newer_version_tag("v1.14.4", "1.14.4"));
+        assert!(is_newer_version_tag("v26.10.31", "v26.11.9"));
+        assert!(!is_newer_version_tag("v26.11.9", "v26.10.31"));
+
+        assert!(is_allowed_windows_core_exe(
+            "mihomo-windows-amd64-compatible.exe",
+            "mihomo.exe",
+            "mihomo"
+        ));
+        assert!(is_allowed_windows_core_exe(
+            "sing-box.exe",
+            "sing-box.exe",
+            "sing-box"
+        ));
+        assert!(!is_allowed_windows_core_exe(
+            "evil-helper.exe",
+            "sing-box.exe",
+            "sing-box"
+        ));
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("novaproxy_lock_atomic_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let lock_path = temp_dir.join("cores.lock.json");
+        let updater = CoreUpdater::new(&temp_dir, &lock_path);
+        let mut map = CoresLockMap::new();
+        map.insert(
+            "sing-box".to_string(),
+            CoreLockEntry {
+                version: "v1.14.4".to_string(),
+                sha256: "ABCD".to_string(),
+                url: "https://example.invalid/sb.zip".to_string(),
+            },
+        );
+        updater.write_lock_file(&map).expect("atomic lock write");
+        let loaded = updater.read_lock_file();
+        assert_eq!(
+            loaded.get("sing-box").map(|e| e.version.as_str()),
+            Some("v1.14.4")
+        );
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

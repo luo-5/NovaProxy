@@ -49,15 +49,77 @@ if (($Platform -eq "windows") -and ($Arch -eq "amd64") -and (Test-Path -Path $Lo
     }
 }
 
-function Get-LatestGitHubRelease {
-    param([string]$Repo)
-    $apiUrl = "https://api.github.com/repos/$Repo/releases/latest"
+function Get-GitHubRelease {
+    param([string]$Repo, [string]$Tag)
+    $apiUrl = if ($Tag) { "https://api.github.com/repos/$Repo/releases/tags/$Tag" } else { "https://api.github.com/repos/$Repo/releases/latest" }
     $headers = @{ "User-Agent" = "NovaProxy-CoreFetcher" }
     if ($env:GITHUB_TOKEN) {
         $headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)"
     }
     $resp = Invoke-RestMethod -Uri $apiUrl -Headers $headers -TimeoutSec 20
     return $resp
+}
+
+function Verify-ReleaseAssetSha256 {
+    param($Release, [string]$AssetName, [string]$ArchivePath)
+    $targetLower = $AssetName.ToLowerInvariant()
+    $excluded = @(".sig",".asc",".minisig",".pem",".pub",".sbom",".json",".zst",".gz",".zip",".exe",".deb",".rpm")
+    $csAsset = $null
+    foreach ($suf in @(".dgst",".sha256",".sha256sum",".sha256.txt")) {
+        $csAsset = $Release.assets | Where-Object { $_.name.ToLowerInvariant() -eq "$targetLower$suf" } | Select-Object -First 1
+        if ($csAsset) { break }
+    }
+    if (-not $csAsset) {
+        $csAsset = $Release.assets | Where-Object {
+            $ln = $_.name.ToLowerInvariant()
+            $isExcl = $false
+            foreach ($e in $excluded) { if ($ln.EndsWith($e)) { $isExcl = $true; break } }
+            if ($isExcl) { return $false }
+            ($ln -in @("checksums.txt","checksums","sha256sums","sha256sums.txt","sha256sum.txt","sha256.txt")) -or (
+                ($ln.Contains("sha256") -or $ln.Contains("checksum")) -and
+                -not ($ln -match "\.(tar\.|zip|gz|deb|rpm)|amd64|arm64|386|windows|linux|darwin")
+            )
+        } | Select-Object -First 1
+    }
+    if (-not $csAsset) {
+        $targetAsset = $Release.assets | Where-Object { $_.name.ToLowerInvariant() -eq $targetLower } | Select-Object -First 1
+        if ($targetAsset -and $targetAsset.digest -and ($targetAsset.digest -match '^(?i)sha256:([0-9a-f]{64})$')) {
+            $expected = $Matches[1].ToUpperInvariant()
+            $actual = (Get-FileHash -Path $ArchivePath -Algorithm SHA256).Hash.ToUpperInvariant()
+            if ($actual -ne $expected) {
+                throw "SHA-256 mismatch (API digest) for ${AssetName}: expected $expected, got $actual"
+            }
+            Write-Host "  -> Verified SHA-256 via GitHub API digest ($AssetName): $actual" -ForegroundColor DarkGreen
+            return
+        }
+        throw "Official SHA-256 checksum asset and API digest missing for $AssetName (fail-closed)"
+    }
+    $csPath = Join-Path $TempDir "$AssetName.checksum.txt"
+    Invoke-WebRequest -Uri $csAsset.browser_download_url -OutFile $csPath
+    $expected = $null
+    foreach ($rawLine in (Get-Content -Path $csPath)) {
+        $line = $rawLine.Trim()
+        if (-not $line) { continue }
+        if ($line -match '^(?i)SHA2?-?256\s*=\s*([0-9a-f]{64})$') {
+            $expected = $Matches[1].ToUpperInvariant()
+            break
+        }
+        if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
+            $fname = $Matches[2].Trim().ToLowerInvariant()
+            if ($fname -eq $targetLower -or $fname.EndsWith("/$targetLower")) {
+                $expected = $Matches[1].ToUpperInvariant()
+                break
+            }
+        }
+    }
+    if (-not $expected) {
+        throw "No valid SHA-256 digest found for $AssetName in $($csAsset.name)"
+    }
+    $actual = (Get-FileHash -Path $ArchivePath -Algorithm SHA256).Hash.ToUpperInvariant()
+    if ($actual -ne $expected) {
+        throw "SHA-256 mismatch for ${AssetName}: expected $expected, got $actual"
+    }
+    Write-Host "  -> Verified SHA-256 ($AssetName): $actual" -ForegroundColor DarkGreen
 }
 
 function Expand-GzipFile {
@@ -102,7 +164,8 @@ $includeXray = ($CoreMode -eq "full") -or ($Platform -eq "android")
 
 # 1. sing-box
 Write-Host "[1/3] Processing sing-box..." -ForegroundColor Yellow
-$singboxRelease = Get-LatestGitHubRelease -Repo "SagerNet/sing-box"
+$sbPin = if ($lockData["sing-box"] -and $lockData["sing-box"].version) { [string]$lockData["sing-box"].version } else { $null }
+$singboxRelease = Get-GitHubRelease -Repo "SagerNet/sing-box" -Tag $sbPin
 $sbOs = if ($Platform -eq "macos") { "darwin" } else { $Platform }
 $sbExt = if ($Platform -eq "windows") { "zip" } else { "tar\.gz" }
 $sbPattern = "^sing-box-.*-$sbOs-$Arch\.$sbExt$"
@@ -113,6 +176,7 @@ if (-not $sbAsset) {
 $sbArchive = Join-Path $TempDir $sbAsset.name
 Write-Host "Downloading $($sbAsset.name)..."
 Invoke-WebRequest -Uri $sbAsset.browser_download_url -OutFile $sbArchive
+Verify-ReleaseAssetSha256 -Release $singboxRelease -AssetName $sbAsset.name -ArchivePath $sbArchive
 $sbExtract = Join-Path $TempDir "sb_extract"
 New-Item -ItemType Directory -Path $sbExtract -Force | Out-Null
 if ($sbAsset.name.EndsWith(".zip")) {
@@ -139,7 +203,8 @@ if (($Platform -eq "windows") -and ($Arch -eq "amd64")) {
 # 2. mihomo (bundled in full mode; optional on-demand download on desktop lite installs)
 if ($includeMihomo) {
 Write-Host "[2/3] Processing mihomo..." -ForegroundColor Yellow
-$mihomoRelease = Get-LatestGitHubRelease -Repo "MetaCubeX/mihomo"
+$miPin = if ($lockData["mihomo"] -and $lockData["mihomo"].version) { [string]$lockData["mihomo"].version } else { $null }
+$mihomoRelease = Get-GitHubRelease -Repo "MetaCubeX/mihomo" -Tag $miPin
 $miPatterns = switch ("$Platform`:$Arch") {
     "windows:amd64" { @("^mihomo-windows-amd64-compatible-v.*\.zip$", "^mihomo-windows-amd64-v.*\.zip$") }
     "windows:arm64" { @("^mihomo-windows-arm64-v.*\.zip$", "^mihomo-windows-arm64-.*\.zip$") }
@@ -162,6 +227,7 @@ if (-not $miAsset) {
 $miArchive = Join-Path $TempDir $miAsset.name
 Write-Host "Downloading $($miAsset.name)..."
 Invoke-WebRequest -Uri $miAsset.browser_download_url -OutFile $miArchive
+Verify-ReleaseAssetSha256 -Release $mihomoRelease -AssetName $miAsset.name -ArchivePath $miArchive
 $miDest = Join-Path $TargetDir (Get-OutputBinaryName "mihomo")
 if ($miAsset.name.EndsWith(".zip")) {
     $miExtract = Join-Path $TempDir "mi_extract"
@@ -188,7 +254,8 @@ if (($Platform -eq "windows") -and ($Arch -eq "amd64")) {
 # 3. Xray-core (bundled on Android for W^X + REALITY/XHTTP; on-demand on desktop lite)
 if ($includeXray) {
 Write-Host "[3/3] Processing Xray-core..." -ForegroundColor Yellow
-$xrayRelease = Get-LatestGitHubRelease -Repo "XTLS/Xray-core"
+$xrPin = if ($lockData["xray"] -and $lockData["xray"].version) { [string]$lockData["xray"].version } else { $null }
+$xrayRelease = Get-GitHubRelease -Repo "XTLS/Xray-core" -Tag $xrPin
 $xrExact = switch ("$Platform`:$Arch") {
     "windows:amd64" { "Xray-windows-64.zip" }
     "windows:arm64" { "Xray-windows-arm64-v8a.zip" }
@@ -211,6 +278,7 @@ if (-not $xrAsset) {
     $xrArchive = Join-Path $TempDir $xrAsset.name
     Write-Host "Downloading $($xrAsset.name)..."
     Invoke-WebRequest -Uri $xrAsset.browser_download_url -OutFile $xrArchive
+    Verify-ReleaseAssetSha256 -Release $xrayRelease -AssetName $xrAsset.name -ArchivePath $xrArchive
     $xrExtract = Join-Path $TempDir "xr_extract"
     New-Item -ItemType Directory -Path $xrExtract -Force | Out-Null
     Expand-Archive -Path $xrArchive -DestinationPath $xrExtract -Force
@@ -253,9 +321,9 @@ if ($Platform -eq "windows") {
 }
 
 if (($Platform -eq "windows") -and ($Arch -eq "amd64")) {
-    $lockJson = $lockData | ConvertTo-Json -Depth 4
-    Set-Content -Path $LockFile -Value $lockJson -Encoding UTF8
-    Write-Host "Updated cores lockfile at $LockFile" -ForegroundColor Cyan
+    $lockJson = ($lockData | ConvertTo-Json -Depth 4) -replace "`r`n", "`n"
+    [System.IO.File]::WriteAllText($LockFile, ($lockJson + "`n"), [System.Text.UTF8Encoding]::new($false))
+    Write-Host "Updated cores lockfile (UTF-8 without BOM) at $LockFile" -ForegroundColor Cyan
 }
 
 Remove-Item -Path $TempDir -Recurse -Force -ErrorAction SilentlyContinue

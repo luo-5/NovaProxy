@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Cross-platform core fetcher for NovaProxy (Linux, macOS, Android)
-# Usage: ./scripts/fetch-cores.sh [--platform linux|macos|android] [--arch amd64|arm64|arm] [--target-dir <dir>]
+# Usage: ./scripts/fetch-cores.sh [--platform linux|macos|android] [--arch amd64|arm64|arm] [--target-dir <dir>] [--core-mode lite|full] [--lock-file <path>]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -26,6 +26,7 @@ esac
 
 TARGET_DIR=""
 CORE_MODE="lite"
+LOCK_FILE="${PROJECT_ROOT}/cores.lock.json"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -33,6 +34,7 @@ while [[ $# -gt 0 ]]; do
     --arch) ARCH="$2"; shift 2 ;;
     --target-dir) TARGET_DIR="$2"; shift 2 ;;
     --core-mode) CORE_MODE="$2"; shift 2 ;;
+    --lock-file) LOCK_FILE="$2"; shift 2 ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -54,10 +56,31 @@ mkdir -p "${TARGET_DIR}"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
+read_pinned_version() {
+  local core_key="$1"
+  if [[ -f "${LOCK_FILE}" ]]; then
+    python3 - "${LOCK_FILE}" "${core_key}" <<'PYEOF'
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8-sig") as f:
+        data = json.load(f)
+    ver = (data.get(sys.argv[2]) or {}).get("version", "").strip()
+    if ver:
+        print(ver)
+except Exception:
+    pass
+PYEOF
+  fi
+}
+
 fetch_release_json() {
   local repo="$1"
   local out_file="$2"
+  local pinned_tag="${3:-}"
   local url="https://api.github.com/repos/${repo}/releases/latest"
+  if [[ -n "${pinned_tag}" ]]; then
+    url="https://api.github.com/repos/${repo}/releases/tags/${pinned_tag}"
+  fi
   if [[ -n "${GITHUB_TOKEN:-}" ]]; then
     curl -fsSL -H "User-Agent: NovaProxy-CoreFetcher" -H "Authorization: Bearer ${GITHUB_TOKEN}" -o "${out_file}" "${url}"
   else
@@ -65,7 +88,7 @@ fetch_release_json() {
   fi
 }
 
-pick_asset_url() {
+pick_asset_info() {
   local json_file="$1"
   shift
   python3 - "$json_file" "$@" <<'PYEOF'
@@ -77,10 +100,126 @@ assets = data.get("assets", [])
 for pat in patterns:
     rx = re.compile(pat)
     for asset in assets:
-        if rx.match(asset.get("name", "")):
+        name = asset.get("name", "")
+        if rx.match(name):
+            print(name)
             print(asset["browser_download_url"])
             sys.exit(0)
 sys.exit(1)
+PYEOF
+}
+
+pick_checksum_url() {
+  local json_file="$1"
+  local target_name="$2"
+  python3 - "$json_file" "$target_name" <<'PYEOF'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    data = json.load(f)
+target_lower = sys.argv[2].lower()
+assets = data.get("assets", [])
+excluded = (".sig", ".asc", ".minisig", ".pem", ".pub", ".sbom", ".json", ".zst", ".gz", ".zip", ".exe", ".deb", ".rpm")
+for suffix in (".dgst", ".sha256", ".sha256sum", ".sha256.txt"):
+    exact = target_lower + suffix
+    for a in assets:
+        if a.get("name", "").lower() == exact:
+            print(a["browser_download_url"])
+            sys.exit(0)
+for a in assets:
+    lower = a.get("name", "").lower()
+    if any(lower.endswith(e) for e in excluded):
+        continue
+    if lower in ("checksums.txt", "checksums", "sha256sums", "sha256sums.txt", "sha256sum.txt", "sha256.txt") or (
+        ("sha256" in lower or "checksum" in lower)
+        and not any(tok in lower for tok in (".tar.", ".zip", ".gz", ".deb", ".rpm", "amd64", "arm64", "386", "windows", "linux", "darwin"))
+    ):
+        print(a["browser_download_url"])
+        sys.exit(0)
+sys.exit(1)
+PYEOF
+}
+
+verify_archive_sha256() {
+  local json_file="$1"
+  local asset_name="$2"
+  local archive_path="$3"
+  local cs_url=""
+  local expected_override=""
+  if cs_url="$(pick_checksum_url "${json_file}" "${asset_name}")"; then
+    local cs_file="${TMP_DIR}/${asset_name}.checksum.txt"
+    download_file "${cs_url}" "${cs_file}"
+    python3 - "${cs_file}" "${asset_name}" "${archive_path}" <<'PYEOF'
+import hashlib, sys
+cs_file, asset_name, archive_path = sys.argv[1:4]
+target = asset_name.strip().lower()
+expected = None
+with open(cs_file, "r", encoding="utf-8", errors="replace") as f:
+    for raw in f:
+        line = raw.strip()
+        if not line:
+            continue
+        if "=" in line:
+            lhs, rhs = line.split("=", 1)
+            if lhs.strip().upper() in ("SHA2-256", "SHA256"):
+                cand = rhs.strip()
+                if len(cand) == 64 and all(c in "0123456789abcdefABCDEF" for c in cand):
+                    expected = cand.upper()
+                    break
+        parts = line.split()
+        if len(parts) >= 2:
+            h, fname = parts[0], parts[1].lstrip("*").lower()
+            if len(h) == 64 and all(c in "0123456789abcdefABCDEF" for c in h) and (fname == target or fname.endswith("/" + target)):
+                expected = h.upper()
+                break
+if not expected:
+    print(f"ERROR: No matching SHA-256 entry for {asset_name} in checksum asset", file=sys.stderr)
+    sys.exit(1)
+digest = hashlib.sha256()
+with open(archive_path, "rb") as f:
+    for chunk in iter(lambda: f.read(65536), b""):
+        digest.update(chunk)
+actual = digest.hexdigest().upper()
+if actual != expected:
+    print(f"ERROR: SHA-256 mismatch for {asset_name}: expected {expected}, got {actual}", file=sys.stderr)
+    sys.exit(1)
+print(f"  -> Verified SHA-256 ({asset_name}): {actual}")
+PYEOF
+    return
+  fi
+
+  # Fallback: use GitHub Releases API immutable asset digest ("sha256:<64 hex>")
+  expected_override="$(python3 - "${json_file}" "${asset_name}" <<'PYEOF'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    data = json.load(f)
+target = sys.argv[2].strip().lower()
+for a in data.get("assets", []):
+    if a.get("name", "").strip().lower() == target:
+        d = (a.get("digest") or "").strip()
+        if d.lower().startswith("sha256:"):
+            h = d.split(":", 1)[1].strip()
+            if len(h) == 64 and all(c in "0123456789abcdefABCDEF" for c in h):
+                print(h.upper())
+                sys.exit(0)
+sys.exit(1)
+PYEOF
+)" || {
+    echo "ERROR: Official SHA-256 checksum asset and API digest missing for ${asset_name} (fail-closed)" >&2
+    exit 1
+  }
+
+  python3 - "${expected_override}" "${asset_name}" "${archive_path}" <<'PYEOF'
+import hashlib, sys
+expected, asset_name, archive_path = sys.argv[1:4]
+digest = hashlib.sha256()
+with open(archive_path, "rb") as f:
+    for chunk in iter(lambda: f.read(65536), b""):
+        digest.update(chunk)
+actual = digest.hexdigest().upper()
+if actual != expected:
+    print(f"ERROR: SHA-256 mismatch (API digest) for {asset_name}: expected {expected}, got {actual}", file=sys.stderr)
+    sys.exit(1)
+print(f"  -> Verified SHA-256 via GitHub API digest ({asset_name}): {actual}")
 PYEOF
 }
 
@@ -118,11 +257,15 @@ case "${PLATFORM}:${ARCH}" in
   *) echo "Unsupported sing-box target ${PLATFORM}:${ARCH}" >&2; exit 1 ;;
 esac
 
+SB_PIN="$(read_pinned_version "sing-box")"
 SB_JSON_FILE="${TMP_DIR}/singbox_release.json"
-fetch_release_json "SagerNet/sing-box" "${SB_JSON_FILE}"
-SB_URL="$(pick_asset_url "${SB_JSON_FILE}" "${SB_PAT}")"
+fetch_release_json "SagerNet/sing-box" "${SB_JSON_FILE}" "${SB_PIN}"
+SB_RAW="$(pick_asset_info "${SB_JSON_FILE}" "${SB_PAT}")"
+SB_NAME="$(printf '%s\n' "${SB_RAW}" | sed -n '1p')"
+SB_URL="$(printf '%s\n' "${SB_RAW}" | sed -n '2p')"
 echo "[1/3] Downloading sing-box: ${SB_URL}"
 download_file "${SB_URL}" "${TMP_DIR}/singbox.tar.gz"
+verify_archive_sha256 "${SB_JSON_FILE}" "${SB_NAME}" "${TMP_DIR}/singbox.tar.gz"
 mkdir -p "${TMP_DIR}/sb_ext"
 tar -xzf "${TMP_DIR}/singbox.tar.gz" -C "${TMP_DIR}/sb_ext"
 SB_BIN="$(find "${TMP_DIR}/sb_ext" -type f -name 'sing-box' | head -n1)"
@@ -143,11 +286,15 @@ case "${PLATFORM}:${ARCH}" in
   *) echo "Unsupported mihomo target ${PLATFORM}:${ARCH}" >&2; exit 1 ;;
 esac
 
+MI_PIN="$(read_pinned_version "mihomo")"
 MI_JSON_FILE="${TMP_DIR}/mihomo_release.json"
-fetch_release_json "MetaCubeX/mihomo" "${MI_JSON_FILE}"
-MI_URL="$(pick_asset_url "${MI_JSON_FILE}" "${MI_PATS[@]}")"
+fetch_release_json "MetaCubeX/mihomo" "${MI_JSON_FILE}" "${MI_PIN}"
+MI_RAW="$(pick_asset_info "${MI_JSON_FILE}" "${MI_PATS[@]}")"
+MI_NAME="$(printf '%s\n' "${MI_RAW}" | sed -n '1p')"
+MI_URL="$(printf '%s\n' "${MI_RAW}" | sed -n '2p')"
 echo "[2/3] Downloading mihomo: ${MI_URL}"
 download_file "${MI_URL}" "${TMP_DIR}/mihomo.gz"
+verify_archive_sha256 "${MI_JSON_FILE}" "${MI_NAME}" "${TMP_DIR}/mihomo.gz"
 gzip -dc "${TMP_DIR}/mihomo.gz" > "${TARGET_DIR}/$(out_name mihomo)"
 chmod 755 "${TARGET_DIR}/$(out_name mihomo)"
 else
@@ -168,11 +315,15 @@ case "${PLATFORM}:${ARCH}" in
   *) echo "Unsupported xray target ${PLATFORM}:${ARCH}" >&2; exit 1 ;;
 esac
 
+XR_PIN="$(read_pinned_version "xray")"
 XR_JSON_FILE="${TMP_DIR}/xray_release.json"
-fetch_release_json "XTLS/Xray-core" "${XR_JSON_FILE}"
-if XR_URL="$(pick_asset_url "${XR_JSON_FILE}" "${XR_PAT}")"; then
+fetch_release_json "XTLS/Xray-core" "${XR_JSON_FILE}" "${XR_PIN}"
+if XR_RAW="$(pick_asset_info "${XR_JSON_FILE}" "${XR_PAT}")"; then
+  XR_NAME="$(printf '%s\n' "${XR_RAW}" | sed -n '1p')"
+  XR_URL="$(printf '%s\n' "${XR_RAW}" | sed -n '2p')"
   echo "[3/3] Downloading Xray-core: ${XR_URL}"
   download_file "${XR_URL}" "${TMP_DIR}/xray.zip"
+  verify_archive_sha256 "${XR_JSON_FILE}" "${XR_NAME}" "${TMP_DIR}/xray.zip"
   mkdir -p "${TMP_DIR}/xr_ext"
   unzip -qo "${TMP_DIR}/xray.zip" -d "${TMP_DIR}/xr_ext"
   XR_BIN="$(find "${TMP_DIR}/xr_ext" -type f -name 'xray' | head -n1)"

@@ -12,8 +12,8 @@ pub use connections::{close_clash_connection, fetch_clash_connections};
 pub use health::{FailoverEvent, HealthAlertEvent, HealthCheckResult, HealthError, HealthMonitor};
 pub use latency::{
     tcp_ping, test_nodes_batch, test_nodes_batch_with_dns, test_single_node_latency,
-    test_single_node_latency_with_dns, LatencyTestMode, DEFAULT_LATENCY_TEST_URL,
-    DEFAULT_TCP_TIMEOUT_MS, DEFAULT_URL_TIMEOUT_MS,
+    test_single_node_latency_with_dns, test_single_node_latency_with_dns_and_mihomo_name,
+    LatencyTestMode, DEFAULT_LATENCY_TEST_URL, DEFAULT_TCP_TIMEOUT_MS, DEFAULT_URL_TIMEOUT_MS,
 };
 pub use logs::{
     compute_log_dir_bytes, current_max_log_file_bytes, current_max_rotated_archives,

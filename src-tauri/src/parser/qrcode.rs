@@ -52,9 +52,24 @@ pub fn encode_qr_png_bytes(content: &str) -> ParseResult<Vec<u8>> {
 
 /// Decodes all QR code payloads found in an image byte buffer (PNG, JPEG, BMP, WebP)
 pub fn decode_qr_from_image_bytes(image_bytes: &[u8]) -> ParseResult<Vec<String>> {
+    const MAX_QR_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+    if image_bytes.len() > MAX_QR_IMAGE_BYTES {
+        return Err(ParseError::QrCode(
+            "QR image exceeds maximum allowed size of 8 MiB".to_string(),
+        ));
+    }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        let img = image::load_from_memory(image_bytes)
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(image_bytes))
+            .with_guessed_format()
+            .map_err(|e| ParseError::QrCode(format!("failed to detect image format: {e}")))?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(4096);
+        limits.max_image_height = Some(4096);
+        limits.max_alloc = Some(64 * 1024 * 1024);
+        reader.limits(limits);
+        let img = reader
+            .decode()
             .map_err(|e| ParseError::QrCode(format!("failed to load image: {e}")))?;
         let gray = img.to_luma8();
         decode_qr_from_gray_image(gray)

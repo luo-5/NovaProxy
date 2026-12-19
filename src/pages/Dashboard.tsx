@@ -134,16 +134,18 @@ export const Dashboard: React.FC = () => {
         const loadedSettings =
           settingsRes.status === "fulfilled" ? settingsRes.value : null;
         if (loadedSettings) {
-          if (platformInfo?.os === "android" && (!loadedSettings.tun_mode || loadedSettings.system_proxy)) {
-            const normalized = { ...loadedSettings, tun_mode: true, system_proxy: false };
+          if (platformInfo?.os === "android" && loadedSettings.system_proxy) {
+            // NP-P1-03: Respect user's Android tun_mode toggle (allow local-port-only mode);
+            // only clear desktop system_proxy flag on Android.
+            const normalized = { ...loadedSettings, system_proxy: false };
             setAppSettings(normalized);
-            setTunMode(true);
+            setTunMode(normalized.tun_mode);
             setSystemProxy(false);
             setRoutingMode(normalized.routing_mode);
-            void patchSettings({ tun_mode: true, system_proxy: false }).catch(() => {});
+            void patchSettings({ system_proxy: false }).catch(() => {});
           } else {
             setAppSettings(loadedSettings);
-            setTunMode(platformInfo?.os === "android" ? true : loadedSettings.tun_mode);
+            setTunMode(loadedSettings.tun_mode);
             setRoutingMode(loadedSettings.routing_mode);
           }
         }
@@ -200,11 +202,17 @@ export const Dashboard: React.FC = () => {
       })
       .catch(() => {});
 
-    checkAppUpdate()
-      .then((res) => {
-        if (active) setAppUpdateInfo(res);
-      })
-      .catch(() => {});
+    // NP-P2-02: Cache app update checks for 30 minutes per session so tab switches don't spam GitHub API
+    const LAST_CHECK_KEY = "novaproxy_last_app_update_check_ms";
+    const lastCheckMs = Number(sessionStorage.getItem(LAST_CHECK_KEY) || "0");
+    if (!Number.isFinite(lastCheckMs) || Date.now() - lastCheckMs > 30 * 60 * 1000) {
+      sessionStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
+      checkAppUpdate()
+        .then((res) => {
+          if (active) setAppUpdateInfo(res);
+        })
+        .catch(() => {});
+    }
 
     // Listen for core status transitions (including background failover or tray actions)
     let unlisten: (() => void) | undefined;
@@ -979,7 +987,7 @@ export const Dashboard: React.FC = () => {
 
         {/* 2. Unified Traffic Interception Mode (Desktop only; Android defaults directly to VPN mode) */}
         {!isAndroid && (
-          <div className="bg-card border border-border rounded-2xl p-5 shadow-sm space-y-3">
+          <div className="bg-card border border-border rounded-2xl p-3.5 md:p-5 shadow-sm space-y-2.5 md:space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Network className="w-4 h-4 text-primary" />
@@ -997,11 +1005,11 @@ export const Dashboard: React.FC = () => {
               )}
             </div>
 
-            <div className="grid grid-cols-3 gap-1.5 p-1 bg-secondary/50 rounded-xl border border-border/50">
+            <div className="grid grid-cols-3 gap-1 sm:gap-1.5 p-1 bg-secondary/50 rounded-xl border border-border/50">
               <button
                 type="button"
                 onClick={() => void handleTrafficModeChange("direct")}
-                className={`py-1.5 px-2 text-xs font-medium rounded-lg transition-all truncate ${
+                className={`py-1.5 px-1 sm:px-2 text-[11px] sm:text-xs font-medium rounded-lg transition-all truncate min-w-0 ${
                   currentTrafficMode === "direct"
                     ? "bg-primary text-primary-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
@@ -1013,26 +1021,26 @@ export const Dashboard: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void handleTrafficModeChange("sysproxy")}
-                className={`py-1.5 px-2 text-xs font-medium rounded-lg transition-all flex items-center justify-center gap-1 truncate ${
+                className={`py-1.5 px-1 sm:px-2 text-[11px] sm:text-xs font-medium rounded-lg transition-all flex items-center justify-center gap-1 truncate min-w-0 ${
                   currentTrafficMode === "sysproxy"
                     ? "bg-primary text-primary-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <Zap className="w-3 h-3 shrink-0" />
+                <Zap className="w-3 h-3 shrink-0 hidden sm:inline" />
                 <span className="truncate">{t("dashboard.systemProxy")}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => void handleTrafficModeChange("tun")}
-                className={`py-1.5 px-2 text-xs font-medium rounded-lg transition-all flex items-center justify-center gap-1 truncate ${
+                className={`py-1.5 px-1 sm:px-2 text-[11px] sm:text-xs font-medium rounded-lg transition-all flex items-center justify-center gap-1 truncate min-w-0 ${
                   currentTrafficMode === "tun"
                     ? "bg-primary text-primary-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <Shield className="w-3 h-3 shrink-0" />
+                <Shield className="w-3 h-3 shrink-0 hidden sm:inline" />
                 <span className="truncate">{t("dashboard.tunVirtualNic")}</span>
               </button>
             </div>

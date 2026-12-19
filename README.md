@@ -5,7 +5,7 @@
 **Next-Generation Cross-Platform Multi-Core VPN & Proxy Orchestrator**  
 下一代全平台多内核 VPN / 代理客户端（Windows · macOS · Linux · Android）
 
-[![Version](https://img.shields.io/badge/Version-v0.0.11-emerald.svg)](releases)
+[![Version](https://img.shields.io/badge/Version-v0.0.12-emerald.svg)](releases)
 [![Rust](https://img.shields.io/badge/Rust-1.80+-orange.svg?logo=rust)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2.1-24C8D8.svg?logo=tauri)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-18-61DAFB.svg?logo=react)](https://react.dev/)
@@ -32,7 +32,7 @@
   - **Windows (`x64` & `ARM64`)**: Registry + WinINet (`InternetSetOptionW`) system proxy with baseline recovery, Job Object child tracking (`KILL_ON_JOB_CLOSE`), Wintun TUN, `NotifyAddrChange` listener, UAC elevation, NSIS installer, and portable ZIP.
   - **macOS (`arm64` & `x64`)**: `networksetup` system proxy, LaunchAgents autostart, `osascript` admin prompts, `utun` support, and Apple Silicon + Intel `.dmg` / `.app.tar.gz` bundles.
   - **Linux Multi-Distro (`x64` & `arm64`)**: Official packages cover **Ubuntu / Debian** (`.deb`), **Fedora / RHEL 10+ / Rocky Linux 10+** (`.rpm` on `x86_64` & `aarch64`), universal self-contained **`.AppImage`** (compatible with **Rocky Linux 9 / RHEL 9**), and portable `.tar.gz`; GNOME/KDE (`gsettings` / `kwriteconfig`) + systemd `environment.d` proxy sync, `pkexec setcap` passwordless `CAP_NET_ADMIN` TUN capability granting, XDG autostart & `.desktop` deep links, `spectacle`/Wayland QR capture, and Wayland/NVIDIA `WEBKIT_DISABLE_DMABUF_RENDERER=1` stability guard.
-  - **Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`)**: Native `NovaProxyVpnService` (`specialUse` FGS) + `hev-socks5-tunnel` JNI forwarding, W^X-compliant `nativeLibraryDir` core loading, and responsive mobile bottom navigation.
+  - **Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`)**: Native `NovaProxyVpnService` (`specialUse` FGS) + `hev-socks5-tunnel` JNI forwarding, W^X-compliant `nativeLibraryDir` core loading, and responsive mobile top bar + slide-out navigation drawer.
 - **23 Open-Source Proxy & VPN Protocols + Advanced Extensions**:
   - **Mainstream & Classic**: VLESS (XTLS / Reality / Vision / PQ Encryption), VMess, Trojan (incl. `trojan-go://`), Shadowsocks (incl. SS2022 & obfs/v2ray-plugin), ShadowsocksR, SOCKS5, HTTP / HTTPS
   - **Modern QUIC / WireGuard & Anti-Censorship**: Hysteria, Hysteria 2 (port hopping + Xray `udphop`), TUIC v5, WireGuard, **AmneziaWG** (`Jc`/`Jmin`/`Jmax`/`S1`/`S2`/`H1`–`H4` obfuscation), **MASQUE** (HTTP/3 proxy), **TrustTunnel**, **Sudoku**
@@ -107,7 +107,7 @@ flowchart TD
   - **Windows（`x64` & `ARM64`）**：注册表 + WinINet 广播与基线还原、Job Object 进程托管、Wintun TUN、`NotifyAddrChange` 监听与 UAC 提权，提供 NSIS 安装包与便携 ZIP。
   - **macOS（`arm64` & `x64`）**：`networksetup` 系统代理、LaunchAgents 自启、`osascript` 提权、`utun` 支持，同步分发 Apple Silicon 与 Intel `.dmg`。
   - **Linux 多发行版（`x64` & `arm64`）**：官方打包覆盖 **Ubuntu / Debian**（`.deb`）、**Fedora / RHEL 10+ / Rocky Linux 10+**（`x86_64` & `aarch64` `.rpm`）、自包含通用 **`.AppImage`**（免依赖兼容 **Rocky Linux 9 / RHEL 9**）与便携 `.tar.gz`；兼容 GNOME / KDE 系统代理与 `~/.config/environment.d` 环境变量同步，支持 `pkexec setcap` 一键授予 `CAP_NET_ADMIN` 免密码启用 TUN，Wayland/NVIDIA 下自动防护 DMABUF 白屏。
-  - **Android（`arm64-v8a` / `armeabi-v7a` / `x86_64`）**：原生 `NovaProxyVpnService`（`specialUse` 前台服务）+ `hev-socks5-tunnel` JNI 隧道转发、W^X 合规 `nativeLibraryDir` 内核加载与移动端响应式底栏。
+  - **Android（`arm64-v8a` / `armeabi-v7a` / `x86_64`）**：原生 `NovaProxyVpnService`（`specialUse` 前台服务）+ `hev-socks5-tunnel` JNI 隧道转发、W^X 合规 `nativeLibraryDir` 内核加载与移动端紧凑顶栏 + 侧滑抽屉导航。
 - **23 种主流与前沿开源协议全覆盖**：
   - 经典与通用：VMess, VLESS (Reality / Vision / PQ 加密), Trojan (`trojan-go://`), Shadowsocks, ShadowsocksR, SOCKS5, HTTP
   - QUIC / 混淆 WG 与新一代传输：Hysteria, Hysteria 2 (端口跳跃 + Xray `udphop`), TUIC v5, WireGuard, **AmneziaWG**, **MASQUE**, **TrustTunnel**, **Sudoku**
@@ -151,7 +151,7 @@ pnpm install
 ```
 
 ### 2. 下载与校验内核二进制 (sing-box, mihomo, Xray)
-仓库不提交预编译内核二进制，请先运行内置脚本拉取官方 Release 并校验：
+仓库不提交预编译内核二进制，内置脚本按 `src-tauri/resources/cores.lock.json` 锁定版本拉取官方 Release 并执行 SHA-256 校验（Fail-Closed）：
 ```powershell
 # Windows PowerShell:
 ./scripts/fetch-cores.ps1
@@ -185,7 +185,7 @@ cargo test -- --test-threads=4
 
 ### 5. 打包桌面端与 Android APK
 ```powershell
-# Windows 构建 NSIS 安装包 (产物: src-tauri/target/release/bundle/nsis/NovaProxy_0.0.11_x64-setup.exe)
+# Windows 构建 NSIS 安装包 (产物: src-tauri/target/release/bundle/nsis/NovaProxy_0.0.12_x64-setup.exe)
 pnpm tauri build --bundles nsis
 
 # Android 构建通用 APK (arm64-v8a + x86_64)

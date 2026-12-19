@@ -17,6 +17,7 @@ import {
 } from "../lib/ipc";
 import { formatBytes } from "../lib/utils";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
+import { ConfirmSheet } from "../components/MobileSheet";
 import { usePageVisibility } from "../hooks/usePageVisibility";
 
 function formatConnDuration(startIso?: string): string {
@@ -35,14 +36,16 @@ function formatConnDuration(startIso?: string): string {
 
 export const Connections: React.FC = () => {
   const { t } = useTranslation();
-  const { isConnected } = useAppStore();
+  const { isConnected, coreStatus } = useAppStore();
   const isPageVisible = usePageVisibility();
+  const isStandaloneXray = isConnected && coreStatus?.active_core === "xray";
 
   const [connections, setConnections] = useState<ConnectionItem[]>([]);
   const [downloadTotal, setDownloadTotal] = useState<number>(0);
   const [uploadTotal, setUploadTotal] = useState<number>(0);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [selectedNetwork, setSelectedNetwork] = useState<string>("all");
+  const [confirmCloseAllOpen, setConfirmCloseAllOpen] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -157,7 +160,7 @@ export const Connections: React.FC = () => {
         <button
           type="button"
           disabled={!isConnected || connections.length === 0}
-          onClick={handleCloseAll}
+          onClick={() => setConfirmCloseAllOpen(true)}
           aria-label={t("connections.closeAll")}
           className="icon-hit-expand inline-flex items-center gap-1 px-2.5 h-8 rounded-lg bg-destructive/15 text-destructive text-xs font-medium hover:bg-destructive/25 transition-colors disabled:bg-secondary/60 disabled:text-muted-foreground/60"
         >
@@ -168,7 +171,11 @@ export const Connections: React.FC = () => {
 
       {/* Toast Notification */}
       {toastMsg && (
-        <div className="fixed bottom-20 md:bottom-6 right-4 md:right-6 z-50 px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium animate-in fade-in slide-in-from-bottom-2">
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 md:bottom-6 right-4 md:right-6 z-50 px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium animate-in fade-in slide-in-from-bottom-2"
+        >
           {toastMsg}
         </div>
       )}
@@ -195,7 +202,7 @@ export const Connections: React.FC = () => {
           <button
             type="button"
             disabled={!isConnected || connections.length === 0}
-            onClick={handleCloseAll}
+            onClick={() => setConfirmCloseAllOpen(true)}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-destructive/10 text-destructive text-xs font-medium rounded-xl hover:bg-destructive/20 transition-colors disabled:opacity-50"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -245,7 +252,7 @@ export const Connections: React.FC = () => {
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            All ({connections.length})
+            {t("common.all")} ({connections.length})
           </button>
           <button
             type="button"
@@ -279,6 +286,14 @@ export const Connections: React.FC = () => {
           <p className="text-sm font-medium text-foreground">{t("connections.notConnectedTitle")}</p>
           <p className="text-xs text-muted-foreground/80 mt-1">
             {t("connections.notConnectedDesc")}
+          </p>
+        </div>
+      ) : isStandaloneXray ? (
+        <div className="bg-card border border-border rounded-2xl p-8 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
+          <Radio className="w-10 h-10 md:w-12 md:h-12 stroke-[1.5] mb-3 text-amber-500/80" />
+          <p className="text-sm font-medium text-foreground">{t("connections.xrayUnsupportedTitle")}</p>
+          <p className="text-xs text-muted-foreground/80 mt-1 max-w-md">
+            {t("connections.xrayUnsupportedDesc")}
           </p>
         </div>
       ) : filtered.length === 0 ? (
@@ -407,6 +422,7 @@ export const Connections: React.FC = () => {
                             type="button"
                             onClick={() => handleCloseOne(c.id)}
                             title={t("connections.closeConn")}
+                            aria-label={t("connections.closeConn")}
                             className="p-1 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
                           >
                             <X className="w-3.5 h-3.5" />
@@ -421,6 +437,19 @@ export const Connections: React.FC = () => {
           </div>
         </>
       )}
+
+      <ConfirmSheet
+        isOpen={confirmCloseAllOpen}
+        title={t("connections.closeAllTitle")}
+        description={t("connections.closeAllConfirm", { count: connections.length })}
+        confirmLabel={t("connections.closeAll")}
+        destructive
+        onConfirm={() => {
+          setConfirmCloseAllOpen(false);
+          void handleCloseAll();
+        }}
+        onCancel={() => setConfirmCloseAllOpen(false)}
+      />
     </div>
   );
 };

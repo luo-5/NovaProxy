@@ -30,7 +30,7 @@ export const Sidebar: React.FC = () => {
     theme,
     setTheme,
   } = useAppStore();
-  const [appVersion, setAppVersion] = useState<string>("0.0.11");
+  const [appVersion, setAppVersion] = useState<string>("0.0.12");
   const [drawerExpanded, setDrawerExpanded] = useState<boolean>(false);
 
   const drawerRef = useRef<HTMLDialogElement | null>(null);
@@ -233,6 +233,8 @@ export const Sidebar: React.FC = () => {
               return (
                 <button
                   key={item.id}
+                  type="button"
+                  aria-current={active ? "page" : undefined}
                   onClick={() => setCurrentTab(item.id)}
                   className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition-all ${
                     active
@@ -278,7 +280,7 @@ export const Sidebar: React.FC = () => {
           <button
             type="button"
             onClick={openDrawer}
-            aria-label="Open navigation menu"
+            aria-label={t("nav.openMenu")}
             aria-expanded={drawerExpanded}
             aria-controls="nova-mobile-drawer"
             className="icon-hit-expand flex items-center justify-center w-9 h-9 -ml-1 rounded-xl text-foreground hover:bg-secondary/70 active:scale-95 transition-all shrink-0"
@@ -402,6 +404,7 @@ export const Sidebar: React.FC = () => {
                     <button
                       key={item.id}
                       type="button"
+                      aria-current={active ? "page" : undefined}
                       onClick={() => {
                         setCurrentTab(item.id);
                         closeDrawer();

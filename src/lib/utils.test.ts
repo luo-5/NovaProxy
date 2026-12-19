@@ -87,6 +87,8 @@ describe("Frontend Utility Functions", () => {
     expect(formatRelativeTime(nowSec - 120)).toBe("2m ago");
     expect(formatRelativeTime(nowSec - 7200)).toBe("2h ago");
     expect(formatRelativeTime(nowSec - 172800)).toBe("2d ago");
+    // Future timestamps should not misleadingly report "Just now"
+    expect(formatRelativeTime(nowSec + 86400)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
   it("merges tailwind classnames with clsx and twMerge", () => {

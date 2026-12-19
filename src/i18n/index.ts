@@ -15,4 +15,12 @@ i18n.use(initReactI18next).init({
   },
 });
 
+const syncDocumentLang = (lang?: string) => {
+  if (typeof document !== "undefined" && lang) {
+    document.documentElement.lang = lang;
+  }
+};
+syncDocumentLang(i18n.language);
+i18n.on("languageChanged", syncDocumentLang);
+
 export default i18n;

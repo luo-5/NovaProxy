@@ -276,6 +276,7 @@ pub fn set_autostart(enabled: bool) -> Result<bool, SystemError> {
                 std::fs::create_dir_all(parent)?;
             }
             let current_exe = std::env::current_exe()?;
+            let escaped_exe = escape_xdg_exec_arg(&current_exe.to_string_lossy());
             let desktop = format!(
                 "[Desktop Entry]\n\
                  Type=Application\n\
@@ -286,8 +287,7 @@ pub fn set_autostart(enabled: bool) -> Result<bool, SystemError> {
                  Terminal=false\n\
                  StartupNotify=false\n\
                  X-GNOME-Autostart-enabled=true\n",
-                LINUX_AUTOSTART_NAME,
-                current_exe.to_string_lossy()
+                LINUX_AUTOSTART_NAME, escaped_exe
             );
             std::fs::write(&entry_path, desktop)?;
         } else if entry_path.exists() {
@@ -316,9 +316,33 @@ pub fn set_autostart(enabled: bool) -> Result<bool, SystemError> {
     }
 }
 
+/// Escapes an executable path for a quoted XDG `.desktop` `Exec="..."` argument (NP-P2-01).
+#[allow(dead_code)]
+pub(crate) fn escape_xdg_exec_arg(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '$' => out.push_str("\\$"),
+            '`' => out.push_str("\\`"),
+            '%' => out.push_str("%%"),
+            '\r' | '\n' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_escape_xdg_exec_arg() {
+        let escaped = escape_xdg_exec_arg("/opt/my \"app\"/$HOME/%u`id`\\bin\n");
+        assert_eq!(escaped, "/opt/my \\\"app\\\"/\\$HOME/%%u\\`id\\`\\\\bin");
+    }
 
     #[test]
     fn test_autostart_toggle() {

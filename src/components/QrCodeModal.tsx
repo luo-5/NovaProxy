@@ -32,15 +32,20 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
       return;
     }
 
+    let cancelled = false;
     setLoading(true);
     Promise.all([
       encodeNodeQr(node).catch(() => ""),
       exportNodeLink(node).catch(() => ""),
     ]).then(([svg, link]) => {
+      if (cancelled) return;
       setSvgContent(svg);
       setShareLink(link);
       setLoading(false);
     });
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, node]);
 
   if (!node) return null;
@@ -72,9 +77,10 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
         {loading ? (
           <span className="text-xs text-zinc-400">{t("common.loading")}</span>
         ) : svgContent ? (
-          <div
-            className="w-48 h-48 [&>svg]:w-full [&>svg]:h-full"
-            dangerouslySetInnerHTML={{ __html: svgContent }}
+          <img
+            src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgContent)}`}
+            alt={node.name}
+            className="w-48 h-48 object-contain"
           />
         ) : (
           <span className="text-xs text-red-500">{t("common.error")}</span>

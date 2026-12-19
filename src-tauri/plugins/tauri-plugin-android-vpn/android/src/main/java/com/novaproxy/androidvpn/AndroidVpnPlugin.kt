@@ -92,11 +92,11 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
         NovaProxyVpnService.onVpnStateLost = { reason ->
             trigger("vpn-revoked", JSObject().put("reason", reason))
         }
-        // C-05: Capture cold-start deep-link intent so frontend can drain it reliably once mounted
+        // C-05: Capture cold-start deep-link intent so frontend drains it once via takePendingDeepLinks
+        // without double-firing alongside the warm `deep-link` event listener (NP-P1-06).
         val coldUrl = activity.intent?.dataString
         if (isSupportedDeepLink(coldUrl) && coldUrl != null) {
             enqueueDeepLink(coldUrl)
-            trigger("deep-link", JSObject().put("url", coldUrl))
         }
     }
 
@@ -139,9 +139,10 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                 return
             }
 
-            val latch = NovaProxyVpnService.prepareStartLatch()
+            val (requestId, latch) = NovaProxyVpnService.prepareStartLatch()
             val svcIntent = Intent(activity, NovaProxyVpnService::class.java).apply {
                 action = NovaProxyVpnService.ACTION_START
+                putExtra(NovaProxyVpnService.EXTRA_START_REQUEST_ID, requestId)
                 putExtra(NovaProxyVpnService.EXTRA_MIXED_PORT, args.mixedPort)
                 putExtra(NovaProxyVpnService.EXTRA_IPV6, args.ipv6)
                 putExtra(NovaProxyVpnService.EXTRA_MTU, args.mtu)
@@ -151,11 +152,11 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             }
 
             ContextCompat.startForegroundService(activity, svcIntent)
-            // C-04: Wait on a background thread for VpnService.Builder.establish() result
+            // C-04 + NP-P1-03: Wait for requestId-scoped VpnService.Builder.establish() result
             Thread({
                 try {
                     val completed = latch.await(5, TimeUnit.SECONDS)
-                    val err = NovaProxyVpnService.consumeStartError()
+                    val err = NovaProxyVpnService.consumeStartError(requestId)
                     if (err != null) {
                         invoke.reject(err)
                     } else if (!completed && !NovaProxyVpnService.isRunningFlag.get()) {
@@ -164,6 +165,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                         invoke.resolve(JSObject().put("started", true))
                     }
                 } catch (ex: Exception) {
+                    NovaProxyVpnService.consumeStartError(requestId)
                     invoke.reject("Interrupted while waiting for VpnService startup: ${ex.message}")
                 }
             }, "novaproxy-vpn-start-wait").start()
@@ -185,7 +187,12 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                     }
                     activity.stopService(svcIntent)
                 }
-                invoke.resolve(JSObject().put("stopped", true))
+                val isStillRunning = NovaProxyVpnService.isRunningFlag.get()
+                if (!stoppedDirect && isStillRunning) {
+                    invoke.reject("Timed out stopping Android VpnService tunnel")
+                } else {
+                    invoke.resolve(JSObject().put("stopped", true))
+                }
             } catch (ex: Exception) {
                 invoke.reject("Failed to stop VpnService: ${ex.message}")
             }
@@ -233,7 +240,12 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.reject("APK file path is required")
                 return
             }
-            val apkFile = File(rawPath)
+            val apkFile = File(rawPath).canonicalFile
+            val updatesDir = File(activity.cacheDir, "updates").canonicalFile
+            if (!apkFile.path.startsWith(updatesDir.path + File.separator)) {
+                invoke.reject("Refusing to install APK outside app updates cache directory")
+                return
+            }
             if (!apkFile.isFile || !apkFile.canRead()) {
                 invoke.reject("APK file not found or unreadable: $rawPath")
                 return
@@ -399,25 +411,46 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
 
         Thread({
             try {
+                if (activity.isFinishing || activity.isDestroyed) return@Thread
                 val decoded = decodeQrFromUri(imageUri)
+                if (activity.isFinishing || activity.isDestroyed) return@Thread
                 if (decoded.isNullOrEmpty()) {
                     invoke.reject("No valid QR code found in image")
                 } else {
                     invoke.resolve(JSObject().put("content", decoded).put("cancelled", false))
                 }
             } catch (ex: Exception) {
-                invoke.reject("Failed to decode QR image: ${ex.message}")
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    invoke.reject("Failed to decode QR image: ${ex.message}")
+                }
             }
         }, "novaproxy-qr-decode").start()
     }
 
     private fun decodeQrFromUri(uri: Uri): String? {
+        // NP-P1-03: Read single-use content InputStream once into a bounded byte buffer (max 12 MiB)
+        // so one-shot DocumentProviders never fail on a second openInputStream() call.
+        val maxImageBytes = 12 * 1024 * 1024
+        val rawBytes = activity.contentResolver.openInputStream(uri)?.use { stream ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = stream.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxImageBytes) {
+                    throw IllegalArgumentException("Selected image exceeds maximum allowed size of 12 MiB")
+                }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        } ?: throw IllegalArgumentException("Unable to open selected image stream")
+
         val boundsOpts = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
         }
-        activity.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, boundsOpts)
-        }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
         if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
             throw IllegalArgumentException("Unreadable or unsupported image format")
         }
@@ -432,9 +465,8 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val bitmap = activity.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
-        } ?: throw IllegalArgumentException("Failed to decode selected image")
+        val bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+            ?: throw IllegalArgumentException("Failed to decode selected image")
 
         try {
             val w = bitmap.width
@@ -476,7 +508,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
         super.onNewIntent(intent)
         val url = intent.dataString ?: return
         if (isSupportedDeepLink(url)) {
-            enqueueDeepLink(url)
+            // Deliver warm deep-link via live event; avoid queuing a duplicate copy.
             trigger("deep-link", JSObject().put("url", url))
         }
     }

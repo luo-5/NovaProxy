@@ -344,6 +344,12 @@ fn resolve_and_patch_mihomo_yaml_ports_with_reserved(
             }
         })
     } else {
+        // NP-P2-01: Still detect auxiliary port self-conflict against mixed_port even when auto_fallback is disabled.
+        if let Some((_, api_port)) = &detected_ctrl {
+            if used_ports.contains(api_port) {
+                return Err(ProcessError::PortInUse(*api_port));
+            }
+        }
         None
     };
 
@@ -447,6 +453,38 @@ pub fn patch_relay_outbound_port(
             serde_json::to_string_pretty(&val).unwrap_or_else(|_| config_raw.to_string())
         }
         CoreType::Mihomo => {
+            // NP-P1-05: Structured YAML rewrite of only the relay proxy's `port` field (no blind `replacen`).
+            if let Ok(mut doc) = serde_yaml::from_str::<serde_yaml::Value>(config_raw) {
+                let mut updated = false;
+                if let Some(proxies) = doc.get_mut("proxies").and_then(|v| v.as_sequence_mut()) {
+                    for proxy in proxies {
+                        let is_relay = proxy
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|n| n.contains("(Relay via ") || n.contains("relay-"));
+                        let port_matches = proxy
+                            .get("port")
+                            .and_then(|v| v.as_u64())
+                            .is_some_and(|p| p == u64::from(old_port));
+                        if is_relay && port_matches {
+                            if let Some(map) = proxy.as_mapping_mut() {
+                                map.insert(
+                                    serde_yaml::Value::String("port".to_string()),
+                                    serde_yaml::Value::Number(serde_yaml::Number::from(new_port)),
+                                );
+                                updated = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if updated {
+                    if let Ok(serialized) = serde_yaml::to_string(&doc) {
+                        return serialized;
+                    }
+                }
+            }
+            // Fallback line-scoped replacement ONLY inside relay block (never global blind replace).
             let old_line = format!("    port: {old_port}");
             let new_line = format!("    port: {new_port}");
             let mut in_relay_block = false;
@@ -473,7 +511,7 @@ pub fn patch_relay_outbound_port(
                 }
                 joined
             } else {
-                config_raw.replacen(&old_line, &new_line, 1)
+                config_raw.to_string()
             }
         }
         CoreType::Xray => config_raw.to_string(),
@@ -527,6 +565,7 @@ pub async fn check_core_config(
     ensure_executable(binary_path);
 
     let mut cmd = Command::new(binary_path);
+    cmd.kill_on_drop(true);
     configure_command_no_window(&mut cmd);
     cmd.current_dir(work_dir);
 
@@ -622,6 +661,7 @@ pub fn build_core_run_command_with_role(
 ) -> Command {
     ensure_executable(binary_path);
     let mut cmd = Command::new(binary_path);
+    cmd.kill_on_drop(true);
     configure_command_no_window(&mut cmd);
     apply_go_runtime_memory_limits(&mut cmd, is_upstream);
     cmd.current_dir(work_dir);
@@ -977,7 +1017,8 @@ mod tests {
             return;
         }
 
-        let temp_dir = std::env::temp_dir().join("novaproxy_test_cfg_check");
+        let temp_dir =
+            std::env::temp_dir().join(format!("novaproxy_test_cfg_check_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&temp_dir).unwrap();
 
         let valid_path = temp_dir.join("valid_sb.json");
@@ -1010,7 +1051,8 @@ mod tests {
             return;
         }
 
-        let temp_dir = std::env::temp_dir().join("novaproxy_test_job_obj");
+        let temp_dir =
+            std::env::temp_dir().join(format!("novaproxy_test_job_obj_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&temp_dir).unwrap();
 
         let free_port = find_available_port(28900, false).unwrap();

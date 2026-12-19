@@ -75,6 +75,7 @@ impl Database {
         if let Some(parent) = path_ref.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
+                crate::storage::atomic::set_owner_only_dir_perms(parent);
             }
         }
         let conn = Connection::open(path_ref)?;
@@ -82,6 +83,13 @@ impl Database {
             conn: Arc::new(Mutex::new(conn)),
         };
         db.initialize(true)?;
+        crate::storage::atomic::set_owner_only_file_perms(path_ref);
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = std::path::PathBuf::from(format!("{}{}", path_ref.display(), suffix));
+            if sidecar.exists() {
+                crate::storage::atomic::set_owner_only_file_perms(&sidecar);
+            }
+        }
         Ok(db)
     }
 
@@ -640,8 +648,45 @@ impl Database {
     pub fn delete_node(&self, id: &str) -> StorageResult<bool> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
+        let deleted_name: Option<String> = tx
+            .query_row("SELECT name FROM nodes WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()?;
         let affected = tx.execute("DELETE FROM nodes WHERE id = ?1", params![id])?;
         if affected > 0 {
+            // Warn if any remaining node references this deleted node as its `dialer_proxy`
+            let mut dep_stmt = tx.prepare("SELECT id, name, node_json FROM nodes")?;
+            let dep_rows = dep_stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in dep_rows.flatten() {
+                let (dep_id, dep_name, node_json) = row;
+                if let Ok(parsed) = serde_json::from_str::<ProxyNode>(&node_json) {
+                    if let Some(dp) = parsed
+                        .dialer_proxy
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if dp == id || deleted_name.as_deref().is_some_and(|n| n.trim() == dp) {
+                            tracing::warn!(
+                                target: "novaproxy::storage",
+                                dependent_node_id = %dep_id,
+                                dependent_node_name = %dep_name,
+                                deleted_dialer_id = %id,
+                                "Deleted node was referenced as dialer_proxy; affected chain will fail closed until updated"
+                            );
+                        }
+                    }
+                }
+            }
+            drop(dep_stmt);
+
             let group_rows: Vec<(String, String)> = {
                 let mut stmt = tx.prepare("SELECT id, node_ids_json FROM groups")?;
                 let iter = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;

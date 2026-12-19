@@ -193,6 +193,19 @@ pub fn generate_mihomo_config_with_resolved_ips(
         })
         .map(|n| n.id.clone())
         .collect();
+    // NP-P0-04: Fail closed if the active node's dialer_proxy chain is broken, cyclic, or unsupported.
+    if routing.mode != RoutingMode::Direct {
+        if let Err((node_name, reason)) = crate::generator::validate_active_dialer_chain(
+            "mihomo",
+            nodes,
+            active_node_id,
+            &valid_supported_ids,
+            false,
+        ) {
+            return Err(MihomoGeneratorError::InvalidNodeConfig(node_name, reason));
+        }
+    }
+
     let dialer_edges: HashMap<String, String> = nodes
         .iter()
         .filter(|n| valid_supported_ids.contains(&n.id))
@@ -505,7 +518,7 @@ fn compile_mihomo_proxy_yaml(
             s.push_str("    type: ss\n");
             s.push_str(&format!("    server: \"{}\"\n", escape_yaml(&node.server)));
             s.push_str(&format!("    port: {}\n", node.port));
-            s.push_str(&format!("    cipher: {}\n", ss.method));
+            s.push_str(&format!("    cipher: \"{}\"\n", escape_yaml(&ss.method)));
             s.push_str(&format!(
                 "    password: \"{}\"\n",
                 escape_yaml(&ss.password)
@@ -901,7 +914,13 @@ fn compile_mihomo_proxy_yaml(
             if !http.headers.is_empty() {
                 s.push_str("    headers:\n");
                 for (k, v) in &http.headers {
-                    s.push_str(&format!("      {}: \"{}\"\n", k, escape_yaml(v)));
+                    if is_safe_http_header_key(k) {
+                        s.push_str(&format!(
+                            "      \"{}\": \"{}\"\n",
+                            escape_yaml(k.trim()),
+                            escape_yaml(v)
+                        ));
+                    }
                 }
             }
             append_mihomo_tls_fields(&mut s, node.tls.as_ref(), &node.server, false);
@@ -927,7 +946,13 @@ fn compile_mihomo_proxy_yaml(
             if !naive.extra_headers.is_empty() {
                 s.push_str("    headers:\n");
                 for (k, v) in &naive.extra_headers {
-                    s.push_str(&format!("      {}: \"{}\"\n", k, escape_yaml(v)));
+                    if is_safe_http_header_key(k) {
+                        s.push_str(&format!(
+                            "      \"{}\": \"{}\"\n",
+                            escape_yaml(k.trim()),
+                            escape_yaml(v)
+                        ));
+                    }
                 }
             }
         }
@@ -1255,7 +1280,13 @@ fn append_mihomo_transport_yaml(s: &mut String, transport: Option<&TransportConf
             if !merged_headers.is_empty() {
                 s.push_str("      headers:\n");
                 for (k, v) in merged_headers {
-                    s.push_str(&format!("        {}: \"{}\"\n", k, escape_yaml(&v)));
+                    if is_safe_http_header_key(&k) {
+                        s.push_str(&format!(
+                            "        \"{}\": \"{}\"\n",
+                            escape_yaml(k.trim()),
+                            escape_yaml(&v)
+                        ));
+                    }
                 }
             }
             if let Some(ed) = max_early_data {
@@ -1303,7 +1334,13 @@ fn append_mihomo_transport_yaml(s: &mut String, transport: Option<&TransportConf
             if !merged_headers.is_empty() {
                 s.push_str("      headers:\n");
                 for (k, v) in merged_headers {
-                    s.push_str(&format!("        {}: \"{}\"\n", k, escape_yaml(&v)));
+                    if is_safe_http_header_key(&k) {
+                        s.push_str(&format!(
+                            "        \"{}\": \"{}\"\n",
+                            escape_yaml(k.trim()),
+                            escape_yaml(&v)
+                        ));
+                    }
                 }
             }
         }
@@ -1320,7 +1357,7 @@ fn append_mihomo_transport_yaml(s: &mut String, transport: Option<&TransportConf
             }
             if let Some(m) = mode {
                 if !m.trim().is_empty() {
-                    s.push_str(&format!("      mode: {}\n", m.trim()));
+                    s.push_str(&format!("      mode: \"{}\"\n", escape_yaml(m.trim())));
                 }
             }
         }
@@ -1373,6 +1410,13 @@ fn parse_ss_plugin_opts_map(plugin: &str, raw_opts: &str) -> Vec<(String, String
         }
     }
     out
+}
+
+fn is_safe_http_header_key(key: &str) -> bool {
+    let t = key.trim();
+    !t.is_empty()
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 fn escape_yaml(s: &str) -> String {
@@ -1538,5 +1582,86 @@ mod tests {
             .expect("AUTO proxy group section");
         assert!(auto_section.contains("US-Node-01"));
         assert!(!auto_section.contains("GZ-CN-01"));
+    }
+
+    #[test]
+    fn test_mihomo_sanitizes_yaml_header_and_rule_injection() {
+        let mut headers = std::collections::BTreeMap::new();
+        headers.insert("X-Safe-Header".to_string(), "ok".to_string());
+        headers.insert(
+            "Evil:\n  external-controller: 0.0.0.0:9090\n  X".to_string(),
+            "bad".to_string(),
+        );
+
+        let node = ProxyNode {
+            id: "inj-1".to_string(),
+            name: "InjectTest".to_string(),
+            protocol: crate::model::ProtocolType::Vless,
+            server: "example.com".to_string(),
+            port: 443,
+            tls: None,
+            transport: Some(crate::model::TransportConfig::Ws {
+                path: "/ws".to_string(),
+                host: None,
+                headers,
+                max_early_data: None,
+                early_data_header_name: None,
+            }),
+            settings: ProtocolConfig::Vless(crate::model::VlessConfig {
+                uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+                flow: None,
+                encryption: "none".to_string(),
+                packet_encoding: None,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+        };
+
+        let mut routing = RoutingSettings::default();
+        routing.custom_rules.push(crate::model::RuleItem {
+            id: "r1".to_string(),
+            enabled: true,
+            rule_type: crate::model::RuleType::DomainSuffix,
+            pattern: "example.com,DIRECT\n  - MATCH,REJECT".to_string(),
+            action: crate::model::RuleAction::Proxy,
+            description: None,
+            sort_order: 0,
+        });
+
+        let dns = DnsSettings {
+            fake_ip_range: "198.18.0.1/16\n  enable: false".to_string(),
+            ..Default::default()
+        };
+
+        let cfg = generate_mihomo_config(
+            &[node],
+            &[],
+            &AppSettings::default(),
+            &dns,
+            &routing,
+            Some("inj-1"),
+        )
+        .unwrap();
+
+        assert!(
+            !cfg.contains("external-controller: 0.0.0.0:9090"),
+            "malicious header key must not inject top-level YAML"
+        );
+        assert!(
+            cfg.contains("\"X-Safe-Header\""),
+            "valid header key should remain safely quoted"
+        );
+        assert!(
+            !cfg.contains("example.com,DIRECT"),
+            "rule value with newline/comma injection must be dropped"
+        );
+        let parsed: serde_yaml::Value =
+            serde_yaml::from_str(&cfg).expect("generated Mihomo YAML must parse cleanly");
+        assert!(parsed.is_mapping());
     }
 }

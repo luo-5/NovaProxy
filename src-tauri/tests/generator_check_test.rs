@@ -1323,7 +1323,8 @@ async fn test_mihomo_ss_obfs_map_duplicate_multiline_names_and_singbox_port_rang
         ..RoutingSettings::default()
     };
 
-    let mh_cfg = generate_core_config(
+    // NP-P0-04: Activating a node whose dialer_proxy is missing must fail closed (no silent direct downgrade).
+    let mh_err = generate_core_config(
         CoreType::Mihomo,
         &mh_nodes,
         &[],
@@ -1331,6 +1332,19 @@ async fn test_mihomo_ss_obfs_map_duplicate_multiline_names_and_singbox_port_rang
         &DnsSettings::default(),
         &routing,
         Some(&ss_obfs_a.id),
+    )
+    .expect_err("active node with missing dialer_proxy must fail closed in mihomo");
+    assert!(mh_err.to_string().contains("missing-dialer-id"));
+
+    // Activating ss_obfs_b (which has no broken dialer_proxy) still succeeds while omitting inactive broken dialers.
+    let mh_cfg = generate_core_config(
+        CoreType::Mihomo,
+        &mh_nodes,
+        &[],
+        &AppSettings::default(),
+        &DnsSettings::default(),
+        &routing,
+        Some(&ss_obfs_b.id),
     )
     .expect("generate mihomo ss obfs yaml");
     assert!(mh_cfg.contains("plugin: obfs"));
@@ -1345,7 +1359,7 @@ async fn test_mihomo_ss_obfs_map_duplicate_multiline_names_and_singbox_port_rang
 
     let mut sb_nodes = sample_test_nodes();
     sb_nodes[0].dialer_proxy = Some("missing-dialer-id".to_string());
-    let sb_cfg = generate_core_config(
+    let sb_err = generate_core_config(
         CoreType::SingBox,
         &sb_nodes,
         &[],
@@ -1353,6 +1367,30 @@ async fn test_mihomo_ss_obfs_map_duplicate_multiline_names_and_singbox_port_rang
         &DnsSettings::default(),
         &routing,
         Some("node-vless"),
+    )
+    .expect_err("active node with missing dialer_proxy must fail closed in sing-box");
+    assert!(sb_err.to_string().contains("missing-dialer-id"));
+
+    let xray_err = generate_core_config(
+        CoreType::Xray,
+        &sb_nodes,
+        &[],
+        &AppSettings::default(),
+        &DnsSettings::default(),
+        &routing,
+        Some("node-vless"),
+    )
+    .expect_err("active node with missing dialer_proxy must fail closed in xray");
+    assert!(xray_err.to_string().contains("missing-dialer-id"));
+
+    let sb_cfg = generate_core_config(
+        CoreType::SingBox,
+        &sb_nodes,
+        &[],
+        &AppSettings::default(),
+        &DnsSettings::default(),
+        &routing,
+        Some("node-vmess"),
     )
     .expect("generate sing-box port range rule");
     assert!(sb_cfg.contains("8000:9000"));
@@ -1743,6 +1781,10 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
     )
     .expect("generate active tor config");
     assert!(sb_tor_active.contains("\"type\": \"tor\""));
+    // NP-P0-01 defense in depth: generator must never emit executable_path or extra_args.
+    assert!(!sb_tor_active.contains("\"executable_path\""));
+    assert!(!sb_tor_active.contains("\"extra_args\""));
+    assert!(sb_tor_active.contains("\"ExitNodes\""));
 
     if sb_bin.exists() {
         let sb_path = temp_dir.join("sb_new_protocols.json");
@@ -2312,6 +2354,18 @@ async fn test_wave2_generator_fixes_d02_to_d13_with_binary_checks() {
         Some("node-vless-http"),
     )
     .expect("generate wave2 singbox config");
+    // NP-P0-04: Activating cyclic dialer_proxy hop_a must fail closed.
+    let cyclic_err = generate_core_config(
+        CoreType::SingBox,
+        &sb_nodes,
+        &[],
+        &settings,
+        &dns,
+        &routing,
+        Some("node-ss-obfs"),
+    )
+    .expect_err("activating cyclic dialer_proxy must fail closed");
+    assert!(cyclic_err.to_string().contains("cycle"));
     let sb_json: serde_json::Value = serde_json::from_str(&sb_cfg).unwrap();
 
     // D-02: TUIC heartbeat normalized to "10000ms"

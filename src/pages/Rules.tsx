@@ -26,6 +26,7 @@ import {
 import { reorderItemsById, reorderItemsByIndex } from "../lib/listHelpers";
 import { AddRuleModal } from "../components/AddRuleModal";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
+import { ConfirmSheet } from "../components/MobileSheet";
 import { useAppStore } from "../stores/appStore";
 
 export const Rules: React.FC = () => {
@@ -39,6 +40,8 @@ export const Rules: React.FC = () => {
   const [rules, setRules] = useState<RuleItem[]>([]);
   const [activeTab, setActiveTab] = useState<"routing" | "dns">("routing");
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
+  const [pendingDeleteRuleId, setPendingDeleteRuleId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
@@ -48,6 +51,7 @@ export const Rules: React.FC = () => {
 
   const fetchAll = async () => {
     try {
+      setLoadError(null);
       const [rSettings, dSettings, rRules] = await Promise.all([
         getRoutingSettings(),
         getDnsSettings(),
@@ -59,8 +63,8 @@ export const Rules: React.FC = () => {
       setDomesticDnsInput(dSettings.domestic_dns.join(", "));
       setRemoteDnsInput(dSettings.remote_dns.join(", "));
       setRules(rRules);
-    } catch {
-      // ignore
+    } catch (err) {
+      setLoadError(String(err));
     }
   };
 
@@ -212,8 +216,28 @@ export const Rules: React.FC = () => {
 
       {/* Toast Notification */}
       {toastMsg && (
-        <div className="fixed bottom-16 md:bottom-6 right-4 md:right-6 z-50 px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium animate-in fade-in slide-in-from-bottom-2">
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-16 md:bottom-6 right-4 md:right-6 z-50 px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium animate-in fade-in slide-in-from-bottom-2"
+        >
           {toastMsg}
+        </div>
+      )}
+
+      {loadError && (
+        <div
+          role="alert"
+          className="p-3 rounded-xl bg-destructive/10 border border-destructive/25 text-destructive text-xs flex items-center justify-between gap-3"
+        >
+          <span>{t("common.loadFailed", { err: loadError })}</span>
+          <button
+            type="button"
+            onClick={() => void fetchAll()}
+            className="px-2.5 py-1 rounded-lg bg-destructive/15 hover:bg-destructive/25 font-medium shrink-0"
+          >
+            {t("common.retry")}
+          </button>
         </div>
       )}
 
@@ -224,9 +248,15 @@ export const Rules: React.FC = () => {
           <p className="text-xs text-muted-foreground">{t("rules.subtitle")}</p>
         </div>
 
-        <div className="grid grid-cols-2 w-full md:inline-flex md:w-auto items-center gap-1.5 p-1 bg-secondary/60 rounded-xl border border-border/50">
+        <div
+          role="tablist"
+          aria-label={t("rules.title")}
+          className="grid grid-cols-2 w-full md:inline-flex md:w-auto items-center gap-1.5 p-1 bg-secondary/60 rounded-xl border border-border/50"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === "routing"}
             onClick={() => setActiveTab("routing")}
             className={`min-h-[40px] md:min-h-0 px-3 py-1.5 text-xs font-medium rounded-lg transition-all text-center ${
               activeTab === "routing"
@@ -238,6 +268,8 @@ export const Rules: React.FC = () => {
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === "dns"}
             onClick={() => setActiveTab("dns")}
             className={`min-h-[40px] md:min-h-0 px-3 py-1.5 text-xs font-medium rounded-lg transition-all text-center ${
               activeTab === "dns"
@@ -245,7 +277,7 @@ export const Rules: React.FC = () => {
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            {t("rules.tabDns")} & Anti-Leak
+            {t("rules.tabDnsFull")}
           </button>
         </div>
       </div>
@@ -472,7 +504,7 @@ export const Rules: React.FC = () => {
                             type="button"
                             disabled={idx === 0}
                             onClick={() => handleMoveRule(idx, "up")}
-                            aria-label="Move up"
+                            aria-label={t("rules.moveUp")}
                             className="md:hidden touch-target min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/60 disabled:opacity-30"
                           >
                             <ArrowUp className="w-3.5 h-3.5" />
@@ -481,7 +513,7 @@ export const Rules: React.FC = () => {
                             type="button"
                             disabled={idx === rules.length - 1}
                             onClick={() => handleMoveRule(idx, "down")}
-                            aria-label="Move down"
+                            aria-label={t("rules.moveDown")}
                             className="md:hidden touch-target min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/60 disabled:opacity-30"
                           >
                             <ArrowDown className="w-3.5 h-3.5" />
@@ -490,7 +522,7 @@ export const Rules: React.FC = () => {
                           {/* Delete button */}
                           <button
                             type="button"
-                            onClick={() => handleDeleteRule(rule.id)}
+                            onClick={() => setPendingDeleteRuleId(rule.id)}
                             aria-label={t("common.delete")}
                             className="touch-target min-w-[44px] min-h-[44px] md:min-w-0 md:min-h-0 flex items-center justify-center md:p-1 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
                           >
@@ -526,6 +558,8 @@ export const Rules: React.FC = () => {
               </div>
               <button
                 type="button"
+                role="switch"
+                aria-checked={dnsSettings.auto_adapt_node_dns}
                 onClick={() =>
                   void handleSaveDns({
                     auto_adapt_node_dns: !dnsSettings.auto_adapt_node_dns,
@@ -731,6 +765,20 @@ export const Rules: React.FC = () => {
             isConnected ? t("settings.restartNeededHint") : t("rules.ruleAdded")
           );
         }}
+      />
+
+      <ConfirmSheet
+        isOpen={pendingDeleteRuleId !== null}
+        title={t("rules.deleteRuleTitle")}
+        description={t("rules.deleteRuleConfirm")}
+        confirmLabel={t("common.delete")}
+        destructive
+        onConfirm={() => {
+          const id = pendingDeleteRuleId;
+          setPendingDeleteRuleId(null);
+          if (id) void handleDeleteRule(id);
+        }}
+        onCancel={() => setPendingDeleteRuleId(null)}
       />
     </div>
   );

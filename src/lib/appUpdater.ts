@@ -55,6 +55,8 @@ export function normalizeVersionDisplay(ver: string): string {
 
 export function formatBytesMB(bytes: number | null | undefined): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return "0 MB";
+  if (bytes === 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
   if (bytes < 1024 * 1024) {
     return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   }
