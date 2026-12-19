@@ -36,7 +36,7 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rulePattern.trim()) {
-      setErrorMsg("Rule pattern is required");
+      setErrorMsg(t("rules.patternRequired"));
       return;
     }
 
@@ -114,14 +114,15 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
             onChange={(e) => setRuleType(e.target.value as RuleType)}
             className="w-full min-h-[44px] md:min-h-[38px] rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
           >
-            <option value="domain_suffix">Domain Suffix (e.g. google.com)</option>
-            <option value="domain_keyword">Domain Keyword (e.g. netflix)</option>
-            <option value="domain">Full Domain (e.g. api.github.com)</option>
-            <option value="ip_cidr">IP CIDR (e.g. 1.1.1.1/32, 192.168.0.0/16)</option>
-            <option value="geo_site">GeoSite (e.g. cn, geolocation-!cn, telegram)</option>
-            <option value="geo_ip">GeoIP (e.g. cn, telegram)</option>
-            <option value="port">Port (e.g. 80, 443, 22)</option>
-            <option value="process_name">Process Name (e.g. chrome.exe, telegram.exe)</option>
+            <option value="domain_suffix">{t("rules.typeDomainSuffix")}</option>
+            <option value="domain_keyword">{t("rules.typeDomainKeyword")}</option>
+            <option value="domain">{t("rules.typeDomain")}</option>
+            <option value="domain_regex">{t("rules.typeDomainRegex")}</option>
+            <option value="ip_cidr">{t("rules.typeIpCidr")}</option>
+            <option value="geo_site">{t("rules.typeGeoSite")}</option>
+            <option value="geo_ip">{t("rules.typeGeoIp")}</option>
+            <option value="port">{t("rules.typePort")}</option>
+            <option value="process_name">{t("rules.typeProcessName")}</option>
           </select>
         </div>
 

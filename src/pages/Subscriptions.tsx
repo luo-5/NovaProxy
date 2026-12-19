@@ -11,6 +11,7 @@ import {
   HardDrive,
   FileUp,
   Image as ImageIcon,
+  Pencil,
 } from "lucide-react";
 import {
   getAppSettings,
@@ -42,17 +43,20 @@ export const Subscriptions: React.FC = () => {
   const [updatingAll, setUpdatingAll] = useState<boolean>(false);
   const [updatingIds, setUpdatingIds] = useState<Set<string>>(new Set());
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
+  const [editingSub, setEditingSub] = useState<Subscription | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const fetchSubs = async () => {
     try {
+      setLoadError(null);
       const list = await listSubscriptions();
       setSubscriptions(list);
-    } catch {
-      // ignore
+    } catch (err) {
+      setLoadError(String(err));
     } finally {
       setLoading(false);
     }
@@ -328,8 +332,28 @@ export const Subscriptions: React.FC = () => {
 
       {/* Toast Notification */}
       {toastMsg && (
-        <div className="fixed bottom-16 md:bottom-6 right-4 md:right-6 z-50 px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium animate-in fade-in slide-in-from-bottom-2">
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-16 md:bottom-6 right-4 md:right-6 z-50 px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium animate-in fade-in slide-in-from-bottom-2"
+        >
           {toastMsg}
+        </div>
+      )}
+
+      {loadError && (
+        <div
+          role="alert"
+          className="p-3 rounded-xl bg-destructive/10 border border-destructive/25 text-destructive text-xs flex items-center justify-between gap-3"
+        >
+          <span>{t("common.loadFailed", { err: loadError })}</span>
+          <button
+            type="button"
+            onClick={() => void fetchSubs()}
+            className="px-2.5 py-1 rounded-lg bg-destructive/15 hover:bg-destructive/25 font-medium shrink-0"
+          >
+            {t("common.retry")}
+          </button>
         </div>
       )}
 
@@ -396,12 +420,34 @@ export const Subscriptions: React.FC = () => {
 
           {(platformInfo?.supports_screen_qr ?? true) && (
             <button
+              type="button"
               onClick={handleScanScreenQr}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-secondary text-secondary-foreground text-xs font-medium rounded-xl hover:bg-secondary/80 transition-colors"
             >
               <QrCode className="w-3.5 h-3.5" />
               <span>{t("subscriptions.scanQr")}</span>
             </button>
+          )}
+
+          {platformInfo?.is_mobile && (
+            <>
+              <button
+                type="button"
+                onClick={handleScanMobileQr}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-secondary text-secondary-foreground text-xs font-medium rounded-xl hover:bg-secondary/80 transition-colors"
+              >
+                <QrCode className="w-3.5 h-3.5 text-sky-500" />
+                <span>{t("subscriptions.scanQrCamera")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handlePickMobileQrImage}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-secondary text-secondary-foreground text-xs font-medium rounded-xl hover:bg-secondary/80 transition-colors"
+              >
+                <ImageIcon className="w-3.5 h-3.5 text-violet-500" />
+                <span>{t("subscriptions.pickQrImage")}</span>
+              </button>
+            </>
           )}
 
           <button
@@ -482,6 +528,8 @@ export const Subscriptions: React.FC = () => {
                   {/* Toggle enable switch */}
                   <button
                     type="button"
+                    role="switch"
+                    aria-checked={sub.enabled}
                     onClick={() => handleToggleSubEnabled(sub)}
                     aria-label={sub.enabled ? t("common.enabled") : t("common.disabled")}
                     className="min-h-[40px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-end shrink-0"
@@ -563,6 +611,21 @@ export const Subscriptions: React.FC = () => {
                       <RefreshCw className={`w-3.5 h-3.5 ${isUpdating ? "animate-spin text-primary" : ""}`} />
                     </button>
 
+                    {!isLocalFile && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingSub(sub);
+                          setIsAddOpen(true);
+                        }}
+                        title={t("common.edit")}
+                        aria-label={t("common.edit")}
+                        className="touch-target min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 flex items-center justify-center p-1.5 rounded-lg bg-secondary/60 hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => setPendingDeleteId(sub.id)}
@@ -580,14 +643,20 @@ export const Subscriptions: React.FC = () => {
         </div>
       )}
 
-      {/* Add Subscription Modal */}
+      {/* Add / Edit Subscription Modal */}
       <AddSubscriptionModal
         isOpen={isAddOpen}
-        onClose={() => setIsAddOpen(false)}
+        initialSub={editingSub}
+        onClose={() => {
+          setIsAddOpen(false);
+          setEditingSub(null);
+        }}
         onSuccess={(saved) => {
+          const wasEdit = editingSub !== null;
+          setEditingSub(null);
           void fetchSubs();
-          showToast(t("subscriptions.subAdded"));
-          if (!saved.url.toLowerCase().startsWith("local://")) {
+          showToast(wasEdit ? t("subscriptions.subUpdated") : t("subscriptions.subAdded"));
+          if (!wasEdit && !saved.url.toLowerCase().startsWith("local://")) {
             void handleRefreshSub(saved.id);
           }
         }}

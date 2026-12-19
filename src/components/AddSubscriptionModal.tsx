@@ -8,15 +8,18 @@ interface AddSubscriptionModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: (sub: Subscription) => void;
+  initialSub?: Subscription | null;
 }
 
 export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
   isOpen,
   onClose,
   onSuccess,
+  initialSub = null,
 }) => {
   const { t } = useTranslation();
   const formId = useId();
+  const isEditing = initialSub !== null;
   const [name, setName] = useState<string>("");
   const [url, setUrl] = useState<string>("");
   const [userAgent, setUserAgent] = useState<string>("clash.meta");
@@ -26,39 +29,54 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    setName("");
-    setUrl("");
-    setUserAgent("clash.meta");
-    setUpdateIntervalMins(1440);
+    if (initialSub) {
+      setName(initialSub.name);
+      setUrl(initialSub.url);
+      setUserAgent(initialSub.user_agent ?? "clash.meta");
+      setUpdateIntervalMins(initialSub.update_interval_mins ?? 1440);
+    } else {
+      setName("");
+      setUrl("");
+      setUserAgent("clash.meta");
+      setUpdateIntervalMins(1440);
+    }
     setErrorMsg(null);
-  }, [isOpen]);
+  }, [isOpen, initialSub]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!url.trim()) {
-      setErrorMsg("Subscription URL is required");
+      setErrorMsg(t("subscriptions.urlRequired"));
       return;
     }
 
     setLoading(true);
     setErrorMsg(null);
     try {
-      const sub: Subscription = {
-        id: `sub-${Date.now()}`,
-        name: name.trim() || `Sub-${new Date().toLocaleDateString()}`,
-        url: url.trim(),
-        enabled: true,
-        user_agent: userAgent.trim() ? userAgent.trim() : null,
-        update_interval_mins: updateIntervalMins > 0 ? updateIntervalMins : 1440,
-        use_proxy: false,
-        updated_at: null,
-        upload: null,
-        download: null,
-        total: null,
-        expire: null,
-        home_url: null,
-        sort_order: 0,
-      };
+      const sub: Subscription = initialSub
+        ? {
+            ...initialSub,
+            name: name.trim() || initialSub.name,
+            url: url.trim(),
+            user_agent: userAgent.trim() ? userAgent.trim() : null,
+            update_interval_mins: updateIntervalMins > 0 ? updateIntervalMins : 1440,
+          }
+        : {
+            id: `sub-${Date.now()}`,
+            name: name.trim() || `Sub-${new Date().toLocaleDateString()}`,
+            url: url.trim(),
+            enabled: true,
+            user_agent: userAgent.trim() ? userAgent.trim() : null,
+            update_interval_mins: updateIntervalMins > 0 ? updateIntervalMins : 1440,
+            use_proxy: false,
+            updated_at: null,
+            upload: null,
+            download: null,
+            total: null,
+            expire: null,
+            home_url: null,
+            sort_order: 0,
+          };
 
       const saved = await upsertSubscription(sub);
       onSuccess(saved);
@@ -74,7 +92,7 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
     <MobileSheet
       isOpen={isOpen}
       onClose={onClose}
-      title={t("subscriptions.addSub")}
+      title={isEditing ? t("subscriptions.editSub") : t("subscriptions.addSub")}
       icon={<Rss className="w-4 h-4 text-primary" />}
       size="md"
       footer={
@@ -92,7 +110,7 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
             disabled={loading}
             className="min-h-[44px] md:min-h-[36px] px-4 py-2 rounded-xl text-xs font-medium bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50 transition-colors"
           >
-            {loading ? t("common.loading") : t("common.add")}
+            {loading ? t("common.loading") : isEditing ? t("common.save") : t("common.add")}
           </button>
         </div>
       }

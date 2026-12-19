@@ -31,9 +31,20 @@
     "dropOverlayFormats": "支持格式: {{formats}}",
     "dropImportSuccess": "已导入 {{file}}: {{nodes}} 个节点，{{groups}} 个分组",
     "dropIgnoredUnsupported": "已忽略 {{count}} 个不支持的文件",
-    "dropUnsupported": "不支持的文件格式，支持: {{formats}}"
+    "dropUnsupported": "不支持的文件格式，支持: {{formats}}",
+    "loadFailed": "数据加载失败：{{err}}",
+    "retry": "重试"
+  },
+  "errorBoundary": {
+    "title": "界面渲染出现异常",
+    "subtitle": "NovaProxy 捕获到未处理的客户端异常",
+    "copyReport": "复制错误报告",
+    "copied": "已复制详情",
+    "tryAgain": "重试渲染",
+    "reloadApp": "重新加载应用"
   },
   "nav": {
+    "openMenu": "打开导航菜单",
     "dashboard": "仪表盘",
     "proxies": "节点列表",
     "subscriptions": "订阅管理",
@@ -207,6 +218,9 @@
     "title": "订阅管理",
     "subtitle": "维护服务商订阅、查看流量与一键更新",
     "addSub": "添加订阅",
+    "editSub": "编辑订阅",
+    "subUpdated": "订阅已更新",
+    "urlRequired": "请填写订阅地址",
     "updateAll": "一键更新全部",
     "updating": "更新中...",
     "importClipboard": "剪贴板导入",
@@ -284,7 +298,22 @@
     "mainlandDirectDesc": "直连 GeoSite:cn 域名与 GeoIP:cn 网段",
     "adBlockDesc": "拦截常见广告域名与追踪遥测",
     "ipv4OnlyEgress": "仅 IPv4 出口（屏蔽 AAAA 与 IPv6 流量）",
-    "ipv4OnlyEgressDesc": "节点无公网 IPv6 出口时建议开启，避免大量 no IPv4 address available 报错"
+    "ipv4OnlyEgressDesc": "节点无公网 IPv6 出口时建议开启，避免大量 no IPv4 address available 报错",
+    "tabDnsFull": "DNS 与防泄露",
+    "patternRequired": "请填写规则匹配内容",
+    "deleteRuleTitle": "删除自定义规则",
+    "deleteRuleConfirm": "确定删除该条分流规则吗？",
+    "moveUp": "上移优先级",
+    "moveDown": "下移优先级",
+    "typeDomainSuffix": "域名后缀 (如 google.com)",
+    "typeDomainKeyword": "域名关键字 (如 netflix)",
+    "typeDomain": "完整域名 (如 api.github.com)",
+    "typeDomainRegex": "域名正则 (如 ^ad\\..*\\.com$)",
+    "typeIpCidr": "IP 网段 CIDR (如 1.1.1.1/32, 192.168.0.0/16)",
+    "typeGeoSite": "GeoSite 集合 (如 cn, geolocation-!cn, telegram)",
+    "typeGeoIp": "GeoIP 国家/地区 (如 cn, telegram)",
+    "typePort": "目标端口 (如 80, 443, 22)",
+    "typeProcessName": "进程名称 (如 chrome.exe, telegram.exe)"
   },
   "connections": {
     "title": "实时连接",
@@ -305,7 +334,11 @@
     "notConnectedTitle": "代理服务未启动",
     "notConnectedDesc": "请先在仪表盘启动服务，即可实时监控网络会话",
     "noActiveTitle": "暂无活跃连接",
-    "noActiveDesc": "当应用产生网络请求时，连接记录会实时展示在这里"
+    "noActiveDesc": "当应用产生网络请求时，连接记录会实时展示在这里",
+    "closeAllTitle": "断开全部连接",
+    "closeAllConfirm": "确定断开当前所有 {{count}} 条活跃网络连接吗？",
+    "xrayUnsupportedTitle": "独立 Xray 内核不支持实时连接监控",
+    "xrayUnsupportedDesc": "当前运行在独立 Xray 模式，未暴露 Clash REST API。如需实时连接列表，请切换为 sing-box 或 mihomo 主引擎。"
   },
   "logs": {
     "title": "日志与遥测诊断台",

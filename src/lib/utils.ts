@@ -129,6 +129,9 @@ export function formatRelativeTime(
   if (!timestampSec || isNaN(timestampSec) || timestampSec <= 0) return "Never";
   const now = Math.floor(Date.now() / 1000);
   const diff = now - timestampSec;
+  if (diff < -5) {
+    return new Date(timestampSec * 1000).toISOString().slice(0, 10);
+  }
   if (diff < 60) return "Just now";
   if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
   if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;

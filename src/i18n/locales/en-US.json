@@ -31,9 +31,20 @@
     "dropOverlayFormats": "Supported formats: {{formats}}",
     "dropImportSuccess": "Imported {{file}}: {{nodes}} nodes, {{groups}} groups",
     "dropIgnoredUnsupported": "{{count}} unsupported skipped",
-    "dropUnsupported": "Unsupported file format. Supported: {{formats}}"
+    "dropUnsupported": "Unsupported file format. Supported: {{formats}}",
+    "loadFailed": "Failed to load data: {{err}}",
+    "retry": "Retry"
+  },
+  "errorBoundary": {
+    "title": "UI Rendering Error Occurred",
+    "subtitle": "NovaProxy caught an unhandled client exception",
+    "copyReport": "Copy Error Report",
+    "copied": "Copied Details",
+    "tryAgain": "Try Again",
+    "reloadApp": "Reload App"
   },
   "nav": {
+    "openMenu": "Open navigation menu",
     "dashboard": "Dashboard",
     "proxies": "Proxies",
     "subscriptions": "Subscriptions",
@@ -207,6 +218,9 @@
     "title": "Subscriptions",
     "subtitle": "Manage subscription links, monitor traffic and auto-update",
     "addSub": "Add Subscription",
+    "editSub": "Edit Subscription",
+    "subUpdated": "Subscription updated",
+    "urlRequired": "Subscription URL is required",
     "updateAll": "Update All",
     "updating": "Updating...",
     "importClipboard": "Import Clipboard",
@@ -284,7 +298,22 @@
     "mainlandDirectDesc": "Direct GeoSite:cn domains and GeoIP:cn CIDRs",
     "adBlockDesc": "Drop known trackers and malicious telemetry",
     "ipv4OnlyEgress": "IPv4-Only Egress (Block AAAA & IPv6)",
-    "ipv4OnlyEgressDesc": "Recommended for IPv4-only proxy servers to prevent 'no IPv4 address available' errors"
+    "ipv4OnlyEgressDesc": "Recommended for IPv4-only proxy servers to prevent 'no IPv4 address available' errors",
+    "tabDnsFull": "DNS & Anti-Leak",
+    "patternRequired": "Rule pattern is required",
+    "deleteRuleTitle": "Delete Routing Rule",
+    "deleteRuleConfirm": "Are you sure you want to delete this custom routing rule?",
+    "moveUp": "Move up",
+    "moveDown": "Move down",
+    "typeDomainSuffix": "Domain Suffix (e.g. google.com)",
+    "typeDomainKeyword": "Domain Keyword (e.g. netflix)",
+    "typeDomain": "Full Domain (e.g. api.github.com)",
+    "typeDomainRegex": "Domain Regex (e.g. ^ad\\..*\\.com$)",
+    "typeIpCidr": "IP CIDR (e.g. 1.1.1.1/32, 192.168.0.0/16)",
+    "typeGeoSite": "GeoSite (e.g. cn, geolocation-!cn, telegram)",
+    "typeGeoIp": "GeoIP (e.g. cn, telegram)",
+    "typePort": "Port (e.g. 80, 443, 22)",
+    "typeProcessName": "Process Name (e.g. chrome.exe, telegram.exe)"
   },
   "connections": {
     "title": "Active Connections",
@@ -305,7 +334,11 @@
     "notConnectedTitle": "Service Not Connected",
     "notConnectedDesc": "Start the core service on Dashboard to track real-time connections.",
     "noActiveTitle": "No Active Connections",
-    "noActiveDesc": "Connections will appear here as network traffic routes through the client."
+    "noActiveDesc": "Connections will appear here as network traffic routes through the client.",
+    "closeAllTitle": "Close All Connections",
+    "closeAllConfirm": "Close all {{count}} active network connections now?",
+    "xrayUnsupportedTitle": "Standalone Xray Does Not Support Live Connections",
+    "xrayUnsupportedDesc": "Standalone Xray mode does not expose a Clash REST API. Switch to sing-box or mihomo as primary engine to inspect live sessions."
   },
   "logs": {
     "title": "Logs & Telemetry Diagnostics",

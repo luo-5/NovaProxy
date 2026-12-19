@@ -904,7 +904,11 @@ export const Logs: React.FC = () => {
       </MobileHeaderActions>
 
       {toastMsg && (
-        <div className="fixed bottom-20 md:bottom-6 right-4 md:right-6 z-50 max-w-md px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium break-all">
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 md:bottom-6 right-4 md:right-6 z-50 max-w-md px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium break-all"
+        >
           {toastMsg}
         </div>
       )}
@@ -1269,7 +1273,18 @@ export const Logs: React.FC = () => {
 
       {/* Console Display */}
       {viewMode === "live" ? (
-        <div className="bg-card border border-border rounded-2xl p-3 md:p-5 font-mono text-xs h-[58dvh] md:h-96 overflow-y-auto space-y-2 md:space-y-1.5 select-text shadow-sm">
+        <div
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+            if (distanceFromBottom > 48 && autoScroll) {
+              setAutoScroll(false);
+            } else if (distanceFromBottom <= 16 && !autoScroll) {
+              setAutoScroll(true);
+            }
+          }}
+          className="bg-card border border-border rounded-2xl p-3 md:p-5 font-mono text-xs h-[58dvh] md:h-96 overflow-y-auto space-y-2 md:space-y-1.5 select-text shadow-sm"
+        >
           <div className="flex items-center justify-between text-primary font-sans font-medium pb-2 mb-2 border-b border-border/60">
             <div className="flex items-center gap-2">
               <Terminal className="w-4 h-4 shrink-0" />
