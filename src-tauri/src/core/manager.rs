@@ -703,7 +703,21 @@ impl CoreManager {
             resolve_effective_ipv4_only_dns(settings, &effective_dns, active_node);
         let effective_ipv6 = !ipv4_only_egress;
         let requested_tun_mode = settings.tun_mode;
-        let cached_clash_secret = settings.clash_api_secret.clone();
+        // NP-P0-05: Always enforce a high-entropy Clash API Bearer secret at runtime when none is configured.
+        let effective_clash_secret = settings
+            .clash_api_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                format!(
+                    "{}{}",
+                    uuid::Uuid::new_v4().simple(),
+                    uuid::Uuid::new_v4().simple()
+                )
+            });
+        let cached_clash_secret = Some(effective_clash_secret.clone());
         let cached_routing_mode = Some(routing.mode);
         let cached_tun_ips = if requested_tun_mode {
             let mut ips = resolved_node_ips.to_vec();
@@ -725,14 +739,12 @@ impl CoreManager {
 
         // On Android, VpnService captures system TUN traffic via hev-socks5-tunnel into our local
         // mixed inbound, so child core configs never spawn a privileged kernel TUN inbound.
+        let mut effective_settings = settings.clone();
+        effective_settings.clash_api_secret = Some(effective_clash_secret);
         #[cfg(target_os = "android")]
-        let effective_settings = {
-            let mut s = settings.clone();
-            s.tun_mode = false;
-            s
-        };
-        #[cfg(not(target_os = "android"))]
-        let effective_settings = settings.clone();
+        {
+            effective_settings.tun_mode = false;
+        }
         let settings = &effective_settings;
 
         let pick_tun_primary = || -> Option<CoreType> {

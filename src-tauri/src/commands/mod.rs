@@ -648,16 +648,42 @@ pub fn import_config_file(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<LocalConfigImportResult, String> {
+    use std::io::Read as _;
+
+    const MAX_LOCAL_CONFIG_BYTES: u64 = 10 * 1024 * 1024;
+    const ALLOWED_EXTS: &[&str] = &["yaml", "yml", "json", "txt", "conf", "ini", "sub", "uri"];
+
     let p = std::path::Path::new(&path);
-    let meta = std::fs::metadata(p).map_err(|e| format!("Failed to inspect config file: {e}"))?;
-    if !meta.is_file() {
-        return Err("Dropped item is not a regular file".to_string());
+    let sym_meta =
+        std::fs::symlink_metadata(p).map_err(|e| format!("Failed to inspect config file: {e}"))?;
+    if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
+        return Err("Dropped item must be a regular non-symlink file".to_string());
     }
-    if meta.len() > 10 * 1024 * 1024 {
+    let ext_ok = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| ALLOWED_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false);
+    if !ext_ok {
+        return Err(
+            "Unsupported config file extension (allowed: .yaml, .yml, .json, .txt, .conf, .ini, .sub, .uri)"
+                .to_string(),
+        );
+    }
+    if sym_meta.len() > MAX_LOCAL_CONFIG_BYTES {
         return Err("Local config file exceeds maximum size of 10 MiB".to_string());
     }
-    let content =
-        std::fs::read_to_string(p).map_err(|e| format!("Failed to read config file: {e}"))?;
+    let file =
+        std::fs::File::open(p).map_err(|e| format!("Failed to open config file: {e}"))?;
+    let mut buf = Vec::with_capacity(sym_meta.len().min(MAX_LOCAL_CONFIG_BYTES) as usize);
+    file.take(MAX_LOCAL_CONFIG_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed to read config file: {e}"))?;
+    if buf.len() as u64 > MAX_LOCAL_CONFIG_BYTES {
+        return Err("Local config file exceeds maximum size of 10 MiB".to_string());
+    }
+    let content = String::from_utf8(buf)
+        .map_err(|_| "Local config file is not valid UTF-8 text".to_string())?;
     let res = import_local_config_into_db(&state.db, &path, &content)?;
     state.core_manager.mark_config_dirty();
     tracing::info!(
@@ -2191,9 +2217,47 @@ pub fn check_database_integrity(state: State<'_, AppState>) -> Result<bool, Stri
 
 #[tauri::command]
 pub fn backup_database(state: State<'_, AppState>, target_path: String) -> Result<(), String> {
+    let trimmed = target_path.trim();
+    if trimmed.is_empty() {
+        return Err("Backup target path cannot be empty".to_string());
+    }
+    let raw_path = std::path::Path::new(trimmed);
+    if raw_path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("Backup path must not contain parent directory traversal ('..')".to_string());
+    }
+
+    let backups_dir = state.app_data_dir.join("backups");
+    let resolved_target = if raw_path.is_absolute() {
+        raw_path.to_path_buf()
+    } else {
+        let safe_name = raw_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('\\'))
+            .ok_or_else(|| "Invalid backup file name".to_string())?;
+        backups_dir.join(safe_name)
+    };
+
+    let valid_ext = resolved_target
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "db" | "sqlite" | "sqlite3"));
+    if !valid_ext {
+        return Err("Backup file must use a .db, .sqlite, or .sqlite3 extension".to_string());
+    }
+
+    if let Ok(meta) = std::fs::symlink_metadata(&resolved_target) {
+        if meta.file_type().is_symlink() || meta.is_dir() {
+            return Err("Refusing to overwrite symlink or directory with database backup".to_string());
+        }
+    }
+
     state
         .db
-        .backup_database(&target_path)
+        .backup_database(&resolved_target)
         .map_err(|e| e.to_string())
 }
 

@@ -233,7 +233,12 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.reject("APK file path is required")
                 return
             }
-            val apkFile = File(rawPath)
+            val apkFile = File(rawPath).canonicalFile
+            val updatesDir = File(activity.cacheDir, "updates").canonicalFile
+            if (!apkFile.path.startsWith(updatesDir.path + File.separator)) {
+                invoke.reject("Refusing to install APK outside app updates cache directory")
+                return
+            }
             if (!apkFile.isFile || !apkFile.canRead()) {
                 invoke.reject("APK file not found or unreadable: $rawPath")
                 return
