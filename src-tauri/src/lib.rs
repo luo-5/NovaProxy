@@ -368,6 +368,7 @@ pub fn run() {
                     .unwrap_or_else(|_| std::env::temp_dir().join(APP_DATA_DIR_NAME)),
             };
             std::fs::create_dir_all(&app_data_dir)?;
+            storage::atomic::set_owner_only_dir_perms(&app_data_dir);
 
             let db_path = app_data_dir.join("novaproxy.db");
             let db = Database::open(&db_path)

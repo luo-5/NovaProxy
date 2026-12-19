@@ -497,7 +497,10 @@ fn test_qrcode_encode_and_decode_roundtrip() {
 #[tokio::test]
 async fn test_fetch_and_parse_subscription_http_headers_and_retry() {
     use novaproxy_lib::model::Subscription;
-    use novaproxy_lib::parser::{apply_userinfo_to_subscription, fetch_and_parse_subscription};
+    use novaproxy_lib::parser::{
+        apply_userinfo_to_subscription, fetch_and_parse_subscription,
+        fetch_and_parse_subscription_with_options, redact_url_query, validate_public_http_url,
+    };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -568,9 +571,22 @@ async fn test_fetch_and_parse_subscription_http_headers_and_retry() {
         sort_order: 0,
     };
 
-    let (report, user_info) = fetch_and_parse_subscription(&sub, None, 5, 3)
+    // NP-P0-06: Production subscription fetcher must reject loopback/private/metadata SSRF targets
+    assert!(
+        fetch_and_parse_subscription(&sub, None, 5, 1)
+            .await
+            .is_err(),
+        "default subscription fetcher must block 127.0.0.1 SSRF"
+    );
+    assert!(validate_public_http_url("http://169.254.169.254/latest/meta-data/", false).is_err());
+    assert!(validate_public_http_url("http://10.0.0.1/sub", false).is_err());
+    assert!(validate_public_http_url("http://[::ffff:127.0.0.1]/sub", false).is_err());
+    assert!(validate_public_http_url("https://example.com/sub?token=secret", false).is_ok());
+    assert!(!redact_url_query("https://example.com/sub?token=secret123").contains("secret123"));
+
+    let (report, user_info) = fetch_and_parse_subscription_with_options(&sub, None, 5, 3, true)
         .await
-        .expect("fetch_and_parse_subscription should succeed on retry");
+        .expect("fetch_and_parse_subscription_with_options should succeed on retry");
 
     assert_eq!(hit_count.load(Ordering::SeqCst), 2);
     assert_eq!(report.format, SubscriptionFormat::Base64Links);

@@ -75,6 +75,7 @@ impl Database {
         if let Some(parent) = path_ref.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
+                crate::storage::atomic::set_owner_only_dir_perms(parent);
             }
         }
         let conn = Connection::open(path_ref)?;
@@ -82,6 +83,13 @@ impl Database {
             conn: Arc::new(Mutex::new(conn)),
         };
         db.initialize(true)?;
+        crate::storage::atomic::set_owner_only_file_perms(path_ref);
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = std::path::PathBuf::from(format!("{}{}", path_ref.display(), suffix));
+            if sidecar.exists() {
+                crate::storage::atomic::set_owner_only_file_perms(&sidecar);
+            }
+        }
         Ok(db)
     }
 

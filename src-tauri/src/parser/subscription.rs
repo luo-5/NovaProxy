@@ -496,14 +496,157 @@ pub fn merge_subscription_nodes(
     merged
 }
 
-/// Downloads a subscription URL with custom User-Agent, timeout, retry, and optional local proxy,
-/// returning the parsed report and extracted `SubscriptionUserInfo`.
+/// Returns `true` if `ip` belongs to a loopback, private, link-local, CGNAT, ULA, multicast, or unspecified range.
+pub fn is_private_or_local_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || (a == 100 && (64..=127).contains(&b)) // RFC 6598 CGNAT
+                || a == 0
+                || (a == 192 && b == 0)
+                || (a == 198 && (b == 18 || b == 19))
+                || a >= 240
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_private_or_local_ip(std::net::IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg0 & 0xfe00) == 0xfc00 // fc00::/7 ULA
+                || (seg0 & 0xffc0) == 0xfe80 // fe80::/10 link-local
+        }
+    }
+}
+
+/// Redacts query parameters and userinfo from a URL before including it in logs or error messages.
+pub fn redact_url_query(raw: &str) -> String {
+    match reqwest::Url::parse(raw) {
+        Ok(mut u) => {
+            if !u.username().is_empty() {
+                let _ = u.set_username("***");
+            }
+            if u.password().is_some() {
+                let _ = u.set_password(Some("***"));
+            }
+            if u.query().is_some() {
+                u.set_query(Some("[REDACTED]"));
+            }
+            u.set_fragment(None);
+            u.to_string()
+        }
+        Err(_) => "<invalid-url>".to_string(),
+    }
+}
+
+/// Validates that `raw` is an `http://` or `https://` URL and, unless `allow_private` is true,
+/// blocks loopback, RFC1918 private, link-local/cloud metadata, and internal hostnames (NP-P0-06).
+pub fn validate_public_http_url(raw: &str, allow_private: bool) -> Result<reqwest::Url, String> {
+    let trimmed = raw.trim();
+    let parsed = reqwest::Url::parse(trimmed).map_err(|e| format!("Invalid URL: {e}"))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(format!(
+                "Unsupported URL scheme '{other}' (only http/https allowed)"
+            ))
+        }
+    }
+    let Some(host_str) = parsed.host_str() else {
+        return Err("URL is missing a host".to_string());
+    };
+    if allow_private {
+        return Ok(parsed);
+    }
+
+    let host_lower = host_str
+        .trim_end_matches('.')
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if host_lower == "localhost"
+        || host_lower.ends_with(".localhost")
+        || host_lower.ends_with(".local")
+        || host_lower.ends_with(".internal")
+        || host_lower == "metadata.google.internal"
+    {
+        return Err(format!(
+            "Refusing to access local/internal host '{host_lower}'"
+        ));
+    }
+
+    if let Ok(ip) = host_lower.parse::<std::net::IpAddr>() {
+        if is_private_or_local_ip(ip) {
+            return Err(format!(
+                "Refusing to access private/loopback/metadata IP '{ip}'"
+            ));
+        }
+    }
+    Ok(parsed)
+}
+
+/// Downloads a subscription URL with custom User-Agent, timeout, retry, SSRF/redirect guards,
+/// bounded response size (10 MiB), and optional local proxy, returning the parsed report
+/// and extracted `SubscriptionUserInfo`.
 pub async fn fetch_and_parse_subscription(
     sub: &Subscription,
     local_proxy_port: Option<u16>,
     timeout_secs: u64,
     max_retries: usize,
 ) -> ParseResult<(SubscriptionParseReport, SubscriptionUserInfo)> {
+    let allow_private = std::env::var("NOVAPROXY_ALLOW_PRIVATE_SUBSCRIPTIONS")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    fetch_and_parse_subscription_with_options(
+        sub,
+        local_proxy_port,
+        timeout_secs,
+        max_retries,
+        allow_private,
+    )
+    .await
+}
+
+/// Configurable subscription fetcher allowing unit tests to permit local loopback mock servers.
+pub async fn fetch_and_parse_subscription_with_options(
+    sub: &Subscription,
+    local_proxy_port: Option<u16>,
+    timeout_secs: u64,
+    max_retries: usize,
+    allow_private_hosts: bool,
+) -> ParseResult<(SubscriptionParseReport, SubscriptionUserInfo)> {
+    const MAX_SUBSCRIPTION_BYTES: usize = 10 * 1024 * 1024;
+    const MAX_SUBSCRIPTION_NODES: usize = 10_000;
+
+    let validated_url = validate_public_http_url(&sub.url, allow_private_hosts)
+        .map_err(ParseError::Network)?;
+    let safe_url_display = redact_url_query(validated_url.as_str());
+
+    if !allow_private_hosts && !sub.use_proxy {
+        if let Some(host) = validated_url.host_str() {
+            let port = validated_url.port_or_known_default().unwrap_or(443);
+            if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
+                for addr in addrs {
+                    if is_private_or_local_ip(addr.ip()) {
+                        return Err(ParseError::Network(format!(
+                            "Subscription host '{}' resolved to private/loopback address '{}' (blocked by SSRF guard)",
+                            host,
+                            addr.ip()
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
     let ua = sub
         .user_agent
         .as_deref()
@@ -513,8 +656,19 @@ pub async fn fetch_and_parse_subscription(
             env!("CARGO_PKG_VERSION")
         ));
 
+    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("Too many redirects (max 5)");
+        }
+        if let Err(reason) = validate_public_http_url(attempt.url().as_str(), allow_private_hosts) {
+            return attempt.error(reason);
+        }
+        attempt.follow()
+    });
+
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs.max(3)))
+        .redirect(redirect_policy)
         .default_headers({
             let mut h = reqwest::header::HeaderMap::new();
             if let Ok(val) = reqwest::header::HeaderValue::from_str(ua) {
@@ -546,15 +700,24 @@ pub async fn fetch_and_parse_subscription(
     let mut last_err = None;
 
     for attempt in 1..=attempts {
-        match client.get(&sub.url).send().await {
-            Ok(resp) => {
+        match client.get(validated_url.clone()).send().await {
+            Ok(mut resp) => {
                 if !resp.status().is_success() {
                     last_err = Some(ParseError::Network(format!(
                         "HTTP status {} from {}",
                         resp.status(),
-                        sub.url
+                        safe_url_display
                     )));
                 } else {
+                    if let Some(cl) = resp.content_length() {
+                        if cl > MAX_SUBSCRIPTION_BYTES as u64 {
+                            return Err(ParseError::Network(format!(
+                                "Subscription response exceeds maximum size of {} MiB",
+                                MAX_SUBSCRIPTION_BYTES / (1024 * 1024)
+                            )));
+                        }
+                    }
+
                     let headers = resp.headers().clone();
                     let mut user_info = headers
                         .get("subscription-userinfo")
@@ -579,16 +742,33 @@ pub async fn fetch_and_parse_subscription(
                         user_info.home_url = Some(web_url);
                     }
 
-                    let body = resp
-                        .text()
+                    let mut raw_bytes = Vec::new();
+                    while let Some(chunk) = resp
+                        .chunk()
                         .await
-                        .map_err(|e| ParseError::Network(e.to_string()))?;
-                    let report = parse_subscription_content(&body)?;
+                        .map_err(|e| ParseError::Network(e.to_string()))?
+                    {
+                        if raw_bytes.len().saturating_add(chunk.len()) > MAX_SUBSCRIPTION_BYTES {
+                            return Err(ParseError::Network(format!(
+                                "Subscription response exceeds maximum size of {} MiB",
+                                MAX_SUBSCRIPTION_BYTES / (1024 * 1024)
+                            )));
+                        }
+                        raw_bytes.extend_from_slice(&chunk);
+                    }
+                    let body = String::from_utf8_lossy(&raw_bytes);
+                    let mut report = parse_subscription_content(&body)?;
+                    if report.nodes.len() > MAX_SUBSCRIPTION_NODES {
+                        report.nodes.truncate(MAX_SUBSCRIPTION_NODES);
+                    }
                     return Ok((report, user_info));
                 }
             }
             Err(e) => {
-                last_err = Some(ParseError::Network(e.to_string()));
+                last_err = Some(ParseError::Network(format!(
+                    "Request to {} failed: {}",
+                    safe_url_display, e
+                )));
             }
         }
 

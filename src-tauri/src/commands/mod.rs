@@ -900,6 +900,10 @@ pub fn encode_node_qr(node: ProxyNode) -> Result<String, String> {
 
 #[tauri::command]
 pub fn decode_qr_image_base64(image_base64: String) -> Result<Vec<String>, String> {
+    const MAX_QR_BASE64_BYTES: usize = 12 * 1024 * 1024;
+    if image_base64.len() > MAX_QR_BASE64_BYTES {
+        return Err("QR image payload exceeds maximum allowed size".to_string());
+    }
     let payload = image_base64
         .split_once(',')
         .map(|(_, b64)| b64)
@@ -1399,6 +1403,9 @@ pub async fn test_node_latency(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_LATENCY_TEST_URL);
+    if eff_mode == LatencyTestMode::Url {
+        crate::parser::validate_public_http_url(url, false)?;
+    }
     let timeout = match eff_mode {
         LatencyTestMode::Tcp => Duration::from_millis(DEFAULT_TCP_TIMEOUT_MS),
         LatencyTestMode::Url => Duration::from_millis(DEFAULT_URL_TIMEOUT_MS),
@@ -1449,6 +1456,9 @@ pub async fn test_all_nodes_latency(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_LATENCY_TEST_URL);
+    if eff_mode == LatencyTestMode::Url {
+        crate::parser::validate_public_http_url(url, false)?;
+    }
     let timeout = match eff_mode {
         LatencyTestMode::Tcp => Duration::from_millis(DEFAULT_TCP_TIMEOUT_MS),
         LatencyTestMode::Url => Duration::from_millis(DEFAULT_URL_TIMEOUT_MS),

@@ -4,16 +4,53 @@ use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 
+/// Enforces owner-only (`0700`) permissions on Unix directories containing sensitive state.
+pub fn set_owner_only_dir_perms(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+/// Enforces owner-only (`0600`) permissions on Unix files containing sensitive credentials or keys.
+pub fn set_owner_only_file_perms(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+/// Atomically writes `content` to `path` with owner-only (`0600` on Unix) permissions set before publish.
+pub fn atomic_write_private_file(path: impl AsRef<Path>, content: &[u8]) -> std::io::Result<()> {
+    atomic_write_file_impl(path.as_ref(), content, true)
+}
+
 /// Atomically writes `content` to `path` using temporary file staging and fsync:
 /// 1. Writes to `{path}.tmp.{uuid}`
 /// 2. Flushes and calls `sync_all()` on the file descriptor
 /// 3. Safely renames the temporary file to `target`
 /// 4. Cleans up temporary file if any step fails
 pub fn atomic_write_file(path: impl AsRef<Path>, content: &[u8]) -> std::io::Result<()> {
-    let target = path.as_ref();
+    atomic_write_file_impl(path.as_ref(), content, false)
+}
+
+fn atomic_write_file_impl(target: &Path, content: &[u8], owner_only: bool) -> std::io::Result<()> {
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
+            if owner_only {
+                set_owner_only_dir_perms(parent);
+            }
         }
     }
 
@@ -29,6 +66,9 @@ pub fn atomic_write_file(path: impl AsRef<Path>, content: &[u8]) -> std::io::Res
 
     let write_res = (|| -> std::io::Result<()> {
         let mut file = File::create(&temp_path)?;
+        if owner_only {
+            set_owner_only_file_perms(&temp_path);
+        }
         file.write_all(content)?;
         file.sync_all()?;
         Ok(())
@@ -46,6 +86,9 @@ pub fn atomic_write_file(path: impl AsRef<Path>, content: &[u8]) -> std::io::Res
     if let Err(e) = replace_res {
         let _ = std::fs::remove_file(&temp_path);
         return Err(e);
+    }
+    if owner_only {
+        set_owner_only_file_perms(target);
     }
 
     Ok(())
