@@ -928,22 +928,36 @@ fn normalize_dedup_key(msg: &str) -> String {
         if let Some(after_tz) = s.find(' ') {
             let rest = s[after_tz + 1..].trim_start();
             if rest.len() >= 19
+                && rest.is_char_boundary(19)
+                && rest.as_bytes()[0..4].iter().all(u8::is_ascii_digit)
                 && rest.as_bytes()[4] == b'-'
                 && rest.as_bytes()[7] == b'-'
                 && rest.as_bytes()[10] == b' '
+                && rest.as_bytes()[13] == b':'
+                && rest.as_bytes()[16] == b':'
             {
-                s = rest[19..].trim_start();
+                if let Some(after_ts) = rest.get(19..) {
+                    s = after_ts.trim_start();
+                }
             }
         }
     } else if s.len() >= 19
+        && s.as_bytes()[0..4].iter().all(u8::is_ascii_digit)
         && s.as_bytes()[4] == b'-'
         && s.as_bytes()[7] == b'-'
         && matches!(s.as_bytes()[10], b' ' | b'T')
     {
         if let Some(sp) = s.find(' ') {
             let tail = s[sp + 1..].trim_start();
-            if tail.len() >= 8 && tail.as_bytes()[2] == b':' {
-                s = tail[8..].trim_start();
+            if tail.len() >= 8
+                && tail.is_char_boundary(8)
+                && tail.as_bytes()[0..2].iter().all(u8::is_ascii_digit)
+                && tail.as_bytes()[2] == b':'
+                && tail.as_bytes()[5] == b':'
+            {
+                if let Some(after_time) = tail.get(8..) {
+                    s = after_time.trim_start();
+                }
             } else {
                 s = tail;
             }
@@ -1629,5 +1643,26 @@ mod tests {
         assert!(entries
             .iter()
             .any(|e| e.message.contains("trace_in_verbose_mode")));
+    }
+
+    #[test]
+    fn test_normalize_dedup_key_multibyte_utf8_no_panic() {
+        // NP-P0-02: multibyte UTF-8 characters straddling byte indices 19 and 8 must never panic.
+        let samples = [
+            "+0800 2026-12-06 中文测试日志消息🚀",
+            "-0500 2026-12-06 12:34:5🎉hello",
+            "2026-12-06 12:中文测试消息",
+            "2026-12-06T12:34:56 12:🎉hello",
+            "+0800 2026-12-06 00:12:34 [12345 10ms] normal line",
+            "2026-12-06 00:12:34 normal line",
+        ];
+        for sample in samples {
+            let key = normalize_dedup_key(sample);
+            assert!(!key.is_empty(), "dedup key should be non-empty for {sample}");
+        }
+        assert_eq!(
+            normalize_dedup_key("+0800 2026-12-06 00:12:34 [12345 10ms] hello"),
+            normalize_dedup_key("2026-12-06 01:02:03 [99999 20ms] hello")
+        );
     }
 }
