@@ -802,7 +802,7 @@ impl CoreManager {
                 tun_excluded_ips: cached_tun_ips,
                 config_gen_ms: plan_timer.elapsed().as_millis() as u64,
                 preferred_node_id: target_node_id.map(str::to_string),
-                runtime_active_node_id: target_node_id.map(str::to_string),
+                runtime_active_node_id: None,
                 is_failover_active: false,
                 failover_reason: None,
                 ..Default::default()

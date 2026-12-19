@@ -871,6 +871,8 @@ pub fn read_log_file_tail(
     file_name: &str,
     tail_lines: usize,
 ) -> Result<String, String> {
+    use std::io::{Read, Seek, SeekFrom};
+
     let safe_name = Path::new(file_name)
         .file_name()
         .and_then(|n| n.to_str())
@@ -879,8 +881,31 @@ pub fn read_log_file_tail(
     if !target.exists() {
         return Err(format!("Log file not found: {safe_name}"));
     }
-    let content = fs::read_to_string(&target).map_err(|e| e.to_string())?;
     let max_lines = tail_lines.clamp(1, 2000);
+    // NP-P2-02: Backward chunked tail read (64 KiB chunks, capped at 4 MiB) to avoid loading huge log files into RAM.
+    let mut file = fs::File::open(&target).map_err(|e| e.to_string())?;
+    let file_len = file.metadata().map_err(|e| e.to_string())?.len();
+    if file_len == 0 {
+        return Ok(String::new());
+    }
+    const CHUNK_SIZE: u64 = 64 * 1024;
+    const MAX_TAIL_BYTES: usize = 4 * 1024 * 1024;
+    let mut pos = file_len;
+    let mut collected: Vec<u8> = Vec::new();
+    let mut newline_count: usize = 0;
+
+    while pos > 0 && newline_count <= max_lines && collected.len() < MAX_TAIL_BYTES {
+        let to_read = pos.min(CHUNK_SIZE) as usize;
+        pos -= to_read as u64;
+        file.seek(SeekFrom::Start(pos)).map_err(|e| e.to_string())?;
+        let mut chunk = vec![0u8; to_read];
+        file.read_exact(&mut chunk).map_err(|e| e.to_string())?;
+        newline_count += chunk.iter().filter(|&&b| b == b'\n').count();
+        chunk.extend_from_slice(&collected);
+        collected = chunk;
+    }
+
+    let content = String::from_utf8_lossy(&collected);
     let lines: Vec<&str> = content.lines().collect();
     let start = lines.len().saturating_sub(max_lines);
     Ok(sanitize_log_message(&lines[start..].join("\n")))

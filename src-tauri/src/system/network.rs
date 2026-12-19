@@ -83,9 +83,17 @@ mod win32 {
 
 #[cfg(not(target_os = "windows"))]
 fn probe_outbound_local_ip() -> Option<String> {
-    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    sock.connect("1.1.1.1:80").ok()?;
-    sock.local_addr().ok().map(|a| a.ip().to_string())
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("1.1.1.1:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                return Some(addr.ip().to_string());
+            }
+        }
+    }
+    // NP-P2-01: IPv6-only networks fallback probe
+    let sock6 = std::net::UdpSocket::bind("[::]:0").ok()?;
+    sock6.connect("[2606:4700:4700::1111]:80").ok()?;
+    sock6.local_addr().ok().map(|a| a.ip().to_string())
 }
 
 type ChangeCallback = Arc<dyn Fn() + Send + Sync>;

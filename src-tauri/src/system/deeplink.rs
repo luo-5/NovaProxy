@@ -596,6 +596,7 @@ fn sync_linux_desktop_entry(include_clash: bool) -> Result<(), SystemError> {
         std::fs::create_dir_all(parent)?;
     }
     let exe = std::env::current_exe()?;
+    let escaped_exe = crate::system::autostart::escape_xdg_exec_arg(&exe.to_string_lossy());
     let mimes = if include_clash {
         "x-scheme-handler/novaproxy;x-scheme-handler/clash;"
     } else {
@@ -611,9 +612,7 @@ fn sync_linux_desktop_entry(include_clash: bool) -> Result<(), SystemError> {
          Terminal=false\n\
          Categories=Network;\n\
          MimeType={}\n",
-        LINUX_DESKTOP_NAME,
-        exe.to_string_lossy(),
-        mimes
+        LINUX_DESKTOP_NAME, escaped_exe, mimes
     );
     std::fs::write(&path, content)?;
     let _ = std::process::Command::new("xdg-mime")
