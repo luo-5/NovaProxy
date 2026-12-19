@@ -143,14 +143,12 @@ verify_archive_sha256() {
   local json_file="$1"
   local asset_name="$2"
   local archive_path="$3"
-  local cs_url
-  if ! cs_url="$(pick_checksum_url "${json_file}" "${asset_name}")"; then
-    echo "ERROR: Official SHA-256 checksum asset missing for ${asset_name} (fail-closed)" >&2
-    exit 1
-  fi
-  local cs_file="${TMP_DIR}/${asset_name}.checksum.txt"
-  download_file "${cs_url}" "${cs_file}"
-  python3 - "${cs_file}" "${asset_name}" "${archive_path}" <<'PYEOF'
+  local cs_url=""
+  local expected_override=""
+  if cs_url="$(pick_checksum_url "${json_file}" "${asset_name}")"; then
+    local cs_file="${TMP_DIR}/${asset_name}.checksum.txt"
+    download_file "${cs_url}" "${cs_file}"
+    python3 - "${cs_file}" "${asset_name}" "${archive_path}" <<'PYEOF'
 import hashlib, sys
 cs_file, asset_name, archive_path = sys.argv[1:4]
 target = asset_name.strip().lower()
@@ -185,6 +183,43 @@ if actual != expected:
     print(f"ERROR: SHA-256 mismatch for {asset_name}: expected {expected}, got {actual}", file=sys.stderr)
     sys.exit(1)
 print(f"  -> Verified SHA-256 ({asset_name}): {actual}")
+PYEOF
+    return
+  fi
+
+  # Fallback: use GitHub Releases API immutable asset digest ("sha256:<64 hex>")
+  expected_override="$(python3 - "${json_file}" "${asset_name}" <<'PYEOF'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    data = json.load(f)
+target = sys.argv[2].strip().lower()
+for a in data.get("assets", []):
+    if a.get("name", "").strip().lower() == target:
+        d = (a.get("digest") or "").strip()
+        if d.lower().startswith("sha256:"):
+            h = d.split(":", 1)[1].strip()
+            if len(h) == 64 and all(c in "0123456789abcdefABCDEF" for c in h):
+                print(h.upper())
+                sys.exit(0)
+sys.exit(1)
+PYEOF
+)" || {
+    echo "ERROR: Official SHA-256 checksum asset and API digest missing for ${asset_name} (fail-closed)" >&2
+    exit 1
+  }
+
+  python3 - "${expected_override}" "${asset_name}" "${archive_path}" <<'PYEOF'
+import hashlib, sys
+expected, asset_name, archive_path = sys.argv[1:4]
+digest = hashlib.sha256()
+with open(archive_path, "rb") as f:
+    for chunk in iter(lambda: f.read(65536), b""):
+        digest.update(chunk)
+actual = digest.hexdigest().upper()
+if actual != expected:
+    print(f"ERROR: SHA-256 mismatch (API digest) for {asset_name}: expected {expected}, got {actual}", file=sys.stderr)
+    sys.exit(1)
+print(f"  -> Verified SHA-256 via GitHub API digest ({asset_name}): {actual}")
 PYEOF
 }
 
@@ -225,9 +260,9 @@ esac
 SB_PIN="$(read_pinned_version "sing-box")"
 SB_JSON_FILE="${TMP_DIR}/singbox_release.json"
 fetch_release_json "SagerNet/sing-box" "${SB_JSON_FILE}" "${SB_PIN}"
-mapfile -t SB_INFO < <(pick_asset_info "${SB_JSON_FILE}" "${SB_PAT}")
-SB_NAME="${SB_INFO[0]}"
-SB_URL="${SB_INFO[1]}"
+SB_RAW="$(pick_asset_info "${SB_JSON_FILE}" "${SB_PAT}")"
+SB_NAME="$(printf '%s\n' "${SB_RAW}" | sed -n '1p')"
+SB_URL="$(printf '%s\n' "${SB_RAW}" | sed -n '2p')"
 echo "[1/3] Downloading sing-box: ${SB_URL}"
 download_file "${SB_URL}" "${TMP_DIR}/singbox.tar.gz"
 verify_archive_sha256 "${SB_JSON_FILE}" "${SB_NAME}" "${TMP_DIR}/singbox.tar.gz"
@@ -254,9 +289,9 @@ esac
 MI_PIN="$(read_pinned_version "mihomo")"
 MI_JSON_FILE="${TMP_DIR}/mihomo_release.json"
 fetch_release_json "MetaCubeX/mihomo" "${MI_JSON_FILE}" "${MI_PIN}"
-mapfile -t MI_INFO < <(pick_asset_info "${MI_JSON_FILE}" "${MI_PATS[@]}")
-MI_NAME="${MI_INFO[0]}"
-MI_URL="${MI_INFO[1]}"
+MI_RAW="$(pick_asset_info "${MI_JSON_FILE}" "${MI_PATS[@]}")"
+MI_NAME="$(printf '%s\n' "${MI_RAW}" | sed -n '1p')"
+MI_URL="$(printf '%s\n' "${MI_RAW}" | sed -n '2p')"
 echo "[2/3] Downloading mihomo: ${MI_URL}"
 download_file "${MI_URL}" "${TMP_DIR}/mihomo.gz"
 verify_archive_sha256 "${MI_JSON_FILE}" "${MI_NAME}" "${TMP_DIR}/mihomo.gz"
@@ -283,9 +318,9 @@ esac
 XR_PIN="$(read_pinned_version "xray")"
 XR_JSON_FILE="${TMP_DIR}/xray_release.json"
 fetch_release_json "XTLS/Xray-core" "${XR_JSON_FILE}" "${XR_PIN}"
-if mapfile -t XR_INFO < <(pick_asset_info "${XR_JSON_FILE}" "${XR_PAT}"); then
-  XR_NAME="${XR_INFO[0]}"
-  XR_URL="${XR_INFO[1]}"
+if XR_RAW="$(pick_asset_info "${XR_JSON_FILE}" "${XR_PAT}")"; then
+  XR_NAME="$(printf '%s\n' "${XR_RAW}" | sed -n '1p')"
+  XR_URL="$(printf '%s\n' "${XR_RAW}" | sed -n '2p')"
   echo "[3/3] Downloading Xray-core: ${XR_URL}"
   download_file "${XR_URL}" "${TMP_DIR}/xray.zip"
   verify_archive_sha256 "${XR_JSON_FILE}" "${XR_NAME}" "${TMP_DIR}/xray.zip"

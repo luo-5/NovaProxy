@@ -82,7 +82,17 @@ function Verify-ReleaseAssetSha256 {
         } | Select-Object -First 1
     }
     if (-not $csAsset) {
-        throw "Official SHA-256 checksum asset missing for $AssetName (fail-closed)"
+        $targetAsset = $Release.assets | Where-Object { $_.name.ToLowerInvariant() -eq $targetLower } | Select-Object -First 1
+        if ($targetAsset -and $targetAsset.digest -and ($targetAsset.digest -match '^(?i)sha256:([0-9a-f]{64})$')) {
+            $expected = $Matches[1].ToUpperInvariant()
+            $actual = (Get-FileHash -Path $ArchivePath -Algorithm SHA256).Hash.ToUpperInvariant()
+            if ($actual -ne $expected) {
+                throw "SHA-256 mismatch (API digest) for $AssetName: expected $expected, got $actual"
+            }
+            Write-Host "  -> Verified SHA-256 via GitHub API digest ($AssetName): $actual" -ForegroundColor DarkGreen
+            return
+        }
+        throw "Official SHA-256 checksum asset and API digest missing for $AssetName (fail-closed)"
     }
     $csPath = Join-Path $TempDir "$AssetName.checksum.txt"
     Invoke-WebRequest -Uri $csAsset.browser_download_url -OutFile $csPath
