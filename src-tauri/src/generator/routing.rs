@@ -615,15 +615,44 @@ pub fn generate_mihomo_rules_yaml_with_egress(
                 };
                 let target = target_owned.as_str();
 
+                let clean_pat_single = clean_pat
+                    .replace(['\r', '\n'], "")
+                    .trim()
+                    .to_string();
+                let clean_pat = clean_pat_single.as_str();
+                if clean_pat.is_empty() {
+                    continue;
+                }
                 let line = match item.rule_type {
-                    RuleType::Domain => format!("  - DOMAIN,{},{}\n", clean_pat, target),
-                    RuleType::DomainSuffix => format!(
-                        "  - DOMAIN-SUFFIX,{},{}\n",
-                        clean_pat.trim_start_matches('.'),
-                        target
-                    ),
+                    RuleType::Domain => {
+                        if clean_pat.contains(',') {
+                            continue;
+                        }
+                        format!(
+                            "  - \"DOMAIN,{},{}\"\n",
+                            escape_yaml_rule_scalar(clean_pat),
+                            escape_yaml_rule_scalar(target)
+                        )
+                    }
+                    RuleType::DomainSuffix => {
+                        if clean_pat.contains(',') {
+                            continue;
+                        }
+                        format!(
+                            "  - \"DOMAIN-SUFFIX,{},{}\"\n",
+                            escape_yaml_rule_scalar(clean_pat.trim_start_matches('.')),
+                            escape_yaml_rule_scalar(target)
+                        )
+                    }
                     RuleType::DomainKeyword => {
-                        format!("  - DOMAIN-KEYWORD,{},{}\n", clean_pat, target)
+                        if clean_pat.contains(',') {
+                            continue;
+                        }
+                        format!(
+                            "  - \"DOMAIN-KEYWORD,{},{}\"\n",
+                            escape_yaml_rule_scalar(clean_pat),
+                            escape_yaml_rule_scalar(target)
+                        )
                     }
                     RuleType::DomainRegex => {
                         // Quote YAML rule so regex quantifiers like `{1,3}` never break YAML parsing

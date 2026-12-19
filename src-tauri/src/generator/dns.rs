@@ -633,7 +633,11 @@ pub fn generate_mihomo_dns_yaml_with_options(
     out.push_str(&format!("  ipv6: {}\n", !dns.disable_ipv6));
     if dns.fake_ip && routing.mode != RoutingMode::Direct {
         out.push_str("  enhanced-mode: fake-ip\n");
-        out.push_str(&format!("  fake-ip-range: {}\n", dns.fake_ip_range));
+        let safe_fake_ip_range = dns
+            .fake_ip_range
+            .trim()
+            .replace(['\r', '\n', '"', '\\'], "");
+        out.push_str(&format!("  fake-ip-range: \"{}\"\n", safe_fake_ip_range));
         out.push_str("  fake-ip-filter:\n");
         out.push_str("    - '*.lan'\n");
         out.push_str("    - '*.local'\n");

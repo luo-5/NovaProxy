@@ -240,10 +240,17 @@ fn parse_clash_transport(map: &serde_yaml::Mapping) -> Option<TransportConfig> {
                 if let Some(hdrs) = get_submap(opts, "headers") {
                     for (k, v) in hdrs {
                         if let (Some(ks), Some(vs)) = (k.as_str(), v.as_str()) {
-                            if ks.eq_ignore_ascii_case("host") {
-                                host = Some(vs.trim().to_string());
+                            let kt = ks.trim();
+                            if !kt.is_empty()
+                                && kt
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                            {
+                                if kt.eq_ignore_ascii_case("host") {
+                                    host = Some(vs.trim().to_string());
+                                }
+                                headers.insert(kt.to_string(), vs.trim().to_string());
                             }
-                            headers.insert(ks.trim().to_string(), vs.trim().to_string());
                         }
                     }
                 }
@@ -342,10 +349,17 @@ fn parse_clash_transport(map: &serde_yaml::Mapping) -> Option<TransportConfig> {
                 if let Some(hdrs) = get_submap(o, "headers") {
                     for (k, v) in hdrs {
                         if let (Some(ks), Some(vs)) = (k.as_str(), v.as_str()) {
-                            if ks.eq_ignore_ascii_case("host") && host.is_none() {
-                                host = Some(vs.trim().to_string());
+                            let kt = ks.trim();
+                            if !kt.is_empty()
+                                && kt
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                            {
+                                if kt.eq_ignore_ascii_case("host") && host.is_none() {
+                                    host = Some(vs.trim().to_string());
+                                }
+                                headers.insert(kt.to_string(), vs.trim().to_string());
                             }
-                            headers.insert(ks.trim().to_string(), vs.trim().to_string());
                         }
                     }
                 }
