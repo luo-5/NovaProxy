@@ -987,7 +987,7 @@ export const Dashboard: React.FC = () => {
 
         {/* 2. Unified Traffic Interception Mode (Desktop only; Android defaults directly to VPN mode) */}
         {!isAndroid && (
-          <div className="bg-card border border-border rounded-2xl p-5 shadow-sm space-y-3">
+          <div className="bg-card border border-border rounded-2xl p-3.5 md:p-5 shadow-sm space-y-2.5 md:space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Network className="w-4 h-4 text-primary" />
@@ -1005,11 +1005,11 @@ export const Dashboard: React.FC = () => {
               )}
             </div>
 
-            <div className="grid grid-cols-3 gap-1.5 p-1 bg-secondary/50 rounded-xl border border-border/50">
+            <div className="grid grid-cols-3 gap-1 sm:gap-1.5 p-1 bg-secondary/50 rounded-xl border border-border/50">
               <button
                 type="button"
                 onClick={() => void handleTrafficModeChange("direct")}
-                className={`py-1.5 px-2 text-xs font-medium rounded-lg transition-all truncate ${
+                className={`py-1.5 px-1 sm:px-2 text-[11px] sm:text-xs font-medium rounded-lg transition-all truncate min-w-0 ${
                   currentTrafficMode === "direct"
                     ? "bg-primary text-primary-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
@@ -1021,26 +1021,26 @@ export const Dashboard: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void handleTrafficModeChange("sysproxy")}
-                className={`py-1.5 px-2 text-xs font-medium rounded-lg transition-all flex items-center justify-center gap-1 truncate ${
+                className={`py-1.5 px-1 sm:px-2 text-[11px] sm:text-xs font-medium rounded-lg transition-all flex items-center justify-center gap-1 truncate min-w-0 ${
                   currentTrafficMode === "sysproxy"
                     ? "bg-primary text-primary-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <Zap className="w-3 h-3 shrink-0" />
+                <Zap className="w-3 h-3 shrink-0 hidden sm:inline" />
                 <span className="truncate">{t("dashboard.systemProxy")}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => void handleTrafficModeChange("tun")}
-                className={`py-1.5 px-2 text-xs font-medium rounded-lg transition-all flex items-center justify-center gap-1 truncate ${
+                className={`py-1.5 px-1 sm:px-2 text-[11px] sm:text-xs font-medium rounded-lg transition-all flex items-center justify-center gap-1 truncate min-w-0 ${
                   currentTrafficMode === "tun"
                     ? "bg-primary text-primary-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <Shield className="w-3 h-3 shrink-0" />
+                <Shield className="w-3 h-3 shrink-0 hidden sm:inline" />
                 <span className="truncate">{t("dashboard.tunVirtualNic")}</span>
               </button>
             </div>
