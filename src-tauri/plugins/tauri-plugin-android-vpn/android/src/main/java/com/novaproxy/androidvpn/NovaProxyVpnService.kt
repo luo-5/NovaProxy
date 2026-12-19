@@ -23,6 +23,7 @@ class NovaProxyVpnService : VpnService() {
     companion object {
         const val ACTION_START = "com.novaproxy.androidvpn.START"
         const val ACTION_STOP = "com.novaproxy.androidvpn.STOP"
+        const val EXTRA_START_REQUEST_ID = "start_request_id"
         const val EXTRA_MIXED_PORT = "mixed_port"
         const val EXTRA_IPV6 = "ipv6"
         const val EXTRA_MTU = "mtu"
@@ -51,10 +52,10 @@ class NovaProxyVpnService : VpnService() {
         var activeInstance: NovaProxyVpnService? = null
         @Volatile
         var onVpnStateLost: ((String) -> Unit)? = null
-        @Volatile
-        private var startResultLatch: CountDownLatch? = null
-        @Volatile
-        private var startResultError: String? = null
+        private val startSeq = java.util.concurrent.atomic.AtomicLong(0L)
+        private val startSyncLock = Any()
+        private val pendingStartLatches = HashMap<Long, CountDownLatch>()
+        private val completedStartErrors = HashMap<Long, String?>()
 
         // Single-threaded serial executor for all native TProxyService & TUN fd lifecycle operations.
         // Prevents main-thread ANR (pthread_join in TProxyStopService) and guarantees strict ordering
@@ -65,18 +66,30 @@ class NovaProxyVpnService : VpnService() {
             }
         }
 
-        fun prepareStartLatch(): CountDownLatch {
-            startResultError = null
+        fun prepareStartLatch(): Pair<Long, CountDownLatch> {
+            val requestId = startSeq.incrementAndGet()
             val latch = CountDownLatch(1)
-            startResultLatch = latch
-            return latch
+            synchronized(startSyncLock) {
+                pendingStartLatches[requestId] = latch
+                completedStartErrors.remove(requestId)
+            }
+            return requestId to latch
         }
 
-        fun consumeStartError(): String? = startResultError
+        fun consumeStartError(requestId: Long): String? {
+            synchronized(startSyncLock) {
+                pendingStartLatches.remove(requestId)
+                return completedStartErrors.remove(requestId)
+            }
+        }
 
-        private fun signalStartResult(error: String?) {
-            startResultError = error
-            startResultLatch?.countDown()
+        private fun signalStartResult(requestId: Long, error: String?) {
+            synchronized(startSyncLock) {
+                if (requestId > 0L) {
+                    completedStartErrors[requestId] = error
+                    pendingStartLatches.remove(requestId)?.countDown()
+                }
+            }
         }
 
         /**
@@ -90,13 +103,15 @@ class NovaProxyVpnService : VpnService() {
             val future = vpnExecutor.submit {
                 inst.stopTunnelInternal()
             }
-            try {
+            val finishedCleanly = try {
                 future.get(timeoutMs, TimeUnit.MILLISECONDS)
+                true
             } catch (ex: Exception) {
                 Log.w(TAG, "Timed out or interrupted waiting for VPN tunnel stop: ${ex.message}")
+                false
             }
             inst.stopSelf()
-            return true
+            return finishedCleanly
         }
 
         fun getTrafficStats(): Pair<Long, Long> {
@@ -136,6 +151,7 @@ class NovaProxyVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
+        val requestId = intent.getLongExtra(EXTRA_START_REQUEST_ID, 0L)
         val mixedPort = intent.getIntExtra(EXTRA_MIXED_PORT, 7890)
         val ipv6 = intent.getBooleanExtra(EXTRA_IPV6, false)
         val mtu = intent.getIntExtra(EXTRA_MTU, 1500)
@@ -147,7 +163,7 @@ class NovaProxyVpnService : VpnService() {
         // Must promote foreground on main thread promptly (<5s Android 8+ requirement)
         promoteForeground(mixedPort)
         vpnExecutor.execute {
-            startTunnelOnExecutor(mixedPort, ipv6, mtu, dnsServer, logFile, logLevel)
+            startTunnelOnExecutor(requestId, mixedPort, ipv6, mtu, dnsServer, logFile, logLevel)
         }
         return START_NOT_STICKY
     }
@@ -228,6 +244,7 @@ class NovaProxyVpnService : VpnService() {
     }
 
     private fun startTunnelOnExecutor(
+        requestId: Long,
         mixedPort: Int,
         ipv6: Boolean,
         mtu: Int,
@@ -267,7 +284,7 @@ class NovaProxyVpnService : VpnService() {
             val pfd = builder.establish()
             if (pfd == null) {
                 Log.e(TAG, "VpnService.Builder.establish() returned null (missing consent)")
-                signalStartResult("VpnService.Builder.establish() returned null (VPN permission missing or revoked)")
+                signalStartResult(requestId, "VpnService.Builder.establish() returned null (VPN permission missing or revoked)")
                 stopSelf()
                 return
             }
@@ -319,7 +336,7 @@ class NovaProxyVpnService : VpnService() {
                     }
                     tunInterface = null
                 }
-                signalStartResult("TProxyStartService failed to start native tunnel thread")
+                signalStartResult(requestId, "TProxyStartService failed to start native tunnel thread")
                 stopSelf()
                 return
             }
@@ -343,7 +360,7 @@ class NovaProxyVpnService : VpnService() {
             }
             if (!stillCurrent) {
                 stopTunnelInternal()
-                signalStartResult("Android VPN startup was cancelled")
+                signalStartResult(requestId, "Android VPN startup was cancelled")
                 stopSelf()
                 return
             }
@@ -351,16 +368,16 @@ class NovaProxyVpnService : VpnService() {
             if (!TProxyService.TProxyIsRunning()) {
                 Log.e(TAG, "hev-socks5-tunnel exited immediately after startup")
                 stopTunnelInternal()
-                signalStartResult("hev-socks5-tunnel exited immediately after startup (check hev-socks5-tunnel.log)")
+                signalStartResult(requestId, "hev-socks5-tunnel exited immediately after startup (check hev-socks5-tunnel.log)")
                 stopSelf()
                 return
             }
 
-            signalStartResult(null)
+            signalStartResult(requestId, null)
             startWatchdog(sessionId)
         } catch (ex: Exception) {
             Log.e(TAG, "Failed to start Android VPN tunnel: ${ex.message}", ex)
-            signalStartResult("Failed to start Android VPN tunnel: ${ex.message}")
+            signalStartResult(requestId, "Failed to start Android VPN tunnel: ${ex.message}")
             stopTunnelInternal()
             stopSelf()
         }

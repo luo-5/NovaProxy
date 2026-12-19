@@ -134,16 +134,18 @@ export const Dashboard: React.FC = () => {
         const loadedSettings =
           settingsRes.status === "fulfilled" ? settingsRes.value : null;
         if (loadedSettings) {
-          if (platformInfo?.os === "android" && (!loadedSettings.tun_mode || loadedSettings.system_proxy)) {
-            const normalized = { ...loadedSettings, tun_mode: true, system_proxy: false };
+          if (platformInfo?.os === "android" && loadedSettings.system_proxy) {
+            // NP-P1-03: Respect user's Android tun_mode toggle (allow local-port-only mode);
+            // only clear desktop system_proxy flag on Android.
+            const normalized = { ...loadedSettings, system_proxy: false };
             setAppSettings(normalized);
-            setTunMode(true);
+            setTunMode(normalized.tun_mode);
             setSystemProxy(false);
             setRoutingMode(normalized.routing_mode);
-            void patchSettings({ tun_mode: true, system_proxy: false }).catch(() => {});
+            void patchSettings({ system_proxy: false }).catch(() => {});
           } else {
             setAppSettings(loadedSettings);
-            setTunMode(platformInfo?.os === "android" ? true : loadedSettings.tun_mode);
+            setTunMode(loadedSettings.tun_mode);
             setRoutingMode(loadedSettings.routing_mode);
           }
         }
@@ -200,11 +202,17 @@ export const Dashboard: React.FC = () => {
       })
       .catch(() => {});
 
-    checkAppUpdate()
-      .then((res) => {
-        if (active) setAppUpdateInfo(res);
-      })
-      .catch(() => {});
+    // NP-P2-02: Cache app update checks for 30 minutes per session so tab switches don't spam GitHub API
+    const LAST_CHECK_KEY = "novaproxy_last_app_update_check_ms";
+    const lastCheckMs = Number(sessionStorage.getItem(LAST_CHECK_KEY) || "0");
+    if (!Number.isFinite(lastCheckMs) || Date.now() - lastCheckMs > 30 * 60 * 1000) {
+      sessionStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
+      checkAppUpdate()
+        .then((res) => {
+          if (active) setAppUpdateInfo(res);
+        })
+        .catch(() => {});
+    }
 
     // Listen for core status transitions (including background failover or tray actions)
     let unlisten: (() => void) | undefined;
