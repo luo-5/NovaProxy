@@ -1533,7 +1533,8 @@ impl CoreManager {
 
         // 5.5 Verify primary core does not exit immediately (e.g. missing TUN privilege / bind failure)
         // and wait until its local mixed inbound starts accepting connections (fail closed on timeout).
-        let primary_ready_deadline = Instant::now() + Duration::from_millis(3000);
+        // Keep headroom for initial remote rule-set fetches on cold start; ready polling returns immediately.
+        let primary_ready_deadline = Instant::now() + Duration::from_millis(15000);
         let mut primary_ready = false;
         loop {
             if let Ok(Some(early_exit)) = child.try_wait() {

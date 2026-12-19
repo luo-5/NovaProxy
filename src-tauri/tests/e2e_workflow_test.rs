@@ -132,7 +132,11 @@ proxy-groups:
     let _ = std::fs::remove_dir_all(&work_dir);
     let mgr = CoreManager::new(cores_dir(), work_dir.clone());
     let dns = DnsSettings::default();
-    let routing = RoutingSettings::default();
+    let routing = RoutingSettings {
+        ads_block: false,
+        cn_direct: false,
+        ..Default::default()
+    };
     let settings = AppSettings {
         mixed_port: 39180,
         clash_api_port: 39181,
