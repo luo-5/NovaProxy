@@ -12,11 +12,11 @@
   - TUN 模式：Windows 需管理员权限（内置一键 UAC 提权）；Linux 支持在「系统设置」一键通过 `pkexec setcap` 授予 `CAP_NET_ADMIN`，此后普通用户免密码启用 TUN；Android 首次启动需授权系统 VPN 弹窗。
 
 ### 1.2 安装方式
-- **Windows 标准安装包 (`NovaProxy_0.0.2_x64-setup.exe` / `arm64-setup.exe`)**：
+- **Windows 标准安装包 (`NovaProxy_0.0.11_x64-setup.exe` / `arm64-setup.exe`)**：
   - 双击安装包，跟随安装向导完成安装；
   - 自动创建桌面快捷方式与开始菜单项；
-  - 自动注册 `novaproxy://` 与 `clash://` 协议关联。
-- **Windows 免安装便携版 (`NovaProxy-0.0.2-windows-x64-portable.zip` / `arm64-portable.zip`)**：
+  - 默认注册 `novaproxy://` 协议关联（`clash://` 需在「系统设置」中按需手动开启接管）。
+- **Windows 免安装便携版 (`NovaProxy-0.0.11-windows-x64-portable.zip` / `arm64-portable.zip`)**：
   - 解压至任意不含中文与特殊字符的文件夹；
   - 直接双击 `NovaProxy.exe` 即可运行，所有配置及数据库存放在用户本地目录。
 - **Linux 多发行版安装包**：
@@ -24,11 +24,11 @@
   - **Fedora / RHEL / Rocky Linux**：Fedora 与 EL10+ 可直接 `sudo dnf install ./NovaProxy-*.rpm`；Rocky Linux 9 / RHEL 9 推荐使用自包含所有运行库的 `.AppImage` 或便携 `.tar.gz`。
 - **macOS & Android 版本**：
   - macOS 端提供 `.dmg` 与 `.app.tar.gz`（Apple Silicon `arm64` & Intel `x64`）；
-  - Android 端提供 `NovaProxy-0.0.2-android-universal.apk`（全量封装 `arm64-v8a` + `armeabi-v7a` + `x86_64` 三架构 JNI 内核与 `NovaProxyVpnService` 全局 TUN 接管）。
+  - Android 端提供 `NovaProxy-0.0.11-android-universal.apk`（全量封装 `arm64-v8a` + `armeabi-v7a` + `x86_64` 三架构 JNI 内核与 `NovaProxyVpnService` 全局 TUN 接管）。
 
 ### 1.3 卸载说明
-- 通过 Windows「设置」->「应用」->「已安装的应用」选择 NovaProxy 卸载。
-- 卸载程序会自动恢复系统代理至干净状态，并清理开机自启与 URL Scheme 注册表项。
+- 卸载前请先正常退出 NovaProxy，客户端退出时会自动将系统代理还原至启动前基线。
+- 随后通过 Windows「设置」->「应用」->「已安装的应用」选择 NovaProxy 卸载（如曾开启开机自启或 `clash://` 接管，可在卸载前于「系统设置」中关闭以清理对应注册表项）。
 
 ---
 
@@ -52,7 +52,7 @@ NovaProxy 提供极为灵活的多样化导入途径：
 
 ### 2.2 节点测速与选择
 1. 进入「节点列表」页面；
-2. 点击右上角「全部测速」按钮，客户端将通过并发非阻塞 TCP Ping 测量所有节点的真实往返时延（RTT）；
+2. 点击右上角「全部测速」按钮（默认使用 **URL (204)** 真实代理端到端测速，也可一键切换为并发 **TCP Ping**），测量所有节点的可用性与往返时延（RTT）；
 3. 点击任意节点卡片，即可设为当前活动节点；
 4. 若内核当前已在运行，NovaProxy 采用 **Clash API 零停机热切换** 机制，在 5 毫秒内内存无感换线，不会掐断当前已有的下载或连接。
 
@@ -85,8 +85,14 @@ NovaProxy 在「分流规则」页面提供了直观高效的流量路由控制�
   - 恶意广告与追踪域名自动拦截（Reject/Block）。
   - 大陆 GeoSite / GeoIP 域名与 IP 数据库智能分流。
 - **自定义分流规则**：
-  - 支持按域名后缀（`DomainSuffix`）、IP 网段（`IpCidr`）、端口（`Port`）、目标进程名（`ProcessName`）添加自定义规则；
+  - 支持按域名后缀（`domain_suffix`）、域名关键字（`domain_keyword`）、完整域名（`domain`）、域名正则（`domain_regex`）、IP 网段（`ip_cidr`）、GeoSite/GeoIP、端口（`port`）与目标进程名（`process_name`）添加自定义规则；
   - 规则支持上下拖拽微调优先级，命中即按设定动作（代理、直连、阻断）执行。
+
+---
+
+## 4.5 外部端点与隐私说明
+- **应用与内核更新**：优先直连 GitHub 官方 Releases 并强制校验 `SHA256SUMS.txt`（缺失校验文件时 Fail-Closed 拒绝安装）。
+- **连通性/健康探测与规则数据**：默认使用 `https://www.gstatic.com/generate_204`（国内节点自动适配国内 HTTP 204 端点）与 Mihomo GeoX 规则源，不包含用户隐私数据或凭据。
 - **DNS 防污染与 Fake-IP**：
   - 国内域名采用国内优质 DNS（如 223.5.5.5）直连解析；
   - 国外域名经由加密 DoH（DNS-over-HTTPS）安全解析，杜绝 DNS 劫持；

@@ -31,8 +31,9 @@ describe("appUpdater pure state machine & formatters", () => {
     expect(normalizeVersionDisplay("  ")).toBe("v0.0.0");
   });
 
-  it("formats bytes into KB and MB cleanly", () => {
-    expect(formatBytesMB(0)).toBe("1 KB");
+  it("formats bytes into B, KB and MB cleanly", () => {
+    expect(formatBytesMB(0)).toBe("0 B");
+    expect(formatBytesMB(512)).toBe("512 B");
     expect(formatBytesMB(512 * 1024)).toBe("512 KB");
     expect(formatBytesMB(15.5 * 1024 * 1024)).toBe("15.5 MB");
     expect(formatBytesMB(null)).toBe("0 MB");
