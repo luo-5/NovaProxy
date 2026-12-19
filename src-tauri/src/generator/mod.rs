@@ -27,6 +27,80 @@ pub enum GeneratorError {
     Relay(String),
 }
 
+/// Fail-closed validation of the active node's `dialer_proxy` chain (NP-P0-04).
+/// Prevents silent downgrade to direct egress when a configured dialer/detour hop
+/// is missing, self-referential, cyclic, or unsupported by the target core.
+pub(crate) fn validate_active_dialer_chain(
+    core_label: &str,
+    nodes: &[ProxyNode],
+    active_node_id: Option<&str>,
+    runnable_ids: &std::collections::HashSet<String>,
+    allow_direct_literal: bool,
+) -> Result<(), (String, String)> {
+    let Some(start_node) = active_node_id
+        .and_then(|id| nodes.iter().find(|n| n.id == id))
+        .or_else(|| nodes.first())
+    else {
+        return Ok(());
+    };
+    let id_map: std::collections::HashMap<&str, &ProxyNode> =
+        nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let name_map: std::collections::HashMap<&str, &ProxyNode> = nodes
+        .iter()
+        .filter(|n| runnable_ids.contains(&n.id))
+        .map(|n| (n.name.trim(), n))
+        .collect();
+
+    let mut visited = std::collections::HashSet::new();
+    let mut cur = start_node;
+    loop {
+        visited.insert(cur.id.as_str());
+        let Some(raw_dialer) = cur
+            .dialer_proxy
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(());
+        };
+        if allow_direct_literal && raw_dialer.eq_ignore_ascii_case("direct") {
+            return Ok(());
+        }
+        let next_node = id_map
+            .get(raw_dialer)
+            .copied()
+            .or_else(|| name_map.get(raw_dialer).copied());
+        let Some(next) = next_node else {
+            return Err((
+                cur.name.clone(),
+                format!(
+                    "dialer_proxy '{}' does not exist or is unavailable in {} (refusing silent direct downgrade)",
+                    raw_dialer, core_label
+                ),
+            ));
+        };
+        if !runnable_ids.contains(&next.id) {
+            return Err((
+                cur.name.clone(),
+                format!(
+                    "dialer_proxy '{}' ({}) is not supported by {} (refusing silent direct downgrade)",
+                    next.name, raw_dialer, core_label
+                ),
+            ));
+        }
+        if visited.contains(next.id.as_str()) {
+            return Err((
+                cur.name.clone(),
+                format!(
+                    "dialer_proxy chain contains a cycle involving '{}' ({})",
+                    next.name, next.id
+                ),
+            ));
+        }
+        cur = next;
+    }
+}
+
 /// Unified entry point to generate the complete configuration for the specified core engine
 pub fn generate_core_config(
     core: CoreType,

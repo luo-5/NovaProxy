@@ -159,6 +159,19 @@ pub fn generate_xray_config_with_dns(
         .map(|n| n.id.clone())
         .chain(std::iter::once("direct".to_string()))
         .collect();
+    // NP-P0-04: Fail closed if the active node's dialer_proxy chain is broken, cyclic, or unsupported.
+    if routing.mode != crate::model::settings::RoutingMode::Direct {
+        if let Err((node_name, reason)) = crate::generator::validate_active_dialer_chain(
+            "xray",
+            nodes,
+            active_node_id,
+            &valid_tags,
+            true,
+        ) {
+            return Err(XrayGeneratorError::InvalidNodeConfig(node_name, reason));
+        }
+    }
+
     let name_to_tag: HashMap<String, String> = nodes
         .iter()
         .filter(|n| valid_tags.contains(&n.id))

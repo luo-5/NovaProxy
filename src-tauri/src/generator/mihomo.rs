@@ -193,6 +193,19 @@ pub fn generate_mihomo_config_with_resolved_ips(
         })
         .map(|n| n.id.clone())
         .collect();
+    // NP-P0-04: Fail closed if the active node's dialer_proxy chain is broken, cyclic, or unsupported.
+    if routing.mode != RoutingMode::Direct {
+        if let Err((node_name, reason)) = crate::generator::validate_active_dialer_chain(
+            "mihomo",
+            nodes,
+            active_node_id,
+            &valid_supported_ids,
+            false,
+        ) {
+            return Err(MihomoGeneratorError::InvalidNodeConfig(node_name, reason));
+        }
+    }
+
     let dialer_edges: HashMap<String, String> = nodes
         .iter()
         .filter(|n| valid_supported_ids.contains(&n.id))

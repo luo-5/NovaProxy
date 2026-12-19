@@ -640,8 +640,37 @@ impl Database {
     pub fn delete_node(&self, id: &str) -> StorageResult<bool> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
+        let deleted_name: Option<String> = tx
+            .query_row("SELECT name FROM nodes WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()?;
         let affected = tx.execute("DELETE FROM nodes WHERE id = ?1", params![id])?;
         if affected > 0 {
+            // Warn if any remaining node references this deleted node as its `dialer_proxy`
+            let mut dep_stmt = tx.prepare("SELECT id, name, dialer_proxy FROM nodes WHERE dialer_proxy IS NOT NULL AND TRIM(dialer_proxy) != ''")?;
+            let dep_rows = dep_stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in dep_rows.flatten() {
+                let (dep_id, dep_name, dp) = row;
+                let dp_trim = dp.trim();
+                if dp_trim == id || deleted_name.as_deref().is_some_and(|n| n.trim() == dp_trim) {
+                    tracing::warn!(
+                        target: "novaproxy::storage",
+                        dependent_node_id = %dep_id,
+                        dependent_node_name = %dep_name,
+                        deleted_dialer_id = %id,
+                        "Deleted node was referenced as dialer_proxy; affected chain will fail closed until updated"
+                    );
+                }
+            }
+            drop(dep_stmt);
+
             let group_rows: Vec<(String, String)> = {
                 let mut stmt = tx.prepare("SELECT id, node_ids_json FROM groups")?;
                 let iter = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
