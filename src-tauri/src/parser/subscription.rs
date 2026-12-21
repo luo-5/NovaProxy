@@ -269,7 +269,8 @@ pub fn parse_subscription_content(raw_input: &str) -> ParseResult<SubscriptionPa
     if let Ok(decoded) = decode_base64_to_string(cleaned) {
         let decoded_clean = strip_bom_and_trim(&decoded);
         if decoded_clean.starts_with('{') || decoded_clean.starts_with('[') {
-            if let Ok((nodes, groups, warnings)) = parse_json_subscription_with_groups(decoded_clean)
+            if let Ok((nodes, groups, warnings)) =
+                parse_json_subscription_with_groups(decoded_clean)
             {
                 let (deduped_nodes, id_map) = deduplicate_nodes_with_id_map(nodes);
                 let mapped_groups = remap_groups_after_dedup(groups, &id_map);
@@ -1159,8 +1160,14 @@ proxies:
         let jp_r = &report.nodes[1];
         let us_h = &report.nodes[2];
 
-        assert!(node_lacks_ipv6(us_r), "US node with ip-version: ipv4 must set ipv4_only_egress");
-        assert!(!node_lacks_ipv6(jp_r), "JP IPv4-literal dual-stack node must NOT be marked IPv4-only");
+        assert!(
+            node_lacks_ipv6(us_r),
+            "US node with ip-version: ipv4 must set ipv4_only_egress"
+        );
+        assert!(
+            !node_lacks_ipv6(jp_r),
+            "JP IPv4-literal dual-stack node must NOT be marked IPv4-only"
+        );
         assert!(node_lacks_ipv6(us_h));
 
         let mihomo_yaml = generate_mihomo_config(
@@ -1212,16 +1219,28 @@ proxies:
         }
 
         // Custom ruleset mirror base URL
-        let mut custom_routing = RoutingSettings::default();
-        custom_routing.ruleset_mirror_base =
-            Some("https://panel.example.invalid/hy2-panel/rulesets".to_string());
-        let sb_route = generate_singbox_route_with_egress(&custom_routing, "proxy", false, None, true);
+        let custom_routing = RoutingSettings {
+            ruleset_mirror_base: Some(
+                "https://panel.example.invalid/hy2-panel/rulesets".to_string(),
+            ),
+            ..Default::default()
+        };
+        let sb_route =
+            generate_singbox_route_with_egress(&custom_routing, "proxy", false, None, true);
         assert!(sb_route
             .to_string()
             .contains("https://panel.example.invalid/hy2-panel/rulesets/geosite-cn.srs"));
-        let mh_rules =
-            generate_mihomo_rules_yaml_with_egress(&custom_routing, "PROXY", false, None, None, true);
-        assert!(mh_rules.contains("https://panel.example.invalid/hy2-panel/rulesets/geosite-cn.mrs"));
+        let mh_rules = generate_mihomo_rules_yaml_with_egress(
+            &custom_routing,
+            "PROXY",
+            false,
+            None,
+            None,
+            true,
+        );
+        assert!(
+            mh_rules.contains("https://panel.example.invalid/hy2-panel/rulesets/geosite-cn.mrs")
+        );
         assert!(mh_rules.contains("format: mrs"));
     }
 }

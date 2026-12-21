@@ -138,6 +138,7 @@ async fn test_tun_mode_config_generation_and_binary_check() {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     };
 
     let settings = AppSettings {

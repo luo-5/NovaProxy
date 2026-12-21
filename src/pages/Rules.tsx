@@ -47,6 +47,7 @@ export const Rules: React.FC = () => {
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [domesticDnsInput, setDomesticDnsInput] = useState<string>("");
   const [remoteDnsInput, setRemoteDnsInput] = useState<string>("");
+  const [rulesetMirrorInput, setRulesetMirrorInput] = useState<string>("");
   const toastTimerRef = useRef<number | null>(null);
 
   const fetchAll = async () => {
@@ -58,6 +59,7 @@ export const Rules: React.FC = () => {
         listRoutingRules(),
       ]);
       setRoutingSettings(rSettings);
+      setRulesetMirrorInput(rSettings.ruleset_mirror_base ?? "");
       dnsSettingsRef.current = dSettings;
       setDnsSettings(dSettings);
       setDomesticDnsInput(dSettings.domestic_dns.join(", "));
@@ -95,6 +97,29 @@ export const Rules: React.FC = () => {
     try {
       const saved = await saveRoutingSettings(updated);
       setRoutingSettings(saved);
+      showToast(
+        isConnected ? t("settings.restartNeededHint") : t("rules.routingSaved")
+      );
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleSaveRulesetMirror = async () => {
+    if (!routingSettings) return;
+    const trimmed = rulesetMirrorInput.trim().replace(/\/+$/, "");
+    if (trimmed && !/^https?:\/\/\S+$/i.test(trimmed)) {
+      showToast(t("rules.rulesetMirrorInvalid"));
+      return;
+    }
+    const updated: RoutingSettings = {
+      ...routingSettings,
+      ruleset_mirror_base: trimmed || null,
+    };
+    try {
+      const saved = await saveRoutingSettings(updated);
+      setRoutingSettings(saved);
+      setRulesetMirrorInput(saved.ruleset_mirror_base ?? "");
       showToast(
         isConnected ? t("settings.restartNeededHint") : t("rules.routingSaved")
       );
@@ -380,6 +405,33 @@ export const Rules: React.FC = () => {
                   </div>
                 </button>
               </div>
+
+              {routingSettings.cn_direct && (
+                <div className="pt-3 border-t border-border/60 space-y-1.5">
+                  <label className="block text-xs font-medium text-foreground">
+                    {t("rules.rulesetMirrorLabel")}
+                  </label>
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("rules.rulesetMirrorHint")}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="url"
+                      value={rulesetMirrorInput}
+                      onChange={(e) => setRulesetMirrorInput(e.target.value)}
+                      placeholder="https://example.com/hy2-panel/rulesets"
+                      className="flex-1 min-w-0 rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveRulesetMirror}
+                      className="px-3.5 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-medium hover:bg-primary/90 transition-colors shrink-0"
+                    >
+                      {t("rules.saveMirror")}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

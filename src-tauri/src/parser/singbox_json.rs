@@ -401,7 +401,9 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
                                 return None;
                             }
                             if let Some((a, b)) = norm.split_once('-') {
-                                if a.trim() == b.trim() && a.trim().parse::<u16>().ok() == Some(port) {
+                                if a.trim() == b.trim()
+                                    && a.trim().parse::<u16>().ok() == Some(port)
+                                {
                                     return None;
                                 }
                             } else if norm.parse::<u16>().ok() == Some(port) {
@@ -697,7 +699,10 @@ fn parse_singbox_proxy_groups(outbounds: &[Value], nodes: &[ProxyNode]) -> Vec<N
         if let Some(rg) = raw_by_name.get(group_name) {
             for member in &rg.members {
                 let upper = member.trim().to_ascii_uppercase();
-                if matches!(upper.as_str(), "DIRECT" | "REJECT" | "BLOCK" | "DNS" | "PASS") {
+                if matches!(
+                    upper.as_str(),
+                    "DIRECT" | "REJECT" | "BLOCK" | "DNS" | "PASS"
+                ) {
                     continue;
                 }
                 if let Some(&id) = name_to_id.get(member.as_str()) {

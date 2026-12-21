@@ -2755,7 +2755,9 @@ mod tests {
                 &RoutingSettings::default(),
                 Some("deleted-us-node-id"),
             )
-            .expect_err("explicit missing active_node_id must NOT silently fall back to nodes.first()");
+            .expect_err(
+                "explicit missing active_node_id must NOT silently fall back to nodes.first()",
+            );
         assert!(
             matches!(err, ManagerError::MissingActiveNode(ref id) if id == "deleted-us-node-id"),
             "unexpected error: {err:?}"
