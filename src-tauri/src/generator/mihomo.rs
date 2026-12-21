@@ -605,6 +605,11 @@ fn compile_mihomo_proxy_yaml(
             if !enc.is_empty() && !enc.eq_ignore_ascii_case("none") {
                 s.push_str(&format!("    encryption: \"{}\"\n", escape_yaml(enc)));
             }
+            if let Some(pe) = &vl.packet_encoding {
+                if !pe.trim().is_empty() {
+                    s.push_str(&format!("    packet-encoding: {}\n", pe.trim()));
+                }
+            }
             s.push_str("    udp: true\n");
             append_mihomo_tls_yaml(&mut s, node.tls.as_ref(), &node.server);
             append_mihomo_transport_yaml(&mut s, node.transport.as_ref());
@@ -689,6 +694,9 @@ fn compile_mihomo_proxy_yaml(
             if let (Some(ot), Some(op)) = (&hy2.obfs_type, &hy2.obfs_password) {
                 s.push_str(&format!("    obfs: {}\n", ot));
                 s.push_str(&format!("    obfs-password: \"{}\"\n", escape_yaml(op)));
+            }
+            if let Some(dmd) = hy2.disable_mtu_discovery {
+                s.push_str(&format!("    disable-mtu-discovery: {}\n", dmd));
             }
             append_mihomo_tls_fields(&mut s, node.tls.as_ref(), &node.server, true);
         }
@@ -1078,6 +1086,10 @@ fn compile_mihomo_proxy_yaml(
         }
     }
 
+    if node.ipv4_only_egress == Some(true) {
+        s.push_str("    ip-version: ipv4\n");
+    }
+
     if let Some(target_id) = dialer_edges.get(&node.id) {
         if !has_mihomo_dialer_cycle(&node.id, target_id, dialer_edges) {
             if let Some(resolved_name) = id_to_name.get(target_id) {
@@ -1143,6 +1155,7 @@ fn append_mihomo_tls_fields(
     if let Some(RealityConfig {
         public_key,
         short_id,
+        support_x25519mlkem768,
         ..
     }) = &tls.reality
     {
@@ -1152,6 +1165,9 @@ fn append_mihomo_tls_fields(
             escape_yaml(public_key)
         ));
         s.push_str(&format!("      short-id: \"{}\"\n", escape_yaml(short_id)));
+        if *support_x25519mlkem768 == Some(true) {
+            s.push_str("      support-x25519mlkem768: true\n");
+        }
     }
     if let Some(ech) = &tls.ech_config {
         let trimmed = ech.trim();
@@ -1457,6 +1473,7 @@ mod tests {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
         let node_ssr = ProxyNode {
@@ -1482,6 +1499,7 @@ mod tests {
             preferred_core: None,
             sort_order: 1,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
         let settings = AppSettings::default();
@@ -1529,6 +1547,7 @@ mod tests {
             preferred_core: None,
             sort_order: 1,
             multiplex: None,
+            ipv4_only_egress: None,
         };
         let cn_node = ProxyNode {
             id: "cn-1".to_string(),
@@ -1552,6 +1571,7 @@ mod tests {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
         let settings = AppSettings {
@@ -1620,6 +1640,7 @@ mod tests {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
         let mut routing = RoutingSettings::default();

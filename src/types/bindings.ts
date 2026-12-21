@@ -8,7 +8,7 @@ export type TransportKind = "tcp" | "ws" | "grpc" | "http" | "httpupgrade" | "xh
 
 export type TransportConfig = { "type": "tcp", header_type: string | null, http_host: Array<string>, http_path: string | null, } | { "type": "ws", path: string, host: string | null, headers: { [key in string]?: string }, max_early_data: number | null, early_data_header_name: string | null, } | { "type": "grpc", service_name: string, multi_mode: boolean, authority: string | null, } | { "type": "http", host: Array<string>, path: string, method: string | null, headers: { [key in string]?: string }, } | { "type": "httpupgrade", host: string | null, path: string, headers: { [key in string]?: string }, } | { "type": "xhttp", host: string | null, path: string, mode: string | null, extra: string | null, } | { "type": "mkcp", seed: string | null, header_type: string | null, mtu: number | null, tti: number | null, uplink_capacity: number | null, downlink_capacity: number | null, congestion: boolean, } | { "type": "quic", security: string | null, key: string | null, header_type: string | null, };
 
-export type RealityConfig = { public_key: string, short_id: string, spider_x: string | null, };
+export type RealityConfig = { public_key: string, short_id: string, spider_x: string | null, support_x25519mlkem768: boolean | null, };
 
 export type TlsConfig = { enabled: boolean, server_name: string | null, insecure: boolean, alpn: Array<string>, fingerprint: string | null, reality: RealityConfig | null, ech_config: string | null, fragment: boolean | null, };
 
@@ -24,7 +24,7 @@ export type TrojanConfig = { password: string, };
 
 export type HysteriaConfig = { auth_str: string | null, protocol: string | null, up_mbps: number, down_mbps: number, obfs: string | null, recv_window_conn: number | null, recv_window: number | null, disable_mtu_discovery: boolean | null, };
 
-export type Hysteria2Config = { password: string, up_mbps: number | null, down_mbps: number | null, obfs_type: string | null, obfs_password: string | null, ports: string | null, hop_interval: number | null, };
+export type Hysteria2Config = { password: string, up_mbps: number | null, down_mbps: number | null, obfs_type: string | null, obfs_password: string | null, ports: string | null, hop_interval: number | null, disable_mtu_discovery: boolean | null, };
 
 export type TuicConfig = { uuid: string, password: string, congestion_control: string | null, udp_relay_mode: string | null, zero_rtt_handshake: boolean | null, heartbeat: string | null, };
 
@@ -62,7 +62,7 @@ export type MultiplexConfig = { enabled: boolean, protocol: string, max_connecti
 
 export type ProtocolConfig = { "kind": "shadowsocks" } & ShadowsocksConfig | { "kind": "shadowsocksr" } & ShadowsocksRConfig | { "kind": "vmess" } & VmessConfig | { "kind": "vless" } & VlessConfig | { "kind": "trojan" } & TrojanConfig | { "kind": "hysteria" } & HysteriaConfig | { "kind": "hysteria2" } & Hysteria2Config | { "kind": "tuic" } & TuicConfig | { "kind": "wireguard" } & WireGuardConfig | { "kind": "anytls" } & AnyTlsConfig | { "kind": "shadowtls" } & ShadowTlsConfig | { "kind": "naive" } & NaiveConfig | { "kind": "snell" } & SnellConfig | { "kind": "mieru" } & MieruConfig | { "kind": "ssh" } & SshConfig | { "kind": "socks5" } & Socks5Config | { "kind": "http" } & HttpConfig | { "kind": "amneziawg" } & AmneziaWgConfig | { "kind": "trusttunnel" } & TrustTunnelConfig | { "kind": "masque" } & MasqueConfig | { "kind": "tailscale" } & TailscaleConfig | { "kind": "tor" } & TorConfig | { "kind": "sudoku" } & SudokuConfig;
 
-export type ProxyNode = { id: string, name: string, server: string, port: number, protocol: ProtocolType, tls: TlsConfig | null, transport: TransportConfig | null, settings: ProtocolConfig, subscription_id: string | null, group_id: string | null, latency: number | null, dialer_proxy: string | null, preferred_core: CoreType | null, sort_order: number, multiplex: MultiplexConfig | null, };
+export type ProxyNode = { id: string, name: string, server: string, port: number, protocol: ProtocolType, tls: TlsConfig | null, transport: TransportConfig | null, settings: ProtocolConfig, subscription_id: string | null, group_id: string | null, latency: number | null, dialer_proxy: string | null, preferred_core: CoreType | null, sort_order: number, multiplex: MultiplexConfig | null, ipv4_only_egress: boolean | null, };
 
 export type Subscription = { id: string, name: string, url: string, enabled: boolean, user_agent: string | null, update_interval_mins: number | null, use_proxy: boolean, updated_at: number | null, upload: number | null, download: number | null, total: number | null, expire: number | null, home_url: string | null, sort_order: number, };
 
@@ -152,7 +152,7 @@ export type RuleAction = { "type": "proxy" } | { "type": "direct" } | { "type": 
 
 export type RuleItem = { id: string, enabled: boolean, rule_type: RuleType, pattern: string, action: RuleAction, description: string | null, sort_order: number, };
 
-export type RoutingSettings = { mode: RoutingMode, cn_direct: boolean, private_direct: boolean, ads_block: boolean, custom_rules: Array<RuleItem>, default_outbound: string, };
+export type RoutingSettings = { mode: RoutingMode, cn_direct: boolean, private_direct: boolean, ads_block: boolean, custom_rules: Array<RuleItem>, default_outbound: string, ruleset_mirror_base: string | null, };
 
 export type DnsStrategy = "prefer_ipv4" | "prefer_ipv6" | "ipv4_only" | "ipv6_only";
 

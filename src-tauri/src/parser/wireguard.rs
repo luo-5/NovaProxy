@@ -176,6 +176,7 @@ pub fn parse_awg(uri: &str) -> ParseResult<ProxyNode> {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     })
 }
 
@@ -342,6 +343,7 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     })
 }
 
@@ -446,6 +448,7 @@ pub fn parse_wg_conf(conf: &str) -> ParseResult<ProxyNode> {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         });
     }
 
@@ -474,6 +477,7 @@ pub fn parse_wg_conf(conf: &str) -> ParseResult<ProxyNode> {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     })
 }
 

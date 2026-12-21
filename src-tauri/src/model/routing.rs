@@ -117,6 +117,8 @@ pub struct RoutingSettings {
     pub custom_rules: Vec<RuleItem>,
     #[serde(default = "default_outbound_proxy")]
     pub default_outbound: String,
+    #[serde(default)]
+    pub ruleset_mirror_base: Option<String>,
 }
 
 fn default_outbound_proxy() -> String {
@@ -132,6 +134,7 @@ impl Default for RoutingSettings {
             ads_block: true,
             custom_rules: Vec::new(),
             default_outbound: "proxy".to_string(),
+            ruleset_mirror_base: None,
         }
     }
 }

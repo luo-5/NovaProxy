@@ -586,6 +586,7 @@ mod tests {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         }
     }
 
@@ -612,6 +613,7 @@ mod tests {
                 public_key: "dummy-pubkey".to_string(),
                 short_id: "01234567".to_string(),
                 spider_x: None,
+                support_x25519mlkem768: None,
             }),
             ..Default::default()
         });

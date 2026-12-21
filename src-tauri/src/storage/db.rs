@@ -1240,6 +1240,7 @@ mod tests {
             preferred_core: None,
             sort_order: 1,
             multiplex: None,
+            ipv4_only_egress: None,
         }
     }
 

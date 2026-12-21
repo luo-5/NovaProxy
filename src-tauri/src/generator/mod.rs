@@ -312,6 +312,7 @@ pub fn generate_multi_core_relay_with_resolved_ips(
         preferred_core: Some(primary_core),
         sort_order: upstream_node.sort_order,
         multiplex: None,
+        ipv4_only_egress: None,
     };
 
     let mut merged_nodes = all_nodes.to_vec();

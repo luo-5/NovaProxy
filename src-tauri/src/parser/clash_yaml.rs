@@ -148,10 +148,13 @@ fn parse_clash_tls(map: &serde_yaml::Mapping, default_enabled: bool) -> Option<T
         let pbk = get_string(ro, "public-key")?;
         let sid = get_string(ro, "short-id").unwrap_or_default();
         let spx = get_string(ro, "spider-x");
+        let support_pq = get_bool(ro, "support-x25519mlkem768")
+            .or_else(|| get_bool(ro, "support_x25519mlkem768"));
         Some(RealityConfig {
             public_key: pbk,
             short_id: sid,
             spider_x: spx,
+            support_x25519mlkem768: support_pq,
         })
     });
 
@@ -658,6 +661,8 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
                 .or_else(|| get_string(map, "hop_interval"))
                 .or_else(|| get_string(map, "hopinterval"))
                 .and_then(|s| crate::parser::hysteria::parse_duration_secs(&s));
+            let disable_mtu_discovery = get_bool(map, "disable-mtu-discovery")
+                .or_else(|| get_bool(map, "disable_mtu_discovery"));
             (
                 ProtocolType::Hysteria2,
                 ProtocolConfig::Hysteria2(Hysteria2Config {
@@ -669,6 +674,7 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
                         .or_else(|| get_string(map, "obfs_password")),
                     ports,
                     hop_interval,
+                    disable_mtu_discovery,
                 }),
                 tls,
                 None,
@@ -924,6 +930,17 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
         other => return Err(ParseError::UnsupportedScheme(format!("clash:{other}"))),
     };
 
+    let ipv4_only_egress = get_string(map, "ip-version")
+        .or_else(|| get_string(map, "ip_version"))
+        .and_then(|v| {
+            let lower = v.trim().to_ascii_lowercase();
+            if lower == "ipv4" || lower == "ipv4_only" {
+                Some(true)
+            } else {
+                None
+            }
+        });
+
     Ok(ProxyNode {
         id: Uuid::new_v4().to_string(),
         name,
@@ -940,6 +957,7 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
         preferred_core: None,
         sort_order,
         multiplex,
+        ipv4_only_egress,
     })
 }
 

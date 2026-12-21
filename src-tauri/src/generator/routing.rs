@@ -226,17 +226,35 @@ pub fn generate_singbox_route_with_egress(
             }
 
             // Preset: CN Direct (Domains + IPs)
+            let custom_mirror = routing
+                .ruleset_mirror_base
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+                .map(|s| s.trim_end_matches('/'));
             if routing.cn_direct {
                 rules.push(json!({
                     "rule_set": ["geosite-cn", "geoip-cn"],
                     "outbound": "direct"
                 }));
+                let geosite_cn_url = custom_mirror
+                    .map(|base| format!("{base}/geosite-cn.srs"))
+                    .unwrap_or_else(|| {
+                        "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/cn.srs"
+                            .to_string()
+                    });
+                let geoip_cn_url = custom_mirror
+                    .map(|base| format!("{base}/geoip-cn.srs"))
+                    .unwrap_or_else(|| {
+                        "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geoip/cn.srs"
+                            .to_string()
+                    });
                 registered_tags.insert("geosite-cn".to_string());
                 rule_sets.push(json!({
                     "type": "remote",
                     "tag": "geosite-cn",
                     "format": "binary",
-                    "url": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/cn.srs",
+                    "url": geosite_cn_url,
                     "update_interval": "24h"
                 }));
                 registered_tags.insert("geoip-cn".to_string());
@@ -244,7 +262,7 @@ pub fn generate_singbox_route_with_egress(
                     "type": "remote",
                     "tag": "geoip-cn",
                     "format": "binary",
-                    "url": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geoip/cn.srs",
+                    "url": geoip_cn_url,
                     "update_interval": "24h"
                 }));
             }
@@ -497,21 +515,39 @@ pub fn generate_mihomo_rules_yaml_with_egress(
             out.push_str("    interval: 86400\n");
         }
         if routing.cn_direct {
+            let custom_mirror = routing
+                .ruleset_mirror_base
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+                .map(|s| s.trim_end_matches('/'));
             emitted_providers.insert("cn-domain".to_string());
             out.push_str("  cn-domain:\n");
             out.push_str("    type: http\n");
             out.push_str("    behavior: domain\n");
-            out.push_str("    format: yaml\n");
-            out.push_str("    url: https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/direct.txt\n");
-            out.push_str("    path: ./ruleset/cn-domain.yaml\n");
+            if let Some(base) = custom_mirror {
+                out.push_str("    format: mrs\n");
+                out.push_str(&format!("    url: {base}/geosite-cn.mrs\n"));
+                out.push_str("    path: ./ruleset/cn-domain.mrs\n");
+            } else {
+                out.push_str("    format: yaml\n");
+                out.push_str("    url: https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/direct.txt\n");
+                out.push_str("    path: ./ruleset/cn-domain.yaml\n");
+            }
             out.push_str("    interval: 86400\n");
             emitted_providers.insert("cn-ip".to_string());
             out.push_str("  cn-ip:\n");
             out.push_str("    type: http\n");
             out.push_str("    behavior: ipcidr\n");
-            out.push_str("    format: yaml\n");
-            out.push_str("    url: https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/cncidr.txt\n");
-            out.push_str("    path: ./ruleset/cn-ip.yaml\n");
+            if let Some(base) = custom_mirror {
+                out.push_str("    format: mrs\n");
+                out.push_str(&format!("    url: {base}/geoip-cn.mrs\n"));
+                out.push_str("    path: ./ruleset/cn-ip.mrs\n");
+            } else {
+                out.push_str("    format: yaml\n");
+                out.push_str("    url: https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/cncidr.txt\n");
+                out.push_str("    path: ./ruleset/cn-ip.yaml\n");
+            }
             out.push_str("    interval: 86400\n");
         }
         for tag in &extra_geosite_tags {

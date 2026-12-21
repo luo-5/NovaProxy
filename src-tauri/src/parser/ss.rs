@@ -127,6 +127,7 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
         preferred_core: None,
         sort_order: 0,
         multiplex,
+        ipv4_only_egress: None,
     })
 }
 

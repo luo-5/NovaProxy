@@ -1290,6 +1290,7 @@ mod tests {
                     public_key: "dGVzdC1wdWJsaWMta2V5LTAwMDAwMDAwMDAwMDAwMDA".to_string(),
                     short_id: "01234567".to_string(),
                     spider_x: None,
+                    support_x25519mlkem768: None,
                 }),
                 ech_config: None,
                 fragment: None,
@@ -1308,6 +1309,7 @@ mod tests {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
         let node_wg = ProxyNode {
@@ -1335,6 +1337,7 @@ mod tests {
             preferred_core: None,
             sort_order: 1,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
         let settings = AppSettings::default();
@@ -1387,6 +1390,7 @@ mod tests {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
         let cfg = generate_singbox_config(
@@ -1426,6 +1430,7 @@ mod tests {
             preferred_core: None,
             sort_order: 1,
             multiplex: None,
+            ipv4_only_egress: None,
         };
         let cn_node = ProxyNode {
             id: "cn-wg".to_string(),
@@ -1452,6 +1457,7 @@ mod tests {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
         let cfg_str = generate_singbox_config(
@@ -1513,6 +1519,7 @@ mod tests {
                 down_mbps: Some(500),
                 obfs_type: None,
                 obfs_password: None,
+                disable_mtu_discovery: None,
             }),
             subscription_id: None,
             group_id: None,
@@ -1521,6 +1528,7 @@ mod tests {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
         let settings = AppSettings {

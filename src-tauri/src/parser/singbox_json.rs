@@ -1,9 +1,9 @@
 use crate::model::MultiplexConfig;
 use crate::model::{
-    AnyTlsConfig, HttpConfig, Hysteria2Config, HysteriaConfig, NaiveConfig, ProtocolConfig,
-    ProtocolType, ProxyNode, RealityConfig, ShadowTlsConfig, ShadowsocksConfig, ShadowsocksRConfig,
-    Socks5Config, SshConfig, TailscaleConfig, TlsConfig, TorConfig, TransportConfig, TrojanConfig,
-    TuicConfig, VlessConfig, VmessConfig, WireGuardConfig,
+    AnyTlsConfig, GroupType, HttpConfig, Hysteria2Config, HysteriaConfig, NaiveConfig, NodeGroup,
+    ProtocolConfig, ProtocolType, ProxyNode, RealityConfig, ShadowTlsConfig, ShadowsocksConfig,
+    ShadowsocksRConfig, Socks5Config, SshConfig, TailscaleConfig, TlsConfig, TorConfig,
+    TransportConfig, TrojanConfig, TuicConfig, VlessConfig, VmessConfig, WireGuardConfig,
 };
 use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::uri_common::normalize_host;
@@ -92,6 +92,7 @@ fn parse_sb_tls(obj: &Map<String, Value>) -> Option<TlsConfig> {
                 public_key,
                 short_id,
                 spider_x: None,
+                support_x25519mlkem768: None,
             })
         });
 
@@ -277,12 +278,25 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
                 .ok_or(ParseError::MissingField("server"))?;
             let server = normalize_host(&raw_server);
             let fallback_hy2_port = if ob_type == "hysteria2" {
+                // Prefer an exact/single port spec (e.g. `443:443` or `443`) over a wide hop range (`20000:50000`)
                 server_ports
-                    .first()
-                    .and_then(|spec| {
-                        spec.split(&[':', '-'][..])
-                            .next()
-                            .and_then(|s| s.trim().parse::<u16>().ok())
+                    .iter()
+                    .find_map(|spec| {
+                        let s = spec.trim();
+                        if let Some((a, b)) = s.split_once(':').or_else(|| s.split_once('-')) {
+                            let pa = a.trim().parse::<u16>().ok()?;
+                            let pb = b.trim().parse::<u16>().ok()?;
+                            (pa > 0 && pa == pb).then_some(pa)
+                        } else {
+                            s.parse::<u16>().ok().filter(|&p| p > 0)
+                        }
+                    })
+                    .or_else(|| {
+                        server_ports.first().and_then(|spec| {
+                            spec.split(&[':', '-'][..])
+                                .next()
+                                .and_then(|s| s.trim().parse::<u16>().ok())
+                        })
                     })
                     .or(Some(443))
             } else {
@@ -379,13 +393,34 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
                     None => (None, None),
                 };
                 let normalized_ports = if !server_ports.is_empty() {
-                    Some(
-                        server_ports
-                            .iter()
-                            .map(|p| p.replace(':', "-"))
-                            .collect::<Vec<_>>()
-                            .join(","),
-                    )
+                    let hop_specs: Vec<String> = server_ports
+                        .iter()
+                        .filter_map(|p| {
+                            let norm = p.trim().replace(':', "-");
+                            if norm.is_empty() {
+                                return None;
+                            }
+                            if let Some((a, b)) = norm.split_once('-') {
+                                if a.trim() == b.trim() && a.trim().parse::<u16>().ok() == Some(port) {
+                                    return None;
+                                }
+                            } else if norm.parse::<u16>().ok() == Some(port) {
+                                return None;
+                            }
+                            Some(norm)
+                        })
+                        .collect();
+                    if !hop_specs.is_empty() {
+                        Some(hop_specs.join(","))
+                    } else {
+                        Some(
+                            server_ports
+                                .iter()
+                                .map(|p| p.replace(':', "-"))
+                                .collect::<Vec<_>>()
+                                .join(","),
+                        )
+                    }
                 } else {
                     j_string(obj, "ports")
                         .or_else(|| j_string(obj, "mport"))
@@ -415,6 +450,8 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
                         j_string(obj, "down")
                             .and_then(|s| crate::parser::hysteria::parse_bandwidth_mbps(&s))
                     });
+                let disable_mtu_discovery = j_bool(obj, "disable_mtu_discovery")
+                    .or_else(|| j_bool(obj, "disable-mtu-discovery"));
                 (
                     ProtocolType::Hysteria2,
                     ProtocolConfig::Hysteria2(Hysteria2Config {
@@ -426,6 +463,7 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
                         obfs_password,
                         ports: normalized_ports,
                         hop_interval,
+                        disable_mtu_discovery,
                     }),
                 )
             }
@@ -562,6 +600,14 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
             other => return Err(ParseError::UnsupportedScheme(format!("sing-box:{other}"))),
         };
 
+        let ipv4_only_egress = j_string(obj, "domain_strategy")
+            .or_else(|| {
+                obj.get("domain_resolver")
+                    .and_then(Value::as_object)
+                    .and_then(|dr| j_string(dr, "strategy"))
+            })
+            .and_then(|s| s.eq_ignore_ascii_case("ipv4_only").then_some(true));
+
         Ok(ProxyNode {
             id: Uuid::new_v4().to_string(),
             name,
@@ -578,6 +624,7 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
             preferred_core: None,
             sort_order,
             multiplex,
+            ipv4_only_egress,
         })
     };
 
@@ -586,11 +633,136 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
 
 /// Parses a `sing-box` JSON configuration (`outbounds:` array) or `SIP008` JSON (`servers:` array)
 pub fn parse_json_subscription(json_text: &str) -> ParseResult<(Vec<ProxyNode>, Vec<String>)> {
+    let (nodes, _groups, warnings) = parse_json_subscription_with_groups(json_text)?;
+    Ok((nodes, warnings))
+}
+
+fn parse_singbox_proxy_groups(outbounds: &[Value], nodes: &[ProxyNode]) -> Vec<NodeGroup> {
+    let name_to_id: std::collections::HashMap<&str, &str> = nodes
+        .iter()
+        .map(|n| (n.name.as_str(), n.id.as_str()))
+        .collect();
+
+    struct RawGroup {
+        name: String,
+        group_type: GroupType,
+        members: Vec<String>,
+        test_url: Option<String>,
+        interval_secs: Option<u32>,
+    }
+
+    let mut raw_groups = Vec::new();
+    for item in outbounds {
+        let Some(ob_map) = item.as_object() else {
+            continue;
+        };
+        let ob_type = j_str(ob_map, "type")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let group_type = match ob_type.as_str() {
+            "selector" => GroupType::Selector,
+            "urltest" => GroupType::UrlTest,
+            _ => continue,
+        };
+        let Some(name) = j_string(ob_map, "tag") else {
+            continue;
+        };
+        let members = j_string_vec(ob_map, "outbounds");
+        let test_url = j_string(ob_map, "url");
+        let interval_secs = j_string(ob_map, "interval")
+            .and_then(|s| crate::parser::hysteria::parse_duration_secs(&s));
+        raw_groups.push(RawGroup {
+            name,
+            group_type,
+            members,
+            test_url,
+            interval_secs,
+        });
+    }
+
+    let raw_by_name: std::collections::HashMap<&str, &RawGroup> =
+        raw_groups.iter().map(|g| (g.name.as_str(), g)).collect();
+
+    fn collect_node_ids(
+        group_name: &str,
+        raw_by_name: &std::collections::HashMap<&str, &RawGroup>,
+        name_to_id: &std::collections::HashMap<&str, &str>,
+        visiting: &mut std::collections::HashSet<String>,
+        out: &mut Vec<String>,
+        seen_ids: &mut std::collections::HashSet<String>,
+    ) {
+        if !visiting.insert(group_name.to_string()) {
+            return;
+        }
+        if let Some(rg) = raw_by_name.get(group_name) {
+            for member in &rg.members {
+                let upper = member.trim().to_ascii_uppercase();
+                if matches!(upper.as_str(), "DIRECT" | "REJECT" | "BLOCK" | "DNS" | "PASS") {
+                    continue;
+                }
+                if let Some(&id) = name_to_id.get(member.as_str()) {
+                    if seen_ids.insert(id.to_string()) {
+                        out.push(id.to_string());
+                    }
+                } else if raw_by_name.contains_key(member.as_str()) {
+                    collect_node_ids(member, raw_by_name, name_to_id, visiting, out, seen_ids);
+                }
+            }
+        }
+        visiting.remove(group_name);
+    }
+
+    let mut result = Vec::new();
+    for (idx, rg) in raw_groups.iter().enumerate() {
+        let mut node_ids = Vec::new();
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut visiting = std::collections::HashSet::new();
+        collect_node_ids(
+            &rg.name,
+            &raw_by_name,
+            &name_to_id,
+            &mut visiting,
+            &mut node_ids,
+            &mut seen_ids,
+        );
+        if node_ids.is_empty() {
+            continue;
+        }
+        let deterministic_id = {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update(b"singbox-group:");
+            hasher.update(rg.name.as_bytes());
+            let digest = hasher.finalize();
+            let mut bytes = [0u8; 16];
+            bytes.copy_from_slice(&digest[..16]);
+            bytes[6] = (bytes[6] & 0x0f) | 0x50;
+            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+            Uuid::from_bytes(bytes).to_string()
+        };
+        result.push(NodeGroup {
+            id: deterministic_id,
+            name: rg.name.clone(),
+            group_type: rg.group_type,
+            node_ids,
+            test_url: rg.test_url.clone(),
+            interval_secs: rg.interval_secs,
+            sort_order: idx as i32,
+        });
+    }
+    result
+}
+
+/// Parses a `sing-box` JSON configuration (preserving `selector`/`urltest` groups), Xray JSON, or `SIP008` JSON.
+pub fn parse_json_subscription_with_groups(
+    json_text: &str,
+) -> ParseResult<(Vec<ProxyNode>, Vec<NodeGroup>, Vec<String>)> {
     let val: Value = serde_json::from_str(json_text)?;
 
     // Check if root is an array of SIP008 servers or sing-box outbounds
     if let Some(arr) = val.as_array() {
-        return parse_json_array(arr);
+        let (nodes, warnings) = parse_json_array(arr)?;
+        return Ok((nodes, Vec::new(), warnings));
     }
 
     let obj = val
@@ -599,7 +771,8 @@ pub fn parse_json_subscription(json_text: &str) -> ParseResult<(Vec<ProxyNode>, 
 
     // Xray / V2Ray native config (`outbounds[].protocol` + `settings` + `streamSettings`)
     if crate::parser::xray_json::looks_like_xray_config(obj) {
-        return crate::parser::xray_json::parse_xray_config(obj);
+        let (nodes, warnings) = crate::parser::xray_json::parse_xray_config(obj)?;
+        return Ok((nodes, Vec::new(), warnings));
     }
 
     let outbounds = obj.get("outbounds").and_then(Value::as_array);
@@ -686,17 +859,21 @@ pub fn parse_json_subscription(json_text: &str) -> ParseResult<(Vec<ProxyNode>, 
                 }
             }
         }
-        return Ok((nodes, warnings));
+        let groups = outbounds
+            .map(|obs| parse_singbox_proxy_groups(obs, &nodes))
+            .unwrap_or_default();
+        return Ok((nodes, groups, warnings));
     }
 
     if let Some(servers) = obj.get("servers").and_then(Value::as_array) {
-        return parse_sip008_servers(servers);
+        let (nodes, warnings) = parse_sip008_servers(servers)?;
+        return Ok((nodes, Vec::new(), warnings));
     }
 
     // Single outbound object?
     if obj.contains_key("type") && obj.contains_key("server") {
         if let Some(res) = parse_sb_outbound(obj, 0) {
-            return Ok((vec![res?], Vec::new()));
+            return Ok((vec![res?], Vec::new(), Vec::new()));
         }
     }
 
@@ -776,6 +953,7 @@ pub fn parse_sip008_servers(servers: &[Value]) -> ParseResult<(Vec<ProxyNode>, V
                 preferred_core: None,
                 sort_order: idx as i32,
                 multiplex: None,
+                ipv4_only_egress: None,
             })
         };
 

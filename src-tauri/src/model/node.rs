@@ -244,6 +244,8 @@ pub struct RealityConfig {
     pub short_id: String,
     #[serde(default)]
     pub spider_x: Option<String>,
+    #[serde(default)]
+    pub support_x25519mlkem768: Option<bool>,
 }
 
 /// TLS / REALITY security configuration
@@ -372,6 +374,8 @@ pub struct Hysteria2Config {
     pub ports: Option<String>,
     #[serde(default)]
     pub hop_interval: Option<u32>,
+    #[serde(default)]
+    pub disable_mtu_discovery: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -759,6 +763,8 @@ pub struct ProxyNode {
     pub sort_order: i32,
     #[serde(default)]
     pub multiplex: Option<MultiplexConfig>,
+    #[serde(default)]
+    pub ipv4_only_egress: Option<bool>,
 }
 
 impl ProxyNode {

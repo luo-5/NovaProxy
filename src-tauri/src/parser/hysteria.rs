@@ -307,6 +307,7 @@ pub fn parse_v1(uri: &str) -> ParseResult<ProxyNode> {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     })
 }
 
@@ -474,6 +475,11 @@ pub fn parse_v2(uri: &str) -> ParseResult<ProxyNode> {
         })
         .unwrap_or_default();
 
+    let disable_mtu_discovery = params
+        .get("disable_mtu_discovery")
+        .or_else(|| params.get("disable-mtu-discovery"))
+        .map(|v| parse_bool_flag(Some(v)));
+
     let tls = Some(TlsConfig {
         enabled: true,
         server_name: sni,
@@ -505,6 +511,7 @@ pub fn parse_v2(uri: &str) -> ParseResult<ProxyNode> {
             obfs_password,
             ports,
             hop_interval,
+            disable_mtu_discovery,
         }),
         subscription_id: None,
         group_id: None,
@@ -513,6 +520,7 @@ pub fn parse_v2(uri: &str) -> ParseResult<ProxyNode> {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     })
 }
 

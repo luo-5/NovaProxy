@@ -235,6 +235,7 @@ fn parse_vmess_json(json_str: &str) -> ParseResult<ProxyNode> {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     })
 }
 
@@ -348,6 +349,7 @@ fn parse_shadowrocket_vmess(
         preferred_core: None,
         sort_order: 0,
         multiplex: parse_multiplex_params(&params),
+        ipv4_only_egress: None,
     })
 }
 
@@ -399,6 +401,7 @@ fn parse_url_style_vmess(uri: &str) -> ParseResult<ProxyNode> {
         preferred_core: None,
         sort_order: 0,
         multiplex: parse_multiplex_params(&params),
+        ipv4_only_egress: None,
     })
 }
 

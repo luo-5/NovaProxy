@@ -88,6 +88,7 @@ pub fn parse_anytls(uri: &str) -> ParseResult<ProxyNode> {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     })
 }
 
@@ -162,6 +163,7 @@ pub fn parse_shadowtls(uri: &str) -> ParseResult<ProxyNode> {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     })
 }
 
@@ -243,6 +245,7 @@ pub fn parse_naive(uri: &str) -> ParseResult<ProxyNode> {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     })
 }
 
@@ -334,6 +337,7 @@ pub fn parse_snell(uri: &str) -> ParseResult<ProxyNode> {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     })
 }
 
@@ -402,6 +406,7 @@ pub fn parse_mieru(uri: &str) -> ParseResult<ProxyNode> {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     })
 }
 
@@ -468,6 +473,7 @@ pub fn parse_ssh(uri: &str) -> ParseResult<ProxyNode> {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     })
 }
 
@@ -550,6 +556,7 @@ pub fn parse_socks5(uri: &str) -> ParseResult<ProxyNode> {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     })
 }
 
@@ -616,6 +623,7 @@ pub fn parse_http(uri: &str) -> ParseResult<ProxyNode> {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     })
 }
 
@@ -672,6 +680,7 @@ fn new_node(
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     }
 }
 

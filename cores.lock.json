@@ -1,17 +1,17 @@
 {
   "mihomo": {
-    "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.33/mihomo-windows-amd64-compatible-v1.19.33.zip",
-    "sha256": "926BFEA2CE48A247D6A7CE4CF641980E416202D5E40FE4EE5C949089ACE0E197",
-    "version": "v1.19.33"
+    "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-windows-amd64-compatible-v1.19.35.zip",
+    "sha256": "EF7DD4DFD66A3C0F89325B6A69A946CA0962F5419C2E35DF70D64647CDE5DC6A",
+    "version": "v1.19.35"
   },
   "sing-box": {
-    "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-windows-amd64.zip",
-    "sha256": "8F30682EE198855440D2A7FE070D5D3653793B2D01BB8C85EEA88F93BBE7C8B9",
-    "version": "v1.14.4"
+    "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.10/sing-box-1.14.10-windows-amd64.zip",
+    "sha256": "D7511909646E200C4E37CA518755D9C111D890EB41DB7314E88C92C5F8005A77",
+    "version": "v1.14.10"
   },
   "xray": {
-    "url": "https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-windows-64.zip",
-    "sha256": "D5B558191CCCB1E92A5772B68B8CAB67717B26F634B0F15153215F65AE982A7E",
-    "version": "v26.10.31"
+    "url": "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip",
+    "sha256": "1262522266337B824F07BEB8E1375786B437683B3890105469088F8E17E0A69D",
+    "version": "v26.11.9"
   }
 }
