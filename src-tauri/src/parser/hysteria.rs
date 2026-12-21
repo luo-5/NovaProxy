@@ -578,6 +578,9 @@ pub fn to_uri_v2(node: &ProxyNode) -> ParseResult<String> {
     if let Some(down) = hy2.down_mbps {
         pairs.push(("downmbps", down.to_string()));
     }
+    if hy2.disable_mtu_discovery == Some(true) {
+        pairs.push(("disable_mtu_discovery", "1".to_string()));
+    }
 
     let query = encode_query_pairs(&pairs);
     let user = urlencoding::encode(&hy2.password);
@@ -603,16 +606,28 @@ mod tests {
 
     #[test]
     fn test_parse_v2_passthrough_bandwidth_mport_and_hop_interval() {
-        let uri = "hysteria2://secret@hy2.example.invalid:443/?up=100%20mbps&down=500%20Mbps&mport=20000-30000&hop-interval=45s&sni=hy2.example.invalid#HK-Hy2";
+        let uri = "hysteria2://secret@hy2.example.invalid:443/?up=100%20mbps&down=500%20Mbps&mport=20000-30000&hop-interval=45s&disable_mtu_discovery=1&sni=hy2.example.invalid#HK-Hy2";
         let node = parse_v2(uri).expect("parse hy2 uri");
         assert_eq!(node.port, 443);
-        let ProtocolConfig::Hysteria2(hy2) = node.settings else {
+        let ProtocolConfig::Hysteria2(ref hy2) = node.settings else {
             panic!("expected Hysteria2 config");
         };
         assert_eq!(hy2.up_mbps, Some(100));
         assert_eq!(hy2.down_mbps, Some(500));
         assert_eq!(hy2.ports.as_deref(), Some("20000-30000"));
         assert_eq!(hy2.hop_interval, Some(45));
+        assert_eq!(hy2.disable_mtu_discovery, Some(true));
+
+        let exported = to_uri_v2(&node).expect("export hy2 uri");
+        assert!(
+            exported.contains("disable_mtu_discovery=1"),
+            "exported hy2 URI must preserve disable_mtu_discovery: {exported}"
+        );
+        let reparsed = parse_v2(&exported).expect("reparse exported hy2 uri");
+        let ProtocolConfig::Hysteria2(ref hy2_rt) = reparsed.settings else {
+            panic!("expected Hysteria2 config after roundtrip");
+        };
+        assert_eq!(hy2_rt.disable_mtu_discovery, Some(true));
     }
 
     #[test]

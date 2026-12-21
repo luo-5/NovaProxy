@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P16 全部完成 + **`v0.0.12`（多模型三轮深度评审 P0–P3 全量加固、安全边界收敛与移动端仪表盘排版优化）** 已完成
+- **当前阶段**：P0 ~ P17 全部完成 + **`v0.0.13`（双节点协议保真、后量子 Reality、自定义规则集镜像、严格节点选择与体验缺陷收口）** 已完成
 - **当前执行模型**：Antigravity
-- **下一动作**：已全面同步至 `v0.0.12`，通过 PR 跑通 CI 并合入 `master` 后推送 Tag `v0.0.12` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台正式版与 `SHA256SUMS.txt`**
-- **版本产物**：NovaProxy v0.0.12（全平台正式版 + Android 固定正式签名 APK）
+- **下一动作**：已全面同步至 `v0.0.13`，推送 `master` 与 Tag `v0.0.13` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台正式版与 `SHA256SUMS.txt`**
+- **版本产物**：NovaProxy v0.0.13（全平台正式版 + Android 固定正式签名 APK）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
@@ -201,3 +201,13 @@
   - **重构 `monitor::health` 自动故障转移**：新增 `auto_failover_enabled`（默认关闭）与 `failover_failure_threshold`（默认 `4`）设置开关；每次判死要求双目标探测均失败，接入网络变化与休眠唤醒后 30 秒抑制窗口；严格隔离海外节点与 `ChinaMainland`/内网节点防止跨区回落；临时故障转移不再覆写用户偏好 `active_node_id`，并在原节点恢复后支持自动切回与仪表盘一键切回。
   - **节点记忆与订阅刷新稳定保留 ID**：`merge_subscription_nodes` 采用 4 层贪心 1 对 1 匹配原地保留 `nodes.id` 与用户元数据，移除节点时优先回退同订阅/同区域；消除 `sing-box` `cache.db` 与 UI 双状态源漂移（`cache_id` 代际隔离 + 启动后 2s Clash API `GET/PUT /proxies/proxy` 校准；Mihomo 显式 `profile.store-selected: false`）；隔离 `auto`/`AUTO`/`FALLBACK` 测速组避免国内节点混入并设 `tolerance: 100`、`interrupt_exist_connections: false`。
   - **三项高频稳定性与吞吐修复**：Windows 网络监听弃用 `NotifyAddrChange` 改为 `NotifyIpInterfaceChange` + `NotifyUnicastIpAddressChange` + `CancelMibChangeNotify2` 消除 `code=6` 刷屏；完整解析并透传 Hysteria 2 的 `up`/`down`、`mport`/`ports` 与 `hop-interval`；为单栈 IPv4 出口提供 `AAAA -> predefined NOERROR`、仅 IPv4 Fake-IP、`ip_version: 6` 拒绝规则及运行时一键切换横幅。
+
+### 阶段 P16：全仓多轮安全审计与跨端稳定性收敛（`v0.0.12`）- 【已完成】
+- **2026-12-19 `v0.0.12` P0–P3 深度评审全量加固**：
+  - 收敛安全边界（Tor 参数/路径白名单、供应链 Fail-Closed 校验、UTF-8 日志截断边界、多核中继循环与缺失阻断、运行时 Clash API Secret、CSP 与安全二维码渲染、SSRF/OOM 限制及 Unix `0700`/`0600` 权限）；加固 Mihomo YAML 转义、Android VPN 生命周期锁、系统代理顺序化回滚、单飞订阅刷新与移动端界面排布。
+
+### 阶段 P17：双节点协议保真、规则集镜像、严格节点选择与体验打磨（`v0.0.13`）- 【已完成】
+- **2026-12-22 `v0.0.13` 协议保真升级与边界收口**：
+  - **协议参数无损贯通与内核版本升级**：支持 Mihomo 后量子 Reality（`support-x25519mlkem768`）、VLESS `packet-encoding`、Hysteria 2 `disable-mtu-discovery`（含分享链接/二维码双向往返）及 Sing-box `server_ports` 主端口优先抽取与单端口去冗余；保留 Sing-box `selector`/`urltest` 策略组；新增节点级 `ipv4_only_egress` 标记并在编辑弹窗完整支持；三核锁表升级至 `mihomo v1.19.35`、`sing-box v1.14.10`、`xray v26.11.9`（官方 SHA-256 核验）。
+  - **自定义规则集镜像与安全转义**：`RoutingSettings` 新增 `ruleset_mirror_base` 支持自建国内分流规则集镜像（`.srs`/`.mrs`），前后端统一严格 URL 校验、协议大小写规范化与回车快捷保存；Mihomo 配置生成阶段全面为 `flow`、`packet-encoding` 与规则集镜像 URL 补齐 YAML 安全转义。
+  - **严格节点选中与多页面同步收口**：`CoreManager` 与启动前 DNS 预解析在选定节点失配时严格报错不再静默回落首节点；修复本地配置覆盖导入后悬空 `active_node_id` 导致的启动报错；放宽跨境健康检查防抖阈值（超时 `6s` / 冷却 `180s` / 回切 `3` 次）；同步校准 Dashboard、Subscriptions 与 Proxies 页面的活跃节点状态，并修复离线启动时更新检查失败误锁 30 分钟冷却的问题。

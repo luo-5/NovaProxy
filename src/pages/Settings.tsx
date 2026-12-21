@@ -70,7 +70,7 @@ export const Settings: React.FC = () => {
     setAppUpdateInfo,
   } = useAppStore();
 
-  const [version, setVersion] = useState<string>("0.0.12");
+  const [version, setVersion] = useState<string>("0.0.13");
   const [autostart, setAutostart] = useState<boolean>(false);
   const [isElevated, setIsElevated] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -127,7 +127,7 @@ export const Settings: React.FC = () => {
   useEffect(() => {
     getAppVersion()
       .then((ver) => setVersion(ver))
-      .catch(() => setVersion("0.0.12"));
+      .catch(() => setVersion("0.0.13"));
 
     getAutostartStatus()
       .then(setAutostart)

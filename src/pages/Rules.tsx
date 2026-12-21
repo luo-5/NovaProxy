@@ -433,6 +433,12 @@ export const Rules: React.FC = () => {
                       type="url"
                       value={rulesetMirrorInput}
                       onChange={(e) => setRulesetMirrorInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void handleSaveRulesetMirror();
+                        }
+                      }}
                       placeholder="https://example.com/hy2-panel/rulesets"
                       className="flex-1 min-w-0 rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
                     />

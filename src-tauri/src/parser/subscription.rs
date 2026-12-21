@@ -946,9 +946,16 @@ pub fn import_local_config_into_db(
     report.nodes = synced_nodes;
 
     let mut settings = db.get_app_settings().map_err(|e| e.to_string())?;
-    if settings.active_node_id.is_none() && !report.nodes.is_empty() {
-        settings.active_node_id = Some(report.nodes[0].id.clone());
-        db.save_app_settings(&settings).map_err(|e| e.to_string())?;
+    let active_still_exists = settings
+        .active_node_id
+        .as_deref()
+        .is_some_and(|id| matches!(db.get_node(id), Ok(Some(_))));
+    if !active_still_exists {
+        let next_active = report.nodes.first().map(|n| n.id.clone());
+        if settings.active_node_id != next_active {
+            settings.active_node_id = next_active;
+            db.save_app_settings(&settings).map_err(|e| e.to_string())?;
+        }
     }
 
     Ok(LocalConfigImportResult {
@@ -1263,5 +1270,45 @@ proxies:
             mh_rules.contains("https://panel.example.invalid/hy2-panel/rulesets/geosite-cn.mrs")
         );
         assert!(mh_rules.contains("format: mrs"));
+    }
+
+    #[test]
+    fn test_import_local_config_overwrite_replaces_stale_active_node_id() {
+        let db = crate::storage::Database::open_in_memory().expect("open in-memory db");
+        let yaml_v1 = r#"
+proxies:
+  - name: "Old-Node-A"
+    type: trojan
+    server: 198.51.100.1
+    port: 443
+    password: pw1
+"#;
+        let first =
+            import_local_config_into_db(&db, "local-test.yaml", yaml_v1).expect("import v1");
+        let old_id = first.report.nodes[0].id.clone();
+        assert_eq!(
+            db.get_app_settings().unwrap().active_node_id.as_deref(),
+            Some(old_id.as_str())
+        );
+
+        // Overwrite same local config with a completely different node
+        let yaml_v2 = r#"
+proxies:
+  - name: "New-Node-B"
+    type: trojan
+    server: 203.0.113.2
+    port: 8443
+    password: pw2
+"#;
+        let second =
+            import_local_config_into_db(&db, "local-test.yaml", yaml_v2).expect("import v2");
+        assert!(second.replaced_existing);
+        let new_id = second.report.nodes[0].id.clone();
+        assert_ne!(old_id, new_id);
+        assert_eq!(
+            db.get_app_settings().unwrap().active_node_id.as_deref(),
+            Some(new_id.as_str()),
+            "stale active_node_id removed by local config overwrite must be updated to a valid node"
+        );
     }
 }

@@ -87,14 +87,34 @@ export const Subscriptions: React.FC = () => {
     }, 3000);
   };
 
+  const syncActiveNodeFromDb = async () => {
+    try {
+      const [freshSettings, allNodes] = await Promise.all([
+        getAppSettings().catch(() => null),
+        listNodes().catch(() => null),
+      ]);
+      if (freshSettings) setAppSettings(freshSettings);
+      if (allNodes) {
+        const targetId = freshSettings?.active_node_id?.trim() || "";
+        const matched = targetId
+          ? allNodes.find((n) => n.id === targetId) ??
+            allNodes.find((n) => n.name.trim() === targetId) ??
+            null
+          : allNodes[0] ?? null;
+        setActiveNode(matched);
+      }
+    } catch {
+      // ignore transient store sync failure
+    }
+  };
+
   // Update single subscription
   const handleRefreshSub = async (id: string) => {
     if (updatingIds.has(id)) return;
     setUpdatingIds((prev) => new Set(prev).add(id));
     try {
       const report = await refreshSubscription(id);
-      await fetchSubs();
-      window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
+      await Promise.all([fetchSubs(), syncActiveNodeFromDb()]);
       window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       showToast(t("subscriptions.subUpdatedCount", { count: report.nodes.length }));
     } catch (err) {
@@ -125,8 +145,7 @@ export const Subscriptions: React.FC = () => {
           failedCount += 1;
         }
       }
-      await fetchSubs();
-      window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
+      await Promise.all([fetchSubs(), syncActiveNodeFromDb()]);
       window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       showToast(
         t("subscriptions.allSubsUpdated", { count: totalImported, failed: failedCount })
@@ -275,9 +294,8 @@ export const Subscriptions: React.FC = () => {
         importedFiles += 1;
       }
       if (importedFiles > 0) {
-        window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
+        await Promise.all([fetchSubs(), syncActiveNodeFromDb()]);
         window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
-        await fetchSubs();
         showToast(t("subscriptions.importSuccess", { count: totalNodes }));
       }
     } catch (err) {

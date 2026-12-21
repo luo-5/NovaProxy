@@ -25,6 +25,7 @@ import { useAppStore } from "../stores/appStore";
 import { readClipboardText, writeClipboardText } from "../lib/clipboard";
 import { importSmartPayload } from "../lib/importPayload";
 import {
+  getAppSettings,
   listNodes,
   listSubscriptions,
   listGroups,
@@ -102,20 +103,31 @@ export const Proxies: React.FC = () => {
   const fetchAll = useCallback(async () => {
     try {
       setLoadError(null);
-      const [nList, sList, gList] = await Promise.all([
+      const [nList, sList, gList, freshSettings] = await Promise.all([
         listNodes(),
         listSubscriptions(),
         listGroups().catch(() => []),
+        getAppSettings().catch(() => null),
       ]);
       setNodes(nList);
       setSubscriptions(sList);
       setGroups(gList);
+      if (freshSettings) {
+        useAppStore.getState().setAppSettings(freshSettings);
+        const targetId = freshSettings.active_node_id?.trim() || "";
+        const matched = targetId
+          ? nList.find((n) => n.id === targetId) ??
+            nList.find((n) => n.name.trim() === targetId) ??
+            null
+          : nList[0] ?? null;
+        setActiveNode(matched);
+      }
     } catch (err) {
       setLoadError(String(err));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [setActiveNode]);
 
   useEffect(() => {
     fetchAll();

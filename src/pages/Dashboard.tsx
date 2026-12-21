@@ -55,6 +55,8 @@ import { MobileSheet } from "../components/MobileSheet";
 import { AppUpdatePanel } from "../components/AppUpdatePanel";
 import { usePageVisibility } from "../hooks/usePageVisibility";
 
+let appUpdateCheckInFlight = false;
+
 export const Dashboard: React.FC = () => {
   const { t } = useTranslation();
   const isPageVisible = usePageVisibility();
@@ -180,8 +182,16 @@ export const Dashboard: React.FC = () => {
               running && currentStatus?.is_failover_active && currentStatus.runtime_active_node_id
                 ? currentStatus.runtime_active_node_id
                 : loadedSettings?.active_node_id;
-            const found = activeId ? nodes.find((n) => n.id === activeId) : undefined;
-            setActiveNode(found || nodes[0]);
+            const trimmedActive = activeId?.trim() || "";
+            if (trimmedActive) {
+              const found =
+                nodes.find((n) => n.id === trimmedActive) ??
+                nodes.find((n) => n.name.trim() === trimmedActive) ??
+                null;
+              setActiveNode(found);
+            } else {
+              setActiveNode(nodes[0]);
+            }
           }
         }
       } catch {
@@ -202,16 +212,24 @@ export const Dashboard: React.FC = () => {
       })
       .catch(() => {});
 
-    // NP-P2-02: Cache app update checks for 30 minutes per session so tab switches don't spam GitHub API
+    // NP-P2-02: Cache successful app update checks for 30 minutes per session so tab switches
+    // don't spam GitHub API, while transient offline failures can retry on next visit.
     const LAST_CHECK_KEY = "novaproxy_last_app_update_check_ms";
     const lastCheckMs = Number(sessionStorage.getItem(LAST_CHECK_KEY) || "0");
-    if (!Number.isFinite(lastCheckMs) || Date.now() - lastCheckMs > 30 * 60 * 1000) {
-      sessionStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
+    if (
+      !appUpdateCheckInFlight &&
+      (!Number.isFinite(lastCheckMs) || Date.now() - lastCheckMs > 30 * 60 * 1000)
+    ) {
+      appUpdateCheckInFlight = true;
       checkAppUpdate()
         .then((res) => {
+          sessionStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
           if (active) setAppUpdateInfo(res);
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          appUpdateCheckInFlight = false;
+        });
     }
 
     // Listen for core status transitions (including background failover or tray actions)
