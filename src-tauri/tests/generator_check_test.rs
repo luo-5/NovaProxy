@@ -66,6 +66,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 2. ShadowsocksR (for mihomo)
         ProxyNode {
@@ -91,6 +92,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             preferred_core: None,
             sort_order: 1,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 3. VMess + WS + TLS
         ProxyNode {
@@ -131,6 +133,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             preferred_core: None,
             sort_order: 2,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 4. VLESS + REALITY + Vision
         ProxyNode {
@@ -149,6 +152,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
                     public_key: "dGVzdC1wdWJsaWMta2V5LTAwMDAwMDAwMDAwMDAwMDA".to_string(),
                     short_id: "01234567".to_string(),
                     spider_x: None,
+                    support_x25519mlkem768: None,
                 }),
                 ech_config: None,
                 fragment: None,
@@ -167,6 +171,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             preferred_core: None,
             sort_order: 3,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 5. Trojan + gRPC
         ProxyNode {
@@ -200,6 +205,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             preferred_core: None,
             sort_order: 4,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 6. Hysteria v1
         ProxyNode {
@@ -236,6 +242,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             preferred_core: None,
             sort_order: 5,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 7. Hysteria 2
         ProxyNode {
@@ -263,6 +270,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
                 obfs_password: Some("salamander-key".to_string()),
                 ports: None,
                 hop_interval: None,
+                disable_mtu_discovery: None,
             }),
             subscription_id: None,
             group_id: None,
@@ -271,6 +279,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             preferred_core: None,
             sort_order: 6,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 8. TUIC
         ProxyNode {
@@ -305,6 +314,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             preferred_core: None,
             sort_order: 7,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 9. WireGuard
         ProxyNode {
@@ -332,6 +342,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             preferred_core: None,
             sort_order: 8,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 10. AnyTLS
         ProxyNode {
@@ -364,6 +375,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             preferred_core: None,
             sort_order: 9,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 11. Snell (for mihomo)
         ProxyNode {
@@ -387,6 +399,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             preferred_core: None,
             sort_order: 10,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 12. Mieru (for mihomo)
         ProxyNode {
@@ -411,6 +424,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             preferred_core: None,
             sort_order: 11,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 13. SSH
         ProxyNode {
@@ -437,6 +451,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             preferred_core: None,
             sort_order: 12,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 14. SOCKS5
         ProxyNode {
@@ -459,6 +474,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             preferred_core: None,
             sort_order: 13,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 15. ShadowTLS v3 (sing-box + mihomo)
         ProxyNode {
@@ -492,6 +508,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             preferred_core: None,
             sort_order: 14,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 16. HTTP/HTTPS outbound proxy
         ProxyNode {
@@ -523,6 +540,7 @@ fn sample_test_nodes() -> Vec<ProxyNode> {
             preferred_core: None,
             sort_order: 15,
             multiplex: None,
+            ipv4_only_egress: None,
         },
     ]
 }
@@ -685,6 +703,7 @@ async fn test_xray_config_generation_and_binary_check() {
                 public_key: "dGVzdC1wdWJsaWMta2V5LTAwMDAwMDAwMDAwMDAwMDA".to_string(),
                 short_id: "01234567".to_string(),
                 spider_x: None,
+                support_x25519mlkem768: None,
             }),
             ech_config: None,
             fragment: None,
@@ -708,6 +727,7 @@ async fn test_xray_config_generation_and_binary_check() {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     };
 
     let settings = AppSettings {
@@ -764,6 +784,7 @@ async fn test_multi_core_relay_cooperative_generation() {
                 public_key: "dGVzdC1wdWJsaWMta2V5LTAwMDAwMDAwMDAwMDAwMDA".to_string(),
                 short_id: "01234567".to_string(),
                 spider_x: None,
+                support_x25519mlkem768: None,
             }),
             ech_config: None,
             fragment: None,
@@ -787,6 +808,7 @@ async fn test_multi_core_relay_cooperative_generation() {
         preferred_core: Some(CoreType::Xray),
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     };
 
     let settings = AppSettings::default();
@@ -864,6 +886,7 @@ async fn test_hysteria2_port_hopping_all_transports_and_naive_check() {
             down_mbps: Some(200),
             obfs_type: Some("salamander".to_string()),
             obfs_password: Some("obfs_pass".to_string()),
+            disable_mtu_discovery: None,
         }),
         subscription_id: None,
         group_id: None,
@@ -872,6 +895,7 @@ async fn test_hysteria2_port_hopping_all_transports_and_naive_check() {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     };
 
     // Transports shared across sing-box + mihomo + xray
@@ -907,6 +931,7 @@ async fn test_hysteria2_port_hopping_all_transports_and_naive_check() {
         preferred_core: None,
         sort_order: 1,
         multiplex: None,
+        ipv4_only_egress: None,
     };
 
     let t_tcp_http = make_vmess(
@@ -1078,6 +1103,7 @@ async fn test_hysteria2_port_hopping_all_transports_and_naive_check() {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     };
     let naive_cfg = generate_core_config(
         CoreType::SingBox,
@@ -1279,6 +1305,7 @@ async fn test_mihomo_ss_obfs_map_duplicate_multiline_names_and_singbox_port_rang
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     };
     let ss_obfs_b = ProxyNode {
         id: "dup-ss-22222222".to_string(),
@@ -1459,6 +1486,7 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
         preferred_core: None,
         sort_order: 0,
         multiplex: mux_cfg.clone(),
+        ipv4_only_egress: None,
     };
 
     let node_tailscale = ProxyNode {
@@ -1483,6 +1511,7 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
         preferred_core: None,
         sort_order: 1,
         multiplex: None,
+        ipv4_only_egress: None,
     };
 
     let node_tor = ProxyNode {
@@ -1505,6 +1534,7 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
         preferred_core: None,
         sort_order: 2,
         multiplex: None,
+        ipv4_only_egress: None,
     };
 
     let node_awg = ProxyNode {
@@ -1540,6 +1570,7 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
         preferred_core: None,
         sort_order: 3,
         multiplex: None,
+        ipv4_only_egress: None,
     };
 
     let node_trusttunnel = ProxyNode {
@@ -1572,6 +1603,7 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
         preferred_core: None,
         sort_order: 4,
         multiplex: None,
+        ipv4_only_egress: None,
     };
 
     let node_masque = ProxyNode {
@@ -1596,6 +1628,7 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
         preferred_core: None,
         sort_order: 5,
         multiplex: None,
+        ipv4_only_egress: None,
     };
 
     let node_sudoku = ProxyNode {
@@ -1620,6 +1653,7 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
         preferred_core: None,
         sort_order: 6,
         multiplex: None,
+        ipv4_only_egress: None,
     };
 
     let node_shadowtls = ProxyNode {
@@ -1653,6 +1687,7 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
         preferred_core: None,
         sort_order: 7,
         multiplex: None,
+        ipv4_only_egress: None,
     };
 
     let node_vless_xhttp_mh = ProxyNode {
@@ -1690,6 +1725,7 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
         preferred_core: None,
         sort_order: 8,
         multiplex: mux_cfg,
+        ipv4_only_egress: None,
     };
 
     let node_hy2_xray = ProxyNode {
@@ -1717,6 +1753,7 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
             obfs_password: None,
             ports: Some("20000-50000".to_string()),
             hop_interval: Some(30),
+            disable_mtu_discovery: None,
         }),
         subscription_id: None,
         group_id: None,
@@ -1725,6 +1762,7 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
         preferred_core: None,
         sort_order: 9,
         multiplex: None,
+        ipv4_only_egress: None,
     };
 
     let settings = AppSettings::default();
@@ -1980,6 +2018,7 @@ async fn test_auto_adapt_node_dns_with_singbox_check() {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     };
     let overseas_vless = ProxyNode {
         id: "node-overseas".to_string(),
@@ -2011,6 +2050,7 @@ async fn test_auto_adapt_node_dns_with_singbox_check() {
         preferred_core: None,
         sort_order: 1,
         multiplex: None,
+        ipv4_only_egress: None,
     };
 
     let nodes = vec![cn_wg, overseas_vless];
@@ -2215,6 +2255,7 @@ async fn test_wave2_generator_fixes_d02_to_d13_with_binary_checks() {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     };
     let hop_b = ProxyNode {
         id: "node-tuic-dur".to_string(),
@@ -2248,6 +2289,7 @@ async fn test_wave2_generator_fixes_d02_to_d13_with_binary_checks() {
         preferred_core: None,
         sort_order: 1,
         multiplex: None,
+        ipv4_only_egress: None,
     };
     let wg_keepalive = ProxyNode {
         id: "node-wg-ka".to_string(),
@@ -2274,6 +2316,7 @@ async fn test_wave2_generator_fixes_d02_to_d13_with_binary_checks() {
         preferred_core: None,
         sort_order: 2,
         multiplex: None,
+        ipv4_only_egress: None,
     };
     let vless_tcp_http = ProxyNode {
         id: "node-vless-http".to_string(),
@@ -2300,6 +2343,7 @@ async fn test_wave2_generator_fixes_d02_to_d13_with_binary_checks() {
         preferred_core: None,
         sort_order: 3,
         multiplex: None,
+        ipv4_only_egress: None,
     };
 
     let rules = vec![
@@ -2498,6 +2542,7 @@ async fn test_wave2_generator_fixes_d02_to_d13_with_binary_checks() {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     };
     let xray_settings = AppSettings {
         system_proxy: true,
@@ -2622,6 +2667,7 @@ async fn test_wave2_generator_fixes_d02_to_d13_with_binary_checks() {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     };
     let relay_plan = generate_multi_core_relay(
         CoreType::SingBox,

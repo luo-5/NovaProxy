@@ -147,6 +147,7 @@ describe("AddNodeModal lossless edit merge helpers (F-01)", () => {
         public_key: "pub",
         short_id: "abcd",
         spider_x: "/secret-spider",
+        support_x25519mlkem768: true,
       },
       ech_config: "ech-base64",
       fragment: true,
@@ -161,6 +162,7 @@ describe("AddNodeModal lossless edit merge helpers (F-01)", () => {
         public_key: "pub",
         short_id: "abcd",
         spider_x: null,
+        support_x25519mlkem768: null,
       },
       ech_config: null,
       fragment: true,
@@ -171,6 +173,25 @@ describe("AddNodeModal lossless edit merge helpers (F-01)", () => {
     expect(tlsMerged?.ech_config).toBe("ech-base64");
     expect(tlsMerged?.fingerprint).toBeNull();
     expect(tlsMerged?.reality?.spider_x).toBe("/secret-spider");
+    expect(tlsMerged?.reality?.support_x25519mlkem768).toBe(true);
+
+    const hy2Prev: ProtocolConfig = {
+      kind: "hysteria2",
+      password: "pw",
+      up_mbps: null,
+      down_mbps: null,
+      obfs_type: "salamander",
+      obfs_password: "obfs",
+      ports: "20000-50000",
+      hop_interval: 45,
+      disable_mtu_discovery: true,
+    };
+    const hy2Next: ProtocolConfig = {
+      ...hy2Prev,
+      disable_mtu_discovery: null,
+    };
+    const hy2Merged = mergeEditedProtocolSettings(hy2Prev, hy2Next);
+    expect(hy2Merged.kind === "hysteria2" && hy2Merged.disable_mtu_discovery).toBe(true);
 
     const muxPrev: MultiplexConfig = {
       enabled: true,

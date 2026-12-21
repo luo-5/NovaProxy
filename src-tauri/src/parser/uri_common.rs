@@ -416,6 +416,7 @@ pub fn parse_v2ray_transport_and_tls(
                         .get("spx")
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty()),
+                    support_x25519mlkem768: None,
                 })
             } else {
                 None

@@ -40,6 +40,28 @@ fn escape_yaml_rule_scalar(s: &str) -> String {
         .replace(['\r', '\n'], " ")
 }
 
+/// Validates and normalizes an optional custom rule-set mirror base URL.
+/// Accepts only `http://` or `https://` URLs with a non-empty host and no whitespace,
+/// control characters, query string, or fragment; returns the scheme-normalized URL
+/// without trailing slashes.
+pub fn normalize_ruleset_mirror_base(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if parsed.host_str().is_none_or(|h| h.is_empty()) {
+        return None;
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return None;
+    }
+    Some(parsed.as_str().trim_end_matches('/').to_string())
+}
+
 fn resolve_rule_mode_final_singbox(routing: &RoutingSettings, proxy_tag: &str) -> String {
     match routing
         .default_outbound
@@ -226,17 +248,33 @@ pub fn generate_singbox_route_with_egress(
             }
 
             // Preset: CN Direct (Domains + IPs)
+            let custom_mirror =
+                normalize_ruleset_mirror_base(routing.ruleset_mirror_base.as_deref());
             if routing.cn_direct {
                 rules.push(json!({
                     "rule_set": ["geosite-cn", "geoip-cn"],
                     "outbound": "direct"
                 }));
+                let geosite_cn_url = custom_mirror
+                    .as_deref()
+                    .map(|base| format!("{base}/geosite-cn.srs"))
+                    .unwrap_or_else(|| {
+                        "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/cn.srs"
+                            .to_string()
+                    });
+                let geoip_cn_url = custom_mirror
+                    .as_deref()
+                    .map(|base| format!("{base}/geoip-cn.srs"))
+                    .unwrap_or_else(|| {
+                        "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geoip/cn.srs"
+                            .to_string()
+                    });
                 registered_tags.insert("geosite-cn".to_string());
                 rule_sets.push(json!({
                     "type": "remote",
                     "tag": "geosite-cn",
                     "format": "binary",
-                    "url": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/cn.srs",
+                    "url": geosite_cn_url,
                     "update_interval": "24h"
                 }));
                 registered_tags.insert("geoip-cn".to_string());
@@ -244,7 +282,7 @@ pub fn generate_singbox_route_with_egress(
                     "type": "remote",
                     "tag": "geoip-cn",
                     "format": "binary",
-                    "url": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geoip/cn.srs",
+                    "url": geoip_cn_url,
                     "update_interval": "24h"
                 }));
             }
@@ -497,21 +535,41 @@ pub fn generate_mihomo_rules_yaml_with_egress(
             out.push_str("    interval: 86400\n");
         }
         if routing.cn_direct {
+            let custom_mirror =
+                normalize_ruleset_mirror_base(routing.ruleset_mirror_base.as_deref());
             emitted_providers.insert("cn-domain".to_string());
             out.push_str("  cn-domain:\n");
             out.push_str("    type: http\n");
             out.push_str("    behavior: domain\n");
-            out.push_str("    format: yaml\n");
-            out.push_str("    url: https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/direct.txt\n");
-            out.push_str("    path: ./ruleset/cn-domain.yaml\n");
+            if let Some(ref base) = custom_mirror {
+                out.push_str("    format: mrs\n");
+                out.push_str(&format!(
+                    "    url: \"{}/geosite-cn.mrs\"\n",
+                    escape_yaml_rule_scalar(base)
+                ));
+                out.push_str("    path: ./ruleset/cn-domain.mrs\n");
+            } else {
+                out.push_str("    format: yaml\n");
+                out.push_str("    url: https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/direct.txt\n");
+                out.push_str("    path: ./ruleset/cn-domain.yaml\n");
+            }
             out.push_str("    interval: 86400\n");
             emitted_providers.insert("cn-ip".to_string());
             out.push_str("  cn-ip:\n");
             out.push_str("    type: http\n");
             out.push_str("    behavior: ipcidr\n");
-            out.push_str("    format: yaml\n");
-            out.push_str("    url: https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/cncidr.txt\n");
-            out.push_str("    path: ./ruleset/cn-ip.yaml\n");
+            if let Some(ref base) = custom_mirror {
+                out.push_str("    format: mrs\n");
+                out.push_str(&format!(
+                    "    url: \"{}/geoip-cn.mrs\"\n",
+                    escape_yaml_rule_scalar(base)
+                ));
+                out.push_str("    path: ./ruleset/cn-ip.mrs\n");
+            } else {
+                out.push_str("    format: yaml\n");
+                out.push_str("    url: https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/cncidr.txt\n");
+                out.push_str("    path: ./ruleset/cn-ip.yaml\n");
+            }
             out.push_str("    interval: 86400\n");
         }
         for tag in &extra_geosite_tags {
@@ -997,5 +1055,47 @@ mod tests {
             .expect("TUN route should contain process bypass rule");
         assert_eq!(bypass_rule["inbound"], json!(["tun-in"]));
         assert_eq!(bypass_rule["outbound"], "direct");
+    }
+
+    #[test]
+    fn test_normalize_ruleset_mirror_base_validation_and_yaml_quoting() {
+        assert_eq!(
+            normalize_ruleset_mirror_base(Some("  HTTPS://Panel.Example.Invalid/rulesets///  "))
+                .as_deref(),
+            Some("https://panel.example.invalid/rulesets")
+        );
+        assert_eq!(
+            normalize_ruleset_mirror_base(Some("http://192.168.1.2:8080/rules/")).as_deref(),
+            Some("http://192.168.1.2:8080/rules")
+        );
+        // Reject newline/whitespace/query/fragment/unsupported schemes
+        assert_eq!(
+            normalize_ruleset_mirror_base(Some("https://example.invalid/r\n  evil: true")),
+            None
+        );
+        assert_eq!(
+            normalize_ruleset_mirror_base(Some("https://example.invalid/r with space")),
+            None
+        );
+        assert_eq!(
+            normalize_ruleset_mirror_base(Some("https://example.invalid/r?token=1")),
+            None
+        );
+        assert_eq!(
+            normalize_ruleset_mirror_base(Some("ftp://example.invalid/rules")),
+            None
+        );
+
+        let routing = RoutingSettings {
+            ruleset_mirror_base: Some("HTTPS://Mirror.Example.Invalid/rs/".to_string()),
+            ..Default::default()
+        };
+        let sb = generate_singbox_route(&routing, "proxy");
+        assert!(sb
+            .to_string()
+            .contains("https://mirror.example.invalid/rs/geosite-cn.srs"));
+        let mh = generate_mihomo_rules_yaml(&routing, "PROXY");
+        assert!(mh.contains("url: \"https://mirror.example.invalid/rs/geosite-cn.mrs\""));
+        assert!(mh.contains("url: \"https://mirror.example.invalid/rs/geoip-cn.mrs\""));
     }
 }

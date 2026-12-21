@@ -226,8 +226,12 @@ pub fn is_domestic_or_lan_node(node: &ProxyNode, resolved_ips: &[IpAddr]) -> boo
     false
 }
 
-/// Returns `true` when the node is a WireGuard/AmneziaWG endpoint configured with IPv4-only local addresses.
+/// Returns `true` when the node explicitly declares IPv4-only egress (`ipv4_only_egress: Some(true)`)
+/// or is a WireGuard/AmneziaWG endpoint configured with IPv4-only local addresses.
 pub fn node_lacks_ipv6(node: &ProxyNode) -> bool {
+    if node.ipv4_only_egress == Some(true) {
+        return true;
+    }
     let addrs = match &node.settings {
         ProtocolConfig::WireGuard(wg) => &wg.local_address,
         ProtocolConfig::AmneziaWg(awg) => &awg.local_address,
@@ -940,6 +944,7 @@ mod tests {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         };
         assert!(node_lacks_ipv6(&wg_node));
 

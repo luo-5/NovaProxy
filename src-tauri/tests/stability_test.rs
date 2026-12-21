@@ -80,6 +80,7 @@ fn test_database_integrity_and_backup_operations() {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     };
     db.upsert_node(&node).expect("Insert node");
 
@@ -143,6 +144,7 @@ async fn test_health_monitor_failover_integration() {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     };
 
     let node2 = ProxyNode {
@@ -166,6 +168,7 @@ async fn test_health_monitor_failover_integration() {
         preferred_core: None,
         sort_order: 1,
         multiplex: None,
+        ipv4_only_egress: None,
     };
 
     db.upsert_node(&node1).unwrap();
@@ -294,6 +297,7 @@ async fn test_wave3_db_ports_deeplink_telemetry_health_and_hot_switch() {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     };
     let n1 = make_ss("n1", "N1", Some("sub_a"));
     let n2 = make_ss("n2", "N2", Some("subXa"));
@@ -438,6 +442,7 @@ async fn test_wave3_db_ports_deeplink_telemetry_health_and_hot_switch() {
         preferred_core: None,
         sort_order: 0,
         multiplex: None,
+        ipv4_only_egress: None,
     };
     assert!(is_udp_only_node(&wg_node));
     assert!(!is_udp_only_node(&n3));

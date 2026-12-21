@@ -101,6 +101,7 @@ fn test_vmess_five_samples_and_roundtrip() {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 2. IPv6 + WebSocket + TLS
         ProxyNode {
@@ -145,6 +146,7 @@ fn test_vmess_five_samples_and_roundtrip() {
             preferred_core: None,
             sort_order: 1,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 3. gRPC multi-mode + TLS
         ProxyNode {
@@ -183,6 +185,7 @@ fn test_vmess_five_samples_and_roundtrip() {
             preferred_core: None,
             sort_order: 2,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 4. mKCP + seed + no TLS
         ProxyNode {
@@ -216,6 +219,7 @@ fn test_vmess_five_samples_and_roundtrip() {
             preferred_core: None,
             sort_order: 3,
             multiplex: None,
+            ipv4_only_egress: None,
         },
         // 5. HTTPUpgrade + minimal fields
         ProxyNode {
@@ -245,6 +249,7 @@ fn test_vmess_five_samples_and_roundtrip() {
             preferred_core: None,
             sort_order: 4,
             multiplex: None,
+            ipv4_only_egress: None,
         },
     ];
 
@@ -346,6 +351,7 @@ fn test_ssr_five_samples_and_roundtrip() {
             preferred_core: None,
             sort_order: idx as i32,
             multiplex: None,
+            ipv4_only_egress: None,
         };
         assert_node_roundtrip(&node);
     }

@@ -163,6 +163,14 @@ export function mergeEditedProtocolSettings(
         disable_mtu_discovery: p.disable_mtu_discovery,
       };
     }
+    case "hysteria2": {
+      const p = prev as Extract<ProtocolConfig, { kind: "hysteria2" }>;
+      return {
+        ...p,
+        ...next,
+        disable_mtu_discovery: next.disable_mtu_discovery ?? p.disable_mtu_discovery,
+      };
+    }
     case "tuic": {
       const p = prev as Extract<ProtocolConfig, { kind: "tuic" }>;
       return { ...p, ...next, heartbeat: p.heartbeat };
@@ -289,6 +297,10 @@ export function mergeEditedTls(
       ? {
           ...next.reality,
           spider_x: prev.reality?.spider_x ?? next.reality.spider_x,
+          support_x25519mlkem768:
+            next.reality.support_x25519mlkem768 ??
+            prev.reality?.support_x25519mlkem768 ??
+            null,
         }
       : null,
   };
@@ -419,6 +431,9 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
   const [tlsFragment, setTlsFragment] = useState<boolean>(false);
   const [realityPubKey, setRealityPubKey] = useState<string>("");
   const [realityShortId, setRealityShortId] = useState<string>("");
+  const [realitySupportPq, setRealitySupportPq] = useState<boolean>(false);
+  const [hy2DisableMtuDiscovery, setHy2DisableMtuDiscovery] = useState<boolean>(false);
+  const [ipv4OnlyEgress, setIpv4OnlyEgress] = useState<boolean>(false);
 
   // Advanced: Transport
   const [transportType, setTransportType] = useState<"none" | TransportKind>("none");
@@ -465,6 +480,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
     setHyObfsPassword("");
     setHyPorts("");
     setHyHopInterval("");
+    setHy2DisableMtuDiscovery(false);
     setTuicCongestion("bbr");
     setTuicUdpMode("native");
     setTuicZeroRtt(false);
@@ -517,6 +533,8 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
     setTlsFragment(false);
     setRealityPubKey("");
     setRealityShortId("");
+    setRealitySupportPq(false);
+    setIpv4OnlyEgress(false);
     setTransportType("none");
     setTransHost("");
     setTransPath("");
@@ -541,6 +559,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
     setServer(editNode.server);
     setPort(String(editNode.port));
     setDialerProxy(editNode.dialer_proxy ?? "");
+    setIpv4OnlyEgress(Boolean(editNode.ipv4_only_egress));
 
     const s = editNode.settings;
     setPassword("");
@@ -587,6 +606,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
         setHyObfsPassword(s.obfs_password ?? "");
         setHyPorts(s.ports ?? "");
         setHyHopInterval(s.hop_interval !== null ? String(s.hop_interval) : "");
+        setHy2DisableMtuDiscovery(Boolean(s.disable_mtu_discovery));
         break;
       case "tuic":
         setUsername(s.uuid);
@@ -705,6 +725,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
     setTlsFragment(Boolean(tls?.fragment));
     setRealityPubKey(tls?.reality?.public_key ?? "");
     setRealityShortId(tls?.reality?.short_id ?? "");
+    setRealitySupportPq(Boolean(tls?.reality?.support_x25519mlkem768));
 
     // Transport
     const tr = editNode.transport;
@@ -885,6 +906,12 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
           obfs_password: hyObfsPassword.trim() || null,
           ports: hyPorts.trim() || null,
           hop_interval: optInt(hyHopInterval),
+          disable_mtu_discovery: hy2DisableMtuDiscovery
+            ? true
+            : editNode?.settings.kind === "hysteria2" &&
+                editNode.settings.disable_mtu_discovery === true
+              ? false
+              : null,
         };
       case "tuic":
         if (!username.trim() || !secret) {
@@ -1179,6 +1206,11 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
             public_key: realityPubKey.trim(),
             short_id: realityShortId.trim(),
             spider_x: null,
+            support_x25519mlkem768: realitySupportPq
+              ? true
+              : editNode?.tls?.reality?.support_x25519mlkem768 === true
+                ? false
+                : null,
           }
         : null,
       ech_config: null,
@@ -1239,6 +1271,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
         dialer_proxy: dialerProxy.trim() || null,
         preferred_core: editNode?.preferred_core ?? null,
         sort_order: editNode?.sort_order ?? 0,
+        ipv4_only_egress: ipv4OnlyEgress ? true : null,
       };
       const saved = await upsertNode(node);
       onSuccess(saved);
@@ -1711,6 +1744,15 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                     placeholder="Down Mbps (optional)"
                     className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
                   />
+                  <label className="col-span-2 flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={hy2DisableMtuDiscovery}
+                      onChange={(e) => setHy2DisableMtuDiscovery(e.target.checked)}
+                      className="rounded border-border text-primary focus:ring-0"
+                    />
+                    <span>{t("proxies.hy2DisableMtuDiscovery")}</span>
+                  </label>
                 </div>
               )}
 
@@ -2342,6 +2384,17 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                               className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
                             />
                           </div>
+                          {realityPubKey.trim() && (
+                            <label className="flex items-center gap-2 text-[11px] text-muted-foreground cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={realitySupportPq}
+                                onChange={(e) => setRealitySupportPq(e.target.checked)}
+                                className="rounded border-border text-primary focus:ring-0"
+                              />
+                              <span>{t("proxies.realitySupportPq")}</span>
+                            </label>
+                          )}
                         </div>
                       )}
 
@@ -2380,6 +2433,19 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                           </div>
                         )}
                       </div>
+                    </div>
+
+                    {/* IPv4-Only Egress Flag */}
+                    <div className="pt-2 border-t border-border/60">
+                      <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={ipv4OnlyEgress}
+                          onChange={(e) => setIpv4OnlyEgress(e.target.checked)}
+                          className="rounded border-border text-primary focus:ring-0"
+                        />
+                        <span>{t("rules.ipv4OnlyEgress")}</span>
+                      </label>
                     </div>
 
                     {/* Proxy Chain (dialer_proxy) */}

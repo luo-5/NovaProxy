@@ -154,8 +154,8 @@ impl HealthMonitor {
             max_failures: 4,
             explicit_max_failures: false,
             check_interval: Duration::from_secs(30),
-            probe_timeout: Duration::from_millis(3000),
-            failover_cooldown: Duration::from_secs(60),
+            probe_timeout: Duration::from_millis(6000),
+            failover_cooldown: Duration::from_secs(180),
             alert_cooldown: Duration::from_secs(300),
             last_result: Arc::new(RwLock::new(None)),
             on_failover: None,
@@ -719,7 +719,7 @@ impl HealthMonitor {
                         runtime_secret.as_deref(),
                         &cands_ref,
                         probe_url,
-                        self.probe_timeout.min(Duration::from_millis(2000)),
+                        self.probe_timeout.min(Duration::from_millis(5000)),
                     )
                     .await
                     .is_ok()
@@ -860,7 +860,7 @@ impl HealthMonitor {
                 runtime_secret.as_deref(),
                 &cands_ref,
                 probe_url,
-                self.probe_timeout.min(Duration::from_millis(2000)),
+                self.probe_timeout.min(Duration::from_millis(5000)),
             )
             .await
             {
@@ -897,7 +897,7 @@ impl HealthMonitor {
             .preferred_recovery_streak
             .fetch_add(1, Ordering::SeqCst)
             + 1;
-        if streak < 2 {
+        if streak < 3 {
             return Ok(None);
         }
 
@@ -1047,6 +1047,7 @@ mod tests {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         }
     }
 

@@ -252,6 +252,7 @@ fn parse_stream_tls(stream: &Map<String, Value>) -> Option<TlsConfig> {
                 public_key,
                 short_id: j_string(o, "shortId").unwrap_or_default(),
                 spider_x: j_string(o, "spiderX"),
+                support_x25519mlkem768: None,
             });
             Some(TlsConfig {
                 enabled: true,
@@ -488,6 +489,7 @@ fn parse_xray_inner(
                     obfs_password,
                     ports,
                     hop_interval,
+                    disable_mtu_discovery: None,
                 }),
             )
         }
@@ -551,5 +553,6 @@ fn parse_xray_inner(
         preferred_core: None,
         sort_order,
         multiplex: None,
+        ipv4_only_egress: None,
     })
 }

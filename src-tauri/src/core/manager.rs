@@ -43,6 +43,8 @@ pub enum ManagerError {
     Capability(#[from] CapabilityError),
     #[error("Config generation error: {0}")]
     Generator(#[from] GeneratorError),
+    #[error("Selected active node '{0}' was not found; please select a valid node")]
+    MissingActiveNode(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -678,9 +680,24 @@ impl CoreManager {
     ) -> Result<CoreStartRequest, ManagerError> {
         let plan_timer = Instant::now();
         let target_node_id = active_node_id.or(settings.active_node_id.as_deref());
-        let active_node = target_node_id
-            .and_then(|id| nodes.iter().find(|n| n.id == id))
-            .or_else(|| nodes.first());
+        let active_node = match target_node_id {
+            Some(req_id) if !req_id.trim().is_empty() => {
+                let req_trimmed = req_id.trim();
+                let found = nodes
+                    .iter()
+                    .find(|n| n.id == req_trimmed)
+                    .or_else(|| nodes.iter().find(|n| n.name.trim() == req_trimmed));
+                match found {
+                    Some(node) => Some(node),
+                    None if routing.mode == RoutingMode::Direct => None,
+                    None => {
+                        return Err(ManagerError::MissingActiveNode(req_trimmed.to_string()));
+                    }
+                }
+            }
+            _ => nodes.first(),
+        };
+        let target_node_id = active_node.map(|n| n.id.as_str()).or(target_node_id);
 
         let (effective_dns, detected_region, dns_adapted) =
             resolve_effective_dns_for_node(dns, active_node, resolved_node_ips);
@@ -2213,6 +2230,7 @@ mod tests {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
         let ssr_node = ProxyNode {
@@ -2238,6 +2256,7 @@ mod tests {
             preferred_core: None,
             sort_order: 1,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
         let settings = AppSettings::default();
@@ -2449,6 +2468,7 @@ mod tests {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
         let req = mgr
@@ -2562,6 +2582,7 @@ mod tests {
             preferred_core: Some(CoreType::SingBox),
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
         let nodes = vec![
@@ -2693,5 +2714,53 @@ mod tests {
 
         mgr.stop().await.expect("stop 3");
         let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
+    #[test]
+    fn test_plan_start_request_missing_active_node_fails_closed() {
+        let mgr = CoreManager::new(std::env::temp_dir(), std::env::temp_dir());
+        let nodes = vec![ProxyNode {
+            id: "node-jp".to_string(),
+            name: "JP-Node".to_string(),
+            server: "198.51.100.10".to_string(),
+            port: 28881,
+            protocol: crate::model::ProtocolType::Vless,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::Vless(VlessConfig {
+                uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+                flow: None,
+                encryption: "none".to_string(),
+                packet_encoding: None,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        }];
+        let err = mgr
+            .plan_start_request(
+                Some(CoreType::SingBox),
+                Some(17890),
+                Some(false),
+                Some(true),
+                &nodes,
+                &[],
+                &AppSettings::default(),
+                &DnsSettings::default(),
+                &RoutingSettings::default(),
+                Some("deleted-us-node-id"),
+            )
+            .expect_err(
+                "explicit missing active_node_id must NOT silently fall back to nodes.first()",
+            );
+        assert!(
+            matches!(err, ManagerError::MissingActiveNode(ref id) if id == "deleted-us-node-id"),
+            "unexpected error: {err:?}"
+        );
     }
 }

@@ -578,8 +578,12 @@ fn compile_mihomo_proxy_yaml(
             s.push_str(&format!("    alterId: {}\n", vm.alter_id));
             s.push_str(&format!("    cipher: {}\n", vm.security));
             if let Some(pe) = &vm.packet_encoding {
-                if !pe.trim().is_empty() {
-                    s.push_str(&format!("    packet-encoding: {}\n", pe.trim()));
+                let trimmed = pe.trim();
+                if !trimmed.is_empty() {
+                    s.push_str(&format!(
+                        "    packet-encoding: \"{}\"\n",
+                        escape_yaml(trimmed)
+                    ));
                 }
             }
             s.push_str("    udp: true\n");
@@ -597,13 +601,23 @@ fn compile_mihomo_proxy_yaml(
                 .as_deref()
                 .is_some_and(|f| f.to_ascii_lowercase().contains("vision"));
             if let Some(flow) = &vl.flow {
-                if !flow.is_empty() {
-                    s.push_str(&format!("    flow: {}\n", flow));
+                let trimmed = flow.trim();
+                if !trimmed.is_empty() {
+                    s.push_str(&format!("    flow: \"{}\"\n", escape_yaml(trimmed)));
                 }
             }
             let enc = vl.encryption.trim();
             if !enc.is_empty() && !enc.eq_ignore_ascii_case("none") {
                 s.push_str(&format!("    encryption: \"{}\"\n", escape_yaml(enc)));
+            }
+            if let Some(pe) = &vl.packet_encoding {
+                let trimmed = pe.trim();
+                if !trimmed.is_empty() {
+                    s.push_str(&format!(
+                        "    packet-encoding: \"{}\"\n",
+                        escape_yaml(trimmed)
+                    ));
+                }
             }
             s.push_str("    udp: true\n");
             append_mihomo_tls_yaml(&mut s, node.tls.as_ref(), &node.server);
@@ -689,6 +703,9 @@ fn compile_mihomo_proxy_yaml(
             if let (Some(ot), Some(op)) = (&hy2.obfs_type, &hy2.obfs_password) {
                 s.push_str(&format!("    obfs: {}\n", ot));
                 s.push_str(&format!("    obfs-password: \"{}\"\n", escape_yaml(op)));
+            }
+            if let Some(dmd) = hy2.disable_mtu_discovery {
+                s.push_str(&format!("    disable-mtu-discovery: {}\n", dmd));
             }
             append_mihomo_tls_fields(&mut s, node.tls.as_ref(), &node.server, true);
         }
@@ -1078,6 +1095,10 @@ fn compile_mihomo_proxy_yaml(
         }
     }
 
+    if node.ipv4_only_egress == Some(true) {
+        s.push_str("    ip-version: ipv4\n");
+    }
+
     if let Some(target_id) = dialer_edges.get(&node.id) {
         if !has_mihomo_dialer_cycle(&node.id, target_id, dialer_edges) {
             if let Some(resolved_name) = id_to_name.get(target_id) {
@@ -1143,6 +1164,7 @@ fn append_mihomo_tls_fields(
     if let Some(RealityConfig {
         public_key,
         short_id,
+        support_x25519mlkem768,
         ..
     }) = &tls.reality
     {
@@ -1152,6 +1174,9 @@ fn append_mihomo_tls_fields(
             escape_yaml(public_key)
         ));
         s.push_str(&format!("      short-id: \"{}\"\n", escape_yaml(short_id)));
+        if *support_x25519mlkem768 == Some(true) {
+            s.push_str("      support-x25519mlkem768: true\n");
+        }
     }
     if let Some(ech) = &tls.ech_config {
         let trimmed = ech.trim();
@@ -1457,6 +1482,7 @@ mod tests {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
         let node_ssr = ProxyNode {
@@ -1482,6 +1508,7 @@ mod tests {
             preferred_core: None,
             sort_order: 1,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
         let settings = AppSettings::default();
@@ -1529,6 +1556,7 @@ mod tests {
             preferred_core: None,
             sort_order: 1,
             multiplex: None,
+            ipv4_only_egress: None,
         };
         let cn_node = ProxyNode {
             id: "cn-1".to_string(),
@@ -1552,6 +1580,7 @@ mod tests {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
         let settings = AppSettings {
@@ -1609,9 +1638,9 @@ mod tests {
             }),
             settings: ProtocolConfig::Vless(crate::model::VlessConfig {
                 uuid: "11111111-1111-1111-1111-111111111111".to_string(),
-                flow: None,
+                flow: Some("xtls-rprx-vision\n  - name: evil-flow".to_string()),
                 encryption: "none".to_string(),
-                packet_encoding: None,
+                packet_encoding: Some("xudp\n  - name: evil-pe".to_string()),
             }),
             subscription_id: None,
             group_id: None,
@@ -1620,9 +1649,15 @@ mod tests {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
-        let mut routing = RoutingSettings::default();
+        let mut routing = RoutingSettings {
+            ruleset_mirror_base: Some(
+                "https://mirror.example.invalid/rules\n  evil-key: injected".to_string(),
+            ),
+            ..Default::default()
+        };
         routing.custom_rules.push(crate::model::RuleItem {
             id: "r1".to_string(),
             enabled: true,
@@ -1659,6 +1694,14 @@ mod tests {
         assert!(
             !cfg.contains("example.com,DIRECT"),
             "rule value with newline/comma injection must be dropped"
+        );
+        assert!(
+            !cfg.contains("\n  - name: evil-flow") && !cfg.contains("\n  - name: evil-pe"),
+            "newline payloads in flow/packet_encoding must be escaped inside YAML quotes"
+        );
+        assert!(
+            !cfg.contains("evil-key: injected"),
+            "malicious ruleset_mirror_base with newline must be rejected"
         );
         let parsed: serde_yaml::Value =
             serde_yaml::from_str(&cfg).expect("generated Mihomo YAML must parse cleanly");

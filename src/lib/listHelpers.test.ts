@@ -32,6 +32,7 @@ function makeBaseNode(overrides: Partial<ProxyNode>): ProxyNode {
     preferred_core: null,
     multiplex: null,
     sort_order: 0,
+    ipv4_only_egress: null,
     ...overrides,
   };
 }
@@ -121,6 +122,7 @@ describe("Virtual Grid Window & Rule Reorder Helpers", () => {
         obfs_password: null,
         ports: "20000-30000",
         hop_interval: 30,
+        disable_mtu_discovery: true,
       },
     });
     expect(getNodeCapabilityHints(hy2Node)).toEqual({

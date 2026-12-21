@@ -212,7 +212,9 @@
     "batchManage": "Batch Select",
     "exitBatchManage": "Done",
     "deleteNodeTitle": "Delete Node",
-    "batchDeleteTitle": "Delete Selected Nodes"
+    "batchDeleteTitle": "Delete Selected Nodes",
+    "hy2DisableMtuDiscovery": "Disable MTU Discovery (disable-mtu-discovery)",
+    "realitySupportPq": "Post-Quantum REALITY (X25519MLKEM768 · Mihomo)"
   },
   "subscriptions": {
     "title": "Subscriptions",
@@ -299,6 +301,10 @@
     "adBlockDesc": "Drop known trackers and malicious telemetry",
     "ipv4OnlyEgress": "IPv4-Only Egress (Block AAAA & IPv6)",
     "ipv4OnlyEgressDesc": "Recommended for IPv4-only proxy servers to prevent 'no IPv4 address available' errors",
+    "rulesetMirrorLabel": "Custom Rule-Set Mirror Base URL (Optional)",
+    "rulesetMirrorHint": "Leave blank for default CDN; set a self-hosted prefix serving geosite-cn & geoip-cn (.srs / .mrs) for reliable CN split routing",
+    "rulesetMirrorInvalid": "Please enter a valid http:// or https:// mirror base URL",
+    "saveMirror": "Save Mirror",
     "tabDnsFull": "DNS & Anti-Leak",
     "patternRequired": "Rule pattern is required",
     "deleteRuleTitle": "Delete Routing Rule",

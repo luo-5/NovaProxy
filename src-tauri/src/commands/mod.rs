@@ -76,9 +76,16 @@ fn find_target_node<'a>(
     active_node_id: Option<&str>,
 ) -> Option<&'a ProxyNode> {
     let target_node_id = active_node_id.or(settings.active_node_id.as_deref());
-    target_node_id
-        .and_then(|id| nodes.iter().find(|n| n.id == id))
-        .or_else(|| nodes.first())
+    match target_node_id {
+        Some(req_id) if !req_id.trim().is_empty() => {
+            let trimmed = req_id.trim();
+            nodes
+                .iter()
+                .find(|n| n.id == trimmed)
+                .or_else(|| nodes.iter().find(|n| n.name.trim() == trimmed))
+        }
+        _ => nodes.first(),
+    }
 }
 
 async fn resolve_target_node_ips(
@@ -959,8 +966,22 @@ pub fn get_routing_settings(state: State<'_, AppState>) -> Result<RoutingSetting
 #[tauri::command]
 pub fn save_routing_settings(
     state: State<'_, AppState>,
-    settings: RoutingSettings,
+    mut settings: RoutingSettings,
 ) -> Result<RoutingSettings, String> {
+    if let Some(raw_mirror) = settings.ruleset_mirror_base.as_deref() {
+        let trimmed = raw_mirror.trim();
+        if trimmed.is_empty() {
+            settings.ruleset_mirror_base = None;
+        } else {
+            let normalized = crate::generator::routing::normalize_ruleset_mirror_base(Some(
+                trimmed,
+            ))
+            .ok_or_else(|| {
+                "Invalid ruleset_mirror_base: expected a clean http:// or https:// base URL without query, fragment, or whitespace".to_string()
+            })?;
+            settings.ruleset_mirror_base = Some(normalized);
+        }
+    }
     state
         .db
         .save_routing_settings(&settings)
@@ -2754,5 +2775,47 @@ mod wave1_tests {
 
         // Non-object patch is rejected
         assert!(merge_app_settings_patch(&base, &serde_json::json!([1, 2, 3])).is_err());
+    }
+
+    #[test]
+    fn test_find_target_node_strict_and_name_match() {
+        let make_node = |id: &str, name: &str| ProxyNode {
+            id: id.to_string(),
+            name: name.to_string(),
+            server: "198.51.100.1".to_string(),
+            port: 443,
+            protocol: crate::model::ProtocolType::Trojan,
+            tls: None,
+            transport: None,
+            settings: crate::model::ProtocolConfig::Trojan(crate::model::TrojanConfig {
+                password: "pw".to_string(),
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+        let nodes = vec![make_node("id-jp", "JP-Node"), make_node("id-us", "US-Node")];
+        let settings = AppSettings {
+            active_node_id: Some("missing-id".to_string()),
+            ..Default::default()
+        };
+        // Explicit missing ID must return None (do NOT silently fall back to nodes[0])
+        assert!(find_target_node(&nodes, &settings, None).is_none());
+        // Name match works when ID differs
+        assert_eq!(
+            find_target_node(&nodes, &settings, Some("US-Node")).map(|n| n.id.as_str()),
+            Some("id-us")
+        );
+        // Empty selection falls back to first node
+        let empty_settings = AppSettings::default();
+        assert_eq!(
+            find_target_node(&nodes, &empty_settings, None).map(|n| n.id.as_str()),
+            Some("id-jp")
+        );
     }
 }

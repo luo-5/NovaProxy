@@ -3,7 +3,7 @@ use crate::parser::base64::{decode_base64_to_string, strip_bom_and_trim};
 use crate::parser::clash_yaml::parse_clash_yaml_with_groups;
 use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::parse_share_link;
-use crate::parser::singbox_json::parse_json_subscription;
+use crate::parser::singbox_json::parse_json_subscription_with_groups;
 use crate::parser::wireguard::parse_wg_conf;
 use chrono::Utc;
 use reqwest::header::USER_AGENT;
@@ -234,11 +234,13 @@ pub fn parse_subscription_content(raw_input: &str) -> ParseResult<SubscriptionPa
 
     // 2. JSON (sing-box outbounds or SIP008 servers)
     if cleaned.starts_with('{') || cleaned.starts_with('[') {
-        let (nodes, warnings) = parse_json_subscription(cleaned)?;
+        let (nodes, groups, warnings) = parse_json_subscription_with_groups(cleaned)?;
+        let (deduped_nodes, id_map) = deduplicate_nodes_with_id_map(nodes);
+        let mapped_groups = remap_groups_after_dedup(groups, &id_map);
         return Ok(SubscriptionParseReport {
             format: SubscriptionFormat::SingBoxOrSip008Json,
-            nodes: deduplicate_nodes(nodes),
-            groups: Vec::new(),
+            nodes: deduped_nodes,
+            groups: mapped_groups,
             warnings,
         });
     }
@@ -267,11 +269,15 @@ pub fn parse_subscription_content(raw_input: &str) -> ParseResult<SubscriptionPa
     if let Ok(decoded) = decode_base64_to_string(cleaned) {
         let decoded_clean = strip_bom_and_trim(&decoded);
         if decoded_clean.starts_with('{') || decoded_clean.starts_with('[') {
-            if let Ok((nodes, warnings)) = parse_json_subscription(decoded_clean) {
+            if let Ok((nodes, groups, warnings)) =
+                parse_json_subscription_with_groups(decoded_clean)
+            {
+                let (deduped_nodes, id_map) = deduplicate_nodes_with_id_map(nodes);
+                let mapped_groups = remap_groups_after_dedup(groups, &id_map);
                 return Ok(SubscriptionParseReport {
                     format: SubscriptionFormat::SingBoxOrSip008Json,
-                    nodes: deduplicate_nodes(nodes),
-                    groups: Vec::new(),
+                    nodes: deduped_nodes,
+                    groups: mapped_groups,
                     warnings,
                 });
             }
@@ -494,7 +500,13 @@ pub fn merge_subscription_nodes(
                 incoming.name = prev.name.clone();
             }
             incoming.sort_order = prev.sort_order;
-            incoming.latency = prev.latency;
+            let same_endpoint = prev.server.eq_ignore_ascii_case(&incoming.server)
+                && prev.port == incoming.port
+                && prev.protocol == incoming.protocol;
+            incoming.latency = if same_endpoint { prev.latency } else { None };
+            if same_endpoint && incoming.ipv4_only_egress.is_none() {
+                incoming.ipv4_only_egress = prev.ipv4_only_egress;
+            }
             incoming.group_id = prev.group_id.clone();
             if prev.dialer_proxy.is_some() {
                 incoming.dialer_proxy = prev.dialer_proxy.clone();
@@ -1047,6 +1059,7 @@ proxies:
             preferred_core: Some(crate::model::CoreType::SingBox),
             sort_order: 3,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
         let existing = vec![make_node(
@@ -1067,12 +1080,188 @@ proxies:
         assert_eq!(merged[0].id, "stable-uuid-1");
         assert_eq!(merged[0].server, "198.51.100.2");
         assert_eq!(merged[0].port, 8443);
-        assert_eq!(merged[0].latency, Some(88));
+        // Stale latency MUST be cleared when endpoint IP/port changes
+        assert_eq!(merged[0].latency, None);
         assert_eq!(merged[0].sort_order, 3);
         assert_eq!(merged[0].dialer_proxy.as_deref(), Some("relay-1"));
         assert_eq!(
             merged[0].preferred_core,
             Some(crate::model::CoreType::SingBox)
         );
+
+        // Unchanged endpoint MUST preserve existing latency
+        let mut same_ep = make_node("fresh-uuid-100", "US-Reality-01", "198.51.100.1", 443);
+        same_ep.latency = None;
+        let merged_same = merge_subscription_nodes("sub-1", &existing, vec![same_ep]);
+        assert_eq!(merged_same[0].latency, Some(88));
+    }
+
+    #[test]
+    fn test_dual_node_clash_and_singbox_docking_fidelity() {
+        use crate::generator::dns::node_lacks_ipv6;
+        use crate::generator::mihomo::generate_mihomo_config;
+        use crate::generator::routing::{
+            generate_mihomo_rules_yaml_with_egress, generate_singbox_route_with_egress,
+        };
+        use crate::model::{AppSettings, DnsSettings, RoutingSettings};
+
+        let clash_yaml = r#"
+proxies:
+  - name: "US-LA Reality"
+    type: vless
+    server: "203.0.113.20"
+    port: 443
+    uuid: "11111111-1111-1111-1111-111111111111"
+    network: tcp
+    tls: true
+    udp: true
+    flow: xtls-rprx-vision
+    servername: "us.example.invalid"
+    client-fingerprint: chrome
+    packet-encoding: xudp
+    ip-version: ipv4
+    reality-opts:
+      public-key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      short-id: "11223344"
+      support-x25519mlkem768: true
+  - name: "JP-TK Reality"
+    type: vless
+    server: "198.51.100.10"
+    port: 28881
+    uuid: "22222222-2222-2222-2222-222222222222"
+    network: tcp
+    tls: true
+    udp: true
+    flow: xtls-rprx-vision
+    servername: "www.sony.jp"
+    client-fingerprint: chrome
+    packet-encoding: xudp
+    reality-opts:
+      public-key: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+      short-id: "55667788"
+      support-x25519mlkem768: true
+  - name: "US-LA Hy2"
+    type: hysteria2
+    server: "203.0.113.20"
+    port: 443
+    ports: "20000-50000"
+    hop-interval: 45
+    password: "hy2-test-password"
+    obfs: salamander
+    obfs-password: "obfs-test-password"
+    sni: "203-0-113-20.sslip.io"
+    alpn: [h3]
+    disable-mtu-discovery: true
+    ip-version: ipv4
+"#;
+        let report = parse_subscription_content(clash_yaml).expect("parse clash yaml");
+        assert_eq!(report.nodes.len(), 3);
+        let us_r = &report.nodes[0];
+        let jp_r = &report.nodes[1];
+        let us_h = &report.nodes[2];
+
+        assert!(
+            node_lacks_ipv6(us_r),
+            "US node with ip-version: ipv4 must set ipv4_only_egress"
+        );
+        assert!(
+            !node_lacks_ipv6(jp_r),
+            "JP IPv4-literal dual-stack node must NOT be marked IPv4-only"
+        );
+        assert!(node_lacks_ipv6(us_h));
+
+        let mihomo_yaml = generate_mihomo_config(
+            &report.nodes,
+            &report.groups,
+            &AppSettings::default(),
+            &DnsSettings::default(),
+            &RoutingSettings::default(),
+            Some(&us_r.id),
+        )
+        .expect("generate mihomo yaml");
+        assert!(mihomo_yaml.contains("support-x25519mlkem768: true"));
+        assert!(mihomo_yaml.contains("packet-encoding: \"xudp\""));
+        assert!(mihomo_yaml.contains("disable-mtu-discovery: true"));
+        assert!(mihomo_yaml.contains("ip-version: ipv4"));
+
+        // Sing-box JSON with selector/urltest groups + reversed server_ports + domain_resolver ipv4_only
+        let sb_json = r#"{
+          "outbounds": [
+            {
+              "type": "selector",
+              "tag": "Stealth",
+              "outbounds": ["US-LA Hy2"]
+            },
+            {
+              "type": "hysteria2",
+              "tag": "US-LA Hy2",
+              "server": "203.0.113.20",
+              "server_ports": ["20000:50000", "443:443"],
+              "hop_interval": "45s",
+              "password": "pw",
+              "disable_mtu_discovery": true,
+              "domain_resolver": { "server": "dns_direct", "strategy": "ipv4_only" },
+              "tls": { "enabled": true, "server_name": "203-0-113-20.sslip.io", "alpn": ["h3"] }
+            }
+          ]
+        }"#;
+        let sb_rep = parse_subscription_content(sb_json).expect("parse singbox json");
+        assert_eq!(sb_rep.nodes.len(), 1);
+        assert_eq!(sb_rep.groups.len(), 1);
+        assert_eq!(sb_rep.groups[0].name, "Stealth");
+        assert_eq!(sb_rep.nodes[0].port, 443);
+        assert_eq!(sb_rep.nodes[0].ipv4_only_egress, Some(true));
+        if let crate::model::ProtocolConfig::Hysteria2(ref h2) = sb_rep.nodes[0].settings {
+            assert_eq!(h2.ports.as_deref(), Some("20000-50000"));
+            assert_eq!(h2.disable_mtu_discovery, Some(true));
+        } else {
+            panic!("expected hysteria2");
+        }
+
+        // Single-port server_ports (["443:443"]) should set main port 443 and leave hop ports None
+        let sb_single_port = r#"{
+          "outbounds": [
+            {
+              "type": "hysteria2",
+              "tag": "SinglePort-Hy2",
+              "server": "203.0.113.20",
+              "server_ports": ["443:443"],
+              "password": "pw"
+            }
+          ]
+        }"#;
+        let sb_single_rep =
+            parse_subscription_content(sb_single_port).expect("parse single-port singbox json");
+        assert_eq!(sb_single_rep.nodes[0].port, 443);
+        if let crate::model::ProtocolConfig::Hysteria2(ref h2) = sb_single_rep.nodes[0].settings {
+            assert_eq!(h2.ports, None);
+        } else {
+            panic!("expected hysteria2");
+        }
+
+        // Custom ruleset mirror base URL
+        let custom_routing = RoutingSettings {
+            ruleset_mirror_base: Some(
+                "https://panel.example.invalid/hy2-panel/rulesets".to_string(),
+            ),
+            ..Default::default()
+        };
+        let sb_route =
+            generate_singbox_route_with_egress(&custom_routing, "proxy", false, None, true);
+        assert!(sb_route
+            .to_string()
+            .contains("https://panel.example.invalid/hy2-panel/rulesets/geosite-cn.srs"));
+        let mh_rules = generate_mihomo_rules_yaml_with_egress(
+            &custom_routing,
+            "PROXY",
+            false,
+            None,
+            None,
+            true,
+        );
+        assert!(
+            mh_rules.contains("https://panel.example.invalid/hy2-panel/rulesets/geosite-cn.mrs")
+        );
+        assert!(mh_rules.contains("format: mrs"));
     }
 }

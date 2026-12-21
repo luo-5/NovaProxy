@@ -662,6 +662,7 @@ fn compile_xray_stream_settings(node: &ProxyNode, dialer_proxy: Option<&str>) ->
                 public_key,
                 short_id,
                 spider_x,
+                ..
             }) = &tls.reality
             {
                 stream.insert("security".to_string(), json!("reality"));
@@ -884,6 +885,7 @@ mod tests {
                     public_key: "dGVzdC1wdWJsaWMta2V5LTAwMDAwMDAwMDAwMDAwMDA".to_string(),
                     short_id: "01234567".to_string(),
                     spider_x: None,
+                    support_x25519mlkem768: None,
                 }),
                 ech_config: None,
                 fragment: None,
@@ -907,6 +909,7 @@ mod tests {
             preferred_core: None,
             sort_order: 0,
             multiplex: None,
+            ipv4_only_egress: None,
         };
 
         let settings = AppSettings::default();
