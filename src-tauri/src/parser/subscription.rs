@@ -1180,7 +1180,7 @@ proxies:
         )
         .expect("generate mihomo yaml");
         assert!(mihomo_yaml.contains("support-x25519mlkem768: true"));
-        assert!(mihomo_yaml.contains("packet-encoding: xudp"));
+        assert!(mihomo_yaml.contains("packet-encoding: \"xudp\""));
         assert!(mihomo_yaml.contains("disable-mtu-discovery: true"));
         assert!(mihomo_yaml.contains("ip-version: ipv4"));
 
@@ -1214,6 +1214,27 @@ proxies:
         if let crate::model::ProtocolConfig::Hysteria2(ref h2) = sb_rep.nodes[0].settings {
             assert_eq!(h2.ports.as_deref(), Some("20000-50000"));
             assert_eq!(h2.disable_mtu_discovery, Some(true));
+        } else {
+            panic!("expected hysteria2");
+        }
+
+        // Single-port server_ports (["443:443"]) should set main port 443 and leave hop ports None
+        let sb_single_port = r#"{
+          "outbounds": [
+            {
+              "type": "hysteria2",
+              "tag": "SinglePort-Hy2",
+              "server": "203.0.113.20",
+              "server_ports": ["443:443"],
+              "password": "pw"
+            }
+          ]
+        }"#;
+        let sb_single_rep =
+            parse_subscription_content(sb_single_port).expect("parse single-port singbox json");
+        assert_eq!(sb_single_rep.nodes[0].port, 443);
+        if let crate::model::ProtocolConfig::Hysteria2(ref h2) = sb_single_rep.nodes[0].settings {
+            assert_eq!(h2.ports, None);
         } else {
             panic!("expected hysteria2");
         }

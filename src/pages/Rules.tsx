@@ -108,9 +108,23 @@ export const Rules: React.FC = () => {
   const handleSaveRulesetMirror = async () => {
     if (!routingSettings) return;
     const trimmed = rulesetMirrorInput.trim().replace(/\/+$/, "");
-    if (trimmed && !/^https?:\/\/\S+$/i.test(trimmed)) {
-      showToast(t("rules.rulesetMirrorInvalid"));
-      return;
+    if (trimmed) {
+      try {
+        const parsed = new URL(trimmed);
+        if (
+          (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+          !parsed.hostname ||
+          parsed.search ||
+          parsed.hash ||
+          /\s/.test(trimmed)
+        ) {
+          showToast(t("rules.rulesetMirrorInvalid"));
+          return;
+        }
+      } catch {
+        showToast(t("rules.rulesetMirrorInvalid"));
+        return;
+      }
     }
     const updated: RoutingSettings = {
       ...routingSettings,

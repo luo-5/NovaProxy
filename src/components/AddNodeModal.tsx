@@ -1751,7 +1751,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                       onChange={(e) => setHy2DisableMtuDiscovery(e.target.checked)}
                       className="rounded border-border text-primary focus:ring-0"
                     />
-                    <span>Disable MTU Discovery (disable-mtu-discovery)</span>
+                    <span>{t("proxies.hy2DisableMtuDiscovery")}</span>
                   </label>
                 </div>
               )}
@@ -2392,7 +2392,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                                 onChange={(e) => setRealitySupportPq(e.target.checked)}
                                 className="rounded border-border text-primary focus:ring-0"
                               />
-                              <span>X25519MLKEM768 (Mihomo Post-Quantum REALITY)</span>
+                              <span>{t("proxies.realitySupportPq")}</span>
                             </label>
                           )}
                         </div>

@@ -415,13 +415,7 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
                     if !hop_specs.is_empty() {
                         Some(hop_specs.join(","))
                     } else {
-                        Some(
-                            server_ports
-                                .iter()
-                                .map(|p| p.replace(':', "-"))
-                                .collect::<Vec<_>>()
-                                .join(","),
-                        )
+                        None
                     }
                 } else {
                     j_string(obj, "ports")

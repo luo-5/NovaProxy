@@ -212,7 +212,9 @@
     "batchManage": "多选批量管理",
     "exitBatchManage": "退出多选",
     "deleteNodeTitle": "删除节点",
-    "batchDeleteTitle": "批量删除节点"
+    "batchDeleteTitle": "批量删除节点",
+    "hy2DisableMtuDiscovery": "禁用 MTU 发现 (disable-mtu-discovery)",
+    "realitySupportPq": "后量子 REALITY 握手 (X25519MLKEM768 · Mihomo)"
   },
   "subscriptions": {
     "title": "订阅管理",

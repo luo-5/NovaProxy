@@ -578,8 +578,12 @@ fn compile_mihomo_proxy_yaml(
             s.push_str(&format!("    alterId: {}\n", vm.alter_id));
             s.push_str(&format!("    cipher: {}\n", vm.security));
             if let Some(pe) = &vm.packet_encoding {
-                if !pe.trim().is_empty() {
-                    s.push_str(&format!("    packet-encoding: {}\n", pe.trim()));
+                let trimmed = pe.trim();
+                if !trimmed.is_empty() {
+                    s.push_str(&format!(
+                        "    packet-encoding: \"{}\"\n",
+                        escape_yaml(trimmed)
+                    ));
                 }
             }
             s.push_str("    udp: true\n");
@@ -597,8 +601,9 @@ fn compile_mihomo_proxy_yaml(
                 .as_deref()
                 .is_some_and(|f| f.to_ascii_lowercase().contains("vision"));
             if let Some(flow) = &vl.flow {
-                if !flow.is_empty() {
-                    s.push_str(&format!("    flow: {}\n", flow));
+                let trimmed = flow.trim();
+                if !trimmed.is_empty() {
+                    s.push_str(&format!("    flow: \"{}\"\n", escape_yaml(trimmed)));
                 }
             }
             let enc = vl.encryption.trim();
@@ -606,8 +611,12 @@ fn compile_mihomo_proxy_yaml(
                 s.push_str(&format!("    encryption: \"{}\"\n", escape_yaml(enc)));
             }
             if let Some(pe) = &vl.packet_encoding {
-                if !pe.trim().is_empty() {
-                    s.push_str(&format!("    packet-encoding: {}\n", pe.trim()));
+                let trimmed = pe.trim();
+                if !trimmed.is_empty() {
+                    s.push_str(&format!(
+                        "    packet-encoding: \"{}\"\n",
+                        escape_yaml(trimmed)
+                    ));
                 }
             }
             s.push_str("    udp: true\n");
@@ -1629,9 +1638,9 @@ mod tests {
             }),
             settings: ProtocolConfig::Vless(crate::model::VlessConfig {
                 uuid: "11111111-1111-1111-1111-111111111111".to_string(),
-                flow: None,
+                flow: Some("xtls-rprx-vision\n  - name: evil-flow".to_string()),
                 encryption: "none".to_string(),
-                packet_encoding: None,
+                packet_encoding: Some("xudp\n  - name: evil-pe".to_string()),
             }),
             subscription_id: None,
             group_id: None,
@@ -1643,7 +1652,12 @@ mod tests {
             ipv4_only_egress: None,
         };
 
-        let mut routing = RoutingSettings::default();
+        let mut routing = RoutingSettings {
+            ruleset_mirror_base: Some(
+                "https://mirror.example.invalid/rules\n  evil-key: injected".to_string(),
+            ),
+            ..Default::default()
+        };
         routing.custom_rules.push(crate::model::RuleItem {
             id: "r1".to_string(),
             enabled: true,
@@ -1680,6 +1694,14 @@ mod tests {
         assert!(
             !cfg.contains("example.com,DIRECT"),
             "rule value with newline/comma injection must be dropped"
+        );
+        assert!(
+            !cfg.contains("\n  - name: evil-flow") && !cfg.contains("\n  - name: evil-pe"),
+            "newline payloads in flow/packet_encoding must be escaped inside YAML quotes"
+        );
+        assert!(
+            !cfg.contains("evil-key: injected"),
+            "malicious ruleset_mirror_base with newline must be rejected"
         );
         let parsed: serde_yaml::Value =
             serde_yaml::from_str(&cfg).expect("generated Mihomo YAML must parse cleanly");

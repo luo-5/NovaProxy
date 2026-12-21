@@ -212,7 +212,9 @@
     "batchManage": "Batch Select",
     "exitBatchManage": "Done",
     "deleteNodeTitle": "Delete Node",
-    "batchDeleteTitle": "Delete Selected Nodes"
+    "batchDeleteTitle": "Delete Selected Nodes",
+    "hy2DisableMtuDiscovery": "Disable MTU Discovery (disable-mtu-discovery)",
+    "realitySupportPq": "Post-Quantum REALITY (X25519MLKEM768 · Mihomo)"
   },
   "subscriptions": {
     "title": "Subscriptions",
