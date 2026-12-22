@@ -428,6 +428,16 @@ impl Drop for EphemeralCoreProcess {
     }
 }
 
+async fn is_loopback_tcp_listening(port: u16) -> bool {
+    tokio::time::timeout(
+        Duration::from_millis(80),
+        tokio::net::TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    .map(|res| res.is_ok())
+    .unwrap_or(false)
+}
+
 async fn spawn_ephemeral_probe_core(
     core_manager: &CoreManager,
     core: CoreType,
@@ -489,9 +499,9 @@ async fn spawn_ephemeral_probe_core(
                 stderr_txt.trim()
             ));
         }
-        let mixed_ready = !is_port_available(mixed_port, false);
-        let api_ready = core == CoreType::Xray || !is_port_available(clash_api_port, false);
-        if mixed_ready && api_ready {
+        // Use non-binding connect probes so polling never steals a port mid-bind from the child core.
+        let mixed_ready = is_loopback_tcp_listening(mixed_port).await;
+        if mixed_ready {
             if core == CoreType::Xray {
                 ready = true;
                 break;
@@ -2313,5 +2323,23 @@ mod tests {
             batch_out["dns"]["servers"][1]["detour"],
             serde_json::json!("auto")
         );
+    }
+
+    #[tokio::test]
+    async fn test_is_loopback_tcp_listening_does_not_bind_free_port() {
+        let free_port = find_available_port(39400, false).expect("find free port");
+        assert!(
+            !is_loopback_tcp_listening(free_port).await,
+            "free port must report not listening"
+        );
+        // Must remain immediately bindable since probing never binds the port.
+        let listener = TcpListener::bind(("127.0.0.1", free_port))
+            .await
+            .expect("free port must remain bindable after probe");
+        assert!(
+            is_loopback_tcp_listening(free_port).await,
+            "bound listener must report listening"
+        );
+        drop(listener);
     }
 }

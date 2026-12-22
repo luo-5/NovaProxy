@@ -526,6 +526,38 @@ pub fn merge_subscription_nodes(
     merged
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HostDnsGuardAction {
+    Direct,
+    RouteViaProxy(u16),
+    Reject(String),
+}
+
+fn evaluate_resolved_subscription_ips(
+    host: &str,
+    resolved: &[std::net::IpAddr],
+    local_proxy_port: Option<u16>,
+) -> HostDnsGuardAction {
+    for &ip in resolved {
+        if is_private_or_local_ip(ip) && !is_fake_ip_addr(ip) {
+            return HostDnsGuardAction::Reject(format!(
+                "Subscription host '{}' resolved to private/loopback address '{}' (blocked by SSRF guard)",
+                host, ip
+            ));
+        }
+    }
+    if let Some(&fake_ip) = resolved.iter().find(|&&ip| is_fake_ip_addr(ip)) {
+        if let Some(port) = local_proxy_port {
+            return HostDnsGuardAction::RouteViaProxy(port);
+        }
+        return HostDnsGuardAction::Reject(format!(
+            "Subscription host '{}' resolved to Fake-IP address '{}' while local proxy is unavailable (blocked by SSRF guard)",
+            host, fake_ip
+        ));
+    }
+    HostDnsGuardAction::Direct
+}
+
 /// Returns `true` if `ip` belongs to the Fake-IP range (`198.18.0.0/15` or `fc00::/18`).
 pub fn is_fake_ip_addr(ip: std::net::IpAddr) -> bool {
     match ip {
@@ -681,19 +713,10 @@ pub async fn fetch_and_parse_subscription_with_options(
         if let Some(host) = validated_url.host_str() {
             let port = validated_url.port_or_known_default().unwrap_or(443);
             if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
-                let resolved: Vec<_> = addrs.collect();
-                for addr in &resolved {
-                    let ip = addr.ip();
-                    if is_private_or_local_ip(ip) && !is_fake_ip_addr(ip) {
-                        return Err(ParseError::Network(format!(
-                            "Subscription host '{}' resolved to private/loopback address '{}' (blocked by SSRF guard)",
-                            host,
-                            ip
-                        )));
-                    }
-                }
-                if !resolved.is_empty() && resolved.iter().all(|a| is_fake_ip_addr(a.ip())) {
-                    if let Some(port) = local_proxy_port {
+                let resolved: Vec<std::net::IpAddr> = addrs.map(|a| a.ip()).collect();
+                match evaluate_resolved_subscription_ips(host, &resolved, local_proxy_port) {
+                    HostDnsGuardAction::Direct => {}
+                    HostDnsGuardAction::RouteViaProxy(port) => {
                         tracing::info!(
                             target: "novaproxy::subscription",
                             host = %host,
@@ -701,12 +724,9 @@ pub async fn fetch_and_parse_subscription_with_options(
                             "Subscription host resolved to Fake-IP under TUN; routing refresh via local proxy"
                         );
                         effective_use_proxy = true;
-                    } else {
-                        return Err(ParseError::Network(format!(
-                            "Subscription host '{}' resolved to Fake-IP address '{}' while local proxy is unavailable (blocked by SSRF guard)",
-                            host,
-                            resolved[0].ip()
-                        )));
+                    }
+                    HostDnsGuardAction::Reject(msg) => {
+                        return Err(ParseError::Network(msg));
                     }
                 }
             }
@@ -1367,5 +1387,54 @@ proxies:
         assert!(!is_fake_ip_addr(parse("198.17.255.254")));
         assert!(!is_fake_ip_addr(parse("fd00::1")));
         assert!(!is_fake_ip_addr(parse("fc40::1")));
+    }
+
+    #[test]
+    fn test_evaluate_resolved_subscription_ips_handles_mixed_fake_ip_and_ssrf() {
+        let parse = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        let public_v4 = parse("1.1.1.1");
+        let public_v6 = parse("2606:4700:4700::1111");
+        let fake_v4 = parse("198.18.0.28");
+        let loopback = parse("127.0.0.1");
+
+        // 1. Pure public -> direct
+        assert_eq!(
+            evaluate_resolved_subscription_ips("sub.example.com", &[public_v4, public_v6], None),
+            HostDnsGuardAction::Direct
+        );
+
+        // 2. Pure Fake-IP with proxy -> route via proxy; without proxy -> reject
+        assert_eq!(
+            evaluate_resolved_subscription_ips("sub.example.com", &[fake_v4], Some(7890)),
+            HostDnsGuardAction::RouteViaProxy(7890)
+        );
+        assert!(matches!(
+            evaluate_resolved_subscription_ips("sub.example.com", &[fake_v4], None),
+            HostDnsGuardAction::Reject(msg) if msg.contains("Fake-IP")
+        ));
+
+        // 3. Mixed Fake-IP + public IPv6 with proxy -> route via proxy; without proxy -> reject
+        assert_eq!(
+            evaluate_resolved_subscription_ips(
+                "sub.example.com",
+                &[fake_v4, public_v6],
+                Some(7890)
+            ),
+            HostDnsGuardAction::RouteViaProxy(7890)
+        );
+        assert!(matches!(
+            evaluate_resolved_subscription_ips("sub.example.com", &[fake_v4, public_v6], None),
+            HostDnsGuardAction::Reject(msg) if msg.contains("Fake-IP")
+        ));
+
+        // 4. Mixed Fake-IP + loopback even WITH proxy -> always hard reject SSRF
+        assert!(matches!(
+            evaluate_resolved_subscription_ips(
+                "sub.example.com",
+                &[fake_v4, loopback],
+                Some(7890)
+            ),
+            HostDnsGuardAction::Reject(msg) if msg.contains("private/loopback")
+        ));
     }
 }
