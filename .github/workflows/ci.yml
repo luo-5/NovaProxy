@@ -188,7 +188,7 @@ jobs:
           cargo check --target armv7-linux-androideabi --lib
           cargo check --target x86_64-linux-android --lib
 
-      - name: Fetch Android Proxy Cores & Build Debug APK
+      - name: Fetch Android Proxy Cores & Build Split-ABI Debug APKs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -197,8 +197,41 @@ jobs:
           ./scripts/fetch-cores.sh --platform android --arch arm
           ./scripts/fetch-cores.sh --platform android --arch amd64
           for attempt in 1 2 3; do
-            pnpm tauri android build --apk --debug -t aarch64 -t armv7 -t x86_64 && break
+            pnpm tauri android build --apk --debug --split-per-abi -t aarch64 -t armv7 -t x86_64 && break
             if [ "$attempt" -eq 3 ]; then exit 1; fi
             echo "Gradle build attempt $attempt failed; retrying in 20s..."
             sleep 20
           done
+      - name: Verify Split-ABI Debug APK Isolation & 16 KB ELF Alignment
+        run: |
+          AAPT2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          READELF="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          arm64_apk=$(find src-tauri/gen/android/app/build/outputs/apk/arm64/debug -name "*.apk" | head -n1)
+          if [ -z "$arm64_apk" ]; then
+            echo "arm64 debug APK not found!" >&2
+            find src-tauri/gen/android/app/build/outputs/apk -maxdepth 4 -type f >&2 || true
+            exit 1
+          fi
+          badging=$("$AAPT2" dump badging "$arm64_apk")
+          native_line=$(echo "$badging" | grep "^native-code:" || true)
+          echo "CI arm64 debug APK native-code: ${native_line}"
+          echo "$native_line" | grep -q "'arm64-v8a'"
+          abi_count=$(echo "$native_line" | grep -o "'[^']*'" | wc -l)
+          if [ "$abi_count" -ne 1 ]; then
+            echo "Expected strictly 1 ABI (arm64-v8a) in ${arm64_apk}, got: ${native_line}" >&2
+            exit 1
+          fi
+          tmp_dir=$(mktemp -d)
+          unzip -q "$arm64_apk" "lib/arm64-v8a/*.so" -d "$tmp_dir"
+          while IFS= read -r -d '' so_file; do
+            aligns=$("$READELF" -W -l "$so_file" | awk '$1 == "LOAD" {print $NF}')
+            for a in $aligns; do
+              if [ $(( $((a)) % 16384 )) -ne 0 ]; then
+                echo "::error::16 KB ELF alignment violation in ${so_file}: LOAD align=${a}"
+                rm -rf "$tmp_dir"
+                exit 1
+              fi
+            done
+          done < <(find "$tmp_dir" -type f -name "*.so" -print0)
+          rm -rf "$tmp_dir"
+          ls -lh src-tauri/gen/android/app/build/outputs/apk/*/debug/*.apk

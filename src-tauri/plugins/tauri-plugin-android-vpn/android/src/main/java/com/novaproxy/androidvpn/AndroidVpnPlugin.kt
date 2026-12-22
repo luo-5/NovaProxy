@@ -27,13 +27,12 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
-import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
-import com.google.zxing.MultiFormatReader
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanIntentResult
 import com.journeyapps.barcodescanner.ScanOptions
@@ -536,10 +535,9 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
 
             val hints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
                 put(DecodeHintType.TRY_HARDER, true)
-                put(DecodeHintType.POSSIBLE_FORMATS, listOf(BarcodeFormat.QR_CODE))
                 put(DecodeHintType.CHARACTER_SET, "UTF-8")
             }
-            val reader = MultiFormatReader()
+            val reader = QRCodeReader()
 
             val attempts = listOf(
                 BinaryBitmap(HybridBinarizer(source)),

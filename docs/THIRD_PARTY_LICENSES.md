@@ -27,7 +27,6 @@ NovaProxy 通过子进程隔离调度外部编译好的二进制程序，不与 
 | **Tailwind CSS** | Tailwind Labs Inc. | **MIT** | 前端实用优先样式系统 |
 | **Zustand** | Paul Henschel & contributors | **MIT** | 轻量级响应式前端状态管理 |
 | **Lucide Icons** | Lucide Project | **ISC** | 矢量 UI 图标集 |
-| **Recharts** | Recharts Group | **MIT** | 实时网络速率可视化图表 |
 | **Rusqlite** | The Rusqlite Developers | **MIT** | 嵌入式 SQLite 驱动 |
 | **Tokio** | Tokio Contributors | **MIT** | 异步网络运行时与后台调度任务 |
 | **Reqwest** | Sean McArthur | **MIT OR Apache-2.0** | HTTP 客户端 (订阅拉取与 Clash API) |

@@ -749,20 +749,40 @@ fn select_app_release_asset_for<'a>(
                     (l.contains("arm64") || l.contains("aarch64")) && l.ends_with("-setup.exe")
                 })
             }),
-        ("android", _) => candidates
-            .iter()
-            .copied()
-            .find(|a| {
-                a.name
-                    .to_ascii_lowercase()
-                    .ends_with("-android-universal.apk")
-            })
-            .or_else(|| {
-                candidates
-                    .iter()
-                    .copied()
-                    .find(|a| a.name.to_ascii_lowercase().ends_with(".apk"))
-            }),
+        ("android", android_arch) => {
+            // Prefer the exact CPU-ABI split APK (~41 MB vs ~111 MB universal). Fall back only to
+            // the universal APK for compatibility with older releases, and never to an arbitrary
+            // `.apk` so a device can never download a foreign ABI (INSTALL_FAILED_NO_MATCHING_ABIS).
+            let abi_suffixes: &[&str] = match android_arch {
+                "aarch64" => &[
+                    "-android-arm64-v8a.apk",
+                    "-android-arm64.apk",
+                    "-android-armv8a.apk",
+                ],
+                "arm" => &[
+                    "-android-armeabi-v7a.apk",
+                    "-android-armv7.apk",
+                    "-android-arm.apk",
+                ],
+                "x86_64" => &["-android-x86_64.apk", "-android-amd64.apk"],
+                _ => &[],
+            };
+            abi_suffixes
+                .iter()
+                .find_map(|suffix| {
+                    candidates
+                        .iter()
+                        .copied()
+                        .find(|a| a.name.to_ascii_lowercase().ends_with(*suffix))
+                })
+                .or_else(|| {
+                    candidates.iter().copied().find(|a| {
+                        a.name
+                            .to_ascii_lowercase()
+                            .ends_with("-android-universal.apk")
+                    })
+                })
+        }
         ("macos", "aarch64") => candidates.iter().copied().find(|a| {
             let l = a.name.to_ascii_lowercase();
             (l.contains("aarch64") || l.contains("arm64")) && l.ends_with(".dmg")
@@ -2775,6 +2795,76 @@ mod tests {
         let sums = select_checksum_asset(&assets, "NovaProxy_0.0.9_x64-setup.exe")
             .expect("should select SHA256SUMS.txt");
         assert_eq!(sums.name, "SHA256SUMS.txt");
+    }
+
+    #[test]
+    fn test_select_app_release_asset_android_split_abi_and_fail_closed() {
+        let mk = |name: &str| GithubAsset {
+            name: name.to_string(),
+            browser_download_url: format!(
+                "https://github.com/luo-5/NovaProxy/releases/download/v0.0.15/{name}"
+            ),
+            size: Some(42_000_000),
+            digest: None,
+        };
+        let split_assets = vec![
+            mk("NovaProxy-0.0.15-android-x86_64.apk"),
+            mk("NovaProxy-0.0.15-android-armeabi-v7a.apk"),
+            mk("NovaProxy-0.0.15-android-arm64-v8a.apk"),
+            mk("NovaProxy-0.0.15-android-universal.apk"),
+        ];
+
+        assert_eq!(
+            select_app_release_asset_for("android", "aarch64", None, &split_assets)
+                .map(|a| a.name.as_str()),
+            Some("NovaProxy-0.0.15-android-arm64-v8a.apk")
+        );
+        assert_eq!(
+            select_app_release_asset_for("android", "arm", None, &split_assets)
+                .map(|a| a.name.as_str()),
+            Some("NovaProxy-0.0.15-android-armeabi-v7a.apk")
+        );
+        assert_eq!(
+            select_app_release_asset_for("android", "x86_64", None, &split_assets)
+                .map(|a| a.name.as_str()),
+            Some("NovaProxy-0.0.15-android-x86_64.apk")
+        );
+        // Unknown CPU arch falls back only to universal, never to another ABI
+        assert_eq!(
+            select_app_release_asset_for("android", "riscv64", None, &split_assets)
+                .map(|a| a.name.as_str()),
+            Some("NovaProxy-0.0.15-android-universal.apk")
+        );
+
+        // Short ABI aliases also match cleanly
+        let short_assets = vec![
+            mk("NovaProxy-0.0.15-android-arm64.apk"),
+            mk("NovaProxy-0.0.15-android-armv7.apk"),
+            mk("NovaProxy-0.0.15-android-amd64.apk"),
+        ];
+        assert_eq!(
+            select_app_release_asset_for("android", "aarch64", None, &short_assets)
+                .map(|a| a.name.as_str()),
+            Some("NovaProxy-0.0.15-android-arm64.apk")
+        );
+        assert_eq!(
+            select_app_release_asset_for("android", "arm", None, &short_assets)
+                .map(|a| a.name.as_str()),
+            Some("NovaProxy-0.0.15-android-armv7.apk")
+        );
+        assert_eq!(
+            select_app_release_asset_for("android", "x86_64", None, &short_assets)
+                .map(|a| a.name.as_str()),
+            Some("NovaProxy-0.0.15-android-amd64.apk")
+        );
+
+        // Fail-closed: if only a foreign ABI APK exists (no matching ABI and no universal), return None
+        let foreign_only = vec![mk("NovaProxy-0.0.15-android-x86_64.apk")];
+        assert_eq!(
+            select_app_release_asset_for("android", "aarch64", None, &foreign_only)
+                .map(|a| a.name.as_str()),
+            None
+        );
     }
 
     #[test]

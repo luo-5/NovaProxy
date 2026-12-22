@@ -318,6 +318,8 @@ if (!gradle.includes("useLegacyPackaging")) {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            // Exclude orphaned 32-bit x86 native libs (no Rust libnovaproxy_lib.so built for x86)
+            excludes += "lib/x86/**"
         }
     }
     androidResources {
@@ -327,11 +329,19 @@ if (!gradle.includes("useLegacyPackaging")) {
   if (gradle.includes("android {")) {
     gradle = gradle.replace(/android\s*\{/, `android {\n${packagingSnippet}`);
   }
-} else if (!gradle.includes("ignoreAssetsPattern")) {
-  gradle = gradle.replace(
-    /android\s*\{/,
-    `android {\n    androidResources {\n        ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~:*.exe:*.dll:*.bak:*.zip:*.gz"\n    }\n`
-  );
+} else {
+  if (!gradle.includes('excludes += "lib/x86/**"')) {
+    gradle = gradle.replace(
+      /useLegacyPackaging\s*=\s*true/,
+      'useLegacyPackaging = true\n            // Exclude orphaned 32-bit x86 native libs (no Rust libnovaproxy_lib.so built for x86)\n            excludes += "lib/x86/**"'
+    );
+  }
+  if (!gradle.includes("ignoreAssetsPattern")) {
+    gradle = gradle.replace(
+      /android\s*\{/,
+      `android {\n    androidResources {\n        ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~:*.exe:*.dll:*.bak:*.zip:*.gz"\n    }\n`
+    );
+  }
 }
 
 fs.writeFileSync(buildGradlePath, gradle, "utf8");

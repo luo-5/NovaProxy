@@ -138,8 +138,8 @@ flowchart TD
 ## 🛠️ 构建与开发指南 (Build & Development)
 
 ### 系统要求
-- **桌面支持**：Windows 10/11 (`x64` / `ARM64`)、macOS 12+ (`arm64` / `x64`)、Linux（Ubuntu 22.04+ / Debian 12+ `.deb`、`.AppImage`，Rocky Linux 9 / RHEL / Fedora `.rpm` 等 `x64` / `arm64`）
-- **移动支持**：Android 7.0+ (API 24+, `arm64-v8a` / `armeabi-v7a` / `x86_64`)
+- **桌面支持**：Windows 10/11 (`x64` / `ARM64`)、macOS 12+ (`arm64` / `x64`)、Linux（推荐优先安装体积更小的 `.deb` / `.rpm` 原生包；同时提供 `.AppImage` 兼容 Rocky Linux 9 / RHEL 等发行版，支持 `x64` / `arm64`）
+- **移动支持**：Android 7.0+ (API 24+，发布分架构单 ABI 安装包 `arm64-v8a` / `armeabi-v7a` / `x86_64` 与 `universal` 兼容包，应用内更新自动按手机 CPU 架构下载最小对应包)
 - **Node.js**：>= 20.0 (推荐 Node 22+) & **pnpm** >= 9.0
 - **Rust**：>= 1.80（Android 交叉构建需额外添加 `aarch64-linux-android` 与 `x86_64-linux-android` target 以及 Android SDK/NDK 28）
 
@@ -151,7 +151,7 @@ pnpm install
 ```
 
 ### 2. 下载与校验内核二进制 (sing-box, mihomo, Xray)
-仓库不提交预编译内核二进制，内置脚本按 `src-tauri/resources/cores.lock.json` 锁定版本拉取官方 Release 并执行 SHA-256 校验（Fail-Closed）：
+仓库不提交预编译内核二进制，内置脚本按仓库根目录 `cores.lock.json` 锁定版本拉取官方 Release 并执行 SHA-256 校验（Fail-Closed）：
 ```powershell
 # Windows PowerShell:
 ./scripts/fetch-cores.ps1

@@ -6,11 +6,28 @@ set -euo pipefail
 
 OUT_DIR="${1:-./trimmed-cores}"
 BUILD_ROOT="${BUILD_ROOT:-/tmp/novaproxy-core-builds}"
-SINGBOX_VERSION="${SINGBOX_VERSION:-v1.14.4}"
+LOCK_FILE="${LOCK_FILE:-"${PROJECT_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/cores.lock.json"}"
+
+# Keep trimmed builds aligned with the pinned versions in cores.lock.json.
+read_lock_version() {
+  python3 - "${LOCK_FILE}" "$1" "$2" <<'PYEOF' 2>/dev/null || printf '%s' "$2"
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8-sig") as f:
+        ver = (json.load(f).get(sys.argv[2]) or {}).get("version", "").strip()
+    if not ver:
+        sys.exit(1)
+    print("v" + ver.lstrip("v"))
+except Exception:
+    sys.exit(1)
+PYEOF
+}
+
+SINGBOX_VERSION="${SINGBOX_VERSION:-$(read_lock_version sing-box v1.14.10)}"
 SINGBOX_TAGS_DESKTOP="with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api"
 # Android uses VpnService + hev-socks5-tunnel into mixed-in, so gVisor TUN stack is not needed
 SINGBOX_TAGS_ANDROID="with_quic,with_utls,with_wireguard,with_clash_api"
-XRAY_VERSION="${XRAY_VERSION:-v26.10.31}"
+XRAY_VERSION="${XRAY_VERSION:-$(read_lock_version xray v26.11.9)}"
 
 mkdir -p "$OUT_DIR" "$BUILD_ROOT"
 

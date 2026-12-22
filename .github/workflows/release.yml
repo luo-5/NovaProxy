@@ -149,6 +149,14 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
         run: pnpm tauri build --bundles ${{ matrix.bundles }}
+      - name: Inspect Linux AppImage AppDir Size Breakdown
+        if: contains(matrix.bundles, 'appimage')
+        run: |
+          appdir=$(find src-tauri/target/release/bundle/appimage -maxdepth 2 -type d -name "*.AppDir" | head -n1 || true)
+          if [ -n "$appdir" ] && [ -d "$appdir" ]; then
+            echo "=== Top 30 largest files in ${appdir} ==="
+            find "$appdir" -type f -printf '%s\t%p\n' | sort -rn | head -n 30 | awk '{printf "  %7.2f MB  %s\n", $1/1048576, $2}'
+          fi
       - name: Package Release Artifacts
         run: |
           ver="${GITHUB_REF_NAME#v}"
@@ -170,7 +178,7 @@ jobs:
           path: artifacts/*
 
   build-android:
-    name: Build Android Universal APK
+    name: Build Android APKs (Split ABI + Universal)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -246,36 +254,139 @@ jobs:
           ./scripts/fetch-cores.sh --platform android --arch arm64
           ./scripts/fetch-cores.sh --platform android --arch arm
           ./scripts/fetch-cores.sh --platform android --arch amd64
-      - name: Build Signed Release Android APK
+      - name: Build Signed Release Android APKs (Split ABI + Universal)
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           for attempt in 1 2 3; do
-            pnpm tauri android build --apk -t aarch64 -t armv7 -t x86_64 && break
+            pnpm tauri android build --apk --split-per-abi -t aarch64 -t armv7 -t x86_64 && break
             if [ "$attempt" -eq 3 ]; then exit 1; fi
-            echo "Release Android Gradle attempt $attempt failed; retrying in 20s..."
+            echo "Release Android Gradle split-ABI attempt $attempt failed; retrying in 20s..."
             sleep 20
           done
-      - name: Package & Verify Signed Release Android APK
+          # Reuse the already-compiled Rust .so libraries to also assemble the universal fallback APK
+          # for seamless upgrades from v0.0.14 and older installs without recompiling Rust or Vite.
+          (
+            cd src-tauri/gen/android
+            ./gradlew assembleUniversalRelease \
+              -PabiList=arm64-v8a,armeabi-v7a,x86_64 \
+              -ParchList=arm64,arm,x86_64 \
+              -PtargetList=aarch64,armv7,x86_64 \
+              -x rustBuildUniversalRelease \
+              -x rustBuildArm64Release \
+              -x rustBuildArmRelease \
+              -x rustBuildX86_64Release
+          )
+      - name: Package & Verify Signed Release Android APKs
         run: |
           ver="${GITHUB_REF_NAME#v}"
           mkdir -p artifacts
-          apk_file=$(find src-tauri/gen/android/app/build/outputs/apk/universal/release -name "*.apk" ! -name "*-unsigned.apk" | head -n1)
-          if [ -z "$apk_file" ]; then
-            echo "Signed universal release APK not found." >&2
-            find src-tauri/gen/android/app/build/outputs/apk -maxdepth 4 -type f >&2 || true
-            exit 1
-          fi
-          cp "$apk_file" "artifacts/NovaProxy-${ver}-android-universal.apk"
-
           AAPT2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
           APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
-          badging=$("$AAPT2" dump badging "artifacts/NovaProxy-${ver}-android-universal.apk")
-          echo "$badging" | grep -q "name='com.novaproxy.app'"
-          echo "$badging" | grep -q "REQUEST_INSTALL_PACKAGES"
-          "$APKSIGNER" verify --verbose --print-certs "artifacts/NovaProxy-${ver}-android-universal.apk"
+          READELF="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          EXPECTED_VC=""
+
+          verify_elf_16k_alignment() {
+            local apk_path="$1"
+            local tmp_dir
+            tmp_dir=$(mktemp -d)
+            unzip -q "$apk_path" "lib/*" -d "$tmp_dir" || true
+            local failed=0
+            while IFS= read -r -d '' so_file; do
+              local rel="${so_file#$tmp_dir/}"
+              local abi
+              abi=$(echo "$rel" | cut -d/ -f2)
+              local base
+              base=$(basename "$so_file")
+              if [ "$abi" != "arm64-v8a" ] && [ "$abi" != "x86_64" ]; then
+                continue
+              fi
+              local aligns
+              aligns=$("$READELF" -W -l "$so_file" | awk '$1 == "LOAD" {print $NF}')
+              for a in $aligns; do
+                local dec=$((a))
+                if [ $((dec % 16384)) -ne 0 ]; then
+                  # Enforce 16 KB page alignment strictly on all dlopen JNI libs and all arm64-v8a libs;
+                  # report upstream Go x86_64 execve binaries as diagnostic warnings.
+                  if [ "$abi" = "arm64-v8a" ] || [ "$base" = "libnovaproxy_lib.so" ] || [ "$base" = "libhev-socks5-tunnel.so" ]; then
+                    echo "::error::16 KB ELF alignment violation in ${apk_path} (${rel}): LOAD align=${a}"
+                    failed=1
+                  else
+                    echo "::warning::Non-16KB ELF alignment on upstream x86_64 execve binary ${rel}: LOAD align=${a}"
+                  fi
+                fi
+              done
+            done < <(find "$tmp_dir" -type f -name "*.so" -print0)
+            rm -rf "$tmp_dir"
+            if [ "$failed" -ne 0 ]; then
+              exit 1
+            fi
+          }
+
+          copy_and_verify() {
+            local flavor_dir="$1"
+            local out_name="$2"
+            local expected_abi="$3"
+            local apk_file
+            apk_file=$(find "src-tauri/gen/android/app/build/outputs/apk/${flavor_dir}/release" -name "*.apk" ! -name "*-unsigned.apk" 2>/dev/null | head -n1 || true)
+            if [ -z "$apk_file" ]; then
+              echo "Signed ${flavor_dir} release APK not found." >&2
+              find src-tauri/gen/android/app/build/outputs/apk -maxdepth 4 -type f >&2 || true
+              exit 1
+            fi
+            cp "$apk_file" "artifacts/${out_name}"
+            local badging
+            badging=$("$AAPT2" dump badging "artifacts/${out_name}")
+            echo "$badging" | grep -q "name='com.novaproxy.app'"
+            echo "$badging" | grep -q "REQUEST_INSTALL_PACKAGES"
+
+            local vc
+            vc=$(echo "$badging" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n1)
+            if [ -z "$vc" ]; then
+              echo "Failed to read versionCode from ${out_name}" >&2
+              exit 1
+            fi
+            if [ -z "$EXPECTED_VC" ]; then
+              EXPECTED_VC="$vc"
+            elif [ "$vc" != "$EXPECTED_VC" ]; then
+              echo "versionCode mismatch in ${out_name}: got ${vc}, expected ${EXPECTED_VC}" >&2
+              exit 1
+            fi
+
+            local native_line
+            native_line=$(echo "$badging" | grep "^native-code:" || true)
+            echo "ABI check (${out_name}, versionCode=${vc}): ${native_line}"
+            if [ -n "$expected_abi" ]; then
+              echo "$native_line" | grep -q "'${expected_abi}'"
+              local abi_count
+              abi_count=$(echo "$native_line" | grep -o "'[^']*'" | wc -l)
+              if [ "$abi_count" -ne 1 ]; then
+                echo "Expected strictly 1 ABI (${expected_abi}) in ${out_name}, got: ${native_line}" >&2
+                exit 1
+              fi
+            else
+              for req_abi in arm64-v8a armeabi-v7a x86_64; do
+                echo "$native_line" | grep -q "'${req_abi}'"
+              done
+            fi
+            if echo "$native_line" | grep -q "'x86'"; then
+              echo "Unexpected orphaned 32-bit x86 ABI found in ${out_name}: ${native_line}" >&2
+              exit 1
+            fi
+
+            verify_elf_16k_alignment "artifacts/${out_name}"
+            "$APKSIGNER" verify --verbose --print-certs "artifacts/${out_name}"
+            echo "=== Size breakdown: ${out_name} ==="
+            ls -lh "artifacts/${out_name}"
+            python3 -c 'import sys, zipfile; zf = zipfile.ZipFile(sys.argv[1]); print("\n".join(f"  {i.compress_size/1048576:6.2f} MB comp | {i.file_size/1048576:6.2f} MB raw | {i.filename}" for i in sorted(zf.infolist(), key=lambda x: x.compress_size, reverse=True)[:15]))' "artifacts/${out_name}"
+          }
+
+          copy_and_verify "arm64" "NovaProxy-${ver}-android-arm64-v8a.apk" "arm64-v8a"
+          copy_and_verify "arm" "NovaProxy-${ver}-android-armeabi-v7a.apk" "armeabi-v7a"
+          copy_and_verify "x86_64" "NovaProxy-${ver}-android-x86_64.apk" "x86_64"
+          copy_and_verify "universal" "NovaProxy-${ver}-android-universal.apk" ""
       - name: Cleanup Temporary Keystore
         if: always()
         run: |
