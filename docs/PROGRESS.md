@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P18 全部完成 + **`v0.0.14`（跨平台应用内更新下载校验与 Android/Windows 拉起安装彻底修复）** 已完成
+- **当前阶段**：P0 ~ P19 全部完成 + **`v0.0.15`（Android 分架构瘦身、全栈架构重构与 10 模型深度捉虫安全加固）** 已完成
 - **当前执行模型**：Antigravity
-- **下一动作**：已全面同步至 `v0.0.14`，推送 `master` 与 Tag `v0.0.14` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台正式版与 `SHA256SUMS.txt`**
-- **版本产物**：NovaProxy v0.0.14（全平台正式版 + Android 固定正式签名 APK）
+- **下一动作**：已全面同步至 `v0.0.15`，推送 `master` 与 Tag `v0.0.15` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（分 ABI + 通用）全平台正式版与 `SHA256SUMS.txt`**
+- **版本产物**：NovaProxy v0.0.15（全平台正式版 + Android 固定签名 `arm64-v8a` / `armeabi-v7a` / `x86_64` / `universal` APK）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
@@ -217,3 +217,9 @@
   - **Android `FileProvider` 与缓存目录对齐**：补齐 `novaproxy_file_paths.xml` `<external-cache-path>` 声明，并在 `AndroidVpnPlugin.installApk` 中增加多级 `FileProvider` URI 获取与内部 `cacheDir/updates` 拷贝兜底，根治 Tauri `app_cache_dir()` 映射外部缓存导致的 `IllegalArgumentException` 拉起安装失败。
   - **Fail-Closed 多源断点续传下载器**：重构 `core/updater.rs` 支持 GitHub Release API `digest` 字段兜底与 `SHA256SUMS.txt` 多路校验、HTML 误报页面拦截、多候选源自动容错切换、HTTP `Range` (`206 Partial Content`) 断点续传与下载完整性二次校验。
   - **Windows UAC 740 提权拉起兜底与文案修正**：针对安装包触发 Windows `ERROR_ELEVATION_REQUIRED (740)` 的场景新增 `ShellExecuteW` 提权回退拉起；细化 `dashboard.updateStageFailed` 中英文错误提示，避免把拉起失败误报为下载或校验失败。
+
+### 阶段 P19：Android 分架构瘦身、全栈架构重构与 10 模型深度捉虫加固（`v0.0.15`）- 【已完成】
+- **2026-12-22 `v0.0.15` 全栈瘦身、性能重构与安全闭环**：
+  - **Android 分 ABI 瘦身与应用内更新精准匹配**：剔除冗余 32 位 `x86` 原生库并启用 ABI 分包构建，同时发布 `arm64-v8a` / `armeabi-v7a` / `x86_64` 精简包与 `universal` 通用包；应用内更新器按本机 CPU 架构自动拉取对应精简 APK（不支持 ABI Fail-Closed）；CI 增设严格的 16 KB ELF 对齐门禁、`libnovaproxy_lib.so` 哈希一致性与 `apksigner` 证书指纹校验。
+  - **前后端模块化拆分与异步性能提升**：将 `commands` / `core/updater` / `monitor/logs` / `storage/db` 与前端 `AddNodeModal` 拆分为高内聚子模块；重阻塞 IPC、数据库维护与移动扫码/剪贴板全部下沉独立线程池；前端重型弹窗按需懒加载并加装局部 `LazyModalBoundary` 与标签页级错误隔离，移动端设置页跳过桌面专属 IPC 探测。
+  - **10 模型多组捉虫全量闭环（55 项）**：根治 `sanitize_log_message` 多字节 UTF-8 panic 及 24/27 脱敏盲区、Mihomo 23 处 YAML 转义与路由/Xray 端口校验、并发设置补丁单事务原子写、只读 WAL 备份与 `0600` 权限、下载 300 MiB 硬上限与严格 HTTP 206 续传、菱形分组 DAG 记忆化防 DoS、链式节点 Fail-Closed 测速及 Dashboard/Logs/Connections/Proxies 并发竞态修复。
