@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P22 全部完成 + **`v0.0.18`（订阅刷新策略重构、全局 TUN Fake-IP 兼容与移动端离线测速稳定性增强）** 已完成
+- **当前阶段**：P0 ~ P23 全部完成 + **`v0.0.19`（测速端口就绪竞态根治与双栈 Fake-IP SSRF 加固）** 已完成
 - **当前执行模型**：Antigravity
-- **下一动作**：推送 `master` 与 Tag `v0.0.18` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（内置源码裁剪 `sing-box v1.14.10`）全平台正式版与 `SHA256SUMS.txt`**
-- **版本产物**：NovaProxy v0.0.18（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
+- **下一动作**：推送 `master` 与 Tag `v0.0.19` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（内置源码裁剪 `sing-box v1.14.10`）全平台正式版与 `SHA256SUMS.txt`**
+- **版本产物**：NovaProxy v0.0.19（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
@@ -240,3 +240,8 @@
   - **修复后台每 5 分钟强制刷新 Bug 并引入三档策略**：修复 `subscriptions.updated_at`（秒级）与调度器 `timestamp_millis()`（毫秒级）单位错配问题（并兼容历史毫秒戳）；复用 `update_interval_mins` 增加 `手动刷新（0，新建默认）` / `仅启动时刷新一次（1）` / `定时自动刷新（>=10 分钟）`，前端弹窗补齐策略切换与「通过代理更新订阅」开关，卡片显示策略标签。
   - **全局 TUN + Fake-IP 下订阅刷新兼容**：严格保留内网/回环/云元数据 SSRF 拦截；仅当解析结果全部位于 Fake-IP 段（`198.18.0.0/15` / `fc00::/18`）且本地代理在线时，自动改走本地代理完成订阅拉取。
   - **弱网与安卓冷启动离线测速稳定性增强**：单节点临时 `sing-box` 测速剔除后台 `auto` urltest 组避免与显式测速并发撞车；放宽 URL 测速超时（`4.5s → 6s`）与临时内核冷启动就绪窗口（`1.8s → 3.6s`）。
+
+### 阶段 P23：测速端口就绪竞态根治与双栈 Fake-IP SSRF 加固（`v0.0.19`）- 【已完成】
+- **2026-12-22 `v0.0.19` 竞态与安全边界收口**：
+  - **根治临时测速核心“抢端口”竞态**：`spawn_ephemeral_probe_core` 就绪轮询不再调用执行 `TcpListener::bind` 的 `is_port_available`，改为纯非绑定 `TcpStream::connect` 与 Clash API `/version` HTTP 探测，彻底消除 Windows/Android 弱网下偶发单点测速秒败（及 `v0.0.18` Windows CI 红灯）。
+  - **加固双栈/混合 Fake-IP 订阅判定与 SSRF 防护**：抽取 `evaluate_resolved_subscription_ips`，只要解析结果中存在任意 Fake-IP（且无私网/回环/云元数据地址），有本地代理即自动走本地代理、无本地代理即严格拒绝，避免双栈混合响应绕过保护。

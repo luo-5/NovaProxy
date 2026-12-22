@@ -1,7 +1,7 @@
 {
   "name": "novaproxy",
   "private": true,
-  "version": "0.0.18",
+  "version": "0.0.19",
   "packageManager": "pnpm@10.22.0",
   "type": "module",
   "scripts": {
