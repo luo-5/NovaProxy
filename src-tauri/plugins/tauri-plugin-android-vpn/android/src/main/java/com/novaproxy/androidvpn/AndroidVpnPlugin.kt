@@ -3,7 +3,6 @@ package com.novaproxy.androidvpn
 import android.Manifest
 import android.app.Activity
 import android.content.ClipData
-import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -232,6 +231,33 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(JSObject().put("allowed", allowed))
     }
 
+    private fun resolveInstallableApkUri(
+        authority: String,
+        rawFile: File,
+        canonicalFile: File
+    ): Uri {
+        try {
+            return FileProvider.getUriForFile(activity, authority, canonicalFile)
+        } catch (_: IllegalArgumentException) {
+            // Some OEMs expose externalCacheDir via a symlink whose canonical path
+            // differs from FileProvider's configured root; try raw path first.
+        }
+        try {
+            return FileProvider.getUriForFile(activity, authority, rawFile)
+        } catch (_: IllegalArgumentException) {
+            // Final fallback: stage the verified APK inside internal cacheDir/updates.
+        }
+        val internalUpdatesDir = File(activity.cacheDir, "updates")
+        if (!internalUpdatesDir.exists()) {
+            internalUpdatesDir.mkdirs()
+        }
+        val stagedFile = File(internalUpdatesDir, canonicalFile.name)
+        if (stagedFile.canonicalFile != canonicalFile) {
+            canonicalFile.copyTo(stagedFile, overwrite = true)
+        }
+        return FileProvider.getUriForFile(activity, authority, stagedFile)
+    }
+
     @Command
     fun installApk(invoke: Invoke) {
         try {
@@ -241,7 +267,8 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.reject("APK file path is required")
                 return
             }
-            val apkFile = File(rawPath).canonicalFile
+            val rawFile = File(rawPath)
+            val apkFile = rawFile.canonicalFile
             val allowedDirs = buildList {
                 add(File(activity.cacheDir, "updates").canonicalFile)
                 activity.externalCacheDir?.let { add(File(it, "updates").canonicalFile) }
@@ -264,11 +291,11 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                 return
             }
 
-            activity.runOnUiThread {
-                try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                        !activity.packageManager.canRequestPackageInstalls()
-                    ) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !activity.packageManager.canRequestPackageInstalls()
+            ) {
+                activity.runOnUiThread {
+                    try {
                         val settingsIntent = Intent(
                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                             Uri.parse("package:${activity.packageName}")
@@ -284,28 +311,44 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                             )
                         }
                         invoke.resolve(obj)
-                        return@runOnUiThread
+                    } catch (ex: Exception) {
+                        invoke.reject("Failed to open unknown apps settings: ${ex.message}")
                     }
-
-                    val authority = "${activity.packageName}.fileprovider"
-                    val apkUri = FileProvider.getUriForFile(activity, authority, apkFile)
-                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(apkUri, "application/vnd.android.package-archive")
-                        clipData = ClipData.newRawUri("apk", apkUri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    activity.startActivity(installIntent)
-
-                    val obj = JSObject().apply {
-                        put("status", "launched")
-                        put("message", "Android system package installer opened.")
-                    }
-                    invoke.resolve(obj)
-                } catch (ex: Exception) {
-                    invoke.reject("Failed to launch Android APK installer: ${ex.message}")
                 }
+                return
             }
+
+            Thread({
+                try {
+                    val authority = "${activity.packageName}.fileprovider"
+                    val apkUri = resolveInstallableApkUri(authority, rawFile, apkFile)
+                    activity.runOnUiThread {
+                        try {
+                            if (activity.isFinishing || activity.isDestroyed) {
+                                invoke.reject("Activity is no longer active")
+                                return@runOnUiThread
+                            }
+                            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                                clipData = ClipData.newRawUri("apk", apkUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            activity.startActivity(installIntent)
+
+                            val obj = JSObject().apply {
+                                put("status", "launched")
+                                put("message", "Android system package installer opened.")
+                            }
+                            invoke.resolve(obj)
+                        } catch (ex: Exception) {
+                            invoke.reject("Failed to launch Android APK installer: ${ex.message}")
+                        }
+                    }
+                } catch (ex: Exception) {
+                    invoke.reject("Failed to prepare Android APK URI: ${ex.message}")
+                }
+            }, "novaproxy-apk-install").start()
         } catch (ex: Exception) {
             invoke.reject("Failed to launch Android APK installer: ${ex.message}")
         }
