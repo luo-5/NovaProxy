@@ -257,7 +257,7 @@ pub fn enqueue_deep_link_subscription(
         url: normalized_url.to_string(),
         enabled: true,
         user_agent: Some("clash.meta".to_string()),
-        update_interval_mins: Some(1440),
+        update_interval_mins: Some(crate::model::SUBSCRIPTION_REFRESH_MANUAL),
         use_proxy: false,
         updated_at: None,
         upload: None,

@@ -2,6 +2,12 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use ts_rs::TS;
 
+/// Subscription refresh policy sentinel values stored in `update_interval_mins`.
+/// Keeping these semantics on the existing column avoids breaking SQLite schemas or IPC bindings.
+pub const SUBSCRIPTION_REFRESH_MANUAL: u32 = 0;
+pub const SUBSCRIPTION_REFRESH_ON_STARTUP: u32 = 1;
+pub const SUBSCRIPTION_REFRESH_MIN_PERIODIC_MINS: u32 = 10;
+
 /// Subscription source metadata and quota tracking
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(TS))]

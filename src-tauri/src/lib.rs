@@ -515,59 +515,70 @@ pub fn run() {
             tauri::async_runtime::spawn(health_monitor.clone().run_loop());
 
             // NP-P2-02: Lightweight background subscription auto-refresh scheduler.
-            // Checks every 5 minutes after an initial 60s grace window and refreshes at most one
-            // overdue subscription per tick to prevent sleep/wake refresh storms.
+            // Runs one startup pass (15s after boot) for subscriptions configured as
+            // `SUBSCRIPTION_REFRESH_ON_STARTUP`, then checks every 5 minutes and refreshes
+            // at most one overdue periodic subscription per tick (anti-storm).
             {
                 let sub_db = db.clone();
                 let sub_cm = core_manager.clone();
                 let sub_app = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                    let mut interval =
-                        tokio::time::interval(std::time::Duration::from_secs(300));
+                    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                    if let Ok(subs) = sub_db.list_subscriptions() {
+                        let now_secs = chrono::Utc::now().timestamp();
+                        for sub in subs {
+                            if !should_auto_refresh_subscription(&sub, now_secs, true) {
+                                continue;
+                            }
+                            match commands::refresh_subscription_by_id(&sub_db, &sub_cm, &sub.id)
+                                .await
+                            {
+                                Ok(_) => {
+                                    let _ = sub_app.emit("subscription://auto-refreshed", &sub.id);
+                                }
+                                Err(err) => {
+                                    tracing::warn!(
+                                        target: "novaproxy::subscription",
+                                        subscription_id = %sub.id,
+                                        error = %err,
+                                        "Startup subscription refresh failed"
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
                     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    // Consume the immediate initial tick so periodic checks begin 5 minutes later.
+                    interval.tick().await;
                     loop {
                         interval.tick().await;
-                        let now_ms = chrono::Utc::now().timestamp_millis();
+                        let now_secs = chrono::Utc::now().timestamp();
                         let Ok(subs) = sub_db.list_subscriptions() else {
                             continue;
                         };
                         for sub in subs {
-                            if !sub.enabled
-                                || sub.url.starts_with(crate::parser::LOCAL_CONFIG_URL_PREFIX)
-                            {
+                            if !should_auto_refresh_subscription(&sub, now_secs, false) {
                                 continue;
                             }
-                            let Some(mins) = sub.update_interval_mins else {
-                                continue;
-                            };
-                            if mins == 0 {
-                                continue;
-                            }
-                            let interval_ms = (mins as i64).saturating_mul(60_000);
-                            let last_ms = sub.updated_at.unwrap_or(0);
-                            if now_ms.saturating_sub(last_ms) >= interval_ms {
-                                match commands::refresh_subscription_by_id(
-                                    &sub_db, &sub_cm, &sub.id,
-                                )
+                            match commands::refresh_subscription_by_id(&sub_db, &sub_cm, &sub.id)
                                 .await
-                                {
-                                    Ok(_) => {
-                                        let _ =
-                                            sub_app.emit("subscription://auto-refreshed", &sub.id);
-                                    }
-                                    Err(err) => {
-                                        tracing::warn!(
-                                            target: "novaproxy::subscription",
-                                            subscription_id = %sub.id,
-                                            error = %err,
-                                            "Background subscription auto-refresh failed"
-                                        );
-                                    }
+                            {
+                                Ok(_) => {
+                                    let _ = sub_app.emit("subscription://auto-refreshed", &sub.id);
                                 }
-                                // Refresh at most one overdue subscription per tick (anti-storm).
-                                break;
+                                Err(err) => {
+                                    tracing::warn!(
+                                        target: "novaproxy::subscription",
+                                        subscription_id = %sub.id,
+                                        error = %err,
+                                        "Background subscription auto-refresh failed"
+                                    );
+                                }
                             }
+                            // Refresh at most one overdue subscription per tick (anti-storm).
+                            break;
                         }
                     }
                 });
@@ -815,5 +826,115 @@ pub fn run() {
                 let _ = sp.restore_original();
             }
         }
+    }
+}
+
+/// Normalizes Unix timestamps stored as seconds (current) or legacy milliseconds into seconds.
+fn normalize_unix_secs(raw: i64) -> i64 {
+    if raw > 10_000_000_000 {
+        raw / 1000
+    } else {
+        raw
+    }
+}
+
+/// Evaluates whether a subscription should be refreshed during the startup pass or a periodic tick.
+/// Uses Unix seconds to match `subscriptions.updated_at` (`Utc::now().timestamp()`).
+fn should_auto_refresh_subscription(
+    sub: &model::Subscription,
+    now_secs: i64,
+    startup_pass: bool,
+) -> bool {
+    if !sub.enabled || sub.url.starts_with(crate::parser::LOCAL_CONFIG_URL_PREFIX) {
+        return false;
+    }
+    let mins = sub
+        .update_interval_mins
+        .unwrap_or(model::SUBSCRIPTION_REFRESH_MANUAL);
+    if mins == model::SUBSCRIPTION_REFRESH_MANUAL {
+        return false;
+    }
+    if mins == model::SUBSCRIPTION_REFRESH_ON_STARTUP {
+        return startup_pass;
+    }
+    if startup_pass {
+        return false;
+    }
+    let interval_secs = (mins as i64).saturating_mul(60);
+    let last_secs = normalize_unix_secs(sub.updated_at.unwrap_or(0));
+    now_secs.saturating_sub(last_secs) >= interval_secs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_sub(
+        update_interval_mins: Option<u32>,
+        updated_at: Option<i64>,
+    ) -> model::Subscription {
+        model::Subscription {
+            id: "sub-1".to_string(),
+            name: "Sample".to_string(),
+            url: "https://example.com/sub".to_string(),
+            enabled: true,
+            user_agent: None,
+            update_interval_mins,
+            use_proxy: false,
+            updated_at,
+            upload: None,
+            download: None,
+            total: None,
+            expire: None,
+            home_url: None,
+            sort_order: 0,
+        }
+    }
+
+    #[test]
+    fn test_subscription_refresh_modes_and_seconds_unit() {
+        let now = 1_800_000_000i64;
+
+        // Manual (None or Some(0)) never auto-refreshes
+        for mode in [None, Some(model::SUBSCRIPTION_REFRESH_MANUAL)] {
+            let sub = sample_sub(mode, Some(0));
+            assert!(!should_auto_refresh_subscription(&sub, now, true));
+            assert!(!should_auto_refresh_subscription(&sub, now, false));
+        }
+
+        // Startup-only (Some(1)) refreshes only on startup pass
+        let startup_sub = sample_sub(Some(model::SUBSCRIPTION_REFRESH_ON_STARTUP), Some(now));
+        assert!(should_auto_refresh_subscription(&startup_sub, now, true));
+        assert!(!should_auto_refresh_subscription(&startup_sub, now, false));
+
+        // Disabled or local subscriptions never auto-refresh
+        let mut disabled = sample_sub(Some(model::SUBSCRIPTION_REFRESH_ON_STARTUP), Some(0));
+        disabled.enabled = false;
+        assert!(!should_auto_refresh_subscription(&disabled, now, true));
+        let mut local = sample_sub(Some(60), Some(0));
+        local.url = format!("{}local.yaml", crate::parser::LOCAL_CONFIG_URL_PREFIX);
+        assert!(!should_auto_refresh_subscription(&local, now, false));
+
+        // Periodic (Some(720)): respects second-level timestamps (fixes ms vs s 5-min storm bug)
+        let fresh_periodic = sample_sub(Some(720), Some(now - 300));
+        assert!(!should_auto_refresh_subscription(
+            &fresh_periodic,
+            now,
+            true
+        ));
+        assert!(!should_auto_refresh_subscription(
+            &fresh_periodic,
+            now,
+            false
+        ));
+
+        let due_periodic = sample_sub(Some(720), Some(now - 720 * 60));
+        assert!(should_auto_refresh_subscription(&due_periodic, now, false));
+
+        // Legacy millisecond timestamps are normalized to seconds
+        let fresh_ms = sample_sub(Some(720), Some((now - 300) * 1000));
+        assert!(!should_auto_refresh_subscription(&fresh_ms, now, false));
+        let due_ms = sample_sub(Some(720), Some((now - 720 * 60) * 1000));
+        assert!(should_auto_refresh_subscription(&due_ms, now, false));
     }
 }

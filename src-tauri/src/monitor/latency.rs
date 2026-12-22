@@ -24,7 +24,7 @@ use ts_rs::TS;
 
 pub const DEFAULT_LATENCY_TEST_URL: &str = "https://www.gstatic.com/generate_204";
 pub const DEFAULT_TCP_TIMEOUT_MS: u64 = 3000;
-pub const DEFAULT_URL_TIMEOUT_MS: u64 = 4500;
+pub const DEFAULT_URL_TIMEOUT_MS: u64 = 6000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(TS))]
@@ -222,6 +222,17 @@ fn prepare_ephemeral_singbox_probe_config(cfg: String, route_dns_via_auto: bool)
             for srv in srvs {
                 if srv.get("detour").and_then(|d| d.as_str()) == Some("proxy") {
                     srv["detour"] = serde_json::json!("auto");
+                }
+            }
+        }
+    } else if let Some(outbounds) = v.get_mut("outbounds").and_then(|o| o.as_array_mut()) {
+        // Single-node ephemeral probes must not spawn a background `auto` urltest group that
+        // races with the explicit Clash API `/proxies/{tag}/delay` request on mobile links.
+        outbounds.retain(|ob| ob.get("tag").and_then(|t| t.as_str()) != Some("auto"));
+        for ob in outbounds.iter_mut() {
+            if ob.get("tag").and_then(|t| t.as_str()) == Some("proxy") {
+                if let Some(members) = ob.get_mut("outbounds").and_then(|m| m.as_array_mut()) {
+                    members.retain(|m| m.as_str() != Some("auto"));
                 }
             }
         }
@@ -464,7 +475,7 @@ async fn spawn_ephemeral_probe_core(
 
     // Wait briefly until mixed_port (and clash_api_port for non-Xray cores) starts listening
     let mut ready = false;
-    for _ in 0..30 {
+    for _ in 0..60 {
         if let Ok(Some(exit)) = child.try_wait() {
             let mut err_buf = Vec::new();
             if let Some(mut se) = child.stderr.take() {
@@ -2243,5 +2254,64 @@ mod tests {
         }
 
         server_task.abort();
+    }
+
+    #[test]
+    fn test_prepare_ephemeral_singbox_probe_config_strips_auto_for_single_probe() {
+        let base_cfg = serde_json::json!({
+            "experimental": {
+                "cache_file": { "enabled": true, "store_fakeip": true }
+            },
+            "dns": {
+                "servers": [
+                    { "tag": "dns-direct", "type": "https", "server": "223.5.5.5" },
+                    { "tag": "dns-remote", "type": "https", "server": "8.8.8.8", "detour": "proxy" }
+                ]
+            },
+            "outbounds": [
+                { "type": "selector", "tag": "proxy", "outbounds": ["auto", "node-1", "direct"], "default": "node-1" },
+                { "type": "urltest", "tag": "auto", "outbounds": ["node-1"] },
+                { "type": "vless", "tag": "node-1" },
+                { "type": "direct", "tag": "direct" }
+            ]
+        })
+        .to_string();
+
+        // Single-node probe: removes `auto` outbound and selector reference, keeps dns-remote on `proxy`
+        let single_out: serde_json::Value = serde_json::from_str(
+            &prepare_ephemeral_singbox_probe_config(base_cfg.clone(), false),
+        )
+        .unwrap();
+        assert_eq!(
+            single_out.pointer("/experimental/cache_file/enabled"),
+            Some(&serde_json::json!(false))
+        );
+        let single_obs = single_out["outbounds"].as_array().unwrap();
+        assert!(single_obs
+            .iter()
+            .all(|o| o.get("tag").and_then(|t| t.as_str()) != Some("auto")));
+        let proxy_members = single_obs
+            .iter()
+            .find(|o| o.get("tag").and_then(|t| t.as_str()) == Some("proxy"))
+            .unwrap()["outbounds"]
+            .as_array()
+            .unwrap();
+        assert!(proxy_members.iter().all(|m| m.as_str() != Some("auto")));
+        assert_eq!(
+            single_out["dns"]["servers"][1]["detour"],
+            serde_json::json!("proxy")
+        );
+
+        // Batch probe: keeps `auto` outbound and redirects dns-remote detour to `auto`
+        let batch_out: serde_json::Value =
+            serde_json::from_str(&prepare_ephemeral_singbox_probe_config(base_cfg, true)).unwrap();
+        let batch_obs = batch_out["outbounds"].as_array().unwrap();
+        assert!(batch_obs
+            .iter()
+            .any(|o| o.get("tag").and_then(|t| t.as_str()) == Some("auto")));
+        assert_eq!(
+            batch_out["dns"]["servers"][1]["detour"],
+            serde_json::json!("auto")
+        );
     }
 }

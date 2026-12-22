@@ -49,7 +49,7 @@ function buildNewSubscription(url: string): Subscription {
     url,
     enabled: true,
     user_agent: null,
-    update_interval_mins: 720,
+    update_interval_mins: 0,
     use_proxy: false,
     updated_at: null,
     upload: null,

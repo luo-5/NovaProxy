@@ -526,6 +526,22 @@ pub fn merge_subscription_nodes(
     merged
 }
 
+/// Returns `true` if `ip` belongs to the Fake-IP range (`198.18.0.0/15` or `fc00::/18`).
+pub fn is_fake_ip_addr(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            a == 198 && (b & 0xfe) == 18
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_fake_ip_addr(std::net::IpAddr::V4(mapped));
+            }
+            (v6.segments()[0] & 0xffc0) == 0xfc00
+        }
+    }
+}
+
 /// Returns `true` if `ip` belongs to a loopback, private, link-local, CGNAT, ULA, multicast, or unspecified range.
 pub fn is_private_or_local_ip(ip: std::net::IpAddr) -> bool {
     match ip {
@@ -660,16 +676,36 @@ pub async fn fetch_and_parse_subscription_with_options(
         validate_public_http_url(&sub.url, allow_private_hosts).map_err(ParseError::Network)?;
     let safe_url_display = redact_url_query(validated_url.as_str());
 
-    if !allow_private_hosts && !sub.use_proxy {
+    let mut effective_use_proxy = sub.use_proxy;
+    if !allow_private_hosts && !effective_use_proxy {
         if let Some(host) = validated_url.host_str() {
             let port = validated_url.port_or_known_default().unwrap_or(443);
             if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
-                for addr in addrs {
-                    if is_private_or_local_ip(addr.ip()) {
+                let resolved: Vec<_> = addrs.collect();
+                for addr in &resolved {
+                    let ip = addr.ip();
+                    if is_private_or_local_ip(ip) && !is_fake_ip_addr(ip) {
                         return Err(ParseError::Network(format!(
                             "Subscription host '{}' resolved to private/loopback address '{}' (blocked by SSRF guard)",
                             host,
-                            addr.ip()
+                            ip
+                        )));
+                    }
+                }
+                if !resolved.is_empty() && resolved.iter().all(|a| is_fake_ip_addr(a.ip())) {
+                    if let Some(port) = local_proxy_port {
+                        tracing::info!(
+                            target: "novaproxy::subscription",
+                            host = %host,
+                            proxy_port = port,
+                            "Subscription host resolved to Fake-IP under TUN; routing refresh via local proxy"
+                        );
+                        effective_use_proxy = true;
+                    } else {
+                        return Err(ParseError::Network(format!(
+                            "Subscription host '{}' resolved to Fake-IP address '{}' while local proxy is unavailable (blocked by SSRF guard)",
+                            host,
+                            resolved[0].ip()
                         )));
                     }
                 }
@@ -707,7 +743,7 @@ pub async fn fetch_and_parse_subscription_with_options(
             h
         });
 
-    if sub.use_proxy {
+    if effective_use_proxy {
         let Some(port) = local_proxy_port else {
             return Err(ParseError::Network(
                 "Subscription is configured to update via proxy, but the proxy core is not running"
@@ -1310,5 +1346,26 @@ proxies:
             Some(new_id.as_str()),
             "stale active_node_id removed by local config overwrite must be updated to a valid node"
         );
+    }
+
+    #[test]
+    fn test_is_fake_ip_addr_strictly_matches_fake_ip_ranges() {
+        let parse = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        // Fake-IP ranges that must match
+        assert!(is_fake_ip_addr(parse("198.18.0.28")));
+        assert!(is_fake_ip_addr(parse("198.19.255.254")));
+        assert!(is_fake_ip_addr(parse("fc00::1")));
+        assert!(is_fake_ip_addr(parse("fc3f:ffff::1")));
+        assert!(is_fake_ip_addr(parse("::ffff:198.18.0.28")));
+
+        // Private/loopback/metadata/adjacent ranges that must stay blocked
+        assert!(!is_fake_ip_addr(parse("127.0.0.1")));
+        assert!(!is_fake_ip_addr(parse("10.0.0.1")));
+        assert!(!is_fake_ip_addr(parse("192.168.1.1")));
+        assert!(!is_fake_ip_addr(parse("169.254.169.254")));
+        assert!(!is_fake_ip_addr(parse("198.20.0.1")));
+        assert!(!is_fake_ip_addr(parse("198.17.255.254")));
+        assert!(!is_fake_ip_addr(parse("fd00::1")));
+        assert!(!is_fake_ip_addr(parse("fc40::1")));
     }
 }

@@ -609,6 +609,19 @@ export const Subscriptions: React.FC = () => {
                         {formatRelativeTime(sub.updated_at)}
                       </strong>
                     </span>
+                    {!isLocalFile && (
+                      <span className="px-1.5 py-0.5 rounded bg-secondary/60 text-[10px] text-muted-foreground">
+                        {(() => {
+                          const mins = sub.update_interval_mins ?? 0;
+                          if (mins === 0) return t("subscriptions.refreshManual");
+                          if (mins === 1) return t("subscriptions.refreshOnStartup");
+                          if (mins >= 60 && mins % 60 === 0) {
+                            return t("subscriptions.refreshEveryHours", { hours: mins / 60 });
+                          }
+                          return t("subscriptions.refreshEveryMins", { mins });
+                        })()}
+                      </span>
+                    )}
                     {expireDate && (
                       <span className="flex items-center gap-1">
                         <Calendar className="w-3 h-3 text-muted-foreground/70" />

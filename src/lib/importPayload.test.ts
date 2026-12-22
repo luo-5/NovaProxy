@@ -67,6 +67,7 @@ describe("importSmartPayload", () => {
       expect.objectContaining({
         name: "sub.example.org",
         url: "https://sub.example.org/api/v1/client/subscribe?token=abc",
+        update_interval_mins: 0,
       })
     );
     expect(res).toEqual({
