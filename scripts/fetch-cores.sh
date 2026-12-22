@@ -26,6 +26,7 @@ esac
 
 TARGET_DIR=""
 CORE_MODE="lite"
+SKIP_SINGBOX="false"
 LOCK_FILE="${PROJECT_ROOT}/cores.lock.json"
 
 while [[ $# -gt 0 ]]; do
@@ -35,6 +36,7 @@ while [[ $# -gt 0 ]]; do
     --target-dir) TARGET_DIR="$2"; shift 2 ;;
     --core-mode) CORE_MODE="$2"; shift 2 ;;
     --lock-file) LOCK_FILE="$2"; shift 2 ;;
+    --skip-singbox) SKIP_SINGBOX="true"; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -245,6 +247,7 @@ out_name() {
 echo "=== Fetching NovaProxy Cores (platform=${PLATFORM}, arch=${ARCH}) -> ${TARGET_DIR} ==="
 
 # 1. sing-box
+if [[ "${SKIP_SINGBOX}" != "true" ]]; then
 SB_PAT=""
 case "${PLATFORM}:${ARCH}" in
   macos:arm64) SB_PAT="^sing-box-.*-darwin-arm64\.tar\.gz$" ;;
@@ -271,6 +274,9 @@ tar -xzf "${TMP_DIR}/singbox.tar.gz" -C "${TMP_DIR}/sb_ext"
 SB_BIN="$(find "${TMP_DIR}/sb_ext" -type f -name 'sing-box' | head -n1)"
 cp -f "${SB_BIN}" "${TARGET_DIR}/$(out_name sing-box)"
 chmod 755 "${TARGET_DIR}/$(out_name sing-box)"
+else
+  echo "[1/3] Skipping sing-box (--skip-singbox requested; provided by trimmed source build)."
+fi
 
 # 2. mihomo
 if [[ "${CORE_MODE}" == "full" ]]; then

@@ -224,6 +224,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Cache Go Modules & Build Cache (Trimmed Android sing-box)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-singbox-${{ hashFiles('cores.lock.json', 'scripts/build-trimmed-cores.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-go-singbox-
       - name: Prepare Android Release Keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -250,10 +263,11 @@ jobs:
         run: |
           pnpm tauri android init --ci --skip-targets-install
           node scripts/configure-android.mjs
-          chmod +x scripts/fetch-cores.sh
-          ./scripts/fetch-cores.sh --platform android --arch arm64
-          ./scripts/fetch-cores.sh --platform android --arch arm
-          ./scripts/fetch-cores.sh --platform android --arch amd64
+          chmod +x scripts/fetch-cores.sh scripts/build-trimmed-cores.sh
+          ./scripts/fetch-cores.sh --platform android --arch arm64 --skip-singbox
+          ./scripts/fetch-cores.sh --platform android --arch arm --skip-singbox
+          ./scripts/fetch-cores.sh --platform android --arch amd64 --skip-singbox
+          ./scripts/build-trimmed-cores.sh --android-singbox --arches arm64,arm,amd64
       - name: Build Signed Release Android APKs (Split ABI + Universal)
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -332,11 +346,10 @@ jobs:
                 fi
                 local dec=$((a))
                 if [ "$dec" -lt 16384 ] || [ $((dec % 16384)) -ne 0 ]; then
-                  # Enforce 16 KB page alignment strictly on all dlopen JNI libraries (e.g. libnovaproxy_lib.so,
-                  # libhev-socks5-tunnel.so); upstream prebuilt execve core binaries (libsingbox/libxray/libmihomo)
-                  # are never dlopen'd into ART and emit a diagnostic warning if upstream links with 4 KB alignment.
+                  # Enforce 16 KB page alignment strictly on all dlopen JNI libraries AND our source-built
+                  # libsingbox.so; upstream prebuilt execve cores (libxray/libmihomo) emit warnings only if upstream changes.
                   case "$base" in
-                    libsingbox.so|libxray.so|libmihomo.so)
+                    libxray.so|libmihomo.so)
                       echo "::warning::Non-16KB ELF alignment on upstream execve core binary ${rel}: LOAD align=${a}"
                       ;;
                     *)

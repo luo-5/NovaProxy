@@ -176,6 +176,21 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+
+      - name: Cache Go Modules & Build Cache (Trimmed Android sing-box)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-singbox-${{ hashFiles('cores.lock.json', 'scripts/build-trimmed-cores.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-go-singbox-
+
       - name: Initialize & Configure Android Project
         run: |
           pnpm tauri android init --ci --skip-targets-install
@@ -192,10 +207,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          chmod +x scripts/fetch-cores.sh
-          ./scripts/fetch-cores.sh --platform android --arch arm64
-          ./scripts/fetch-cores.sh --platform android --arch arm
-          ./scripts/fetch-cores.sh --platform android --arch amd64
+          chmod +x scripts/fetch-cores.sh scripts/build-trimmed-cores.sh
+          ./scripts/fetch-cores.sh --platform android --arch arm64 --skip-singbox
+          ./scripts/fetch-cores.sh --platform android --arch arm --skip-singbox
+          ./scripts/fetch-cores.sh --platform android --arch amd64 --skip-singbox
+          ./scripts/build-trimmed-cores.sh --android-singbox --arches arm64,arm,amd64
           for attempt in 1 2 3; do
             pnpm tauri android build --apk --debug --split-per-abi -t aarch64 -t armv7 -t x86_64 && break
             if [ "$attempt" -eq 3 ]; then exit 1; fi
@@ -255,11 +271,10 @@ jobs:
               fi
               dec=$((a))
               if [ "$dec" -lt 16384 ] || [ $((dec % 16384)) -ne 0 ]; then
-                # Strictly enforce 16 KB ELF alignment on all dlopen JNI libs;
-                # upstream prebuilt Go/CGO execve core binaries (libsingbox/libxray/libmihomo)
-                # are executed via ProcessBuilder rather than dlopen, so warn without blocking.
+                # Strictly enforce 16 KB ELF alignment on all dlopen JNI libs AND source-built libsingbox.so;
+                # upstream prebuilt Go execve binaries (libxray/libmihomo) emit warnings only if upstream changes.
                 case "$base" in
-                  libsingbox.so|libxray.so|libmihomo.so)
+                  libxray.so|libmihomo.so)
                     echo "::warning::Non-16KB ELF alignment on upstream execve core binary ${base}: LOAD align=${a}"
                     ;;
                   *)
