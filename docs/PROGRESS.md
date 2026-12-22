@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P20 全部完成 + **`v0.0.16`（Android 源码裁剪 `sing-box` 瘦身 + 全栈 16 KB ELF 页对齐闭环）** 已完成
+- **当前阶段**：P0 ~ P21 全部完成 + **`v0.0.17`（测速口径统一、热点网络变更去噪与跨境延迟体验优化）** 已完成
 - **当前执行模型**：Antigravity
-- **下一动作**：已全面同步至 `v0.0.16`，推送 `master` 与 Tag `v0.0.16` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（源码裁剪精简 `sing-box` 分 ABI + 通用）全平台正式版与 `SHA256SUMS.txt`**
-- **版本产物**：NovaProxy v0.0.16（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
+- **下一动作**：本地 `v0.0.17` 实测验收通过后，推送 `master` 与 Tag `v0.0.17` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台正式版与 `SHA256SUMS.txt`**
+- **版本产物**：NovaProxy v0.0.17（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
@@ -228,3 +228,9 @@
 - **2026-12-22 `v0.0.16` Android 源码裁剪内核与 16 KB 全栈合规**：
   - **源码裁剪编译 `libsingbox.so`（零功能退化）**：CI/Release 改为使用 Go 1.26 + NDK r28 从 `sing-box v1.14.10` 官方 Tag 源码裁剪构建三架构 `libsingbox.so`（剔除 Cronet、Tailscale、Cloudflared、ACME、DHCP、USBIP、OpenVPN、OpenConnect，完整保留 WireGuard/gVisor、QUIC/Hysteria/Hysteria2/TUIC、uTLS/REALITY、ECH、Clash API 及 HTTP/2 Naive），并保留 `libxray.so` 以支持 XHTTP/mKCP。
   - **体积与 16 KB 页对齐双收口**：三架构 `libsingbox.so` 解压体积直降 ~34%（`arm64-v8a` 从 70.9 MB → 47 MB），同时编译注入 `-Wl,-z,max-page-size=16384`，使 Android 包内全部 `arm64-v8a`/`x86_64` 原生库与内核 100% 满足 16 KB ELF 页对齐并通过 CI 强制门禁。
+
+### 阶段 P21：测速口径统一、热点网络变更去噪与跨境延迟体验优化（`v0.0.17`）- 【已完成】
+- **2026-12-22 `v0.0.17` 测速口径与热点网络体验收口**：
+  - **统一停服单点 / 批量 / 运行态测速口径**：停服单点回退临时 `sing-box` / `mihomo` 核心时先探测控制端口 HTTP `/version` 就绪并优先走 Clash API `/proxies/{tag}/delay`（关闭临时 `sing-box` `cache_file` 防磁盘锁，按核心精确排序候选 tag 避免多余 404）；`mihomo` 配置显式开启 `unified-delay: true` 对齐剥离握手口径。
+  - **`sing-box` 丢弃 `http://` 测速地址防护与两步预热回退**：基于上游 `SagerNet/sing-box@v1.14.10` 源码行为保持默认海外/国内测速 URL 为 `https://`（防止国内节点被静默劫持至 `gstatic` 超时），对 `Xray` 专属节点及 `sing-box` 显式传入的 `http://` 探测地址改走独立 keep-alive 客户端两步预热 `socks5h` 稳态测速；单点 UDP/QUIC 节点入库类型统一记为 `url`。
+  - **Windows 热点动态 IPv6 去噪与前端体验优化**：Windows 网络监听过滤 IPv6 生命周期参数刷新，去抖后仅在默认出站 IPv4 或 IPv6 `/64` 前缀实际变更时触发日志与健康检查静默期；前端测速开关明确区分「连接延时 (TCP)」与「代理延时 (URL)」，并将延迟色标阈值调整为 `< 250 / 250–599 / >= 600 ms`。

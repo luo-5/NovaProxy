@@ -70,7 +70,7 @@ export const Settings: React.FC = () => {
     setAppUpdateInfo,
   } = useAppStore();
 
-  const [version, setVersion] = useState<string>("0.0.16");
+  const [version, setVersion] = useState<string>("0.0.17");
   const [autostart, setAutostart] = useState<boolean>(false);
   const [isElevated, setIsElevated] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -134,7 +134,7 @@ export const Settings: React.FC = () => {
     const mobile = Boolean(useAppStore.getState().platformInfo?.is_mobile);
     getAppVersion()
       .then((ver) => setVersion(ver))
-      .catch(() => setVersion("0.0.16"));
+      .catch(() => setVersion("0.0.17"));
 
     if (!mobile) {
       getAutostartStatus()
