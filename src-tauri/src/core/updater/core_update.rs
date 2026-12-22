@@ -7,13 +7,15 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, UNIX_EPOCH};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use super::asset::{
-    extract_semver_token, github_repo_for_core, is_newer_version_tag,
-    parse_release_checksum_for_asset, select_checksum_asset, select_platform_asset,
+    extract_semver_token, github_repo_for_core, is_newer_version_tag, select_platform_asset,
 };
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use super::asset::{parse_release_checksum_for_asset, select_checksum_asset};
 use super::{
     build_http_client, compute_file_sha256_async, CoreBinaryStatus, CoreLockEntry,
     CoreUpdateCheckResult, CoreUpdateResult, CoresLockMap, GithubRelease, UpdaterError,

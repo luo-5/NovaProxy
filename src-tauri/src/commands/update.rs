@@ -8,6 +8,7 @@ use crate::model::CoreType;
 use crate::system::WintunStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+#[cfg(target_os = "windows")]
 use std::time::Duration;
 #[cfg(target_os = "android")]
 use tauri::Manager;

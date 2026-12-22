@@ -99,17 +99,22 @@ $abiListProp = if ($Abi -eq "arm64") { "arm64-v8a" } else { "arm64-v8a,armeabi-v
 $archListProp = if ($Abi -eq "arm64") { "arm64" } else { "arm64,arm,x86_64" }
 $targetListProp = if ($Abi -eq "arm64") { "aarch64" } else { "aarch64,armv7,x86_64" }
 
+$gradleArgs = @(
+    $gradleTask,
+    "-PabiList=$abiListProp",
+    "-ParchList=$archListProp",
+    "-PtargetList=$targetListProp",
+    "-x", "rustBuildUniversal$capProf",
+    "-x", "rustBuildArm64$capProf"
+)
+if ($Abi -eq "universal") {
+    $gradleArgs += @("-x", "rustBuildArm$capProf", "-x", "rustBuildX86_64$capProf")
+}
+
 Write-Host "=== 6. Assembling APK ($gradleTask) ===" -ForegroundColor Cyan
 Push-Location src-tauri\gen\android
 try {
-    .\gradlew.bat $gradleTask `
-        "-PabiList=$abiListProp" `
-        "-ParchList=$archListProp" `
-        "-PtargetList=$targetListProp" `
-        "-x" "rustBuildUniversal$capProf" `
-        "-x" "rustBuildArm64$capProf" `
-        "-x" "rustBuildArm$capProf" `
-        "-x" "rustBuildX86_64$capProf"
+    .\gradlew.bat @gradleArgs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally {
     Pop-Location

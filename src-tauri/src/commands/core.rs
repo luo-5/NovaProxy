@@ -9,6 +9,7 @@ use std::time::Duration;
 use tauri::{AppHandle, State};
 use tauri_plugin_android_vpn::{AndroidVpnExt, AndroidVpnStatus};
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::update::{build_core_updater, resolve_updater_proxy_url};
 use super::AppState;
 
