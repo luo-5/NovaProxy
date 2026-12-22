@@ -1,0 +1,269 @@
+use crate::core::CoreLifecycleState;
+use crate::system::{
+    check_wintun_status_with_dirs, get_url_scheme_status as probe_url_scheme_status,
+    is_autostart_enabled, is_elevated, query_service_state, relaunch_as_admin, set_autostart,
+    set_clash_url_scheme as apply_clash_url_scheme, ServiceState, SysProxySnapshot,
+    SystemProxyManager, UrlSchemeStatus, WintunStatus,
+};
+use std::time::Duration;
+use tauri::{AppHandle, State};
+
+use super::core::stop_android_vpn_if_active;
+use super::{run_blocking, AppState};
+
+#[tauri::command]
+pub async fn get_sysproxy_status() -> Result<SysProxySnapshot, String> {
+    run_blocking(|| SystemProxyManager::query_current().map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+pub async fn set_sysproxy(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<SysProxySnapshot, String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let mut settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
+        let status = state.core_manager.status();
+        let is_running = matches!(status.lifecycle, CoreLifecycleState::Running);
+
+        // NP-P1-01: Apply OS proxy mutation FIRST before persisting preference; when disabling
+        // without owning the active snapshot, NEVER clear an unrelated third-party/corporate proxy.
+        let snap = if enabled {
+            if is_running {
+                let active_port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
+                let srv = format!("127.0.0.1:{}", active_port);
+                state
+                    .sysproxy_manager
+                    .set_proxy(&srv, None)
+                    .map_err(|e| e.to_string())?
+            } else {
+                // Core is stopped: persist preference without pointing OS proxy to a dead port.
+                SystemProxyManager::query_current().map_err(|e| e.to_string())?
+            }
+        } else if state.sysproxy_manager.is_active() {
+            state
+                .sysproxy_manager
+                .restore_original()
+                .map_err(|e| e.to_string())?;
+            SystemProxyManager::query_current().map_err(|e| e.to_string())?
+        } else {
+            // Clear orphaned loopback proxy ONLY if it actually points to our configured/active port.
+            let cur = SystemProxyManager::query_current().map_err(|e| e.to_string())?;
+            let points_to_local_mixed = cur.enabled
+                && cur.server.as_deref().is_some_and(|srv| {
+                    let s = srv.trim().to_ascii_lowercase();
+                    let expected_port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
+                    s == format!("127.0.0.1:{expected_port}")
+                        || s == format!("localhost:{expected_port}")
+                        || s == format!("[::1]:{expected_port}")
+                        || s == format!("127.0.0.1:{}", settings.mixed_port)
+                        || s == format!("localhost:{}", settings.mixed_port)
+                        || s == format!("[::1]:{}", settings.mixed_port)
+                });
+            if points_to_local_mixed {
+                state
+                    .sysproxy_manager
+                    .clear_proxy()
+                    .map_err(|e| e.to_string())?
+            } else {
+                cur
+            }
+        };
+
+        settings.system_proxy = enabled;
+        if let Err(err) = state.db.save_app_settings(&settings) {
+            // Roll back OS proxy change if persisting preference failed.
+            if enabled && state.sysproxy_manager.is_active() {
+                let _ = state.sysproxy_manager.restore_original();
+            }
+            return Err(err.to_string());
+        }
+
+        Ok(snap)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn is_process_elevated() -> Result<bool, String> {
+    run_blocking(|| Ok(is_elevated())).await
+}
+
+#[tauri::command]
+pub async fn request_admin_relaunch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enable_tun: Option<bool>,
+    auto_connect: Option<bool>,
+) -> Result<(), String> {
+    stop_android_vpn_if_active(&app);
+    let _ = state.core_manager.stop().await;
+    if state.sysproxy_manager.is_active() {
+        let _ = state.sysproxy_manager.restore_original();
+    }
+
+    crate::release_single_instance_lock(&app);
+
+    let data_dir_str = state.app_data_dir.to_string_lossy().to_string();
+    let mut args = vec!["--elevated-relaunch", "--data-dir", data_dir_str.as_str()];
+    if enable_tun.unwrap_or(false) {
+        args.push("--enable-tun");
+    }
+    if auto_connect.unwrap_or(false) {
+        args.push("--auto-connect");
+    }
+
+    if let Err(err) = relaunch_as_admin(&args) {
+        crate::reacquire_single_instance_lock(&app);
+        return Err(err.to_string());
+    }
+
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        app_handle.exit(0);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_autostart_status() -> Result<bool, String> {
+    run_blocking(|| is_autostart_enabled().map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+pub async fn set_autostart_status(enabled: bool) -> Result<bool, String> {
+    run_blocking(move || set_autostart(enabled).map_err(|e| e.to_string())).await
+}
+
+pub(super) fn current_wintun_status(state: &AppState) -> WintunStatus {
+    let bundled = state.core_manager.cores_dir();
+    let override_dir = state.core_manager.effective_updater_cores_dir();
+    check_wintun_status_with_dirs(
+        &bundled,
+        (override_dir != bundled).then_some(override_dir.as_path()),
+    )
+}
+
+#[tauri::command]
+pub async fn get_service_status() -> Result<ServiceState, String> {
+    run_blocking(|| query_service_state().map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+pub async fn check_wintun_status(state: State<'_, AppState>) -> Result<WintunStatus, String> {
+    let state = state.inner().clone();
+    run_blocking(move || Ok(current_wintun_status(&state))).await
+}
+
+#[tauri::command]
+pub async fn grant_tun_capabilities(state: State<'_, AppState>) -> Result<WintunStatus, String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        // B-09: Target only the actually effective core binaries (override takes precedence over bundled)
+        // in a single pkexec prompt, avoiding AppImage read-only bundled paths blocking override binaries.
+        let cores_dir = state.core_manager.cores_dir();
+        let override_dir = state.core_manager.effective_updater_cores_dir();
+        let mut target_bins = Vec::new();
+        for bin_name in ["sing-box", "mihomo"] {
+            let ov_bin = override_dir.join(bin_name);
+            let bundled_bin = cores_dir.join(bin_name);
+            if ov_bin.is_file() {
+                target_bins.push(ov_bin);
+            } else if bundled_bin.is_file() {
+                target_bins.push(bundled_bin);
+            }
+        }
+        crate::system::grant_linux_tun_capabilities_for_binaries(&target_bins)
+            .map_err(|e| e.to_string())?;
+        Ok(current_wintun_status(&state))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_url_scheme_status() -> Result<UrlSchemeStatus, String> {
+    run_blocking(|| probe_url_scheme_status().map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+pub async fn set_clash_url_scheme(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<UrlSchemeStatus, String> {
+    let db = state.db.clone();
+    run_blocking(move || {
+        let status = apply_clash_url_scheme(enabled).map_err(|e| e.to_string())?;
+        let mut settings = db.get_app_settings().map_err(|e| e.to_string())?;
+        settings.register_clash_scheme = enabled;
+        db.save_app_settings(&settings).map_err(|e| e.to_string())?;
+        Ok(status)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn check_database_integrity(state: State<'_, AppState>) -> Result<bool, String> {
+    let db = state.db.clone();
+    run_blocking(move || db.check_integrity().map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+pub async fn backup_database(
+    state: State<'_, AppState>,
+    target_path: String,
+) -> Result<(), String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let trimmed = target_path.trim();
+        if trimmed.is_empty() {
+            return Err("Backup target path cannot be empty".to_string());
+        }
+        let raw_path = std::path::Path::new(trimmed);
+        if raw_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(
+                "Backup path must not contain parent directory traversal ('..')".to_string(),
+            );
+        }
+
+        let backups_dir = state.app_data_dir.join("backups");
+        let resolved_target = if raw_path.is_absolute() {
+            raw_path.to_path_buf()
+        } else {
+            let safe_name = raw_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('\\'))
+                .ok_or_else(|| "Invalid backup file name".to_string())?;
+            backups_dir.join(safe_name)
+        };
+
+        let valid_ext = resolved_target
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| {
+                matches!(e.to_ascii_lowercase().as_str(), "db" | "sqlite" | "sqlite3")
+            });
+        if !valid_ext {
+            return Err("Backup file must use a .db, .sqlite, or .sqlite3 extension".to_string());
+        }
+
+        if let Ok(meta) = std::fs::symlink_metadata(&resolved_target) {
+            if meta.file_type().is_symlink() || meta.is_dir() {
+                return Err(
+                    "Refusing to overwrite symlink or directory with database backup".to_string(),
+                );
+            }
+        }
+
+        state
+            .db
+            .backup_database(&resolved_target)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}

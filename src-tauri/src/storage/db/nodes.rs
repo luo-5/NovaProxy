@@ -1,0 +1,378 @@
+use crate::model::ProxyNode;
+use chrono::Utc;
+use rusqlite::{params, OptionalExtension};
+
+use super::{Database, StorageResult};
+
+impl Database {
+    // ==================== Nodes CRUD ====================
+
+    pub fn upsert_node(&self, node: &ProxyNode) -> StorageResult<()> {
+        let fingerprint = node.compute_fingerprint();
+        let node_json = serde_json::to_string(node)?;
+        let now = Utc::now().timestamp();
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO nodes (
+                id, name, server, port, protocol, subscription_id, group_id,
+                fingerprint, latency_ms, sort_order, node_json, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                server = excluded.server,
+                port = excluded.port,
+                protocol = excluded.protocol,
+                subscription_id = excluded.subscription_id,
+                group_id = excluded.group_id,
+                fingerprint = excluded.fingerprint,
+                latency_ms = excluded.latency_ms,
+                sort_order = excluded.sort_order,
+                node_json = excluded.node_json,
+                updated_at = excluded.updated_at",
+            params![
+                node.id,
+                node.name,
+                node.server,
+                node.port,
+                node.protocol.as_str(),
+                node.subscription_id,
+                node.group_id,
+                fingerprint,
+                node.latency,
+                node.sort_order,
+                node_json,
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_node(&self, id: &str) -> StorageResult<Option<ProxyNode>> {
+        let conn = self.conn.lock();
+        let row: Option<(String, Option<i64>, i32)> = conn
+            .query_row(
+                "SELECT node_json, latency_ms, sort_order FROM nodes WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+
+        match row {
+            Some((json_str, latency_ms, sort_order)) => {
+                let mut node: ProxyNode = serde_json::from_str(&json_str)?;
+                node.latency = latency_ms;
+                node.sort_order = sort_order;
+                Ok(Some(node))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn list_nodes(&self) -> StorageResult<Vec<ProxyNode>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, node_json, latency_ms, sort_order
+             FROM nodes ORDER BY sort_order ASC, created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, i32>(3)?,
+            ))
+        })?;
+        let mut nodes = Vec::new();
+        for row in rows {
+            let (row_id, json_str, latency_ms, sort_order) = row?;
+            match serde_json::from_str::<ProxyNode>(&json_str) {
+                Ok(mut node) => {
+                    node.latency = latency_ms;
+                    node.sort_order = sort_order;
+                    nodes.push(node);
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        node_id = %row_id,
+                        error = %err,
+                        "Skipping corrupted node row during list_nodes"
+                    );
+                }
+            }
+        }
+        Ok(nodes)
+    }
+
+    pub fn list_nodes_by_subscription(
+        &self,
+        subscription_id: &str,
+    ) -> StorageResult<Vec<ProxyNode>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, node_json, latency_ms, sort_order
+             FROM nodes WHERE subscription_id = ?1 ORDER BY sort_order ASC, created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![subscription_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, i32>(3)?,
+            ))
+        })?;
+        let mut nodes = Vec::new();
+        for row in rows {
+            let (row_id, json_str, latency_ms, sort_order) = row?;
+            match serde_json::from_str::<ProxyNode>(&json_str) {
+                Ok(mut node) => {
+                    node.latency = latency_ms;
+                    node.sort_order = sort_order;
+                    nodes.push(node);
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        node_id = %row_id,
+                        subscription_id = %subscription_id,
+                        error = %err,
+                        "Skipping corrupted node row during list_nodes_by_subscription"
+                    );
+                }
+            }
+        }
+        Ok(nodes)
+    }
+
+    pub fn delete_node(&self, id: &str) -> StorageResult<bool> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let deleted_name: Option<String> = tx
+            .query_row("SELECT name FROM nodes WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let affected = tx.execute("DELETE FROM nodes WHERE id = ?1", params![id])?;
+        if affected > 0 {
+            // Warn if any remaining node references this deleted node as its `dialer_proxy`
+            let mut dep_stmt = tx.prepare("SELECT id, name, node_json FROM nodes")?;
+            let dep_rows = dep_stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in dep_rows.flatten() {
+                let (dep_id, dep_name, node_json) = row;
+                if let Ok(parsed) = serde_json::from_str::<ProxyNode>(&node_json) {
+                    if let Some(dp) = parsed
+                        .dialer_proxy
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if dp == id || deleted_name.as_deref().is_some_and(|n| n.trim() == dp) {
+                            tracing::warn!(
+                                target: "novaproxy::storage",
+                                dependent_node_id = %dep_id,
+                                dependent_node_name = %dep_name,
+                                deleted_dialer_id = %id,
+                                "Deleted node was referenced as dialer_proxy; affected chain will fail closed until updated"
+                            );
+                        }
+                    }
+                }
+            }
+            drop(dep_stmt);
+
+            let group_rows: Vec<(String, String)> = {
+                let mut stmt = tx.prepare("SELECT id, node_ids_json FROM groups")?;
+                let iter = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                let mut rows = Vec::new();
+                for r in iter {
+                    rows.push(r?);
+                }
+                rows
+            };
+            for (gid, json_str) in group_rows {
+                if let Ok(mut ids) = serde_json::from_str::<Vec<String>>(&json_str) {
+                    let before = ids.len();
+                    ids.retain(|nid| nid != id);
+                    if ids.len() != before {
+                        let updated_json = serde_json::to_string(&ids)?;
+                        tx.execute(
+                            "UPDATE groups SET node_ids_json = ?1 WHERE id = ?2",
+                            params![updated_json, gid],
+                        )?;
+                    }
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(affected > 0)
+    }
+
+    /// Incrementally synchronizes nodes for a subscription inside a single transaction:
+    /// - Matches existing nodes by deterministic SHA-256 fingerprint
+    /// - Preserves existing node `id`, custom `name`, `sort_order`, `latency`, and `group_id`
+    /// - Removes obsolete nodes no longer present in the subscription
+    pub fn sync_subscription_nodes(
+        &self,
+        subscription_id: &str,
+        incoming_nodes: Vec<ProxyNode>,
+    ) -> StorageResult<Vec<ProxyNode>> {
+        let existing = self.list_nodes_by_subscription(subscription_id)?;
+        let existing_ids: std::collections::HashSet<&str> =
+            existing.iter().map(|n| n.id.as_str()).collect();
+        let mut merged =
+            crate::parser::merge_subscription_nodes(subscription_id, &existing, incoming_nodes);
+
+        let now = Utc::now().timestamp();
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+
+        // Avoid sort_order interleaving across different subscriptions:
+        // assign newly added nodes (or a brand-new subscription) a contiguous range after the current max.
+        let global_max_sort: i32 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(sort_order), -1) FROM nodes WHERE subscription_id IS NULL OR subscription_id != ?1",
+                params![subscription_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(-1);
+        let existing_max_sort: i32 = existing.iter().map(|n| n.sort_order).max().unwrap_or(-1);
+        let mut next_sort = global_max_sort.max(existing_max_sort) + 1;
+        for node in &mut merged {
+            if !existing_ids.contains(node.id.as_str()) {
+                node.sort_order = next_sort;
+                next_sort += 1;
+            }
+        }
+
+        let keep_ids: std::collections::HashSet<&str> =
+            merged.iter().map(|n| n.id.as_str()).collect();
+
+        for old in &existing {
+            if !keep_ids.contains(old.id.as_str()) {
+                tx.execute("DELETE FROM nodes WHERE id = ?1", params![old.id])?;
+            }
+        }
+
+        for node in &merged {
+            let fingerprint = node.compute_fingerprint();
+            let node_json = serde_json::to_string(node)?;
+            tx.execute(
+                "INSERT INTO nodes (
+                    id, name, server, port, protocol, subscription_id, group_id,
+                    fingerprint, latency_ms, sort_order, node_json, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    server = excluded.server,
+                    port = excluded.port,
+                    protocol = excluded.protocol,
+                    subscription_id = excluded.subscription_id,
+                    group_id = excluded.group_id,
+                    fingerprint = excluded.fingerprint,
+                    latency_ms = excluded.latency_ms,
+                    sort_order = excluded.sort_order,
+                    node_json = excluded.node_json,
+                    updated_at = excluded.updated_at",
+                params![
+                    node.id,
+                    node.name,
+                    node.server,
+                    node.port,
+                    node.protocol.as_str(),
+                    node.subscription_id,
+                    node.group_id,
+                    fingerprint,
+                    node.latency,
+                    node.sort_order,
+                    node_json,
+                    now,
+                ],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(merged)
+    }
+
+    /// Imports manually added or clipboard-pasted nodes with fingerprint deduplication
+    pub fn import_manual_nodes(
+        &self,
+        incoming_nodes: Vec<ProxyNode>,
+    ) -> StorageResult<Vec<ProxyNode>> {
+        let deduped = crate::parser::deduplicate_nodes(incoming_nodes);
+        let all_existing = self.list_nodes()?;
+        let mut existing_manual_by_fp = std::collections::HashMap::new();
+        let mut max_sort_order = all_existing
+            .iter()
+            .map(|n| n.sort_order)
+            .max()
+            .unwrap_or(-1);
+
+        for node in &all_existing {
+            if node.subscription_id.is_none() {
+                existing_manual_by_fp.insert(node.compute_fingerprint(), node);
+            }
+        }
+
+        let mut saved = Vec::with_capacity(deduped.len());
+        let now = Utc::now().timestamp();
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        for mut node in deduped {
+            let fp = node.compute_fingerprint();
+            if let Some(prev) = existing_manual_by_fp.get(&fp) {
+                node.id = prev.id.clone();
+                if !prev.name.trim().is_empty() {
+                    node.name = prev.name.clone();
+                }
+                node.sort_order = prev.sort_order;
+                node.latency = prev.latency;
+                node.group_id = prev.group_id.clone();
+            } else {
+                max_sort_order += 1;
+                node.sort_order = max_sort_order;
+            }
+            let node_json = serde_json::to_string(&node)?;
+            tx.execute(
+                "INSERT INTO nodes (
+                    id, name, server, port, protocol, subscription_id, group_id,
+                    fingerprint, latency_ms, sort_order, node_json, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    server = excluded.server,
+                    port = excluded.port,
+                    protocol = excluded.protocol,
+                    subscription_id = excluded.subscription_id,
+                    group_id = excluded.group_id,
+                    fingerprint = excluded.fingerprint,
+                    latency_ms = excluded.latency_ms,
+                    sort_order = excluded.sort_order,
+                    node_json = excluded.node_json,
+                    updated_at = excluded.updated_at",
+                params![
+                    node.id,
+                    node.name,
+                    node.server,
+                    node.port,
+                    node.protocol.as_str(),
+                    node.subscription_id,
+                    node.group_id,
+                    fp,
+                    node.latency,
+                    node.sort_order,
+                    node_json,
+                    now,
+                ],
+            )?;
+            saved.push(node);
+        }
+        tx.commit()?;
+
+        Ok(saved)
+    }
+}

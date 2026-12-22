@@ -1,0 +1,423 @@
+use chrono::{DateTime, Utc};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use super::{
+    current_max_log_file_bytes, current_max_rotated_archives, sanitize_log_message, CoreLogEntry,
+    LogFileInfo, LogStream, LOG_FLUSH_INTERVAL, LOG_ROTATION_RETRY_BACKOFF,
+    LOG_WRITER_QUEUE_CAPACITY,
+};
+use crate::model::LogLevel;
+
+enum LogWriterCommand {
+    Entry(CoreLogEntry),
+    Flush(SyncSender<()>),
+}
+
+struct FileSinkState {
+    log_dir: PathBuf,
+    text_writer: Option<BufWriter<File>>,
+    text_bytes: u64,
+    text_rot_backoff_until: Option<Instant>,
+    json_writer: Option<BufWriter<File>>,
+    json_bytes: u64,
+    json_rot_backoff_until: Option<Instant>,
+    dirty: bool,
+    pending_since_flush: usize,
+    last_flush: Instant,
+}
+
+impl FileSinkState {
+    fn open(dir: PathBuf) -> std::io::Result<Self> {
+        fs::create_dir_all(&dir)?;
+
+        let text_path = dir.join("novaproxy.log");
+        let text_bytes = fs::metadata(&text_path).map(|m| m.len()).unwrap_or(0);
+        let text_file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&text_path)?;
+
+        let json_path = dir.join("events.jsonl");
+        let json_bytes = fs::metadata(&json_path).map(|m| m.len()).unwrap_or(0);
+        let json_file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&json_path)?;
+
+        Ok(Self {
+            log_dir: dir,
+            text_writer: Some(BufWriter::with_capacity(32 * 1024, text_file)),
+            text_bytes,
+            text_rot_backoff_until: None,
+            json_writer: Some(BufWriter::with_capacity(32 * 1024, json_file)),
+            json_bytes,
+            json_rot_backoff_until: None,
+            dirty: false,
+            pending_since_flush: 0,
+            last_flush: Instant::now(),
+        })
+    }
+
+    fn flush_now(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        if let Some(ref mut w) = self.text_writer {
+            let _ = w.flush();
+        }
+        if let Some(ref mut w) = self.json_writer {
+            let _ = w.flush();
+        }
+        self.dirty = false;
+        self.pending_since_flush = 0;
+        self.last_flush = Instant::now();
+    }
+
+    fn try_rotate_or_truncate(
+        dir: &Path,
+        stem: &str,
+        ext: &str,
+        writer_slot: &mut Option<BufWriter<File>>,
+        bytes_slot: &mut u64,
+        backoff_slot: &mut Option<Instant>,
+    ) {
+        let now = Instant::now();
+        if let Some(until) = *backoff_slot {
+            if now < until {
+                return;
+            }
+        }
+        if let Some(ref mut w) = writer_slot {
+            let _ = w.flush();
+        }
+        *writer_slot = None;
+
+        let active_path = dir.join(format!("{stem}.{ext}"));
+        if rotate_log_archive(dir, stem, ext) {
+            if let Ok(f) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&active_path)
+            {
+                *writer_slot = Some(BufWriter::with_capacity(32 * 1024, f));
+                *bytes_slot = fs::metadata(&active_path).map(|m| m.len()).unwrap_or(0);
+                *backoff_slot = None;
+                return;
+            }
+        }
+
+        // Fallback when Windows holds a reader handle preventing rename: truncate in-place
+        if let Ok(f) = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&active_path)
+        {
+            *writer_slot = Some(BufWriter::with_capacity(32 * 1024, f));
+            *bytes_slot = 0;
+            *backoff_slot = None;
+            return;
+        }
+
+        // Neither rename nor truncate succeeded; preserve actual byte size and back off
+        if let Ok(f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&active_path)
+        {
+            *writer_slot = Some(BufWriter::with_capacity(32 * 1024, f));
+        }
+        *bytes_slot = fs::metadata(&active_path)
+            .map(|m| m.len())
+            .unwrap_or(*bytes_slot);
+        *backoff_slot = Some(now + LOG_ROTATION_RETRY_BACKOFF);
+    }
+
+    fn write_entry(&mut self, entry: &CoreLogEntry) {
+        let max_file_bytes = current_max_log_file_bytes();
+        if self.text_bytes >= max_file_bytes {
+            Self::try_rotate_or_truncate(
+                &self.log_dir,
+                "novaproxy",
+                "log",
+                &mut self.text_writer,
+                &mut self.text_bytes,
+                &mut self.text_rot_backoff_until,
+            );
+        }
+
+        if self.json_bytes >= max_file_bytes {
+            Self::try_rotate_or_truncate(
+                &self.log_dir,
+                "events",
+                "jsonl",
+                &mut self.json_writer,
+                &mut self.json_bytes,
+                &mut self.json_rot_backoff_until,
+            );
+        }
+
+        let ts_str = DateTime::<Utc>::from_timestamp_millis(entry.timestamp)
+            .map(|dt| dt.format("%Y-%m-%d %H:%M:%S%.3f").to_string())
+            .unwrap_or_else(|| entry.timestamp.to_string());
+        let src_tag = entry
+            .source
+            .as_deref()
+            .or_else(|| entry.core.as_ref().map(|c| c.as_str()))
+            .unwrap_or("system");
+        let dur_suffix = entry
+            .duration_ms
+            .map(|d| format!(" ({d}ms)"))
+            .unwrap_or_default();
+        let level_label = format!("{:?}", entry.level).to_ascii_uppercase();
+        let line = format!(
+            "{ts_str} [{level_label:<5}] [{src_tag}]{dur_suffix} {}\n",
+            entry.message
+        );
+
+        // Guard against unbounded file growth when rotation is temporarily blocked by a locked handle
+        let text_blocked = self.text_bytes >= max_file_bytes.saturating_mul(2)
+            && !matches!(entry.level, LogLevel::Error);
+        if !text_blocked {
+            if let Some(ref mut w) = self.text_writer {
+                if w.write_all(line.as_bytes()).is_ok() {
+                    self.text_bytes = self.text_bytes.saturating_add(line.len() as u64);
+                    self.dirty = true;
+                }
+            }
+        }
+
+        let json_blocked = self.json_bytes >= max_file_bytes.saturating_mul(2)
+            && !matches!(entry.level, LogLevel::Error);
+        if !json_blocked {
+            if let Ok(json_line) = serde_json::to_string(entry) {
+                let bytes = format!("{json_line}\n");
+                if let Some(ref mut w) = self.json_writer {
+                    if w.write_all(bytes.as_bytes()).is_ok() {
+                        self.json_bytes = self.json_bytes.saturating_add(bytes.len() as u64);
+                        self.dirty = true;
+                    }
+                }
+            }
+        }
+
+        self.pending_since_flush += 1;
+        if self.pending_since_flush >= 64
+            || matches!(entry.level, LogLevel::Error)
+            || self.last_flush.elapsed() >= LOG_FLUSH_INTERVAL
+        {
+            self.flush_now();
+        }
+    }
+}
+
+/// Asynchronous batched size-rotating dual log writer (`novaproxy.log` + `events.jsonl`)
+#[derive(Clone)]
+pub struct PersistentLogWriter {
+    log_dir: PathBuf,
+    tx: SyncSender<LogWriterCommand>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl PersistentLogWriter {
+    pub fn open(log_dir: impl Into<PathBuf>) -> std::io::Result<Self> {
+        let dir = log_dir.into();
+        let mut sink = FileSinkState::open(dir.clone())?;
+        let (tx, rx) = mpsc::sync_channel::<LogWriterCommand>(LOG_WRITER_QUEUE_CAPACITY);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let dropped_bg = dropped.clone();
+
+        std::thread::Builder::new()
+            .name("novaproxy-log-writer".to_string())
+            .spawn(move || loop {
+                match rx.recv_timeout(LOG_FLUSH_INTERVAL) {
+                    Ok(cmd) => {
+                        let mut handle_cmd = |c: LogWriterCommand| match c {
+                            LogWriterCommand::Entry(entry) => {
+                                let dropped_now = dropped_bg.swap(0, Ordering::Relaxed);
+                                if dropped_now > 0 {
+                                    sink.write_entry(&CoreLogEntry {
+                                        seq: entry.seq,
+                                        timestamp: entry.timestamp,
+                                        core: None,
+                                        stream: LogStream::System,
+                                        level: LogLevel::Warn,
+                                        source: Some("monitor::logs".to_string()),
+                                        duration_ms: None,
+                                        message: format!(
+                                            "[log writer] dropped {dropped_now} queued log lines under burst load"
+                                        ),
+                                    });
+                                }
+                                sink.write_entry(&entry);
+                            }
+                            LogWriterCommand::Flush(ack) => {
+                                sink.flush_now();
+                                let _ = ack.try_send(());
+                            }
+                        };
+                        handle_cmd(cmd);
+
+                        // Drain queued batch without blocking
+                        for _ in 0..128 {
+                            match rx.try_recv() {
+                                Ok(next_cmd) => handle_cmd(next_cmd),
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => {
+                        sink.flush_now();
+                    }
+                    Err(RecvTimeoutError::Disconnected) => {
+                        sink.flush_now();
+                        break;
+                    }
+                }
+            })?;
+
+        Ok(Self {
+            log_dir: dir,
+            tx,
+            dropped,
+        })
+    }
+
+    pub fn log_dir(&self) -> &Path {
+        &self.log_dir
+    }
+
+    pub fn write_entry(&self, entry: &CoreLogEntry) {
+        if let Err(TrySendError::Full(_)) = self.tx.try_send(LogWriterCommand::Entry(entry.clone()))
+        {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn flush(&self) {
+        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+        if self.tx.send(LogWriterCommand::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+        }
+    }
+}
+
+fn rotate_log_archive(dir: &Path, stem: &str, ext: &str) -> bool {
+    let active = dir.join(format!("{stem}.{ext}"));
+    let max_archives = current_max_rotated_archives();
+    for idx in (1..=max_archives).rev() {
+        let src = if idx == 1 {
+            active.clone()
+        } else {
+            dir.join(format!("{stem}.{}.{ext}", idx - 1))
+        };
+        let dst = dir.join(format!("{stem}.{idx}.{ext}"));
+        if src.exists() {
+            if dst.exists() {
+                let _ = fs::remove_file(&dst);
+            }
+            if fs::rename(&src, &dst).is_err() && idx == 1 {
+                return false;
+            }
+        }
+    }
+    !active.exists()
+}
+
+pub fn compute_log_dir_bytes(log_dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(log_dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
+pub fn list_log_files(log_dir: &Path) -> Vec<LogFileInfo> {
+    let Ok(entries) = fs::read_dir(log_dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<LogFileInfo> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let modified_at = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            Some(LogFileInfo {
+                name,
+                size_bytes: meta.len(),
+                modified_at,
+            })
+        })
+        .collect();
+    files.sort_by(|a, b| b.modified_at.cmp(&a.modified_at).then(a.name.cmp(&b.name)));
+    files
+}
+
+pub fn read_log_file_tail(
+    log_dir: &Path,
+    file_name: &str,
+    tail_lines: usize,
+) -> Result<String, String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let safe_name = Path::new(file_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Invalid log file name".to_string())?;
+    let target = log_dir.join(safe_name);
+    if !target.exists() {
+        return Err(format!("Log file not found: {safe_name}"));
+    }
+    let max_lines = tail_lines.clamp(1, 2000);
+    // NP-P2-02: Backward chunked tail read (64 KiB chunks, capped at 4 MiB) to avoid loading huge log files into RAM.
+    let mut file = fs::File::open(&target).map_err(|e| e.to_string())?;
+    let file_len = file.metadata().map_err(|e| e.to_string())?.len();
+    if file_len == 0 {
+        return Ok(String::new());
+    }
+    const CHUNK_SIZE: u64 = 64 * 1024;
+    const MAX_TAIL_BYTES: usize = 4 * 1024 * 1024;
+    let mut pos = file_len;
+    let mut chunks: Vec<Vec<u8>> = Vec::new();
+    let mut total_bytes: usize = 0;
+    let mut newline_count: usize = 0;
+
+    while pos > 0 && newline_count <= max_lines && total_bytes < MAX_TAIL_BYTES {
+        let to_read = pos.min(CHUNK_SIZE) as usize;
+        pos -= to_read as u64;
+        file.seek(SeekFrom::Start(pos)).map_err(|e| e.to_string())?;
+        let mut chunk = vec![0u8; to_read];
+        file.read_exact(&mut chunk).map_err(|e| e.to_string())?;
+        newline_count += chunk.iter().filter(|&&b| b == b'\n').count();
+        total_bytes += chunk.len();
+        chunks.push(chunk);
+    }
+
+    let mut collected = Vec::with_capacity(total_bytes);
+    for chunk in chunks.into_iter().rev() {
+        collected.extend_from_slice(&chunk);
+    }
+
+    let content = String::from_utf8_lossy(&collected);
+    let lines: Vec<&str> = content.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    Ok(sanitize_log_message(&lines[start..].join("\n")))
+}

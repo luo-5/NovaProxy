@@ -1,0 +1,839 @@
+use crate::core::{CoreLifecycleState, CoreStartRequest, CoreStatusInfo};
+use crate::model::{AppSettings, CoreType, DnsSettings, ProxyNode};
+use crate::monitor::{
+    close_clash_connection, fetch_clash_connections, fetch_clash_traffic,
+    test_nodes_batch_with_dns, test_single_node_latency_with_dns_and_mihomo_name, CoreLogEntry,
+    LatencyTestMode, DEFAULT_LATENCY_TEST_URL, DEFAULT_TCP_TIMEOUT_MS, DEFAULT_URL_TIMEOUT_MS,
+};
+use std::time::Duration;
+use tauri::{AppHandle, State};
+use tauri_plugin_android_vpn::{AndroidVpnExt, AndroidVpnStatus};
+
+use super::update::{build_core_updater, resolve_updater_proxy_url};
+use super::AppState;
+
+pub(super) fn find_target_node<'a>(
+    nodes: &'a [ProxyNode],
+    settings: &AppSettings,
+    active_node_id: Option<&str>,
+) -> Option<&'a ProxyNode> {
+    let target_node_id = active_node_id.or(settings.active_node_id.as_deref());
+    match target_node_id {
+        Some(req_id) if !req_id.trim().is_empty() => {
+            let trimmed = req_id.trim();
+            nodes
+                .iter()
+                .find(|n| n.id == trimmed)
+                .or_else(|| nodes.iter().find(|n| n.name.trim() == trimmed))
+        }
+        _ => nodes.first(),
+    }
+}
+
+pub(super) async fn resolve_target_node_ips(
+    nodes: &[ProxyNode],
+    settings: &AppSettings,
+    dns: &DnsSettings,
+    active_node_id: Option<&str>,
+) -> Vec<std::net::IpAddr> {
+    if !dns.auto_adapt_node_dns || !dns.enabled {
+        return Vec::new();
+    }
+    let Some(node) = find_target_node(nodes, settings, active_node_id) else {
+        return Vec::new();
+    };
+    let host = node
+        .server
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() {
+        return Vec::new();
+    }
+    let port = if node.port > 0 { node.port } else { 443 };
+    let Ok(Ok(addrs)) = tokio::time::timeout(
+        Duration::from_millis(800),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    else {
+        return Vec::new();
+    };
+    addrs.map(|addr| addr.ip()).take(8).collect()
+}
+
+pub(crate) fn sync_sysproxy_after_start(state: &AppState, status: &CoreStatusInfo) {
+    if !matches!(status.lifecycle, CoreLifecycleState::Running) {
+        return;
+    }
+    if let Ok(settings) = state.db.get_app_settings() {
+        if settings.system_proxy {
+            let port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
+            let srv = format!("127.0.0.1:{}", port);
+            if let Err(e) = state.sysproxy_manager.set_proxy(&srv, None) {
+                tracing::warn!("Failed to apply system proxy after core start: {}", e);
+            }
+        }
+    }
+}
+
+/// Selects the safest fallback node when the previously active node was deleted/removed:
+/// 1. Same subscription (preferring compatible region -> lowest positive latency -> `sort_order`)
+/// 2. Compatible region across remaining nodes (never falling back from Overseas to ChinaMainland)
+/// 3. First available node
+pub(crate) fn pick_fallback_node<'a>(
+    nodes: &'a [ProxyNode],
+    preferred_sub_id: Option<&str>,
+    preferred_region: Option<crate::generator::dns::NodeRegion>,
+) -> Option<&'a ProxyNode> {
+    use crate::generator::dns::{detect_node_region, is_domestic_or_lan_node, NodeRegion};
+
+    if nodes.is_empty() {
+        return None;
+    }
+
+    let region_compatible = |candidate: &ProxyNode| -> bool {
+        let Some(pref) = preferred_region else {
+            return true;
+        };
+        let cand_region = detect_node_region(&candidate.server, &[]);
+        let cand_domestic = is_domestic_or_lan_node(candidate, &[]);
+        match pref {
+            NodeRegion::ChinaMainland => cand_region == NodeRegion::ChinaMainland || cand_domestic,
+            NodeRegion::Overseas | NodeRegion::Unknown => {
+                cand_region != NodeRegion::ChinaMainland && !cand_domestic
+            }
+        }
+    };
+
+    let rank_slice = |pool: Vec<&'a ProxyNode>| -> Option<&'a ProxyNode> {
+        let mut ranked = pool;
+        ranked.sort_by(|a, b| {
+            let a_exact_reg = preferred_region
+                .map(|r| detect_node_region(&a.server, &[]) == r)
+                .unwrap_or(false);
+            let b_exact_reg = preferred_region
+                .map(|r| detect_node_region(&b.server, &[]) == r)
+                .unwrap_or(false);
+            b_exact_reg
+                .cmp(&a_exact_reg)
+                .then_with(
+                    || match (a.latency.filter(|&v| v > 0), b.latency.filter(|&v| v > 0)) {
+                        (Some(la), Some(lb)) => la.cmp(&lb),
+                        (Some(_), None) => std::cmp::Ordering::Less,
+                        (None, Some(_)) => std::cmp::Ordering::Greater,
+                        (None, None) => std::cmp::Ordering::Equal,
+                    },
+                )
+                .then_with(|| a.sort_order.cmp(&b.sort_order))
+        });
+        ranked.into_iter().next()
+    };
+
+    if let Some(sub_id) = preferred_sub_id {
+        let same_sub_compat: Vec<&ProxyNode> = nodes
+            .iter()
+            .filter(|n| n.subscription_id.as_deref() == Some(sub_id) && region_compatible(n))
+            .collect();
+        if let Some(chosen) = rank_slice(same_sub_compat) {
+            return Some(chosen);
+        }
+    }
+
+    if preferred_region.is_some() {
+        // NP-P1-04: Region compatibility is a hard boundary — never fall back from Overseas to ChinaMainland.
+        let compat_any: Vec<&ProxyNode> = nodes.iter().filter(|n| region_compatible(n)).collect();
+        return rank_slice(compat_any);
+    }
+
+    rank_slice(nodes.iter().collect())
+}
+
+pub(super) fn clear_stale_active_node(state: &AppState, deleted_node_id: Option<&str>) {
+    if let Ok(mut settings) = state.db.get_app_settings() {
+        let should_clear = match (deleted_node_id, settings.active_node_id.as_deref()) {
+            (Some(target), Some(active)) => target == active,
+            (None, Some(active)) => matches!(state.db.get_node(active), Ok(None)),
+            _ => false,
+        };
+        if should_clear {
+            settings.active_node_id = None;
+            let _ = state.db.save_app_settings(&settings);
+        }
+    }
+}
+
+/// Keeps SQLite `active_node_id` in sync with a smart fallback node when `active_node_id`
+/// was previously unset or stale (never blindly defaulting to `sort_order=0` domestic node
+/// when overseas subscription nodes exist).
+fn ensure_active_node_persisted_when_unset(state: &AppState) {
+    if let (Ok(mut settings), Ok(nodes)) = (state.db.get_app_settings(), state.db.list_nodes()) {
+        let valid_active = settings
+            .active_node_id
+            .as_deref()
+            .is_some_and(|id| nodes.iter().any(|n| n.id == id));
+        if !valid_active {
+            if let Some(chosen) = pick_fallback_node(&nodes, None, None) {
+                settings.active_node_id = Some(chosen.id.clone());
+                let _ = state.db.save_app_settings(&settings);
+            }
+        }
+    }
+}
+
+pub(super) fn rollback_proxies_on_failure(app: &AppHandle, state: &AppState) {
+    stop_android_vpn_if_active(app);
+    if state.sysproxy_manager.is_active() {
+        if let Err(e) = state.sysproxy_manager.restore_original() {
+            tracing::warn!("Failed to restore system proxy on failure rollback: {}", e);
+        }
+    }
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn extract_dns_ip_from_entry(entry: &str, allow_ipv6: bool) -> Option<String> {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if let Ok(parsed) = url::Url::parse(trimmed) {
+        parsed.host_str()?.trim_matches(['[', ']']).to_string()
+    } else if let Some(stripped) = trimmed.strip_prefix('[') {
+        stripped.split(']').next()?.to_string()
+    } else if trimmed.parse::<std::net::IpAddr>().is_ok() {
+        trimmed.to_string()
+    } else if let Some((host, port)) = trimmed.rsplit_once(':') {
+        if port.chars().all(|c| c.is_ascii_digit()) && !host.contains(':') {
+            host.to_string()
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        trimmed.to_string()
+    };
+
+    let ip = candidate.parse::<std::net::IpAddr>().ok()?;
+    if !allow_ipv6 && ip.is_ipv6() {
+        return None;
+    }
+    Some(ip.to_string())
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(super) fn select_android_vpn_dns(
+    active_remote: Option<&[String]>,
+    dns: Option<&DnsSettings>,
+    allow_ipv6: bool,
+) -> String {
+    let pick_ip = |list: &[String]| -> Option<String> {
+        list.iter()
+            .find_map(|entry| extract_dns_ip_from_entry(entry, allow_ipv6))
+    };
+
+    let remote_is_domestic = active_remote
+        .and_then(|list| list.first())
+        .or_else(|| dns.and_then(|d| d.remote_dns.first()))
+        .map(|entry| crate::generator::dns::is_domestic_dns_entry(entry))
+        .unwrap_or(false);
+
+    if let Some(ip) = active_remote.and_then(pick_ip) {
+        return ip;
+    }
+
+    if remote_is_domestic {
+        if let Some(ip) = dns.and_then(|d| pick_ip(&d.domestic_dns)) {
+            return ip;
+        }
+        return "223.5.5.5".to_string();
+    }
+
+    if let Some(ip) = dns.and_then(|d| pick_ip(&d.remote_dns)) {
+        return ip;
+    }
+    "1.1.1.1".to_string()
+}
+
+pub(crate) fn sync_android_vpn_after_start(
+    app: &AppHandle,
+    state: &AppState,
+    status: &CoreStatusInfo,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        if !matches!(status.lifecycle, CoreLifecycleState::Running) {
+            return Ok(());
+        }
+        let settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
+        let vpn = app.android_vpn();
+        // NP-P1-03: Respect Android Direct / local-port-only mode (`tun_mode == false`).
+        if !settings.tun_mode {
+            let _ = vpn.stop_vpn();
+            return Ok(());
+        }
+        if !vpn.prepare_vpn()? {
+            return Err("Android VPN permission was denied by user".to_string());
+        }
+        let dns = state.db.get_dns_settings().ok();
+        let active_remote = state.core_manager.active_effective_remote_dns();
+        let effective_ipv6 = state.core_manager.active_effective_ipv6();
+        let dns_server = Some(select_android_vpn_dns(
+            active_remote.as_deref(),
+            dns.as_ref(),
+            effective_ipv6,
+        ));
+        let port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
+        let log_file = Some(
+            state
+                .app_data_dir
+                .join("logs")
+                .join("hev-socks5-tunnel.log")
+                .to_string_lossy()
+                .to_string(),
+        );
+        let effective_log_level = settings.effective_log_level().as_str().to_string();
+        vpn.start_vpn(tauri_plugin_android_vpn::StartVpnOptions {
+            mixed_port: port,
+            ipv6: effective_ipv6,
+            mtu: 8500,
+            dns_server,
+            log_file,
+            log_level: Some(effective_log_level),
+        })?;
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = (app, state, status);
+    Ok(())
+}
+
+pub(super) fn stop_android_vpn_if_active(app: &AppHandle) {
+    #[cfg(target_os = "android")]
+    if let Err(err) = app.android_vpn().stop_vpn() {
+        tracing::warn!("Failed to stop Android VpnService: {}", err);
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = app;
+}
+
+/// On desktop platforms (Windows/Linux/macOS), if a lean install lacks an optional secondary core
+/// (`xray` or `mihomo`) required by the selected node/protocol, automatically downloads and
+/// SHA-256 verifies it on demand before launching the core.
+/// Android is strictly W^X (nativeLibraryDir only) so this is a no-op there.
+async fn ensure_required_cores_installed(
+    state: &AppState,
+    req: &CoreStartRequest,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = (state, req);
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut needed: Vec<CoreType> = Vec::with_capacity(2);
+        if let Some(primary) = req.core_type {
+            needed.push(primary);
+        }
+        if let Some(upstream) = req.upstream_core_type {
+            if !needed.contains(&upstream) {
+                needed.push(upstream);
+            }
+        }
+
+        for core in needed {
+            if state.core_manager.binary_path(core).exists() {
+                continue;
+            }
+            tracing::info!(
+                "Optional core '{}' not installed locally; downloading on demand with SHA-256 verification...",
+                core
+            );
+            let updater = build_core_updater(state);
+            let proxy_url = resolve_updater_proxy_url(state, None);
+            updater
+                .update_core(core, proxy_url.as_deref(), None)
+                .await
+                .map_err(|e| {
+                    format!(
+                        "Required core '{}' is not installed and automatic download failed: {}. You can install it manually in Settings -> Core Updates.",
+                        core, e
+                    )
+                })?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn plan_core_request_with_auto_download(
+    state: &AppState,
+    explicit_core: Option<CoreType>,
+    mixed_port: Option<u16>,
+    allow_lan: Option<bool>,
+    auto_port_fallback: Option<bool>,
+    active_node_id: Option<&str>,
+) -> Result<CoreStartRequest, String> {
+    let app_settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
+    let nodes = state.db.list_nodes().map_err(|e| e.to_string())?;
+    let groups = state.db.list_groups().map_err(|e| e.to_string())?;
+    let dns = state.db.get_dns_settings().map_err(|e| e.to_string())?;
+    let mut routing = state.db.get_routing_settings().map_err(|e| e.to_string())?;
+    routing.mode = app_settings.routing_mode;
+    let resolved_ips = resolve_target_node_ips(&nodes, &app_settings, &dns, active_node_id).await;
+
+    match state.core_manager.plan_start_request_with_resolved_ips(
+        explicit_core,
+        mixed_port,
+        allow_lan,
+        auto_port_fallback,
+        &nodes,
+        &groups,
+        &app_settings,
+        &dns,
+        &routing,
+        active_node_id,
+        &resolved_ips,
+    ) {
+        Ok(req) => Ok(req),
+        #[cfg(not(target_os = "android"))]
+        Err(crate::core::ManagerError::Capability(
+            crate::core::CapabilityError::NoAvailableCore { supported, .. },
+        )) if !supported.is_empty() => {
+            let needed = supported[0];
+            tracing::info!(
+                "Active node requires optional core '{}'; downloading on demand with SHA-256 check...",
+                needed
+            );
+            let updater = build_core_updater(state);
+            let proxy_url = resolve_updater_proxy_url(state, None);
+            updater
+                .update_core(needed, proxy_url.as_deref(), None)
+                .await
+                .map_err(|e| {
+                    format!(
+                        "Selected node requires '{}' which is not installed and automatic download failed: {}",
+                        needed, e
+                    )
+                })?;
+            state
+                .core_manager
+                .plan_start_request_with_resolved_ips(
+                    explicit_core,
+                    mixed_port,
+                    allow_lan,
+                    auto_port_fallback,
+                    &nodes,
+                    &groups,
+                    &app_settings,
+                    &dns,
+                    &routing,
+                    active_node_id,
+                    &resolved_ips,
+                )
+                .map_err(|e| e.to_string())
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[tauri::command]
+pub async fn core_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: Option<CoreStartRequest>,
+) -> Result<CoreStatusInfo, String> {
+    let mut req = request.unwrap_or_default();
+    let auto_planned = req.config_json.is_none();
+    if auto_planned {
+        req = plan_core_request_with_auto_download(
+            &state,
+            req.core_type,
+            req.mixed_port,
+            req.allow_lan,
+            req.auto_port_fallback,
+            None,
+        )
+        .await?;
+    }
+    ensure_required_cores_installed(&state, &req).await?;
+    let status = match state.core_manager.start(req).await {
+        Ok(s) => s,
+        Err(e) => {
+            rollback_proxies_on_failure(&app, &state);
+            return Err(e.to_string());
+        }
+    };
+    if auto_planned {
+        ensure_active_node_persisted_when_unset(&state);
+    }
+    sync_sysproxy_after_start(&state, &status);
+    if let Err(err) = sync_android_vpn_after_start(&app, &state, &status) {
+        let _ = state.core_manager.stop().await;
+        rollback_proxies_on_failure(&app, &state);
+        return Err(err);
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn core_stop(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<CoreStatusInfo, String> {
+    // NP-P1-03: Stop core FIRST, then tear down Android VPN & desktop sysproxy so a failed core
+    // stop never leaves traffic blackholed without an active VPN tunnel.
+    let status = state.core_manager.stop().await.map_err(|e| e.to_string())?;
+    stop_android_vpn_if_active(&app);
+    if state.sysproxy_manager.is_active() {
+        if let Err(e) = state.sysproxy_manager.restore_original() {
+            tracing::warn!(
+                "Failed to restore original system proxy on core stop: {}",
+                e
+            );
+        }
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn core_restart(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: Option<CoreStartRequest>,
+) -> Result<CoreStatusInfo, String> {
+    stop_android_vpn_if_active(&app);
+    let mut req = request.unwrap_or_default();
+    let auto_planned = req.config_json.is_none();
+    if auto_planned {
+        req = plan_core_request_with_auto_download(
+            &state,
+            req.core_type,
+            req.mixed_port,
+            req.allow_lan,
+            req.auto_port_fallback,
+            None,
+        )
+        .await?;
+    }
+    ensure_required_cores_installed(&state, &req).await?;
+    let status = match state.core_manager.restart(req).await {
+        Ok(s) => s,
+        Err(e) => {
+            rollback_proxies_on_failure(&app, &state);
+            return Err(e.to_string());
+        }
+    };
+    if auto_planned {
+        ensure_active_node_persisted_when_unset(&state);
+    }
+    sync_sysproxy_after_start(&state, &status);
+    if let Err(err) = sync_android_vpn_after_start(&app, &state, &status) {
+        let _ = state.core_manager.stop().await;
+        rollback_proxies_on_failure(&app, &state);
+        return Err(err);
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn core_status(state: State<'_, AppState>) -> Result<CoreStatusInfo, String> {
+    Ok(state.core_manager.status())
+}
+
+#[tauri::command]
+pub fn core_logs(
+    state: State<'_, AppState>,
+    since_seq: Option<u64>,
+    limit: Option<usize>,
+) -> Result<Vec<CoreLogEntry>, String> {
+    Ok(state.core_manager.logs(since_seq, limit))
+}
+
+#[tauri::command]
+pub fn core_clear_logs(state: State<'_, AppState>) -> Result<(), String> {
+    state.core_manager.clear_logs();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn test_node_latency(
+    state: State<'_, AppState>,
+    id: String,
+    mode: Option<LatencyTestMode>,
+    test_url: Option<String>,
+) -> Result<Option<i64>, String> {
+    let node = state
+        .db
+        .get_node(&id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Node not found: {id}"))?;
+    let settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
+    let dns_settings = state.db.get_dns_settings().ok();
+    let eff_mode = mode.unwrap_or(LatencyTestMode::Tcp);
+    let url = test_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_LATENCY_TEST_URL);
+    if eff_mode == LatencyTestMode::Url {
+        crate::parser::validate_public_http_url(url, false)?;
+    }
+    let timeout = match eff_mode {
+        LatencyTestMode::Tcp => Duration::from_millis(DEFAULT_TCP_TIMEOUT_MS),
+        LatencyTestMode::Url => Duration::from_millis(DEFAULT_URL_TIMEOUT_MS),
+    };
+
+    let mihomo_proxy_name = if state.core_manager.status().active_core == Some(CoreType::Mihomo) {
+        state.db.list_nodes().ok().and_then(|all| {
+            crate::generator::mihomo::resolve_mihomo_proxy_names(&all).remove(&node.id)
+        })
+    } else {
+        None
+    };
+
+    let res = test_single_node_latency_with_dns_and_mihomo_name(
+        &state.core_manager,
+        &node,
+        &settings,
+        dns_settings.as_ref(),
+        eff_mode,
+        url,
+        timeout,
+        mihomo_proxy_name.as_deref(),
+    )
+    .await;
+    let (lat, err) = match res {
+        Ok(ms) => (Some(ms), None),
+        Err(e) => (None, Some(e)),
+    };
+    state
+        .core_manager
+        .telemetry()
+        .record_latency_probe(node.protocol, lat, err.as_deref());
+    let test_type = if eff_mode == LatencyTestMode::Url {
+        "url"
+    } else {
+        "tcp"
+    };
+    state
+        .db
+        .record_latency(&id, lat, test_type, err.as_deref())
+        .map_err(|e| e.to_string())?;
+    Ok(lat)
+}
+
+#[tauri::command]
+pub async fn test_all_nodes_latency(
+    state: State<'_, AppState>,
+    mode: Option<LatencyTestMode>,
+    test_url: Option<String>,
+) -> Result<Vec<(String, Option<i64>)>, String> {
+    let nodes = state.db.list_nodes().map_err(|e| e.to_string())?;
+    let settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
+    let dns_settings = state.db.get_dns_settings().ok();
+    let eff_mode = mode.unwrap_or(LatencyTestMode::Tcp);
+    let url = test_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_LATENCY_TEST_URL);
+    if eff_mode == LatencyTestMode::Url {
+        crate::parser::validate_public_http_url(url, false)?;
+    }
+    let timeout = match eff_mode {
+        LatencyTestMode::Tcp => Duration::from_millis(DEFAULT_TCP_TIMEOUT_MS),
+        LatencyTestMode::Url => Duration::from_millis(DEFAULT_URL_TIMEOUT_MS),
+    };
+
+    Ok(test_nodes_batch_with_dns(
+        &state.db,
+        &state.core_manager,
+        nodes,
+        &settings,
+        dns_settings.as_ref(),
+        eff_mode,
+        url,
+        timeout,
+    )
+    .await)
+}
+
+#[tauri::command]
+pub async fn select_active_node(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    let settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
+    let status = state.core_manager.status();
+
+    // If core is running, plan/switch/restart BEFORE persisting active_node_id so a failed
+    // switch never corrupts DB state; also use on-demand core download for Lite builds (D-14).
+    if matches!(status.lifecycle, CoreLifecycleState::Running) {
+        let nodes = state.db.list_nodes().map_err(|e| e.to_string())?;
+        let planned = plan_core_request_with_auto_download(
+            &state,
+            None,
+            status.requested_port,
+            Some(settings.allow_lan),
+            Some(settings.auto_port_fallback),
+            Some(&id),
+        )
+        .await?;
+        ensure_required_cores_installed(&state, &planned).await?;
+
+        let dns_changed =
+            state.core_manager.active_effective_remote_dns() != planned.effective_remote_dns;
+        let ipv6_changed =
+            state.core_manager.active_effective_ipv6() != planned.effective_ipv6.unwrap_or(true);
+        let tun_ips_changed =
+            state.core_manager.active_tun_excluded_ips() != planned.tun_excluded_ips;
+        let topology_matches = !state.core_manager.is_config_dirty()
+            && !dns_changed
+            && !ipv6_changed
+            && !tun_ips_changed
+            && status.active_core == planned.core_type
+            && status.upstream_core == planned.upstream_core_type
+            && planned.upstream_core_type.is_none()
+            && status.actual_clash_api_port.is_some();
+
+        if topology_matches {
+            if let (Some(active_core), Some(clash_port), Some(node)) = (
+                status.active_core,
+                status.actual_clash_api_port,
+                nodes.iter().find(|n| n.id == id),
+            ) {
+                let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names(&nodes);
+                let mut candidate_storage: Vec<String> = Vec::with_capacity(3);
+                if matches!(active_core, CoreType::Mihomo) {
+                    if let Some(mname) = mihomo_names.get(&node.id) {
+                        candidate_storage.push(mname.clone());
+                    }
+                }
+                candidate_storage.push(node.id.clone());
+                candidate_storage.push(node.name.clone());
+                let candidate_refs: Vec<&str> =
+                    candidate_storage.iter().map(String::as_str).collect();
+
+                let runtime_secret = state.core_manager.active_clash_api_secret();
+                let runtime_mode = state
+                    .core_manager
+                    .active_routing_mode()
+                    .unwrap_or(settings.routing_mode);
+                let hot_res = crate::core::try_hot_switch_for_core(
+                    active_core,
+                    runtime_mode,
+                    clash_port,
+                    runtime_secret.as_deref(),
+                    &candidate_refs,
+                )
+                .await;
+
+                if hot_res.is_ok() {
+                    // NP-P1-04: Reload latest settings before saving active_node_id so concurrent edits aren't clobbered.
+                    let mut latest = state.db.get_app_settings().map_err(|e| e.to_string())?;
+                    latest.active_node_id = Some(id.clone());
+                    state
+                        .db
+                        .save_app_settings(&latest)
+                        .map_err(|e| e.to_string())?;
+                    state
+                        .core_manager
+                        .record_hot_switch(active_core, &id, planned);
+                    tracing::info!(
+                        "Successfully hot-switched active proxy node to {} ({:?}/{:?})",
+                        node.name,
+                        active_core,
+                        runtime_mode
+                    );
+                    return Ok(());
+                }
+                tracing::debug!(
+                    "Hot-switch not supported or failed ({:?}), falling back to core restart",
+                    hot_res
+                );
+            }
+        }
+
+        let new_status = match state.core_manager.restart(planned).await {
+            Ok(s) => s,
+            Err(e) => {
+                rollback_proxies_on_failure(&app, &state);
+                return Err(e.to_string());
+            }
+        };
+        // NP-P1-04: Sync OS proxy & Android VPN regardless of DB write outcome, and reload latest settings first.
+        sync_sysproxy_after_start(&state, &new_status);
+        if let Err(err) = sync_android_vpn_after_start(&app, &state, &new_status) {
+            let _ = state.core_manager.stop().await;
+            rollback_proxies_on_failure(&app, &state);
+            return Err(err);
+        }
+        let mut latest = state.db.get_app_settings().map_err(|e| e.to_string())?;
+        latest.active_node_id = Some(id.clone());
+        state
+            .db
+            .save_app_settings(&latest)
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
+    let mut latest = state.db.get_app_settings().map_err(|e| e.to_string())?;
+    latest.active_node_id = Some(id);
+    state
+        .db
+        .save_app_settings(&latest)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn resolve_running_clash_api(state: &AppState) -> Option<(u16, Option<String>)> {
+    let status = state.core_manager.status();
+    if !matches!(status.lifecycle, CoreLifecycleState::Running) {
+        return None;
+    }
+    let port = status.actual_clash_api_port?;
+    let secret = state.core_manager.active_clash_api_secret();
+    Some((port, secret))
+}
+
+#[tauri::command]
+pub async fn get_core_traffic(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let Some((port, secret)) = resolve_running_clash_api(&state) else {
+        return Ok(serde_json::json!({ "up": 0, "down": 0 }));
+    };
+    let snap = fetch_clash_traffic(port, secret.as_deref()).await;
+    serde_json::to_value(snap).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_core_connections(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let Some((port, secret)) = resolve_running_clash_api(&state) else {
+        return Ok(serde_json::json!({
+            "downloadTotal": 0,
+            "uploadTotal": 0,
+            "connections": []
+        }));
+    };
+    Ok(fetch_clash_connections(port, secret.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn close_core_connection(
+    state: State<'_, AppState>,
+    id: Option<String>,
+) -> Result<(), String> {
+    let Some((port, secret)) = resolve_running_clash_api(&state) else {
+        return Ok(());
+    };
+    close_clash_connection(port, secret.as_deref(), id.as_deref()).await
+}
+
+#[tauri::command]
+pub fn prepare_android_vpn(app: AppHandle) -> Result<bool, String> {
+    app.android_vpn().prepare_vpn()
+}
+
+#[tauri::command]
+pub fn get_android_vpn_status(app: AppHandle) -> Result<AndroidVpnStatus, String> {
+    app.android_vpn().get_vpn_status()
+}

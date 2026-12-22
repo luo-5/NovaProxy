@@ -1,0 +1,64 @@
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension};
+
+use super::StorageResult;
+
+const MIGRATION_001: &str = include_str!("../migrations/001_initial.sql");
+const MIGRATION_002: &str = include_str!("../migrations/002_routing.sql");
+
+struct Migration {
+    version: i32,
+    name: &'static str,
+    sql: &'static str,
+}
+
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "001_initial",
+        sql: MIGRATION_001,
+    },
+    Migration {
+        version: 2,
+        name: "002_routing",
+        sql: MIGRATION_002,
+    },
+];
+
+pub(super) fn run_migrations(conn: &mut Connection) -> StorageResult<()> {
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY NOT NULL,
+            name TEXT NOT NULL,
+            applied_at INTEGER NOT NULL
+        )",
+        [],
+    )?;
+
+    for migration in MIGRATIONS {
+        let applied: Option<i32> = conn
+            .query_row(
+                "SELECT version FROM schema_migrations WHERE version = ?1",
+                params![migration.version],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        if applied.is_none() {
+            let tx = conn.transaction()?;
+            tx.execute_batch(migration.sql)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                params![migration.version, migration.name, Utc::now().timestamp()],
+            )?;
+            tx.commit()?;
+        }
+    }
+
+    // Composite covering index accelerates ordered node listing on large subscriptions
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_nodes_sort_created ON nodes(sort_order ASC, created_at ASC);",
+    )?;
+
+    Ok(())
+}

@@ -1,0 +1,296 @@
+use super::*;
+use crate::model::{
+    AppSettings, CoreType, GroupType, NodeGroup, ProtocolConfig, ProtocolType, ProxyNode,
+    RoutingMode, RuleAction, RuleItem, RuleType, ShadowsocksConfig, Subscription, TlsConfig,
+    TransportConfig, VlessConfig,
+};
+use std::collections::BTreeMap;
+
+fn sample_node(id: &str, sub_id: Option<&str>) -> ProxyNode {
+    ProxyNode {
+        id: id.to_string(),
+        name: format!("Test Node {}", id),
+        server: "example.invalid".to_string(),
+        port: 443,
+        protocol: ProtocolType::Vless,
+        tls: Some(TlsConfig {
+            enabled: true,
+            server_name: Some("example.invalid".to_string()),
+            insecure: false,
+            alpn: vec!["h2".to_string()],
+            fingerprint: Some("chrome".to_string()),
+            reality: None,
+            ech_config: None,
+            fragment: None,
+        }),
+        transport: Some(TransportConfig::Ws {
+            path: "/ws".to_string(),
+            host: Some("example.invalid".to_string()),
+            headers: BTreeMap::new(),
+            max_early_data: None,
+            early_data_header_name: None,
+        }),
+        settings: ProtocolConfig::Vless(VlessConfig {
+            uuid: "00000000-0000-0000-0000-000000000000".to_string(),
+            flow: None,
+            encryption: "none".to_string(),
+            packet_encoding: Some("xudp".to_string()),
+        }),
+        subscription_id: sub_id.map(ToString::to_string),
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 1,
+        multiplex: None,
+        ipv4_only_egress: None,
+    }
+}
+
+#[test]
+fn test_migrations_and_settings_crud() {
+    let db = Database::open_in_memory().expect("open in-memory db");
+    assert_eq!(db.applied_migrations().unwrap(), vec![1, 2]);
+
+    let default_settings = db.get_app_settings().unwrap();
+    assert_eq!(default_settings.mixed_port, 7890);
+    assert_eq!(default_settings.routing_mode, RoutingMode::Rule);
+
+    let mut updated = default_settings.clone();
+    updated.mixed_port = 10808;
+    updated.preferred_core = Some(CoreType::SingBox);
+    updated.routing_mode = RoutingMode::Global;
+    db.save_app_settings(&updated).unwrap();
+
+    let loaded = db.get_app_settings().unwrap();
+    assert_eq!(loaded.mixed_port, 10808);
+    assert_eq!(loaded.preferred_core, Some(CoreType::SingBox));
+    assert_eq!(loaded.routing_mode, RoutingMode::Global);
+
+    // Test Routing Rules CRUD
+    let rule1 = RuleItem {
+        id: "r1".to_string(),
+        enabled: true,
+        rule_type: RuleType::DomainSuffix,
+        pattern: "google.com".to_string(),
+        action: RuleAction::Proxy,
+        description: Some("Google Proxy".to_string()),
+        sort_order: 0,
+    };
+    let rule2 = RuleItem {
+        id: "r2".to_string(),
+        enabled: true,
+        rule_type: RuleType::IpCidr,
+        pattern: "192.168.1.0/24".to_string(),
+        action: RuleAction::Direct,
+        description: None,
+        sort_order: 1,
+    };
+    db.upsert_routing_rule(&rule1).unwrap();
+    db.upsert_routing_rule(&rule2).unwrap();
+
+    let rules = db.list_routing_rules().unwrap();
+    assert_eq!(rules.len(), 2);
+    assert_eq!(rules[0].pattern, "google.com");
+    assert_eq!(rules[1].action, RuleAction::Direct);
+
+    db.reorder_routing_rules(&["r2".to_string(), "r1".to_string()])
+        .unwrap();
+    let reordered = db.list_routing_rules().unwrap();
+    assert_eq!(reordered[0].id, "r2");
+    assert_eq!(reordered[1].id, "r1");
+
+    assert!(db.delete_routing_rule("r1").unwrap());
+    assert_eq!(db.list_routing_rules().unwrap().len(), 1);
+
+    // Test Routing Settings & DNS Settings
+    let mut r_settings = db.get_routing_settings().unwrap();
+    assert!(r_settings.cn_direct);
+    r_settings.cn_direct = false;
+    db.save_routing_settings(&r_settings).unwrap();
+    let loaded_r = db.get_routing_settings().unwrap();
+    assert!(!loaded_r.cn_direct);
+    assert_eq!(loaded_r.custom_rules.len(), 1);
+
+    let mut dns_settings = db.get_dns_settings().unwrap();
+    assert!(dns_settings.fake_ip);
+    dns_settings.fake_ip = false;
+    db.save_dns_settings(&dns_settings).unwrap();
+    let loaded_dns = db.get_dns_settings().unwrap();
+    assert!(!loaded_dns.fake_ip);
+}
+
+#[test]
+fn test_subscriptions_nodes_groups_and_latency_cascade() {
+    let db = Database::open_in_memory().expect("open in-memory db");
+
+    let sub = Subscription {
+        id: "sub-1".to_string(),
+        name: "Test Sub".to_string(),
+        url: "https://example.invalid/sub".to_string(),
+        enabled: true,
+        user_agent: Some("clash.meta".to_string()),
+        update_interval_mins: Some(60),
+        use_proxy: false,
+        updated_at: Some(1700000000),
+        upload: Some(1024),
+        download: Some(2048),
+        total: Some(1048576),
+        expire: Some(1800000000),
+        home_url: None,
+        sort_order: 0,
+    };
+    db.upsert_subscription(&sub).unwrap();
+    assert_eq!(db.list_subscriptions().unwrap().len(), 1);
+
+    let node1 = sample_node("node-1", Some("sub-1"));
+    let mut node2 = sample_node("node-2", None);
+    node2.protocol = ProtocolType::Shadowsocks;
+    node2.settings = ProtocolConfig::Shadowsocks(ShadowsocksConfig {
+        method: "2022-blake3-aes-128-gcm".to_string(),
+        password: "dummy-password-not-real".to_string(),
+        plugin: None,
+        plugin_opts: None,
+        uot: Some(true),
+    });
+
+    db.upsert_node(&node1).unwrap();
+    db.upsert_node(&node2).unwrap();
+
+    assert_eq!(db.list_nodes().unwrap().len(), 2);
+    assert_eq!(db.list_nodes_by_subscription("sub-1").unwrap().len(), 1);
+
+    let group = NodeGroup {
+        id: "group-1".to_string(),
+        name: "Auto Best".to_string(),
+        group_type: GroupType::UrlTest,
+        node_ids: vec!["node-1".to_string(), "node-2".to_string()],
+        test_url: Some("https://www.gstatic.com/generate_204".to_string()),
+        interval_secs: Some(300),
+        sort_order: 0,
+    };
+    db.upsert_group(&group).unwrap();
+    let loaded_group = db.get_group("group-1").unwrap().unwrap();
+    assert_eq!(loaded_group.group_type, GroupType::UrlTest);
+    assert_eq!(loaded_group.node_ids.len(), 2);
+
+    // Record latency measurements
+    db.record_latency("node-1", Some(45), "tcp", None).unwrap();
+    db.record_latency("node-1", Some(38), "url", None).unwrap();
+
+    let updated_node1 = db.get_node("node-1").unwrap().unwrap();
+    assert_eq!(updated_node1.latency, Some(38));
+
+    let history = db.get_latency_history("node-1", 10).unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].latency_ms, Some(38));
+    assert_eq!(history[1].latency_ms, Some(45));
+
+    // Deleting subscription should cascade-delete node-1 and its latency history
+    assert!(db.delete_subscription("sub-1").unwrap());
+    assert!(db.get_node("node-1").unwrap().is_none());
+    assert!(db.get_latency_history("node-1", 10).unwrap().is_empty());
+    assert!(db.get_node("node-2").unwrap().is_some());
+}
+
+#[test]
+fn test_sync_groups_remaps_dedup_ids_and_cleans_stale_subscription_groups() {
+    let db = Database::open_in_memory().unwrap();
+    let sub = Subscription {
+        id: "sub-grp".to_string(),
+        name: "Group Sub".to_string(),
+        url: "https://example.invalid/sub-grp".to_string(),
+        enabled: true,
+        user_agent: None,
+        update_interval_mins: None,
+        use_proxy: false,
+        updated_at: None,
+        upload: None,
+        download: None,
+        total: None,
+        expire: None,
+        home_url: None,
+        sort_order: 0,
+    };
+    db.upsert_subscription(&sub).unwrap();
+
+    let existing = sample_node("db-id-1", Some("sub-grp"));
+    db.sync_subscription_nodes("sub-grp", vec![existing.clone()])
+        .unwrap();
+
+    let mut reparsed = sample_node("fresh-parser-id", Some("sub-grp"));
+    reparsed.name = "Fresh Name".to_string();
+    let saved = db
+        .sync_subscription_nodes("sub-grp", vec![reparsed.clone()])
+        .unwrap();
+    assert_eq!(saved[0].id, "db-id-1");
+
+    let stale = NodeGroup {
+        id: "sub:sub-grp:old-grp".to_string(),
+        name: "Old Stale Group".to_string(),
+        group_type: GroupType::Selector,
+        node_ids: vec!["db-id-1".to_string()],
+        test_url: None,
+        interval_secs: None,
+        sort_order: 0,
+    };
+    db.upsert_group(&stale).unwrap();
+
+    let incoming_groups = vec![
+        NodeGroup {
+            id: "auto-grp".to_string(),
+            name: "Auto Best".to_string(),
+            group_type: GroupType::UrlTest,
+            node_ids: vec!["fresh-parser-id".to_string()],
+            test_url: Some("https://www.gstatic.com/generate_204".to_string()),
+            interval_secs: Some(300),
+            sort_order: 0,
+        },
+        NodeGroup {
+            id: "empty-grp".to_string(),
+            name: "Empty".to_string(),
+            group_type: GroupType::Fallback,
+            node_ids: vec!["non-existent".to_string()],
+            test_url: None,
+            interval_secs: None,
+            sort_order: 1,
+        },
+    ];
+
+    let synced = db
+        .sync_groups(Some("sub-grp"), &[reparsed], &saved, incoming_groups)
+        .unwrap();
+    assert_eq!(synced.len(), 1);
+    assert_eq!(synced[0].id, "sub:sub-grp:auto-grp");
+    assert_eq!(synced[0].node_ids, vec!["db-id-1".to_string()]);
+    assert!(db.get_group("sub:sub-grp:old-grp").unwrap().is_none());
+
+    assert!(db.delete_subscription("sub-grp").unwrap());
+    assert!(db.get_group("sub:sub-grp:auto-grp").unwrap().is_none());
+}
+
+#[test]
+fn test_app_settings_partial_json_and_list_nodes_skips_corrupt_rows() {
+    let db = Database::open_in_memory().unwrap();
+    // Partial legacy AppSettings JSON missing newer/base fields should deserialize cleanly
+    let partial: AppSettings = serde_json::from_str(r#"{"mixed_port":17890}"#).unwrap();
+    assert_eq!(partial.mixed_port, 17890);
+    assert_eq!(partial.clash_api_port, 9090);
+    assert_eq!(partial.system_proxy, !cfg!(target_os = "android"));
+
+    // Insert 1 good node + 1 corrupted node JSON row directly; list_nodes must still succeed
+    let good = sample_node("good-1", None);
+    db.upsert_node(&good).unwrap();
+    {
+        let conn = db.conn.lock();
+        conn.execute(
+            "INSERT INTO nodes (id, subscription_id, name, protocol, server, port, fingerprint, node_json, sort_order)
+             VALUES ('bad-1', NULL, 'Bad', 'vless', '2.2.2.2', 443, 'fp-bad', '{not-valid-json', 1)",
+            [],
+        )
+        .unwrap();
+    }
+    let listed = db.list_nodes().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, "good-1");
+}

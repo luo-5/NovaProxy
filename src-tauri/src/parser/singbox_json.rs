@@ -676,50 +676,22 @@ fn parse_singbox_proxy_groups(outbounds: &[Value], nodes: &[ProxyNode]) -> Vec<N
         });
     }
 
-    let raw_by_name: std::collections::HashMap<&str, &RawGroup> =
-        raw_groups.iter().map(|g| (g.name.as_str(), g)).collect();
-
-    fn collect_node_ids(
-        group_name: &str,
-        raw_by_name: &std::collections::HashMap<&str, &RawGroup>,
-        name_to_id: &std::collections::HashMap<&str, &str>,
-        visiting: &mut std::collections::HashSet<String>,
-        out: &mut Vec<String>,
-        seen_ids: &mut std::collections::HashSet<String>,
-    ) {
-        if !visiting.insert(group_name.to_string()) {
-            return;
-        }
-        if let Some(rg) = raw_by_name.get(group_name) {
-            for member in &rg.members {
-                let upper = member.trim().to_ascii_uppercase();
-                if matches!(
-                    upper.as_str(),
-                    "DIRECT" | "REJECT" | "BLOCK" | "DNS" | "PASS"
-                ) {
-                    continue;
-                }
-                if let Some(&id) = name_to_id.get(member.as_str()) {
-                    if seen_ids.insert(id.to_string()) {
-                        out.push(id.to_string());
-                    }
-                } else if raw_by_name.contains_key(member.as_str()) {
-                    collect_node_ids(member, raw_by_name, name_to_id, visiting, out, seen_ids);
-                }
-            }
-        }
-        visiting.remove(group_name);
-    }
+    let members_by_group: std::collections::HashMap<&str, &[String]> = raw_groups
+        .iter()
+        .map(|g| (g.name.as_str(), g.members.as_slice()))
+        .collect();
+    const IGNORED_TAGS: &[&str] = &["DIRECT", "REJECT", "BLOCK", "DNS", "PASS"];
 
     let mut result = Vec::new();
     for (idx, rg) in raw_groups.iter().enumerate() {
         let mut node_ids = Vec::new();
         let mut seen_ids = std::collections::HashSet::new();
         let mut visiting = std::collections::HashSet::new();
-        collect_node_ids(
+        crate::parser::uri_common::collect_group_node_ids(
             &rg.name,
-            &raw_by_name,
+            &members_by_group,
             &name_to_id,
+            IGNORED_TAGS,
             &mut visiting,
             &mut node_ids,
             &mut seen_ids,

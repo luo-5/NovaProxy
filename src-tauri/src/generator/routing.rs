@@ -62,41 +62,20 @@ pub fn normalize_ruleset_mirror_base(raw: Option<&str>) -> Option<String> {
     Some(parsed.as_str().trim_end_matches('/').to_string())
 }
 
-fn resolve_rule_mode_final_singbox(routing: &RoutingSettings, proxy_tag: &str) -> String {
+fn resolve_rule_mode_final(
+    routing: &RoutingSettings,
+    proxy_tag: &str,
+    direct_label: &str,
+    block_label: &str,
+) -> String {
     match routing
         .default_outbound
         .trim()
         .to_ascii_lowercase()
         .as_str()
     {
-        "direct" => "direct".to_string(),
-        "block" | "reject" => "block".to_string(),
-        _ => proxy_tag.to_string(),
-    }
-}
-
-fn resolve_rule_mode_final_mihomo(routing: &RoutingSettings, proxy_tag: &str) -> String {
-    match routing
-        .default_outbound
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "direct" => "DIRECT".to_string(),
-        "block" | "reject" => "REJECT".to_string(),
-        _ => proxy_tag.to_string(),
-    }
-}
-
-fn resolve_rule_mode_final_xray(routing: &RoutingSettings, proxy_tag: &str) -> String {
-    match routing
-        .default_outbound
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "direct" => "direct".to_string(),
-        "block" | "reject" => "block".to_string(),
+        "direct" => direct_label.to_string(),
+        "block" | "reject" => block_label.to_string(),
         _ => proxy_tag.to_string(),
     }
 }
@@ -329,7 +308,7 @@ pub fn generate_singbox_route_with_egress(
     let final_outbound = match routing.mode {
         RoutingMode::Direct => "direct".to_string(),
         RoutingMode::Global => proxy_tag.to_string(),
-        RoutingMode::Rule => resolve_rule_mode_final_singbox(routing, proxy_tag),
+        RoutingMode::Rule => resolve_rule_mode_final(routing, proxy_tag, "direct", "block"),
     };
 
     let mut route_obj = json!({
@@ -785,7 +764,7 @@ pub fn generate_mihomo_rules_yaml_with_egress(
                 out.push_str("  - IP-CIDR6,::/0,REJECT,no-resolve\n");
             }
 
-            let final_target = resolve_rule_mode_final_mihomo(routing, proxy_tag);
+            let final_target = resolve_rule_mode_final(routing, proxy_tag, "DIRECT", "REJECT");
             out.push_str(&format!("  - MATCH,{}\n", final_target));
         }
     }
@@ -961,7 +940,7 @@ pub fn generate_xray_routing_with_targets(
             }
 
             // Default catch-all respecting `routing.default_outbound`
-            let final_tag = resolve_rule_mode_final_xray(routing, proxy_tag);
+            let final_tag = resolve_rule_mode_final(routing, proxy_tag, "direct", "block");
             rules.push(json!({
                 "type": "field",
                 "network": "tcp,udp",

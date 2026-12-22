@@ -1,0 +1,437 @@
+use crate::model::{CoreType, LogLevel};
+use chrono::Utc;
+use parking_lot::RwLock;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use super::{
+    infer_log_level, sanitize_log_message, CoreLogEntry, LogStream, PersistentLogWriter,
+    DEFAULT_LOG_RING_CAPACITY, LOG_DEDUP_ALLOW_BURST, LOG_DEDUP_WINDOW, LOG_RATE_LIMIT_PER_SEC,
+};
+
+pub type LiveLogEmitter = Arc<dyn Fn(&CoreLogEntry) + Send + Sync>;
+
+struct LogThrottleState {
+    last_core: Option<CoreType>,
+    last_stream: Option<LogStream>,
+    last_key: String,
+    last_sample: String,
+    repeat_count: u32,
+    suppressed_count: u64,
+    window_start: Instant,
+    rate_window_start: Instant,
+    rate_count: u32,
+    rate_dropped: u64,
+}
+
+impl Default for LogThrottleState {
+    fn default() -> Self {
+        let now = Instant::now();
+        Self {
+            last_core: None,
+            last_stream: None,
+            last_key: String::new(),
+            last_sample: String::new(),
+            repeat_count: 0,
+            suppressed_count: 0,
+            window_start: now,
+            rate_window_start: now,
+            rate_count: 0,
+            rate_dropped: 0,
+        }
+    }
+}
+
+/// Normalizes a core output line for duplicate-storm folding by stripping leading timestamps
+/// and numeric connection IDs (`[459636933 13ms]`, `+0800 2026-...`, `INFO[0001]`).
+pub(super) fn normalize_dedup_key(msg: &str) -> String {
+    let mut s = msg.trim();
+    // Strip leading ISO/sing-box timestamp prefix like `+0800 2026-12-06 00:12:34 ` or `2026-12-06T... `
+    if s.starts_with('+') || s.starts_with('-') {
+        if let Some(after_tz) = s.find(' ') {
+            let rest = s[after_tz + 1..].trim_start();
+            if rest.len() >= 19
+                && rest.is_char_boundary(19)
+                && rest.as_bytes()[0..4].iter().all(u8::is_ascii_digit)
+                && rest.as_bytes()[4] == b'-'
+                && rest.as_bytes()[7] == b'-'
+                && rest.as_bytes()[10] == b' '
+                && rest.as_bytes()[13] == b':'
+                && rest.as_bytes()[16] == b':'
+            {
+                if let Some(after_ts) = rest.get(19..) {
+                    s = after_ts.trim_start();
+                }
+            }
+        }
+    } else if s.len() >= 19
+        && s.as_bytes()[0..4].iter().all(u8::is_ascii_digit)
+        && s.as_bytes()[4] == b'-'
+        && s.as_bytes()[7] == b'-'
+        && matches!(s.as_bytes()[10], b' ' | b'T')
+    {
+        if let Some(sp) = s.find(' ') {
+            let tail = s[sp + 1..].trim_start();
+            if tail.len() >= 8
+                && tail.is_char_boundary(8)
+                && tail.as_bytes()[0..2].iter().all(u8::is_ascii_digit)
+                && tail.as_bytes()[2] == b':'
+                && tail.as_bytes()[5] == b':'
+            {
+                if let Some(after_time) = tail.get(8..) {
+                    s = after_time.trim_start();
+                }
+            } else {
+                s = tail;
+            }
+        }
+    }
+
+    // Strip leading bracketed connection/sequence numbers like `[123456 12ms]`
+    let mut out = String::with_capacity(s.len().min(200));
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '[' {
+            let mut inner = String::new();
+            let mut closed = false;
+            while let Some(&nc) = chars.peek() {
+                chars.next();
+                if nc == ']' {
+                    closed = true;
+                    break;
+                }
+                inner.push(nc);
+            }
+            if closed
+                && inner.chars().all(|ic| {
+                    ic.is_ascii_digit()
+                        || ic.is_whitespace()
+                        || matches!(ic, 'm' | 's' | '.' | 'µ' | 'u' | 'n')
+                })
+            {
+                out.push_str("[#]");
+            } else {
+                out.push('[');
+                out.push_str(&inner);
+                if closed {
+                    out.push(']');
+                }
+            }
+        } else {
+            out.push(c);
+        }
+        if out.len() >= 200 {
+            break;
+        }
+    }
+    out
+}
+
+struct RingInner {
+    capacity: usize,
+    next_seq: u64,
+    entries: VecDeque<CoreLogEntry>,
+    file_writer: Option<PersistentLogWriter>,
+    live_emitter: Option<LiveLogEmitter>,
+    throttle: LogThrottleState,
+}
+
+/// Thread-safe bounded ring buffer for core & application logs with optional persistent rolling disk writer.
+#[derive(Clone)]
+pub struct LogRingBuffer {
+    inner: Arc<RwLock<RingInner>>,
+}
+
+impl Default for LogRingBuffer {
+    fn default() -> Self {
+        Self::new(DEFAULT_LOG_RING_CAPACITY)
+    }
+}
+
+impl LogRingBuffer {
+    pub fn new(capacity: usize) -> Self {
+        let cap = capacity.max(16);
+        Self {
+            inner: Arc::new(RwLock::new(RingInner {
+                capacity: cap,
+                next_seq: 1,
+                entries: VecDeque::with_capacity(cap),
+                file_writer: None,
+                live_emitter: None,
+                throttle: LogThrottleState::default(),
+            })),
+        }
+    }
+
+    pub fn attach_file_writer(&self, writer: PersistentLogWriter) {
+        self.inner.write().file_writer = Some(writer);
+    }
+
+    pub fn flush_file_writer(&self) {
+        let writer_opt = self.inner.read().file_writer.clone();
+        if let Some(writer) = writer_opt {
+            writer.flush();
+        }
+    }
+
+    pub fn set_live_emitter(&self, emitter: LiveLogEmitter) {
+        self.inner.write().live_emitter = Some(emitter);
+    }
+
+    pub fn log_dir(&self) -> Option<PathBuf> {
+        self.inner
+            .read()
+            .file_writer
+            .as_ref()
+            .map(|w| w.log_dir().to_path_buf())
+    }
+
+    pub fn push(
+        &self,
+        core: Option<CoreType>,
+        stream: LogStream,
+        message: impl Into<String>,
+    ) -> CoreLogEntry {
+        let msg = message.into();
+        let level = infer_log_level(&msg, stream);
+        self.push_with_level(core, stream, level, msg)
+    }
+
+    pub fn push_with_level(
+        &self,
+        core: Option<CoreType>,
+        stream: LogStream,
+        level: LogLevel,
+        message: impl Into<String>,
+    ) -> CoreLogEntry {
+        self.push_detailed(core, stream, level, None, None, message)
+    }
+
+    pub fn push_detailed(
+        &self,
+        core: Option<CoreType>,
+        stream: LogStream,
+        level: LogLevel,
+        source: Option<String>,
+        duration_ms: Option<u64>,
+        message: impl Into<String>,
+    ) -> CoreLogEntry {
+        let sanitized = sanitize_log_message(&message.into());
+        let now_ms = Utc::now().timestamp_millis();
+        let is_core_stream = matches!(stream, LogStream::Stdout | LogStream::Stderr);
+
+        let (to_dispatch, return_entry, writer_opt, emitter_opt) = {
+            let mut guard = self.inner.write();
+            let mut emitted: Vec<CoreLogEntry> = Vec::with_capacity(3);
+
+            let push_one = |g: &mut RingInner,
+                            c: Option<CoreType>,
+                            st: LogStream,
+                            lv: LogLevel,
+                            src: Option<String>,
+                            dur: Option<u64>,
+                            msg: String|
+             -> CoreLogEntry {
+                let seq = g.next_seq;
+                g.next_seq += 1;
+                let e = CoreLogEntry {
+                    seq,
+                    timestamp: now_ms,
+                    core: c,
+                    stream: st,
+                    level: lv,
+                    source: src,
+                    duration_ms: dur,
+                    message: msg,
+                };
+                if g.entries.len() >= g.capacity {
+                    g.entries.pop_front();
+                }
+                g.entries.push_back(e.clone());
+                e
+            };
+
+            if is_core_stream {
+                let now = Instant::now();
+                // 1. Per-second core stream rate guard
+                if now.duration_since(guard.throttle.rate_window_start) >= Duration::from_secs(1) {
+                    let prev_dropped = guard.throttle.rate_dropped;
+                    guard.throttle.rate_window_start = now;
+                    guard.throttle.rate_count = 0;
+                    guard.throttle.rate_dropped = 0;
+                    if prev_dropped > 0 {
+                        let summary = push_one(
+                            &mut guard,
+                            core,
+                            LogStream::System,
+                            LogLevel::Warn,
+                            Some("monitor::logs".to_string()),
+                            None,
+                            format!(
+                                "[rate-limited {prev_dropped} noisy core log lines in the last 1s]"
+                            ),
+                        );
+                        emitted.push(summary);
+                    }
+                }
+
+                // 2. Duplicate line folding within 2s window
+                let key = normalize_dedup_key(&sanitized);
+                let same_as_last = guard.throttle.last_core == core
+                    && guard.throttle.last_stream == Some(stream)
+                    && guard.throttle.last_key == key
+                    && now.duration_since(guard.throttle.window_start) < LOG_DEDUP_WINDOW;
+
+                if same_as_last {
+                    guard.throttle.repeat_count = guard.throttle.repeat_count.saturating_add(1);
+                    if guard.throttle.repeat_count > LOG_DEDUP_ALLOW_BURST {
+                        guard.throttle.suppressed_count =
+                            guard.throttle.suppressed_count.saturating_add(1);
+                        let placeholder = CoreLogEntry {
+                            seq: guard.next_seq.saturating_sub(1),
+                            timestamp: now_ms,
+                            core,
+                            stream,
+                            level,
+                            source,
+                            duration_ms,
+                            message: sanitized,
+                        };
+                        let w = guard.file_writer.clone();
+                        let em = guard.live_emitter.clone();
+                        drop(guard);
+                        for e in &emitted {
+                            if let Some(ref writer) = w {
+                                writer.write_entry(e);
+                            }
+                            if let Some(ref emitter) = em {
+                                emitter(e);
+                            }
+                        }
+                        return placeholder;
+                    }
+                } else {
+                    if guard.throttle.suppressed_count > 0 {
+                        let count = guard.throttle.suppressed_count;
+                        let sample = guard.throttle.last_sample.clone();
+                        let prev_core = guard.throttle.last_core;
+                        let summary = push_one(
+                            &mut guard,
+                            prev_core,
+                            LogStream::System,
+                            LogLevel::Warn,
+                            Some("monitor::logs".to_string()),
+                            None,
+                            format!("[suppressed {count} duplicate log lines] {sample}"),
+                        );
+                        emitted.push(summary);
+                    }
+                    guard.throttle.last_core = core;
+                    guard.throttle.last_stream = Some(stream);
+                    guard.throttle.last_key = key;
+                    guard.throttle.last_sample = sanitized.chars().take(160).collect();
+                    guard.throttle.repeat_count = 1;
+                    guard.throttle.suppressed_count = 0;
+                    guard.throttle.window_start = now;
+                }
+
+                guard.throttle.rate_count = guard.throttle.rate_count.saturating_add(1);
+                if guard.throttle.rate_count > LOG_RATE_LIMIT_PER_SEC
+                    && !matches!(level, LogLevel::Error)
+                {
+                    guard.throttle.rate_dropped = guard.throttle.rate_dropped.saturating_add(1);
+                    let placeholder = CoreLogEntry {
+                        seq: guard.next_seq.saturating_sub(1),
+                        timestamp: now_ms,
+                        core,
+                        stream,
+                        level,
+                        source,
+                        duration_ms,
+                        message: sanitized,
+                    };
+                    let w = guard.file_writer.clone();
+                    let em = guard.live_emitter.clone();
+                    drop(guard);
+                    for e in &emitted {
+                        if let Some(ref writer) = w {
+                            writer.write_entry(e);
+                        }
+                        if let Some(ref emitter) = em {
+                            emitter(e);
+                        }
+                    }
+                    return placeholder;
+                }
+            }
+
+            let entry = push_one(
+                &mut guard,
+                core,
+                stream,
+                level,
+                source,
+                duration_ms,
+                sanitized,
+            );
+            emitted.push(entry.clone());
+            (
+                emitted,
+                entry,
+                guard.file_writer.clone(),
+                guard.live_emitter.clone(),
+            )
+        };
+
+        for entry in &to_dispatch {
+            if let Some(ref writer) = writer_opt {
+                writer.write_entry(entry);
+            }
+            if let Some(ref emitter) = emitter_opt {
+                emitter(entry);
+            }
+        }
+        return_entry
+    }
+
+    /// Retrieves log entries optionally filtered by `since_seq` (exclusive) and `limit` (most recent N)
+    pub fn list(&self, since_seq: Option<u64>, limit: Option<usize>) -> Vec<CoreLogEntry> {
+        let guard = self.inner.read();
+        let matches = |e: &&CoreLogEntry| since_seq.map(|s| e.seq > s).unwrap_or(true);
+        match limit {
+            Some(max_len) => {
+                let mut out: Vec<CoreLogEntry> = guard
+                    .entries
+                    .iter()
+                    .rev()
+                    .filter(matches)
+                    .take(max_len)
+                    .cloned()
+                    .collect();
+                out.reverse();
+                out
+            }
+            None => guard
+                .entries
+                .iter()
+                .filter(|e| since_seq.map(|s| e.seq > s).unwrap_or(true))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    pub fn clear(&self) {
+        let mut guard = self.inner.write();
+        guard.entries.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.read().entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.inner.read().entries.is_empty()
+    }
+}

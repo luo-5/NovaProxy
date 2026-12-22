@@ -278,22 +278,6 @@ fn is_xray_supported(node: &ProxyNode) -> bool {
     )
 }
 
-fn has_xray_dialer_cycle(start: &str, target: &str, edges: &HashMap<String, String>) -> bool {
-    let mut visited = HashSet::new();
-    visited.insert(start);
-    let mut cur = target;
-    while visited.insert(cur) {
-        let Some(next) = edges.get(cur) else {
-            return false;
-        };
-        if next == start {
-            return true;
-        }
-        cur = next.as_str();
-    }
-    true
-}
-
 fn resolve_xray_dialer_proxy(
     node: &ProxyNode,
     valid_tags: &HashSet<String>,
@@ -309,7 +293,7 @@ fn resolve_xray_dialer_proxy(
     } else {
         name_to_tag.get(dialer).filter(|t| *t != &node.id).cloned()
     }?;
-    (!has_xray_dialer_cycle(&node.id, &candidate, dialer_edges)).then_some(candidate)
+    (!super::has_dialer_cycle(&node.id, &candidate, dialer_edges)).then_some(candidate)
 }
 
 fn compile_xray_outbound(

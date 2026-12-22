@@ -139,6 +139,46 @@ pub fn lowercase_keys(params: &BTreeMap<String, String>) -> BTreeMap<String, Str
         .collect()
 }
 
+/// Recursively expands nested proxy-group references into deduplicated node IDs while
+/// guarding against cycles and skipping built-in outbound tags (e.g. `DIRECT`, `REJECT`).
+pub(crate) fn collect_group_node_ids(
+    group_name: &str,
+    members_by_group: &std::collections::HashMap<&str, &[String]>,
+    name_to_id: &std::collections::HashMap<&str, &str>,
+    ignored_tags: &[&str],
+    visiting: &mut std::collections::HashSet<String>,
+    out: &mut Vec<String>,
+    seen_ids: &mut std::collections::HashSet<String>,
+) {
+    if !visiting.insert(group_name.to_string()) {
+        return;
+    }
+    if let Some(members) = members_by_group.get(group_name) {
+        for member in *members {
+            let upper = member.trim().to_ascii_uppercase();
+            if ignored_tags.iter().any(|tag| *tag == upper) {
+                continue;
+            }
+            if let Some(&id) = name_to_id.get(member.as_str()) {
+                if seen_ids.insert(id.to_string()) {
+                    out.push(id.to_string());
+                }
+            } else if members_by_group.contains_key(member.as_str()) {
+                collect_group_node_ids(
+                    member,
+                    members_by_group,
+                    name_to_id,
+                    ignored_tags,
+                    visiting,
+                    out,
+                    seen_ids,
+                );
+            }
+        }
+    }
+    visiting.remove(group_name);
+}
+
 /// Percent-decodes a URI component, falling back to the raw text on invalid UTF-8
 pub fn decode_component(raw: &str) -> String {
     urlencoding::decode(raw)

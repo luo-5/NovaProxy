@@ -482,22 +482,6 @@ fn format_yaml_string_list(items: &[String]) -> String {
     format!("[{}]", quoted.join(", "))
 }
 
-fn has_mihomo_dialer_cycle(start: &str, target: &str, edges: &HashMap<String, String>) -> bool {
-    let mut visited = HashSet::new();
-    visited.insert(start);
-    let mut cur = target;
-    while visited.insert(cur) {
-        let Some(next) = edges.get(cur) else {
-            return false;
-        };
-        if next == start {
-            return true;
-        }
-        cur = next.as_str();
-    }
-    true
-}
-
 fn compile_mihomo_proxy_yaml(
     node: &ProxyNode,
     yaml_name: &str,
@@ -1100,7 +1084,7 @@ fn compile_mihomo_proxy_yaml(
     }
 
     if let Some(target_id) = dialer_edges.get(&node.id) {
-        if !has_mihomo_dialer_cycle(&node.id, target_id, dialer_edges) {
+        if !super::has_dialer_cycle(&node.id, target_id, dialer_edges) {
             if let Some(resolved_name) = id_to_name.get(target_id) {
                 s.push_str(&format!(
                     "    dialer-proxy: \"{}\"\n",

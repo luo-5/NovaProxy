@@ -27,6 +27,28 @@ pub enum GeneratorError {
     Relay(String),
 }
 
+/// Detects whether following `dialer_proxy`/`detour` edges from `target` loops back to `start`
+/// or enters any cycle, preventing infinite outbound chains across all three core generators.
+pub(crate) fn has_dialer_cycle(
+    start: &str,
+    target: &str,
+    edges: &std::collections::HashMap<String, String>,
+) -> bool {
+    let mut visited = std::collections::HashSet::new();
+    visited.insert(start);
+    let mut cur = target;
+    while visited.insert(cur) {
+        let Some(next) = edges.get(cur) else {
+            return false;
+        };
+        if next == start {
+            return true;
+        }
+        cur = next.as_str();
+    }
+    true
+}
+
 /// Fail-closed validation of the active node's `dialer_proxy` chain (NP-P0-04).
 /// Prevents silent downgrade to direct egress when a configured dialer/detour hop
 /// is missing, self-referential, cyclic, or unsupported by the target core.

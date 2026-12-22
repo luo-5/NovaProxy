@@ -1048,22 +1048,6 @@ fn apply_singbox_multiplex_if_any(ob: &mut Value, node: &ProxyNode) {
     ob["multiplex"] = m_obj;
 }
 
-fn has_detour_cycle(start: &str, target: &str, edges: &HashMap<String, String>) -> bool {
-    let mut visited = HashSet::new();
-    visited.insert(start);
-    let mut cur = target;
-    while visited.insert(cur) {
-        let Some(next) = edges.get(cur) else {
-            return false;
-        };
-        if next == start {
-            return true;
-        }
-        cur = next.as_str();
-    }
-    true
-}
-
 fn apply_detour_if_any(
     ob: &mut Value,
     node: &ProxyNode,
@@ -1082,7 +1066,7 @@ fn apply_detour_if_any(
             name_to_tag.get(trimmed).cloned().filter(|t| t != &node.id)
         };
         if let Some(t) = target_tag {
-            if !has_detour_cycle(&node.id, &t, dialer_edges) {
+            if !super::has_dialer_cycle(&node.id, &t, dialer_edges) {
                 ob["detour"] = json!(t);
             }
         }
