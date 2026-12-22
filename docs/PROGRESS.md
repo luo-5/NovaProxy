@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P21 全部完成 + **`v0.0.17`（测速口径统一、热点网络变更去噪与跨境延迟体验优化）** 已完成
+- **当前阶段**：P0 ~ P22 全部完成 + **`v0.0.18`（订阅刷新策略重构、全局 TUN Fake-IP 兼容与移动端离线测速稳定性增强）** 已完成
 - **当前执行模型**：Antigravity
-- **下一动作**：本地 `v0.0.17` 实测验收通过后，推送 `master` 与 Tag `v0.0.17` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台正式版与 `SHA256SUMS.txt`**
-- **版本产物**：NovaProxy v0.0.17（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
+- **下一动作**：推送 `master` 与 Tag `v0.0.18` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（内置源码裁剪 `sing-box v1.14.10`）全平台正式版与 `SHA256SUMS.txt`**
+- **版本产物**：NovaProxy v0.0.18（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
@@ -234,3 +234,9 @@
   - **统一停服单点 / 批量 / 运行态测速口径**：停服单点回退临时 `sing-box` / `mihomo` 核心时先探测控制端口 HTTP `/version` 就绪并优先走 Clash API `/proxies/{tag}/delay`（关闭临时 `sing-box` `cache_file` 防磁盘锁，按核心精确排序候选 tag 避免多余 404）；`mihomo` 配置显式开启 `unified-delay: true` 对齐剥离握手口径。
   - **`sing-box` 丢弃 `http://` 测速地址防护与两步预热回退**：基于上游 `SagerNet/sing-box@v1.14.10` 源码行为保持默认海外/国内测速 URL 为 `https://`（防止国内节点被静默劫持至 `gstatic` 超时），对 `Xray` 专属节点及 `sing-box` 显式传入的 `http://` 探测地址改走独立 keep-alive 客户端两步预热 `socks5h` 稳态测速；单点 UDP/QUIC 节点入库类型统一记为 `url`。
   - **Windows 热点动态 IPv6 去噪与前端体验优化**：Windows 网络监听过滤 IPv6 生命周期参数刷新，去抖后仅在默认出站 IPv4 或 IPv6 `/64` 前缀实际变更时触发日志与健康检查静默期；前端测速开关明确区分「连接延时 (TCP)」与「代理延时 (URL)」，并将延迟色标阈值调整为 `< 250 / 250–599 / >= 600 ms`。
+
+### 阶段 P22：订阅刷新策略重构、全局 TUN Fake-IP 兼容与移动端测速稳定性增强（`v0.0.18`）- 【已完成】
+- **2026-12-22 `v0.0.18` 订阅体验与弱网测速收口**：
+  - **修复后台每 5 分钟强制刷新 Bug 并引入三档策略**：修复 `subscriptions.updated_at`（秒级）与调度器 `timestamp_millis()`（毫秒级）单位错配问题（并兼容历史毫秒戳）；复用 `update_interval_mins` 增加 `手动刷新（0，新建默认）` / `仅启动时刷新一次（1）` / `定时自动刷新（>=10 分钟）`，前端弹窗补齐策略切换与「通过代理更新订阅」开关，卡片显示策略标签。
+  - **全局 TUN + Fake-IP 下订阅刷新兼容**：严格保留内网/回环/云元数据 SSRF 拦截；仅当解析结果全部位于 Fake-IP 段（`198.18.0.0/15` / `fc00::/18`）且本地代理在线时，自动改走本地代理完成订阅拉取。
+  - **弱网与安卓冷启动离线测速稳定性增强**：单节点临时 `sing-box` 测速剔除后台 `auto` urltest 组避免与显式测速并发撞车；放宽 URL 测速超时（`4.5s → 6s`）与临时内核冷启动就绪窗口（`1.8s → 3.6s`）。
