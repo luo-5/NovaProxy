@@ -88,7 +88,7 @@ export const Connections: React.FC = () => {
     };
 
     fetchConns();
-    const interval = setInterval(fetchConns, 1500);
+    const interval = setInterval(fetchConns, 2500);
     return () => {
       cancelled = true;
       clearInterval(interval);

@@ -111,17 +111,21 @@ export const Dashboard: React.FC = () => {
   useEffect(() => {
     let active = true;
 
-    const syncDashboardState = async (coreState?: CoreStatusInfo) => {
+    const syncDashboardState = async (
+      coreState?: CoreStatusInfo,
+      includeEnvChecks = true
+    ) => {
       const seq = ++syncSeqRef.current;
       try {
+        const isAndroid = platformInfo?.os === "android";
         const [settingsRes, elevatedRes, sysproxyRes, statusRes, nodesRes, wintunRes] =
           await Promise.allSettled([
             getAppSettings(),
-            isProcessElevated(),
-            getSysproxyStatus(),
+            includeEnvChecks ? isProcessElevated() : Promise.reject("skip"),
+            !isAndroid ? getSysproxyStatus() : Promise.reject("skip"),
             coreState ? Promise.resolve(coreState) : coreStatus(),
             listNodes(),
-            checkWintunStatus(),
+            includeEnvChecks ? checkWintunStatus() : Promise.reject("skip"),
           ]);
         if (!active || seq !== syncSeqRef.current) return;
 
@@ -233,9 +237,22 @@ export const Dashboard: React.FC = () => {
     }
 
     // Listen for core status transitions (including background failover or tray actions)
+    // Apply immediate status transition to UI, then coalesce rapid burst events into one IPC resync.
     let unlisten: (() => void) | undefined;
+    let statusSyncTimer: number | null = null;
     onCoreStatusChange((newStatus) => {
-      void syncDashboardState(newStatus);
+      if (!active) return;
+      setStatus(newStatus);
+      setCoreStatus(newStatus);
+      if (statusSyncTimer !== null) {
+        window.clearTimeout(statusSyncTimer);
+      }
+      statusSyncTimer = window.setTimeout(() => {
+        statusSyncTimer = null;
+        if (active) {
+          void syncDashboardState(newStatus, false);
+        }
+      }, 150);
     })
       .then((fn) => {
         if (active) unlisten = fn;
@@ -245,6 +262,9 @@ export const Dashboard: React.FC = () => {
 
     return () => {
       active = false;
+      if (statusSyncTimer !== null) {
+        window.clearTimeout(statusSyncTimer);
+      }
       window.removeEventListener("novaproxy:nodes-updated", onNodesUpdated);
       if (unlisten) unlisten();
     };

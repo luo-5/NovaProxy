@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo, useRef, useCallback } from "react";
+import React, { Suspense, lazy, useEffect, useState, useMemo, useRef, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Server,
@@ -44,10 +44,16 @@ import {
 } from "../lib/ipc";
 import { formatLatency, getProtocolBadge } from "../lib/utils";
 import { computeVirtualGridWindow, getNodeCapabilityHints } from "../lib/listHelpers";
-import { AddNodeModal, ALL_PROTOCOLS } from "../components/AddNodeModal";
-import { QrCodeModal } from "../components/QrCodeModal";
+import { ALL_PROTOCOLS, countNodesByProtocol } from "../lib/protocols";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet, MobileSheet } from "../components/MobileSheet";
+
+const AddNodeModal = lazy(() =>
+  import("../components/AddNodeModal").then((m) => ({ default: m.AddNodeModal }))
+);
+const QrCodeModal = lazy(() =>
+  import("../components/QrCodeModal").then((m) => ({ default: m.QrCodeModal }))
+);
 
 const CARD_ROW_HEIGHT = 108; // h-[96px] card + 12px gap-3
 const MOBILE_CARD_ROW_HEIGHT = 72; // min-h-[64px] card + 8px gap
@@ -547,14 +553,12 @@ export const Proxies: React.FC = () => {
     }
   }, [filteredNodes.length, gridColumns, scrollTop]);
 
-  // Distinct protocols for filter pill-bar
-  const availableProtocols = useMemo(() => {
-    const set = new Set<string>();
-    for (const n of nodes) {
-      set.add(n.protocol.toLowerCase());
-    }
-    return Array.from(set);
-  }, [nodes]);
+  // Single-pass O(N) protocol counts and distinct protocol keys for filter pill-bars
+  const protocolCounts = useMemo(() => countNodesByProtocol(nodes), [nodes]);
+  const availableProtocols = useMemo(
+    () => Array.from(protocolCounts.keys()),
+    [protocolCounts]
+  );
 
   // F-13: Prune hidden selections whenever the filtered list changes so users never delete unseen nodes
   useEffect(() => {
@@ -885,7 +889,7 @@ export const Proxies: React.FC = () => {
           ))}
 
           {availableProtocols.map((p) => {
-            const count = nodes.filter((n) => n.protocol.toLowerCase() === p).length;
+            const count = protocolCounts.get(p) ?? 0;
             const badge = getProtocolBadge(p);
             const active = selectedProtocol === p;
             return (
@@ -1020,7 +1024,7 @@ export const Proxies: React.FC = () => {
             All ({nodes.length})
           </button>
           {availableProtocols.map((p) => {
-            const count = nodes.filter((n) => n.protocol.toLowerCase() === p).length;
+            const count = protocolCounts.get(p) ?? 0;
             const badge = getProtocolBadge(p);
             return (
               <button
@@ -1628,32 +1632,40 @@ export const Proxies: React.FC = () => {
         onConfirm={executeBatchDelete}
       />
 
-      {/* Add / Edit Node Modal */}
-      <AddNodeModal
-        isOpen={isAddOpen || Boolean(editNode)}
-        editNode={editNode}
-        existingNodes={nodes}
-        onClose={() => {
-          setIsAddOpen(false);
-          setEditNode(null);
-        }}
-        onSuccess={(savedNode) => {
-          const wasEdit = Boolean(editNode);
-          const latestActive = useAppStore.getState().activeNode;
-          if (wasEdit && savedNode && latestActive?.id === savedNode.id) {
-            setActiveNode(savedNode);
-          }
-          fetchAll();
-          showToast(wasEdit ? t("proxies.nodeUpdated") : t("common.success"));
-        }}
-      />
+      {/* Add / Edit Node Modal (lazy-loaded on first open) */}
+      {(isAddOpen || Boolean(editNode)) && (
+        <Suspense fallback={null}>
+          <AddNodeModal
+            isOpen={isAddOpen || Boolean(editNode)}
+            editNode={editNode}
+            existingNodes={nodes}
+            onClose={() => {
+              setIsAddOpen(false);
+              setEditNode(null);
+            }}
+            onSuccess={(savedNode) => {
+              const wasEdit = Boolean(editNode);
+              const latestActive = useAppStore.getState().activeNode;
+              if (wasEdit && savedNode && latestActive?.id === savedNode.id) {
+                setActiveNode(savedNode);
+              }
+              fetchAll();
+              showToast(wasEdit ? t("proxies.nodeUpdated") : t("common.success"));
+            }}
+          />
+        </Suspense>
+      )}
 
-      {/* QR Code Modal */}
-      <QrCodeModal
-        node={qrNode}
-        isOpen={Boolean(qrNode)}
-        onClose={() => setQrNode(null)}
-      />
+      {/* QR Code Modal (lazy-loaded on first open) */}
+      {Boolean(qrNode) && (
+        <Suspense fallback={null}>
+          <QrCodeModal
+            node={qrNode}
+            isOpen={Boolean(qrNode)}
+            onClose={() => setQrNode(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

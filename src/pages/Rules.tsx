@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Plus,
@@ -24,10 +24,13 @@ import {
   type DnsStrategy,
 } from "../lib/ipc";
 import { reorderItemsById, reorderItemsByIndex } from "../lib/listHelpers";
-import { AddRuleModal } from "../components/AddRuleModal";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet } from "../components/MobileSheet";
 import { useAppStore } from "../stores/appStore";
+
+const AddRuleModal = lazy(() =>
+  import("../components/AddRuleModal").then((m) => ({ default: m.AddRuleModal }))
+);
 
 export const Rules: React.FC = () => {
   const { t } = useTranslation();
@@ -824,20 +827,24 @@ export const Rules: React.FC = () => {
         )
       )}
 
-      {/* Add Rule Modal */}
-      <AddRuleModal
-        isOpen={isAddOpen}
-        onClose={() => setIsAddOpen(false)}
-        nextSortOrder={
-          rules.reduce((max, r) => Math.max(max, r.sort_order), -1) + 1
-        }
-        onSuccess={() => {
-          fetchAll();
-          showToast(
-            isConnected ? t("settings.restartNeededHint") : t("rules.ruleAdded")
-          );
-        }}
-      />
+      {/* Add Rule Modal (lazy-loaded on first open) */}
+      {isAddOpen && (
+        <Suspense fallback={null}>
+          <AddRuleModal
+            isOpen={isAddOpen}
+            onClose={() => setIsAddOpen(false)}
+            nextSortOrder={
+              rules.reduce((max, r) => Math.max(max, r.sort_order), -1) + 1
+            }
+            onSuccess={() => {
+              fetchAll();
+              showToast(
+                isConnected ? t("settings.restartNeededHint") : t("rules.ruleAdded")
+              );
+            }}
+          />
+        </Suspense>
+      )}
 
       <ConfirmSheet
         isOpen={pendingDeleteRuleId !== null}

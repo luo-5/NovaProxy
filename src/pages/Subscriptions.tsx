@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Rss,
@@ -30,9 +30,14 @@ import { readClipboardText } from "../lib/clipboard";
 import { importSmartPayload } from "../lib/importPayload";
 import { useAppStore } from "../stores/appStore";
 import { formatBytes, formatRelativeTime } from "../lib/utils";
-import { AddSubscriptionModal } from "../components/AddSubscriptionModal";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet } from "../components/MobileSheet";
+
+const AddSubscriptionModal = lazy(() =>
+  import("../components/AddSubscriptionModal").then((m) => ({
+    default: m.AddSubscriptionModal,
+  }))
+);
 
 export const Subscriptions: React.FC = () => {
   const { t } = useTranslation();
@@ -661,24 +666,28 @@ export const Subscriptions: React.FC = () => {
         </div>
       )}
 
-      {/* Add / Edit Subscription Modal */}
-      <AddSubscriptionModal
-        isOpen={isAddOpen}
-        initialSub={editingSub}
-        onClose={() => {
-          setIsAddOpen(false);
-          setEditingSub(null);
-        }}
-        onSuccess={(saved) => {
-          const wasEdit = editingSub !== null;
-          setEditingSub(null);
-          void fetchSubs();
-          showToast(wasEdit ? t("subscriptions.subUpdated") : t("subscriptions.subAdded"));
-          if (!wasEdit && !saved.url.toLowerCase().startsWith("local://")) {
-            void handleRefreshSub(saved.id);
-          }
-        }}
-      />
+      {/* Add / Edit Subscription Modal (lazy-loaded on first open) */}
+      {isAddOpen && (
+        <Suspense fallback={null}>
+          <AddSubscriptionModal
+            isOpen={isAddOpen}
+            initialSub={editingSub}
+            onClose={() => {
+              setIsAddOpen(false);
+              setEditingSub(null);
+            }}
+            onSuccess={(saved) => {
+              const wasEdit = editingSub !== null;
+              setEditingSub(null);
+              void fetchSubs();
+              showToast(wasEdit ? t("subscriptions.subUpdated") : t("subscriptions.subAdded"));
+              if (!wasEdit && !saved.url.toLowerCase().startsWith("local://")) {
+                void handleRefreshSub(saved.id);
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Delete Subscription Confirmation Sheet */}
       <ConfirmSheet

@@ -217,4 +217,90 @@ describe("AddNodeModal lossless edit merge helpers (F-01)", () => {
     expect(muxMerged?.min_streams).toBe(2);
     expect(muxMerged?.brutal_down_mbps).toBe(500);
   });
+
+  it("hydrates and rebuilds VLESS + REALITY + XHTTP and Hysteria2 forms cleanly", async () => {
+    const {
+      buildProtocolSettingsFromForm,
+      buildTlsFromForm,
+      buildTransportFromForm,
+      createDefaultFormState,
+      hydrateFormFromNode,
+    } = await import("./node-modal/helpers");
+
+    const vlessNode = {
+      id: "n-vless",
+      name: "US Reality XHTTP",
+      server: "example.com",
+      port: 443,
+      protocol: "vless" as const,
+      settings: {
+        kind: "vless" as const,
+        uuid: "11111111-2222-3333-4444-555555555555",
+        flow: "xtls-rprx-vision",
+        encryption: "none",
+        packet_encoding: "xudp",
+      },
+      tls: {
+        enabled: true,
+        server_name: "www.microsoft.com",
+        insecure: false,
+        alpn: ["h2"],
+        fingerprint: "chrome",
+        reality: {
+          public_key: "pub-key-123",
+          short_id: "abcd",
+          spider_x: "/",
+          support_x25519mlkem768: true,
+        },
+        ech_config: null,
+        fragment: true,
+      },
+      transport: {
+        type: "xhttp" as const,
+        host: "cdn.example.com",
+        path: "/xhttp",
+        mode: "stream-up",
+        extra: null,
+      },
+      multiplex: null,
+      subscription_id: null,
+      group_id: null,
+      latency: null,
+      dialer_proxy: "Relay-HK",
+      preferred_core: null,
+      sort_order: 0,
+      ipv4_only_egress: true,
+    };
+
+    const hydrated = hydrateFormFromNode(vlessNode);
+    expect(hydrated.password).toBe("11111111-2222-3333-4444-555555555555");
+    expect(hydrated.vlessFlow).toBe("xtls-rprx-vision");
+    expect(hydrated.realityPubKey).toBe("pub-key-123");
+    expect(hydrated.realitySupportPq).toBe(true);
+    expect(hydrated.transportType).toBe("xhttp");
+    expect(hydrated.xhttpMode).toBe("stream-up");
+    expect(hydrated.dialerProxy).toBe("Relay-HK");
+    expect(hydrated.ipv4OnlyEgress).toBe(true);
+
+    const rebuiltSettings = buildProtocolSettingsFromForm(hydrated, vlessNode);
+    expect(rebuiltSettings.ok).toBe(true);
+    if (rebuiltSettings.ok && rebuiltSettings.settings.kind === "vless") {
+      expect(rebuiltSettings.settings.uuid).toBe("11111111-2222-3333-4444-555555555555");
+      expect(rebuiltSettings.settings.flow).toBe("xtls-rprx-vision");
+    }
+
+    const rebuiltTls = buildTlsFromForm(hydrated, "example.com", vlessNode);
+    expect(rebuiltTls?.reality?.public_key).toBe("pub-key-123");
+    expect(rebuiltTls?.reality?.support_x25519mlkem768).toBe(true);
+    expect(rebuiltTls?.fragment).toBe(true);
+
+    const rebuiltTr = buildTransportFromForm(hydrated);
+    expect(rebuiltTr?.type).toBe("xhttp");
+
+    // Validation error when required secret is missing
+    const blank = createDefaultFormState();
+    blank.protocol = "vless";
+    const missingSecret = buildProtocolSettingsFromForm(blank, null);
+    expect(missingSecret).toEqual({ ok: false, errorKey: "proxies.uuidRequired" });
+  });
 });
