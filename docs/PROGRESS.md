@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P17 全部完成 + **`v0.0.13`（双节点协议保真、后量子 Reality、自定义规则集镜像、严格节点选择与体验缺陷收口）** 已完成
+- **当前阶段**：P0 ~ P18 全部完成 + **`v0.0.14`（跨平台应用内更新下载校验与 Android/Windows 拉起安装彻底修复）** 已完成
 - **当前执行模型**：Antigravity
-- **下一动作**：已全面同步至 `v0.0.13`，推送 `master` 与 Tag `v0.0.13` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台正式版与 `SHA256SUMS.txt`**
-- **版本产物**：NovaProxy v0.0.13（全平台正式版 + Android 固定正式签名 APK）
+- **下一动作**：已全面同步至 `v0.0.14`，推送 `master` 与 Tag `v0.0.14` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android 全平台正式版与 `SHA256SUMS.txt`**
+- **版本产物**：NovaProxy v0.0.14（全平台正式版 + Android 固定正式签名 APK）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
@@ -211,3 +211,9 @@
   - **协议参数无损贯通与内核版本升级**：支持 Mihomo 后量子 Reality（`support-x25519mlkem768`）、VLESS `packet-encoding`、Hysteria 2 `disable-mtu-discovery`（含分享链接/二维码双向往返）及 Sing-box `server_ports` 主端口优先抽取与单端口去冗余；保留 Sing-box `selector`/`urltest` 策略组；新增节点级 `ipv4_only_egress` 标记并在编辑弹窗完整支持；三核锁表升级至 `mihomo v1.19.35`、`sing-box v1.14.10`、`xray v26.11.9`（官方 SHA-256 核验）。
   - **自定义规则集镜像与安全转义**：`RoutingSettings` 新增 `ruleset_mirror_base` 支持自建国内分流规则集镜像（`.srs`/`.mrs`），前后端统一严格 URL 校验、协议大小写规范化与回车快捷保存；Mihomo 配置生成阶段全面为 `flow`、`packet-encoding` 与规则集镜像 URL 补齐 YAML 安全转义。
   - **严格节点选中与多页面同步收口**：`CoreManager` 与启动前 DNS 预解析在选定节点失配时严格报错不再静默回落首节点；修复本地配置覆盖导入后悬空 `active_node_id` 导致的启动报错；放宽跨境健康检查防抖阈值（超时 `6s` / 冷却 `180s` / 回切 `3` 次）；同步校准 Dashboard、Subscriptions 与 Proxies 页面的活跃节点状态，并修复离线启动时更新检查失败误锁 30 分钟冷却的问题。
+
+### 阶段 P18：跨平台应用内更新下载校验与拉起安装修复（`v0.0.14`）- 【已完成】
+- **2026-12-22 `v0.0.14` 应用内更新可靠性全面修复**：
+  - **Android `FileProvider` 与缓存目录对齐**：补齐 `novaproxy_file_paths.xml` `<external-cache-path>` 声明，并在 `AndroidVpnPlugin.installApk` 中增加多级 `FileProvider` URI 获取与内部 `cacheDir/updates` 拷贝兜底，根治 Tauri `app_cache_dir()` 映射外部缓存导致的 `IllegalArgumentException` 拉起安装失败。
+  - **Fail-Closed 多源断点续传下载器**：重构 `core/updater.rs` 支持 GitHub Release API `digest` 字段兜底与 `SHA256SUMS.txt` 多路校验、HTML 误报页面拦截、多候选源自动容错切换、HTTP `Range` (`206 Partial Content`) 断点续传与下载完整性二次校验。
+  - **Windows UAC 740 提权拉起兜底与文案修正**：针对安装包触发 Windows `ERROR_ELEVATION_REQUIRED (740)` 的场景新增 `ShellExecuteW` 提权回退拉起；细化 `dashboard.updateStageFailed` 中英文错误提示，避免把拉起失败误报为下载或校验失败。

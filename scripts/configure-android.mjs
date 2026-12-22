@@ -68,6 +68,7 @@ const filePathsXmlPath = path.join(xmlDir, "novaproxy_file_paths.xml");
 const filePathsXml = `<?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="novaproxy_updates" path="updates/" />
+    <external-cache-path name="novaproxy_ext_updates" path="updates/" />
     <cache-path name="novaproxy_qr_cache" path="qr-cache/" />
 </paths>
 `;

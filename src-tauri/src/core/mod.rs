@@ -29,9 +29,10 @@ pub use process::{
 pub use updater::launch_windows_nsis_installer;
 pub use updater::{
     apply_binary_update_with_rollback, build_windows_nsis_dir_arg, check_app_update,
-    compute_file_sha256, download_app_update_installer, download_wintun_dll,
-    normalize_windows_install_dir, resolve_current_install_dir, summarize_components_health,
-    verify_installer_file_magic, AppReleaseCheckResult, AppUpdateInstallResult, AppUpdateProgress,
-    ComponentsHealth, CoreBinaryStatus, CoreLockEntry, CoreUpdateCheckResult, CoreUpdateResult,
-    CoreUpdater, DownloadedAppInstaller, UpdaterError,
+    check_app_update_with_fallback, compute_file_sha256, download_app_update_installer,
+    download_app_update_installer_with_fallback, download_wintun_dll,
+    normalize_windows_install_dir, parse_github_asset_sha256_digest, resolve_current_install_dir,
+    summarize_components_health, verify_installer_file_magic, AppReleaseCheckResult,
+    AppUpdateInstallResult, AppUpdateProgress, ComponentsHealth, CoreBinaryStatus, CoreLockEntry,
+    CoreUpdateCheckResult, CoreUpdateResult, CoreUpdater, DownloadedAppInstaller, UpdaterError,
 };

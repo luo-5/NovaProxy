@@ -183,6 +183,8 @@ struct GithubAsset {
     browser_download_url: String,
     #[serde(default)]
     size: Option<u64>,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 /// Builds a `reqwest::Client` optionally routed through the current local proxy (B-10):
@@ -315,6 +317,22 @@ fn select_checksum_asset<'a>(
                 && !lower.contains("linux")
                 && !lower.contains("darwin"))
     })
+}
+
+/// Parses an authoritative GitHub Release API asset `digest` field (e.g. `"sha256:<64-hex>"`)
+/// and returns the uppercase 64-character SHA-256 hex digest.
+pub fn parse_github_asset_sha256_digest(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    let (algo, hex_str) = trimmed.split_once(':')?;
+    if !algo.trim().eq_ignore_ascii_case("sha256") {
+        return None;
+    }
+    let clean = hex_str.trim();
+    if clean.len() == 64 && clean.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(clean.to_ascii_uppercase())
+    } else {
+        None
+    }
 }
 
 /// Parses an official release checksum file (`.dgst` for Xray, `SHA256SUMS` / `checksums.txt` for sing-box/mihomo)
@@ -932,6 +950,53 @@ pub fn resolve_current_install_dir() -> Option<PathBuf> {
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
 }
 
+#[cfg(target_os = "windows")]
+fn launch_windows_installer_via_shell_execute(
+    installer_path: &Path,
+    dir_arg: Option<&str>,
+) -> Result<(), UpdaterError> {
+    use std::ffi::c_void;
+    use std::ptr::null;
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    let to_wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let verb_w = to_wide("open");
+    let file_w = to_wide(&installer_path.to_string_lossy());
+    let params_w = dir_arg.map(to_wide);
+    let params_ptr = params_w.as_ref().map_or(null(), |v| v.as_ptr());
+
+    // SAFETY: All wide strings remain alive across the synchronous ShellExecuteW call, and
+    // ShellExecuteW returns > 32 on success per Win32 API specification.
+    let rc = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb_w.as_ptr(),
+            file_w.as_ptr(),
+            params_ptr,
+            null(),
+            1, // SW_SHOWNORMAL
+        )
+    };
+    if rc > 32 {
+        Ok(())
+    } else {
+        Err(UpdaterError::LaunchFailed(format!(
+            "ShellExecuteW failed to launch NSIS setup (code {rc})"
+        )))
+    }
+}
+
 /// Launches the downloaded Windows NSIS installer in interactive GUI mode (never `/S`),
 /// passing `/D=<install_dir>` as the final unquoted raw argument so the wizard defaults
 /// to the existing installation directory.
@@ -949,53 +1014,152 @@ pub fn launch_windows_nsis_installer(
         )));
     }
     let normalized_dir = install_dir.and_then(normalize_windows_install_dir);
+    let dir_arg = install_dir.and_then(build_windows_nsis_dir_arg);
     let mut cmd = std::process::Command::new(installer_path);
-    if let Some(dir_arg) = install_dir.and_then(build_windows_nsis_dir_arg) {
+    if let Some(ref arg) = dir_arg {
         // NSIS requires /D=<path> as the last unquoted argument; raw_arg bypasses Rust's
         // automatic quoting when paths contain spaces.
-        cmd.raw_arg(dir_arg);
+        cmd.raw_arg(arg);
     }
-    cmd.spawn()
-        .map_err(|e| UpdaterError::LaunchFailed(format!("Failed to launch NSIS setup: {e}")))?;
-    Ok(normalized_dir)
+    match cmd.spawn() {
+        Ok(_) => Ok(normalized_dir),
+        Err(err) if err.raw_os_error() == Some(740) => {
+            // ERROR_ELEVATION_REQUIRED: fall back to ShellExecuteW so Windows shows the UAC prompt.
+            tracing::info!(
+                installer = %installer_path.display(),
+                "NSIS installer requires elevation; launching via ShellExecuteW"
+            );
+            launch_windows_installer_via_shell_execute(installer_path, dir_arg.as_deref())?;
+            Ok(normalized_dir)
+        }
+        Err(err) => Err(UpdaterError::LaunchFailed(format!(
+            "Failed to launch NSIS setup: {err}"
+        ))),
+    }
 }
 
-async fn fetch_release_asset_sha256(
-    client: &reqwest::Client,
-    release: &GithubRelease,
-    asset_name: &str,
-) -> Result<String, UpdaterError> {
-    let checksum_asset = select_checksum_asset(&release.assets, asset_name).ok_or_else(|| {
-        UpdaterError::ChecksumUnavailable(format!(
-            "Release '{}' does not publish SHA256SUMS.txt for '{}'",
-            release.tag_name, asset_name
-        ))
-    })?;
-    let txt = match client
-        .get(&checksum_asset.browser_download_url)
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-    {
-        Ok(resp) => resp.text().await.map_err(|e| {
-            UpdaterError::ChecksumUnavailable(format!(
-                "Failed to read checksum asset '{}': {}",
-                checksum_asset.name, e
-            ))
-        })?,
+async fn fetch_latest_github_release(
+    primary_client: &reqwest::Client,
+    fallback_client: Option<&reqwest::Client>,
+    api_url: &str,
+) -> Result<GithubRelease, UpdaterError> {
+    async fn fetch_one(c: &reqwest::Client, api_url: &str) -> Result<GithubRelease, UpdaterError> {
+        let release: GithubRelease = c
+            .get(api_url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(release)
+    }
+
+    match fetch_one(primary_client, api_url).await {
+        Ok(release) => Ok(release),
         Err(primary_err) => {
-            return Err(UpdaterError::ChecksumUnavailable(format!(
-                "Failed to download checksum asset '{}': {}",
-                checksum_asset.name, primary_err
-            )));
+            if let Some(fb) = fallback_client {
+                tracing::warn!(
+                    error = %primary_err,
+                    "Primary channel failed fetching latest release metadata; retrying via alternate channel"
+                );
+                if let Ok(release) = fetch_one(fb, api_url).await {
+                    return Ok(release);
+                }
+            }
+            Err(primary_err)
         }
-    };
-    parse_release_checksum_for_asset(&txt, asset_name).ok_or_else(|| {
-        UpdaterError::ChecksumUnavailable(format!(
-            "Checksum asset '{}' does not contain a valid SHA-256 entry for '{}'",
-            checksum_asset.name, asset_name
-        ))
-    })
+    }
+}
+
+async fn fetch_release_asset_sha256_from_clients(
+    primary_client: &reqwest::Client,
+    fallback_client: Option<&reqwest::Client>,
+    release: &GithubRelease,
+    asset: &GithubAsset,
+) -> Result<String, UpdaterError> {
+    let api_digest = parse_github_asset_sha256_digest(asset.digest.as_deref());
+
+    let mut sums_hash: Option<String> = None;
+    let mut last_sums_err: Option<UpdaterError> = None;
+
+    if let Some(checksum_asset) = select_checksum_asset(&release.assets, &asset.name) {
+        let mut clients: Vec<&reqwest::Client> = vec![primary_client];
+        if let Some(fb) = fallback_client {
+            clients.push(fb);
+        }
+        'outer: for attempt in 0..2 {
+            for c in &clients {
+                match c
+                    .get(&checksum_asset.browser_download_url)
+                    .send()
+                    .await
+                    .and_then(|r| r.error_for_status())
+                {
+                    Ok(resp) => match resp.text().await {
+                        Ok(txt) => {
+                            if let Some(parsed) =
+                                parse_release_checksum_for_asset(&txt, &asset.name)
+                            {
+                                sums_hash = Some(parsed);
+                                break 'outer;
+                            }
+                            last_sums_err = Some(UpdaterError::ChecksumUnavailable(format!(
+                                "Checksum asset '{}' does not contain a valid SHA-256 entry for '{}'",
+                                checksum_asset.name, asset.name
+                            )));
+                        }
+                        Err(e) => {
+                            last_sums_err = Some(UpdaterError::ChecksumUnavailable(format!(
+                                "Failed to read checksum asset '{}': {}",
+                                checksum_asset.name, e
+                            )));
+                        }
+                    },
+                    Err(e) => {
+                        last_sums_err = Some(UpdaterError::ChecksumUnavailable(format!(
+                            "Failed to download checksum asset '{}': {}",
+                            checksum_asset.name, e
+                        )));
+                    }
+                }
+            }
+            if attempt == 0 {
+                tokio::time::sleep(Duration::from_millis(350)).await;
+            }
+        }
+    } else {
+        last_sums_err = Some(UpdaterError::ChecksumUnavailable(format!(
+            "Release '{}' does not publish SHA256SUMS.txt for '{}'",
+            release.tag_name, asset.name
+        )));
+    }
+
+    match (sums_hash, api_digest) {
+        (Some(from_sums), Some(from_api)) => {
+            if !from_sums.eq_ignore_ascii_case(&from_api) {
+                return Err(UpdaterError::ChecksumMismatch {
+                    expected: from_sums,
+                    actual: from_api,
+                });
+            }
+            Ok(from_sums)
+        }
+        (Some(from_sums), None) => Ok(from_sums),
+        (None, Some(from_api)) => {
+            tracing::info!(
+                asset = %asset.name,
+                error = ?last_sums_err,
+                "SHA256SUMS.txt fetch unavailable; using authoritative GitHub API asset SHA-256 digest"
+            );
+            Ok(from_api)
+        }
+        (None, None) => Err(last_sums_err.unwrap_or_else(|| {
+            UpdaterError::ChecksumUnavailable(format!(
+                "No official SHA-256 checksum available for '{}'",
+                asset.name
+            ))
+        })),
+    }
 }
 
 fn build_app_release_check_result(
@@ -1043,19 +1207,30 @@ fn build_app_release_check_result(
 }
 
 /// Checks GitHub Releases for a newer version of NovaProxy itself, resolving the matching
-/// platform installer asset and official SHA-256 digest from `SHA256SUMS.txt`.
+/// platform installer asset and official SHA-256 digest from `SHA256SUMS.txt` / GitHub API.
 pub async fn check_app_update(
     proxy_url: Option<&str>,
 ) -> Result<AppReleaseCheckResult, UpdaterError> {
-    let client = build_http_client(proxy_url)?;
+    check_app_update_with_fallback(proxy_url, None).await
+}
+
+/// Checks GitHub Releases for a newer version of NovaProxy with optional alternate channel
+/// fallback (e.g., proxy -> direct or direct -> proxy).
+pub async fn check_app_update_with_fallback(
+    proxy_url: Option<&str>,
+    fallback_proxy_url: Option<&str>,
+) -> Result<AppReleaseCheckResult, UpdaterError> {
+    let primary_client = build_http_client(proxy_url)?;
+    let fallback_client = match (proxy_url, fallback_proxy_url) {
+        (Some(_), None) => build_http_client(None).ok(),
+        (None, Some(fb)) => build_http_client(Some(fb)).ok(),
+        (Some(p), Some(fb)) if p != fb => build_http_client(Some(fb)).ok(),
+        _ => None,
+    };
+
     let url = "https://api.github.com/repos/luo-5/NovaProxy/releases/latest";
-    let release: GithubRelease = client
-        .get(url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let release =
+        fetch_latest_github_release(&primary_client, fallback_client.as_ref(), url).await?;
 
     let linux_hint = detect_linux_pkg_preference();
     let matched_asset = select_app_release_asset_for(
@@ -1066,13 +1241,20 @@ pub async fn check_app_update(
     );
 
     let expected_sha256 = if let Some(asset) = matched_asset {
-        match fetch_release_asset_sha256(&client, &release, &asset.name).await {
+        match fetch_release_asset_sha256_from_clients(
+            &primary_client,
+            fallback_client.as_ref(),
+            &release,
+            asset,
+        )
+        .await
+        {
             Ok(hex_hash) => Some(hex_hash),
             Err(err) => {
                 tracing::warn!(
                     asset = %asset.name,
                     error = %err,
-                    "Failed to prefetch SHA256SUMS.txt during update check"
+                    "Failed to prefetch SHA-256 checksum during update check"
                 );
                 None
             }
@@ -1088,6 +1270,32 @@ pub async fn check_app_update(
     ))
 }
 
+fn parse_content_range_start_and_total(header_val: &str) -> Option<(u64, Option<u64>)> {
+    // Format: `bytes <start>-<end>/<total>` or `bytes <start>-<end>/*`
+    let rest = header_val.trim().strip_prefix("bytes ")?.trim();
+    let (range_part, total_part) = rest.split_once('/')?;
+    let (start_str, _end_str) = range_part.split_once('-')?;
+    let start = start_str.trim().parse::<u64>().ok()?;
+    let total = if total_part.trim() == "*" {
+        None
+    } else {
+        total_part.trim().parse::<u64>().ok()
+    };
+    Some((start, total))
+}
+
+fn is_unexpected_text_content_type(content_type: Option<&str>) -> bool {
+    let Some(ct) = content_type else {
+        return false;
+    };
+    let lower = ct.trim().to_ascii_lowercase();
+    lower.starts_with("text/html")
+        || lower.starts_with("text/plain")
+        || lower.starts_with("application/json")
+        || lower.starts_with("application/xml")
+        || lower.starts_with("text/xml")
+}
+
 async fn stream_download_to_part<F>(
     client: &reqwest::Client,
     url: &str,
@@ -1099,23 +1307,94 @@ async fn stream_download_to_part<F>(
 where
     F: FnMut(AppUpdateProgress),
 {
-    let mut response = client.get(url).send().await?.error_for_status()?;
-    let total_bytes = response.content_length().or(fallback_total);
+    let mut resume_offset = std::fs::metadata(part_path)
+        .ok()
+        .map(|m| m.len())
+        .filter(|&len| len > 0 && fallback_total.is_none_or(|t| len < t))
+        .unwrap_or(0);
 
-    if part_path.exists() {
-        let _ = std::fs::remove_file(part_path);
+    let mut req = client.get(url);
+    if resume_offset > 0 {
+        req = req.header(reqwest::header::RANGE, format!("bytes={resume_offset}-"));
     }
-    let mut file = tokio::fs::File::create(part_path).await?;
-    let mut hasher = Sha256::new();
-    let mut downloaded: u64 = 0;
+
+    let mut response = req.send().await?;
+    if response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && resume_offset > 0 {
+        let _ = std::fs::remove_file(part_path);
+        resume_offset = 0;
+        response = client.get(url).send().await?;
+    }
+    let response = response.error_for_status()?;
+
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    if is_unexpected_text_content_type(content_type.as_deref()) {
+        return Err(UpdaterError::InvalidInstaller(format!(
+            "Download endpoint returned non-binary content type '{}'",
+            content_type.unwrap_or_default()
+        )));
+    }
+
+    let (mut file, mut downloaded, total_bytes) =
+        if resume_offset > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+            let content_range = response
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_content_range_start_and_total);
+            if let Some((start, range_total)) = content_range {
+                if start == resume_offset {
+                    let f = tokio::fs::OpenOptions::new()
+                        .append(true)
+                        .open(part_path)
+                        .await?;
+                    let total = range_total
+                        .or_else(|| response.content_length().map(|rem| resume_offset + rem))
+                        .or(fallback_total);
+                    (f, resume_offset, total)
+                } else {
+                    if part_path.exists() {
+                        let _ = std::fs::remove_file(part_path);
+                    }
+                    let f = tokio::fs::File::create(part_path).await?;
+                    let total = response.content_length().or(fallback_total);
+                    (f, 0u64, total)
+                }
+            } else {
+                if part_path.exists() {
+                    let _ = std::fs::remove_file(part_path);
+                }
+                let f = tokio::fs::File::create(part_path).await?;
+                let total = response.content_length().or(fallback_total);
+                (f, 0u64, total)
+            }
+        } else {
+            if part_path.exists() {
+                let _ = std::fs::remove_file(part_path);
+            }
+            let f = tokio::fs::File::create(part_path).await?;
+            let total = response.content_length().or(fallback_total);
+            (f, 0u64, total)
+        };
+
+    let mut response = response;
     let mut last_emit = Instant::now() - Duration::from_secs(1);
-    let mut last_percent: Option<u8> = None;
+    let initial_pct = total_bytes.and_then(|t| {
+        downloaded
+            .saturating_mul(100)
+            .checked_div(t)
+            .map(|p| p.min(100) as u8)
+    });
+    let mut last_percent: Option<u8> = initial_pct;
 
     on_progress(AppUpdateProgress {
         stage: "downloading".to_string(),
-        downloaded_bytes: 0,
+        downloaded_bytes: downloaded,
         total_bytes,
-        percent: total_bytes.map(|_| 0),
+        percent: initial_pct.or_else(|| total_bytes.map(|_| 0)),
         message: None,
     });
 
@@ -1138,7 +1417,6 @@ where
             return Err(UpdaterError::Cancelled);
         }
         file.write_all(&chunk).await?;
-        hasher.update(&chunk);
         downloaded = downloaded.saturating_add(chunk.len() as u64);
 
         let pct = total_bytes.and_then(|t| {
@@ -1164,6 +1442,15 @@ where
     file.flush().await?;
     drop(file);
 
+    if let Some(expected_total) = total_bytes {
+        if downloaded < expected_total {
+            return Err(UpdaterError::Io(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                format!("Truncated download: received {downloaded} of {expected_total} bytes"),
+            )));
+        }
+    }
+
     on_progress(AppUpdateProgress {
         stage: "downloading".to_string(),
         downloaded_bytes: downloaded,
@@ -1172,7 +1459,132 @@ where
         message: None,
     });
 
-    Ok((hex::encode_upper(hasher.finalize()), downloaded))
+    let actual_sha256 = compute_file_sha256(part_path)?;
+    Ok((actual_sha256, downloaded))
+}
+
+struct DownloadCandidate<'a> {
+    label: &'static str,
+    url: String,
+    client: &'a reqwest::Client,
+    max_attempts: usize,
+    clear_part_before_start: bool,
+}
+
+async fn download_verified_installer_from_candidates<F>(
+    candidates: &[DownloadCandidate<'_>],
+    part_path: &Path,
+    safe_name: &str,
+    expected_size: Option<u64>,
+    expected_sha256: &str,
+    cancel_flag: &AtomicBool,
+    on_progress: &mut F,
+) -> Result<(String, u64), UpdaterError>
+where
+    F: FnMut(AppUpdateProgress),
+{
+    let mut last_err: Option<UpdaterError> = None;
+
+    for candidate in candidates {
+        if cancel_flag.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(part_path);
+            return Err(UpdaterError::Cancelled);
+        }
+        if candidate.clear_part_before_start && part_path.exists() {
+            let _ = std::fs::remove_file(part_path);
+        }
+
+        for attempt in 1..=candidate.max_attempts {
+            if cancel_flag.load(Ordering::Relaxed) {
+                let _ = std::fs::remove_file(part_path);
+                return Err(UpdaterError::Cancelled);
+            }
+            match stream_download_to_part(
+                candidate.client,
+                &candidate.url,
+                part_path,
+                expected_size,
+                cancel_flag,
+                on_progress,
+            )
+            .await
+            {
+                Ok((actual_sha256, downloaded_bytes)) => {
+                    on_progress(AppUpdateProgress {
+                        stage: "verifying".to_string(),
+                        downloaded_bytes,
+                        total_bytes: expected_size.or(Some(downloaded_bytes)),
+                        percent: Some(100),
+                        message: None,
+                    });
+
+                    if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
+                        let _ = std::fs::remove_file(part_path);
+                        let err = UpdaterError::ChecksumMismatch {
+                            expected: expected_sha256.to_string(),
+                            actual: actual_sha256,
+                        };
+                        tracing::warn!(
+                            source = candidate.label,
+                            attempt,
+                            asset = %safe_name,
+                            error = %err,
+                            "Downloaded installer failed SHA-256 verification; discarding partial file"
+                        );
+                        last_err = Some(err);
+                        // If a resumed partial was corrupted, retry cleanly once on the same source;
+                        // otherwise try next candidate.
+                        if attempt < candidate.max_attempts {
+                            continue;
+                        }
+                        break;
+                    }
+
+                    if let Err(magic_err) = verify_installer_file_magic(part_path, safe_name) {
+                        let _ = std::fs::remove_file(part_path);
+                        tracing::warn!(
+                            source = candidate.label,
+                            attempt,
+                            asset = %safe_name,
+                            error = %magic_err,
+                            "Downloaded installer failed magic-byte validation"
+                        );
+                        last_err = Some(magic_err);
+                        break;
+                    }
+
+                    return Ok((actual_sha256, downloaded_bytes));
+                }
+                Err(UpdaterError::Cancelled) => return Err(UpdaterError::Cancelled),
+                Err(err) => {
+                    tracing::warn!(
+                        source = candidate.label,
+                        attempt,
+                        max_attempts = candidate.max_attempts,
+                        asset = %safe_name,
+                        error = %err,
+                        "App update download attempt failed"
+                    );
+                    if matches!(err, UpdaterError::InvalidInstaller(_)) {
+                        let _ = std::fs::remove_file(part_path);
+                        last_err = Some(err);
+                        break;
+                    }
+                    last_err = Some(err);
+                    if attempt < candidate.max_attempts {
+                        tokio::time::sleep(Duration::from_millis(400 * attempt as u64)).await;
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = std::fs::remove_file(part_path);
+    Err(last_err.unwrap_or_else(|| {
+        UpdaterError::InvalidInstaller(format!(
+            "All download sources failed for installer '{safe_name}'"
+        ))
+    }))
 }
 
 fn cleanup_stale_update_files(updates_dir: &Path, keep_file_name: &str) {
@@ -1198,6 +1610,29 @@ pub async fn download_app_update_installer<F>(
     updates_dir: &Path,
     proxy_url: Option<&str>,
     cancel_flag: Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<DownloadedAppInstaller, UpdaterError>
+where
+    F: FnMut(AppUpdateProgress),
+{
+    download_app_update_installer_with_fallback(
+        updates_dir,
+        proxy_url,
+        None,
+        cancel_flag,
+        on_progress,
+    )
+    .await
+}
+
+/// Same as `download_app_update_installer`, additionally accepting an alternate channel
+/// (`fallback_proxy_url`) and performing resumable multi-source downloads with strict
+/// Fail-Closed SHA-256 + magic-byte verification.
+pub async fn download_app_update_installer_with_fallback<F>(
+    updates_dir: &Path,
+    proxy_url: Option<&str>,
+    fallback_proxy_url: Option<&str>,
+    cancel_flag: Arc<AtomicBool>,
     mut on_progress: F,
 ) -> Result<DownloadedAppInstaller, UpdaterError>
 where
@@ -1215,15 +1650,22 @@ where
         return Err(UpdaterError::Cancelled);
     }
 
-    let client = build_http_client(proxy_url)?;
+    let primary_client = build_http_client(proxy_url)?;
+    let direct_client = if proxy_url.is_some() {
+        build_http_client(None)?
+    } else {
+        primary_client.clone()
+    };
+    let alternate_client = match (proxy_url, fallback_proxy_url) {
+        (Some(_), None) => Some(direct_client.clone()),
+        (None, Some(fb)) => build_http_client(Some(fb)).ok(),
+        (Some(p), Some(fb)) if p != fb => build_http_client(Some(fb)).ok(),
+        _ => None,
+    };
+
     let api_url = "https://api.github.com/repos/luo-5/NovaProxy/releases/latest";
-    let release: GithubRelease = client
-        .get(api_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let release =
+        fetch_latest_github_release(&primary_client, alternate_client.as_ref(), api_url).await?;
 
     let linux_hint = detect_linux_pkg_preference();
     let asset = select_app_release_asset_for(
@@ -1238,8 +1680,15 @@ where
         tag: release.tag_name.clone(),
     })?;
 
-    // Fail-Closed: official SHA-256 from SHA256SUMS.txt is strictly mandatory for app updates.
-    let expected_sha256 = fetch_release_asset_sha256(&client, &release, &asset.name).await?;
+    // Fail-Closed: official SHA-256 from SHA256SUMS.txt and/or authoritative GitHub API digest
+    // is strictly mandatory before any installer can be launched.
+    let expected_sha256 = fetch_release_asset_sha256_from_clients(
+        &primary_client,
+        alternate_client.as_ref(),
+        &release,
+        asset,
+    )
+    .await?;
     let safe_name = sanitize_asset_filename(&asset.name)?;
     std::fs::create_dir_all(updates_dir)?;
 
@@ -1272,66 +1721,58 @@ where
     }
 
     let part_path = updates_dir.join(format!("{safe_name}.part"));
-    let (actual_sha256, downloaded_bytes) = match stream_download_to_part(
-        &client,
-        &asset.browser_download_url,
+    let mut candidates: Vec<DownloadCandidate<'_>> = Vec::with_capacity(4);
+    candidates.push(DownloadCandidate {
+        label: if proxy_url.is_some() {
+            "github-via-proxy"
+        } else {
+            "github-direct"
+        },
+        url: asset.browser_download_url.clone(),
+        client: &primary_client,
+        max_attempts: 3,
+        clear_part_before_start: false,
+    });
+    if let Some(ref alt) = alternate_client {
+        candidates.push(DownloadCandidate {
+            label: if proxy_url.is_some() {
+                "github-direct-fallback"
+            } else {
+                "github-proxy-fallback"
+            },
+            url: asset.browser_download_url.clone(),
+            client: alt,
+            max_attempts: 2,
+            clear_part_before_start: false,
+        });
+    }
+    // Safe SHA-256-pinned public mirrors always accessed directly so overseas proxies don't
+    // trigger anti-bot HTML pages on mainland CDN mirrors.
+    candidates.push(DownloadCandidate {
+        label: "mirror-gh-proxy",
+        url: format!("https://gh-proxy.com/{}", asset.browser_download_url),
+        client: &direct_client,
+        max_attempts: 2,
+        clear_part_before_start: true,
+    });
+    candidates.push(DownloadCandidate {
+        label: "mirror-ghfast",
+        url: format!("https://ghfast.top/{}", asset.browser_download_url),
+        client: &direct_client,
+        max_attempts: 2,
+        clear_part_before_start: true,
+    });
+
+    let (actual_sha256, _downloaded_bytes) = download_verified_installer_from_candidates(
+        &candidates,
         &part_path,
+        &safe_name,
         asset.size,
+        &expected_sha256,
         &cancel_flag,
         &mut on_progress,
     )
-    .await
-    {
-        Ok(res) => res,
-        Err(UpdaterError::Cancelled) => return Err(UpdaterError::Cancelled),
-        Err(primary_err) => {
-            if cancel_flag.load(Ordering::Relaxed) {
-                let _ = std::fs::remove_file(&part_path);
-                return Err(UpdaterError::Cancelled);
-            }
-            // Safe mirror fallback because integrity is cryptographically pinned to official SHA256SUMS.txt
-            let mirror_url = format!("https://ghfast.top/{}", asset.browser_download_url);
-            tracing::warn!(
-                asset = %safe_name,
-                error = %primary_err,
-                "Direct GitHub installer download failed; falling back to verified mirror"
-            );
-            stream_download_to_part(
-                &client,
-                &mirror_url,
-                &part_path,
-                asset.size,
-                &cancel_flag,
-                &mut on_progress,
-            )
-            .await
-            .map_err(|mirror_err| match mirror_err {
-                UpdaterError::Cancelled => UpdaterError::Cancelled,
-                _ => primary_err,
-            })?
-        }
-    };
-
-    on_progress(AppUpdateProgress {
-        stage: "verifying".to_string(),
-        downloaded_bytes,
-        total_bytes: asset.size.or(Some(downloaded_bytes)),
-        percent: Some(100),
-        message: None,
-    });
-
-    if !actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
-        let _ = std::fs::remove_file(&part_path);
-        return Err(UpdaterError::ChecksumMismatch {
-            expected: expected_sha256,
-            actual: actual_sha256,
-        });
-    }
-
-    if let Err(err) = verify_installer_file_magic(&part_path, &safe_name) {
-        let _ = std::fs::remove_file(&part_path);
-        return Err(err);
-    }
+    .await?;
 
     if final_path.exists() {
         let _ = std::fs::remove_file(&final_path);
@@ -2226,6 +2667,7 @@ mod tests {
             name: name.to_string(),
             browser_download_url: format!("https://example.invalid/{name}"),
             size: Some(1024),
+            digest: None,
         };
         let assets = vec![
             mk("sing-box-1.14.4-linux-arm64.tar.gz.sha256"),
@@ -2255,6 +2697,7 @@ mod tests {
                 "https://github.com/luo-5/NovaProxy/releases/download/v0.0.9/{name}"
             ),
             size: Some(25_000_000),
+            digest: None,
         };
         let assets = vec![
             mk("NovaProxy-Debug_0.0.9_x64-setup.exe"),
@@ -2536,5 +2979,136 @@ mod tests {
             Some("v1.14.4")
         );
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_parse_github_asset_sha256_digest() {
+        let raw = "sha256:1792dd1f0618937cfac0cf45d0dde6dbfd7e2e062e020942d49cc666d93abc58";
+        assert_eq!(
+            parse_github_asset_sha256_digest(Some(raw)).as_deref(),
+            Some("1792DD1F0618937CFAC0CF45D0DDE6DBFD7E2E062E020942D49CC666D93ABC58")
+        );
+        assert_eq!(parse_github_asset_sha256_digest(Some("sha1:abcd")), None);
+        assert_eq!(parse_github_asset_sha256_digest(Some("sha256:short")), None);
+        assert_eq!(parse_github_asset_sha256_digest(None), None);
+    }
+
+    #[tokio::test]
+    async fn test_range_resume_and_html_mirror_rejection_recover_cleanly() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        // Build a synthetic valid APK (PK\x03\x04) payload
+        let mut payload = vec![b'X'; 8192];
+        payload[0..4].copy_from_slice(b"PK\x03\x04");
+        let expected_sha = hex::encode_upper(Sha256::digest(&payload));
+        let payload_clone = payload.clone();
+
+        let server = tokio::spawn(async move {
+            let mut good_hits = 0usize;
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut req_buf = [0u8; 2048];
+                let n = stream.read(&mut req_buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req_buf[..n]);
+                if req_str.starts_with("GET /html-mirror ") {
+                    let body = "<!DOCTYPE html><html><body>Rate limited</body></html>";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                    continue;
+                }
+
+                // First hit to /good.apk truncates after 3000 bytes; second hit honors Range: bytes=3000-
+                good_hits += 1;
+                if good_hits == 1 {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload_clone.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(&payload_clone[..3000]).await;
+                    let _ = stream.shutdown().await;
+                } else {
+                    let start = req_str
+                        .lines()
+                        .find_map(|l| {
+                            let lower = l.to_ascii_lowercase();
+                            lower
+                                .strip_prefix("range: bytes=")
+                                .and_then(|r| r.split('-').next())
+                                .and_then(|s| s.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    let rem = &payload_clone[start..];
+                    let header = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        start,
+                        payload_clone.len() - 1,
+                        payload_clone.len(),
+                        rem.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(rem).await;
+                    let _ = stream.shutdown().await;
+                }
+            }
+        });
+
+        let dir =
+            std::env::temp_dir().join(format!("novaproxy_resume_dl_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part_path = dir.join("NovaProxy-0.0.14-android-universal.apk.part");
+        let client = build_http_client(None).unwrap();
+
+        let candidates = vec![
+            DownloadCandidate {
+                label: "broken-html-mirror",
+                url: format!("http://{addr}/html-mirror"),
+                client: &client,
+                max_attempts: 1,
+                clear_part_before_start: true,
+            },
+            DownloadCandidate {
+                label: "resumable-apk-server",
+                url: format!("http://{addr}/good.apk"),
+                client: &client,
+                max_attempts: 3,
+                clear_part_before_start: false,
+            },
+        ];
+
+        let cancel = AtomicBool::new(false);
+        let mut events = Vec::new();
+        let (actual_sha, bytes) = download_verified_installer_from_candidates(
+            &candidates,
+            &part_path,
+            "NovaProxy-0.0.14-android-universal.apk",
+            Some(payload.len() as u64),
+            &expected_sha,
+            &cancel,
+            &mut |p| events.push(p),
+        )
+        .await
+        .expect("should reject HTML mirror and resume truncated APK to full verified payload");
+
+        assert_eq!(bytes, payload.len() as u64);
+        assert_eq!(actual_sha, expected_sha);
+        assert!(
+            verify_installer_file_magic(&part_path, "NovaProxy-0.0.14-android-universal.apk")
+                .is_ok()
+        );
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

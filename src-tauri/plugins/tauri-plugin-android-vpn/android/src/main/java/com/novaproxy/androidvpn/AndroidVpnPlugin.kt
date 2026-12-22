@@ -3,6 +3,7 @@ package com.novaproxy.androidvpn
 import android.Manifest
 import android.app.Activity
 import android.content.ClipData
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -241,9 +242,17 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                 return
             }
             val apkFile = File(rawPath).canonicalFile
-            val updatesDir = File(activity.cacheDir, "updates").canonicalFile
-            if (!apkFile.path.startsWith(updatesDir.path + File.separator)) {
-                invoke.reject("Refusing to install APK outside app updates cache directory")
+            val allowedDirs = buildList {
+                add(File(activity.cacheDir, "updates").canonicalFile)
+                activity.externalCacheDir?.let { add(File(it, "updates").canonicalFile) }
+            }
+            val inAllowedDir = allowedDirs.any { dir ->
+                apkFile.path.startsWith(dir.path + File.separator)
+            }
+            if (!inAllowedDir) {
+                invoke.reject(
+                    "Refusing to install APK outside app updates cache directory: ${apkFile.path}"
+                )
                 return
             }
             if (!apkFile.isFile || !apkFile.canRead()) {
@@ -255,41 +264,48 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                 return
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                !activity.packageManager.canRequestPackageInstalls()
-            ) {
-                val settingsIntent = Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:${activity.packageName}")
-                ).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                activity.startActivity(settingsIntent)
-                val obj = JSObject().apply {
-                    put("status", "permission_required")
-                    put(
-                        "message",
-                        "Please allow 'Install unknown apps' for NovaProxy in system settings, then return and tap Update again."
-                    )
-                }
-                invoke.resolve(obj)
-                return
-            }
+            activity.runOnUiThread {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        !activity.packageManager.canRequestPackageInstalls()
+                    ) {
+                        val settingsIntent = Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:${activity.packageName}")
+                        ).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        activity.startActivity(settingsIntent)
+                        val obj = JSObject().apply {
+                            put("status", "permission_required")
+                            put(
+                                "message",
+                                "Please allow 'Install unknown apps' for NovaProxy in system settings, then return and tap Update again."
+                            )
+                        }
+                        invoke.resolve(obj)
+                        return@runOnUiThread
+                    }
 
-            val authority = "${activity.packageName}.fileprovider"
-            val apkUri = FileProvider.getUriForFile(activity, authority, apkFile)
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(apkUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            activity.startActivity(installIntent)
+                    val authority = "${activity.packageName}.fileprovider"
+                    val apkUri = FileProvider.getUriForFile(activity, authority, apkFile)
+                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(apkUri, "application/vnd.android.package-archive")
+                        clipData = ClipData.newRawUri("apk", apkUri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    activity.startActivity(installIntent)
 
-            val obj = JSObject().apply {
-                put("status", "launched")
-                put("message", "Android system package installer opened.")
+                    val obj = JSObject().apply {
+                        put("status", "launched")
+                        put("message", "Android system package installer opened.")
+                    }
+                    invoke.resolve(obj)
+                } catch (ex: Exception) {
+                    invoke.reject("Failed to launch Android APK installer: ${ex.message}")
+                }
             }
-            invoke.resolve(obj)
         } catch (ex: Exception) {
             invoke.reject("Failed to launch Android APK installer: ${ex.message}")
         }

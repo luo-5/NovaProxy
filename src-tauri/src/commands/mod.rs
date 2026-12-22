@@ -2,11 +2,12 @@
 //! Thin bridge between frontend requests and backend services.
 
 use crate::core::{
-    check_app_update as fetch_app_release_update, default_minimal_singbox_config,
-    download_app_update_installer, download_wintun_dll, summarize_components_health,
-    AppReleaseCheckResult, AppUpdateInstallResult, AppUpdateProgress, ComponentsHealth,
-    CoreBinaryStatus, CoreLifecycleState, CoreManager, CoreStartRequest, CoreStatusInfo,
-    CoreUpdateCheckResult, CoreUpdateResult, CoreUpdater,
+    check_app_update_with_fallback as fetch_app_release_update_with_fallback,
+    default_minimal_singbox_config, download_app_update_installer_with_fallback,
+    download_wintun_dll, summarize_components_health, AppReleaseCheckResult,
+    AppUpdateInstallResult, AppUpdateProgress, ComponentsHealth, CoreBinaryStatus,
+    CoreLifecycleState, CoreManager, CoreStartRequest, CoreStatusInfo, CoreUpdateCheckResult,
+    CoreUpdateResult, CoreUpdater,
 };
 use crate::model::{
     AppSettings, CoreType, DnsSettings, LogLevel, NodeGroup, ProxyNode, RoutingSettings, RuleItem,
@@ -1881,13 +1882,33 @@ pub async fn install_wintun_driver(
     Ok(current_wintun_status(&state))
 }
 
+fn resolve_updater_proxy_channels(
+    state: &AppState,
+    use_proxy: Option<bool>,
+) -> (Option<String>, Option<String>) {
+    let status = state.core_manager.status();
+    let running_proxy = if matches!(status.lifecycle, CoreLifecycleState::Running) {
+        status
+            .actual_mixed_port
+            .or(status.requested_port)
+            .map(|p| format!("http://127.0.0.1:{p}"))
+    } else {
+        None
+    };
+
+    match use_proxy {
+        Some(false) => (None, running_proxy),
+        Some(true) | None => (running_proxy, None),
+    }
+}
+
 #[tauri::command]
 pub async fn check_app_update(
     state: State<'_, AppState>,
     use_proxy: Option<bool>,
 ) -> Result<AppReleaseCheckResult, String> {
-    let proxy_url = resolve_updater_proxy_url(&state, use_proxy);
-    fetch_app_release_update(proxy_url.as_deref())
+    let (primary_proxy, fallback_proxy) = resolve_updater_proxy_channels(&state, use_proxy);
+    fetch_app_release_update_with_fallback(primary_proxy.as_deref(), fallback_proxy.as_deref())
         .await
         .map_err(|e| e.to_string())
 }
@@ -1922,22 +1943,27 @@ pub async fn download_and_install_app_update(
     let _in_progress_guard = UpdateInProgressGuard(state.app_update_in_progress.clone());
     state.app_update_cancel.store(false, Ordering::SeqCst);
 
+    // On Android, `app_cache_dir()` maps to `Context.getCacheDir()` (matching FileProvider
+    // `<cache-path name="novaproxy_updates" path="updates/" />` and AndroidVpnPlugin),
+    // whereas `cache_dir()` maps to `getExternalCacheDir()`.
     #[cfg(target_os = "android")]
     let updates_dir = app
         .path()
-        .cache_dir()
+        .app_cache_dir()
+        .or_else(|_| app.path().cache_dir())
         .unwrap_or_else(|_| state.app_data_dir.clone())
         .join("updates");
     #[cfg(not(target_os = "android"))]
     let updates_dir = state.app_data_dir.join("updates");
 
-    let proxy_url = resolve_updater_proxy_url(&state, use_proxy);
+    let (primary_proxy, fallback_proxy) = resolve_updater_proxy_channels(&state, use_proxy);
     let cancel_flag = state.app_update_cancel.clone();
     let progress_app = app.clone();
 
-    let downloaded = match download_app_update_installer(
+    let downloaded = match download_app_update_installer_with_fallback(
         &updates_dir,
-        proxy_url.as_deref(),
+        primary_proxy.as_deref(),
+        fallback_proxy.as_deref(),
         cancel_flag,
         move |progress| {
             let _ = progress_app.emit("app://update-progress", &progress);
@@ -2045,7 +2071,27 @@ pub async fn download_and_install_app_update(
             .can_request_package_installs()
             .unwrap_or(false);
         if !can_install {
-            let res = app.android_vpn().install_apk(&installer_path_str)?;
+            let res = match app.android_vpn().install_apk(&installer_path_str) {
+                Ok(r) => r,
+                Err(err) => {
+                    tracing::error!(
+                        installer = %installer_path.display(),
+                        error = %err,
+                        "Failed to open Android unknown-sources settings for APK update"
+                    );
+                    let _ = app.emit(
+                        "app://update-progress",
+                        AppUpdateProgress {
+                            stage: "failed".to_string(),
+                            downloaded_bytes: 0,
+                            total_bytes: None,
+                            percent: None,
+                            message: Some(err.clone()),
+                        },
+                    );
+                    return Err(err);
+                }
+            };
             let _ = app.emit(
                 "app://update-progress",
                 AppUpdateProgress {
@@ -2075,7 +2121,27 @@ pub async fn download_and_install_app_update(
         let _ = state.core_manager.stop().await;
         state.core_manager.logs_buffer().flush_file_writer();
 
-        let res = app.android_vpn().install_apk(&installer_path_str)?;
+        let res = match app.android_vpn().install_apk(&installer_path_str) {
+            Ok(r) => r,
+            Err(err) => {
+                tracing::error!(
+                    installer = %installer_path.display(),
+                    error = %err,
+                    "Failed to launch Android PackageInstaller"
+                );
+                let _ = app.emit(
+                    "app://update-progress",
+                    AppUpdateProgress {
+                        stage: "failed".to_string(),
+                        downloaded_bytes: 0,
+                        total_bytes: None,
+                        percent: None,
+                        message: Some(err.clone()),
+                    },
+                );
+                return Err(err);
+            }
+        };
         let stage = if res.status == "permission_required" {
             "permission_required"
         } else {

@@ -12,11 +12,11 @@
   - TUN 模式：Windows 需管理员权限（内置一键 UAC 提权）；Linux 支持在「系统设置」一键通过 `pkexec setcap` 授予 `CAP_NET_ADMIN`，此后普通用户免密码启用 TUN；Android 首次启动需授权系统 VPN 弹窗。
 
 ### 1.2 安装方式
-- **Windows 标准安装包 (`NovaProxy_0.0.13_x64-setup.exe` / `arm64-setup.exe`)**：
+- **Windows 标准安装包 (`NovaProxy_0.0.14_x64-setup.exe` / `arm64-setup.exe`)**：
   - 双击安装包，跟随安装向导完成安装；
   - 自动创建桌面快捷方式与开始菜单项；
   - 默认注册 `novaproxy://` 协议关联（`clash://` 需在「系统设置」中按需手动开启接管）。
-- **Windows 免安装便携版 (`NovaProxy-0.0.13-windows-x64-portable.zip` / `arm64-portable.zip`)**：
+- **Windows 免安装便携版 (`NovaProxy-0.0.14-windows-x64-portable.zip` / `arm64-portable.zip`)**：
   - 解压至任意不含中文与特殊字符的文件夹；
   - 直接双击 `NovaProxy.exe` 即可运行，所有配置及数据库存放在用户本地目录。
 - **Linux 多发行版安装包**：
@@ -24,7 +24,7 @@
   - **Fedora / RHEL / Rocky Linux**：Fedora 与 EL10+ 可直接 `sudo dnf install ./NovaProxy-*.rpm`；Rocky Linux 9 / RHEL 9 推荐使用自包含所有运行库的 `.AppImage` 或便携 `.tar.gz`。
 - **macOS & Android 版本**：
   - macOS 端提供 `.dmg` 与 `.app.tar.gz`（Apple Silicon `arm64` & Intel `x64`）；
-  - Android 端提供 `NovaProxy-0.0.13-android-universal.apk`（全量封装 `arm64-v8a` + `armeabi-v7a` + `x86_64` 三架构 JNI 内核与 `NovaProxyVpnService` 全局 TUN 接管）。
+  - Android 端提供 `NovaProxy-0.0.14-android-universal.apk`（全量封装 `arm64-v8a` + `armeabi-v7a` + `x86_64` 三架构 JNI 内核与 `NovaProxyVpnService` 全局 TUN 接管）。
 
 ### 1.3 卸载说明
 - 卸载前请先正常退出 NovaProxy，客户端退出时会自动将系统代理还原至启动前基线。
