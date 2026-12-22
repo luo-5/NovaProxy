@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P19 全部完成 + **`v0.0.15`（Android 分架构瘦身、全栈架构重构与 10 模型深度捉虫安全加固）** 已完成
+- **当前阶段**：P0 ~ P20 全部完成 + **`v0.0.16`（Android 源码裁剪 `sing-box` 瘦身 + 全栈 16 KB ELF 页对齐闭环）** 已完成
 - **当前执行模型**：Antigravity
-- **下一动作**：已全面同步至 `v0.0.15`，推送 `master` 与 Tag `v0.0.15` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（分 ABI + 通用）全平台正式版与 `SHA256SUMS.txt`**
-- **版本产物**：NovaProxy v0.0.15（全平台正式版 + Android 固定签名 `arm64-v8a` / `armeabi-v7a` / `x86_64` / `universal` APK）
+- **下一动作**：已全面同步至 `v0.0.16`，推送 `master` 与 Tag `v0.0.16` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（源码裁剪精简 `sing-box` 分 ABI + 通用）全平台正式版与 `SHA256SUMS.txt`**
+- **版本产物**：NovaProxy v0.0.16（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
@@ -223,3 +223,8 @@
   - **Android 分 ABI 瘦身与应用内更新精准匹配**：剔除冗余 32 位 `x86` 原生库并启用 ABI 分包构建，同时发布 `arm64-v8a` / `armeabi-v7a` / `x86_64` 精简包与 `universal` 通用包；应用内更新器按本机 CPU 架构自动拉取对应精简 APK（不支持 ABI Fail-Closed）；CI 增设严格的 16 KB ELF 对齐门禁、`libnovaproxy_lib.so` 哈希一致性与 `apksigner` 证书指纹校验。
   - **前后端模块化拆分与异步性能提升**：将 `commands` / `core/updater` / `monitor/logs` / `storage/db` 与前端 `AddNodeModal` 拆分为高内聚子模块；重阻塞 IPC、数据库维护与移动扫码/剪贴板全部下沉独立线程池；前端重型弹窗按需懒加载并加装局部 `LazyModalBoundary` 与标签页级错误隔离，移动端设置页跳过桌面专属 IPC 探测。
   - **10 模型多组捉虫全量闭环（55 项）**：根治 `sanitize_log_message` 多字节 UTF-8 panic 及 24/27 脱敏盲区、Mihomo 23 处 YAML 转义与路由/Xray 端口校验、并发设置补丁单事务原子写、只读 WAL 备份与 `0600` 权限、下载 300 MiB 硬上限与严格 HTTP 206 续传、菱形分组 DAG 记忆化防 DoS、链式节点 Fail-Closed 测速及 Dashboard/Logs/Connections/Proxies 并发竞态修复。
+
+### 阶段 P20：Android 源码裁剪 `sing-box` 进一步瘦身与全栈 16 KB 对齐（`v0.0.16`）- 【已完成】
+- **2026-12-22 `v0.0.16` Android 源码裁剪内核与 16 KB 全栈合规**：
+  - **源码裁剪编译 `libsingbox.so`（零功能退化）**：CI/Release 改为使用 Go 1.26 + NDK r28 从 `sing-box v1.14.10` 官方 Tag 源码裁剪构建三架构 `libsingbox.so`（剔除 Cronet、Tailscale、Cloudflared、ACME、DHCP、USBIP、OpenVPN、OpenConnect，完整保留 WireGuard/gVisor、QUIC/Hysteria/Hysteria2/TUIC、uTLS/REALITY、ECH、Clash API 及 HTTP/2 Naive），并保留 `libxray.so` 以支持 XHTTP/mKCP。
+  - **体积与 16 KB 页对齐双收口**：三架构 `libsingbox.so` 解压体积直降 ~34%（`arm64-v8a` 从 70.9 MB → 47 MB），同时编译注入 `-Wl,-z,max-page-size=16384`，使 Android 包内全部 `arm64-v8a`/`x86_64` 原生库与内核 100% 满足 16 KB ELF 页对齐并通过 CI 强制门禁。
