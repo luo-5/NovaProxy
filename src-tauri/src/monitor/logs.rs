@@ -98,119 +98,172 @@ pub struct DiagnosticBundleResult {
     pub size_bytes: u64,
 }
 
+/// Substrings that must appear (ASCII case-insensitively) for any redaction pass to match.
+/// When none are present, `sanitize_log_message` returns early without allocating dozens of
+/// temporary lowercase copies per log line.
+const SANITIZE_TRIGGER_TOKENS: &[&str] = &[
+    "://",
+    "password",
+    "secret",
+    "token",
+    "psk",
+    "private",
+    "preshared",
+    "pre_shared",
+    "pre-shared",
+    "passphrase",
+    "auth",
+    "obfs",
+    "pbk=",
+    "sid=",
+    "short_id",
+    "shortid",
+    "short-id",
+    "uuid",
+    "salamander",
+    "bearer ",
+    "key",
+    "\"id\":",
+];
+
+fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
+    let hay = haystack.as_bytes();
+    let ndl = needle.as_bytes();
+    if ndl.is_empty() {
+        return true;
+    }
+    hay.len() >= ndl.len() && hay.windows(ndl.len()).any(|w| w.eq_ignore_ascii_case(ndl))
+}
+
 /// Redacts common credential patterns (passwords, bearer tokens, URI user:pass, PSKs,
 /// private keys, JSON secrets, Mihomo YAML secrets) before storing or exporting logs
 /// while preserving host/port/latency troubleshooting metadata.
 pub fn sanitize_log_message(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
+    if !SANITIZE_TRIGGER_TOKENS
+        .iter()
+        .any(|needle| contains_ascii_case_insensitive(input, needle))
+    {
+        return input.to_string();
+    }
 
     // 1. Mask `scheme://credentials@host` userinfo payloads & opaque base64 proxy URIs (`vmess://`, `ssr://`)
-    while let Some(scheme_idx) = rest.find("://") {
-        let prefix = &rest[..scheme_idx];
-        let scheme_start = prefix
-            .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
-            .map(|i| i + 1)
-            .unwrap_or(0);
-        let scheme = prefix[scheme_start..].to_ascii_lowercase();
+    let mut masked = if input.contains("://") {
+        let mut out = String::with_capacity(input.len());
+        let mut rest = input;
+        while let Some(scheme_idx) = rest.find("://") {
+            let prefix = &rest[..scheme_idx];
+            let scheme_start = prefix
+                .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            let scheme = prefix[scheme_start..].to_ascii_lowercase();
 
-        let split_at = scheme_idx + 3;
-        out.push_str(&rest[..split_at]);
-        rest = &rest[split_at..];
+            let split_at = scheme_idx + 3;
+            out.push_str(&rest[..split_at]);
+            rest = &rest[split_at..];
 
-        let boundary = rest
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']'))
-            .unwrap_or(rest.len());
-        let segment = &rest[..boundary];
+            let boundary = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']'))
+                .unwrap_or(rest.len());
+            let segment = &rest[..boundary];
 
-        if matches!(scheme.as_str(), "vmess" | "ssr") && !segment.is_empty() {
-            out.push_str("***REDACTED***");
-            rest = &rest[boundary..];
-            continue;
-        }
-
-        // Only inspect the authority portion before query/fragment (`?` or `#`)
-        let authority_end = segment.find(['?', '#']).unwrap_or(segment.len());
-        let authority = &segment[..authority_end];
-        let allows_slash_in_userinfo =
-            matches!(scheme.as_str(), "wireguard" | "wg" | "awg" | "masque");
-
-        let at_opt = if allows_slash_in_userinfo {
-            authority.rfind('@')
-        } else {
-            authority
-                .find('@')
-                .filter(|&idx| !authority[..idx].contains('/'))
-        };
-
-        if let Some(at_idx) = at_opt {
-            if at_idx > 0 {
-                out.push_str("***");
-                out.push_str(&segment[at_idx..]);
+            if matches!(scheme.as_str(), "vmess" | "ssr") && !segment.is_empty() {
+                out.push_str("***REDACTED***");
                 rest = &rest[boundary..];
                 continue;
             }
+
+            // Only inspect the authority portion before query/fragment (`?` or `#`)
+            let authority_end = segment.find(['?', '#']).unwrap_or(segment.len());
+            let authority = &segment[..authority_end];
+            let allows_slash_in_userinfo =
+                matches!(scheme.as_str(), "wireguard" | "wg" | "awg" | "masque");
+
+            let at_opt = if allows_slash_in_userinfo {
+                authority.rfind('@')
+            } else {
+                authority
+                    .find('@')
+                    .filter(|&idx| !authority[..idx].contains('/'))
+            };
+
+            if let Some(at_idx) = at_opt {
+                if at_idx > 0 {
+                    out.push_str("***");
+                    out.push_str(&segment[at_idx..]);
+                    rest = &rest[boundary..];
+                    continue;
+                }
+            }
+            out.push_str(segment);
+            rest = &rest[boundary..];
         }
-        out.push_str(segment);
-        rest = &rest[boundary..];
-    }
-    out.push_str(rest);
+        out.push_str(rest);
+        out
+    } else {
+        input.to_string()
+    };
 
     // 2. Mask query secret key-value fields case-insensitively with word-boundary guards
-    let mut masked = out;
-    for key in [
-        "password=",
-        "secret=",
-        "token=",
-        "psk=",
-        "private_key=",
-        "preshared_key=",
-        "pre_shared_key=",
-        "clash_api_secret=",
-        "auth_key=",
-        "auth_str=",
-        "auth=",
-        "obfs-password=",
-        "obfs_password=",
-        "pbk=",
-        "sid=",
-        "short_id=",
-        "shortid=",
-        "private_key_passphrase=",
-        "salamander=",
-        "uuid=",
-    ] {
-        masked = mask_query_key(&masked, key);
+    if masked.contains('=') {
+        for key in [
+            "password=",
+            "secret=",
+            "token=",
+            "psk=",
+            "private_key=",
+            "preshared_key=",
+            "pre_shared_key=",
+            "clash_api_secret=",
+            "auth_key=",
+            "auth_str=",
+            "auth=",
+            "obfs-password=",
+            "obfs_password=",
+            "pbk=",
+            "sid=",
+            "short_id=",
+            "shortid=",
+            "private_key_passphrase=",
+            "salamander=",
+            "uuid=",
+        ] {
+            masked = mask_query_key(&masked, key);
+        }
     }
 
     // 3. Mask JSON secret key-value fields (sing-box, Xray, app configs) with proper escape handling
-    for json_key in [
-        "\"password\":",
-        "\"uuid\":",
-        "\"psk\":",
-        "\"private_key\":",
-        "\"preshared_key\":",
-        "\"pre_shared_key\":",
-        "\"clash_api_secret\":",
-        "\"secret\":",
-        "\"auth_key\":",
-        "\"auth_str\":",
-        "\"private_key_passphrase\":",
-        "\"short_id\":",
-        "\"secretkey\":",
-        "\"presharedkey\":",
-        "\"shortid\":",
-        "\"auth\":",
-        "\"obfs_password\":",
-        "\"salamander\":",
-    ] {
-        masked = mask_json_key(&masked, json_key, false);
+    if masked.contains('"') && masked.contains(':') {
+        for json_key in [
+            "\"password\":",
+            "\"uuid\":",
+            "\"psk\":",
+            "\"private_key\":",
+            "\"preshared_key\":",
+            "\"pre_shared_key\":",
+            "\"clash_api_secret\":",
+            "\"secret\":",
+            "\"auth_key\":",
+            "\"auth_str\":",
+            "\"private_key_passphrase\":",
+            "\"short_id\":",
+            "\"secretkey\":",
+            "\"presharedkey\":",
+            "\"shortid\":",
+            "\"auth\":",
+            "\"obfs_password\":",
+            "\"salamander\":",
+        ] {
+            masked = mask_json_key(&masked, json_key, false);
+        }
+        // Xray uses `"id"` for VLESS/VMess user UUIDs/credentials; redact non-numeric credential-like values
+        masked = mask_json_key(&masked, "\"id\":", true);
     }
-    // Xray uses `"id"` for VLESS/VMess user UUIDs/credentials; redact non-numeric credential-like values
-    masked = mask_json_key(&masked, "\"id\":", true);
 
     // 4. Mask Mihomo / YAML credential lines (`password:`, `private-key:`, `uuid:`, `secret:`, etc.)
-    masked = mask_yaml_keys(&masked);
+    if masked.contains(':') {
+        masked = mask_yaml_keys(&masked);
+    }
 
     // 5. Mask all occurrences of `Bearer <token>` case-insensitively
     masked = mask_bearer_tokens(&masked);
@@ -219,10 +272,10 @@ pub fn sanitize_log_message(input: &str) -> String {
 }
 
 fn mask_query_key(text: &str, needle: &str) -> String {
-    let lower = text.to_ascii_lowercase();
-    if !lower.contains(needle) {
+    if !contains_ascii_case_insensitive(text, needle) {
         return text.to_string();
     }
+    let lower = text.to_ascii_lowercase();
     let bytes = text.as_bytes();
     let mut result = String::with_capacity(text.len());
     let mut cursor = 0;
@@ -268,10 +321,10 @@ fn find_unescaped_json_quote(s: &str) -> Option<usize> {
 }
 
 fn mask_json_key(text: &str, needle: &str, only_credential_like: bool) -> String {
-    let lower = text.to_ascii_lowercase();
-    if !lower.contains(needle) {
+    if !contains_ascii_case_insensitive(text, needle) {
         return text.to_string();
     }
+    let lower = text.to_ascii_lowercase();
     let mut result = String::with_capacity(text.len());
     let mut cursor = 0;
     while let Some(rel) = lower[cursor..].find(needle) {
@@ -401,10 +454,10 @@ fn mask_yaml_keys(text: &str) -> String {
 }
 
 fn mask_bearer_tokens(text: &str) -> String {
-    let lower = text.to_ascii_lowercase();
-    if !lower.contains("bearer ") {
+    if !contains_ascii_case_insensitive(text, "bearer ") {
         return text.to_string();
     }
+    let lower = text.to_ascii_lowercase();
     let mut result = String::with_capacity(text.len());
     let mut cursor = 0;
     while let Some(rel) = lower[cursor..].find("bearer ") {
@@ -891,18 +944,24 @@ pub fn read_log_file_tail(
     const CHUNK_SIZE: u64 = 64 * 1024;
     const MAX_TAIL_BYTES: usize = 4 * 1024 * 1024;
     let mut pos = file_len;
-    let mut collected: Vec<u8> = Vec::new();
+    let mut chunks: Vec<Vec<u8>> = Vec::new();
+    let mut total_bytes: usize = 0;
     let mut newline_count: usize = 0;
 
-    while pos > 0 && newline_count <= max_lines && collected.len() < MAX_TAIL_BYTES {
+    while pos > 0 && newline_count <= max_lines && total_bytes < MAX_TAIL_BYTES {
         let to_read = pos.min(CHUNK_SIZE) as usize;
         pos -= to_read as u64;
         file.seek(SeekFrom::Start(pos)).map_err(|e| e.to_string())?;
         let mut chunk = vec![0u8; to_read];
         file.read_exact(&mut chunk).map_err(|e| e.to_string())?;
         newline_count += chunk.iter().filter(|&&b| b == b'\n').count();
-        chunk.extend_from_slice(&collected);
-        collected = chunk;
+        total_bytes += chunk.len();
+        chunks.push(chunk);
+    }
+
+    let mut collected = Vec::with_capacity(total_bytes);
+    for chunk in chunks.into_iter().rev() {
+        collected.extend_from_slice(&chunk);
     }
 
     let content = String::from_utf8_lossy(&collected);
@@ -1299,18 +1358,26 @@ impl LogRingBuffer {
     /// Retrieves log entries optionally filtered by `since_seq` (exclusive) and `limit` (most recent N)
     pub fn list(&self, since_seq: Option<u64>, limit: Option<usize>) -> Vec<CoreLogEntry> {
         let guard = self.inner.read();
-        let filtered: Vec<CoreLogEntry> = guard
-            .entries
-            .iter()
-            .filter(|e| since_seq.map(|s| e.seq > s).unwrap_or(true))
-            .cloned()
-            .collect();
-
+        let matches = |e: &&CoreLogEntry| since_seq.map(|s| e.seq > s).unwrap_or(true);
         match limit {
-            Some(max_len) if filtered.len() > max_len => {
-                filtered[filtered.len() - max_len..].to_vec()
+            Some(max_len) => {
+                let mut out: Vec<CoreLogEntry> = guard
+                    .entries
+                    .iter()
+                    .rev()
+                    .filter(matches)
+                    .take(max_len)
+                    .cloned()
+                    .collect();
+                out.reverse();
+                out
             }
-            _ => filtered,
+            None => guard
+                .entries
+                .iter()
+                .filter(|e| since_seq.map(|s| e.seq > s).unwrap_or(true))
+                .cloned()
+                .collect(),
         }
     }
 
@@ -1692,5 +1759,62 @@ mod tests {
             normalize_dedup_key("+0800 2026-12-06 00:12:34 [12345 10ms] hello"),
             normalize_dedup_key("2026-12-06 01:02:03 [99999 20ms] hello")
         );
+    }
+
+    #[test]
+    fn test_sanitize_fast_path_keeps_benign_lines_and_redacts_triggers() {
+        let benign =
+            "2026-12-06 00:12:34 INFO [sing-box] outbound/vless: connected example.com:443";
+        assert_eq!(sanitize_log_message(benign), benign);
+        assert!(sanitize_log_message("GET https://user:pass@example.com/path").contains("***"));
+        assert!(sanitize_log_message("password=hunter2").contains("password=***"));
+        assert!(
+            sanitize_log_message("Authorization: Bearer abcdef123456").contains("***REDACTED***")
+        );
+        assert!(sanitize_log_message("  password: hunter2").contains("***REDACTED***"));
+        assert!(sanitize_log_message("  key: some-secret").contains("***REDACTED***"));
+        assert!(
+            sanitize_log_message(r#"  "id": "11111111-2222-3333-4444-555555555555""#)
+                .contains("***REDACTED***")
+        );
+    }
+
+    #[test]
+    fn test_log_list_combined_since_and_limit_keeps_ascending_order() {
+        let buf = LogRingBuffer::new(16);
+        for i in 1..=12 {
+            buf.push(None, LogStream::System, format!("line {i}"));
+        }
+        let since_5_limit_3 = buf.list(Some(5), Some(3));
+        let seqs: Vec<u64> = since_5_limit_3.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![10, 11, 12]);
+        assert!(buf.list(None, Some(0)).is_empty());
+        assert_eq!(buf.list(Some(100), Some(10)).len(), 0);
+    }
+
+    #[test]
+    fn test_read_log_file_tail_multi_chunk_preserves_exact_line_order() {
+        let dir = std::env::temp_dir().join(format!(
+            "novaproxy_multichunk_tail_{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("multi.log");
+        // Write > 160 KiB across 3+ 64 KiB chunks so reverse chunk assembly is exercised
+        let mut content = String::with_capacity(200_000);
+        for i in 0..2200 {
+            content.push_str(&format!(
+                "line-{i:04} padding-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
+            ));
+        }
+        fs::write(&file_path, &content).unwrap();
+
+        let tail = read_log_file_tail(&dir, "multi.log", 1200).unwrap();
+        let lines: Vec<&str> = tail.lines().collect();
+        assert_eq!(lines.len(), 1200);
+        assert!(lines.first().unwrap().starts_with("line-1000 "));
+        assert!(lines.last().unwrap().starts_with("line-2199 "));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

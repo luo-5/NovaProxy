@@ -48,6 +48,47 @@ pub async fn tcp_ping(host: &str, port: u16, timeout_duration: Duration) -> Resu
     }
 }
 
+fn shared_clash_delay_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
+        std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// Reuses `reqwest::Client` instances keyed by local SOCKS5 port (bounded to 32 ports so
+/// ephemeral probe ports never grow unbounded) to avoid per-probe TLS/pool initialization cost.
+fn shared_socks_probe_client(socks_port: u16) -> Result<reqwest::Client, String> {
+    const MAX_CACHED_SOCKS_CLIENTS: usize = 32;
+    static SOCKS_CLIENTS: std::sync::OnceLock<parking_lot::Mutex<HashMap<u16, reqwest::Client>>> =
+        std::sync::OnceLock::new();
+    let cache = SOCKS_CLIENTS.get_or_init(|| parking_lot::Mutex::new(HashMap::new()));
+    {
+        let guard = cache.lock();
+        if let Some(existing) = guard.get(&socks_port) {
+            return Ok(existing.clone());
+        }
+    }
+    let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{socks_port}"))
+        .map_err(|e| e.to_string())?;
+    let built = reqwest::Client::builder()
+        .proxy(proxy)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut guard = cache.lock();
+    if guard.len() >= MAX_CACHED_SOCKS_CLIENTS && !guard.contains_key(&socks_port) {
+        guard.clear();
+    }
+    Ok(guard.entry(socks_port).or_insert(built).clone())
+}
+
 /// Queries a running Clash API controller for real proxy delay (`/proxies/{name}/delay`).
 pub async fn probe_clash_api_delay(
     clash_api_port: u16,
@@ -57,11 +98,7 @@ pub async fn probe_clash_api_delay(
     timeout_duration: Duration,
 ) -> Result<i64, String> {
     let client_timeout = timeout_duration.saturating_add(Duration::from_millis(1200));
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(client_timeout)
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = shared_clash_delay_client()?;
 
     let timeout_ms = timeout_duration.as_millis().max(500);
     let encoded_url = urlencoding::encode(test_url);
@@ -78,7 +115,7 @@ pub async fn probe_clash_api_delay(
             clash_api_port, encoded_name, timeout_ms, encoded_url
         );
 
-        let mut req = client.get(&endpoint);
+        let mut req = client.get(&endpoint).timeout(client_timeout);
         if let Some(secret) = clash_api_secret.filter(|s| !s.is_empty()) {
             req = req.bearer_auth(secret);
         }
@@ -120,18 +157,12 @@ pub async fn probe_url_via_socks_proxy(
     test_url: &str,
     timeout_duration: Duration,
 ) -> Result<i64, String> {
-    let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{socks_port}"))
-        .map_err(|e| e.to_string())?;
-    let client = reqwest::Client::builder()
-        .proxy(proxy)
-        .timeout(timeout_duration)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = shared_socks_probe_client(socks_port)?;
 
     let start = Instant::now();
     let resp = client
         .get(test_url)
+        .timeout(timeout_duration)
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -1104,7 +1135,14 @@ pub async fn test_nodes_batch_with_dns(
         db_batch.push((node.id.clone(), lat, effective_type, err));
         ordered_results.push((node.id, lat));
     }
-    let _ = db.record_latencies_batch(&db_batch);
+    if let Err(err) = db.record_latencies_batch(&db_batch) {
+        tracing::warn!(
+            target: "novaproxy::latency",
+            count = db_batch.len(),
+            error = %err,
+            "Failed to persist batch latency results to SQLite"
+        );
+    }
     core_manager.telemetry().persist_snapshot();
     ordered_results
 }

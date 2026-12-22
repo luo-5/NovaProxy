@@ -222,6 +222,14 @@ pub fn compute_file_sha256(path: &Path) -> Result<String, UpdaterError> {
     Ok(hex::encode_upper(hasher.finalize()))
 }
 
+/// Async wrapper that offloads large-file SHA-256 hashing onto Tokio's blocking pool
+/// so verifying multi-dozen-MB installers or core archives never stalls async worker threads.
+async fn compute_file_sha256_async(path: PathBuf) -> Result<String, UpdaterError> {
+    tokio::task::spawn_blocking(move || compute_file_sha256(&path))
+        .await
+        .map_err(|err| UpdaterError::Io(std::io::Error::other(err)))?
+}
+
 /// Cached version output keyed by `(canonical_path, file_len, modified_secs)` to avoid
 /// repeatedly spawning 3 Go binaries on every Dashboard mount.
 type VersionCacheMap = HashMap<PathBuf, (u64, u64, String)>;
@@ -419,7 +427,7 @@ pub async fn apply_binary_update_with_rollback(
     candidate_binary: &Path,
     expected_sha256: Option<&str>,
 ) -> Result<String, UpdaterError> {
-    let actual_sha256 = compute_file_sha256(candidate_binary)?;
+    let actual_sha256 = compute_file_sha256_async(candidate_binary.to_path_buf()).await?;
     if let Some(expected) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
         if !actual_sha256.eq_ignore_ascii_case(expected) {
             return Err(UpdaterError::ChecksumMismatch {
@@ -1358,7 +1366,7 @@ where
         )));
     }
 
-    let (mut file, mut downloaded, total_bytes) =
+    let (raw_file, mut downloaded, total_bytes) =
         if resume_offset > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
             let content_range = response
                 .headers()
@@ -1399,6 +1407,7 @@ where
             let total = response.content_length().or(fallback_total);
             (f, 0u64, total)
         };
+    let mut file = tokio::io::BufWriter::with_capacity(64 * 1024, raw_file);
 
     let mut response = response;
     let mut last_emit = Instant::now() - Duration::from_secs(1);
@@ -1479,7 +1488,7 @@ where
         message: None,
     });
 
-    let actual_sha256 = compute_file_sha256(part_path)?;
+    let actual_sha256 = compute_file_sha256_async(part_path.to_path_buf()).await?;
     Ok((actual_sha256, downloaded))
 }
 
@@ -1718,7 +1727,7 @@ where
 
     // Reuse previously verified installer if intact (e.g. Android retry after enabling unknown sources)
     if final_path.is_file() {
-        if let Ok(existing_sha) = compute_file_sha256(&final_path) {
+        if let Ok(existing_sha) = compute_file_sha256_async(final_path.clone()).await {
             if existing_sha.eq_ignore_ascii_case(&expected_sha256)
                 && verify_installer_file_magic(&final_path, &safe_name).is_ok()
             {
@@ -2166,7 +2175,8 @@ impl CoreUpdater {
             };
 
             const MAX_CORE_ARCHIVE_BYTES: u64 = 150 * 1024 * 1024;
-            let mut out_file = tokio::fs::File::create(&archive_path).await?;
+            let raw_out_file = tokio::fs::File::create(&archive_path).await?;
+            let mut out_file = tokio::io::BufWriter::with_capacity(64 * 1024, raw_out_file);
             let mut written: u64 = 0;
             while let Some(chunk) = download_resp.chunk().await? {
                 written = written.saturating_add(chunk.len() as u64);
@@ -2183,7 +2193,7 @@ impl CoreUpdater {
             out_file.flush().await?;
             drop(out_file);
 
-            let actual_hex = compute_file_sha256(&archive_path)?;
+            let actual_hex = compute_file_sha256_async(archive_path.clone()).await?;
             if !actual_hex.eq_ignore_ascii_case(&expected_archive_sha256) {
                 let _ = std::fs::remove_dir_all(&temp_dir);
                 return Err(UpdaterError::ChecksumMismatch {

@@ -385,19 +385,46 @@ pub fn run() {
             let db = Database::open(&db_path)
                 .map_err(|e| std::io::Error::other(format!("Failed to open database: {}", e)))?;
 
-            // Periodic database integrity verification & snapshot (never overwrite a good backup with a corrupt DB)
-            match db.check_integrity() {
-                Ok(true) => {
-                    if let Err(err) = db.backup_database(app_data_dir.join("novaproxy.backup.db")) {
-                        eprintln!("Failed to create database snapshot backup: {}", err);
-                    }
-                }
-                Ok(false) => {
-                    eprintln!("SQLite integrity_check failed; preserving existing backup without overwriting");
-                }
-                Err(err) => {
-                    eprintln!("SQLite integrity_check error ({}); skipping backup overwrite", err);
-                }
+            // Defer database integrity verification & 24h-throttled VACUUM INTO snapshot backup
+            // off the synchronous setup path so first paint is never stalled on slow flash storage.
+            {
+                let bg_db = db.clone();
+                let backup_path = app_data_dir.join("novaproxy.backup.db");
+                let _ = std::thread::Builder::new()
+                    .name("novaproxy-db-maintenance".to_string())
+                    .spawn(move || {
+                        let backup_fresh = std::fs::metadata(&backup_path)
+                            .and_then(|m| m.modified())
+                            .ok()
+                            .and_then(|mtime| mtime.elapsed().ok())
+                            .is_some_and(|age| age < std::time::Duration::from_secs(24 * 3600));
+                        match bg_db.check_integrity() {
+                            Ok(true) => {
+                                if !backup_fresh {
+                                    if let Err(err) = bg_db.backup_database(&backup_path) {
+                                        tracing::warn!(
+                                            target: "novaproxy::storage",
+                                            error = %err,
+                                            "Failed to create background database snapshot backup"
+                                        );
+                                    }
+                                }
+                            }
+                            Ok(false) => {
+                                tracing::warn!(
+                                    target: "novaproxy::storage",
+                                    "SQLite integrity_check failed; preserving existing backup without overwriting"
+                                );
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    target: "novaproxy::storage",
+                                    error = %err,
+                                    "SQLite integrity_check error; skipping backup overwrite"
+                                );
+                            }
+                        }
+                    });
             }
 
             let cores_dir = resolve_cores_dir(app);

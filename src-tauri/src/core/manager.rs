@@ -366,6 +366,18 @@ struct RunningChild {
     _job: JobObject,
 }
 
+impl Drop for RunningChild {
+    fn drop(&mut self) {
+        // Safeguard against orphaned core processes if shutdown times out or manager drops early.
+        // Calling `start_kill()` on an already-exited `tokio::process::Child` is a safe no-op.
+        let _ = self.child.start_kill();
+        if let Some(ref mut up) = self.upstream_child {
+            let _ = up.start_kill();
+        }
+        self._job.terminate();
+    }
+}
+
 struct StateInner {
     status: CoreStatusInfo,
     stopping_intentionally: bool,
@@ -2762,5 +2774,52 @@ mod tests {
             matches!(err, ManagerError::MissingActiveNode(ref id) if id == "deleted-us-node-id"),
             "unexpected error: {err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn test_running_child_drop_terminates_live_subprocess() {
+        #[cfg(target_os = "windows")]
+        let child = tokio::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn dummy ping child");
+        #[cfg(not(target_os = "windows"))]
+        let child = tokio::process::Command::new("sleep")
+            .arg("30")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn dummy sleep child");
+
+        let pid = child.id().expect("child should have pid");
+        let job = JobObject::new().expect("create job object");
+        let _ = job.assign_pid(pid);
+        {
+            let _guard = RunningChild {
+                instance_id: 1,
+                child,
+                upstream_child: None,
+                upstream_core: None,
+                _job: job,
+            };
+            // Drop _guard immediately without calling stop()
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        // Verify process is no longer alive (best-effort OS check)
+        #[cfg(target_os = "windows")]
+        {
+            let out = std::process::Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+                .output();
+            if let Ok(output) = out {
+                let text = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    !text.contains(&pid.to_string()),
+                    "child pid {pid} should have been terminated on RunningChild drop"
+                );
+            }
+        }
     }
 }

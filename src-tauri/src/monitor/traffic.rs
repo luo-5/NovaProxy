@@ -96,8 +96,10 @@ fn spawn_traffic_stream_reader(port: u16, secret: String, generation: u64) {
             match next_chunk {
                 Ok(Ok(Some(chunk))) => {
                     buffer.extend_from_slice(&chunk);
-                    while let Some(nl_pos) = buffer.iter().position(|&b| b == b'\n') {
-                        let line = String::from_utf8_lossy(&buffer[..nl_pos]);
+                    let mut consumed = 0usize;
+                    while let Some(rel) = buffer[consumed..].iter().position(|&b| b == b'\n') {
+                        let nl_pos = consumed + rel;
+                        let line = String::from_utf8_lossy(&buffer[consumed..nl_pos]);
                         if let Ok(snapshot) = serde_json::from_str::<TrafficSnapshot>(line.trim()) {
                             let mut guard = stream_manager().state.lock();
                             if let Some(st) = guard.as_mut() {
@@ -108,7 +110,10 @@ fn spawn_traffic_stream_reader(port: u16, secret: String, generation: u64) {
                             }
                             stream_manager().sample_notify.notify_waiters();
                         }
-                        buffer.drain(..=nl_pos);
+                        consumed = nl_pos + 1;
+                    }
+                    if consumed > 0 {
+                        buffer.drain(..consumed);
                     }
                     if buffer.len() > 8192 {
                         buffer.clear();

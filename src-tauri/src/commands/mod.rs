@@ -47,6 +47,7 @@ use tauri::Manager;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_android_vpn::{AndroidQrScanResult, AndroidVpnExt, AndroidVpnStatus};
 
+#[derive(Clone)]
 pub struct AppState {
     pub db: Database,
     pub core_manager: CoreManager,
@@ -54,6 +55,18 @@ pub struct AppState {
     pub app_data_dir: PathBuf,
     pub app_update_cancel: Arc<AtomicBool>,
     pub app_update_in_progress: Arc<AtomicBool>,
+}
+
+/// Offloads blocking SQLite, filesystem, parsing, QR, or OS calls onto Tokio's blocking pool
+/// so Tauri IPC commands never stall the UI / main event loop (especially on Android).
+pub(crate) async fn run_blocking<F, T>(f: F) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("Background task panicked: {e}"))?
 }
 
 #[tauri::command]
@@ -616,175 +629,207 @@ pub fn core_clear_logs(state: State<'_, AppState>) -> Result<(), String> {
 // ==================== Phase P2: Share Links, Subscriptions & QR Code ====================
 
 #[tauri::command]
-pub fn parse_link(uri: String) -> Result<ProxyNode, String> {
-    parse_share_link(&uri).map_err(|e| e.to_string())
+pub async fn parse_link(uri: String) -> Result<ProxyNode, String> {
+    run_blocking(move || parse_share_link(&uri).map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
-pub fn export_node_link(node: ProxyNode) -> Result<String, String> {
-    node_to_share_link(&node).map_err(|e| e.to_string())
+pub async fn export_node_link(node: ProxyNode) -> Result<String, String> {
+    run_blocking(move || node_to_share_link(&node).map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
-pub fn parse_subscription_text(content: String) -> Result<SubscriptionParseReport, String> {
-    parse_subscription_content(&content).map_err(|e| e.to_string())
+pub async fn parse_subscription_text(content: String) -> Result<SubscriptionParseReport, String> {
+    run_blocking(move || parse_subscription_content(&content).map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
-pub fn import_clipboard_nodes(
+pub async fn import_clipboard_nodes(
     state: State<'_, AppState>,
     content: String,
 ) -> Result<SubscriptionParseReport, String> {
-    let mut report = parse_subscription_content(&content).map_err(|e| e.to_string())?;
-    let parsed_nodes = report.nodes.clone();
-    let saved = state
-        .db
-        .import_manual_nodes(report.nodes)
-        .map_err(|e| e.to_string())?;
-    report.groups = state
-        .db
-        .sync_groups(None, &parsed_nodes, &saved, report.groups)
-        .map_err(|e| e.to_string())?;
-    report.nodes = saved;
-    state.core_manager.mark_config_dirty();
-    Ok(report)
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let mut report = parse_subscription_content(&content).map_err(|e| e.to_string())?;
+        let parsed_nodes = report.nodes.clone();
+        let saved = state
+            .db
+            .import_manual_nodes(report.nodes)
+            .map_err(|e| e.to_string())?;
+        report.groups = state
+            .db
+            .sync_groups(None, &parsed_nodes, &saved, report.groups)
+            .map_err(|e| e.to_string())?;
+        report.nodes = saved;
+        state.core_manager.mark_config_dirty();
+        Ok(report)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn import_config_file(
+pub async fn import_config_file(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<LocalConfigImportResult, String> {
-    use std::io::Read as _;
+    let state = state.inner().clone();
+    run_blocking(move || {
+        use std::io::Read as _;
 
-    const MAX_LOCAL_CONFIG_BYTES: u64 = 10 * 1024 * 1024;
-    const ALLOWED_EXTS: &[&str] = &["yaml", "yml", "json", "txt", "conf", "ini", "sub", "uri"];
+        const MAX_LOCAL_CONFIG_BYTES: u64 = 10 * 1024 * 1024;
+        const ALLOWED_EXTS: &[&str] = &["yaml", "yml", "json", "txt", "conf", "ini", "sub", "uri"];
 
-    let p = std::path::Path::new(&path);
-    let sym_meta =
-        std::fs::symlink_metadata(p).map_err(|e| format!("Failed to inspect config file: {e}"))?;
-    if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
-        return Err("Dropped item must be a regular non-symlink file".to_string());
-    }
-    let ext_ok = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| ALLOWED_EXTS.contains(&e.to_ascii_lowercase().as_str()))
-        .unwrap_or(false);
-    if !ext_ok {
-        return Err(
-            "Unsupported config file extension (allowed: .yaml, .yml, .json, .txt, .conf, .ini, .sub, .uri)"
-                .to_string(),
+        let p = std::path::Path::new(&path);
+        let sym_meta = std::fs::symlink_metadata(p)
+            .map_err(|e| format!("Failed to inspect config file: {e}"))?;
+        if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
+            return Err("Dropped item must be a regular non-symlink file".to_string());
+        }
+        let ext_ok = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| ALLOWED_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+            .unwrap_or(false);
+        if !ext_ok {
+            return Err(
+                "Unsupported config file extension (allowed: .yaml, .yml, .json, .txt, .conf, .ini, .sub, .uri)"
+                    .to_string(),
+            );
+        }
+        if sym_meta.len() > MAX_LOCAL_CONFIG_BYTES {
+            return Err("Local config file exceeds maximum size of 10 MiB".to_string());
+        }
+        let file =
+            std::fs::File::open(p).map_err(|e| format!("Failed to open config file: {e}"))?;
+        let mut buf = Vec::with_capacity(sym_meta.len().min(MAX_LOCAL_CONFIG_BYTES) as usize);
+        file.take(MAX_LOCAL_CONFIG_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Failed to read config file: {e}"))?;
+        if buf.len() as u64 > MAX_LOCAL_CONFIG_BYTES {
+            return Err("Local config file exceeds maximum size of 10 MiB".to_string());
+        }
+        let content = String::from_utf8(buf)
+            .map_err(|_| "Local config file is not valid UTF-8 text".to_string())?;
+        let res = import_local_config_into_db(&state.db, &path, &content)?;
+        state.core_manager.mark_config_dirty();
+        tracing::info!(
+            target: "novaproxy::import",
+            "Imported local config file '{}' ({} nodes, replaced={})",
+            res.subscription.name,
+            res.report.nodes.len(),
+            res.replaced_existing
         );
-    }
-    if sym_meta.len() > MAX_LOCAL_CONFIG_BYTES {
-        return Err("Local config file exceeds maximum size of 10 MiB".to_string());
-    }
-    let file = std::fs::File::open(p).map_err(|e| format!("Failed to open config file: {e}"))?;
-    let mut buf = Vec::with_capacity(sym_meta.len().min(MAX_LOCAL_CONFIG_BYTES) as usize);
-    file.take(MAX_LOCAL_CONFIG_BYTES + 1)
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("Failed to read config file: {e}"))?;
-    if buf.len() as u64 > MAX_LOCAL_CONFIG_BYTES {
-        return Err("Local config file exceeds maximum size of 10 MiB".to_string());
-    }
-    let content = String::from_utf8(buf)
-        .map_err(|_| "Local config file is not valid UTF-8 text".to_string())?;
-    let res = import_local_config_into_db(&state.db, &path, &content)?;
-    state.core_manager.mark_config_dirty();
-    tracing::info!(
-        target: "novaproxy::import",
-        "Imported local config file '{}' ({} nodes, replaced={})",
-        res.subscription.name,
-        res.report.nodes.len(),
-        res.replaced_existing
-    );
-    Ok(res)
+        Ok(res)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn import_config_content(
+pub async fn import_config_content(
     state: State<'_, AppState>,
     file_name: String,
     content: String,
 ) -> Result<LocalConfigImportResult, String> {
-    let res = import_local_config_into_db(&state.db, &file_name, &content)?;
-    state.core_manager.mark_config_dirty();
-    tracing::info!(
-        target: "novaproxy::import",
-        "Imported local config content '{}' ({} nodes, replaced={})",
-        res.subscription.name,
-        res.report.nodes.len(),
-        res.replaced_existing
-    );
-    Ok(res)
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let res = import_local_config_into_db(&state.db, &file_name, &content)?;
+        state.core_manager.mark_config_dirty();
+        tracing::info!(
+            target: "novaproxy::import",
+            "Imported local config content '{}' ({} nodes, replaced={})",
+            res.subscription.name,
+            res.report.nodes.len(),
+            res.replaced_existing
+        );
+        Ok(res)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn list_groups(state: State<'_, AppState>) -> Result<Vec<NodeGroup>, String> {
-    state.db.list_groups().map_err(|e| e.to_string())
+pub async fn list_groups(state: State<'_, AppState>) -> Result<Vec<NodeGroup>, String> {
+    let db = state.db.clone();
+    run_blocking(move || db.list_groups().map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
-pub fn list_nodes(
+pub async fn list_nodes(
     state: State<'_, AppState>,
     subscription_id: Option<String>,
 ) -> Result<Vec<ProxyNode>, String> {
-    match subscription_id {
-        Some(sub_id) => state
-            .db
+    let db = state.db.clone();
+    run_blocking(move || match subscription_id {
+        Some(sub_id) => db
             .list_nodes_by_subscription(&sub_id)
             .map_err(|e| e.to_string()),
-        None => state.db.list_nodes().map_err(|e| e.to_string()),
-    }
+        None => db.list_nodes().map_err(|e| e.to_string()),
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn upsert_node(state: State<'_, AppState>, node: ProxyNode) -> Result<ProxyNode, String> {
-    state.db.upsert_node(&node).map_err(|e| e.to_string())?;
-    state.core_manager.mark_config_dirty();
-    Ok(node)
-}
-
-#[tauri::command]
-pub fn delete_node(state: State<'_, AppState>, id: String) -> Result<bool, String> {
-    let deleted = state.db.delete_node(&id).map_err(|e| e.to_string())?;
-    if deleted {
-        clear_stale_active_node(&state, Some(&id));
+pub async fn upsert_node(state: State<'_, AppState>, node: ProxyNode) -> Result<ProxyNode, String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        state.db.upsert_node(&node).map_err(|e| e.to_string())?;
         state.core_manager.mark_config_dirty();
-    }
-    Ok(deleted)
+        Ok(node)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn list_subscriptions(state: State<'_, AppState>) -> Result<Vec<Subscription>, String> {
-    state.db.list_subscriptions().map_err(|e| e.to_string())
+pub async fn delete_node(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let deleted = state.db.delete_node(&id).map_err(|e| e.to_string())?;
+        if deleted {
+            clear_stale_active_node(&state, Some(&id));
+            state.core_manager.mark_config_dirty();
+        }
+        Ok(deleted)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn upsert_subscription(
+pub async fn list_subscriptions(state: State<'_, AppState>) -> Result<Vec<Subscription>, String> {
+    let db = state.db.clone();
+    run_blocking(move || db.list_subscriptions().map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+pub async fn upsert_subscription(
     state: State<'_, AppState>,
     subscription: Subscription,
 ) -> Result<Subscription, String> {
-    state
-        .db
-        .upsert_subscription(&subscription)
-        .map_err(|e| e.to_string())?;
-    state.core_manager.mark_config_dirty();
-    Ok(subscription)
+    let state = state.inner().clone();
+    run_blocking(move || {
+        state
+            .db
+            .upsert_subscription(&subscription)
+            .map_err(|e| e.to_string())?;
+        state.core_manager.mark_config_dirty();
+        Ok(subscription)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn delete_subscription(state: State<'_, AppState>, id: String) -> Result<bool, String> {
-    let deleted = state
-        .db
-        .delete_subscription(&id)
-        .map_err(|e| e.to_string())?;
-    if deleted {
-        clear_stale_active_node(&state, None);
-        state.core_manager.mark_config_dirty();
-    }
-    Ok(deleted)
+pub async fn delete_subscription(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let deleted = state
+            .db
+            .delete_subscription(&id)
+            .map_err(|e| e.to_string())?;
+        if deleted {
+            clear_stale_active_node(&state, None);
+            state.core_manager.mark_config_dirty();
+        }
+        Ok(deleted)
+    })
+    .await
 }
 
 fn subscription_refresh_mutex(id: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -914,27 +959,30 @@ pub async fn refresh_subscription(
 }
 
 #[tauri::command]
-pub fn encode_node_qr(node: ProxyNode) -> Result<String, String> {
-    encode_node_qr_svg(&node).map_err(|e| e.to_string())
+pub async fn encode_node_qr(node: ProxyNode) -> Result<String, String> {
+    run_blocking(move || encode_node_qr_svg(&node).map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
-pub fn decode_qr_image_base64(image_base64: String) -> Result<Vec<String>, String> {
-    const MAX_QR_BASE64_BYTES: usize = 12 * 1024 * 1024;
-    if image_base64.len() > MAX_QR_BASE64_BYTES {
-        return Err("QR image payload exceeds maximum allowed size".to_string());
-    }
-    let payload = image_base64
-        .split_once(',')
-        .map(|(_, b64)| b64)
-        .unwrap_or(&image_base64);
-    let bytes = decode_base64_permissive(payload).map_err(|e| e.to_string())?;
-    decode_qr_from_image_bytes(&bytes).map_err(|e| e.to_string())
+pub async fn decode_qr_image_base64(image_base64: String) -> Result<Vec<String>, String> {
+    run_blocking(move || {
+        const MAX_QR_BASE64_BYTES: usize = 12 * 1024 * 1024;
+        if image_base64.len() > MAX_QR_BASE64_BYTES {
+            return Err("QR image payload exceeds maximum allowed size".to_string());
+        }
+        let payload = image_base64
+            .split_once(',')
+            .map(|(_, b64)| b64)
+            .unwrap_or(&image_base64);
+        let bytes = decode_base64_permissive(payload).map_err(|e| e.to_string())?;
+        decode_qr_from_image_bytes(&bytes).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn scan_screen_qr() -> Result<Vec<String>, String> {
-    decode_qr_from_screen().map_err(|e| e.to_string())
+pub async fn scan_screen_qr() -> Result<Vec<String>, String> {
+    run_blocking(|| decode_qr_from_screen().map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
@@ -960,108 +1008,137 @@ pub fn pick_mobile_qr_image(app: AppHandle) -> Result<AndroidQrScanResult, Strin
 // ==================== Phase P3: Routing, DNS & Config Generation ====================
 
 #[tauri::command]
-pub fn get_routing_settings(state: State<'_, AppState>) -> Result<RoutingSettings, String> {
-    state.db.get_routing_settings().map_err(|e| e.to_string())
+pub async fn get_routing_settings(state: State<'_, AppState>) -> Result<RoutingSettings, String> {
+    let db = state.db.clone();
+    run_blocking(move || db.get_routing_settings().map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
-pub fn save_routing_settings(
+pub async fn save_routing_settings(
     state: State<'_, AppState>,
     mut settings: RoutingSettings,
 ) -> Result<RoutingSettings, String> {
-    if let Some(raw_mirror) = settings.ruleset_mirror_base.as_deref() {
-        let trimmed = raw_mirror.trim();
-        if trimmed.is_empty() {
-            settings.ruleset_mirror_base = None;
-        } else {
-            let normalized = crate::generator::routing::normalize_ruleset_mirror_base(Some(
-                trimmed,
-            ))
-            .ok_or_else(|| {
-                "Invalid ruleset_mirror_base: expected a clean http:// or https:// base URL without query, fragment, or whitespace".to_string()
-            })?;
-            settings.ruleset_mirror_base = Some(normalized);
-        }
-    }
-    state
-        .db
-        .save_routing_settings(&settings)
-        .map_err(|e| e.to_string())?;
-    if let Ok(mut app_settings) = state.db.get_app_settings() {
-        if app_settings.routing_mode != settings.mode {
-            app_settings.routing_mode = settings.mode;
-            if let Err(e) = state.db.save_app_settings(&app_settings) {
-                tracing::warn!("Failed to sync routing_mode into app_settings: {}", e);
+    let state = state.inner().clone();
+    run_blocking(move || {
+        if let Some(raw_mirror) = settings.ruleset_mirror_base.as_deref() {
+            let trimmed = raw_mirror.trim();
+            if trimmed.is_empty() {
+                settings.ruleset_mirror_base = None;
+            } else {
+                let normalized = crate::generator::routing::normalize_ruleset_mirror_base(Some(
+                    trimmed,
+                ))
+                .ok_or_else(|| {
+                    "Invalid ruleset_mirror_base: expected a clean http:// or https:// base URL without query, fragment, or whitespace".to_string()
+                })?;
+                settings.ruleset_mirror_base = Some(normalized);
             }
         }
-    }
-    state.core_manager.mark_config_dirty();
-    Ok(settings)
-}
-
-#[tauri::command]
-pub fn list_routing_rules(state: State<'_, AppState>) -> Result<Vec<RuleItem>, String> {
-    state.db.list_routing_rules().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn upsert_routing_rule(state: State<'_, AppState>, rule: RuleItem) -> Result<RuleItem, String> {
-    state
-        .db
-        .upsert_routing_rule(&rule)
-        .map_err(|e| e.to_string())?;
-    state.core_manager.mark_config_dirty();
-    Ok(rule)
-}
-
-#[tauri::command]
-pub fn delete_routing_rule(state: State<'_, AppState>, id: String) -> Result<bool, String> {
-    let deleted = state
-        .db
-        .delete_routing_rule(&id)
-        .map_err(|e| e.to_string())?;
-    if deleted {
+        state
+            .db
+            .save_routing_settings(&settings)
+            .map_err(|e| e.to_string())?;
+        if let Ok(mut app_settings) = state.db.get_app_settings() {
+            if app_settings.routing_mode != settings.mode {
+                app_settings.routing_mode = settings.mode;
+                if let Err(e) = state.db.save_app_settings(&app_settings) {
+                    tracing::warn!("Failed to sync routing_mode into app_settings: {}", e);
+                }
+            }
+        }
         state.core_manager.mark_config_dirty();
-    }
-    Ok(deleted)
+        Ok(settings)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn reorder_routing_rules(state: State<'_, AppState>, ids: Vec<String>) -> Result<(), String> {
-    state
-        .db
-        .reorder_routing_rules(&ids)
-        .map_err(|e| e.to_string())?;
-    state.core_manager.mark_config_dirty();
-    Ok(())
+pub async fn list_routing_rules(state: State<'_, AppState>) -> Result<Vec<RuleItem>, String> {
+    let db = state.db.clone();
+    run_blocking(move || db.list_routing_rules().map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
-pub fn get_dns_settings(state: State<'_, AppState>) -> Result<DnsSettings, String> {
-    state.db.get_dns_settings().map_err(|e| e.to_string())
+pub async fn upsert_routing_rule(
+    state: State<'_, AppState>,
+    rule: RuleItem,
+) -> Result<RuleItem, String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        state
+            .db
+            .upsert_routing_rule(&rule)
+            .map_err(|e| e.to_string())?;
+        state.core_manager.mark_config_dirty();
+        Ok(rule)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn save_dns_settings(
+pub async fn delete_routing_rule(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let deleted = state
+            .db
+            .delete_routing_rule(&id)
+            .map_err(|e| e.to_string())?;
+        if deleted {
+            state.core_manager.mark_config_dirty();
+        }
+        Ok(deleted)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn reorder_routing_rules(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<(), String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        state
+            .db
+            .reorder_routing_rules(&ids)
+            .map_err(|e| e.to_string())?;
+        state.core_manager.mark_config_dirty();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_dns_settings(state: State<'_, AppState>) -> Result<DnsSettings, String> {
+    let db = state.db.clone();
+    run_blocking(move || db.get_dns_settings().map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+pub async fn save_dns_settings(
     state: State<'_, AppState>,
     settings: DnsSettings,
 ) -> Result<DnsSettings, String> {
-    state
-        .db
-        .save_dns_settings(&settings)
-        .map_err(|e| e.to_string())?;
-    let expected_ipv6 =
-        !(settings.disable_ipv6 || settings.strategy == crate::model::DnsStrategy::Ipv4Only);
-    if let Ok(mut app_settings) = state.db.get_app_settings() {
-        if app_settings.ipv6 != expected_ipv6 {
-            app_settings.ipv6 = expected_ipv6;
-            if let Err(e) = state.db.save_app_settings(&app_settings) {
-                tracing::warn!("Failed to sync ipv6 into app_settings: {}", e);
+    let state = state.inner().clone();
+    run_blocking(move || {
+        state
+            .db
+            .save_dns_settings(&settings)
+            .map_err(|e| e.to_string())?;
+        let expected_ipv6 =
+            !(settings.disable_ipv6 || settings.strategy == crate::model::DnsStrategy::Ipv4Only);
+        if let Ok(mut app_settings) = state.db.get_app_settings() {
+            if app_settings.ipv6 != expected_ipv6 {
+                app_settings.ipv6 = expected_ipv6;
+                if let Err(e) = state.db.save_app_settings(&app_settings) {
+                    tracing::warn!("Failed to sync ipv6 into app_settings: {}", e);
+                }
             }
         }
-    }
-    state.core_manager.mark_config_dirty();
-    Ok(settings)
+        state.core_manager.mark_config_dirty();
+        Ok(settings)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1101,75 +1178,82 @@ pub async fn generate_config(
 // ==================== Phase P4: System Proxy, TUN & Deep Links ====================
 
 #[tauri::command]
-pub fn get_sysproxy_status() -> Result<SysProxySnapshot, String> {
-    SystemProxyManager::query_current().map_err(|e| e.to_string())
+pub async fn get_sysproxy_status() -> Result<SysProxySnapshot, String> {
+    run_blocking(|| SystemProxyManager::query_current().map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
-pub fn set_sysproxy(state: State<'_, AppState>, enabled: bool) -> Result<SysProxySnapshot, String> {
-    let mut settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
-    let status = state.core_manager.status();
-    let is_running = matches!(status.lifecycle, CoreLifecycleState::Running);
+pub async fn set_sysproxy(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<SysProxySnapshot, String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let mut settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
+        let status = state.core_manager.status();
+        let is_running = matches!(status.lifecycle, CoreLifecycleState::Running);
 
-    // NP-P1-01: Apply OS proxy mutation FIRST before persisting preference; when disabling
-    // without owning the active snapshot, NEVER clear an unrelated third-party/corporate proxy.
-    let snap = if enabled {
-        if is_running {
-            let active_port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
-            let srv = format!("127.0.0.1:{}", active_port);
+        // NP-P1-01: Apply OS proxy mutation FIRST before persisting preference; when disabling
+        // without owning the active snapshot, NEVER clear an unrelated third-party/corporate proxy.
+        let snap = if enabled {
+            if is_running {
+                let active_port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
+                let srv = format!("127.0.0.1:{}", active_port);
+                state
+                    .sysproxy_manager
+                    .set_proxy(&srv, None)
+                    .map_err(|e| e.to_string())?
+            } else {
+                // Core is stopped: persist preference without pointing OS proxy to a dead port.
+                SystemProxyManager::query_current().map_err(|e| e.to_string())?
+            }
+        } else if state.sysproxy_manager.is_active() {
             state
                 .sysproxy_manager
-                .set_proxy(&srv, None)
-                .map_err(|e| e.to_string())?
-        } else {
-            // Core is stopped: persist preference without pointing OS proxy to a dead port.
+                .restore_original()
+                .map_err(|e| e.to_string())?;
             SystemProxyManager::query_current().map_err(|e| e.to_string())?
-        }
-    } else if state.sysproxy_manager.is_active() {
-        state
-            .sysproxy_manager
-            .restore_original()
-            .map_err(|e| e.to_string())?;
-        SystemProxyManager::query_current().map_err(|e| e.to_string())?
-    } else {
-        // Clear orphaned loopback proxy ONLY if it actually points to our configured/active port.
-        let cur = SystemProxyManager::query_current().map_err(|e| e.to_string())?;
-        let points_to_local_mixed = cur.enabled
-            && cur.server.as_deref().is_some_and(|srv| {
-                let s = srv.trim().to_ascii_lowercase();
-                let expected_port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
-                s == format!("127.0.0.1:{expected_port}")
-                    || s == format!("localhost:{expected_port}")
-                    || s == format!("[::1]:{expected_port}")
-                    || s == format!("127.0.0.1:{}", settings.mixed_port)
-                    || s == format!("localhost:{}", settings.mixed_port)
-                    || s == format!("[::1]:{}", settings.mixed_port)
-            });
-        if points_to_local_mixed {
-            state
-                .sysproxy_manager
-                .clear_proxy()
-                .map_err(|e| e.to_string())?
         } else {
-            cur
-        }
-    };
+            // Clear orphaned loopback proxy ONLY if it actually points to our configured/active port.
+            let cur = SystemProxyManager::query_current().map_err(|e| e.to_string())?;
+            let points_to_local_mixed = cur.enabled
+                && cur.server.as_deref().is_some_and(|srv| {
+                    let s = srv.trim().to_ascii_lowercase();
+                    let expected_port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
+                    s == format!("127.0.0.1:{expected_port}")
+                        || s == format!("localhost:{expected_port}")
+                        || s == format!("[::1]:{expected_port}")
+                        || s == format!("127.0.0.1:{}", settings.mixed_port)
+                        || s == format!("localhost:{}", settings.mixed_port)
+                        || s == format!("[::1]:{}", settings.mixed_port)
+                });
+            if points_to_local_mixed {
+                state
+                    .sysproxy_manager
+                    .clear_proxy()
+                    .map_err(|e| e.to_string())?
+            } else {
+                cur
+            }
+        };
 
-    settings.system_proxy = enabled;
-    if let Err(err) = state.db.save_app_settings(&settings) {
-        // Roll back OS proxy change if persisting preference failed.
-        if enabled && state.sysproxy_manager.is_active() {
-            let _ = state.sysproxy_manager.restore_original();
+        settings.system_proxy = enabled;
+        if let Err(err) = state.db.save_app_settings(&settings) {
+            // Roll back OS proxy change if persisting preference failed.
+            if enabled && state.sysproxy_manager.is_active() {
+                let _ = state.sysproxy_manager.restore_original();
+            }
+            return Err(err.to_string());
         }
-        return Err(err.to_string());
-    }
 
-    Ok(snap)
+        Ok(snap)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn is_process_elevated() -> Result<bool, String> {
-    Ok(is_elevated())
+pub async fn is_process_elevated() -> Result<bool, String> {
+    run_blocking(|| Ok(is_elevated())).await
 }
 
 #[tauri::command]
@@ -1210,13 +1294,13 @@ pub async fn request_admin_relaunch(
 }
 
 #[tauri::command]
-pub fn get_autostart_status() -> Result<bool, String> {
-    is_autostart_enabled().map_err(|e| e.to_string())
+pub async fn get_autostart_status() -> Result<bool, String> {
+    run_blocking(|| is_autostart_enabled().map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
-pub fn set_autostart_status(enabled: bool) -> Result<bool, String> {
-    set_autostart(enabled).map_err(|e| e.to_string())
+pub async fn set_autostart_status(enabled: bool) -> Result<bool, String> {
+    run_blocking(move || set_autostart(enabled).map_err(|e| e.to_string())).await
 }
 
 /// Helper used by both IPC command and background deep-link wakeup to store a subscription URL.
@@ -1310,8 +1394,9 @@ pub async fn handle_deep_link_url(
 // ==================== Phase P5: App Settings, Latency & Traffic ====================
 
 #[tauri::command]
-pub fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
-    state.db.get_app_settings().map_err(|e| e.to_string())
+pub async fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    let db = state.db.clone();
+    run_blocking(move || db.get_app_settings().map_err(|e| e.to_string())).await
 }
 
 fn sync_dns_ipv6_from_app_settings(db: &crate::storage::Database, ipv6: bool) {
@@ -1345,26 +1430,30 @@ fn sync_dns_ipv6_from_app_settings(db: &crate::storage::Database, ipv6: bool) {
 }
 
 #[tauri::command]
-pub fn save_app_settings(
+pub async fn save_app_settings(
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    state
-        .db
-        .save_app_settings(&settings)
-        .map_err(|e| e.to_string())?;
-    if let Ok(mut routing_settings) = state.db.get_routing_settings() {
-        if routing_settings.mode != settings.routing_mode {
-            routing_settings.mode = settings.routing_mode;
-            if let Err(e) = state.db.save_routing_settings(&routing_settings) {
-                tracing::warn!("Failed to sync routing_mode into routing_settings: {}", e);
+    let state = state.inner().clone();
+    run_blocking(move || {
+        state
+            .db
+            .save_app_settings(&settings)
+            .map_err(|e| e.to_string())?;
+        if let Ok(mut routing_settings) = state.db.get_routing_settings() {
+            if routing_settings.mode != settings.routing_mode {
+                routing_settings.mode = settings.routing_mode;
+                if let Err(e) = state.db.save_routing_settings(&routing_settings) {
+                    tracing::warn!("Failed to sync routing_mode into routing_settings: {}", e);
+                }
             }
         }
-    }
-    sync_dns_ipv6_from_app_settings(&state.db, settings.ipv6);
-    set_verbose_logging(settings.should_enable_verbose_logging());
-    state.core_manager.mark_config_dirty();
-    Ok(settings)
+        sync_dns_ipv6_from_app_settings(&state.db, settings.ipv6);
+        set_verbose_logging(settings.should_enable_verbose_logging());
+        state.core_manager.mark_config_dirty();
+        Ok(settings)
+    })
+    .await
 }
 
 /// Pure helper that merges a partial JSON patch into `AppSettings` and reports whether
@@ -1428,38 +1517,42 @@ pub fn merge_app_settings_patch(
 /// Atomically merges a partial JSON patch into the latest persisted `AppSettings` (F-02),
 /// preventing stale frontend snapshots from reverting `active_node_id` or concurrent edits.
 #[tauri::command]
-pub fn patch_app_settings(
+pub async fn patch_app_settings(
     state: State<'_, AppState>,
     patch: serde_json::Value,
 ) -> Result<AppSettings, String> {
-    let current = state.db.get_app_settings().map_err(|e| e.to_string())?;
-    let (updated, affects_core_config) = merge_app_settings_patch(&current, &patch)?;
-    state
-        .db
-        .save_app_settings(&updated)
-        .map_err(|e| e.to_string())?;
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let current = state.db.get_app_settings().map_err(|e| e.to_string())?;
+        let (updated, affects_core_config) = merge_app_settings_patch(&current, &patch)?;
+        state
+            .db
+            .save_app_settings(&updated)
+            .map_err(|e| e.to_string())?;
 
-    if patch
-        .as_object()
-        .is_some_and(|m| m.contains_key("routing_mode"))
-    {
-        if let Ok(mut routing_settings) = state.db.get_routing_settings() {
-            if routing_settings.mode != updated.routing_mode {
-                routing_settings.mode = updated.routing_mode;
-                if let Err(e) = state.db.save_routing_settings(&routing_settings) {
-                    tracing::warn!("Failed to sync routing_mode into routing_settings: {}", e);
+        if patch
+            .as_object()
+            .is_some_and(|m| m.contains_key("routing_mode"))
+        {
+            if let Ok(mut routing_settings) = state.db.get_routing_settings() {
+                if routing_settings.mode != updated.routing_mode {
+                    routing_settings.mode = updated.routing_mode;
+                    if let Err(e) = state.db.save_routing_settings(&routing_settings) {
+                        tracing::warn!("Failed to sync routing_mode into routing_settings: {}", e);
+                    }
                 }
             }
         }
-    }
-    if patch.as_object().is_some_and(|m| m.contains_key("ipv6")) {
-        sync_dns_ipv6_from_app_settings(&state.db, updated.ipv6);
-    }
-    set_verbose_logging(updated.should_enable_verbose_logging());
-    if affects_core_config {
-        state.core_manager.mark_config_dirty();
-    }
-    Ok(updated)
+        if patch.as_object().is_some_and(|m| m.contains_key("ipv6")) {
+            sync_dns_ipv6_from_app_settings(&state.db, updated.ipv6);
+        }
+        set_verbose_logging(updated.should_enable_verbose_logging());
+        if affects_core_config {
+            state.core_manager.mark_config_dirty();
+        }
+        Ok(updated)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1783,34 +1876,39 @@ fn resolve_updater_proxy_url(state: &AppState, use_proxy: Option<bool>) -> Optio
 }
 
 #[tauri::command]
-pub fn get_service_status() -> Result<ServiceState, String> {
-    query_service_state().map_err(|e| e.to_string())
+pub async fn get_service_status() -> Result<ServiceState, String> {
+    run_blocking(|| query_service_state().map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
-pub fn check_wintun_status(state: State<'_, AppState>) -> WintunStatus {
-    current_wintun_status(&state)
+pub async fn check_wintun_status(state: State<'_, AppState>) -> Result<WintunStatus, String> {
+    let state = state.inner().clone();
+    run_blocking(move || Ok(current_wintun_status(&state))).await
 }
 
 #[tauri::command]
-pub fn grant_tun_capabilities(state: State<'_, AppState>) -> Result<WintunStatus, String> {
-    // B-09: Target only the actually effective core binaries (override takes precedence over bundled)
-    // in a single pkexec prompt, avoiding AppImage read-only bundled paths blocking override binaries.
-    let cores_dir = state.core_manager.cores_dir();
-    let override_dir = state.core_manager.effective_updater_cores_dir();
-    let mut target_bins = Vec::new();
-    for bin_name in ["sing-box", "mihomo"] {
-        let ov_bin = override_dir.join(bin_name);
-        let bundled_bin = cores_dir.join(bin_name);
-        if ov_bin.is_file() {
-            target_bins.push(ov_bin);
-        } else if bundled_bin.is_file() {
-            target_bins.push(bundled_bin);
+pub async fn grant_tun_capabilities(state: State<'_, AppState>) -> Result<WintunStatus, String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        // B-09: Target only the actually effective core binaries (override takes precedence over bundled)
+        // in a single pkexec prompt, avoiding AppImage read-only bundled paths blocking override binaries.
+        let cores_dir = state.core_manager.cores_dir();
+        let override_dir = state.core_manager.effective_updater_cores_dir();
+        let mut target_bins = Vec::new();
+        for bin_name in ["sing-box", "mihomo"] {
+            let ov_bin = override_dir.join(bin_name);
+            let bundled_bin = cores_dir.join(bin_name);
+            if ov_bin.is_file() {
+                target_bins.push(ov_bin);
+            } else if bundled_bin.is_file() {
+                target_bins.push(bundled_bin);
+            }
         }
-    }
-    crate::system::grant_linux_tun_capabilities_for_binaries(&target_bins)
-        .map_err(|e| e.to_string())?;
-    Ok(current_wintun_status(&state))
+        crate::system::grant_linux_tun_capabilities_for_binaries(&target_bins)
+            .map_err(|e| e.to_string())?;
+        Ok(current_wintun_status(&state))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2280,23 +2378,24 @@ pub async fn download_and_install_app_update(
 }
 
 #[tauri::command]
-pub fn get_url_scheme_status() -> Result<UrlSchemeStatus, String> {
-    probe_url_scheme_status().map_err(|e| e.to_string())
+pub async fn get_url_scheme_status() -> Result<UrlSchemeStatus, String> {
+    run_blocking(|| probe_url_scheme_status().map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
-pub fn set_clash_url_scheme(
+pub async fn set_clash_url_scheme(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<UrlSchemeStatus, String> {
-    let status = apply_clash_url_scheme(enabled).map_err(|e| e.to_string())?;
-    let mut settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
-    settings.register_clash_scheme = enabled;
-    state
-        .db
-        .save_app_settings(&settings)
-        .map_err(|e| e.to_string())?;
-    Ok(status)
+    let db = state.db.clone();
+    run_blocking(move || {
+        let status = apply_clash_url_scheme(enabled).map_err(|e| e.to_string())?;
+        let mut settings = db.get_app_settings().map_err(|e| e.to_string())?;
+        settings.register_clash_scheme = enabled;
+        db.save_app_settings(&settings).map_err(|e| e.to_string())?;
+        Ok(status)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2385,82 +2484,98 @@ pub async fn install_core_update(
 // ==================== Phase P6: Database Integrity & Backup ====================
 
 #[tauri::command]
-pub fn check_database_integrity(state: State<'_, AppState>) -> Result<bool, String> {
-    state.db.check_integrity().map_err(|e| e.to_string())
+pub async fn check_database_integrity(state: State<'_, AppState>) -> Result<bool, String> {
+    let db = state.db.clone();
+    run_blocking(move || db.check_integrity().map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
-pub fn backup_database(state: State<'_, AppState>, target_path: String) -> Result<(), String> {
-    let trimmed = target_path.trim();
-    if trimmed.is_empty() {
-        return Err("Backup target path cannot be empty".to_string());
-    }
-    let raw_path = std::path::Path::new(trimmed);
-    if raw_path
-        .components()
-        .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return Err("Backup path must not contain parent directory traversal ('..')".to_string());
-    }
-
-    let backups_dir = state.app_data_dir.join("backups");
-    let resolved_target = if raw_path.is_absolute() {
-        raw_path.to_path_buf()
-    } else {
-        let safe_name = raw_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('\\'))
-            .ok_or_else(|| "Invalid backup file name".to_string())?;
-        backups_dir.join(safe_name)
-    };
-
-    let valid_ext = resolved_target
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "db" | "sqlite" | "sqlite3"));
-    if !valid_ext {
-        return Err("Backup file must use a .db, .sqlite, or .sqlite3 extension".to_string());
-    }
-
-    if let Ok(meta) = std::fs::symlink_metadata(&resolved_target) {
-        if meta.file_type().is_symlink() || meta.is_dir() {
+pub async fn backup_database(
+    state: State<'_, AppState>,
+    target_path: String,
+) -> Result<(), String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let trimmed = target_path.trim();
+        if trimmed.is_empty() {
+            return Err("Backup target path cannot be empty".to_string());
+        }
+        let raw_path = std::path::Path::new(trimmed);
+        if raw_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
             return Err(
-                "Refusing to overwrite symlink or directory with database backup".to_string(),
+                "Backup path must not contain parent directory traversal ('..')".to_string(),
             );
         }
-    }
 
-    state
-        .db
-        .backup_database(&resolved_target)
-        .map_err(|e| e.to_string())
+        let backups_dir = state.app_data_dir.join("backups");
+        let resolved_target = if raw_path.is_absolute() {
+            raw_path.to_path_buf()
+        } else {
+            let safe_name = raw_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('\\'))
+                .ok_or_else(|| "Invalid backup file name".to_string())?;
+            backups_dir.join(safe_name)
+        };
+
+        let valid_ext = resolved_target
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| {
+                matches!(e.to_ascii_lowercase().as_str(), "db" | "sqlite" | "sqlite3")
+            });
+        if !valid_ext {
+            return Err("Backup file must use a .db, .sqlite, or .sqlite3 extension".to_string());
+        }
+
+        if let Ok(meta) = std::fs::symlink_metadata(&resolved_target) {
+            if meta.file_type().is_symlink() || meta.is_dir() {
+                return Err(
+                    "Refusing to overwrite symlink or directory with database backup".to_string(),
+                );
+            }
+        }
+
+        state
+            .db
+            .backup_database(&resolved_target)
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 // ==================== Phase P7 & P8: Diagnostics, Telemetry & Android VPN ====================
 
 #[tauri::command]
-pub fn get_telemetry_summary(state: State<'_, AppState>) -> Result<TelemetrySummary, String> {
+pub async fn get_telemetry_summary(state: State<'_, AppState>) -> Result<TelemetrySummary, String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let log_dir = state
+            .core_manager
+            .logs_buffer()
+            .log_dir()
+            .unwrap_or_else(|| state.app_data_dir.join("logs"));
+        Ok(state.core_manager.telemetry().summarize(Some(&log_dir)))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_log_files(state: State<'_, AppState>) -> Result<Vec<LogFileInfo>, String> {
     let log_dir = state
         .core_manager
         .logs_buffer()
         .log_dir()
         .unwrap_or_else(|| state.app_data_dir.join("logs"));
-    Ok(state.core_manager.telemetry().summarize(Some(&log_dir)))
+    run_blocking(move || Ok(list_log_files(&log_dir))).await
 }
 
 #[tauri::command]
-pub fn get_log_files(state: State<'_, AppState>) -> Result<Vec<LogFileInfo>, String> {
-    let log_dir = state
-        .core_manager
-        .logs_buffer()
-        .log_dir()
-        .unwrap_or_else(|| state.app_data_dir.join("logs"));
-    Ok(list_log_files(&log_dir))
-}
-
-#[tauri::command]
-pub fn read_log_file(
+pub async fn read_log_file(
     state: State<'_, AppState>,
     file_name: String,
     tail_lines: Option<usize>,
@@ -2470,49 +2585,52 @@ pub fn read_log_file(
         .logs_buffer()
         .log_dir()
         .unwrap_or_else(|| state.app_data_dir.join("logs"));
-    read_log_file_tail(&log_dir, &file_name, tail_lines.unwrap_or(400))
+    run_blocking(move || read_log_file_tail(&log_dir, &file_name, tail_lines.unwrap_or(400))).await
 }
 
 #[tauri::command]
-pub fn open_log_directory(state: State<'_, AppState>) -> Result<String, String> {
+pub async fn open_log_directory(state: State<'_, AppState>) -> Result<String, String> {
     let log_dir = state
         .core_manager
         .logs_buffer()
         .log_dir()
         .unwrap_or_else(|| state.app_data_dir.join("logs"));
-    std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
-    let dir_str = log_dir.to_string_lossy().to_string();
+    run_blocking(move || {
+        std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
+        let dir_str = log_dir.to_string_lossy().to_string();
 
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("explorer")
-            .arg(&log_dir)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        Ok(dir_str)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(&log_dir)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        Ok(dir_str)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(&log_dir)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        Ok(dir_str)
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    {
-        Err(format!(
-            "Open folder is not supported on mobile (logs at: {dir_str})"
-        ))
-    }
+        #[cfg(target_os = "windows")]
+        {
+            std::process::Command::new("explorer")
+                .arg(&log_dir)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            Ok(dir_str)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            std::process::Command::new("open")
+                .arg(&log_dir)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            Ok(dir_str)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            std::process::Command::new("xdg-open")
+                .arg(&log_dir)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            Ok(dir_str)
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        {
+            Err(format!(
+                "Open folder is not supported on mobile (logs at: {dir_str})"
+            ))
+        }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2617,8 +2735,11 @@ fn build_redacted_diagnostics_value(state: &AppState) -> Result<serde_json::Valu
 }
 
 #[tauri::command]
-pub fn export_diagnostics_report(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    build_redacted_diagnostics_value(&state)
+pub async fn export_diagnostics_report(
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    run_blocking(move || build_redacted_diagnostics_value(&state)).await
 }
 
 #[tauri::command]

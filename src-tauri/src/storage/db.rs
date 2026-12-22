@@ -428,6 +428,8 @@ impl Database {
             }
         }
 
+        let saved_id_set: std::collections::HashSet<&str> =
+            saved_nodes.iter().map(|s| s.id.as_str()).collect();
         let mut synced = Vec::with_capacity(raw_groups.len());
         for mut grp in raw_groups {
             if let Some(sub_id) = subscription_id {
@@ -441,7 +443,7 @@ impl Database {
             let mut mapped_ids = Vec::with_capacity(grp.node_ids.len());
             for nid in grp.node_ids {
                 let mapped = id_map.get(&nid).cloned().unwrap_or(nid);
-                if saved_nodes.iter().any(|s| s.id == mapped) && seen_ids.insert(mapped.clone()) {
+                if saved_id_set.contains(mapped.as_str()) && seen_ids.insert(mapped.clone()) {
                     mapped_ids.push(mapped);
                 }
             }
@@ -907,10 +909,16 @@ impl Database {
         // Periodically prune old latency_history rows (every 100 inserts) to bound DB growth
         if id % 100 == 0 {
             let cutoff_ms = now - 30 * 24 * 3600 * 1000;
-            let _ = tx.execute(
+            if let Err(err) = tx.execute(
                 "DELETE FROM latency_history WHERE tested_at < ?1 OR id NOT IN (SELECT id FROM latency_history ORDER BY id DESC LIMIT 5000)",
                 params![cutoff_ms],
-            );
+            ) {
+                tracing::warn!(
+                    target: "novaproxy::storage",
+                    error = %err,
+                    "Failed to prune aged latency_history rows"
+                );
+            }
         }
         tx.commit()?;
 
@@ -950,10 +958,16 @@ impl Database {
         }
 
         let cutoff_ms = now - 30 * 24 * 3600 * 1000;
-        let _ = tx.execute(
+        if let Err(err) = tx.execute(
             "DELETE FROM latency_history WHERE tested_at < ?1 OR id NOT IN (SELECT id FROM latency_history ORDER BY id DESC LIMIT 5000)",
             params![cutoff_ms],
-        );
+        ) {
+            tracing::warn!(
+                target: "novaproxy::storage",
+                error = %err,
+                "Failed to prune aged latency_history rows after batch write"
+            );
+        }
         tx.commit()?;
         Ok(())
     }
