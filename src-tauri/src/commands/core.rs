@@ -619,11 +619,12 @@ pub async fn test_node_latency(
         .core_manager
         .telemetry()
         .record_latency_probe(node.protocol, lat, err.as_deref());
-    let test_type = if eff_mode == LatencyTestMode::Url {
-        "url"
-    } else {
-        "tcp"
-    };
+    let test_type =
+        if eff_mode == LatencyTestMode::Url || crate::monitor::latency::is_udp_only_node(&node) {
+            "url"
+        } else {
+            "tcp"
+        };
     let db_write = state.db.clone();
     let id_for_write = id.clone();
     let err_for_write = err.clone();

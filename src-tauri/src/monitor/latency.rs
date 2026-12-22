@@ -155,6 +155,80 @@ pub async fn probe_clash_api_delay(
     Err(last_err)
 }
 
+/// `sing-box` Clash API `GET /proxies/{tag}/delay` discards `http://` URLs and silently
+/// falls back to `https://www.gstatic.com/generate_204`. Only use Clash API delay on
+/// `sing-box` when `test_url` is `https://`.
+fn clash_api_supports_probe_url(core: CoreType, test_url: &str) -> bool {
+    match core {
+        CoreType::SingBox => test_url.trim().to_ascii_lowercase().starts_with("https://"),
+        CoreType::Mihomo => true,
+        CoreType::Xray => false,
+    }
+}
+
+/// Builds deduplicated Clash API proxy tag candidates ordered appropriately for `core`.
+/// - `Mihomo` prioritizes the disambiguated YAML name before raw node name / ID / relay tag.
+/// - `SingBox` (and other non-Mihomo cores) prioritizes `node.id` before name / relay tag so
+///   probes never waste a 404 round-trip on an unused Mihomo alias.
+fn build_clash_delay_candidates(
+    core: CoreType,
+    node: &ProxyNode,
+    mihomo_proxy_name: Option<&str>,
+) -> Vec<String> {
+    let mut out = Vec::with_capacity(4);
+    let mut push_unique = |raw: &str| {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    };
+
+    let relay_tag = format!("relay-{}", node.id);
+    if core == CoreType::Mihomo {
+        if let Some(mname) = mihomo_proxy_name {
+            push_unique(mname);
+        }
+        push_unique(&node.name);
+        push_unique(&node.id);
+        push_unique(&relay_tag);
+    } else {
+        push_unique(&node.id);
+        push_unique(&node.name);
+        push_unique(&relay_tag);
+    }
+    out
+}
+
+/// Hardens ephemeral sing-box probe configs:
+/// - Disables `cache_file` so temporary probe dirs never write/lock a 4 MB `cache.db`.
+/// - Optionally routes `dns-remote` through `auto` during batch probes so a dead first node
+///   cannot cascade DNS timeouts across the whole batch.
+fn prepare_ephemeral_singbox_probe_config(cfg: String, route_dns_via_auto: bool) -> String {
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&cfg) else {
+        return cfg;
+    };
+    if let Some(exp) = v.get_mut("experimental").and_then(|e| e.as_object_mut()) {
+        if let Some(cache) = exp.get_mut("cache_file").and_then(|c| c.as_object_mut()) {
+            cache.insert("enabled".to_string(), serde_json::json!(false));
+        } else {
+            exp.insert(
+                "cache_file".to_string(),
+                serde_json::json!({ "enabled": false }),
+            );
+        }
+    }
+    if route_dns_via_auto {
+        if let Some(srvs) = v.pointer_mut("/dns/servers").and_then(|s| s.as_array_mut()) {
+            for srv in srvs {
+                if srv.get("detour").and_then(|d| d.as_str()) == Some("proxy") {
+                    srv["detour"] = serde_json::json!("auto");
+                }
+            }
+        }
+    }
+    serde_json::to_string_pretty(&v).unwrap_or(cfg)
+}
+
 /// Measures full end-to-end HTTP delay through a local SOCKS5/mixed proxy port.
 pub async fn probe_url_via_socks_proxy(
     socks_port: u16,
@@ -175,6 +249,50 @@ pub async fn probe_url_via_socks_proxy(
         Ok(start.elapsed().as_millis().max(1) as i64)
     } else {
         Err(format!("Proxy URL test returned HTTP {}", status))
+    }
+}
+
+/// Performs a two-step warmed HTTP delay probe over a dedicated local SOCKS5 client so
+/// cold outer tunnel handshakes (TLS/REALITY/QUIC/H3 auth) do not inflate steady-state RTT.
+/// Used for Xray-exclusive protocols and rare Clash API 404 fallbacks.
+pub async fn probe_url_via_socks_proxy_warmed(
+    socks_port: u16,
+    test_url: &str,
+    timeout_duration: Duration,
+) -> Result<i64, String> {
+    let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{socks_port}"))
+        .map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder()
+        .proxy(proxy)
+        .pool_max_idle_per_host(1)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    // Step 1: warm up the proxy tunnel; fail fast on dead nodes without doubling timeout.
+    let start1 = Instant::now();
+    let resp1 = client
+        .get(test_url)
+        .timeout(timeout_duration)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status1 = resp1.status();
+    if !status1.is_success() && !status1.is_redirection() {
+        return Err(format!("Proxy URL test returned HTTP {}", status1));
+    }
+    let cold_ms = start1.elapsed().as_millis().max(1) as i64;
+    if resp1.content_length().unwrap_or(0) <= 4096 {
+        let _ = resp1.bytes().await;
+    }
+
+    // Step 2: measure steady-state RTT reusing the warmed keep-alive tunnel.
+    let start2 = Instant::now();
+    match client.get(test_url).timeout(timeout_duration).send().await {
+        Ok(resp2) if resp2.status().is_success() || resp2.status().is_redirection() => {
+            Ok(start2.elapsed().as_millis().max(1) as i64)
+        }
+        _ => Ok(cold_ms),
     }
 }
 
@@ -363,8 +481,24 @@ async fn spawn_ephemeral_probe_core(
         let mixed_ready = !is_port_available(mixed_port, false);
         let api_ready = core == CoreType::Xray || !is_port_available(clash_api_port, false);
         if mixed_ready && api_ready {
-            ready = true;
-            break;
+            if core == CoreType::Xray {
+                ready = true;
+                break;
+            }
+            if let Ok(client) = shared_clash_delay_client() {
+                let version_url = format!("http://127.0.0.1:{clash_api_port}/version");
+                if let Ok(resp) = client
+                    .get(&version_url)
+                    .timeout(Duration::from_millis(150))
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        ready = true;
+                        break;
+                    }
+                }
+            }
         }
         tokio::time::sleep(Duration::from_millis(60)).await;
     }
@@ -658,29 +792,15 @@ pub async fn test_single_node_latency_with_context(
             if let (Some(active_core), Some(clash_port)) =
                 (status.active_core, status.actual_clash_api_port)
             {
-                if active_core != CoreType::Xray {
+                if clash_api_supports_probe_url(active_core, effective_url) {
                     let runtime_secret = core_manager.active_clash_api_secret();
-                    let relay_tag = format!("relay-{}", node.id);
-                    let candidates: Vec<&str> = if active_core == CoreType::Mihomo {
-                        let mut c = Vec::with_capacity(4);
-                        if let Some(mname) = mihomo_proxy_name {
-                            c.push(mname);
-                        }
-                        if !c.contains(&node.name.as_str()) {
-                            c.push(node.name.as_str());
-                        }
-                        if !c.contains(&node.id.as_str()) {
-                            c.push(node.id.as_str());
-                        }
-                        c.push(relay_tag.as_str());
-                        c
-                    } else {
-                        vec![node.id.as_str(), node.name.as_str(), relay_tag.as_str()]
-                    };
+                    let candidates =
+                        build_clash_delay_candidates(active_core, node, mihomo_proxy_name);
+                    let candidate_refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
                     match probe_clash_api_delay(
                         clash_port,
                         runtime_secret.as_deref(),
-                        &candidates,
+                        &candidate_refs,
                         effective_url,
                         timeout_duration,
                     )
@@ -718,7 +838,7 @@ pub async fn test_single_node_latency_with_context(
     let (probe_settings, _probe_dns, probe_routing) =
         build_ephemeral_probe_settings(settings, Some(&effective_dns), mixed_port, api_port);
 
-    let cfg = generate_core_config_with_resolved_ips(
+    let mut cfg = generate_core_config_with_resolved_ips(
         sel.core,
         &probe_nodes,
         &[],
@@ -729,6 +849,9 @@ pub async fn test_single_node_latency_with_context(
         &resolved_ips,
     )
     .map_err(|e| e.to_string())?;
+    if sel.core == CoreType::SingBox {
+        cfg = prepare_ephemeral_singbox_probe_config(cfg, false);
+    }
 
     let proc = spawn_ephemeral_probe_core(
         core_manager,
@@ -740,24 +863,53 @@ pub async fn test_single_node_latency_with_context(
     )
     .await?;
 
-    // Measure full end-to-end delay over the ephemeral single-node core's mixed SOCKS5 inbound
-    // so custom/local test_url values and QUIC/UDP/XHTTP transports work identically across cores.
-    let res = probe_url_via_socks_proxy(proc.mixed_port, effective_url, timeout_duration)
+    // Unify single-node offline probes with running/batch Clash API `/proxies/{tag}/delay`
+    // semantics so cold QUIC/TLS/REALITY handshakes do not inflate steady-state latency 2.5-3x.
+    let raw_res = if clash_api_supports_probe_url(sel.core, effective_url) {
+        let ephemeral_mihomo_name = if sel.core == CoreType::Mihomo {
+            crate::generator::mihomo::resolve_mihomo_proxy_names(&probe_nodes).remove(&node.id)
+        } else {
+            None
+        };
+        let candidates =
+            build_clash_delay_candidates(sel.core, node, ephemeral_mihomo_name.as_deref());
+        let candidate_refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
+        match probe_clash_api_delay(
+            proc.clash_api_port,
+            None,
+            &candidate_refs,
+            effective_url,
+            timeout_duration,
+        )
         .await
-        .map_err(|err| {
-            let stderr_tail = proc.recent_stderr.lock().trim().to_string();
-            if stderr_tail.is_empty() {
-                err
-            } else {
-                format!("{err} | stderr: {stderr_tail}")
+        {
+            Ok(ms) => Ok(ms),
+            Err(e) if e.contains("404") => {
+                probe_url_via_socks_proxy_warmed(proc.mixed_port, effective_url, timeout_duration)
+                    .await
             }
-        });
+            Err(e) => Err(e),
+        }
+    } else {
+        probe_url_via_socks_proxy_warmed(proc.mixed_port, effective_url, timeout_duration).await
+    };
+
+    let res = raw_res.map_err(|err| {
+        let stderr_tail = proc.recent_stderr.lock().trim().to_string();
+        if stderr_tail.is_empty() {
+            err
+        } else {
+            format!("{err} | stderr: {stderr_tail}")
+        }
+    });
 
     proc.shutdown().await;
     res
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn batch_probe_with_clash_api(
+    engine: CoreType,
     nodes: &[ProxyNode],
     mihomo_names: &HashMap<String, String>,
     clash_port: u16,
@@ -772,24 +924,20 @@ async fn batch_probe_with_clash_api(
     for node in nodes {
         let permit_sem = sem.clone();
         let id = node.id.clone();
-        let name = node.name.clone();
-        let mihomo_name = mihomo_names.get(&node.id).cloned();
+        let candidates = build_clash_delay_candidates(
+            engine,
+            node,
+            mihomo_names.get(&node.id).map(String::as_str),
+        );
         let secret_owned = secret.map(|s| s.to_string());
         let url_owned = test_url.to_string();
         handles.push(tokio::spawn(async move {
             let _permit = permit_sem.acquire_owned().await;
-            let relay_tag = format!("relay-{id}");
-            let mut candidates: Vec<&str> = Vec::with_capacity(4);
-            if let Some(ref mname) = mihomo_name {
-                candidates.push(mname.as_str());
-            }
-            candidates.push(id.as_str());
-            candidates.push(name.as_str());
-            candidates.push(relay_tag.as_str());
+            let candidate_refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
             let res = probe_clash_api_delay(
                 clash_port,
                 secret_owned.as_deref(),
-                &candidates,
+                &candidate_refs,
                 &url_owned,
                 timeout_duration,
             )
@@ -890,7 +1038,7 @@ pub async fn test_nodes_batch_with_dns(
         let live_mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names(&nodes);
         let mut singbox_nodes = Vec::new();
         let mut mihomo_nodes = Vec::new();
-        let mut xray_nodes = Vec::new();
+        let mut direct_single_probe_nodes = Vec::new();
 
         for node in &url_probe_nodes {
             match core_manager
@@ -904,7 +1052,7 @@ pub async fn test_nodes_batch_with_dns(
             {
                 Ok(CoreType::SingBox) => singbox_nodes.push(node.clone()),
                 Ok(CoreType::Mihomo) => mihomo_nodes.push(node.clone()),
-                Ok(CoreType::Xray) => xray_nodes.push(node.clone()),
+                Ok(CoreType::Xray) => direct_single_probe_nodes.push(node.clone()),
                 Err(e) => {
                     result_map.insert(node.id.clone(), (None, Some(e.to_string())));
                 }
@@ -989,10 +1137,13 @@ pub async fn test_nodes_batch_with_dns(
                     for (group_nodes, group_url) in
                         [(live_cn, cn_probe_url.as_str()), (live_other, test_url)]
                     {
-                        if group_nodes.is_empty() {
+                        if group_nodes.is_empty()
+                            || !clash_api_supports_probe_url(engine, group_url)
+                        {
                             continue;
                         }
                         let live_results = batch_probe_with_clash_api(
+                            engine,
                             &group_nodes,
                             &live_mihomo_names,
                             clash_port,
@@ -1035,6 +1186,10 @@ pub async fn test_nodes_batch_with_dns(
                 (other_rem, &overseas_probe_dns, test_url),
             ] {
                 if sub_targets.is_empty() {
+                    continue;
+                }
+                if !clash_api_supports_probe_url(engine, sub_url) {
+                    direct_single_probe_nodes.extend(sub_targets);
                     continue;
                 }
                 // F-05 / M-16: Preserve cross-region relay chains using unified trimmed matching
@@ -1087,25 +1242,7 @@ pub async fn test_nodes_batch_with_dns(
                                 // through `proxy` (first node); use `auto` so a dead first node
                                 // cannot cascade DNS timeouts to every WireGuard node in the batch.
                                 if engine == CoreType::SingBox {
-                                    if let Ok(mut v) =
-                                        serde_json::from_str::<serde_json::Value>(&cfg)
-                                    {
-                                        if let Some(srvs) = v
-                                            .pointer_mut("/dns/servers")
-                                            .and_then(|s| s.as_array_mut())
-                                        {
-                                            for srv in srvs {
-                                                if srv.get("detour").and_then(|d| d.as_str())
-                                                    == Some("proxy")
-                                                {
-                                                    srv["detour"] = serde_json::json!("auto");
-                                                }
-                                            }
-                                        }
-                                        if let Ok(patched) = serde_json::to_string_pretty(&v) {
-                                            cfg = patched;
-                                        }
-                                    }
+                                    cfg = prepare_ephemeral_singbox_probe_config(cfg, true);
                                 }
                                 match spawn_ephemeral_probe_core(
                                     core_manager,
@@ -1119,6 +1256,7 @@ pub async fn test_nodes_batch_with_dns(
                                 {
                                     Ok(proc) => {
                                         let probes = batch_probe_with_clash_api(
+                                            engine,
                                             &sub_targets,
                                             &sub_mihomo_names,
                                             proc.clash_api_port,
@@ -1160,12 +1298,13 @@ pub async fn test_nodes_batch_with_dns(
             }
         }
 
-        // Xray-exclusive nodes (XHTTP / mKCP): bounded ephemeral SOCKS probes
-        if !xray_nodes.is_empty() {
+        // Xray-exclusive nodes (XHTTP / mKCP) and `sing-box` custom `http://` probes:
+        // bounded ephemeral warmed SOCKS probes
+        if !direct_single_probe_nodes.is_empty() {
             let sem = Arc::new(Semaphore::new(4));
             let all_nodes_arc = Arc::new(nodes.clone());
-            let mut handles = Vec::with_capacity(xray_nodes.len());
-            for node in xray_nodes {
+            let mut handles = Vec::with_capacity(direct_single_probe_nodes.len());
+            for node in direct_single_probe_nodes {
                 let permit_sem = sem.clone();
                 let cm = core_manager.clone();
                 let s = settings.clone();
@@ -1451,5 +1590,658 @@ mod tests {
         );
         assert!(cyc_closure.is_empty());
         assert_eq!(cyc_errs.len(), 1, "cyclic dialer_proxy must fail closed");
+    }
+
+    #[test]
+    fn test_build_clash_delay_candidates_per_core() {
+        let node = ProxyNode {
+            id: "node-uuid-1".to_string(),
+            name: "JP Reality".to_string(),
+            server: "example.com".to_string(),
+            port: 443,
+            protocol: ProtocolType::Socks5,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::Socks5(Socks5Config {
+                username: None,
+                password: None,
+                udp: false,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+
+        let sb = build_clash_delay_candidates(CoreType::SingBox, &node, Some("JP Reality (2)"));
+        assert_eq!(sb, vec!["node-uuid-1", "JP Reality", "relay-node-uuid-1"]);
+
+        let mh = build_clash_delay_candidates(CoreType::Mihomo, &node, Some("JP Reality (2)"));
+        assert_eq!(
+            mh,
+            vec![
+                "JP Reality (2)",
+                "JP Reality",
+                "node-uuid-1",
+                "relay-node-uuid-1"
+            ]
+        );
+
+        let mh_dedup = build_clash_delay_candidates(CoreType::Mihomo, &node, Some("JP Reality"));
+        assert_eq!(
+            mh_dedup,
+            vec!["JP Reality", "node-uuid-1", "relay-node-uuid-1"]
+        );
+    }
+
+    #[test]
+    fn test_udp_only_nodes_promote_out_of_tcp_mode() {
+        use crate::model::{
+            Hysteria2Config, MasqueConfig, NaiveConfig, TrustTunnelConfig, TuicConfig, VlessConfig,
+            WireGuardConfig,
+        };
+
+        let wrap = |protocol: ProtocolType, settings: ProtocolConfig| ProxyNode {
+            id: "u1".to_string(),
+            name: "Node".to_string(),
+            server: "example.com".to_string(),
+            port: 443,
+            protocol,
+            tls: None,
+            transport: None,
+            settings,
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+
+        assert!(is_udp_only_node(&wrap(
+            ProtocolType::Hysteria2,
+            ProtocolConfig::Hysteria2(Hysteria2Config {
+                password: "pw".to_string(),
+                up_mbps: None,
+                down_mbps: None,
+                obfs_type: None,
+                obfs_password: None,
+                ports: None,
+                hop_interval: None,
+                disable_mtu_discovery: None,
+            }),
+        )));
+        assert!(is_udp_only_node(&wrap(
+            ProtocolType::Tuic,
+            ProtocolConfig::Tuic(TuicConfig {
+                uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+                password: "pw".to_string(),
+                congestion_control: None,
+                udp_relay_mode: None,
+                zero_rtt_handshake: None,
+                heartbeat: None,
+            }),
+        )));
+        assert!(is_udp_only_node(&wrap(
+            ProtocolType::WireGuard,
+            ProtocolConfig::WireGuard(WireGuardConfig {
+                private_key: "priv".to_string(),
+                public_key: "pub".to_string(),
+                preshared_key: None,
+                local_address: vec!["10.0.0.2/32".to_string()],
+                reserved: None,
+                mtu: None,
+                workers: None,
+                persistent_keepalive: None,
+            }),
+        )));
+        assert!(is_udp_only_node(&wrap(
+            ProtocolType::Masque,
+            ProtocolConfig::Masque(MasqueConfig {
+                private_key: "priv".to_string(),
+                public_key: "pub".to_string(),
+                local_address: vec!["10.0.0.2/32".to_string()],
+                mtu: None,
+                congestion_control: None,
+            }),
+        )));
+        assert!(is_udp_only_node(&wrap(
+            ProtocolType::TrustTunnel,
+            ProtocolConfig::TrustTunnel(TrustTunnelConfig {
+                username: "u".to_string(),
+                password: "p".to_string(),
+                quic: true,
+                health_check: None,
+            }),
+        )));
+        assert!(!is_udp_only_node(&wrap(
+            ProtocolType::TrustTunnel,
+            ProtocolConfig::TrustTunnel(TrustTunnelConfig {
+                username: "u".to_string(),
+                password: "p".to_string(),
+                quic: false,
+                health_check: None,
+            }),
+        )));
+        assert!(is_udp_only_node(&wrap(
+            ProtocolType::Naive,
+            ProtocolConfig::Naive(NaiveConfig {
+                username: "u".to_string(),
+                password: "p".to_string(),
+                extra_headers: std::collections::BTreeMap::new(),
+                insecure_concurrency: None,
+                quic: true,
+            }),
+        )));
+        assert!(!is_udp_only_node(&wrap(
+            ProtocolType::Naive,
+            ProtocolConfig::Naive(NaiveConfig {
+                username: "u".to_string(),
+                password: "p".to_string(),
+                extra_headers: std::collections::BTreeMap::new(),
+                insecure_concurrency: None,
+                quic: false,
+            }),
+        )));
+        assert!(!is_udp_only_node(&wrap(
+            ProtocolType::Vless,
+            ProtocolConfig::Vless(VlessConfig {
+                uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+                flow: None,
+                encryption: "none".to_string(),
+                packet_encoding: None,
+            }),
+        )));
+    }
+
+    #[test]
+    fn test_prepare_ephemeral_singbox_probe_config_disables_cache_and_optional_auto_dns() {
+        let raw = serde_json::json!({
+            "experimental": {
+                "clash_api": { "external_controller": "127.0.0.1:9090" },
+                "cache_file": { "enabled": true, "store_fakeip": true }
+            },
+            "dns": {
+                "servers": [
+                    { "tag": "dns-remote", "detour": "proxy" },
+                    { "tag": "dns-local", "detour": "direct" }
+                ]
+            }
+        })
+        .to_string();
+
+        let single_cfg: serde_json::Value =
+            serde_json::from_str(&prepare_ephemeral_singbox_probe_config(raw.clone(), false))
+                .unwrap();
+        assert_eq!(single_cfg["experimental"]["cache_file"]["enabled"], false);
+        assert_eq!(single_cfg["dns"]["servers"][0]["detour"], "proxy");
+
+        let batch_cfg: serde_json::Value =
+            serde_json::from_str(&prepare_ephemeral_singbox_probe_config(raw, true)).unwrap();
+        assert_eq!(batch_cfg["experimental"]["cache_file"]["enabled"], false);
+        assert_eq!(batch_cfg["dns"]["servers"][0]["detour"], "auto");
+        assert_eq!(batch_cfg["dns"]["servers"][1]["detour"], "direct");
+    }
+
+    #[tokio::test]
+    async fn test_probe_url_via_socks_proxy_warmed_excludes_cold_handshake() {
+        // Keep-alive HTTP/1.1 204 endpoint
+        let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_port = http_listener.local_addr().unwrap().port();
+        let http_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = http_listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    loop {
+                        match sock.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                if sock
+                                    .write_all(
+                                        b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n",
+                                    )
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        // Mock SOCKS5 server injecting a 350ms cold tunnel handshake delay
+        let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socks_port = socks_listener.local_addr().unwrap().port();
+        let socks_task = tokio::spawn(async move {
+            while let Ok((mut client, _)) = socks_listener.accept().await {
+                tokio::spawn(async move {
+                    let mut greeting = [0u8; 2];
+                    if client.read_exact(&mut greeting).await.is_err() || greeting[0] != 5 {
+                        return;
+                    }
+                    let mut methods = vec![0u8; greeting[1] as usize];
+                    if client.read_exact(&mut methods).await.is_err() {
+                        return;
+                    }
+                    let _ = client.write_all(&[0x05, 0x00]).await;
+
+                    let mut req_hdr = [0u8; 4];
+                    if client.read_exact(&mut req_hdr).await.is_err() || req_hdr[1] != 0x01 {
+                        return;
+                    }
+                    match req_hdr[3] {
+                        0x01 => {
+                            let mut ip = [0u8; 4];
+                            if client.read_exact(&mut ip).await.is_err() {
+                                return;
+                            }
+                        }
+                        0x03 => {
+                            let mut len = [0u8; 1];
+                            if client.read_exact(&mut len).await.is_err() {
+                                return;
+                            }
+                            let mut dom = vec![0u8; len[0] as usize];
+                            if client.read_exact(&mut dom).await.is_err() {
+                                return;
+                            }
+                        }
+                        _ => return,
+                    }
+                    let mut port_buf = [0u8; 2];
+                    if client.read_exact(&mut port_buf).await.is_err() {
+                        return;
+                    }
+
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+
+                    if let Ok(mut upstream) =
+                        tokio::net::TcpStream::connect(("127.0.0.1", http_port)).await
+                    {
+                        let _ = client
+                            .write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
+                            .await;
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+                    }
+                });
+            }
+        });
+
+        let test_url = format!("http://127.0.0.1:{http_port}/generate_204");
+        let cold_ms = probe_url_via_socks_proxy(socks_port, &test_url, Duration::from_secs(3))
+            .await
+            .expect("cold socks probe should succeed");
+        let warmed_ms =
+            probe_url_via_socks_proxy_warmed(socks_port, &test_url, Duration::from_secs(3))
+                .await
+                .expect("warmed socks probe should succeed");
+
+        assert!(
+            cold_ms >= 300,
+            "cold probe should include 350ms handshake delay, got {cold_ms}ms"
+        );
+        assert!(
+            warmed_ms < 200,
+            "warmed probe should exclude cold handshake delay, got {warmed_ms}ms"
+        );
+
+        http_task.abort();
+        socks_task.abort();
+    }
+
+    #[tokio::test]
+    async fn test_ephemeral_singbox_single_and_batch_unified_clash_api_delay() {
+        let cores_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("cores");
+        if !cores_dir.join(CoreType::SingBox.binary_name()).exists() {
+            return;
+        }
+
+        let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_port = http_listener.local_addr().unwrap().port();
+        let http_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = http_listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                });
+            }
+        });
+
+        let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_socks_port = socks_listener.local_addr().unwrap().port();
+        let socks_task = tokio::spawn(async move {
+            while let Ok((mut client, _)) = socks_listener.accept().await {
+                tokio::spawn(async move {
+                    let mut greeting = [0u8; 2];
+                    if client.read_exact(&mut greeting).await.is_err() || greeting[0] != 5 {
+                        return;
+                    }
+                    let mut methods = vec![0u8; greeting[1] as usize];
+                    if client.read_exact(&mut methods).await.is_err() {
+                        return;
+                    }
+                    let _ = client.write_all(&[0x05, 0x00]).await;
+
+                    let mut req_hdr = [0u8; 4];
+                    if client.read_exact(&mut req_hdr).await.is_err() || req_hdr[1] != 0x01 {
+                        return;
+                    }
+                    match req_hdr[3] {
+                        0x01 => {
+                            let mut ip = [0u8; 4];
+                            if client.read_exact(&mut ip).await.is_err() {
+                                return;
+                            }
+                        }
+                        0x03 => {
+                            let mut len = [0u8; 1];
+                            if client.read_exact(&mut len).await.is_err() {
+                                return;
+                            }
+                            let mut dom = vec![0u8; len[0] as usize];
+                            if client.read_exact(&mut dom).await.is_err() {
+                                return;
+                            }
+                        }
+                        _ => return,
+                    }
+                    let mut port_buf = [0u8; 2];
+                    if client.read_exact(&mut port_buf).await.is_err() {
+                        return;
+                    }
+                    if let Ok(mut upstream) =
+                        tokio::net::TcpStream::connect(("127.0.0.1", http_port)).await
+                    {
+                        let _ = client
+                            .write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
+                            .await;
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+                    }
+                });
+            }
+        });
+
+        let work_dir = std::env::temp_dir().join(format!(
+            "novaproxy_test_unified_delay_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let mgr = CoreManager::new(cores_dir, work_dir.clone());
+        let db = Database::open_in_memory().expect("in-memory DB");
+        let node = ProxyNode {
+            id: "unified-socks-1".to_string(),
+            name: "Unified Loopback SOCKS5".to_string(),
+            server: "127.0.0.1".to_string(),
+            port: mock_socks_port,
+            protocol: ProtocolType::Socks5,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::Socks5(Socks5Config {
+                username: None,
+                password: None,
+                udp: false,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: Some(CoreType::SingBox),
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+        db.upsert_node(&node).expect("seed node");
+
+        let test_url = format!("http://127.0.0.1:{http_port}/generate_204");
+        let single_ms = test_single_node_latency(
+            &mgr,
+            &node,
+            &AppSettings::default(),
+            LatencyTestMode::Url,
+            &test_url,
+            Duration::from_secs(4),
+        )
+        .await
+        .expect("offline single-node Clash API delay probe should succeed");
+
+        let batch = test_nodes_batch_with_dns(
+            &db,
+            &mgr,
+            vec![node.clone()],
+            &AppSettings::default(),
+            None,
+            LatencyTestMode::Url,
+            &test_url,
+            Duration::from_secs(4),
+        )
+        .await;
+        let batch_ms = batch[0]
+            .1
+            .expect("offline batch Clash API delay probe should succeed");
+
+        assert!((1..1000).contains(&single_ms), "single_ms={single_ms}");
+        assert!((1..1000).contains(&batch_ms), "batch_ms={batch_ms}");
+
+        let leftover_probes = std::fs::read_dir(&work_dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("probe-"))
+                    .count()
+            })
+            .unwrap_or(0);
+        assert_eq!(
+            leftover_probes, 0,
+            "ephemeral probe dirs must be cleaned up"
+        );
+
+        let _ = std::fs::remove_dir_all(&work_dir);
+        http_task.abort();
+        socks_task.abort();
+    }
+
+    #[test]
+    fn test_clash_api_supports_probe_url_matrix() {
+        assert!(clash_api_supports_probe_url(
+            CoreType::SingBox,
+            "https://www.gstatic.com/generate_204"
+        ));
+        assert!(clash_api_supports_probe_url(
+            CoreType::SingBox,
+            "https://connect.rom.miui.com/generate_204"
+        ));
+        assert!(!clash_api_supports_probe_url(
+            CoreType::SingBox,
+            "http://www.gstatic.com/generate_204"
+        ));
+        assert!(!clash_api_supports_probe_url(
+            CoreType::SingBox,
+            "http://127.0.0.1:8080/generate_204"
+        ));
+        assert!(clash_api_supports_probe_url(
+            CoreType::Mihomo,
+            "http://www.gstatic.com/generate_204"
+        ));
+        assert!(clash_api_supports_probe_url(
+            CoreType::Mihomo,
+            "https://www.gstatic.com/generate_204"
+        ));
+        assert!(!clash_api_supports_probe_url(
+            CoreType::Xray,
+            "https://www.gstatic.com/generate_204"
+        ));
+        assert!(!clash_api_supports_probe_url(
+            CoreType::Xray,
+            "http://www.gstatic.com/generate_204"
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_single_and_batch_clash_api_probe_parity_against_mock_controller() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen_requests = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let seen_bg = seen_requests.clone();
+
+        let server_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let seen_conn = seen_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = sock.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or_default().to_string();
+                    seen_conn.lock().push(first_line.clone());
+
+                    let (status, body) = if first_line
+                        .starts_with("GET /proxies/node-us-hy2/delay?")
+                        || first_line.starts_with("GET /proxies/US%20Hy2%20%282%29/delay?")
+                    {
+                        ("200 OK", r#"{"delay":248}"#)
+                    } else {
+                        ("404 Not Found", r#"{"message":"proxy not found"}"#)
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let node = ProxyNode {
+            id: "node-us-hy2".to_string(),
+            name: "US Hy2".to_string(),
+            server: "example.com".to_string(),
+            port: 443,
+            protocol: ProtocolType::Socks5,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::Socks5(Socks5Config {
+                username: None,
+                password: None,
+                udp: false,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+
+        let mut mihomo_names = HashMap::new();
+        mihomo_names.insert(node.id.clone(), "US Hy2 (2)".to_string());
+
+        // 1. SingBox single + batch parity
+        seen_requests.lock().clear();
+        let sb_cands = build_clash_delay_candidates(CoreType::SingBox, &node, Some("US Hy2 (2)"));
+        let sb_refs: Vec<&str> = sb_cands.iter().map(String::as_str).collect();
+        let sb_single = probe_clash_api_delay(
+            port,
+            None,
+            &sb_refs,
+            DEFAULT_LATENCY_TEST_URL,
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("sing-box single clash api delay");
+        let sb_batch = batch_probe_with_clash_api(
+            CoreType::SingBox,
+            std::slice::from_ref(&node),
+            &mihomo_names,
+            port,
+            None,
+            DEFAULT_LATENCY_TEST_URL,
+            Duration::from_secs(2),
+            4,
+        )
+        .await
+        .remove(&node.id)
+        .unwrap()
+        .expect("sing-box batch clash api delay");
+        assert_eq!(sb_single, 248);
+        assert_eq!(sb_batch, 248);
+        {
+            let reqs = seen_requests.lock();
+            assert_eq!(
+                reqs.len(),
+                2,
+                "sing-box single & batch must hit node.id directly with zero wasted 404s: {reqs:?}"
+            );
+            for r in reqs.iter() {
+                assert!(r.starts_with("GET /proxies/node-us-hy2/delay?"), "{r}");
+                assert!(
+                    r.contains("url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204"),
+                    "{r}"
+                );
+            }
+        }
+
+        // 2. Mihomo single + batch parity
+        seen_requests.lock().clear();
+        let mh_cands = build_clash_delay_candidates(CoreType::Mihomo, &node, Some("US Hy2 (2)"));
+        let mh_refs: Vec<&str> = mh_cands.iter().map(String::as_str).collect();
+        let mh_single = probe_clash_api_delay(
+            port,
+            None,
+            &mh_refs,
+            DEFAULT_LATENCY_TEST_URL,
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("mihomo single clash api delay");
+        let mh_batch = batch_probe_with_clash_api(
+            CoreType::Mihomo,
+            std::slice::from_ref(&node),
+            &mihomo_names,
+            port,
+            None,
+            DEFAULT_LATENCY_TEST_URL,
+            Duration::from_secs(2),
+            4,
+        )
+        .await
+        .remove(&node.id)
+        .unwrap()
+        .expect("mihomo batch clash api delay");
+        assert_eq!(mh_single, 248);
+        assert_eq!(mh_batch, 248);
+        {
+            let reqs = seen_requests.lock();
+            assert_eq!(
+                reqs.len(),
+                2,
+                "mihomo single & batch must hit disambiguated YAML name directly with zero wasted 404s: {reqs:?}"
+            );
+            for r in reqs.iter() {
+                assert!(
+                    r.starts_with("GET /proxies/US%20Hy2%20%282%29/delay?"),
+                    "{r}"
+                );
+            }
+        }
+
+        server_task.abort();
     }
 }

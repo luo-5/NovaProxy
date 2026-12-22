@@ -38,14 +38,14 @@ export function formatLatency(ms: number | null | undefined): {
       textClass: "text-red-500",
     };
   }
-  if (ms < 150) {
+  if (ms < 250) {
     return {
       text: `${ms} ms`,
       badgeClass: "bg-emerald-500/10 text-emerald-500 border-emerald-500/20",
       textClass: "text-emerald-500",
     };
   }
-  if (ms < 300) {
+  if (ms < 600) {
     return {
       text: `${ms} ms`,
       badgeClass: "bg-amber-500/10 text-amber-500 border-amber-500/20",

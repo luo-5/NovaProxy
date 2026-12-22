@@ -38,9 +38,21 @@ describe("Frontend Utility Functions", () => {
     expect(fast.text).toBe("80 ms");
     expect(fast.textClass).toBe("text-emerald-500");
 
-    const medium = formatLatency(220);
-    expect(medium.text).toBe("220 ms");
+    const fastEdge = formatLatency(240);
+    expect(fastEdge.text).toBe("240 ms");
+    expect(fastEdge.textClass).toBe("text-emerald-500");
+
+    const mediumStart = formatLatency(250);
+    expect(mediumStart.text).toBe("250 ms");
+    expect(mediumStart.textClass).toBe("text-amber-500");
+
+    const medium = formatLatency(420);
+    expect(medium.text).toBe("420 ms");
     expect(medium.textClass).toBe("text-amber-500");
+
+    const highStart = formatLatency(600);
+    expect(highStart.text).toBe("600 ms");
+    expect(highStart.textClass).toBe("text-orange-500");
 
     const high = formatLatency(650);
     expect(high.text).toBe("650 ms");

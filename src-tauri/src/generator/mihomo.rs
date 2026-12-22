@@ -111,6 +111,7 @@ pub fn generate_mihomo_config_with_resolved_ips(
     out.push_str(&format!("log-level: {mihomo_log_level}\n"));
     let allow_ipv6 = !ipv4_only_egress;
     out.push_str(&format!("ipv6: {}\n", allow_ipv6));
+    out.push_str("unified-delay: true\n");
     out.push_str(&format!(
         "external-controller: 127.0.0.1:{}\n",
         settings.clash_api_port
@@ -332,7 +333,10 @@ pub fn generate_mihomo_config_with_resolved_ips(
     // AUTO group (url-test)
     out.push_str("  - name: AUTO\n");
     out.push_str("    type: url-test\n");
-    out.push_str("    url: https://www.gstatic.com/generate_204\n");
+    out.push_str(&format!(
+        "    url: {}\n",
+        crate::monitor::latency::DEFAULT_LATENCY_TEST_URL
+    ));
     out.push_str("    interval: 300\n");
     out.push_str("    tolerance: 100\n");
     out.push_str("    proxies:\n");
@@ -343,7 +347,10 @@ pub fn generate_mihomo_config_with_resolved_ips(
     // FALLBACK group
     out.push_str("  - name: FALLBACK\n");
     out.push_str("    type: fallback\n");
-    out.push_str("    url: https://www.gstatic.com/generate_204\n");
+    out.push_str(&format!(
+        "    url: {}\n",
+        crate::monitor::latency::DEFAULT_LATENCY_TEST_URL
+    ));
     out.push_str("    interval: 300\n");
     out.push_str("    proxies:\n");
     for name in &auto_candidates {
@@ -366,11 +373,11 @@ pub fn generate_mihomo_config_with_resolved_ips(
                 .as_deref()
                 .map(str::trim)
                 .filter(|u| !u.is_empty())
-                .unwrap_or("https://www.gstatic.com/generate_204");
+                .unwrap_or(crate::monitor::latency::DEFAULT_LATENCY_TEST_URL);
             let effective_url = resolve_latency_probe_url(
                 active_region,
                 raw_url,
-                "https://www.gstatic.com/generate_204",
+                crate::monitor::latency::DEFAULT_LATENCY_TEST_URL,
             );
             out.push_str(&format!("    url: {}\n", effective_url));
             out.push_str(&format!(
@@ -1620,6 +1627,8 @@ mod tests {
         )
         .unwrap();
 
+        assert!(cfg.contains("unified-delay: true"));
+        assert!(cfg.contains("url: https://www.gstatic.com/generate_204"));
         assert!(cfg.contains("profile:\n  store-selected: false"));
         assert!(cfg.contains("tolerance: 100"));
         assert!(cfg.contains("IP-CIDR6,::/0,REJECT,no-resolve"));

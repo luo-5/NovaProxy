@@ -359,10 +359,14 @@ export const Proxies: React.FC = () => {
       if (latestActive && map.has(latestActive.id)) {
         setActiveNode({ ...latestActive, latency: map.get(latestActive.id)! });
       }
+      const modeLabel =
+        testMode === "url"
+          ? t("proxies.testModeUrlLabel")
+          : t("proxies.testModeTcpLabel");
       showToast(
         t("proxies.testCompleted", {
-          mode: testMode.toUpperCase(),
-          defaultValue: `${testMode.toUpperCase()} 测速完成`,
+          mode: modeLabel,
+          defaultValue: `${modeLabel} 测速完成`,
         })
       );
     } catch (err) {
@@ -733,7 +737,7 @@ export const Proxies: React.FC = () => {
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              TCP
+              {t("proxies.testModeTcpLabel")}
             </button>
             <button
               type="button"
@@ -745,7 +749,7 @@ export const Proxies: React.FC = () => {
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              URL (204)
+              {t("proxies.testModeUrlLabel")}
             </button>
           </div>
 
@@ -817,11 +821,19 @@ export const Proxies: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setTestMode((m) => (m === "url" ? "tcp" : "url"))}
+            onClick={() => {
+              const nextMode: LatencyTestMode = testMode === "url" ? "tcp" : "url";
+              setTestMode(nextMode);
+              showToast(
+                nextMode === "url"
+                  ? t("proxies.testModeUrlLabel")
+                  : t("proxies.testModeTcpLabel")
+              );
+            }}
             title={testMode === "url" ? t("proxies.testModeUrlHint") : t("proxies.testModeTcpHint")}
-            className="h-9 px-2.5 rounded-xl bg-card border border-border text-[11px] font-mono font-semibold text-foreground shrink-0 active:bg-secondary"
+            className="h-9 px-2.5 rounded-xl bg-card border border-border text-[11px] font-semibold text-foreground shrink-0 active:bg-secondary"
           >
-            {testMode === "url" ? "URL" : "TCP"}
+            {testMode === "url" ? t("proxies.testModeUrlShort") : t("proxies.testModeTcpShort")}
           </button>
 
           <button

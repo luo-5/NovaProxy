@@ -379,7 +379,7 @@ pub fn generate_singbox_config_with_resolved_ips(
         "type": "urltest",
         "tag": "auto",
         "outbounds": auto_proxies,
-        "url": "https://www.gstatic.com/generate_204",
+        "url": crate::monitor::latency::DEFAULT_LATENCY_TEST_URL,
         "interval": "5m",
         "tolerance": 100,
         "interrupt_exist_connections": false
@@ -419,11 +419,11 @@ pub fn generate_singbox_config_with_resolved_ips(
                 .as_deref()
                 .map(str::trim)
                 .filter(|u| !u.is_empty())
-                .unwrap_or("https://www.gstatic.com/generate_204");
+                .unwrap_or(crate::monitor::latency::DEFAULT_LATENCY_TEST_URL);
             let effective_url = resolve_latency_probe_url(
                 active_region,
                 raw_url,
-                "https://www.gstatic.com/generate_204",
+                crate::monitor::latency::DEFAULT_LATENCY_TEST_URL,
             );
             g_obj["url"] = json!(effective_url);
             let int_secs = g.interval_secs.unwrap_or(300).max(10);

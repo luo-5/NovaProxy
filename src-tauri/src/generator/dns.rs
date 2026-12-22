@@ -276,13 +276,22 @@ pub fn adapt_dns_for_tun_ipv4_only(
     }
 }
 
+fn is_default_overseas_probe_url(url: &str, default_url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed == default_url.trim()
+        || trimmed.eq_ignore_ascii_case("http://www.gstatic.com/generate_204")
+        || trimmed.eq_ignore_ascii_case("https://www.gstatic.com/generate_204")
+}
+
 /// Selects a China Mainland 204 endpoint when probing a CN node with the default overseas probe URL.
 pub fn resolve_latency_probe_url<'a>(
     region: NodeRegion,
     requested_url: &'a str,
     default_url: &str,
 ) -> &'a str {
-    if region == NodeRegion::ChinaMainland && requested_url.trim() == default_url {
+    if region == NodeRegion::ChinaMainland
+        && is_default_overseas_probe_url(requested_url, default_url)
+    {
         DEFAULT_CN_LATENCY_TEST_URL
     } else {
         requested_url
@@ -900,16 +909,32 @@ mod tests {
         assert_eq!(
             resolve_latency_probe_url(
                 NodeRegion::ChinaMainland,
+                "http://www.gstatic.com/generate_204",
+                "http://www.gstatic.com/generate_204"
+            ),
+            DEFAULT_CN_LATENCY_TEST_URL
+        );
+        assert_eq!(
+            resolve_latency_probe_url(
+                NodeRegion::ChinaMainland,
                 "https://www.gstatic.com/generate_204",
-                "https://www.gstatic.com/generate_204"
+                "http://www.gstatic.com/generate_204"
             ),
             DEFAULT_CN_LATENCY_TEST_URL
         );
         assert_eq!(
             resolve_latency_probe_url(
                 NodeRegion::Overseas,
+                "http://www.gstatic.com/generate_204",
+                "http://www.gstatic.com/generate_204"
+            ),
+            "http://www.gstatic.com/generate_204"
+        );
+        assert_eq!(
+            resolve_latency_probe_url(
+                NodeRegion::Overseas,
                 "https://www.gstatic.com/generate_204",
-                "https://www.gstatic.com/generate_204"
+                "http://www.gstatic.com/generate_204"
             ),
             "https://www.gstatic.com/generate_204"
         );

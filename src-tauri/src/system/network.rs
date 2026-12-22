@@ -12,6 +12,55 @@ use std::sync::Arc;
 #[cfg(not(target_os = "windows"))]
 use std::time::Duration;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OutboundRouteSnapshot {
+    ipv4: Option<std::net::IpAddr>,
+    ipv6: Option<std::net::IpAddr>,
+}
+
+fn probe_outbound_route_snapshot() -> OutboundRouteSnapshot {
+    let ipv4 = std::net::UdpSocket::bind("0.0.0.0:0")
+        .ok()
+        .and_then(|sock| {
+            sock.connect("1.1.1.1:80").ok()?;
+            sock.local_addr().ok().map(|a| a.ip())
+        });
+    let ipv6 = std::net::UdpSocket::bind("[::]:0").ok().and_then(|sock| {
+        sock.connect("[2606:4700:4700::1111]:80").ok()?;
+        sock.local_addr().ok().map(|a| a.ip())
+    });
+    OutboundRouteSnapshot { ipv4, ipv6 }
+}
+
+fn same_ipv6_prefix64(a: std::net::IpAddr, b: std::net::IpAddr) -> bool {
+    match (a, b) {
+        (std::net::IpAddr::V6(va), std::net::IpAddr::V6(vb)) => {
+            va.octets()[..8] == vb.octets()[..8]
+        }
+        _ => a == b,
+    }
+}
+
+/// Returns `true` only when the default outbound route changed materially (ignoring RFC 4941
+/// temporary IPv6 address churn within the same `/64` prefix and transient IPv6 flaps while
+/// IPv4 remains stable).
+fn has_meaningful_route_change(prev: &OutboundRouteSnapshot, next: &OutboundRouteSnapshot) -> bool {
+    if prev.ipv4 != next.ipv4 {
+        return true;
+    }
+    if prev.ipv4.is_some() {
+        return match (prev.ipv6, next.ipv6) {
+            (Some(a), Some(b)) => !same_ipv6_prefix64(a, b),
+            _ => false,
+        };
+    }
+    match (prev.ipv6, next.ipv6) {
+        (Some(a), Some(b)) => !same_ipv6_prefix64(a, b),
+        (None, None) => false,
+        _ => true,
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod win32 {
     use std::ffi::c_void;
@@ -29,6 +78,9 @@ mod win32 {
     pub const WAIT_OBJECT_0: u32 = 0;
     pub const WAIT_TIMEOUT: u32 = 258;
     pub const WAIT_FAILED: u32 = 0xFFFF_FFFF;
+    pub const MIB_ADD_INSTANCE: u32 = 1;
+    pub const MIB_DELETE_INSTANCE: u32 = 2;
+    pub const MIB_INITIAL_NOTIFICATION: u32 = 3;
 
     #[link(name = "iphlpapi")]
     extern "system" {
@@ -69,31 +121,32 @@ mod win32 {
         pub fn CloseHandle(h_object: Handle) -> i32;
     }
 
-    /// Lock-free Win32 callback invoked by IP Helper when an interface or unicast IP changes.
-    pub unsafe extern "system" fn on_mib_network_change(
+    /// Lock-free Win32 callback invoked by IP Helper when an interface state changes.
+    /// Ignores `MibInitialNotification` (3).
+    pub unsafe extern "system" fn on_mib_interface_change(
         caller_context: *mut c_void,
         _row: *const c_void,
-        _notification_type: u32,
+        notification_type: u32,
     ) {
-        if !caller_context.is_null() {
+        if !caller_context.is_null() && notification_type != MIB_INITIAL_NOTIFICATION {
             SetEvent(caller_context as Handle);
         }
     }
-}
 
-#[cfg(not(target_os = "windows"))]
-fn probe_outbound_local_ip() -> Option<String> {
-    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
-        if sock.connect("1.1.1.1:80").is_ok() {
-            if let Ok(addr) = sock.local_addr() {
-                return Some(addr.ip().to_string());
-            }
+    /// Lock-free Win32 callback invoked by IP Helper when a unicast IP is added or removed.
+    /// Ignores `MibParameterNotification` (0, e.g., frequent IPv6 RA lifetime refreshes) and
+    /// `MibInitialNotification` (3).
+    pub unsafe extern "system" fn on_mib_unicast_ip_change(
+        caller_context: *mut c_void,
+        _row: *const c_void,
+        notification_type: u32,
+    ) {
+        if !caller_context.is_null()
+            && (notification_type == MIB_ADD_INSTANCE || notification_type == MIB_DELETE_INSTANCE)
+        {
+            SetEvent(caller_context as Handle);
         }
     }
-    // NP-P2-01: IPv6-only networks fallback probe
-    let sock6 = std::net::UdpSocket::bind("[::]:0").ok()?;
-    sock6.connect("[2606:4700:4700::1111]:80").ok()?;
-    sock6.local_addr().ok().map(|a| a.ip().to_string())
 }
 
 type ChangeCallback = Arc<dyn Fn() + Send + Sync>;
@@ -201,7 +254,7 @@ impl NetworkChangeListener {
                     let rc_if = unsafe {
                         NotifyIpInterfaceChange(
                             AF_UNSPEC,
-                            on_mib_network_change,
+                            on_mib_interface_change,
                             change_h as *const std::ffi::c_void,
                             0,
                             &mut if_notify_handle,
@@ -215,7 +268,7 @@ impl NetworkChangeListener {
                     let rc_ip = unsafe {
                         NotifyUnicastIpAddressChange(
                             AF_UNSPEC,
-                            on_mib_network_change,
+                            on_mib_unicast_ip_change,
                             change_h as *const std::ffi::c_void,
                             0,
                             &mut ip_notify_handle,
@@ -229,6 +282,7 @@ impl NetworkChangeListener {
                         ip_notify_handle = std::ptr::null_mut();
                     }
 
+                    let mut last_snapshot = probe_outbound_route_snapshot();
                     let handles = [stop_h, change_h];
                     while listener.running.load(Ordering::SeqCst) {
                         let wait_res =
@@ -237,22 +291,36 @@ impl NetworkChangeListener {
                         if wait_res == WAIT_OBJECT_0 {
                             break;
                         } else if wait_res == WAIT_OBJECT_0 + 1 {
-                            // Coalesce burst IP/interface events over 500ms while remaining stoppable
+                            // Coalesce burst IP/interface events over 1200ms while remaining stoppable
                             let stop_during_debounce =
-                                unsafe { WaitForMultipleObjects(1, &stop_h, 0, 500) };
+                                unsafe { WaitForMultipleObjects(1, &stop_h, 0, 1200) };
                             if stop_during_debounce == WAIT_OBJECT_0 {
                                 break;
                             }
                             unsafe {
                                 ResetEvent(change_h);
                             }
+                            let current_snapshot = probe_outbound_route_snapshot();
+                            if !has_meaningful_route_change(&last_snapshot, &current_snapshot) {
+                                tracing::debug!(
+                                    prev = ?last_snapshot,
+                                    next = ?current_snapshot,
+                                    "Ignored non-routing network notification (e.g., temporary IPv6 refresh)"
+                                );
+                                continue;
+                            }
+                            tracing::info!(
+                                prev = ?last_snapshot,
+                                next = ?current_snapshot,
+                                "Network interface or address change detected"
+                            );
+                            last_snapshot = current_snapshot;
                             if let Some(ref t) = listener.telemetry {
                                 t.record_network_change();
                             }
                             if let Some(ref cb) = listener.on_change {
                                 cb();
                             }
-                            tracing::info!("Network interface or address change detected");
                             if listener.sysproxy.is_active() {
                                 let _ = SystemProxyManager::refresh_wininet();
                                 tracing::debug!(
@@ -297,15 +365,15 @@ impl NetworkChangeListener {
 
                 #[cfg(not(target_os = "windows"))]
                 {
-                    let mut last_ip = probe_outbound_local_ip();
+                    let mut last_snapshot = probe_outbound_route_snapshot();
                     let mut elapsed_ms = 0u32;
                     while listener.running.load(Ordering::SeqCst) {
                         std::thread::sleep(Duration::from_millis(250));
                         elapsed_ms = elapsed_ms.saturating_add(250);
                         if elapsed_ms >= 3000 {
                             elapsed_ms = 0;
-                            let current_ip = probe_outbound_local_ip();
-                            if current_ip != last_ip {
+                            let current_snapshot = probe_outbound_route_snapshot();
+                            if has_meaningful_route_change(&last_snapshot, &current_snapshot) {
                                 if let Some(ref t) = listener.telemetry {
                                     t.record_network_change();
                                 }
@@ -313,11 +381,11 @@ impl NetworkChangeListener {
                                     cb();
                                 }
                                 tracing::info!(
-                                    prev = ?last_ip,
-                                    next = ?current_ip,
+                                    prev = ?last_snapshot,
+                                    next = ?current_snapshot,
                                     "Network default interface IP change detected"
                                 );
-                                last_ip = current_ip;
+                                last_snapshot = current_snapshot;
                                 #[cfg(not(target_os = "android"))]
                                 {
                                     if listener.sysproxy.is_active() {
@@ -365,6 +433,128 @@ mod tests {
         listener.stop();
         let _ = handle.join();
         assert!(!listener.is_running());
+    }
+
+    #[test]
+    fn test_has_meaningful_route_change_filters_temp_ipv6_churn() {
+        use std::net::IpAddr;
+        let v4_a: IpAddr = "192.168.43.10".parse().unwrap();
+        let v4_b: IpAddr = "192.168.1.4".parse().unwrap();
+        let v6_p1_a: IpAddr = "2409:8950:1234:5678:1111:2222:3333:4444".parse().unwrap();
+        let v6_p1_b: IpAddr = "2409:8950:1234:5678:aaaa:bbbb:cccc:dddd".parse().unwrap();
+        let v6_p2: IpAddr = "240e:0390:9999:0001::1234".parse().unwrap();
+
+        // 1. IPv4 switched (e.g., Wi-Fi <-> hotspot) -> meaningful
+        assert!(has_meaningful_route_change(
+            &OutboundRouteSnapshot {
+                ipv4: Some(v4_a),
+                ipv6: Some(v6_p1_a),
+            },
+            &OutboundRouteSnapshot {
+                ipv4: Some(v4_b),
+                ipv6: Some(v6_p1_a),
+            },
+        ));
+
+        // 2. Disconnected / reconnected -> meaningful
+        assert!(has_meaningful_route_change(
+            &OutboundRouteSnapshot {
+                ipv4: Some(v4_a),
+                ipv6: Some(v6_p1_a),
+            },
+            &OutboundRouteSnapshot {
+                ipv4: None,
+                ipv6: None,
+            },
+        ));
+        assert!(has_meaningful_route_change(
+            &OutboundRouteSnapshot {
+                ipv4: None,
+                ipv6: None,
+            },
+            &OutboundRouteSnapshot {
+                ipv4: Some(v4_a),
+                ipv6: None,
+            },
+        ));
+
+        // 3. RFC 4941 temporary IPv6 rotation within same /64 -> ignored
+        assert!(!has_meaningful_route_change(
+            &OutboundRouteSnapshot {
+                ipv4: Some(v4_a),
+                ipv6: Some(v6_p1_a),
+            },
+            &OutboundRouteSnapshot {
+                ipv4: Some(v4_a),
+                ipv6: Some(v6_p1_b),
+            },
+        ));
+
+        // 4. Dual-stack transient IPv6 flap while IPv4 stays stable -> ignored
+        assert!(!has_meaningful_route_change(
+            &OutboundRouteSnapshot {
+                ipv4: Some(v4_a),
+                ipv6: Some(v6_p1_a),
+            },
+            &OutboundRouteSnapshot {
+                ipv4: Some(v4_a),
+                ipv6: None,
+            },
+        ));
+        assert!(!has_meaningful_route_change(
+            &OutboundRouteSnapshot {
+                ipv4: Some(v4_a),
+                ipv6: None,
+            },
+            &OutboundRouteSnapshot {
+                ipv4: Some(v4_a),
+                ipv6: Some(v6_p1_a),
+            },
+        ));
+
+        // 5. IPv6 /64 prefix changed even with same private IPv4 (e.g., upstream hotspot handoff) -> meaningful
+        assert!(has_meaningful_route_change(
+            &OutboundRouteSnapshot {
+                ipv4: Some(v4_a),
+                ipv6: Some(v6_p1_a),
+            },
+            &OutboundRouteSnapshot {
+                ipv4: Some(v4_a),
+                ipv6: Some(v6_p2),
+            },
+        ));
+
+        // 6. IPv6-only environment -> same /64 ignored, prefix change or drop triggers
+        assert!(!has_meaningful_route_change(
+            &OutboundRouteSnapshot {
+                ipv4: None,
+                ipv6: Some(v6_p1_a),
+            },
+            &OutboundRouteSnapshot {
+                ipv4: None,
+                ipv6: Some(v6_p1_b),
+            },
+        ));
+        assert!(has_meaningful_route_change(
+            &OutboundRouteSnapshot {
+                ipv4: None,
+                ipv6: Some(v6_p1_a),
+            },
+            &OutboundRouteSnapshot {
+                ipv4: None,
+                ipv6: Some(v6_p2),
+            },
+        ));
+        assert!(has_meaningful_route_change(
+            &OutboundRouteSnapshot {
+                ipv4: None,
+                ipv6: Some(v6_p1_a),
+            },
+            &OutboundRouteSnapshot {
+                ipv4: None,
+                ipv6: None,
+            },
+        ));
     }
 
     #[cfg(target_os = "windows")]
