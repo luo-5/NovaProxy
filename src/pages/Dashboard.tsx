@@ -242,15 +242,21 @@ export const Dashboard: React.FC = () => {
     let statusSyncTimer: number | null = null;
     onCoreStatusChange((newStatus) => {
       if (!active) return;
+      // M-22: Invalidate any in-flight stale syncDashboardState response immediately
+      syncSeqRef.current += 1;
       setStatus(newStatus);
       setCoreStatus(newStatus);
       if (statusSyncTimer !== null) {
         window.clearTimeout(statusSyncTimer);
       }
+      const isTerminalState =
+        newStatus.lifecycle.state === "running" ||
+        newStatus.lifecycle.state === "stopped" ||
+        newStatus.lifecycle.state === "crashed";
       statusSyncTimer = window.setTimeout(() => {
         statusSyncTimer = null;
         if (active) {
-          void syncDashboardState(newStatus, false);
+          void syncDashboardState(newStatus, isTerminalState);
         }
       }, 150);
     })
@@ -390,16 +396,22 @@ export const Dashboard: React.FC = () => {
     }
 
     if (tunMode) {
-      // B-09: On Linux (setcap) and desktop, check actual TUN readiness (`checkWintunStatus().ready`)
-      const readyNow =
-        tunReady ||
-        (await checkWintunStatus()
-          .then((w) => {
-            setTunReady(w.ready);
-            setIsElevated(w.elevated);
-            return w.ready;
-          })
-          .catch(() => false));
+      // M-32: Guard async readiness probe inside single-flight lock to prevent double-click TOCTOU
+      let readyNow = tunReady;
+      if (!readyNow) {
+        opLockRef.current = true;
+        try {
+          readyNow = await checkWintunStatus()
+            .then((w) => {
+              setTunReady(w.ready);
+              setIsElevated(w.elevated);
+              return w.ready;
+            })
+            .catch(() => false);
+        } finally {
+          opLockRef.current = false;
+        }
+      }
       if (!readyNow) {
         await activateTunMode(true);
         return;
@@ -566,9 +578,10 @@ export const Dashboard: React.FC = () => {
     }
   };
 
-  // Change routing mode (serialized with single-flight lock + patchSettings)
+  // Change routing mode (serialized with single-flight lock + patchSettings, rolls back UI on failure)
   const handleRoutingModeChange = async (mode: "rule" | "global" | "direct") => {
     if (mode === routingMode || opLockRef.current || busy) return;
+    const prevMode = routingMode;
     await runSingleFlightOp(async () => {
       setErrorMsg(null);
       try {
@@ -578,6 +591,7 @@ export const Dashboard: React.FC = () => {
           await startCoreInner();
         }
       } catch (err) {
+        setRoutingMode(prevMode);
         setErrorMsg(String(err));
       }
     });

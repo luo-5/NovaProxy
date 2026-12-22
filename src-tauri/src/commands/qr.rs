@@ -36,21 +36,21 @@ pub async fn scan_screen_qr() -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-pub fn read_clipboard_text(app: AppHandle) -> Result<String, String> {
-    app.android_vpn().read_clipboard_text()
+pub async fn read_clipboard_text(app: AppHandle) -> Result<String, String> {
+    run_blocking(move || app.android_vpn().read_clipboard_text()).await
 }
 
 #[tauri::command]
-pub fn write_clipboard_text(app: AppHandle, text: String) -> Result<(), String> {
-    app.android_vpn().write_clipboard_text(&text)
+pub async fn write_clipboard_text(app: AppHandle, text: String) -> Result<(), String> {
+    run_blocking(move || app.android_vpn().write_clipboard_text(&text)).await
 }
 
 #[tauri::command]
-pub fn scan_mobile_qr(app: AppHandle) -> Result<AndroidQrScanResult, String> {
-    app.android_vpn().scan_qr_code()
+pub async fn scan_mobile_qr(app: AppHandle) -> Result<AndroidQrScanResult, String> {
+    run_blocking(move || app.android_vpn().scan_qr_code()).await
 }
 
 #[tauri::command]
-pub fn pick_mobile_qr_image(app: AppHandle) -> Result<AndroidQrScanResult, String> {
-    app.android_vpn().pick_and_decode_qr_image()
+pub async fn pick_mobile_qr_image(app: AppHandle) -> Result<AndroidQrScanResult, String> {
+    run_blocking(move || app.android_vpn().pick_and_decode_qr_image()).await
 }

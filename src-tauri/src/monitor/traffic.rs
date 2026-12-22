@@ -20,17 +20,17 @@ pub struct TrafficSnapshot {
     pub down: u64,
 }
 
-fn shared_traffic_client() -> Option<&'static reqwest::Client> {
-    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .no_proxy()
-                .connect_timeout(Duration::from_millis(800))
-                .build()
-                .ok()
-        })
-        .as_ref()
+fn shared_traffic_client() -> Option<reqwest::Client> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(existing) = CLIENT.get() {
+        return Some(existing.clone());
+    }
+    let built = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_millis(800))
+        .build()
+        .ok()?;
+    Some(CLIENT.get_or_init(|| built).clone())
 }
 
 struct TrafficStreamState {
@@ -39,6 +39,7 @@ struct TrafficStreamState {
     has_sample: bool,
     last_polled: Instant,
     generation: u64,
+    backoff_until: Option<Instant>,
 }
 
 struct StreamManager {
@@ -56,9 +57,37 @@ fn stream_manager() -> &'static StreamManager {
     })
 }
 
+fn record_sample_if_generation(generation: u64, snapshot: TrafficSnapshot) {
+    let mut guard = stream_manager().state.lock();
+    if let Some(st) = guard.as_mut() {
+        if st.generation == generation {
+            st.latest = snapshot;
+            st.has_sample = true;
+            st.backoff_until = None;
+            stream_manager().sample_notify.notify_waiters();
+        }
+    }
+}
+
+fn clear_if_generation(generation: u64, backoff: Option<Duration>) {
+    let mut guard = stream_manager().state.lock();
+    if let Some(st) = guard.as_mut() {
+        if st.generation == generation {
+            if let Some(dur) = backoff {
+                st.has_sample = false;
+                st.backoff_until = Some(Instant::now() + dur);
+            } else {
+                *guard = None;
+            }
+            stream_manager().sample_notify.notify_waiters();
+        }
+    }
+}
+
 fn spawn_traffic_stream_reader(port: u16, secret: String, generation: u64) {
     tokio::spawn(async move {
         let Some(client) = shared_traffic_client() else {
+            clear_if_generation(generation, Some(Duration::from_secs(2)));
             return;
         };
         let url = format!("http://127.0.0.1:{port}/traffic");
@@ -68,11 +97,11 @@ fn spawn_traffic_stream_reader(port: u16, secret: String, generation: u64) {
         }
         let Ok(Ok(mut resp)) = tokio::time::timeout(Duration::from_millis(1200), req.send()).await
         else {
-            clear_if_generation(generation);
+            clear_if_generation(generation, Some(Duration::from_secs(2)));
             return;
         };
         if !resp.status().is_success() {
-            clear_if_generation(generation);
+            clear_if_generation(generation, Some(Duration::from_secs(2)));
             return;
         }
 
@@ -101,14 +130,7 @@ fn spawn_traffic_stream_reader(port: u16, secret: String, generation: u64) {
                         let nl_pos = consumed + rel;
                         let line = String::from_utf8_lossy(&buffer[consumed..nl_pos]);
                         if let Ok(snapshot) = serde_json::from_str::<TrafficSnapshot>(line.trim()) {
-                            let mut guard = stream_manager().state.lock();
-                            if let Some(st) = guard.as_mut() {
-                                if st.generation == generation {
-                                    st.latest = snapshot;
-                                    st.has_sample = true;
-                                }
-                            }
-                            stream_manager().sample_notify.notify_waiters();
+                            record_sample_if_generation(generation, snapshot);
                         }
                         consumed = nl_pos + 1;
                     }
@@ -116,21 +138,20 @@ fn spawn_traffic_stream_reader(port: u16, secret: String, generation: u64) {
                         buffer.drain(..consumed);
                     }
                     if buffer.len() > 8192 {
-                        buffer.clear();
+                        tracing::warn!(
+                            target: "novaproxy::traffic",
+                            bytes = buffer.len(),
+                            "Oversized unframed Clash /traffic chunk; resetting stream"
+                        );
+                        clear_if_generation(generation, Some(Duration::from_secs(2)));
+                        return;
                     }
                 }
                 Ok(Ok(None)) => {
                     if !buffer.is_empty() {
                         let text = String::from_utf8_lossy(&buffer);
                         if let Ok(snapshot) = serde_json::from_str::<TrafficSnapshot>(text.trim()) {
-                            let mut guard = stream_manager().state.lock();
-                            if let Some(st) = guard.as_mut() {
-                                if st.generation == generation {
-                                    st.latest = snapshot;
-                                    st.has_sample = true;
-                                }
-                            }
-                            stream_manager().sample_notify.notify_waiters();
+                            record_sample_if_generation(generation, snapshot);
                         }
                     }
                     break;
@@ -138,15 +159,8 @@ fn spawn_traffic_stream_reader(port: u16, secret: String, generation: u64) {
                 _ => break,
             }
         }
-        clear_if_generation(generation);
+        clear_if_generation(generation, None);
     });
-}
-
-fn clear_if_generation(generation: u64) {
-    let mut guard = stream_manager().state.lock();
-    if guard.as_ref().is_some_and(|st| st.generation == generation) {
-        *guard = None;
-    }
 }
 
 /// Fetches the current upload/download byte rate snapshot from Clash API `/traffic`,
@@ -159,16 +173,31 @@ pub async fn fetch_clash_traffic(
     let key = (clash_api_port, secret.clone());
     let mgr = stream_manager();
 
-    let (need_spawn, gen_id, cached_ready) = {
+    let (need_spawn, gen_id, cached_ready, in_backoff) = {
         let mut guard = mgr.state.lock();
         let now = Instant::now();
         match guard.as_mut() {
             Some(st) if st.key == key => {
                 st.last_polled = now;
-                if st.has_sample {
-                    (false, st.generation, Some(st.latest))
+                if let Some(until) = st.backoff_until {
+                    if now < until {
+                        (false, st.generation, None, true)
+                    } else {
+                        let gen_id = mgr.gen_seq.fetch_add(1, Ordering::SeqCst);
+                        *guard = Some(TrafficStreamState {
+                            key,
+                            latest: TrafficSnapshot::default(),
+                            has_sample: false,
+                            last_polled: now,
+                            generation: gen_id,
+                            backoff_until: None,
+                        });
+                        (true, gen_id, None, false)
+                    }
+                } else if st.has_sample {
+                    (false, st.generation, Some(st.latest), false)
                 } else {
-                    (false, st.generation, None)
+                    (false, st.generation, None, false)
                 }
             }
             _ => {
@@ -179,22 +208,40 @@ pub async fn fetch_clash_traffic(
                     has_sample: false,
                     last_polled: now,
                     generation: gen_id,
+                    backoff_until: None,
                 });
-                (true, gen_id, None)
+                (true, gen_id, None, false)
             }
         }
     };
 
+    if in_backoff {
+        return TrafficSnapshot::default();
+    }
     if let Some(snap) = cached_ready {
         return snap;
     }
 
+    // Register waiter BEFORE spawning so the first chunk can never fire a lost wakeup.
     let notified = mgr.sample_notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+
     if need_spawn {
         spawn_traffic_stream_reader(clash_api_port, secret, gen_id);
     }
 
-    // Wait briefly for the first NDJSON sample from the persistent stream
+    // Re-check once after enabling in case an existing reader populated between lock release & enable
+    {
+        let guard = mgr.state.lock();
+        if let Some(st) = guard.as_ref() {
+            if st.generation == gen_id && st.has_sample {
+                return st.latest;
+            }
+        }
+    }
+
+    // Wait briefly for the first NDJSON sample (or immediate failure notification)
     let _ = tokio::time::timeout(Duration::from_millis(1400), notified).await;
 
     let guard = mgr.state.lock();

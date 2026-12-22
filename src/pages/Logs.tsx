@@ -174,7 +174,7 @@ export const Logs: React.FC = () => {
     });
   }, []);
 
-  // F-08: When returning from tray/background, backfill any logs emitted while hidden
+  // F-08 / M-09: When returning from tray/background, paginate cursor-based backfill cleanly
   useEffect(() => {
     if (!isPageVisible) {
       wasHiddenRef.current = true;
@@ -183,11 +183,15 @@ export const Logs: React.FC = () => {
     flushPendingLogs();
     if (wasHiddenRef.current) {
       wasHiddenRef.current = false;
-      const since = maxSeqRef.current > 0 ? maxSeqRef.current : undefined;
-      coreLogs(since, 500)
-        .then((entries) => {
-          if (!entries || entries.length === 0) return;
-          let added = false;
+      let cancelled = false;
+      void (async () => {
+        const PAGE_SIZE = 500;
+        const MAX_PAGES = 6;
+        let cursor = maxSeqRef.current > 0 ? maxSeqRef.current : undefined;
+        let added = false;
+        for (let page = 0; page < MAX_PAGES && !cancelled; page++) {
+          const entries = await coreLogs(cursor, PAGE_SIZE).catch(() => null);
+          if (cancelled || !entries || entries.length === 0) break;
           for (const entry of entries) {
             if (entry.seq > maxSeqRef.current) maxSeqRef.current = entry.seq;
             if (!seenSeqRef.current.has(entry.seq)) {
@@ -196,9 +200,14 @@ export const Logs: React.FC = () => {
               added = true;
             }
           }
-          if (added) flushPendingLogs();
-        })
-        .catch(() => {});
+          if (cursor === undefined || entries.length < PAGE_SIZE) break;
+          cursor = maxSeqRef.current;
+        }
+        if (!cancelled && added) flushPendingLogs();
+      })();
+      return () => {
+        cancelled = true;
+      };
     }
   }, [isPageVisible, flushPendingLogs]);
 
@@ -263,22 +272,6 @@ export const Logs: React.FC = () => {
       })
       .catch(() => {});
 
-    coreLogs(undefined, 500)
-      .then((entries) => {
-        if (disposed) return;
-        const seen = new Set<number>();
-        let maxSeq = 0;
-        for (const item of entries) {
-          seen.add(item.seq);
-          if (item.seq > maxSeq) maxSeq = item.seq;
-        }
-        seenSeqRef.current = seen;
-        maxSeqRef.current = maxSeq;
-        pendingLogsRef.current = [];
-        setLogs(entries);
-      })
-      .catch(() => {});
-
     getCoreDefaultConfig(7890)
       .then((cfg) => {
         if (!disposed && cfg) setConfigText(cfg);
@@ -290,6 +283,8 @@ export const Logs: React.FC = () => {
     let unlistenLog: (() => void) | undefined;
     let unlistenStatus: (() => void) | undefined;
 
+    // M-38: Register live event listener BEFORE snapshotting initial logs, and merge snapshot +
+    // buffered events by seq so no entries emitted during mount are lost or wiped.
     onCoreLog((entry) => {
       if (disposed) return;
       if (entry.seq > maxSeqRef.current) maxSeqRef.current = entry.seq;
@@ -305,10 +300,41 @@ export const Logs: React.FC = () => {
       }
     })
       .then((fn) => {
-        if (disposed) fn();
-        else unlistenLog = fn;
+        if (disposed) {
+          fn();
+          return;
+        }
+        unlistenLog = fn;
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (disposed) return;
+        coreLogs(undefined, 500)
+          .then((entries) => {
+            if (disposed) return;
+            const mergedBySeq = new Map<number, CoreLogEntry>();
+            for (const item of entries) {
+              mergedBySeq.set(item.seq, item);
+            }
+            for (const item of pendingLogsRef.current) {
+              mergedBySeq.set(item.seq, item);
+            }
+            const merged = Array.from(mergedBySeq.values())
+              .sort((a, b) => a.seq - b.seq)
+              .slice(-2000);
+            const seen = new Set<number>();
+            let maxSeq = maxSeqRef.current;
+            for (const item of merged) {
+              seen.add(item.seq);
+              if (item.seq > maxSeq) maxSeq = item.seq;
+            }
+            seenSeqRef.current = seen;
+            maxSeqRef.current = maxSeq;
+            pendingLogsRef.current = [];
+            setLogs(merged);
+          })
+          .catch(() => {});
+      });
 
     onCoreStatusChange((newStatus) => {
       if (disposed) return;

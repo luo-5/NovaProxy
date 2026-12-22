@@ -1,7 +1,7 @@
 use crate::model::Subscription;
 use rusqlite::{params, OptionalExtension};
 
-use super::{escape_like_pattern, Database, StorageError, StorageResult};
+use super::{Database, StorageError, StorageResult};
 
 impl Database {
     // ==================== Subscriptions CRUD ====================
@@ -81,11 +81,10 @@ impl Database {
     pub fn delete_subscription(&self, id: &str) -> StorageResult<bool> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
-        let escaped_id = escape_like_pattern(id);
-        let group_prefix = format!("sub:{escaped_id}:%");
+        let exact_prefix = format!("sub:{id}:");
         tx.execute(
-            "DELETE FROM groups WHERE id LIKE ?1 ESCAPE '\\'",
-            params![group_prefix],
+            "DELETE FROM groups WHERE substr(id, 1, length(?1)) = ?1",
+            params![exact_prefix],
         )?;
         let affected = tx.execute("DELETE FROM subscriptions WHERE id = ?1", params![id])?;
         tx.commit()?;

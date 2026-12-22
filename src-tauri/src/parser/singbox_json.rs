@@ -634,10 +634,14 @@ pub fn parse_json_subscription(json_text: &str) -> ParseResult<(Vec<ProxyNode>, 
 }
 
 fn parse_singbox_proxy_groups(outbounds: &[Value], nodes: &[ProxyNode]) -> Vec<NodeGroup> {
-    let name_to_id: std::collections::HashMap<&str, &str> = nodes
-        .iter()
-        .map(|n| (n.name.as_str(), n.id.as_str()))
-        .collect();
+    let mut name_to_ids: std::collections::HashMap<&str, Vec<&str>> =
+        std::collections::HashMap::new();
+    for n in nodes {
+        name_to_ids
+            .entry(n.name.trim())
+            .or_default()
+            .push(n.id.as_str());
+    }
 
     struct RawGroup {
         name: String,
@@ -678,23 +682,19 @@ fn parse_singbox_proxy_groups(outbounds: &[Value], nodes: &[ProxyNode]) -> Vec<N
 
     let members_by_group: std::collections::HashMap<&str, &[String]> = raw_groups
         .iter()
-        .map(|g| (g.name.as_str(), g.members.as_slice()))
+        .map(|g| (g.name.trim(), g.members.as_slice()))
         .collect();
     const IGNORED_TAGS: &[&str] = &["DIRECT", "REJECT", "BLOCK", "DNS", "PASS"];
+    let mut memo = std::collections::HashMap::new();
 
     let mut result = Vec::new();
     for (idx, rg) in raw_groups.iter().enumerate() {
-        let mut node_ids = Vec::new();
-        let mut seen_ids = std::collections::HashSet::new();
-        let mut visiting = std::collections::HashSet::new();
-        crate::parser::uri_common::collect_group_node_ids(
+        let node_ids = crate::parser::uri_common::collect_group_node_ids(
             &rg.name,
             &members_by_group,
-            &name_to_id,
+            &name_to_ids,
             IGNORED_TAGS,
-            &mut visiting,
-            &mut node_ids,
-            &mut seen_ids,
+            &mut memo,
         );
         if node_ids.is_empty() {
             continue;

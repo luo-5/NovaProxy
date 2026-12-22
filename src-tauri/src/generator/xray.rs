@@ -265,17 +265,21 @@ fn is_xray_supported(node: &ProxyNode) -> bool {
     ) {
         return false;
     }
-    matches!(
-        node.settings,
+    match &node.settings {
+        ProtocolConfig::Shadowsocks(ss) => ss
+            .plugin
+            .as_deref()
+            .map(|p| p.trim().is_empty())
+            .unwrap_or(true),
         ProtocolConfig::Vless(_)
-            | ProtocolConfig::Vmess(_)
-            | ProtocolConfig::Trojan(_)
-            | ProtocolConfig::Shadowsocks(_)
-            | ProtocolConfig::Hysteria2(_)
-            | ProtocolConfig::WireGuard(_)
-            | ProtocolConfig::Socks5(_)
-            | ProtocolConfig::Http(_)
-    )
+        | ProtocolConfig::Vmess(_)
+        | ProtocolConfig::Trojan(_)
+        | ProtocolConfig::Hysteria2(_)
+        | ProtocolConfig::WireGuard(_)
+        | ProtocolConfig::Socks5(_)
+        | ProtocolConfig::Http(_) => true,
+        _ => false,
+    }
 }
 
 fn resolve_xray_dialer_proxy(
@@ -402,7 +406,7 @@ fn compile_xray_outbound(
                             "port": node.port,
                             "method": ss.method,
                             "password": ss.password,
-                            "uot": ss.uot.unwrap_or(true)
+                            "uot": ss.uot.unwrap_or(false)
                         }
                     ]
                 }

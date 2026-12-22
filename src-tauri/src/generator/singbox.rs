@@ -521,10 +521,19 @@ fn normalize_singbox_duration(raw: &str, default_unit: &str) -> Option<String> {
         return None;
     }
     if trimmed.chars().all(|c| c.is_ascii_digit()) {
-        Some(format!("{trimmed}{default_unit}"))
-    } else {
-        Some(trimmed.to_string())
+        let v = trimmed.parse::<u64>().ok()?;
+        return (v > 0).then(|| format!("{v}{default_unit}"));
     }
+    let lower = trimmed.to_ascii_lowercase();
+    for unit in ["ms", "s", "m", "h"] {
+        if let Some(num) = lower.strip_suffix(unit) {
+            if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
+                let v = num.parse::<u64>().ok()?;
+                return (v > 0).then(|| format!("{v}{unit}"));
+            }
+        }
+    }
+    None
 }
 
 fn compile_singbox_outbound(

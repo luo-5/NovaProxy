@@ -9,8 +9,8 @@ mod subscriptions;
 mod tests;
 
 use parking_lot::Mutex;
-use rusqlite::{params, Connection};
-use std::path::Path;
+use rusqlite::{params, Connection, OpenFlags};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -28,24 +28,56 @@ pub enum StorageError {
 
 pub type StorageResult<T> = Result<T, StorageError>;
 
-pub(super) fn escape_like_pattern(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '\\' | '%' | '_' => {
-                out.push('\\');
-                out.push(ch);
-            }
-            _ => out.push(ch),
+struct TempFileCleanupGuard(Option<PathBuf>);
+impl TempFileCleanupGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+impl Drop for TempFileCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(ref p) = self.0 {
+            let _ = std::fs::remove_file(p);
         }
     }
-    out
+}
+
+fn cleanup_stale_backup_temps(target: &Path) {
+    let Some(parent) = target.parent() else {
+        return;
+    };
+    let Some(base_name) = target.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let prefix = format!("{base_name}.tmp.");
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if let Some(s) = name.to_str() {
+            if s.starts_with(&prefix) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+fn run_integrity_check_on_conn(conn: &Connection) -> StorageResult<bool> {
+    let mut stmt = conn.prepare("PRAGMA integrity_check")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut messages = Vec::new();
+    for r in rows {
+        messages.push(r?);
+    }
+    Ok(messages.len() == 1 && messages[0].eq_ignore_ascii_case("ok"))
 }
 
 /// Thread-safe SQLite storage manager
 #[derive(Clone)]
 pub struct Database {
     pub(super) conn: Arc<Mutex<Connection>>,
+    db_path: Option<PathBuf>,
 }
 
 impl Database {
@@ -61,11 +93,12 @@ impl Database {
         let conn = Connection::open(path_ref)?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            db_path: Some(path_ref.to_path_buf()),
         };
         db.initialize(true)?;
         crate::storage::atomic::set_owner_only_file_perms(path_ref);
         for suffix in ["-wal", "-shm"] {
-            let sidecar = std::path::PathBuf::from(format!("{}{}", path_ref.display(), suffix));
+            let sidecar = PathBuf::from(format!("{}{}", path_ref.display(), suffix));
             if sidecar.exists() {
                 crate::storage::atomic::set_owner_only_file_perms(&sidecar);
             }
@@ -78,6 +111,7 @@ impl Database {
         let conn = Connection::open_in_memory()?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            db_path: None,
         };
         db.initialize(false)?;
         Ok(db)
@@ -105,6 +139,17 @@ impl Database {
         migrations::run_migrations(&mut conn)
     }
 
+    fn open_readonly_connection(&self) -> Option<Connection> {
+        let path = self.db_path.as_ref()?;
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .ok()?;
+        let _ = conn.execute_batch("PRAGMA busy_timeout = 5000;");
+        Some(conn)
+    }
+
     /// Returns the list of applied migration versions
     pub fn applied_migrations(&self) -> StorageResult<Vec<i32>> {
         let conn = self.conn.lock();
@@ -118,15 +163,18 @@ impl Database {
         Ok(versions)
     }
 
-    /// Runs SQLite PRAGMA integrity_check to detect database corruption
+    /// Runs SQLite `PRAGMA integrity_check` (using a detached read-only WAL connection when
+    /// available so foreground IPC calls are never stalled by full-database scanning).
     pub fn check_integrity(&self) -> StorageResult<bool> {
+        if let Some(ro_conn) = self.open_readonly_connection() {
+            return run_integrity_check_on_conn(&ro_conn);
+        }
         let conn = self.conn.lock();
-        let result: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-        Ok(result.eq_ignore_ascii_case("ok"))
+        run_integrity_check_on_conn(&conn)
     }
 
-    /// Backs up the SQLite database to a snapshot file using VACUUM INTO via a staged temp file
-    /// so an existing known-good backup is never destroyed if backup creation fails.
+    /// Backs up the SQLite database to a snapshot file using `VACUUM INTO` via a staged temp file
+    /// with owner-only (`0600` on Unix) permissions and zero-copy atomic replacement.
     pub fn backup_database(&self, backup_path: impl AsRef<Path>) -> StorageResult<()> {
         let target = backup_path.as_ref();
         if let Some(parent) = target.parent() {
@@ -134,6 +182,8 @@ impl Database {
                 std::fs::create_dir_all(parent)?;
             }
         }
+        cleanup_stale_backup_temps(target);
+
         let temp_name = format!(
             "{}.tmp.{}",
             target
@@ -143,37 +193,27 @@ impl Database {
             uuid::Uuid::new_v4()
         );
         let temp_path = target.with_file_name(temp_name);
-        let temp_str = temp_path.to_string_lossy().to_string();
+        let temp_str = temp_path.to_str().ok_or_else(|| {
+            StorageError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Backup path must be valid UTF-8 for SQLite VACUUM INTO",
+            ))
+        })?;
+        let mut temp_guard = TempFileCleanupGuard(Some(temp_path.clone()));
 
-        let vacuum_res = {
-            let conn = self.conn.lock();
-            conn.execute("VACUUM INTO ?1", params![temp_str])
-        };
-        if let Err(err) = vacuum_res {
-            let _ = std::fs::remove_file(&temp_path);
-            return Err(StorageError::from(err));
-        }
-
-        let replace_res = if target.exists() {
-            #[cfg(target_os = "windows")]
-            {
-                // Read-through via MoveFileExW by renaming temp over target
-                let content = std::fs::read(&temp_path)?;
-                let r = crate::storage::atomic_write_file(target, &content);
-                let _ = std::fs::remove_file(&temp_path);
-                r
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                std::fs::rename(&temp_path, target)
-            }
+        // Prefer a detached read-only WAL connection so VACUUM INTO does not hold self.conn
+        if let Some(ro_conn) = self.open_readonly_connection() {
+            ro_conn.execute("VACUUM INTO ?1", params![temp_str])?;
         } else {
-            std::fs::rename(&temp_path, target)
-        };
-        if let Err(err) = replace_res {
-            let _ = std::fs::remove_file(&temp_path);
-            return Err(StorageError::from(err));
+            let conn = self.conn.lock();
+            conn.execute("VACUUM INTO ?1", params![temp_str])?;
         }
+
+        // Enforce owner-only permissions before publishing the snapshot
+        crate::storage::atomic::set_owner_only_file_perms(&temp_path);
+        crate::storage::atomic::replace_file_safely(&temp_path, target)?;
+        temp_guard.disarm();
+        crate::storage::atomic::set_owner_only_file_perms(target);
         Ok(())
     }
 }

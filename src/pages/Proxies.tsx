@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState, useMemo, useRef, useCallback } from "react";
+import React, { lazy, useEffect, useState, useMemo, useRef, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Server,
@@ -47,6 +47,7 @@ import { computeVirtualGridWindow, getNodeCapabilityHints } from "../lib/listHel
 import { ALL_PROTOCOLS, countNodesByProtocol } from "../lib/protocols";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet, MobileSheet } from "../components/MobileSheet";
+import { LazyModalBoundary } from "../components/LazyModalBoundary";
 
 const AddNodeModal = lazy(() =>
   import("../components/AddNodeModal").then((m) => ({ default: m.AddNodeModal }))
@@ -460,6 +461,35 @@ export const Proxies: React.FC = () => {
     [groups, selectedGroupId]
   );
 
+  // Pre-protocol filtered nodes (used both for protocol pill counts and final list)
+  const nodesBeforeProtocolFilter = useMemo(() => {
+    const groupOrder = new Map<string, number>();
+    if (selectedGroup) {
+      selectedGroup.node_ids.forEach((id, idx) => groupOrder.set(id, idx));
+    }
+    const q = searchQuery.trim().toLowerCase();
+
+    return nodes.filter((node) => {
+      // 1. Subscription filter
+      if (selectedSubId !== "all") {
+        if (selectedSubId === "manual" && node.subscription_id !== null) return false;
+        if (selectedSubId !== "manual" && node.subscription_id !== selectedSubId) return false;
+      }
+      // 2. Clash Group filter
+      if (selectedGroup && !groupOrder.has(node.id)) {
+        return false;
+      }
+      // 3. Search query (trimmed consistently with the guard)
+      if (q) {
+        const matchName = node.name.toLowerCase().includes(q);
+        const matchServer = node.server.toLowerCase().includes(q);
+        const matchProto = node.protocol.toLowerCase().includes(q);
+        if (!matchName && !matchServer && !matchProto) return false;
+      }
+      return true;
+    });
+  }, [nodes, selectedSubId, selectedGroup, searchQuery]);
+
   // Filtered & sorted nodes
   const filteredNodes = useMemo(() => {
     const groupOrder = new Map<string, number>();
@@ -467,28 +497,11 @@ export const Proxies: React.FC = () => {
       selectedGroup.node_ids.forEach((id, idx) => groupOrder.set(id, idx));
     }
 
-    return nodes
+    return nodesBeforeProtocolFilter
       .filter((node) => {
-        // 1. Subscription filter
-        if (selectedSubId !== "all") {
-          if (selectedSubId === "manual" && node.subscription_id !== null) return false;
-          if (selectedSubId !== "manual" && node.subscription_id !== selectedSubId) return false;
-        }
-        // 2. Clash Group filter
-        if (selectedGroup && !groupOrder.has(node.id)) {
-          return false;
-        }
-        // 3. Protocol filter
+        // Protocol filter
         if (selectedProtocol !== "all" && node.protocol.toLowerCase() !== selectedProtocol.toLowerCase()) {
           return false;
-        }
-        // 4. Search query
-        if (searchQuery.trim()) {
-          const q = searchQuery.toLowerCase();
-          const matchName = node.name.toLowerCase().includes(q);
-          const matchServer = node.server.toLowerCase().includes(q);
-          const matchProto = node.protocol.toLowerCase().includes(q);
-          if (!matchName && !matchServer && !matchProto) return false;
         }
         return true;
       })
@@ -506,7 +519,7 @@ export const Proxies: React.FC = () => {
         }
         return a.sort_order - b.sort_order;
       });
-  }, [nodes, selectedSubId, selectedGroup, selectedProtocol, searchQuery, sortBy]);
+  }, [nodesBeforeProtocolFilter, selectedGroup, selectedProtocol, sortBy]);
 
   const virtualWindow = useMemo(
     () =>
@@ -553,12 +566,29 @@ export const Proxies: React.FC = () => {
     }
   }, [filteredNodes.length, gridColumns, scrollTop]);
 
-  // Single-pass O(N) protocol counts and distinct protocol keys for filter pill-bars
-  const protocolCounts = useMemo(() => countNodesByProtocol(nodes), [nodes]);
-  const availableProtocols = useMemo(
-    () => Array.from(protocolCounts.keys()),
-    [protocolCounts]
+  // Reset mobile virtual scroll offset when filters shrink list past current scroll position (M-43)
+  useEffect(() => {
+    if (
+      mobileScrollRef.current &&
+      mobileScrollTop > 0 &&
+      filteredNodes.length * MOBILE_CARD_ROW_HEIGHT < mobileScrollTop
+    ) {
+      mobileScrollRef.current.scrollTop = 0;
+      setMobileScrollTop(0);
+    }
+  }, [filteredNodes.length, mobileScrollTop]);
+
+  // Single-pass O(N) protocol counts scoped to active subscription/group/search filters (M-43)
+  const protocolCounts = useMemo(
+    () => countNodesByProtocol(nodesBeforeProtocolFilter),
+    [nodesBeforeProtocolFilter]
   );
+  const availableProtocols = useMemo(() => {
+    const order = new Map<string, number>(ALL_PROTOCOLS.map((p, idx) => [p.value, idx]));
+    return Array.from(protocolCounts.keys()).sort(
+      (a, b) => (order.get(a) ?? 999) - (order.get(b) ?? 999) || a.localeCompare(b)
+    );
+  }, [protocolCounts]);
 
   // F-13: Prune hidden selections whenever the filtered list changes so users never delete unseen nodes
   useEffect(() => {
@@ -1634,7 +1664,12 @@ export const Proxies: React.FC = () => {
 
       {/* Add / Edit Node Modal (lazy-loaded on first open) */}
       {(isAddOpen || Boolean(editNode)) && (
-        <Suspense fallback={null}>
+        <LazyModalBoundary
+          onClose={() => {
+            setIsAddOpen(false);
+            setEditNode(null);
+          }}
+        >
           <AddNodeModal
             isOpen={isAddOpen || Boolean(editNode)}
             editNode={editNode}
@@ -1653,18 +1688,18 @@ export const Proxies: React.FC = () => {
               showToast(wasEdit ? t("proxies.nodeUpdated") : t("common.success"));
             }}
           />
-        </Suspense>
+        </LazyModalBoundary>
       )}
 
       {/* QR Code Modal (lazy-loaded on first open) */}
       {Boolean(qrNode) && (
-        <Suspense fallback={null}>
+        <LazyModalBoundary onClose={() => setQrNode(null)}>
           <QrCodeModal
             node={qrNode}
             isOpen={Boolean(qrNode)}
             onClose={() => setQrNode(null)}
           />
-        </Suspense>
+        </LazyModalBoundary>
       )}
     </div>
   );

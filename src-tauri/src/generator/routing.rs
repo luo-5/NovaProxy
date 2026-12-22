@@ -552,7 +552,11 @@ pub fn generate_mihomo_rules_yaml_with_egress(
             out.push_str("    interval: 86400\n");
         }
         for tag in &extra_geosite_tags {
-            if !emitted_providers.insert(tag.clone()) {
+            let valid_tag = !tag.is_empty()
+                && tag
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+            if !valid_tag || !emitted_providers.insert(tag.clone()) {
                 continue;
             }
             let name = tag.strip_prefix("geosite-").unwrap_or(tag);
@@ -572,7 +576,11 @@ pub fn generate_mihomo_rules_yaml_with_egress(
             out.push_str("    interval: 86400\n");
         }
         for tag in &extra_geoip_tags {
-            if !emitted_providers.insert(tag.clone()) {
+            let valid_tag = !tag.is_empty()
+                && tag
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+            if !valid_tag || !emitted_providers.insert(tag.clone()) {
                 continue;
             }
             let name = tag.strip_prefix("geoip-").unwrap_or(tag);
@@ -650,7 +658,11 @@ pub fn generate_mihomo_rules_yaml_with_egress(
                         }
                     }
                 };
-                let target = target_owned.as_str();
+                let target = if target_owned.contains([',', '\r', '\n']) {
+                    proxy_tag
+                } else {
+                    target_owned.as_str()
+                };
 
                 let clean_pat_single = clean_pat.replace(['\r', '\n'], "").trim().to_string();
                 let clean_pat = clean_pat_single.as_str();
@@ -705,7 +717,10 @@ pub fn generate_mihomo_rules_yaml_with_egress(
                         } else {
                             "IP-CIDR"
                         };
-                        format!("  - {rule_kw},{cidr},{target},no-resolve\n")
+                        format!(
+                            "  - \"{rule_kw},{cidr},{},no-resolve\"\n",
+                            escape_yaml_rule_scalar(target)
+                        )
                     }
                     RuleType::ProcessName => {
                         format!(
@@ -733,22 +748,41 @@ pub fn generate_mihomo_rules_yaml_with_egress(
                                 false
                             };
                             if valid {
-                                lines
-                                    .push_str(&format!("  - DST-PORT,{},{}\n", normalized, target));
+                                lines.push_str(&format!(
+                                    "  - \"DST-PORT,{},{}\"\n",
+                                    normalized,
+                                    escape_yaml_rule_scalar(target)
+                                ));
                             }
                         }
                         lines
                     }
-                    RuleType::GeoSite => format!(
-                        "  - RULE-SET,{},{}\n",
-                        normalize_geosite_tag(clean_pat),
-                        target
-                    ),
-                    RuleType::GeoIp => format!(
-                        "  - RULE-SET,{},{},no-resolve\n",
-                        normalize_geoip_tag(clean_pat),
-                        target
-                    ),
+                    RuleType::GeoSite => {
+                        let tag = normalize_geosite_tag(clean_pat);
+                        if !tag
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                        {
+                            continue;
+                        }
+                        format!(
+                            "  - \"RULE-SET,{tag},{}\"\n",
+                            escape_yaml_rule_scalar(target)
+                        )
+                    }
+                    RuleType::GeoIp => {
+                        let tag = normalize_geoip_tag(clean_pat);
+                        if !tag
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                        {
+                            continue;
+                        }
+                        format!(
+                            "  - \"RULE-SET,{tag},{},no-resolve\"\n",
+                            escape_yaml_rule_scalar(target)
+                        )
+                    }
                 };
                 out.push_str(&line);
             }
@@ -881,7 +915,18 @@ pub fn generate_xray_routing_with_targets(
                         let cleaned: Vec<String> = clean_pat
                             .split(',')
                             .map(|s| s.trim().replace(':', "-"))
-                            .filter(|s| !s.is_empty())
+                            .filter(|normalized| {
+                                if let Ok(p) = normalized.parse::<u16>() {
+                                    p > 0
+                                } else if let Some((a, b)) = normalized.split_once('-') {
+                                    matches!(
+                                        (a.trim().parse::<u16>(), b.trim().parse::<u16>()),
+                                        (Ok(s), Ok(e)) if s > 0 && s <= e
+                                    )
+                                } else {
+                                    false
+                                }
+                            })
                             .collect();
                         if !cleaned.is_empty() {
                             rules.push(json!({
@@ -1076,5 +1121,50 @@ mod tests {
         let mh = generate_mihomo_rules_yaml(&routing, "PROXY");
         assert!(mh.contains("url: \"https://mirror.example.invalid/rs/geosite-cn.mrs\""));
         assert!(mh.contains("url: \"https://mirror.example.invalid/rs/geoip-cn.mrs\""));
+    }
+
+    #[test]
+    fn test_routing_security_guards_mihomo_injection_and_xray_port_validation() {
+        let mut routing = RoutingSettings::default();
+        routing.custom_rules.push(RuleItem {
+            id: "bad-geosite".to_string(),
+            enabled: true,
+            rule_type: RuleType::GeoSite,
+            pattern: "cn,DIRECT\n  - MATCH,REJECT".to_string(),
+            action: RuleAction::Proxy,
+            description: None,
+            sort_order: 0,
+        });
+        routing.custom_rules.push(RuleItem {
+            id: "bad-port".to_string(),
+            enabled: true,
+            rule_type: RuleType::Port,
+            pattern: "abc,70000,0,80-70,443,8000-8080".to_string(),
+            action: RuleAction::Direct,
+            description: None,
+            sort_order: 1,
+        });
+        routing.custom_rules.push(RuleItem {
+            id: "bad-cidr".to_string(),
+            enabled: true,
+            rule_type: RuleType::IpCidr,
+            pattern: "1.2.3.4/24\n  - MATCH,REJECT".to_string(),
+            action: RuleAction::Block,
+            description: None,
+            sort_order: 2,
+        });
+
+        let mh = generate_mihomo_rules_yaml(&routing, "PROXY");
+        assert!(!mh.contains("MATCH,REJECT"));
+        assert!(serde_yaml::from_str::<serde_yaml::Value>(&mh).is_ok());
+
+        let xray = generate_xray_routing(&routing, "proxy-out");
+        let port_rule = xray["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r.get("port").is_some())
+            .expect("valid ports should remain after filtering invalid tokens");
+        assert_eq!(port_rule["port"], json!("443,8000-8080"));
     }
 }

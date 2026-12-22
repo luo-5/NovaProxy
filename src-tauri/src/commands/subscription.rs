@@ -51,6 +51,7 @@ pub async fn delete_subscription(state: State<'_, AppState>, id: String) -> Resu
             .delete_subscription(&id)
             .map_err(|e| e.to_string())?;
         if deleted {
+            remove_subscription_refresh_mutex(&id);
             clear_stale_active_node(&state, None);
             state.core_manager.mark_config_dirty();
         }
@@ -59,17 +60,32 @@ pub async fn delete_subscription(state: State<'_, AppState>, id: String) -> Resu
     .await
 }
 
-fn subscription_refresh_mutex(id: &str) -> Arc<tokio::sync::Mutex<()>> {
+fn subscription_refresh_lock_map(
+) -> &'static parking_lot::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
     use std::collections::HashMap;
     use std::sync::OnceLock;
     static LOCKS: OnceLock<parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
         OnceLock::new();
-    let mut map = LOCKS
-        .get_or_init(|| parking_lot::Mutex::new(HashMap::new()))
-        .lock();
+    LOCKS.get_or_init(|| parking_lot::Mutex::new(HashMap::new()))
+}
+
+fn subscription_refresh_mutex(id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut map = subscription_refresh_lock_map().lock();
+    if map.len() > 64 {
+        map.retain(|k, v| k == id || Arc::strong_count(v) > 1);
+    }
     map.entry(id.to_string())
         .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
         .clone()
+}
+
+fn remove_subscription_refresh_mutex(id: &str) {
+    let mut map = subscription_refresh_lock_map().lock();
+    if let Some(lock) = map.get(id) {
+        if Arc::strong_count(lock) <= 1 {
+            map.remove(id);
+        }
+    }
 }
 
 /// Shared single-flight subscription refresh implementation used by both the IPC command
@@ -82,10 +98,15 @@ pub async fn refresh_subscription_by_id(
     let lock = subscription_refresh_mutex(id);
     let _guard = lock.lock().await;
 
-    let mut sub = db
-        .get_subscription(id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("Subscription not found: {id}"))?;
+    let db_for_read = db.clone();
+    let id_owned = id.to_string();
+    let mut sub = run_blocking(move || {
+        db_for_read
+            .get_subscription(&id_owned)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Subscription not found: {id_owned}"))
+    })
+    .await?;
 
     if sub.url.starts_with(crate::parser::LOCAL_CONFIG_URL_PREFIX) {
         return Err(
@@ -101,8 +122,7 @@ pub async fn refresh_subscription_by_id(
         None
     };
 
-    let (mut report, user_info) = match fetch_and_parse_subscription(&sub, local_port, 15, 2).await
-    {
+    let (report, user_info) = match fetch_and_parse_subscription(&sub, local_port, 15, 2).await {
         Ok(res) => {
             core_manager.telemetry().record_subscription_refresh(true);
             res
@@ -125,55 +145,70 @@ pub async fn refresh_subscription_by_id(
         report.nodes.len()
     );
 
-    apply_userinfo_to_subscription(&mut sub, &user_info);
-    db.upsert_subscription(&sub).map_err(|e| e.to_string())?;
+    let db_for_write = db.clone();
+    let cm_for_write = core_manager.clone();
+    let report = run_blocking(move || {
+        let mut report = report;
+        apply_userinfo_to_subscription(&mut sub, &user_info);
+        db_for_write
+            .upsert_subscription(&sub)
+            .map_err(|e| e.to_string())?;
 
-    let prev_settings = db.get_app_settings().ok();
-    let prev_active_node = prev_settings
-        .as_ref()
-        .and_then(|s| s.active_node_id.as_deref())
-        .and_then(|nid| db.get_node(nid).ok().flatten());
-    let prev_sub_id = prev_active_node
-        .as_ref()
-        .and_then(|n| n.subscription_id.clone());
-    let prev_region = prev_active_node
-        .as_ref()
-        .map(|n| crate::generator::dns::detect_node_region(&n.server, &[]));
+        let prev_settings = db_for_write.get_app_settings().ok();
+        let prev_active_node = prev_settings
+            .as_ref()
+            .and_then(|s| s.active_node_id.as_deref())
+            .and_then(|nid| db_for_write.get_node(nid).ok().flatten());
+        let prev_sub_id = prev_active_node
+            .as_ref()
+            .and_then(|n| n.subscription_id.clone());
+        let prev_region = prev_active_node
+            .as_ref()
+            .map(|n| crate::generator::dns::detect_node_region(&n.server, &[]));
 
-    let parsed_nodes = report.nodes.clone();
-    let synced_nodes = db
-        .sync_subscription_nodes(&sub.id, report.nodes)
-        .map_err(|e| e.to_string())?;
+        let parsed_nodes = report.nodes.clone();
+        let synced_nodes = db_for_write
+            .sync_subscription_nodes(&sub.id, report.nodes)
+            .map_err(|e| e.to_string())?;
 
-    report.groups = db
-        .sync_groups(Some(&sub.id), &parsed_nodes, &synced_nodes, report.groups)
-        .map_err(|e| e.to_string())?;
-    report.nodes = synced_nodes;
+        report.groups = db_for_write
+            .sync_groups(Some(&sub.id), &parsed_nodes, &synced_nodes, report.groups)
+            .map_err(|e| e.to_string())?;
+        report.nodes = synced_nodes;
 
-    if let Ok(mut settings) = db.get_app_settings() {
-        if let Some(ref active_id) = settings.active_node_id {
-            let still_exists = matches!(db.get_node(active_id), Ok(Some(_)));
-            if !still_exists {
-                let all_nodes = db.list_nodes().map_err(|e| e.to_string())?;
-                let preferred_sub = prev_sub_id.as_deref().or(Some(sub.id.as_str()));
-                if let Some(fallback) = pick_fallback_node(&all_nodes, preferred_sub, prev_region) {
-                    tracing::info!(
-                        target: "novaproxy::subscription",
-                        "Previously selected node '{}' was removed by subscription '{}'; falling back to '{}' ({})",
-                        active_id,
-                        sub.name,
-                        fallback.name,
-                        fallback.id
-                    );
-                    settings.active_node_id = Some(fallback.id.clone());
-                } else {
-                    settings.active_node_id = None;
+        let all_nodes = db_for_write.list_nodes().map_err(|e| e.to_string())?;
+        let existing_node_ids: std::collections::HashSet<&str> =
+            all_nodes.iter().map(|n| n.id.as_str()).collect();
+        let _ = db_for_write.modify_app_settings_atomic(false, false, |settings| {
+            if let Some(ref active_id) = settings.active_node_id {
+                if !existing_node_ids.contains(active_id.as_str()) {
+                    let preferred_sub = prev_sub_id.as_deref().or(Some(sub.id.as_str()));
+                    if let Some(fallback) =
+                        pick_fallback_node(&all_nodes, preferred_sub, prev_region)
+                    {
+                        tracing::info!(
+                            target: "novaproxy::subscription",
+                            "Previously selected node '{}' was removed by subscription '{}'; falling back to '{}' ({})",
+                            active_id,
+                            sub.name,
+                            fallback.name,
+                            fallback.id
+                        );
+                        settings.active_node_id = Some(fallback.id.clone());
+                    } else {
+                        settings.active_node_id = None;
+                    }
+                    return Ok((true, ()));
                 }
-                let _ = db.save_app_settings(&settings);
             }
-        }
-    }
-    core_manager.mark_config_dirty();
+            Ok((false, ()))
+        });
+
+        cm_for_write.mark_config_dirty();
+        Ok(report)
+    })
+    .await?;
+
     Ok(report)
 }
 

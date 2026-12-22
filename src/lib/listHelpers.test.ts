@@ -88,6 +88,7 @@ describe("Virtual Grid Window & Rule Reorder Helpers", () => {
       overscanRows: 2,
     });
     expect(end.endIndex).toBe(2001);
+    expect(end.startIndex).toBeLessThan(end.endIndex);
     expect(end.paddingBottom).toBe(0);
   });
 

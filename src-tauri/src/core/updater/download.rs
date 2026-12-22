@@ -47,6 +47,27 @@ fn is_unexpected_text_content_type(content_type: Option<&str>) -> bool {
         || lower.starts_with("text/xml")
 }
 
+const MAX_APP_INSTALLER_BYTES: u64 = 300 * 1024 * 1024;
+
+async fn wait_until_cancelled(cancel_flag: &AtomicBool) {
+    while !cancel_flag.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn remove_part_file_with_retry(part_path: &Path) {
+    for attempt in 0..5u32 {
+        match std::fs::remove_file(part_path) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if attempt < 4 => {
+                std::thread::sleep(Duration::from_millis(25 * (attempt + 1) as u64));
+            }
+            Err(_) => return,
+        }
+    }
+}
+
 pub(super) async fn stream_download_to_part<F>(
     client: &reqwest::Client,
     url: &str,
@@ -58,23 +79,77 @@ pub(super) async fn stream_download_to_part<F>(
 where
     F: FnMut(AppUpdateProgress),
 {
+    if cancel_flag.load(Ordering::Relaxed) {
+        remove_part_file_with_retry(part_path);
+        on_progress(AppUpdateProgress {
+            stage: "cancelled".to_string(),
+            downloaded_bytes: 0,
+            total_bytes: fallback_total,
+            percent: None,
+            message: Some("Download cancelled".to_string()),
+        });
+        return Err(UpdaterError::Cancelled);
+    }
+
     let mut resume_offset = std::fs::metadata(part_path)
         .ok()
         .map(|m| m.len())
-        .filter(|&len| len > 0 && fallback_total.is_none_or(|t| len < t))
+        .filter(|&len| {
+            len > 0 && len < MAX_APP_INSTALLER_BYTES && fallback_total.is_none_or(|t| len < t)
+        })
         .unwrap_or(0);
 
-    let mut req = client.get(url);
-    if resume_offset > 0 {
-        req = req.header(reqwest::header::RANGE, format!("bytes={resume_offset}-"));
+    let send_request = |offset: u64| {
+        let mut req = client.get(url);
+        if offset > 0 {
+            req = req.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+        }
+        req.send()
+    };
+
+    let mut response = tokio::select! {
+        biased;
+        _ = wait_until_cancelled(cancel_flag) => {
+            return Err(UpdaterError::Cancelled);
+        }
+        res = send_request(resume_offset) => res?,
+    };
+    if response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && resume_offset > 0 {
+        drop(response);
+        remove_part_file_with_retry(part_path);
+        resume_offset = 0;
+        response = tokio::select! {
+            biased;
+            _ = wait_until_cancelled(cancel_flag) => {
+                return Err(UpdaterError::Cancelled);
+            }
+            res = send_request(0) => res?,
+        };
     }
 
-    let mut response = req.send().await?;
-    if response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && resume_offset > 0 {
-        let _ = std::fs::remove_file(part_path);
-        resume_offset = 0;
-        response = client.get(url).send().await?;
+    // M-07: If server replied 206 Partial Content without a matching `Content-Range: bytes <offset>-...`,
+    // discard the partial response completely and restart cleanly from byte 0 via a non-Range GET.
+    if resume_offset > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+        let valid_range = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_content_range_start_and_total)
+            .is_some_and(|(start, _)| start == resume_offset);
+        if !valid_range {
+            drop(response);
+            remove_part_file_with_retry(part_path);
+            resume_offset = 0;
+            response = tokio::select! {
+                biased;
+                _ = wait_until_cancelled(cancel_flag) => {
+                    return Err(UpdaterError::Cancelled);
+                }
+                res = send_request(0) => res?,
+            };
+        }
     }
+
     let response = response.error_for_status()?;
 
     let content_type = response
@@ -91,45 +166,45 @@ where
 
     let (raw_file, mut downloaded, total_bytes) =
         if resume_offset > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
-            let content_range = response
+            let range_total = response
                 .headers()
                 .get(reqwest::header::CONTENT_RANGE)
                 .and_then(|v| v.to_str().ok())
-                .and_then(parse_content_range_start_and_total);
-            if let Some((start, range_total)) = content_range {
-                if start == resume_offset {
-                    let f = tokio::fs::OpenOptions::new()
-                        .append(true)
-                        .open(part_path)
-                        .await?;
-                    let total = range_total
-                        .or_else(|| response.content_length().map(|rem| resume_offset + rem))
-                        .or(fallback_total);
-                    (f, resume_offset, total)
-                } else {
-                    if part_path.exists() {
-                        let _ = std::fs::remove_file(part_path);
-                    }
-                    let f = tokio::fs::File::create(part_path).await?;
-                    let total = response.content_length().or(fallback_total);
-                    (f, 0u64, total)
-                }
-            } else {
-                if part_path.exists() {
-                    let _ = std::fs::remove_file(part_path);
-                }
-                let f = tokio::fs::File::create(part_path).await?;
-                let total = response.content_length().or(fallback_total);
-                (f, 0u64, total)
-            }
+                .and_then(parse_content_range_start_and_total)
+                .and_then(|(_, t)| t);
+            let f = tokio::fs::OpenOptions::new()
+                .append(true)
+                .open(part_path)
+                .await?;
+            let total = range_total
+                .or_else(|| response.content_length().map(|rem| resume_offset + rem))
+                .or(fallback_total);
+            (f, resume_offset, total)
         } else {
             if part_path.exists() {
-                let _ = std::fs::remove_file(part_path);
+                remove_part_file_with_retry(part_path);
             }
             let f = tokio::fs::File::create(part_path).await?;
             let total = response.content_length().or(fallback_total);
             (f, 0u64, total)
         };
+
+    // M-07: Enforce hard maximum download ceiling (and expected asset size if known)
+    if let Some(t) = total_bytes {
+        if t > MAX_APP_INSTALLER_BYTES {
+            drop(raw_file);
+            remove_part_file_with_retry(part_path);
+            return Err(UpdaterError::InvalidInstaller(format!(
+                "Installer exceeds maximum allowed size of {} MiB (reported {} bytes)",
+                MAX_APP_INSTALLER_BYTES / (1024 * 1024),
+                t
+            )));
+        }
+    }
+    let hard_byte_limit = fallback_total
+        .filter(|&s| s > 0 && s <= MAX_APP_INSTALLER_BYTES)
+        .unwrap_or(MAX_APP_INSTALLER_BYTES);
+
     let mut file = tokio::io::BufWriter::with_capacity(64 * 1024, raw_file);
 
     let mut response = response;
@@ -150,26 +225,44 @@ where
         message: None,
     });
 
-    while let Some(chunk) = response.chunk().await? {
-        if cancel_flag.load(Ordering::Relaxed) {
+    loop {
+        let next_chunk = tokio::select! {
+            biased;
+            _ = wait_until_cancelled(cancel_flag) => {
+                drop(file);
+                remove_part_file_with_retry(part_path);
+                on_progress(AppUpdateProgress {
+                    stage: "cancelled".to_string(),
+                    downloaded_bytes: downloaded,
+                    total_bytes,
+                    percent: total_bytes.and_then(|t| {
+                        downloaded
+                            .saturating_mul(100)
+                            .checked_div(t)
+                            .map(|p| p.min(100) as u8)
+                    }),
+                    message: Some("Download cancelled".to_string()),
+                });
+                return Err(UpdaterError::Cancelled);
+            }
+            res = response.chunk() => res?,
+        };
+        let Some(chunk) = next_chunk else {
+            break;
+        };
+
+        let next_downloaded = downloaded.saturating_add(chunk.len() as u64);
+        if next_downloaded > hard_byte_limit {
             drop(file);
-            let _ = std::fs::remove_file(part_path);
-            on_progress(AppUpdateProgress {
-                stage: "cancelled".to_string(),
-                downloaded_bytes: downloaded,
-                total_bytes,
-                percent: total_bytes.and_then(|t| {
-                    downloaded
-                        .saturating_mul(100)
-                        .checked_div(t)
-                        .map(|p| p.min(100) as u8)
-                }),
-                message: Some("Download cancelled".to_string()),
-            });
-            return Err(UpdaterError::Cancelled);
+            remove_part_file_with_retry(part_path);
+            return Err(UpdaterError::InvalidInstaller(format!(
+                "Installer download exceeded allowed limit of {} bytes",
+                hard_byte_limit
+            )));
         }
+
         file.write_all(&chunk).await?;
-        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        downloaded = next_downloaded;
 
         let pct = total_bytes.and_then(|t| {
             downloaded
@@ -194,6 +287,11 @@ where
     file.flush().await?;
     drop(file);
 
+    if cancel_flag.load(Ordering::Relaxed) {
+        remove_part_file_with_retry(part_path);
+        return Err(UpdaterError::Cancelled);
+    }
+
     if let Some(expected_total) = total_bytes {
         if downloaded < expected_total {
             return Err(UpdaterError::Io(std::io::Error::new(
@@ -212,6 +310,10 @@ where
     });
 
     let actual_sha256 = compute_file_sha256_async(part_path.to_path_buf()).await?;
+    if cancel_flag.load(Ordering::Relaxed) {
+        remove_part_file_with_retry(part_path);
+        return Err(UpdaterError::Cancelled);
+    }
     Ok((actual_sha256, downloaded))
 }
 
@@ -399,6 +501,13 @@ where
     });
 
     if cancel_flag.load(Ordering::Relaxed) {
+        on_progress(AppUpdateProgress {
+            stage: "cancelled".to_string(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: None,
+            message: Some("Download cancelled".to_string()),
+        });
         return Err(UpdaterError::Cancelled);
     }
 

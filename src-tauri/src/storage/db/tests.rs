@@ -4,6 +4,7 @@ use crate::model::{
     RoutingMode, RuleAction, RuleItem, RuleType, ShadowsocksConfig, Subscription, TlsConfig,
     TransportConfig, VlessConfig,
 };
+use rusqlite::OptionalExtension;
 use std::collections::BTreeMap;
 
 fn sample_node(id: &str, sub_id: Option<&str>) -> ProxyNode {
@@ -293,4 +294,87 @@ fn test_app_settings_partial_json_and_list_nodes_skips_corrupt_rows() {
     let listed = db.list_nodes().unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, "good-1");
+}
+
+#[test]
+fn test_atomic_settings_modify_corrupt_quarantine_and_case_sensitive_groups() {
+    let db = Database::open_in_memory().unwrap();
+
+    // 1. Atomic concurrent modifications must never drop sibling fields
+    let db1 = db.clone();
+    let db2 = db.clone();
+    let t1 = std::thread::spawn(move || {
+        for _ in 0..20 {
+            db1.modify_app_settings_atomic(false, false, |s| {
+                s.active_node_id = Some("node-a".to_string());
+                Ok((true, ()))
+            })
+            .unwrap();
+        }
+    });
+    let t2 = std::thread::spawn(move || {
+        for _ in 0..20 {
+            db2.modify_app_settings_atomic(false, true, |s| {
+                s.ipv6 = true;
+                s.language = "en-US".to_string();
+                Ok((true, ()))
+            })
+            .unwrap();
+        }
+    });
+    t1.join().unwrap();
+    t2.join().unwrap();
+    let final_s = db.get_app_settings().unwrap();
+    assert_eq!(final_s.active_node_id.as_deref(), Some("node-a"));
+    assert!(final_s.ipv6);
+    assert_eq!(final_s.language, "en-US");
+
+    // 2. Corrupt JSON is quarantined rather than silently lost or bricking reads
+    {
+        let conn = db.conn.lock();
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value_json, updated_at) VALUES ('app_settings', '{corrupt', 1)",
+            [],
+        )
+        .unwrap();
+    }
+    assert!(db.get_app_settings_strict().is_err());
+    let recovered = db.get_app_settings().unwrap();
+    assert_eq!(recovered.mixed_port, 7890);
+    let quarantined: Option<String> = {
+        let conn = db.conn.lock();
+        conn.query_row(
+            "SELECT value_json FROM settings WHERE key = 'app_settings__corrupt_backup'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap()
+    };
+    assert_eq!(quarantined.as_deref(), Some("{corrupt"));
+
+    // 3. Case-sensitive subscription group prefix deletion must not delete different-case sibling
+    let sub_upper = NodeGroup {
+        id: "sub:ABC:g1".to_string(),
+        name: "Upper".to_string(),
+        group_type: GroupType::Selector,
+        node_ids: vec![],
+        test_url: None,
+        interval_secs: None,
+        sort_order: 0,
+    };
+    let sub_lower = NodeGroup {
+        id: "sub:abc:g1".to_string(),
+        name: "Lower".to_string(),
+        group_type: GroupType::Selector,
+        node_ids: vec![],
+        test_url: None,
+        interval_secs: None,
+        sort_order: 1,
+    };
+    db.upsert_group(&sub_upper).unwrap();
+    db.upsert_group(&sub_lower).unwrap();
+    db.sync_groups(Some("abc"), &[], &[], vec![]).unwrap();
+    assert!(db.get_group("sub:abc:g1").unwrap().is_none());
+    assert!(db.get_group("sub:ABC:g1").unwrap().is_some());
 }

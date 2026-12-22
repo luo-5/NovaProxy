@@ -95,7 +95,7 @@ fn atomic_write_file_impl(target: &Path, content: &[u8], owner_only: bool) -> st
 }
 
 #[cfg(target_os = "windows")]
-fn replace_file_safely(temp_path: &Path, target: &Path) -> std::io::Result<()> {
+pub fn replace_file_safely(temp_path: &Path, target: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
 
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
@@ -142,7 +142,7 @@ fn replace_file_safely(temp_path: &Path, target: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn replace_file_safely(temp_path: &Path, target: &Path) -> std::io::Result<()> {
+pub fn replace_file_safely(temp_path: &Path, target: &Path) -> std::io::Result<()> {
     std::fs::rename(temp_path, target)
 }
 

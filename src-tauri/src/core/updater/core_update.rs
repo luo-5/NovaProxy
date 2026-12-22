@@ -21,22 +21,26 @@ use super::{
     CoreUpdateCheckResult, CoreUpdateResult, CoresLockMap, GithubRelease, UpdaterError,
 };
 
-/// Cached version output keyed by `(canonical_path, file_len, modified_secs)` to avoid
+/// Cached version output keyed by `(canonical_path, file_len, modified_nanos)` to avoid
 /// repeatedly spawning 3 Go binaries on every Dashboard mount.
-type VersionCacheMap = HashMap<PathBuf, (u64, u64, String)>;
+type VersionCacheMap = HashMap<PathBuf, (u64, u128, String)>;
 static VERSION_PROBE_CACHE: OnceLock<Mutex<VersionCacheMap>> = OnceLock::new();
 
 fn version_cache() -> &'static Mutex<VersionCacheMap> {
     VERSION_PROBE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn binary_cache_key(path: &Path) -> Option<(u64, u64)> {
+fn invalidate_version_cache(path: &Path) {
+    version_cache().lock().remove(path);
+}
+
+fn binary_cache_key(path: &Path) -> Option<(u64, u128)> {
     let meta = std::fs::metadata(path).ok()?;
     let mtime = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
+        .map(|d| d.as_nanos())
         .unwrap_or(0);
     Some((meta.len(), mtime))
 }
@@ -442,6 +446,21 @@ impl CoreUpdater {
                 }
             };
 
+            struct TempDirGuard(Option<PathBuf>);
+            impl TempDirGuard {
+                fn disarm(&mut self) {
+                    self.0 = None;
+                }
+            }
+            impl Drop for TempDirGuard {
+                fn drop(&mut self) {
+                    if let Some(ref d) = self.0 {
+                        let _ = std::fs::remove_dir_all(d);
+                    }
+                }
+            }
+            let mut temp_guard = TempDirGuard(Some(temp_dir.clone()));
+
             const MAX_CORE_ARCHIVE_BYTES: u64 = 150 * 1024 * 1024;
             let raw_out_file = tokio::fs::File::create(&archive_path).await?;
             let mut out_file = tokio::io::BufWriter::with_capacity(64 * 1024, raw_out_file);
@@ -450,7 +469,6 @@ impl CoreUpdater {
                 written = written.saturating_add(chunk.len() as u64);
                 if written > MAX_CORE_ARCHIVE_BYTES {
                     drop(out_file);
-                    let _ = std::fs::remove_dir_all(&temp_dir);
                     return Err(UpdaterError::Archive(format!(
                         "Core archive exceeds maximum allowed size of {} MiB",
                         MAX_CORE_ARCHIVE_BYTES / (1024 * 1024)
@@ -463,7 +481,6 @@ impl CoreUpdater {
 
             let actual_hex = compute_file_sha256_async(archive_path.clone()).await?;
             if !actual_hex.eq_ignore_ascii_case(&expected_archive_sha256) {
-                let _ = std::fs::remove_dir_all(&temp_dir);
                 return Err(UpdaterError::ChecksumMismatch {
                     expected: expected_archive_sha256,
                     actual: actual_hex,
@@ -477,12 +494,11 @@ impl CoreUpdater {
             };
             let candidate_path =
                 temp_dir.join(format!("{}.candidate{}", core.as_str(), ext_suffix));
-            if let Err(err) = extract_binary_from_archive(&archive_path, core, &candidate_path) {
-                let _ = std::fs::remove_dir_all(&temp_dir);
-                return Err(err);
-            }
+            extract_binary_from_archive(&archive_path, core, &candidate_path)?;
             ensure_executable(&candidate_path);
             let _ = std::fs::remove_file(&archive_path);
+            // Hand ownership of temp_dir to finalize_candidate_update on success
+            temp_guard.disarm();
 
             let lock_map = self.read_lock_file();
             let current_version = lock_map.get(core.as_str()).map(|e| e.version.clone());
@@ -528,6 +544,7 @@ impl CoreUpdater {
             }
         }
         let sha256 = apply_res?;
+        invalidate_version_cache(&target_binary);
 
         let mut lock_map = self.read_lock_file();
         lock_map.insert(

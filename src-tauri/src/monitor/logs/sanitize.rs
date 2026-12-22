@@ -3,11 +3,11 @@ use crate::model::LogLevel;
 use super::LogStream;
 
 /// Substrings that must appear (ASCII case-insensitively) for any redaction pass to match.
-/// When none are present, `sanitize_log_message` returns early without allocating dozens of
-/// temporary lowercase copies per log line.
+/// When none are present, `sanitize_log_message` returns early without allocating per log line.
 const SANITIZE_TRIGGER_TOKENS: &[&str] = &[
     "://",
     "password",
+    "passwd",
     "secret",
     "token",
     "psk",
@@ -18,16 +18,22 @@ const SANITIZE_TRIGGER_TOKENS: &[&str] = &[
     "passphrase",
     "auth",
     "obfs",
-    "pbk=",
+    "pbk",
     "sid=",
+    "\"sid\"",
+    "sid:",
     "short_id",
     "shortid",
     "short-id",
     "uuid",
     "salamander",
-    "bearer ",
+    "bearer",
+    "basic ",
+    "basic\t",
+    "-----begin",
+    "credential",
     "key",
-    "\"id\":",
+    "\"id\"",
 ];
 
 fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
@@ -39,10 +45,132 @@ fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
     hay.len() >= ndl.len() && hay.windows(ndl.len()).any(|w| w.eq_ignore_ascii_case(ndl))
 }
 
-/// Redacts common credential patterns (passwords, bearer tokens, URI user:pass, PSKs,
-/// private keys, JSON secrets, Mihomo YAML secrets) before storing or exporting logs
-/// while preserving host/port/latency troubleshooting metadata.
+/// Normalizes a key name by ASCII-lowercasing and stripping `_` and `-`.
+fn normalize_key_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b == b'_' || b == b'-' {
+            continue;
+        }
+        out.push(b.to_ascii_lowercase() as char);
+    }
+    out
+}
+
+/// Canonical predicate shared by text sanitization and structured JSON AST redaction.
+pub fn is_sensitive_key_name(raw_key: &str) -> bool {
+    let norm = normalize_key_name(raw_key.trim().trim_matches('"').trim_matches('\''));
+    is_sensitive_key_normalized(&norm)
+}
+
+fn is_sensitive_key_normalized(norm: &str) -> bool {
+    if matches!(
+        norm,
+        "password"
+            | "passwd"
+            | "uuid"
+            | "privatekey"
+            | "presharedkey"
+            | "secret"
+            | "secretkey"
+            | "clashapisecret"
+            | "clientsecret"
+            | "obfspassword"
+            | "psk"
+            | "key"
+            | "apikey"
+            | "authstr"
+            | "authkey"
+            | "auth"
+            | "authorization"
+            | "proxyauthorization"
+            | "shortid"
+            | "passphrase"
+            | "privatekeypassphrase"
+            | "token"
+            | "accesstoken"
+            | "refreshtoken"
+            | "idtoken"
+            | "salamander"
+            | "credential"
+            | "credentials"
+            | "pbk"
+            | "sid"
+    ) {
+        return true;
+    }
+    norm.ends_with("password")
+        || norm.ends_with("passwd")
+        || norm.ends_with("secret")
+        || norm.ends_with("token")
+        || norm.ends_with("apikey")
+        || norm.ends_with("privatekey")
+        || norm.ends_with("presharedkey")
+        || norm.ends_with("passphrase")
+}
+
+/// Recursively redacts sensitive keys and URI/header secrets inside structured JSON values
+/// (used for `diagnostics.json` and JSON core configs before export).
+pub fn redact_json_value(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                let norm = normalize_key_name(k);
+                if is_sensitive_key_normalized(&norm) {
+                    let is_empty = match v {
+                        serde_json::Value::Null => true,
+                        serde_json::Value::String(s) => s.is_empty() || s == "***REDACTED***",
+                        serde_json::Value::Array(a) => a.is_empty(),
+                        serde_json::Value::Object(o) => o.is_empty(),
+                        _ => false,
+                    };
+                    if !is_empty {
+                        *v = serde_json::Value::String("***REDACTED***".to_string());
+                        continue;
+                    }
+                } else if norm == "id" {
+                    if let serde_json::Value::String(s) = v {
+                        if s.len() >= 8
+                            && s != "***REDACTED***"
+                            && !s.chars().all(|c| c.is_ascii_digit())
+                        {
+                            *v = serde_json::Value::String("***REDACTED***".to_string());
+                            continue;
+                        }
+                    }
+                }
+                redact_json_value(v);
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                redact_json_value(item);
+            }
+        }
+        serde_json::Value::String(s) if !s.is_empty() => {
+            let clean = sanitize_log_message(s);
+            if clean != *s {
+                *s = clean;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Redacts common credential patterns (passwords, bearer/basic tokens, URI user:pass, opaque
+/// base64 proxy URIs, PEM private keys, PSKs, JSON secrets, Mihomo YAML secrets) before storing
+/// or exporting logs while preserving host/port/latency troubleshooting metadata.
+///
+/// Guarded with `catch_unwind` so malformed/adversarial inputs can never crash log pipelines
+/// or fall back to plaintext.
 pub fn sanitize_log_message(input: &str) -> String {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        sanitize_log_message_inner(input)
+    }))
+    .unwrap_or_else(|_| "[redaction error: content omitted]".to_string())
+}
+
+fn sanitize_log_message_inner(input: &str) -> String {
     if !SANITIZE_TRIGGER_TOKENS
         .iter()
         .any(|needle| contains_ascii_case_insensitive(input, needle))
@@ -50,16 +178,32 @@ pub fn sanitize_log_message(input: &str) -> String {
         return input.to_string();
     }
 
-    // 1. Mask `scheme://credentials@host` userinfo payloads & opaque base64 proxy URIs (`vmess://`, `ssr://`)
-    let mut masked = if input.contains("://") {
-        let mut out = String::with_capacity(input.len());
-        let mut rest = input;
+    // 0. Mask PEM private key blocks (`-----BEGIN ... PRIVATE KEY-----` ... `-----END ...`)
+    let mut masked = if contains_ascii_case_insensitive(input, "-----begin") {
+        mask_pem_private_keys(input)
+    } else {
+        input.to_string()
+    };
+
+    // 1. Mask `scheme://credentials@host` userinfo payloads & opaque base64 proxy URIs
+    //    (`vmess://`, `ssr://`, and legacy `ss://<base64>` without `@`).
+    if masked.contains("://") {
+        let mut out = String::with_capacity(masked.len());
+        let mut rest = masked.as_str();
         while let Some(scheme_idx) = rest.find("://") {
             let prefix = &rest[..scheme_idx];
-            let scheme_start = prefix
-                .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
-                .map(|i| i + 1)
-                .unwrap_or(0);
+            // Scan ASCII scheme bytes backward so multi-byte UTF-8 prefixes (e.g. `「vmess://`)
+            // can NEVER produce a non-char-boundary byte offset.
+            let prefix_bytes = prefix.as_bytes();
+            let mut scheme_start = prefix_bytes.len();
+            while scheme_start > 0 {
+                let b = prefix_bytes[scheme_start - 1];
+                if b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.') {
+                    scheme_start -= 1;
+                } else {
+                    break;
+                }
+            }
             let scheme = prefix[scheme_start..].to_ascii_lowercase();
 
             let split_at = scheme_idx + 3;
@@ -67,7 +211,10 @@ pub fn sanitize_log_message(input: &str) -> String {
             rest = &rest[split_at..];
 
             let boundary = rest
-                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']'))
+                .find(|c: char| {
+                    c.is_whitespace()
+                        || matches!(c, '"' | '\'' | ',' | ')' | ']' | '}' | '」' | '”')
+                })
                 .unwrap_or(rest.len());
             let segment = &rest[..boundary];
 
@@ -80,6 +227,15 @@ pub fn sanitize_log_message(input: &str) -> String {
             // Only inspect the authority portion before query/fragment (`?` or `#`)
             let authority_end = segment.find(['?', '#']).unwrap_or(segment.len());
             let authority = &segment[..authority_end];
+
+            // Legacy Shadowsocks base64 URI without `@` (`ss://<base64(method:pass@host:port)>#tag`)
+            if scheme == "ss" && !authority.is_empty() && !authority.contains('@') {
+                out.push_str("***REDACTED***");
+                out.push_str(&segment[authority_end..]);
+                rest = &rest[boundary..];
+                continue;
+            }
+
             let allows_slash_in_userinfo =
                 matches!(scheme.as_str(), "wireguard" | "wg" | "awg" | "masque");
 
@@ -103,108 +259,174 @@ pub fn sanitize_log_message(input: &str) -> String {
             rest = &rest[boundary..];
         }
         out.push_str(rest);
-        out
-    } else {
-        input.to_string()
-    };
+        masked = out;
+    }
 
-    // 2. Mask query secret key-value fields case-insensitively with word-boundary guards
+    // 2. Mask query / logfmt `key=value` and `key = "value"` pairs in a single pass
     if masked.contains('=') {
-        for key in [
-            "password=",
-            "secret=",
-            "token=",
-            "psk=",
-            "private_key=",
-            "preshared_key=",
-            "pre_shared_key=",
-            "clash_api_secret=",
-            "auth_key=",
-            "auth_str=",
-            "auth=",
-            "obfs-password=",
-            "obfs_password=",
-            "pbk=",
-            "sid=",
-            "short_id=",
-            "shortid=",
-            "private_key_passphrase=",
-            "salamander=",
-            "uuid=",
-        ] {
-            masked = mask_query_key(&masked, key);
-        }
+        masked = mask_query_kv(&masked);
     }
 
-    // 3. Mask JSON secret key-value fields (sing-box, Xray, app configs) with proper escape handling
+    // 3. Mask JSON `"key" : value` fields (sing-box, Xray, app configs) in a single pass
     if masked.contains('"') && masked.contains(':') {
-        for json_key in [
-            "\"password\":",
-            "\"uuid\":",
-            "\"psk\":",
-            "\"private_key\":",
-            "\"preshared_key\":",
-            "\"pre_shared_key\":",
-            "\"clash_api_secret\":",
-            "\"secret\":",
-            "\"auth_key\":",
-            "\"auth_str\":",
-            "\"private_key_passphrase\":",
-            "\"short_id\":",
-            "\"secretkey\":",
-            "\"presharedkey\":",
-            "\"shortid\":",
-            "\"auth\":",
-            "\"obfs_password\":",
-            "\"salamander\":",
-        ] {
-            masked = mask_json_key(&masked, json_key, false);
-        }
-        // Xray uses `"id"` for VLESS/VMess user UUIDs/credentials; redact non-numeric credential-like values
-        masked = mask_json_key(&masked, "\"id\":", true);
+        masked = mask_json_fields(&masked);
     }
 
-    // 4. Mask Mihomo / YAML credential lines (`password:`, `private-key:`, `uuid:`, `secret:`, etc.)
+    // 4. Mask Mihomo / YAML credentials (standard lines, block scalars, flow maps, log-prefixed lines)
     if masked.contains(':') {
         masked = mask_yaml_keys(&masked);
     }
 
-    // 5. Mask all occurrences of `Bearer <token>` case-insensitively
-    masked = mask_bearer_tokens(&masked);
+    // 5. Mask all occurrences of `Bearer <token>` and `Basic <base64>` case-insensitively
+    masked = mask_auth_tokens(&masked);
 
     masked
 }
 
-fn mask_query_key(text: &str, needle: &str) -> String {
-    if !contains_ascii_case_insensitive(text, needle) {
-        return text.to_string();
-    }
+fn mask_pem_private_keys(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
-    let bytes = text.as_bytes();
-    let mut result = String::with_capacity(text.len());
+    let mut out = String::with_capacity(text.len());
     let mut cursor = 0;
-    while let Some(rel) = lower[cursor..].find(needle) {
-        let key_start = cursor + rel;
-        let boundary_ok = key_start == 0
-            || !(bytes[key_start - 1].is_ascii_alphanumeric() || bytes[key_start - 1] == b'_');
-        let val_start = key_start + needle.len();
-        if !boundary_ok {
-            result.push_str(&text[cursor..val_start]);
-            cursor = val_start;
+    while let Some(rel) = lower[cursor..].find("-----begin ") {
+        let start = cursor + rel;
+        let header_tail = &lower[start..];
+        let header_end_rel = header_tail[11..].find("-----").map(|end2| 11 + end2 + 5);
+        let Some(header_len) = header_end_rel else {
+            break;
+        };
+        let header = &header_tail[..header_len];
+        if !header.contains("private key") {
+            let next = start + header_len;
+            out.push_str(&text[cursor..next]);
+            cursor = next;
             continue;
         }
-        result.push_str(&text[cursor..val_start]);
-        let val_tail = &text[val_start..];
-        let val_end = val_tail
-            .find(|c: char| c.is_whitespace() || matches!(c, '&' | '#' | '"' | '\'' | ')' | ']'))
-            .unwrap_or(val_tail.len());
-        if val_end > 0 {
-            result.push_str("***");
+        out.push_str(&text[cursor..start]);
+        out.push_str("-----BEGIN PRIVATE KEY-----\n***REDACTED***\n-----END PRIVATE KEY-----");
+        let after_header = start + header_len;
+        if let Some(end_rel) = lower[after_header..].find("-----end ") {
+            let end_start = after_header + end_rel;
+            let end_tail = &lower[end_start + 9..];
+            if let Some(end_close) = end_tail.find("-----") {
+                cursor = end_start + 9 + end_close + 5;
+                continue;
+            }
         }
-        cursor = val_start + val_end;
+        // Truncated PEM block without closing marker: redact to end of input
+        cursor = text.len();
+        break;
     }
-    result.push_str(&text[cursor..]);
-    result
+    out.push_str(&text[cursor..]);
+    out
+}
+
+fn mask_query_kv(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut emitted = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'=' {
+            i += 1;
+            continue;
+        }
+        // Skip `==`, `!=`, `<=`, `>=`
+        if i + 1 < bytes.len() && bytes[i + 1] == b'=' {
+            i += 2;
+            continue;
+        }
+        if i > 0 && matches!(bytes[i - 1], b'=' | b'!' | b'<' | b'>') {
+            i += 1;
+            continue;
+        }
+
+        // Walk backward over optional horizontal whitespace before `=`
+        let mut key_end = i;
+        while key_end > 0 && matches!(bytes[key_end - 1], b' ' | b'\t') {
+            key_end -= 1;
+        }
+        let mut key_start = key_end;
+        while key_start > 0 {
+            let b = bytes[key_start - 1];
+            if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
+                key_start -= 1;
+            } else {
+                break;
+            }
+        }
+        if key_start == key_end {
+            i += 1;
+            continue;
+        }
+        let raw_key = &text[key_start..key_end];
+        let norm = normalize_key_name(raw_key);
+        if !is_sensitive_key_normalized(&norm) {
+            i += 1;
+            continue;
+        }
+
+        // Advance past `=` and optional horizontal whitespace
+        let mut val_start = i + 1;
+        while val_start < bytes.len() && matches!(bytes[val_start], b' ' | b'\t') {
+            val_start += 1;
+        }
+        if val_start >= bytes.len() {
+            i += 1;
+            continue;
+        }
+
+        if matches!(bytes[val_start], b'"' | b'\'') {
+            let quote = bytes[val_start];
+            let quote_char = quote as char;
+            out.push_str(&text[emitted..val_start + 1]);
+            let mut j = val_start + 1;
+            let mut found_close = false;
+            while j < bytes.len() {
+                if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                    j += 2;
+                    continue;
+                }
+                if bytes[j] == quote {
+                    found_close = true;
+                    break;
+                }
+                if matches!(bytes[j], b'\r' | b'\n') {
+                    break;
+                }
+                j += 1;
+            }
+            if j > val_start + 1 {
+                out.push_str("***");
+            }
+            if found_close {
+                out.push(quote_char);
+                emitted = j + 1;
+                i = j + 1;
+            } else {
+                emitted = j;
+                i = j;
+            }
+            continue;
+        }
+
+        let val_tail = &text[val_start..];
+        let val_end_rel = val_tail
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(c, '&' | '#' | '"' | '\'' | ')' | ']' | '}' | ',' | ';')
+            })
+            .unwrap_or(val_tail.len());
+        if val_end_rel > 0 {
+            out.push_str(&text[emitted..val_start]);
+            out.push_str("***");
+            emitted = val_start + val_end_rel;
+            i = emitted;
+        } else {
+            i = val_start;
+        }
+    }
+    out.push_str(&text[emitted..]);
+    out
 }
 
 fn find_unescaped_json_quote(s: &str) -> Option<usize> {
@@ -224,72 +446,112 @@ fn find_unescaped_json_quote(s: &str) -> Option<usize> {
     None
 }
 
-fn mask_json_key(text: &str, needle: &str, only_credential_like: bool) -> String {
-    if !contains_ascii_case_insensitive(text, needle) {
-        return text.to_string();
-    }
-    let lower = text.to_ascii_lowercase();
-    let mut result = String::with_capacity(text.len());
-    let mut cursor = 0;
-    while let Some(rel) = lower[cursor..].find(needle) {
-        let key_start = cursor + rel;
-        let after_colon = key_start + needle.len();
-        let tail = &text[after_colon..];
-        let ws_len = tail.len() - tail.trim_start().len();
-        let quote_idx = after_colon + ws_len;
-        result.push_str(&text[cursor..quote_idx]);
-        if text[quote_idx..].starts_with('"') {
-            if let Some(close_rel) = find_unescaped_json_quote(&text[quote_idx + 1..]) {
-                let raw_val = &text[quote_idx + 1..quote_idx + 1 + close_rel];
-                let should_redact = if only_credential_like {
+fn mask_json_fields(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut emitted = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'"' {
+            i += 1;
+            continue;
+        }
+        let Some(key_len) = find_unescaped_json_quote(&text[i + 1..]) else {
+            break;
+        };
+        let key_close = i + 1 + key_len;
+        let raw_key = &text[i + 1..key_close];
+        // Skip very long or multi-line quoted strings as keys
+        if raw_key.is_empty() || raw_key.len() > 64 || raw_key.contains('\n') {
+            i = key_close + 1;
+            continue;
+        }
+        let mut after_key = key_close + 1;
+        while after_key < bytes.len() && matches!(bytes[after_key], b' ' | b'\t') {
+            after_key += 1;
+        }
+        if after_key >= bytes.len() || bytes[after_key] != b':' {
+            i = key_close + 1;
+            continue;
+        }
+        let norm = normalize_key_name(raw_key);
+        let is_id = norm == "id";
+        let is_sensitive = is_sensitive_key_normalized(&norm);
+        if !is_sensitive && !is_id {
+            i = after_key + 1;
+            continue;
+        }
+
+        let mut val_start = after_key + 1;
+        while val_start < bytes.len() && matches!(bytes[val_start], b' ' | b'\t') {
+            val_start += 1;
+        }
+        if val_start >= bytes.len() {
+            i = val_start;
+            continue;
+        }
+
+        if bytes[val_start] == b'"' {
+            out.push_str(&text[emitted..val_start]);
+            if let Some(close_rel) = find_unescaped_json_quote(&text[val_start + 1..]) {
+                let raw_val = &text[val_start + 1..val_start + 1 + close_rel];
+                let should_redact = if is_id {
+                    raw_val.len() >= 8
+                        && raw_val != "***REDACTED***"
+                        && !raw_val.chars().all(|c| c.is_ascii_digit())
+                } else {
+                    !raw_val.is_empty() && raw_val != "***REDACTED***"
+                };
+                if should_redact {
+                    out.push_str("\"***REDACTED***\"");
+                } else {
+                    out.push_str(&text[val_start..val_start + 1 + close_rel + 1]);
+                }
+                emitted = val_start + 1 + close_rel + 1;
+                i = emitted;
+            } else {
+                // Truncated JSON string (no closing quote on this line): redact to EOL!
+                let line_end = text[val_start + 1..]
+                    .find(['\r', '\n'])
+                    .map(|rel| val_start + 1 + rel)
+                    .unwrap_or(text.len());
+                let raw_val = &text[val_start + 1..line_end];
+                let should_redact = if is_id {
                     raw_val.len() >= 8 && !raw_val.chars().all(|c| c.is_ascii_digit())
                 } else {
                     !raw_val.is_empty()
                 };
                 if should_redact {
-                    result.push_str("\"***REDACTED***\"");
+                    out.push_str("\"***REDACTED***\"");
                 } else {
-                    result.push_str(&text[quote_idx..quote_idx + 1 + close_rel + 1]);
+                    out.push_str(&text[val_start..line_end]);
                 }
-                cursor = quote_idx + 1 + close_rel + 1;
+                emitted = line_end;
+                i = line_end;
+            }
+            continue;
+        }
+
+        // Bare unquoted scalar (e.g. `"password": 123456`) for sensitive keys (not `"id": 42`)
+        if is_sensitive && !matches!(bytes[val_start], b'{' | b'[' | b',' | b'}' | b']') {
+            let val_tail = &text[val_start..];
+            let val_end_rel = val_tail
+                .find(|c: char| c.is_whitespace() || matches!(c, ',' | '}' | ']'))
+                .unwrap_or(val_tail.len());
+            let raw_val = &val_tail[..val_end_rel];
+            if !raw_val.is_empty() && !matches!(raw_val, "null" | "true" | "false") {
+                out.push_str(&text[emitted..val_start]);
+                out.push_str("\"***REDACTED***\"");
+                emitted = val_start + val_end_rel;
+                i = emitted;
                 continue;
             }
         }
-        cursor = quote_idx;
-    }
-    result.push_str(&text[cursor..]);
-    result
-}
 
-fn is_sensitive_yaml_key(key: &str) -> bool {
-    matches!(
-        key,
-        "password"
-            | "uuid"
-            | "private-key"
-            | "private_key"
-            | "preshared-key"
-            | "pre-shared-key"
-            | "preshared_key"
-            | "pre_shared_key"
-            | "secret"
-            | "obfs-password"
-            | "obfs_password"
-            | "psk"
-            | "key"
-            | "auth-str"
-            | "auth_str"
-            | "auth-key"
-            | "auth_key"
-            | "short-id"
-            | "short_id"
-            | "passphrase"
-            | "private-key-passphrase"
-            | "private_key_passphrase"
-            | "token"
-            | "auth"
-            | "salamander"
-    )
+        i = val_start;
+    }
+    out.push_str(&text[emitted..]);
+    out
 }
 
 fn mask_yaml_keys(text: &str) -> String {
@@ -297,6 +559,10 @@ fn mask_yaml_keys(text: &str) -> String {
         return text.to_string();
     }
     let mut out = String::with_capacity(text.len());
+    // When a sensitive YAML key begins a block scalar (`|` or `>`), track its indent
+    // so all subsequent indented block body lines are redacted.
+    let mut block_scalar_indent: Option<usize> = None;
+
     for chunk in text.split_inclusive('\n') {
         let (line, ending) = if let Some(stripped) = chunk.strip_suffix("\r\n") {
             (stripped, "\r\n")
@@ -307,75 +573,255 @@ fn mask_yaml_keys(text: &str) -> String {
         };
 
         let trimmed_start = line.trim_start();
-        // Skip JSON lines / quoted keys already handled by mask_json_key
-        if trimmed_start.starts_with('"')
-            || trimmed_start.starts_with('{')
-            || trimmed_start.starts_with('#')
-        {
+        let indent = line.len() - trimmed_start.len();
+
+        if let Some(parent_indent) = block_scalar_indent {
+            if trimmed_start.is_empty() {
+                out.push_str(chunk);
+                continue;
+            }
+            if indent > parent_indent {
+                out.push_str(&line[..indent]);
+                out.push_str("***REDACTED***");
+                out.push_str(ending);
+                continue;
+            }
+            block_scalar_indent = None;
+        }
+
+        if trimmed_start.starts_with('#') {
             out.push_str(chunk);
             continue;
         }
 
-        let leading_len = line.len() - trimmed_start.len();
+        // 1) Standalone YAML mapping line (`key: val` or `- key: val`)
         let after_list_prefix = trimmed_start.strip_prefix("- ").unwrap_or(trimmed_start);
-        let prefix_len = leading_len + (trimmed_start.len() - after_list_prefix.len());
+        let prefix_len = indent + (trimmed_start.len() - after_list_prefix.len());
+        let mut handled_standalone = false;
 
-        if let Some(colon_rel) = after_list_prefix.find(':') {
-            let raw_key = &after_list_prefix[..colon_rel];
-            let norm_key = raw_key
-                .trim()
-                .trim_matches('\'')
-                .trim_matches('"')
-                .to_ascii_lowercase();
-            let after_colon = &after_list_prefix[colon_rel + 1..];
-            // Ensure YAML mapping syntax (`key: value` or `key:` with space/tab/end, not `scheme://`)
-            let is_mapping_colon = after_colon.is_empty()
-                || after_colon.starts_with(' ')
-                || after_colon.starts_with('\t');
-            if is_mapping_colon && is_sensitive_yaml_key(&norm_key) {
-                let val_trimmed = after_colon.trim();
-                let is_empty_or_container = val_trimmed.is_empty()
-                    || val_trimmed.starts_with('{')
-                    || val_trimmed.starts_with('[')
-                    || val_trimmed.starts_with('|')
-                    || val_trimmed.starts_with('>')
-                    || matches!(
-                        val_trimmed,
-                        "null" | "~" | "\"\"" | "''" | "\"***REDACTED***\"" | "***REDACTED***"
-                    );
-                if !is_empty_or_container {
-                    out.push_str(&line[..prefix_len + colon_rel + 1]);
-                    out.push_str(" \"***REDACTED***\"");
-                    out.push_str(ending);
-                    continue;
+        if !trimmed_start.starts_with('"') && !trimmed_start.starts_with('{') {
+            if let Some(colon_rel) = after_list_prefix.find(':') {
+                let raw_key = &after_list_prefix[..colon_rel];
+                let after_colon = &after_list_prefix[colon_rel + 1..];
+                let is_mapping_colon = after_colon.is_empty()
+                    || after_colon.starts_with(' ')
+                    || after_colon.starts_with('\t');
+                let key_is_simple = !raw_key.contains(' ') && !raw_key.contains('\t');
+                if is_mapping_colon && key_is_simple && is_sensitive_key_name(raw_key) {
+                    let val_trimmed = after_colon.trim();
+                    if val_trimmed.starts_with('|') || val_trimmed.starts_with('>') {
+                        // Enter block-scalar redaction mode for following indented lines
+                        block_scalar_indent = Some(indent);
+                        out.push_str(chunk);
+                        handled_standalone = true;
+                    } else {
+                        let is_empty_or_container = val_trimmed.is_empty()
+                            || val_trimmed.starts_with('{')
+                            || val_trimmed.starts_with('[')
+                            || matches!(
+                                val_trimmed,
+                                "null"
+                                    | "~"
+                                    | "\"\""
+                                    | "''"
+                                    | "\"***REDACTED***\""
+                                    | "***REDACTED***"
+                            );
+                        if !is_empty_or_container {
+                            out.push_str(&line[..prefix_len + colon_rel + 1]);
+                            out.push_str(" \"***REDACTED***\"");
+                            out.push_str(ending);
+                            handled_standalone = true;
+                        }
+                    }
                 }
             }
         }
 
-        out.push_str(chunk);
+        if handled_standalone {
+            continue;
+        }
+
+        // 2) Inline YAML flow maps (`{ name: x, password: sec }`) or log-prefixed YAML lines
+        //    (`2026-12-22 12:00:00 [INFO] password: sec`)
+        out.push_str(&mask_inline_yaml_pairs(line));
+        out.push_str(ending);
     }
     out
 }
 
-fn mask_bearer_tokens(text: &str) -> String {
-    if !contains_ascii_case_insensitive(text, "bearer ") {
+fn mask_inline_yaml_pairs(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut emitted = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b':' {
+            i += 1;
+            continue;
+        }
+        // Must be followed by horizontal whitespace (avoids `scheme://` and timestamps `12:34:56`)
+        if i + 1 >= bytes.len() || !matches!(bytes[i + 1], b' ' | b'\t') {
+            i += 1;
+            continue;
+        }
+        // Skip JSON quoted keys (`"key":`) already handled by `mask_json_fields`
+        if i > 0 && bytes[i - 1] == b'"' {
+            i += 1;
+            continue;
+        }
+        let mut key_start = i;
+        while key_start > 0 {
+            let b = bytes[key_start - 1];
+            if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
+                key_start -= 1;
+            } else {
+                break;
+            }
+        }
+        if key_start == i {
+            i += 1;
+            continue;
+        }
+        // Require clean boundary before key (start, whitespace, `{`, `,`, `[`, `(`, `'`, `"`)
+        if key_start > 0
+            && !matches!(
+                bytes[key_start - 1],
+                b' ' | b'\t' | b'{' | b',' | b'[' | b'(' | b'\'' | b'"'
+            )
+        {
+            i += 1;
+            continue;
+        }
+
+        let raw_key = &line[key_start..i];
+        if !is_sensitive_key_name(raw_key) {
+            i += 1;
+            continue;
+        }
+
+        let mut val_start = i + 1;
+        while val_start < bytes.len() && matches!(bytes[val_start], b' ' | b'\t') {
+            val_start += 1;
+        }
+        if val_start >= bytes.len() {
+            i += 1;
+            continue;
+        }
+        // Skip container / already-redacted values
+        if matches!(bytes[val_start], b'{' | b'[' | b'|' | b'>' | b'#') {
+            i = val_start + 1;
+            continue;
+        }
+        if line[val_start..].starts_with("\"***REDACTED***\"")
+            || line[val_start..].starts_with("***REDACTED***")
+        {
+            i = val_start + 14;
+            continue;
+        }
+
+        let val_end = if matches!(bytes[val_start], b'"' | b'\'') {
+            let q = bytes[val_start];
+            let mut j = val_start + 1;
+            while j < bytes.len() {
+                if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                    j += 2;
+                    continue;
+                }
+                if bytes[j] == q {
+                    j += 1;
+                    break;
+                }
+                j += 1;
+            }
+            j
+        } else {
+            let tail = &line[val_start..];
+            let rel = tail
+                .find([',', '}', ']', '#', '"', '\'', ')'])
+                .unwrap_or(tail.len());
+            val_start + tail[..rel].trim_end().len()
+        };
+
+        let raw_val = line[val_start..val_end].trim();
+        if raw_val.is_empty() || matches!(raw_val, "null" | "~" | "\"\"" | "''") {
+            i = val_end;
+            continue;
+        }
+
+        out.push_str(&line[emitted..val_start]);
+        out.push_str("\"***REDACTED***\"");
+        emitted = val_end;
+        i = val_end;
+    }
+    out.push_str(&line[emitted..]);
+    out
+}
+
+fn mask_auth_tokens(text: &str) -> String {
+    let mut out = mask_scheme_token(text, "bearer", false);
+    out = mask_scheme_token(&out, "basic", true);
+    out
+}
+
+fn mask_scheme_token(text: &str, scheme_lower: &str, require_base64_shape: bool) -> String {
+    if !contains_ascii_case_insensitive(text, scheme_lower) {
         return text.to_string();
     }
     let lower = text.to_ascii_lowercase();
+    let bytes = text.as_bytes();
     let mut result = String::with_capacity(text.len());
     let mut cursor = 0;
-    while let Some(rel) = lower[cursor..].find("bearer ") {
+    let slen = scheme_lower.len();
+
+    while let Some(rel) = lower[cursor..].find(scheme_lower) {
         let idx = cursor + rel;
-        let token_start = idx + "bearer ".len();
-        result.push_str(&text[cursor..token_start]);
-        let tail = &text[token_start..];
-        let token_end = tail
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '}' | ')'))
-            .unwrap_or(tail.len());
-        if token_end > 0 {
-            result.push_str("***REDACTED***");
+        let before_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        let after_scheme = idx + slen;
+        if !before_ok || after_scheme >= bytes.len() || !matches!(bytes[after_scheme], b' ' | b'\t')
+        {
+            let next = after_scheme.min(text.len());
+            result.push_str(&text[cursor..next]);
+            cursor = next;
+            continue;
         }
-        cursor = token_start + token_end;
+        let mut token_start = after_scheme;
+        while token_start < bytes.len() && matches!(bytes[token_start], b' ' | b'\t') {
+            token_start += 1;
+        }
+        let tail = &text[token_start..];
+        let token_end_rel = tail
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '}' | ')' | ';'))
+            .unwrap_or(tail.len());
+        let token = &tail[..token_end_rel];
+
+        let should_redact = if token.is_empty() || token == "***REDACTED***" {
+            false
+        } else if require_base64_shape {
+            let is_b64_chars = token.len() >= 8
+                && token.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_')
+                });
+            let has_cred_shape = token.contains('=')
+                || token.bytes().any(|b| b.is_ascii_digit())
+                || (token.bytes().any(|b| b.is_ascii_uppercase())
+                    && token.bytes().any(|b| b.is_ascii_lowercase()));
+            let preceded_by_auth =
+                idx >= 14 && lower[idx.saturating_sub(32)..idx].contains("authorization");
+            is_b64_chars && (has_cred_shape || preceded_by_auth)
+        } else {
+            true
+        };
+
+        if should_redact {
+            result.push_str(&text[cursor..token_start]);
+            result.push_str("***REDACTED***");
+            cursor = token_start + token_end_rel;
+        } else {
+            let next = token_start + token_end_rel;
+            result.push_str(&text[cursor..next]);
+            cursor = next;
+        }
     }
     result.push_str(&text[cursor..]);
     result

@@ -140,43 +140,110 @@ pub fn lowercase_keys(params: &BTreeMap<String, String>) -> BTreeMap<String, Str
 }
 
 /// Recursively expands nested proxy-group references into deduplicated node IDs while
-/// guarding against cycles and skipping built-in outbound tags (e.g. `DIRECT`, `REJECT`).
+/// guarding against cycles, diamond-DAG exponential blowup (via memoization + depth/size caps),
+/// and skipping built-in outbound tags (e.g. `DIRECT`, `REJECT`).
 pub(crate) fn collect_group_node_ids(
     group_name: &str,
     members_by_group: &std::collections::HashMap<&str, &[String]>,
-    name_to_id: &std::collections::HashMap<&str, &str>,
+    name_to_ids: &std::collections::HashMap<&str, Vec<&str>>,
     ignored_tags: &[&str],
-    visiting: &mut std::collections::HashSet<String>,
-    out: &mut Vec<String>,
-    seen_ids: &mut std::collections::HashSet<String>,
-) {
-    if !visiting.insert(group_name.to_string()) {
-        return;
-    }
-    if let Some(members) = members_by_group.get(group_name) {
-        for member in *members {
-            let upper = member.trim().to_ascii_uppercase();
-            if ignored_tags.iter().any(|tag| *tag == upper) {
-                continue;
-            }
-            if let Some(&id) = name_to_id.get(member.as_str()) {
-                if seen_ids.insert(id.to_string()) {
-                    out.push(id.to_string());
+    memo: &mut std::collections::HashMap<String, Vec<String>>,
+) -> Vec<String> {
+    const MAX_DEPTH: usize = 32;
+    const MAX_EXPANDED_IDS: usize = 10_000;
+
+    #[allow(clippy::too_many_arguments)]
+    fn expand(
+        group_name: &str,
+        depth: usize,
+        members_by_group: &std::collections::HashMap<&str, &[String]>,
+        name_to_ids: &std::collections::HashMap<&str, Vec<&str>>,
+        ignored_tags: &[&str],
+        visiting: &mut std::collections::HashSet<String>,
+        memo: &mut std::collections::HashMap<String, Vec<String>>,
+    ) -> (Vec<String>, bool) {
+        let trimmed_group = group_name.trim();
+        if let Some(cached) = memo.get(trimmed_group) {
+            return (cached.clone(), false);
+        }
+        if depth >= MAX_DEPTH || !visiting.insert(trimmed_group.to_string()) {
+            return (Vec::new(), true);
+        }
+
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut incomplete = false;
+        let members_opt = members_by_group
+            .get(trimmed_group)
+            .or_else(|| members_by_group.get(group_name));
+        if let Some(members) = members_opt {
+            for member in *members {
+                if out.len() >= MAX_EXPANDED_IDS {
+                    incomplete = true;
+                    break;
                 }
-            } else if members_by_group.contains_key(member.as_str()) {
-                collect_group_node_ids(
-                    member,
-                    members_by_group,
-                    name_to_id,
-                    ignored_tags,
-                    visiting,
-                    out,
-                    seen_ids,
-                );
+                let trimmed = member.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let upper = trimmed.to_ascii_uppercase();
+                if ignored_tags.iter().any(|tag| *tag == upper) {
+                    continue;
+                }
+                if let Some(ids) = name_to_ids.get(trimmed) {
+                    for &id in ids {
+                        if out.len() >= MAX_EXPANDED_IDS {
+                            incomplete = true;
+                            break;
+                        }
+                        if seen.insert(id.to_string()) {
+                            out.push(id.to_string());
+                        }
+                    }
+                } else if members_by_group.contains_key(trimmed) {
+                    let (sub_ids, sub_incomplete) = expand(
+                        trimmed,
+                        depth + 1,
+                        members_by_group,
+                        name_to_ids,
+                        ignored_tags,
+                        visiting,
+                        memo,
+                    );
+                    if sub_incomplete {
+                        incomplete = true;
+                    }
+                    for id in sub_ids {
+                        if out.len() >= MAX_EXPANDED_IDS {
+                            incomplete = true;
+                            break;
+                        }
+                        if seen.insert(id.clone()) {
+                            out.push(id);
+                        }
+                    }
+                }
             }
         }
+        visiting.remove(trimmed_group);
+        // Cache every complete, cycle-free subtree immediately so diamond DAGs run in O(V+E)
+        if !incomplete {
+            memo.insert(trimmed_group.to_string(), out.clone());
+        }
+        (out, incomplete)
     }
-    visiting.remove(group_name);
+
+    let mut visiting = std::collections::HashSet::new();
+    expand(
+        group_name,
+        0,
+        members_by_group,
+        name_to_ids,
+        ignored_tags,
+        &mut visiting,
+        memo,
+    )
+    .0
 }
 
 /// Percent-decodes a URI component, falling back to the raw text on invalid UTF-8
@@ -226,15 +293,20 @@ pub fn parse_raw_query_map(query: &str) -> BTreeMap<String, String> {
     map
 }
 
-/// Encodes non-empty query key-value pairs into a query string (`k1=v1&k2=v2`)
+/// Encodes non-empty query key-value pairs using RFC 3986 percent-encoding (`%20` for spaces)
+/// so `+` and whitespace round-trip symmetrically with `parse_raw_query_map`.
 pub fn encode_query_pairs(pairs: &[(&str, String)]) -> String {
-    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    let mut parts = Vec::with_capacity(pairs.len());
     for (k, v) in pairs {
         if !v.is_empty() {
-            serializer.append_pair(k, v);
+            parts.push(format!(
+                "{}={}",
+                urlencoding::encode(k),
+                urlencoding::encode(v)
+            ));
         }
     }
-    serializer.finish()
+    parts.join("&")
 }
 
 /// Decodes URL fragment (`#remarks`) or falls back to `server:port`
@@ -764,5 +836,60 @@ pub fn append_multiplex_params(
     }
     if let Some(v) = mux.brutal_down_mbps {
         pairs.push(("brutalDown", v.to_string()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_collect_group_node_ids_diamond_dag_and_multi_id_trim() {
+        // 24-layer diamond DAG would take 2^24 > 16M visits without memoization (M-17).
+        let mut owned_members: Vec<(String, Vec<String>)> = Vec::new();
+        for i in 0..24 {
+            let child = format!("G{}", i + 1);
+            owned_members.push((format!("G{i}"), vec![child.clone(), child]));
+        }
+        owned_members.push((
+            "G24".to_string(),
+            vec![" Leaf ".to_string(), "DIRECT".to_string()],
+        ));
+        let members: std::collections::HashMap<&str, &[String]> = owned_members
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_slice()))
+            .collect();
+
+        let mut name_to_ids: std::collections::HashMap<&str, Vec<&str>> =
+            std::collections::HashMap::new();
+        name_to_ids.insert("Leaf", vec!["id-1", "id-2"]);
+        let ignored = ["DIRECT"];
+        let mut memo = std::collections::HashMap::new();
+
+        let started = std::time::Instant::now();
+        let ids = collect_group_node_ids("G0", &members, &name_to_ids, &ignored, &mut memo);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "memoized 24-layer diamond DAG must finish in milliseconds, took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(ids, vec!["id-1".to_string(), "id-2".to_string()]);
+    }
+
+    #[test]
+    fn test_encode_and_parse_query_pairs_rfc3986_plus_space_roundtrip() {
+        let encoded = encode_query_pairs(&[
+            ("sni", "a+b c.example.com".to_string()),
+            ("pbk", "abc+def/ghi=".to_string()),
+        ]);
+        assert!(encoded.contains("%20"), "spaces must use %20, not '+'");
+        assert!(!encoded.contains('+'), "'+' must be percent-encoded");
+
+        let parsed = parse_raw_query_map(&encoded);
+        assert_eq!(
+            parsed.get("sni").map(String::as_str),
+            Some("a+b c.example.com")
+        );
+        assert_eq!(parsed.get("pbk").map(String::as_str), Some("abc+def/ghi="));
     }
 }

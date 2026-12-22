@@ -845,6 +845,10 @@ mod win_job {
             }
         }
 
+        pub fn remove_pid(&self, _pid: u32) {
+            // Win32 JobObjects automatically disassociate exited processes.
+        }
+
         pub fn terminate(&self) {
             unsafe {
                 let _ = TerminateJobObject(self.handle, 1);
@@ -892,7 +896,16 @@ mod unix_job {
             Ok(())
         }
 
+        /// Removes an already-reaped PID so `terminate()` never signals a recycled PID.
+        pub fn remove_pid(&self, pid: u32) {
+            self.pids.lock().retain(|&p| p != pid);
+        }
+
         pub fn terminate(&self) {
+            self.terminate_impl(false);
+        }
+
+        fn terminate_impl(&self, non_blocking: bool) {
             if self.terminated.swap(true, Ordering::SeqCst) {
                 return;
             }
@@ -912,11 +925,25 @@ mod unix_job {
                 }
             }
             if !alive.is_empty() {
-                std::thread::sleep(std::time::Duration::from_millis(60));
-                for raw in alive {
-                    unsafe {
-                        let _ = libc::kill(-raw, libc::SIGKILL);
-                        let _ = libc::kill(raw, libc::SIGKILL);
+                if non_blocking {
+                    let _ = std::thread::Builder::new()
+                        .name("novaproxy-job-reap".to_string())
+                        .spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(60));
+                            for raw in alive {
+                                unsafe {
+                                    let _ = libc::kill(-raw, libc::SIGKILL);
+                                    let _ = libc::kill(raw, libc::SIGKILL);
+                                }
+                            }
+                        });
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    for raw in alive {
+                        unsafe {
+                            let _ = libc::kill(-raw, libc::SIGKILL);
+                            let _ = libc::kill(raw, libc::SIGKILL);
+                        }
                     }
                 }
             }
@@ -925,7 +952,7 @@ mod unix_job {
 
     impl Drop for JobObject {
         fn drop(&mut self) {
-            self.terminate();
+            self.terminate_impl(true);
         }
     }
 }
@@ -945,6 +972,8 @@ impl JobObject {
     pub fn assign_pid(&self, _pid: u32) -> Result<(), ProcessError> {
         Ok(())
     }
+
+    pub fn remove_pid(&self, _pid: u32) {}
 
     pub fn terminate(&self) {}
 }

@@ -203,9 +203,15 @@ jobs:
             sleep 20
           done
       - name: Verify Split-ABI Debug APK Isolation & 16 KB ELF Alignment
+        shell: bash
         run: |
+          set -euo pipefail
           AAPT2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
           READELF="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          if [ ! -x "$AAPT2" ] || [ ! -x "$READELF" ]; then
+            echo "::error::Missing Android verification tools (AAPT2=$AAPT2, READELF=$READELF)"
+            exit 1
+          fi
           arm64_apk=$(find src-tauri/gen/android/app/build/outputs/apk/arm64/debug -name "*.apk" | head -n1)
           if [ -z "$arm64_apk" ]; then
             echo "arm64 debug APK not found!" >&2
@@ -221,12 +227,33 @@ jobs:
             echo "Expected strictly 1 ABI (arm64-v8a) in ${arm64_apk}, got: ${native_line}" >&2
             exit 1
           fi
+          zip_entries=$(unzip -Z1 "$arm64_apk")
+          for req_lib in libnovaproxy_lib.so libsingbox.so libhev-socks5-tunnel.so; do
+            if ! printf '%s\n' "$zip_entries" | grep -qx "lib/arm64-v8a/${req_lib}"; then
+              echo "::error::Missing required native library lib/arm64-v8a/${req_lib} in ${arm64_apk}"
+              exit 1
+            fi
+          done
           tmp_dir=$(mktemp -d)
           unzip -q "$arm64_apk" "lib/arm64-v8a/*.so" -d "$tmp_dir"
+          so_count=0
           while IFS= read -r -d '' so_file; do
-            aligns=$("$READELF" -W -l "$so_file" | awk '$1 == "LOAD" {print $NF}')
+            so_count=$((so_count + 1))
+            readelf_out=$("$READELF" -W -l "$so_file")
+            aligns=$(printf '%s\n' "$readelf_out" | awk '$1 == "LOAD" {print $NF}')
+            if [ -z "$aligns" ]; then
+              echo "::error::No PT_LOAD segments found in ${so_file}"
+              rm -rf "$tmp_dir"
+              exit 1
+            fi
             for a in $aligns; do
-              if [ $(( $((a)) % 16384 )) -ne 0 ]; then
+              if [[ ! "$a" =~ ^0x[0-9a-fA-F]+$ ]]; then
+                echo "::error::Malformed PT_LOAD alignment '${a}' in ${so_file}"
+                rm -rf "$tmp_dir"
+                exit 1
+              fi
+              dec=$((a))
+              if [ "$dec" -lt 16384 ] || [ $((dec % 16384)) -ne 0 ]; then
                 echo "::error::16 KB ELF alignment violation in ${so_file}: LOAD align=${a}"
                 rm -rf "$tmp_dir"
                 exit 1
@@ -234,4 +261,8 @@ jobs:
             done
           done < <(find "$tmp_dir" -type f -name "*.so" -print0)
           rm -rf "$tmp_dir"
+          if [ "$so_count" -lt 3 ]; then
+            echo "::error::Expected at least 3 arm64-v8a .so files, got ${so_count}"
+            exit 1
+          fi
           ls -lh src-tauri/gen/android/app/build/outputs/apk/*/debug/*.apk

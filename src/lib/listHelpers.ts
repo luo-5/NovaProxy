@@ -40,7 +40,8 @@ export function computeVirtualGridWindow(params: {
 
   const totalRows = Math.ceil(totalItems / columns);
   const safeViewport = Math.max(rowHeight, params.viewportHeight);
-  const safeScrollTop = Math.max(0, params.scrollTop);
+  const maxScrollTop = Math.max(0, totalRows * rowHeight - safeViewport);
+  const safeScrollTop = Math.min(Math.max(0, params.scrollTop), maxScrollTop);
 
   const firstVisibleRow = Math.floor(safeScrollTop / rowHeight);
   const visibleRowCount = Math.ceil(safeViewport / rowHeight);

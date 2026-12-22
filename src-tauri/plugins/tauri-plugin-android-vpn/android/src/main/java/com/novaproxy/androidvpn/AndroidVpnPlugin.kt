@@ -87,9 +87,11 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
 
     override fun load(webView: WebView) {
         super.load(webView)
-        // C-04: Propagate OS VPN revocation or unexpected tunnel exit back to frontend/Rust
+        // C-04 / M-36: Propagate OS VPN revocation via WeakReference so companion static
+        // callback never pins a destroyed Activity/WebView across lifecycle transitions.
+        val selfRef = java.lang.ref.WeakReference(this)
         NovaProxyVpnService.onVpnStateLost = { reason ->
-            trigger("vpn-revoked", JSObject().put("reason", reason))
+            selfRef.get()?.trigger("vpn-revoked", JSObject().put("reason", reason))
         }
         // C-05: Capture cold-start deep-link intent so frontend drains it once via takePendingDeepLinks
         // without double-firing alongside the warm `deep-link` event listener (NP-P1-06).
@@ -467,19 +469,40 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
 
+        val settled = java.util.concurrent.atomic.AtomicBoolean(false)
         Thread({
             try {
-                if (activity.isFinishing || activity.isDestroyed) return@Thread
-                val decoded = decodeQrFromUri(imageUri)
-                if (activity.isFinishing || activity.isDestroyed) return@Thread
-                if (decoded.isNullOrEmpty()) {
-                    invoke.reject("No valid QR code found in image")
-                } else {
-                    invoke.resolve(JSObject().put("content", decoded).put("cancelled", false))
+                if (activity.isFinishing || activity.isDestroyed) {
+                    if (settled.compareAndSet(false, true)) {
+                        invoke.reject("Activity closed before QR decoding started")
+                    }
+                    return@Thread
                 }
-            } catch (ex: Exception) {
-                if (!activity.isFinishing && !activity.isDestroyed) {
-                    invoke.reject("Failed to decode QR image: ${ex.message}")
+                val decoded = decodeQrFromUri(imageUri)
+                if (activity.isFinishing || activity.isDestroyed) {
+                    if (settled.compareAndSet(false, true)) {
+                        invoke.reject("Activity closed before QR decoding completed")
+                    }
+                    return@Thread
+                }
+                if (settled.compareAndSet(false, true)) {
+                    if (decoded.isNullOrEmpty()) {
+                        invoke.reject("No valid QR code found in image")
+                    } else {
+                        invoke.resolve(JSObject().put("content", decoded).put("cancelled", false))
+                    }
+                }
+            } catch (oom: OutOfMemoryError) {
+                if (settled.compareAndSet(false, true)) {
+                    invoke.reject("Image too large to decode QR code (out of memory)")
+                }
+            } catch (ex: Throwable) {
+                if (settled.compareAndSet(false, true)) {
+                    invoke.reject("Failed to decode QR image: ${ex.message ?: ex.javaClass.simpleName}")
+                }
+            } finally {
+                if (settled.compareAndSet(false, true)) {
+                    invoke.reject("QR image decoding terminated unexpectedly")
                 }
             }
         }, "novaproxy-qr-decode").start()
@@ -513,9 +536,12 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             throw IllegalArgumentException("Unreadable or unsupported image format")
         }
 
-        var sampleSize = 1
         val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
-        while (maxDim / sampleSize > 1600) {
+        val minDim = minOf(boundsOpts.outWidth, boundsOpts.outHeight).coerceAtLeast(1)
+        // Relax long-edge cap for tall phone screenshots so embedded QR codes stay crisp
+        val targetMaxDim = if (maxDim.toFloat() / minDim.toFloat() > 2.2f) 2400 else 1600
+        var sampleSize = 1
+        while (maxDim / sampleSize > targetMaxDim) {
             sampleSize *= 2
         }
 
@@ -523,8 +549,21 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+        val rawBitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
             ?: throw IllegalArgumentException("Failed to decode selected image")
+
+        // M-35: Composite onto opaque white background when alpha is present so black QR modules
+        // on transparent PNG backgrounds do not collapse into solid black in RGBLuminanceSource.
+        val bitmap: Bitmap = if (rawBitmap.hasAlpha()) {
+            val flattened = Bitmap.createBitmap(rawBitmap.width, rawBitmap.height, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(flattened)
+            canvas.drawColor(android.graphics.Color.WHITE)
+            canvas.drawBitmap(rawBitmap, 0f, 0f, null)
+            rawBitmap.recycle()
+            flattened
+        } else {
+            rawBitmap
+        }
 
         try {
             val w = bitmap.width
@@ -533,7 +572,10 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
             val source = RGBLuminanceSource(w, h, pixels)
 
-            val hints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
+            val autoHints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
+                put(DecodeHintType.TRY_HARDER, true)
+            }
+            val utf8Hints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
                 put(DecodeHintType.TRY_HARDER, true)
                 put(DecodeHintType.CHARACTER_SET, "UTF-8")
             }
@@ -542,17 +584,20 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             val attempts = listOf(
                 BinaryBitmap(HybridBinarizer(source)),
                 BinaryBitmap(GlobalHistogramBinarizer(source)),
-                BinaryBitmap(HybridBinarizer(source.invert()))
+                BinaryBitmap(HybridBinarizer(source.invert())),
+                BinaryBitmap(GlobalHistogramBinarizer(source.invert()))
             )
-            for (binaryBitmap in attempts) {
-                try {
-                    val res = reader.decode(binaryBitmap, hints)
-                    val text = res.text?.trim()
-                    if (!text.isNullOrEmpty()) {
-                        return text
+            for (hints in listOf(autoHints, utf8Hints)) {
+                for (binaryBitmap in attempts) {
+                    try {
+                        val res = reader.decode(binaryBitmap, hints)
+                        val text = res.text?.trim()
+                        if (!text.isNullOrEmpty()) {
+                            return text
+                        }
+                    } catch (_: Exception) {
+                        reader.reset()
                     }
-                } catch (_: Exception) {
-                    reader.reset()
                 }
             }
             return null

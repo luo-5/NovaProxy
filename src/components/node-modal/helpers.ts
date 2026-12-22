@@ -8,11 +8,47 @@ import type {
 import { TLS_FORCED_PROTOCOLS, TLS_UNSUPPORTED_PROTOCOLS } from "./constants";
 import type { NodeFormState } from "./types";
 
-export function optInt(val: string): number | null {
+export function optInt(val: string, min = 0, max = 2147483647): number | null {
   const trimmed = val.trim();
-  if (!trimmed) return null;
+  if (!trimmed || !/^\d+$/.test(trimmed)) return null;
   const n = Number(trimmed);
-  return Number.isFinite(n) ? Math.trunc(n) : null;
+  if (!Number.isSafeInteger(n) || n < min || n > max) return null;
+  return n;
+}
+
+function splitShellArgs(raw: string): string[] {
+  const args: string[] = [];
+  let cur = "";
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < raw.length) {
+        cur += raw[++i];
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur.length > 0) {
+        args.push(cur);
+        cur = "";
+      }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.length > 0) args.push(cur);
+  return args;
+}
+
+function joinShellArgs(args: string[]): string {
+  return args
+    .map((a) => (/\s|["']/.test(a) ? `"${a.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : a))
+    .join(" ");
 }
 
 export function createDefaultFormState(): NodeFormState {
@@ -155,12 +191,12 @@ export function hydrateFormFromNode(editNode: ProxyNode): NodeFormState {
       break;
     case "hysteria2":
       form.password = s.password;
-      form.upMbps = s.up_mbps !== null ? String(s.up_mbps) : "";
-      form.downMbps = s.down_mbps !== null ? String(s.down_mbps) : "";
+      form.upMbps = s.up_mbps != null ? String(s.up_mbps) : "";
+      form.downMbps = s.down_mbps != null ? String(s.down_mbps) : "";
       form.hyObfs = s.obfs_type ?? "";
       form.hyObfsPassword = s.obfs_password ?? "";
       form.hyPorts = s.ports ?? "";
-      form.hyHopInterval = s.hop_interval !== null ? String(s.hop_interval) : "";
+      form.hyHopInterval = s.hop_interval != null ? String(s.hop_interval) : "";
       form.hy2DisableMtuDiscovery = Boolean(s.disable_mtu_discovery);
       break;
     case "tuic":
@@ -175,29 +211,29 @@ export function hydrateFormFromNode(editNode: ProxyNode): NodeFormState {
       form.wgPublicKey = s.public_key;
       form.wgPresharedKey = s.preshared_key ?? "";
       form.wgLocalAddress = s.local_address.join(", ");
-      form.wgMtu = s.mtu !== null ? String(s.mtu) : "1420";
+      form.wgMtu = s.mtu != null ? String(s.mtu) : "1420";
       break;
     case "amneziawg":
       form.password = s.private_key;
       form.wgPublicKey = s.public_key;
       form.wgPresharedKey = s.preshared_key ?? "";
       form.wgLocalAddress = s.local_address.join(", ");
-      form.wgMtu = s.mtu !== null ? String(s.mtu) : "1420";
-      form.awgJc = s.jc !== null ? String(s.jc) : "";
-      form.awgJmin = s.jmin !== null ? String(s.jmin) : "";
-      form.awgJmax = s.jmax !== null ? String(s.jmax) : "";
-      form.awgS1 = s.s1 !== null ? String(s.s1) : "";
-      form.awgS2 = s.s2 !== null ? String(s.s2) : "";
-      form.awgH1 = s.h1 !== null ? String(s.h1) : "";
-      form.awgH2 = s.h2 !== null ? String(s.h2) : "";
-      form.awgH3 = s.h3 !== null ? String(s.h3) : "";
-      form.awgH4 = s.h4 !== null ? String(s.h4) : "";
+      form.wgMtu = s.mtu != null ? String(s.mtu) : "1420";
+      form.awgJc = s.jc != null ? String(s.jc) : "";
+      form.awgJmin = s.jmin != null ? String(s.jmin) : "";
+      form.awgJmax = s.jmax != null ? String(s.jmax) : "";
+      form.awgS1 = s.s1 != null ? String(s.s1) : "";
+      form.awgS2 = s.s2 != null ? String(s.s2) : "";
+      form.awgH1 = s.h1 != null ? String(s.h1) : "";
+      form.awgH2 = s.h2 != null ? String(s.h2) : "";
+      form.awgH3 = s.h3 != null ? String(s.h3) : "";
+      form.awgH4 = s.h4 != null ? String(s.h4) : "";
       break;
     case "anytls":
       form.password = s.password;
       form.anytlsCheckInterval = s.idle_session_check_interval ?? "";
       form.anytlsTimeout = s.idle_session_timeout ?? "";
-      form.anytlsMinIdle = s.min_idle_session !== null ? String(s.min_idle_session) : "";
+      form.anytlsMinIdle = s.min_idle_session != null ? String(s.min_idle_session) : "";
       break;
     case "shadowtls":
       form.shadowtlsVersion = String(s.version);
@@ -248,7 +284,7 @@ export function hydrateFormFromNode(editNode: ProxyNode): NodeFormState {
       form.password = s.private_key;
       form.wgPublicKey = s.public_key;
       form.wgLocalAddress = s.local_address.join(", ");
-      form.wgMtu = s.mtu !== null ? String(s.mtu) : "1280";
+      form.wgMtu = s.mtu != null ? String(s.mtu) : "1280";
       form.masqueCongestion = s.congestion_control ?? "";
       break;
     case "tailscale":
@@ -260,13 +296,13 @@ export function hydrateFormFromNode(editNode: ProxyNode): NodeFormState {
       break;
     case "tor":
       form.torExecPath = s.executable_path ?? "";
-      form.torExtraArgs = s.extra_args.join(" ");
+      form.torExtraArgs = joinShellArgs(s.extra_args);
       break;
     case "sudoku":
       form.password = s.key;
       form.sudokuAead = s.aead_method ?? "chacha20-poly1305";
-      form.sudokuPadMin = s.padding_min !== null ? String(s.padding_min) : "";
-      form.sudokuPadMax = s.padding_max !== null ? String(s.padding_max) : "";
+      form.sudokuPadMin = s.padding_min != null ? String(s.padding_min) : "";
+      form.sudokuPadMax = s.padding_max != null ? String(s.padding_max) : "";
       form.sudokuTableType = s.table_type ?? "";
       break;
   }
@@ -646,10 +682,7 @@ export function buildProtocolSettingsFromForm(
         settings: {
           kind: "tor",
           executable_path: form.torExecPath.trim() || null,
-          extra_args: form.torExtraArgs
-            .split(/\s+/)
-            .map((a) => a.trim())
-            .filter(Boolean),
+          extra_args: splitShellArgs(form.torExtraArgs),
           torrc: {},
         },
       };
@@ -661,11 +694,13 @@ export function buildProtocolSettingsFromForm(
           kind: "sudoku",
           key: secret,
           aead_method: form.sudokuAead.trim() || null,
-          padding_min: optInt(form.sudokuPadMin),
-          padding_max: optInt(form.sudokuPadMax),
+          padding_min: optInt(form.sudokuPadMin, 0, 255),
+          padding_max: optInt(form.sudokuPadMax, 0, 255),
           table_type: form.sudokuTableType.trim() || null,
         },
       };
+    default:
+      return { ok: false, errorKey: "proxies.invalidServerPort" };
   }
 }
 
@@ -740,6 +775,8 @@ export function buildTransportFromForm(form: NodeFormState): TransportConfig | n
         key: null,
         header_type: null,
       };
+    default:
+      return null;
   }
 }
 
@@ -929,6 +966,16 @@ export function mergeEditedTransport(
     case "quic": {
       const p = prev as Extract<TransportConfig, { type: "quic" }>;
       return { ...p, ...next, security: p.security, key: p.key, header_type: p.header_type };
+    }
+    case "tcp": {
+      const p = prev as Extract<TransportConfig, { type: "tcp" }>;
+      return {
+        ...p,
+        ...next,
+        header_type: next.header_type ?? p.header_type,
+        http_host: next.http_host.length > 0 ? next.http_host : p.http_host,
+        http_path: next.http_path ?? p.http_path,
+      };
     }
     default:
       return next;

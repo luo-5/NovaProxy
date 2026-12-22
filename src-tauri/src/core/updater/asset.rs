@@ -52,7 +52,10 @@ pub(super) fn select_checksum_asset<'a>(
                 && !lower.contains(".deb")
                 && !lower.contains(".rpm")
                 && !lower.contains("amd64")
+                && !lower.contains("x86_64")
+                && !lower.contains("x86")
                 && !lower.contains("arm64")
+                && !lower.contains("aarch64")
                 && !lower.contains("386")
                 && !lower.contains("windows")
                 && !lower.contains("linux")
@@ -79,35 +82,52 @@ pub fn parse_github_asset_sha256_digest(raw: Option<&str>) -> Option<String> {
 /// Parses an official release checksum file (`.dgst` for Xray, `SHA256SUMS` / `checksums.txt` for sing-box/mihomo)
 /// and extracts the expected 64-char hex SHA-256 digest for `asset_name`.
 pub fn parse_release_checksum_for_asset(text: &str, asset_name: &str) -> Option<String> {
-    let target = asset_name.trim().to_ascii_lowercase();
+    let target = asset_name.trim().replace('\\', "/").to_ascii_lowercase();
+    let mut saw_filename_entry = false;
+    let mut dgst_candidate: Option<String> = None;
+
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        // Xray `.dgst` format: `SHA2-256= <64-hex>` or `SHA256= <64-hex>`
-        if let Some((lhs, rhs)) = trimmed.split_once('=') {
-            let key = lhs.trim().to_ascii_uppercase();
-            if key == "SHA2-256" || key == "SHA256" {
-                let candidate = rhs.trim();
-                if candidate.len() == 64 && candidate.chars().all(|c| c.is_ascii_hexdigit()) {
-                    return Some(candidate.to_ascii_uppercase());
+        // Standard sha256sum format: `<64-hex><spaces>[*]<filename (may contain spaces)>`
+        if trimmed.len() > 65 {
+            let (hash_part, rest) = trimmed.split_at(64);
+            if hash_part.chars().all(|c| c.is_ascii_hexdigit())
+                && rest.starts_with(|c: char| c.is_whitespace())
+            {
+                let raw_fname = rest.trim_start().trim_start_matches('*');
+                if !raw_fname.is_empty() {
+                    saw_filename_entry = true;
+                    let cleaned_fname = raw_fname.replace('\\', "/").to_ascii_lowercase();
+                    if cleaned_fname == target || cleaned_fname.ends_with(&format!("/{target}")) {
+                        return Some(hash_part.to_ascii_uppercase());
+                    }
+                    continue;
                 }
             }
         }
-        // Standard sha256sum format: `<64-hex>  <filename>`
-        let mut parts = trimmed.split_whitespace();
-        if let (Some(hash), Some(fname)) = (parts.next(), parts.next()) {
-            let cleaned_fname = fname.trim_start_matches('*').to_ascii_lowercase();
-            if hash.len() == 64
-                && hash.chars().all(|c| c.is_ascii_hexdigit())
-                && (cleaned_fname == target || cleaned_fname.ends_with(&format!("/{target}")))
-            {
-                return Some(hash.to_ascii_uppercase());
+        // Single-asset Xray `.dgst` format: `SHA2-256= <64-hex>` or `SHA256= <64-hex>`
+        if dgst_candidate.is_none() {
+            if let Some((lhs, rhs)) = trimmed.split_once('=') {
+                let key = lhs.trim().to_ascii_uppercase();
+                if key == "SHA2-256" || key == "SHA256" {
+                    let candidate = rhs.trim();
+                    if candidate.len() == 64 && candidate.chars().all(|c| c.is_ascii_hexdigit()) {
+                        dgst_candidate = Some(candidate.to_ascii_uppercase());
+                    }
+                }
             }
         }
     }
-    None
+
+    // Only accept unnamed `.dgst` lines when the file is NOT a multi-file checksum manifest
+    if !saw_filename_entry {
+        dgst_candidate
+    } else {
+        None
+    }
 }
 
 pub(super) fn github_repo_for_core(core: CoreType) -> &'static str {
@@ -394,8 +414,8 @@ pub(super) fn select_app_release_asset_for<'a>(
             }),
         ("android", android_arch) => {
             // Prefer the exact CPU-ABI split APK (~41 MB vs ~111 MB universal). Fall back only to
-            // the universal APK for compatibility with older releases, and never to an arbitrary
-            // `.apk` so a device can never download a foreign ABI (INSTALL_FAILED_NO_MATCHING_ABIS).
+            // the universal APK for supported ABIs (`aarch64`, `arm`, `x86_64`); fail closed (`None`)
+            // for unsupported ABIs like 32-bit `x86` whose native libs are excluded from universal.
             let abi_suffixes: &[&str] = match android_arch {
                 "aarch64" => &[
                     "-android-arm64-v8a.apk",
@@ -408,7 +428,7 @@ pub(super) fn select_app_release_asset_for<'a>(
                     "-android-arm.apk",
                 ],
                 "x86_64" => &["-android-x86_64.apk", "-android-amd64.apk"],
-                _ => &[],
+                _ => return None,
             };
             abi_suffixes
                 .iter()

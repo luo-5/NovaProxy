@@ -583,7 +583,7 @@ pub async fn install_core_update(
         .map_err(|e| e.to_string());
 
     if restart_needed {
-        let restarted = match plan_core_request_with_auto_download(
+        let restart_err: Option<String> = match plan_core_request_with_auto_download(
             &state,
             None,
             prev_status.requested_port,
@@ -596,14 +596,34 @@ pub async fn install_core_update(
             Ok(req) => match state.core_manager.start(req).await {
                 Ok(new_status) => {
                     sync_sysproxy_after_start(&state, &new_status);
-                    sync_android_vpn_after_start(&app, &state, &new_status).is_ok()
+                    if let Err(vpn_err) = sync_android_vpn_after_start(&app, &state, &new_status) {
+                        let _ = state.core_manager.stop().await;
+                        rollback_proxies_on_failure(&app, &state);
+                        Some(format!("Android VPN sync failed after restart: {vpn_err}"))
+                    } else {
+                        None
+                    }
                 }
-                Err(_) => false,
+                Err(start_err) => {
+                    rollback_proxies_on_failure(&app, &state);
+                    Some(format!("Failed to restart core after update: {start_err}"))
+                }
             },
-            Err(_) => false,
+            Err(plan_err) => {
+                rollback_proxies_on_failure(&app, &state);
+                Some(format!(
+                    "Failed to plan core restart after update: {plan_err}"
+                ))
+            }
         };
-        if !restarted {
-            rollback_proxies_on_failure(&app, &state);
+        if let Some(err) = restart_err {
+            return match install_res {
+                Ok(res) => Err(format!(
+                    "Core '{}' updated to {}, but failed to resume running state: {}",
+                    res.core, res.new_version, err
+                )),
+                Err(install_err) => Err(format!("{install_err} (and restart failed: {err})")),
+            };
         }
     }
 

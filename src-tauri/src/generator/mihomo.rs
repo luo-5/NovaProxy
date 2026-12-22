@@ -217,11 +217,25 @@ pub fn generate_mihomo_config_with_resolved_ips(
             let target_id = if valid_supported_ids.contains(trimmed) {
                 Some(trimmed.to_string())
             } else {
-                valid_supported_ids
+                // Deterministic slice-order lookup matching either deduplicated YAML name or raw node name
+                nodes
                     .iter()
-                    .find(|id| id_to_name.get(*id).map(String::as_str) == Some(trimmed))
-                    .cloned()
-            }?;
+                    .find(|cand| {
+                        valid_supported_ids.contains(&cand.id)
+                            && (id_to_name.get(&cand.id).map(String::as_str) == Some(trimmed)
+                                || cand.name.trim() == trimmed)
+                    })
+                    .map(|cand| cand.id.clone())
+            };
+            let Some(target_id) = target_id else {
+                tracing::warn!(
+                    target: "novaproxy::generator",
+                    node = %n.name,
+                    dialer = %trimmed,
+                    "Mihomo non-active node dialer_proxy target not found; omitting node or detour"
+                );
+                return None;
+            };
             (target_id != n.id).then_some((n.id.clone(), target_id))
         })
         .collect();
@@ -405,8 +419,9 @@ pub fn generate_mihomo_config_with_resolved_ips(
 
     // 5. Rules & Rule Providers
     let mut valid_rule_targets: HashSet<String> = valid_proxy_names.into_iter().collect();
-    for (_, g_name) in &resolved_groups {
+    for (grp, g_name) in &resolved_groups {
         valid_rule_targets.insert(g_name.clone());
+        valid_id_to_name.insert(grp.id.clone(), g_name.clone());
     }
     out.push_str(&generate_mihomo_rules_yaml_with_egress(
         routing,
@@ -517,7 +532,7 @@ fn compile_mihomo_proxy_yaml(
                     other => other,
                 };
                 if !mihomo_plugin.is_empty() {
-                    s.push_str(&format!("    plugin: {}\n", mihomo_plugin));
+                    s.push_str(&format!("    plugin: \"{}\"\n", escape_yaml(mihomo_plugin)));
                     if let Some(opts) = &ss.plugin_opts {
                         let parsed_opts = parse_ss_plugin_opts_map(mihomo_plugin, opts);
                         if !parsed_opts.is_empty() {
@@ -539,16 +554,19 @@ fn compile_mihomo_proxy_yaml(
             s.push_str("    type: ssr\n");
             s.push_str(&format!("    server: \"{}\"\n", escape_yaml(&node.server)));
             s.push_str(&format!("    port: {}\n", node.port));
-            s.push_str(&format!("    cipher: {}\n", ssr.method));
+            s.push_str(&format!("    cipher: \"{}\"\n", escape_yaml(&ssr.method)));
             s.push_str(&format!(
                 "    password: \"{}\"\n",
                 escape_yaml(&ssr.password)
             ));
-            s.push_str(&format!("    protocol: {}\n", ssr.protocol));
+            s.push_str(&format!(
+                "    protocol: \"{}\"\n",
+                escape_yaml(&ssr.protocol)
+            ));
             if let Some(pp) = &ssr.protocol_param {
                 s.push_str(&format!("    protocol-param: \"{}\"\n", escape_yaml(pp)));
             }
-            s.push_str(&format!("    obfs: {}\n", ssr.obfs));
+            s.push_str(&format!("    obfs: \"{}\"\n", escape_yaml(&ssr.obfs)));
             if let Some(op) = &ssr.obfs_param {
                 s.push_str(&format!("    obfs-param: \"{}\"\n", escape_yaml(op)));
             }
@@ -558,9 +576,9 @@ fn compile_mihomo_proxy_yaml(
             s.push_str("    type: vmess\n");
             s.push_str(&format!("    server: \"{}\"\n", escape_yaml(&node.server)));
             s.push_str(&format!("    port: {}\n", node.port));
-            s.push_str(&format!("    uuid: {}\n", vm.uuid));
+            s.push_str(&format!("    uuid: \"{}\"\n", escape_yaml(&vm.uuid)));
             s.push_str(&format!("    alterId: {}\n", vm.alter_id));
-            s.push_str(&format!("    cipher: {}\n", vm.security));
+            s.push_str(&format!("    cipher: \"{}\"\n", escape_yaml(&vm.security)));
             if let Some(pe) = &vm.packet_encoding {
                 let trimmed = pe.trim();
                 if !trimmed.is_empty() {
@@ -579,7 +597,7 @@ fn compile_mihomo_proxy_yaml(
             s.push_str("    type: vless\n");
             s.push_str(&format!("    server: \"{}\"\n", escape_yaml(&node.server)));
             s.push_str(&format!("    port: {}\n", node.port));
-            s.push_str(&format!("    uuid: {}\n", vl.uuid));
+            s.push_str(&format!("    uuid: \"{}\"\n", escape_yaml(&vl.uuid)));
             let is_vision = vl
                 .flow
                 .as_deref()
@@ -632,7 +650,7 @@ fn compile_mihomo_proxy_yaml(
             }
             if let Some(proto) = &hy.protocol {
                 if !proto.is_empty() {
-                    s.push_str(&format!("    protocol: {}\n", proto));
+                    s.push_str(&format!("    protocol: \"{}\"\n", escape_yaml(proto)));
                 }
             }
             s.push_str(&format!("    up: \"{} Mbps\"\n", hy.up_mbps));
@@ -685,7 +703,7 @@ fn compile_mihomo_proxy_yaml(
                 s.push_str(&format!("    down: \"{} Mbps\"\n", down));
             }
             if let (Some(ot), Some(op)) = (&hy2.obfs_type, &hy2.obfs_password) {
-                s.push_str(&format!("    obfs: {}\n", ot));
+                s.push_str(&format!("    obfs: \"{}\"\n", escape_yaml(ot)));
                 s.push_str(&format!("    obfs-password: \"{}\"\n", escape_yaml(op)));
             }
             if let Some(dmd) = hy2.disable_mtu_discovery {
@@ -697,16 +715,19 @@ fn compile_mihomo_proxy_yaml(
             s.push_str("    type: tuic\n");
             s.push_str(&format!("    server: \"{}\"\n", escape_yaml(&node.server)));
             s.push_str(&format!("    port: {}\n", node.port));
-            s.push_str(&format!("    uuid: {}\n", tuic.uuid));
+            s.push_str(&format!("    uuid: \"{}\"\n", escape_yaml(&tuic.uuid)));
             s.push_str(&format!(
                 "    password: \"{}\"\n",
                 escape_yaml(&tuic.password)
             ));
             if let Some(cc) = &tuic.congestion_control {
-                s.push_str(&format!("    congestion-controller: {}\n", cc));
+                s.push_str(&format!(
+                    "    congestion-controller: \"{}\"\n",
+                    escape_yaml(cc)
+                ));
             }
             if let Some(mode) = &tuic.udp_relay_mode {
-                s.push_str(&format!("    udp-relay-mode: {}\n", mode));
+                s.push_str(&format!("    udp-relay-mode: \"{}\"\n", escape_yaml(mode)));
             }
             if let Some(hb) = &tuic.heartbeat {
                 if let Some(ms) = parse_go_duration_to_ms(hb, true) {
@@ -822,7 +843,7 @@ fn compile_mihomo_proxy_yaml(
             if let Some(m) = &snell.obfs_mode {
                 if !m.trim().is_empty() {
                     s.push_str("    obfs-opts:\n");
-                    s.push_str(&format!("      mode: {}\n", m.trim()));
+                    s.push_str(&format!("      mode: \"{}\"\n", escape_yaml(m.trim())));
                     if let Some(h) = &snell.obfs_host {
                         if !h.trim().is_empty() {
                             s.push_str(&format!("      host: \"{}\"\n", escape_yaml(h.trim())));
@@ -835,7 +856,10 @@ fn compile_mihomo_proxy_yaml(
             s.push_str("    type: mieru\n");
             s.push_str(&format!("    server: \"{}\"\n", escape_yaml(&node.server)));
             s.push_str(&format!("    port: {}\n", node.port));
-            s.push_str(&format!("    transport: {}\n", mieru.transport));
+            s.push_str(&format!(
+                "    transport: \"{}\"\n",
+                escape_yaml(&mieru.transport)
+            ));
             if let Some(pr) = &mieru.port_range {
                 if !pr.is_empty() {
                     s.push_str(&format!("    port-range: \"{}\"\n", escape_yaml(pr)));
@@ -843,7 +867,7 @@ fn compile_mihomo_proxy_yaml(
             }
             if let Some(mux) = &mieru.multiplexing {
                 if !mux.is_empty() {
-                    s.push_str(&format!("    multiplexing: {}\n", mux));
+                    s.push_str(&format!("    multiplexing: \"{}\"\n", escape_yaml(mux)));
                 }
             }
             s.push_str(&format!(
@@ -980,13 +1004,16 @@ fn compile_mihomo_proxy_yaml(
             s.push_str("    type: ss\n");
             s.push_str(&format!("    server: \"{}\"\n", escape_yaml(&node.server)));
             s.push_str(&format!("    port: {}\n", node.port));
-            s.push_str(&format!("    cipher: {}\n", inner_method));
+            s.push_str(&format!("    cipher: \"{}\"\n", escape_yaml(inner_method)));
             s.push_str(&format!("    password: \"{}\"\n", escape_yaml(inner_pass)));
             s.push_str("    udp: true\n");
             s.push_str("    plugin: shadow-tls\n");
             if let Some(fp) = node.tls.as_ref().and_then(|t| t.fingerprint.as_deref()) {
                 if !fp.trim().is_empty() {
-                    s.push_str(&format!("    client-fingerprint: {}\n", fp.trim()));
+                    s.push_str(&format!(
+                        "    client-fingerprint: \"{}\"\n",
+                        escape_yaml(fp.trim())
+                    ));
                 }
             }
             s.push_str("    plugin-opts:\n");
@@ -1033,14 +1060,14 @@ fn compile_mihomo_proxy_yaml(
                 .find(|a| !a.contains(':'))
                 .and_then(|a| a.split('/').next())
                 .unwrap_or("172.16.0.2");
-            s.push_str(&format!("    ip: {}\n", ipv4));
+            s.push_str(&format!("    ip: \"{}\"\n", escape_yaml(ipv4)));
             if let Some(ipv6) = mq
                 .local_address
                 .iter()
                 .find(|a| a.contains(':'))
                 .and_then(|a| a.split('/').next())
             {
-                s.push_str(&format!("    ipv6: {}\n", ipv6));
+                s.push_str(&format!("    ipv6: \"{}\"\n", escape_yaml(ipv6)));
             }
             if let Some(mtu) = mq.mtu {
                 s.push_str(&format!("    mtu: {}\n", mtu));
@@ -1048,7 +1075,10 @@ fn compile_mihomo_proxy_yaml(
             s.push_str("    udp: true\n");
             if let Some(cc) = &mq.congestion_control {
                 if !cc.trim().is_empty() {
-                    s.push_str(&format!("    congestion-controller: {}\n", cc.trim()));
+                    s.push_str(&format!(
+                        "    congestion-controller: \"{}\"\n",
+                        escape_yaml(cc.trim())
+                    ));
                 }
             }
         }
@@ -1059,7 +1089,10 @@ fn compile_mihomo_proxy_yaml(
             s.push_str(&format!("    key: \"{}\"\n", escape_yaml(&sk.key)));
             if let Some(aead) = &sk.aead_method {
                 if !aead.trim().is_empty() {
-                    s.push_str(&format!("    aead-method: {}\n", aead.trim()));
+                    s.push_str(&format!(
+                        "    aead-method: \"{}\"\n",
+                        escape_yaml(aead.trim())
+                    ));
                 }
             }
             if let Some(pmin) = sk.padding_min {
@@ -1070,7 +1103,7 @@ fn compile_mihomo_proxy_yaml(
             }
             if let Some(tt) = &sk.table_type {
                 if !tt.trim().is_empty() {
-                    s.push_str(&format!("    table-type: {}\n", tt.trim()));
+                    s.push_str(&format!("    table-type: \"{}\"\n", escape_yaml(tt.trim())));
                 }
             }
         }
@@ -1143,7 +1176,10 @@ fn append_mihomo_tls_fields(
             None
         });
     if let Some(fp) = effective_fp {
-        s.push_str(&format!("    client-fingerprint: {}\n", fp));
+        s.push_str(&format!(
+            "    client-fingerprint: \"{}\"\n",
+            escape_yaml(fp)
+        ));
     }
     if let Some(RealityConfig {
         public_key,
@@ -1193,13 +1229,13 @@ fn append_mihomo_wireguard_base(
         .find(|a| !a.contains(':'))
         .and_then(|a| a.split('/').next())
         .unwrap_or("10.0.0.2");
-    s.push_str(&format!("    ip: {}\n", ipv4));
+    s.push_str(&format!("    ip: \"{}\"\n", escape_yaml(ipv4)));
     if let Some(ipv6) = local_address
         .iter()
         .find(|a| a.contains(':'))
         .and_then(|a| a.split('/').next())
     {
-        s.push_str(&format!("    ipv6: {}\n", ipv6));
+        s.push_str(&format!("    ipv6: \"{}\"\n", escape_yaml(ipv6)));
     }
     s.push_str(&format!(
         "    private-key: \"{}\"\n",
@@ -1243,7 +1279,7 @@ fn append_mihomo_smux_yaml(s: &mut String, multiplex: Option<&MultiplexConfig>) 
     };
     s.push_str("    smux:\n");
     s.push_str("      enabled: true\n");
-    s.push_str(&format!("      protocol: {}\n", proto));
+    s.push_str(&format!("      protocol: \"{}\"\n", escape_yaml(proto)));
     if let Some(mc) = mux.max_connections {
         if mc > 0 {
             s.push_str(&format!("      max-connections: {}\n", mc));

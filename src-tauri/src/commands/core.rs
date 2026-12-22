@@ -2,7 +2,7 @@ use crate::core::{CoreLifecycleState, CoreStartRequest, CoreStatusInfo};
 use crate::model::{AppSettings, CoreType, DnsSettings, ProxyNode};
 use crate::monitor::{
     close_clash_connection, fetch_clash_connections, fetch_clash_traffic,
-    test_nodes_batch_with_dns, test_single_node_latency_with_dns_and_mihomo_name, CoreLogEntry,
+    test_nodes_batch_with_dns, test_single_node_latency_with_context, CoreLogEntry,
     LatencyTestMode, DEFAULT_LATENCY_TEST_URL, DEFAULT_TCP_TIMEOUT_MS, DEFAULT_URL_TIMEOUT_MS,
 };
 use std::time::Duration;
@@ -11,7 +11,7 @@ use tauri_plugin_android_vpn::{AndroidVpnExt, AndroidVpnStatus};
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::update::{build_core_updater, resolve_updater_proxy_url};
-use super::AppState;
+use super::{run_blocking, AppState};
 
 pub(super) fn find_target_node<'a>(
     nodes: &'a [ProxyNode],
@@ -323,13 +323,13 @@ async fn ensure_required_cores_installed(
     state: &AppState,
     req: &CoreStartRequest,
 ) -> Result<(), String> {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let _ = (state, req);
         Ok(())
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let mut needed: Vec<CoreType> = Vec::with_capacity(2);
         if let Some(primary) = req.core_type {
@@ -395,7 +395,7 @@ pub(super) async fn plan_core_request_with_auto_download(
         &resolved_ips,
     ) {
         Ok(req) => Ok(req),
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         Err(crate::core::ManagerError::Capability(
             crate::core::CapabilityError::NoAvailableCore { supported, .. },
         )) if !supported.is_empty() => {
@@ -501,7 +501,6 @@ pub async fn core_restart(
     state: State<'_, AppState>,
     request: Option<CoreStartRequest>,
 ) -> Result<CoreStatusInfo, String> {
-    stop_android_vpn_if_active(&app);
     let mut req = request.unwrap_or_default();
     let auto_planned = req.config_json.is_none();
     if auto_planned {
@@ -516,6 +515,9 @@ pub async fn core_restart(
         .await?;
     }
     ensure_required_cores_installed(&state, &req).await?;
+    // Only stop the Android VPN once planning and required core availability have succeeded
+    // so a planning/download failure never leaves the device bypassing the active VPN.
+    stop_android_vpn_if_active(&app);
     let status = match state.core_manager.restart(req).await {
         Ok(s) => s,
         Err(e) => {
@@ -562,13 +564,21 @@ pub async fn test_node_latency(
     mode: Option<LatencyTestMode>,
     test_url: Option<String>,
 ) -> Result<Option<i64>, String> {
-    let node = state
-        .db
-        .get_node(&id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("Node not found: {id}"))?;
-    let settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
-    let dns_settings = state.db.get_dns_settings().ok();
+    let db_read = state.db.clone();
+    let id_for_read = id.clone();
+    let (node, all_nodes, settings, dns_settings) = run_blocking(move || {
+        let all_nodes = db_read.list_nodes().map_err(|e| e.to_string())?;
+        let node = all_nodes
+            .iter()
+            .find(|n| n.id == id_for_read)
+            .cloned()
+            .ok_or_else(|| format!("Node not found: {id_for_read}"))?;
+        let settings = db_read.get_app_settings().map_err(|e| e.to_string())?;
+        let dns_settings = db_read.get_dns_settings().ok();
+        Ok((node, all_nodes, settings, dns_settings))
+    })
+    .await?;
+
     let eff_mode = mode.unwrap_or(LatencyTestMode::Tcp);
     let url = test_url
         .as_deref()
@@ -584,16 +594,15 @@ pub async fn test_node_latency(
     };
 
     let mihomo_proxy_name = if state.core_manager.status().active_core == Some(CoreType::Mihomo) {
-        state.db.list_nodes().ok().and_then(|all| {
-            crate::generator::mihomo::resolve_mihomo_proxy_names(&all).remove(&node.id)
-        })
+        crate::generator::mihomo::resolve_mihomo_proxy_names(&all_nodes).remove(&node.id)
     } else {
         None
     };
 
-    let res = test_single_node_latency_with_dns_and_mihomo_name(
+    let res = test_single_node_latency_with_context(
         &state.core_manager,
         &node,
+        &all_nodes,
         &settings,
         dns_settings.as_ref(),
         eff_mode,
@@ -615,10 +624,16 @@ pub async fn test_node_latency(
     } else {
         "tcp"
     };
-    state
-        .db
-        .record_latency(&id, lat, test_type, err.as_deref())
-        .map_err(|e| e.to_string())?;
+    let db_write = state.db.clone();
+    let id_for_write = id.clone();
+    let err_for_write = err.clone();
+    run_blocking(move || {
+        db_write
+            .record_latency(&id_for_write, lat, test_type, err_for_write.as_deref())
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .await?;
     Ok(lat)
 }
 
@@ -628,9 +643,14 @@ pub async fn test_all_nodes_latency(
     mode: Option<LatencyTestMode>,
     test_url: Option<String>,
 ) -> Result<Vec<(String, Option<i64>)>, String> {
-    let nodes = state.db.list_nodes().map_err(|e| e.to_string())?;
-    let settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
-    let dns_settings = state.db.get_dns_settings().ok();
+    let db_read = state.db.clone();
+    let (nodes, settings, dns_settings) = run_blocking(move || {
+        let nodes = db_read.list_nodes().map_err(|e| e.to_string())?;
+        let settings = db_read.get_app_settings().map_err(|e| e.to_string())?;
+        let dns_settings = db_read.get_dns_settings().ok();
+        Ok((nodes, settings, dns_settings))
+    })
+    .await?;
     let eff_mode = mode.unwrap_or(LatencyTestMode::Tcp);
     let url = test_url
         .as_deref()

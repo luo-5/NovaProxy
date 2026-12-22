@@ -3,6 +3,7 @@ use super::core_update::is_allowed_windows_core_exe;
 use super::download::{
     download_verified_installer_from_candidates, stream_download_to_part, DownloadCandidate,
 };
+use super::release::build_app_release_check_result;
 use super::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -398,12 +399,8 @@ fn test_select_app_release_asset_android_split_abi_and_fail_closed() {
             .map(|a| a.name.as_str()),
         Some("NovaProxy-0.0.15-android-x86_64.apk")
     );
-    // Unknown CPU arch falls back only to universal, never to another ABI
-    assert_eq!(
-        select_app_release_asset_for("android", "riscv64", None, &split_assets)
-            .map(|a| a.name.as_str()),
-        Some("NovaProxy-0.0.15-android-universal.apk")
-    );
+    // Unsupported CPU arch (e.g. riscv64 / x86) must fail closed instead of falling back to universal
+    assert!(select_app_release_asset_for("android", "riscv64", None, &split_assets).is_none());
 
     // Short ABI aliases also match cleanly
     let short_assets = vec![
@@ -759,6 +756,144 @@ async fn test_range_resume_and_html_mirror_rejection_recover_cleanly() {
     assert!(
         verify_installer_file_magic(&part_path, "NovaProxy-0.0.14-android-universal.apk").is_ok()
     );
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_updater_fail_closed_android_x86_can_auto_install_and_checksum_edge_cases() {
+    // M-21: Unsupported Android 32-bit x86 must NEVER fall back to universal APK (which excludes lib/x86/**)
+    let android_assets = vec![
+        GithubAsset {
+            name: "NovaProxy-0.0.15-android-arm64-v8a.apk".to_string(),
+            browser_download_url: "https://example.invalid/arm64.apk".to_string(),
+            size: Some(40_000_000),
+            digest: None,
+        },
+        GithubAsset {
+            name: "NovaProxy-0.0.15-android-universal.apk".to_string(),
+            browser_download_url: "https://example.invalid/universal.apk".to_string(),
+            size: Some(110_000_000),
+            digest: None,
+        },
+    ];
+    assert!(
+        select_app_release_asset_for("android", "x86", Some("deb"), &android_assets).is_none(),
+        "unsupported android x86 must fail closed"
+    );
+
+    // M-20: can_auto_install requires BOTH matched asset AND verified expected_sha256
+    let rel = GithubRelease {
+        tag_name: "v99.0.0".to_string(),
+        html_url: None,
+        published_at: None,
+        body: None,
+        assets: android_assets.clone(),
+    };
+    let without_hash = build_app_release_check_result(&rel, Some(&android_assets[0]), None);
+    assert!(!without_hash.can_auto_install);
+    let with_hash =
+        build_app_release_check_result(&rel, Some(&android_assets[0]), Some("A".repeat(64)));
+    assert!(with_hash.can_auto_install);
+
+    // M-21: spaces & backslashes in SHA256SUMS + multi-file checksum must not fall back to unrelated .dgst line
+    let h1 = "1".repeat(64);
+    let h2 = "2".repeat(64);
+    let manifest = format!("SHA2-256= {h1}\n{h2}  dir\\NovaProxy Setup 0.0.15.exe\n");
+    assert_eq!(
+        parse_release_checksum_for_asset(&manifest, "NovaProxy Setup 0.0.15.exe").as_deref(),
+        Some(h2.as_str())
+    );
+    assert_eq!(
+        parse_release_checksum_for_asset(&manifest, "OtherFile.exe"),
+        None
+    );
+}
+
+#[tokio::test]
+async fn test_download_206_bad_range_restarts_clean_and_size_limit_aborts() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let mut payload = b"PK\x03\x04".to_vec();
+    payload.extend_from_slice(&vec![0x5Au8; 16 * 1024]);
+    let expected_sha = {
+        let mut h = Sha256::new();
+        h.update(&payload);
+        format!("{:X}", h.finalize())
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let payload_clone = payload.clone();
+
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut req_buf = [0u8; 2048];
+            let n = stream.read(&mut req_buf).await.unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&req_buf[..n]);
+            if req_text.starts_with("GET /oversized ") {
+                let huge = vec![0x42u8; 64 * 1024];
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    huge.len()
+                );
+                let _ = stream.write_all(header.as_bytes()).await;
+                let _ = stream.write_all(&huge).await;
+                let _ = stream.shutdown().await;
+            } else if req_text.to_ascii_lowercase().contains("range:") {
+                // Broken 206 with missing Content-Range: client must discard & re-request full GET!
+                let header = "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Length: 100\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(header.as_bytes()).await;
+                let _ = stream.write_all(&[0xEEu8; 100]).await;
+                let _ = stream.shutdown().await;
+            } else {
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload_clone.len()
+                );
+                let _ = stream.write_all(header.as_bytes()).await;
+                let _ = stream.write_all(&payload_clone).await;
+                let _ = stream.shutdown().await;
+            }
+        }
+    });
+
+    let dir = std::env::temp_dir().join(format!("novaproxy_bad206_test_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let part_path = dir.join("NovaProxy.apk.part");
+    std::fs::write(&part_path, b"STALE_PREFIX_BYTES").unwrap();
+
+    let client = build_http_client(None).unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut events = Vec::new();
+    let (sha, bytes) = stream_download_to_part(
+        &client,
+        &format!("http://{addr}/good"),
+        &part_path,
+        Some(payload.len() as u64),
+        &cancel,
+        &mut |p| events.push(p),
+    )
+    .await
+    .expect("bad 206 Content-Range should recover cleanly via full non-Range GET");
+    assert_eq!(bytes, payload.len() as u64);
+    assert_eq!(sha, expected_sha);
+
+    // Oversized stream exceeding expected fallback_total must abort and remove .part
+    let over_part = dir.join("oversized.part");
+    let over_res = stream_download_to_part(
+        &client,
+        &format!("http://{addr}/oversized"),
+        &over_part,
+        Some(4096),
+        &cancel,
+        &mut |_| {},
+    )
+    .await;
+    assert!(matches!(over_res, Err(UpdaterError::InvalidInstaller(_))));
+    assert!(!over_part.exists());
 
     server.abort();
     let _ = std::fs::remove_dir_all(&dir);

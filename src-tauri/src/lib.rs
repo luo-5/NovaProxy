@@ -385,29 +385,37 @@ pub fn run() {
             let db = Database::open(&db_path)
                 .map_err(|e| std::io::Error::other(format!("Failed to open database: {}", e)))?;
 
-            // Defer database integrity verification & 24h-throttled VACUUM INTO snapshot backup
-            // off the synchronous setup path so first paint is never stalled on slow flash storage.
+            // Defer 24h-throttled database integrity verification & VACUUM INTO snapshot backup
+            // off the synchronous setup path (and after initial UI burst) using a detached RO WAL
+            // connection so first paint and foreground IPCs are never blocked.
             {
                 let bg_db = db.clone();
                 let backup_path = app_data_dir.join("novaproxy.backup.db");
                 let _ = std::thread::Builder::new()
                     .name("novaproxy-db-maintenance".to_string())
                     .spawn(move || {
-                        let backup_fresh = std::fs::metadata(&backup_path)
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                        let backup_fresh = match std::fs::metadata(&backup_path)
                             .and_then(|m| m.modified())
-                            .ok()
-                            .and_then(|mtime| mtime.elapsed().ok())
-                            .is_some_and(|age| age < std::time::Duration::from_secs(24 * 3600));
+                        {
+                            Ok(mtime) => match mtime.elapsed() {
+                                Ok(age) => age < std::time::Duration::from_secs(24 * 3600),
+                                // Future mtime (wall-clock rolled backwards): treat conservatively as fresh
+                                Err(_) => true,
+                            },
+                            Err(_) => false,
+                        };
+                        if backup_fresh {
+                            return;
+                        }
                         match bg_db.check_integrity() {
                             Ok(true) => {
-                                if !backup_fresh {
-                                    if let Err(err) = bg_db.backup_database(&backup_path) {
-                                        tracing::warn!(
-                                            target: "novaproxy::storage",
-                                            error = %err,
-                                            "Failed to create background database snapshot backup"
-                                        );
-                                    }
+                                if let Err(err) = bg_db.backup_database(&backup_path) {
+                                    tracing::warn!(
+                                        target: "novaproxy::storage",
+                                        error = %err,
+                                        "Failed to create background database snapshot backup"
+                                    );
                                 }
                             }
                             Ok(false) => {
@@ -434,16 +442,24 @@ pub fn run() {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             core_manager.set_override_cores_dir(app_data_dir.join("cores"));
 
+            let settings_read = db.get_app_settings_strict();
             #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(unused_mut))]
-            let mut loaded_settings = db.get_app_settings().unwrap_or_default();
+            let mut loaded_settings: crate::model::AppSettings = settings_read.unwrap_or_default();
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if enable_tun_flag
                 && (can_use_tun_on_host(&core_manager.cores_dir())
                     || can_use_tun_on_host(&core_manager.effective_updater_cores_dir()))
             {
+                // Never overwrite a quarantined corrupt row on boot; only persist if DB row was valid
+                if db.get_app_settings_strict().is_ok() {
+                    let _ = db.modify_app_settings_atomic(false, false, |s| {
+                        s.tun_mode = true;
+                        s.system_proxy = false;
+                        Ok((true, ()))
+                    });
+                }
                 loaded_settings.tun_mode = true;
                 loaded_settings.system_proxy = false;
-                let _ = db.save_app_settings(&loaded_settings);
             }
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let _ = enable_tun_flag;

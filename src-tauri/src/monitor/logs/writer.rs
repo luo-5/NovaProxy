@@ -112,20 +112,8 @@ impl FileSinkState {
             }
         }
 
-        // Fallback when Windows holds a reader handle preventing rename: truncate in-place
-        if let Ok(f) = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&active_path)
-        {
-            *writer_slot = Some(BufWriter::with_capacity(32 * 1024, f));
-            *bytes_slot = 0;
-            *backoff_slot = None;
-            return;
-        }
-
-        // Neither rename nor truncate succeeded; preserve actual byte size and back off
+        // Rotation failed (e.g. a reader holds a lock on Windows): preserve existing logs instead
+        // of truncating in place, re-open for append, and back off before retrying.
         if let Ok(f) = OpenOptions::new()
             .create(true)
             .append(true)
@@ -243,7 +231,7 @@ impl PersistentLogWriter {
                                 let dropped_now = dropped_bg.swap(0, Ordering::Relaxed);
                                 if dropped_now > 0 {
                                     sink.write_entry(&CoreLogEntry {
-                                        seq: entry.seq,
+                                        seq: 0,
                                         timestamp: entry.timestamp,
                                         core: None,
                                         stream: LogStream::System,
@@ -302,8 +290,23 @@ impl PersistentLogWriter {
 
     pub fn flush(&self) {
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
-        if self.tx.send(LogWriterCommand::Flush(ack_tx)).is_ok() {
-            let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+        let mut cmd = LogWriterCommand::Flush(ack_tx);
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            match self.tx.try_send(cmd) {
+                Ok(()) => {
+                    let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+                    return;
+                }
+                Err(TrySendError::Full(returned)) => {
+                    if Instant::now() >= deadline {
+                        return;
+                    }
+                    cmd = returned;
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(TrySendError::Disconnected(_)) => return,
+            }
         }
     }
 }
@@ -403,9 +406,23 @@ pub fn read_log_file_tail(
     while pos > 0 && newline_count <= max_lines && total_bytes < MAX_TAIL_BYTES {
         let to_read = pos.min(CHUNK_SIZE) as usize;
         pos -= to_read as u64;
-        file.seek(SeekFrom::Start(pos)).map_err(|e| e.to_string())?;
+        if file.seek(SeekFrom::Start(pos)).is_err() {
+            break;
+        }
         let mut chunk = vec![0u8; to_read];
-        file.read_exact(&mut chunk).map_err(|e| e.to_string())?;
+        let mut filled = 0;
+        while filled < to_read {
+            match file.read(&mut chunk[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        if filled == 0 {
+            break;
+        }
+        chunk.truncate(filled);
         newline_count += chunk.iter().filter(|&&b| b == b'\n').count();
         total_bytes += chunk.len();
         chunks.push(chunk);
@@ -416,8 +433,28 @@ pub fn read_log_file_tail(
         collected.extend_from_slice(&chunk);
     }
 
-    let content = String::from_utf8_lossy(&collected);
+    // If we did not start from byte 0, align to the next clean line/UTF-8 boundary so a >4 MiB
+    // slice never produces a corrupted leading multi-byte character or half-line.
+    let (slice, truncated_single_line) = if pos > 0 {
+        if let Some(first_nl) = collected.iter().position(|&b| b == b'\n') {
+            (&collected[first_nl + 1..], false)
+        } else {
+            let mut utf8_start = 0;
+            while utf8_start < collected.len() && (collected[utf8_start] & 0xC0) == 0x80 {
+                utf8_start += 1;
+            }
+            (&collected[utf8_start..], true)
+        }
+    } else {
+        (collected.as_slice(), false)
+    };
+
+    let content = String::from_utf8_lossy(slice);
     let lines: Vec<&str> = content.lines().collect();
     let start = lines.len().saturating_sub(max_lines);
-    Ok(sanitize_log_message(&lines[start..].join("\n")))
+    let mut joined = lines[start..].join("\n");
+    if truncated_single_line && !joined.is_empty() {
+        joined = format!("[truncated long line] {joined}");
+    }
+    Ok(sanitize_log_message(&joined))
 }

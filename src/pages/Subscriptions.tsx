@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
+import React, { lazy, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Rss,
@@ -32,6 +32,7 @@ import { useAppStore } from "../stores/appStore";
 import { formatBytes, formatRelativeTime } from "../lib/utils";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet } from "../components/MobileSheet";
+import { LazyModalBoundary } from "../components/LazyModalBoundary";
 
 const AddSubscriptionModal = lazy(() =>
   import("../components/AddSubscriptionModal").then((m) => ({
@@ -668,7 +669,12 @@ export const Subscriptions: React.FC = () => {
 
       {/* Add / Edit Subscription Modal (lazy-loaded on first open) */}
       {isAddOpen && (
-        <Suspense fallback={null}>
+        <LazyModalBoundary
+          onClose={() => {
+            setIsAddOpen(false);
+            setEditingSub(null);
+          }}
+        >
           <AddSubscriptionModal
             isOpen={isAddOpen}
             initialSub={editingSub}
@@ -686,7 +692,7 @@ export const Subscriptions: React.FC = () => {
               }
             }}
           />
-        </Suspense>
+        </LazyModalBoundary>
       )}
 
       {/* Delete Subscription Confirmation Sheet */}

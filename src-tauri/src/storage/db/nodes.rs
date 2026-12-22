@@ -220,15 +220,38 @@ impl Database {
         subscription_id: &str,
         incoming_nodes: Vec<ProxyNode>,
     ) -> StorageResult<Vec<ProxyNode>> {
-        let existing = self.list_nodes_by_subscription(subscription_id)?;
+        let now = Utc::now().timestamp();
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+
+        let existing = {
+            let mut stmt = tx.prepare(
+                "SELECT node_json, latency_ms, sort_order FROM nodes
+                 WHERE subscription_id = ?1
+                 ORDER BY sort_order ASC, created_at ASC",
+            )?;
+            let rows = stmt.query_map(params![subscription_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, i32>(2)?,
+                ))
+            })?;
+            let mut list = Vec::new();
+            for row in rows {
+                let (json_str, latency_ms, sort_order) = row?;
+                if let Ok(mut node) = serde_json::from_str::<ProxyNode>(&json_str) {
+                    node.latency = latency_ms;
+                    node.sort_order = sort_order;
+                    list.push(node);
+                }
+            }
+            list
+        };
         let existing_ids: std::collections::HashSet<&str> =
             existing.iter().map(|n| n.id.as_str()).collect();
         let mut merged =
             crate::parser::merge_subscription_nodes(subscription_id, &existing, incoming_nodes);
-
-        let now = Utc::now().timestamp();
-        let mut conn = self.conn.lock();
-        let tx = conn.transaction()?;
 
         // Avoid sort_order interleaving across different subscriptions:
         // assign newly added nodes (or a brand-new subscription) a contiguous range after the current max.
@@ -304,7 +327,33 @@ impl Database {
         incoming_nodes: Vec<ProxyNode>,
     ) -> StorageResult<Vec<ProxyNode>> {
         let deduped = crate::parser::deduplicate_nodes(incoming_nodes);
-        let all_existing = self.list_nodes()?;
+        let now = Utc::now().timestamp();
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+
+        let all_existing = {
+            let mut stmt = tx.prepare(
+                "SELECT node_json, latency_ms, sort_order FROM nodes
+                 ORDER BY sort_order ASC, created_at ASC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, i32>(2)?,
+                ))
+            })?;
+            let mut list = Vec::new();
+            for row in rows {
+                let (json_str, latency_ms, sort_order) = row?;
+                if let Ok(mut node) = serde_json::from_str::<ProxyNode>(&json_str) {
+                    node.latency = latency_ms;
+                    node.sort_order = sort_order;
+                    list.push(node);
+                }
+            }
+            list
+        };
         let mut existing_manual_by_fp = std::collections::HashMap::new();
         let mut max_sort_order = all_existing
             .iter()
@@ -319,9 +368,6 @@ impl Database {
         }
 
         let mut saved = Vec::with_capacity(deduped.len());
-        let now = Utc::now().timestamp();
-        let mut conn = self.conn.lock();
-        let tx = conn.transaction()?;
         for mut node in deduped {
             let fp = node.compute_fingerprint();
             if let Some(prev) = existing_manual_by_fp.get(&fp) {

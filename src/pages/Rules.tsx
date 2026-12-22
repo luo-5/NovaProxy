@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
+import React, { lazy, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Plus,
@@ -26,6 +26,7 @@ import {
 import { reorderItemsById, reorderItemsByIndex } from "../lib/listHelpers";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet } from "../components/MobileSheet";
+import { LazyModalBoundary } from "../components/LazyModalBoundary";
 import { useAppStore } from "../stores/appStore";
 
 const AddRuleModal = lazy(() =>
@@ -829,7 +830,7 @@ export const Rules: React.FC = () => {
 
       {/* Add Rule Modal (lazy-loaded on first open) */}
       {isAddOpen && (
-        <Suspense fallback={null}>
+        <LazyModalBoundary onClose={() => setIsAddOpen(false)}>
           <AddRuleModal
             isOpen={isAddOpen}
             onClose={() => setIsAddOpen(false)}
@@ -843,7 +844,7 @@ export const Rules: React.FC = () => {
               );
             }}
           />
-        </Suspense>
+        </LazyModalBoundary>
       )}
 
       <ConfirmSheet

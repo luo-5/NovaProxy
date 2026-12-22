@@ -275,11 +275,90 @@ fn test_log_list_combined_since_and_limit_keeps_ascending_order() {
     for i in 1..=12 {
         buf.push(None, LogStream::System, format!("line {i}"));
     }
+    // Forward cursor pagination: since=5, limit=3 returns the earliest 3 unread entries (6, 7, 8)
     let since_5_limit_3 = buf.list(Some(5), Some(3));
     let seqs: Vec<u64> = since_5_limit_3.iter().map(|e| e.seq).collect();
-    assert_eq!(seqs, vec![10, 11, 12]);
+    assert_eq!(seqs, vec![6, 7, 8]);
+    // Tail query without since_seq returns the most recent 3 entries (10, 11, 12)
+    let tail_3: Vec<u64> = buf.list(None, Some(3)).iter().map(|e| e.seq).collect();
+    assert_eq!(tail_3, vec![10, 11, 12]);
     assert!(buf.list(None, Some(0)).is_empty());
     assert_eq!(buf.list(Some(100), Some(10)).len(), 0);
+}
+
+#[test]
+fn test_sanitize_multibyte_prefix_before_scheme_never_panics() {
+    let cases = [
+        "导入「vmess://eyJ2IjoiMiIsInBzIjoic2VjcmV0In0=」失败",
+        "连接：https://alice:topsecret@vpn.example.invalid:443/sub",
+        "跳转→vless://11111111-2222-3333-4444-555555555555@example.com:443",
+        "节点ss://YWVzLTI1Ni1nY206cGFzc3dvcmRAMC4wLjAuMTo0NDM=#HK",
+        "配置“wireguard://ab/cd+ef==@1.2.3.4:51820?preshared_key=wgpsk”",
+    ];
+    for raw in cases {
+        let clean = sanitize_log_message(raw);
+        assert!(
+            !clean.contains("eyJ2IjoiMiIsInBzIjoic2VjcmV0In0="),
+            "{clean}"
+        );
+        assert!(!clean.contains("topsecret"), "{clean}");
+        assert!(
+            !clean.contains("11111111-2222-3333-4444-555555555555"),
+            "{clean}"
+        );
+        assert!(
+            !clean.contains("YWVzLTI1Ni1nY206cGFzc3dvcmRAMC4wLjAuMTo0NDM="),
+            "{clean}"
+        );
+        assert!(!clean.contains("ab/cd+ef=="), "{clean}");
+        assert!(!clean.contains("wgpsk"), "{clean}");
+    }
+}
+
+#[test]
+fn test_sanitize_comprehensive_secret_vectors_and_ast() {
+    let vectors = [
+        ("https://example.com/api?access_token=TOK_123&client_secret=SEC_456&api_key=KEY_789&key=K_000", &["TOK_123", "SEC_456", "KEY_789", "K_000"][..]),
+        (r#"password = "my secret pw" token = tok_space"#, &["my secret pw", "tok_space"][..]),
+        (r#"{"token":"J_TOK","privateKey":"J_PK","private-key":"J_PK2","password" : "J_PW","id" : "11111111-2222-3333-4444-555555555555","api_key":987654}"#, &["J_TOK", "J_PK", "J_PK2", "J_PW", "11111111-2222-3333-4444-555555555555", "987654"][..]),
+        (r#"{"password":"TRUNCATED_SECRET_NO_END"#, &["TRUNCATED_SECRET_NO_END"][..]),
+        ("2026-12-22 12:00:00 [INFO] password: log_yaml_pw", &["log_yaml_pw"][..]),
+        ("{ name: node1, password: flow_pw, uuid: flow-uuid-1234 }", &["flow_pw", "flow-uuid-1234"][..]),
+        ("private-key: |\n  LINE_ONE_SECRET\n  LINE_TWO_SECRET\nname: keep_me\n", &["LINE_ONE_SECRET", "LINE_TWO_SECRET"][..]),
+        ("Authorization: Bearer\ttab_bearer_tok and Bearer   sp_bearer_tok", &["tab_bearer_tok", "sp_bearer_tok"][..]),
+        ("Authorization: Basic dXNlcjpwYXNzMTIz", &["dXNlcjpwYXNzMTIz"][..]),
+        ("-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEASECRETBODY\n-----END RSA PRIVATE KEY-----", &["MIIEpAIBAAKCAQEASECRETBODY"][..]),
+    ];
+    for (raw, secrets) in vectors {
+        let clean = sanitize_log_message(raw);
+        for s in secrets {
+            assert!(!clean.contains(s), "leaked `{s}` in `{clean}`");
+        }
+    }
+    // Preserve benign fields & numeric JSON id
+    let keep = sanitize_log_message("private-key: |\n  SECRET_LINE\nname: keep_me\n");
+    assert!(keep.contains("name: keep_me"));
+    let numeric_id = sanitize_log_message(r#"{"id": 42, "mode": "Basic mode"}"#);
+    assert!(numeric_id.contains("42"));
+    assert!(numeric_id.contains("Basic mode"));
+
+    // Structured AST redaction catches nested keys and DoH URL tokens
+    let mut val = serde_json::json!({
+        "dns_settings": {
+            "remote_dns": "https://dns.example.com/dns-query?token=doh_secret_99"
+        },
+        "nested": {
+            "privateKey": "ast_pk_secret",
+            "id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "numeric_id": 7
+        }
+    });
+    redact_json_value(&mut val);
+    let dumped = serde_json::to_string(&val).unwrap();
+    assert!(!dumped.contains("doh_secret_99"));
+    assert!(!dumped.contains("ast_pk_secret"));
+    assert!(!dumped.contains("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"));
+    assert!(dumped.contains("\"numeric_id\":7"));
 }
 
 #[test]

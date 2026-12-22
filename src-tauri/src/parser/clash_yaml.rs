@@ -483,9 +483,7 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
                 (!parts.is_empty()).then(|| parts.join(";"))
             });
             let uot = get_bool(map, "udp-over-tcp");
-            let is_shadow_tls = plugin
-                .as_deref()
-                .is_some_and(|p| matches!(p, "shadow-tls" | "shadowtls"));
+            let is_shadow_tls = matches!(plugin_lower.as_str(), "shadow-tls" | "shadowtls");
             if is_shadow_tls {
                 // Mihomo models ShadowTLS as an `ss` entry with `plugin: shadow-tls`; keep the
                 // inner Shadowsocks credentials so the node can be re-emitted faithfully.
@@ -1012,10 +1010,14 @@ fn parse_clash_proxy_groups(mapping: &serde_yaml::Mapping, nodes: &[ProxyNode]) 
         return Vec::new();
     };
 
-    let name_to_id: std::collections::HashMap<&str, &str> = nodes
-        .iter()
-        .map(|n| (n.name.as_str(), n.id.as_str()))
-        .collect();
+    let mut name_to_ids: std::collections::HashMap<&str, Vec<&str>> =
+        std::collections::HashMap::new();
+    for n in nodes {
+        name_to_ids
+            .entry(n.name.trim())
+            .or_default()
+            .push(n.id.as_str());
+    }
 
     // First pass: capture raw group member names for nested group resolution
     struct RawGroup {
@@ -1035,6 +1037,13 @@ fn parse_clash_proxy_groups(mapping: &serde_yaml::Mapping, nodes: &[ProxyNode]) 
             continue;
         };
         let g_type_str = get_string(g_map, "type").unwrap_or_else(|| "select".to_string());
+        if g_type_str.trim().eq_ignore_ascii_case("relay") {
+            tracing::warn!(
+                target: "novaproxy::parser",
+                group = %name,
+                "Clash 'relay' proxy-group is not natively supported; falling back to Selector group"
+            );
+        }
         let group_type = GroupType::from_str_lossy(&g_type_str);
         let members = get_string_vec(g_map, "proxies");
         let test_url = get_string(g_map, "url");
@@ -1050,24 +1059,20 @@ fn parse_clash_proxy_groups(mapping: &serde_yaml::Mapping, nodes: &[ProxyNode]) 
 
     let members_by_group: std::collections::HashMap<&str, &[String]> = raw_groups
         .iter()
-        .map(|g| (g.name.as_str(), g.members.as_slice()))
+        .map(|g| (g.name.trim(), g.members.as_slice()))
         .collect();
     const IGNORED_TAGS: &[&str] = &["DIRECT", "REJECT", "PASS", "COMPATIBLE"];
+    let mut memo = std::collections::HashMap::new();
 
     let mut result = Vec::new();
     for (idx, rg) in raw_groups.iter().enumerate() {
-        let mut node_ids = Vec::new();
-        let mut seen_ids = std::collections::HashSet::new();
-        let mut visiting = std::collections::HashSet::new();
         // Always recursively expand both direct nodes and referenced sub-groups in order
-        crate::parser::uri_common::collect_group_node_ids(
+        let node_ids = crate::parser::uri_common::collect_group_node_ids(
             &rg.name,
             &members_by_group,
-            &name_to_id,
+            &name_to_ids,
             IGNORED_TAGS,
-            &mut visiting,
-            &mut node_ids,
-            &mut seen_ids,
+            &mut memo,
         );
         if node_ids.is_empty() {
             continue;

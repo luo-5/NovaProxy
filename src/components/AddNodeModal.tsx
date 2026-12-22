@@ -10,7 +10,12 @@ import {
   type ProxyNode,
 } from "../lib/ipc";
 import { ALL_PROTOCOLS } from "../lib/protocols";
-import { DEFAULT_PORTS, PROTOCOLS_WITH_DEFAULT_TLS } from "./node-modal/constants";
+import {
+  DEFAULT_PORTS,
+  PROTOCOLS_WITH_DEFAULT_TLS,
+  TLS_FORCED_PROTOCOLS,
+  TLS_UNSUPPORTED_PROTOCOLS,
+} from "./node-modal/constants";
 import {
   buildProtocolSettingsFromForm,
   buildTlsFromForm,
@@ -86,18 +91,43 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
   if (!isOpen) return null;
 
   const handleProtocolChange = (nextProto: ProtocolType) => {
-    setForm((prev) => ({
-      ...prev,
-      protocol: nextProto,
-      port: isEditing ? prev.port : String(DEFAULT_PORTS[nextProto] ?? 443),
-      server:
-        !isEditing && nextProto === "tor" && !prev.server
-          ? "127.0.0.1"
-          : !isEditing && nextProto === "tailscale" && !prev.server
-            ? "controlplane.tailscale.com"
-            : prev.server,
-      enableTls: PROTOCOLS_WITH_DEFAULT_TLS.has(nextProto),
-    }));
+    const TRANSPORT_CAPABLE = new Set<ProtocolType>(["vmess", "vless", "trojan"]);
+    setForm((prev) => {
+      const prevDefaultPort = String(DEFAULT_PORTS[prev.protocol] ?? 443);
+      const keepPort = isEditing || (prev.port.trim() !== "" && prev.port !== prevDefaultPort);
+
+      let nextEnableTls = prev.enableTls;
+      if (TLS_UNSUPPORTED_PROTOCOLS.has(nextProto)) {
+        nextEnableTls = false;
+      } else if (TLS_FORCED_PROTOCOLS.has(nextProto)) {
+        nextEnableTls = true;
+      } else if (!isEditing && TLS_UNSUPPORTED_PROTOCOLS.has(prev.protocol)) {
+        nextEnableTls = PROTOCOLS_WITH_DEFAULT_TLS.has(nextProto);
+      }
+
+      const nextWgMtu =
+        nextProto === "masque" && (prev.wgMtu === "1420" || prev.wgMtu === "")
+          ? "1280"
+          : (nextProto === "wireguard" || nextProto === "amneziawg") &&
+              (prev.wgMtu === "1280" || prev.wgMtu === "")
+            ? "1420"
+            : prev.wgMtu;
+
+      return {
+        ...prev,
+        protocol: nextProto,
+        port: keepPort ? prev.port : String(DEFAULT_PORTS[nextProto] ?? 443),
+        server:
+          !isEditing && nextProto === "tor" && !prev.server
+            ? "127.0.0.1"
+            : !isEditing && nextProto === "tailscale" && !prev.server
+              ? "controlplane.tailscale.com"
+              : prev.server,
+        enableTls: nextEnableTls,
+        transportType: TRANSPORT_CAPABLE.has(nextProto) ? prev.transportType : "none",
+        wgMtu: nextWgMtu,
+      };
+    });
     setErrorMsg(null);
   };
 
@@ -162,11 +192,17 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
         : null
     );
 
+    // M-43: Resolve latest metadata (latency/sort_order/subscription_id/group_id) from existingNodes
+    // at submit time without resetting the user's in-progress form edits on background refreshes.
+    const latestEditBase = editNode
+      ? existingNodes.find((n) => n.id === editNode.id) ?? editNode
+      : null;
+
     setLoading(true);
     setErrorMsg(null);
     try {
       const node: ProxyNode = {
-        id: editNode?.id ?? `node-${Date.now()}`,
+        id: latestEditBase?.id ?? `node-${Date.now()}`,
         name: form.name.trim() || `${form.protocol.toUpperCase()}-${cleanServer}`,
         server: cleanServer,
         port: parsedPort,
@@ -175,12 +211,12 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
         tls: resolvedTls,
         transport: resolvedTransport,
         multiplex: resolvedMux,
-        subscription_id: editNode?.subscription_id ?? null,
-        group_id: editNode?.group_id ?? null,
-        latency: editNode?.latency ?? null,
+        subscription_id: latestEditBase?.subscription_id ?? null,
+        group_id: latestEditBase?.group_id ?? null,
+        latency: latestEditBase?.latency ?? null,
         dialer_proxy: form.dialerProxy.trim() || null,
-        preferred_core: editNode?.preferred_core ?? null,
-        sort_order: editNode?.sort_order ?? 0,
+        preferred_core: latestEditBase?.preferred_core ?? null,
+        sort_order: latestEditBase?.sort_order ?? 0,
         ipv4_only_egress: form.ipv4OnlyEgress ? true : null,
       };
       const saved = await upsertNode(node);

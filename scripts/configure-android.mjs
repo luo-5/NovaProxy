@@ -332,7 +332,7 @@ if (!gradle.includes("useLegacyPackaging")) {
 } else {
   if (!gradle.includes('excludes += "lib/x86/**"')) {
     gradle = gradle.replace(
-      /useLegacyPackaging\s*=\s*true/,
+      /(useLegacyPackaging(?:\s*=\s*(?:true|false)|\.set\((?:true|false)\)))/,
       'useLegacyPackaging = true\n            // Exclude orphaned 32-bit x86 native libs (no Rust libnovaproxy_lib.so built for x86)\n            excludes += "lib/x86/**"'
     );
   }
@@ -342,6 +342,12 @@ if (!gradle.includes("useLegacyPackaging")) {
       `android {\n    androidResources {\n        ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~:*.exe:*.dll:*.bak:*.zip:*.gz"\n    }\n`
     );
   }
+}
+
+if (!gradle.includes('useLegacyPackaging = true') || !gradle.includes('excludes += "lib/x86/**"')) {
+  throw new Error(
+    "Failed to inject required jniLibs packaging rules (useLegacyPackaging + excludes lib/x86/**) into build.gradle.kts"
+  );
 }
 
 fs.writeFileSync(buildGradlePath, gradle, "utf8");

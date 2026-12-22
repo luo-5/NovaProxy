@@ -48,6 +48,7 @@ export const Connections: React.FC = () => {
   const [confirmCloseAllOpen, setConfirmCloseAllOpen] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const pollSeqRef = useRef<number>(0);
 
   useEffect(() => {
     return () => {
@@ -58,7 +59,7 @@ export const Connections: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!isConnected) {
+    if (!isConnected || isStandaloneXray) {
       setConnections([]);
       setDownloadTotal(0);
       setUploadTotal(0);
@@ -74,9 +75,10 @@ export const Connections: React.FC = () => {
     const fetchConns = () => {
       if (inFlight || cancelled) return;
       inFlight = true;
+      const reqSeq = ++pollSeqRef.current;
       getCoreConnections()
         .then((report) => {
-          if (cancelled) return;
+          if (cancelled || reqSeq !== pollSeqRef.current) return;
           setConnections(report.connections || []);
           setDownloadTotal(report.downloadTotal || 0);
           setUploadTotal(report.uploadTotal || 0);
@@ -93,7 +95,7 @@ export const Connections: React.FC = () => {
       cancelled = true;
       clearInterval(interval);
     };
-  }, [isConnected, isPageVisible]);
+  }, [isConnected, isPageVisible, isStandaloneXray]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -108,7 +110,9 @@ export const Connections: React.FC = () => {
 
   const handleCloseOne = async (id: string) => {
     try {
+      pollSeqRef.current += 1;
       await closeCoreConnection(id);
+      pollSeqRef.current += 1;
       setConnections((prev) => prev.filter((c) => c.id !== id));
       showToast(t("connections.connectionClosed"));
     } catch (err) {
@@ -118,7 +122,9 @@ export const Connections: React.FC = () => {
 
   const handleCloseAll = async () => {
     try {
+      pollSeqRef.current += 1;
       await closeCoreConnection();
+      pollSeqRef.current += 1;
       setConnections([]);
       showToast(t("connections.allConnectionsClosed"));
     } catch (err) {

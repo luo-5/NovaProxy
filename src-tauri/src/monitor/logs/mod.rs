@@ -6,7 +6,9 @@ mod tracing_layer;
 mod writer;
 
 pub use ring::{LiveLogEmitter, LogRingBuffer};
-pub use sanitize::{infer_log_level, sanitize_log_message};
+pub use sanitize::{
+    infer_log_level, is_sensitive_key_name, redact_json_value, sanitize_log_message,
+};
 pub use tracing_layer::NovaTracingLayer;
 pub use writer::{compute_log_dir_bytes, list_log_files, read_log_file_tail, PersistentLogWriter};
 

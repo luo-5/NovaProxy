@@ -430,6 +430,28 @@ impl CoreCapabilities {
         let transport = node.transport_kind();
         let rule = self.find_rule(node.protocol, transport)?;
 
+        // M-25 parity: Xray-core does not support Shadowsocks SIP003 plugins (obfs-local / v2ray-plugin).
+        // Filter Xray out of effective_supported so core selection matches XrayGenerator::supports_node.
+        let mut effective_supported = rule.supported_cores.clone();
+        if matches!(
+            &node.settings,
+            crate::model::ProtocolConfig::Shadowsocks(ss)
+                if ss.plugin.as_deref().is_some_and(|p| !p.trim().is_empty())
+        ) {
+            effective_supported.retain(|&c| c != CoreType::Xray);
+        }
+        if effective_supported.is_empty() {
+            return Err(CapabilityError::NoAvailableCore {
+                rule_id: rule.id.clone(),
+                supported: Vec::new(),
+            });
+        }
+        let effective_default = if effective_supported.contains(&rule.default_core) {
+            rule.default_core
+        } else {
+            effective_supported[0]
+        };
+
         let is_available =
             |core: CoreType| available_cores.is_empty() || available_cores.contains(&core);
 
@@ -437,37 +459,37 @@ impl CoreCapabilities {
 
         // If user or node specified a preferred core:
         if let Some(pref) = effective_preferred {
-            if rule.supported_cores.contains(&pref) && is_available(pref) {
+            if effective_supported.contains(&pref) && is_available(pref) {
                 return Ok(CoreSelection {
                     core: pref,
                     reason: SelectionReason::UserPreferred,
                     matched_rule_id: rule.id.clone(),
-                    supported_cores: rule.supported_cores.clone(),
+                    supported_cores: effective_supported,
                 });
             }
 
             // Preferred core is either unsupported for this protocol/transport or not installed
-            if is_available(rule.default_core) {
+            if is_available(effective_default) {
                 return Ok(CoreSelection {
-                    core: rule.default_core,
+                    core: effective_default,
                     reason: SelectionReason::FallbackFromUnsupportedPreferred { requested: pref },
                     matched_rule_id: rule.id.clone(),
-                    supported_cores: rule.supported_cores.clone(),
+                    supported_cores: effective_supported,
                 });
             }
 
-            if let Some(&fallback) = rule.supported_cores.iter().find(|&&c| is_available(c)) {
+            if let Some(&fallback) = effective_supported.iter().find(|&&c| is_available(c)) {
                 return Ok(CoreSelection {
                     core: fallback,
                     reason: SelectionReason::FallbackFromUnsupportedPreferred { requested: pref },
                     matched_rule_id: rule.id.clone(),
-                    supported_cores: rule.supported_cores.clone(),
+                    supported_cores: effective_supported,
                 });
             }
 
             return Err(CapabilityError::NoAvailableCore {
                 rule_id: rule.id.clone(),
-                supported: rule.supported_cores.clone(),
+                supported: effective_supported,
             });
         }
 
@@ -478,32 +500,32 @@ impl CoreCapabilities {
         // when Xray happens to be installed. Protocols that genuinely require Xray (`xhttp`,
         // `mkcp`) match their dedicated rules above, and users can still pin `preferred_core =
         // Xray` on individual nodes if a niche server requires Xray-only REALITY extensions.
-        let target_default = rule.default_core;
+        let target_default = effective_default;
 
         if is_available(target_default) {
             return Ok(CoreSelection {
                 core: target_default,
                 reason: SelectionReason::DefaultForProtocol,
                 matched_rule_id: rule.id.clone(),
-                supported_cores: rule.supported_cores.clone(),
+                supported_cores: effective_supported,
             });
         }
 
         // Otherwise pick first available supported core
-        if let Some(&fallback) = rule.supported_cores.iter().find(|&&c| is_available(c)) {
+        if let Some(&fallback) = effective_supported.iter().find(|&&c| is_available(c)) {
             return Ok(CoreSelection {
                 core: fallback,
                 reason: SelectionReason::FallbackToAvailableCore {
-                    primary_unavailable: rule.default_core,
+                    primary_unavailable: effective_default,
                 },
                 matched_rule_id: rule.id.clone(),
-                supported_cores: rule.supported_cores.clone(),
+                supported_cores: effective_supported,
             });
         }
 
         Err(CapabilityError::NoAvailableCore {
             rule_id: rule.id.clone(),
-            supported: rule.supported_cores.clone(),
+            supported: effective_supported,
         })
     }
 }
@@ -784,5 +806,31 @@ mod tests {
         let vless = make_vless_node(None);
         let sel = reg.select_core_for_node(&vless, None, &[]).unwrap();
         assert_eq!(sel.core, CoreType::Xray);
+    }
+
+    #[test]
+    fn test_shadowsocks_with_sip003_plugin_excludes_xray() {
+        let reg = CoreCapabilitiesRegistry::new();
+        let all_cores = vec![CoreType::SingBox, CoreType::Mihomo, CoreType::Xray];
+        let mut ss_node = make_vless_node(None);
+        ss_node.protocol = ProtocolType::Shadowsocks;
+        ss_node.settings = ProtocolConfig::Shadowsocks(crate::model::ShadowsocksConfig {
+            method: "aes-256-gcm".to_string(),
+            password: "secret".to_string(),
+            plugin: Some("obfs-local".to_string()),
+            plugin_opts: Some("obfs=http;obfs-host=example.com".to_string()),
+            uot: None,
+        });
+        let sel = reg
+            .select_core_for_node(&ss_node, Some(CoreType::Xray), &all_cores)
+            .unwrap();
+        assert_eq!(sel.core, CoreType::SingBox);
+        assert!(!sel.supported_cores.contains(&CoreType::Xray));
+        assert!(matches!(
+            sel.reason,
+            SelectionReason::FallbackFromUnsupportedPreferred {
+                requested: CoreType::Xray
+            }
+        ));
     }
 }

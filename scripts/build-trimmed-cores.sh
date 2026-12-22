@@ -31,12 +31,18 @@ XRAY_VERSION="${XRAY_VERSION:-$(read_lock_version xray v26.11.9)}"
 
 mkdir -p "$OUT_DIR" "$BUILD_ROOT"
 
-if [ ! -d "$BUILD_ROOT/sing-box/.git" ]; then
-  git clone --depth 1 --branch "$SINGBOX_VERSION" https://github.com/SagerNet/sing-box.git "$BUILD_ROOT/sing-box"
-fi
-if [ ! -d "$BUILD_ROOT/Xray-core/.git" ]; then
-  git clone --depth 1 --branch "$XRAY_VERSION" https://github.com/XTLS/Xray-core.git "$BUILD_ROOT/Xray-core"
-fi
+ensure_repo_tag() {
+  local dir="$1" repo_url="$2" tag="$3"
+  if [ ! -d "$dir/.git" ]; then
+    git clone --depth 1 --branch "$tag" "$repo_url" "$dir"
+  else
+    git -C "$dir" fetch --depth 1 origin "refs/tags/${tag}:refs/tags/${tag}"
+    git -C "$dir" checkout -f "tags/${tag}"
+  fi
+}
+
+ensure_repo_tag "$BUILD_ROOT/sing-box" "https://github.com/SagerNet/sing-box.git" "$SINGBOX_VERSION"
+ensure_repo_tag "$BUILD_ROOT/Xray-core" "https://github.com/XTLS/Xray-core.git" "$XRAY_VERSION"
 
 SB_VER="${SINGBOX_VERSION#v}"
 SB_LD="-s -w -buildid= -X github.com/sagernet/sing-box/constant.Version=${SB_VER}"

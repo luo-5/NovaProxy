@@ -112,6 +112,12 @@ export const Settings: React.FC = () => {
   const [urlSchemeStatus, setUrlSchemeStatus] = useState<UrlSchemeStatus | null>(null);
 
   const refreshSystemReadiness = async () => {
+    const mobile = Boolean(useAppStore.getState().platformInfo?.is_mobile);
+    if (mobile) {
+      const cores = await getCoreVersions().catch(() => null);
+      if (cores) setCoreStatuses(cores);
+      return;
+    }
     const [coresRes, wintunRes, svcRes, schemeRes] = await Promise.allSettled([
       getCoreVersions(),
       checkWintunStatus(),
@@ -125,17 +131,20 @@ export const Settings: React.FC = () => {
   };
 
   useEffect(() => {
+    const mobile = Boolean(useAppStore.getState().platformInfo?.is_mobile);
     getAppVersion()
       .then((ver) => setVersion(ver))
       .catch(() => setVersion("0.0.14"));
 
-    getAutostartStatus()
-      .then(setAutostart)
-      .catch(() => {});
+    if (!mobile) {
+      getAutostartStatus()
+        .then(setAutostart)
+        .catch(() => {});
 
-    isProcessElevated()
-      .then(setIsElevated)
-      .catch(() => {});
+      isProcessElevated()
+        .then(setIsElevated)
+        .catch(() => {});
+    }
 
     getAppSettings()
       .then((s) => {

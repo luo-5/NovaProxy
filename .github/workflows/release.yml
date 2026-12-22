@@ -280,21 +280,33 @@ jobs:
               -x rustBuildX86_64Release
           )
       - name: Package & Verify Signed Release Android APKs
+        shell: bash
         run: |
+          set -euo pipefail
           ver="${GITHUB_REF_NAME#v}"
           mkdir -p artifacts
           AAPT2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
           APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           READELF="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for tool in "$AAPT2" "$APKSIGNER" "$READELF"; do
+            if [ ! -x "$tool" ]; then
+              echo "::error::Required Android verification tool missing or non-executable: $tool"
+              exit 1
+            fi
+          done
           EXPECTED_VC=""
+          EXPECTED_CERT_SHA256="${ANDROID_EXPECTED_CERT_SHA256:-}"
+          FIRST_CERT_SHA256=""
 
           verify_elf_16k_alignment() {
             local apk_path="$1"
             local tmp_dir
             tmp_dir=$(mktemp -d)
-            unzip -q "$apk_path" "lib/*" -d "$tmp_dir" || true
+            unzip -q "$apk_path" "lib/*" -d "$tmp_dir"
             local failed=0
+            local so_count=0
             while IFS= read -r -d '' so_file; do
+              so_count=$((so_count + 1))
               local rel="${so_file#$tmp_dir/}"
               local abi
               abi=$(echo "$rel" | cut -d/ -f2)
@@ -303,11 +315,23 @@ jobs:
               if [ "$abi" != "arm64-v8a" ] && [ "$abi" != "x86_64" ]; then
                 continue
               fi
+              local readelf_out
+              readelf_out=$("$READELF" -W -l "$so_file")
               local aligns
-              aligns=$("$READELF" -W -l "$so_file" | awk '$1 == "LOAD" {print $NF}')
+              aligns=$(printf '%s\n' "$readelf_out" | awk '$1 == "LOAD" {print $NF}')
+              if [ -z "$aligns" ]; then
+                echo "::error::No PT_LOAD segments found in ${apk_path} (${rel})"
+                failed=1
+                continue
+              fi
               for a in $aligns; do
+                if [[ ! "$a" =~ ^0x[0-9a-fA-F]+$ ]]; then
+                  echo "::error::Malformed PT_LOAD alignment token '${a}' in ${apk_path} (${rel})"
+                  failed=1
+                  continue
+                fi
                 local dec=$((a))
-                if [ $((dec % 16384)) -ne 0 ]; then
+                if [ "$dec" -lt 16384 ] || [ $((dec % 16384)) -ne 0 ]; then
                   # Enforce 16 KB page alignment strictly on all dlopen JNI libs and all arm64-v8a libs;
                   # report upstream Go x86_64 execve binaries as diagnostic warnings.
                   if [ "$abi" = "arm64-v8a" ] || [ "$base" = "libnovaproxy_lib.so" ] || [ "$base" = "libhev-socks5-tunnel.so" ]; then
@@ -320,6 +344,10 @@ jobs:
               done
             done < <(find "$tmp_dir" -type f -name "*.so" -print0)
             rm -rf "$tmp_dir"
+            if [ "$so_count" -eq 0 ]; then
+              echo "::error::Zero .so libraries extracted from ${apk_path}"
+              exit 1
+            fi
             if [ "$failed" -ne 0 ]; then
               exit 1
             fi
@@ -340,6 +368,7 @@ jobs:
             local badging
             badging=$("$AAPT2" dump badging "artifacts/${out_name}")
             echo "$badging" | grep -q "name='com.novaproxy.app'"
+            echo "$badging" | grep -q "versionName='${ver}'"
             echo "$badging" | grep -q "REQUEST_INSTALL_PACKAGES"
 
             local vc
@@ -358,6 +387,8 @@ jobs:
             local native_line
             native_line=$(echo "$badging" | grep "^native-code:" || true)
             echo "ABI check (${out_name}, versionCode=${vc}): ${native_line}"
+            local zip_entries
+            zip_entries=$(unzip -Z1 "artifacts/${out_name}")
             if [ -n "$expected_abi" ]; then
               echo "$native_line" | grep -q "'${expected_abi}'"
               local abi_count
@@ -366,18 +397,49 @@ jobs:
                 echo "Expected strictly 1 ABI (${expected_abi}) in ${out_name}, got: ${native_line}" >&2
                 exit 1
               fi
+              for req_lib in libnovaproxy_lib.so libsingbox.so libhev-socks5-tunnel.so; do
+                if ! printf '%s\n' "$zip_entries" | grep -qx "lib/${expected_abi}/${req_lib}"; then
+                  echo "::error::Missing required native library lib/${expected_abi}/${req_lib} in ${out_name}"
+                  exit 1
+                fi
+              done
             else
               for req_abi in arm64-v8a armeabi-v7a x86_64; do
                 echo "$native_line" | grep -q "'${req_abi}'"
+                for req_lib in libnovaproxy_lib.so libsingbox.so libhev-socks5-tunnel.so; do
+                  if ! printf '%s\n' "$zip_entries" | grep -qx "lib/${req_abi}/${req_lib}"; then
+                    echo "::error::Missing required native library lib/${req_abi}/${req_lib} in universal APK ${out_name}"
+                    exit 1
+                  fi
+                done
               done
             fi
-            if echo "$native_line" | grep -q "'x86'"; then
-              echo "Unexpected orphaned 32-bit x86 ABI found in ${out_name}: ${native_line}" >&2
+            if echo "$native_line" | grep -q "'x86'" || printf '%s\n' "$zip_entries" | grep -q "^lib/x86/"; then
+              echo "Unexpected orphaned 32-bit x86 ABI found in ${out_name}" >&2
               exit 1
             fi
 
             verify_elf_16k_alignment "artifacts/${out_name}"
-            "$APKSIGNER" verify --verbose --print-certs "artifacts/${out_name}"
+            local sig_out
+            sig_out=$("$APKSIGNER" verify --verbose --print-certs "artifacts/${out_name}")
+            printf '%s\n' "$sig_out"
+            local cert_sha
+            cert_sha=$(printf '%s\n' "$sig_out" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print tolower($2); exit}')
+            if [[ ! "$cert_sha" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::Failed to parse Signer #1 SHA-256 certificate digest for ${out_name}"
+              exit 1
+            fi
+            if [ -z "$FIRST_CERT_SHA256" ]; then
+              FIRST_CERT_SHA256="$cert_sha"
+            elif [ "$cert_sha" != "$FIRST_CERT_SHA256" ]; then
+              echo "::error::Signing certificate mismatch across APKs (${out_name}: ${cert_sha} != ${FIRST_CERT_SHA256})"
+              exit 1
+            fi
+            if [ -n "$EXPECTED_CERT_SHA256" ] && [ "$cert_sha" != "${EXPECTED_CERT_SHA256,,}" ]; then
+              echo "::error::Signing certificate ${cert_sha} does not match expected ANDROID_EXPECTED_CERT_SHA256"
+              exit 1
+            fi
+
             echo "=== Size breakdown: ${out_name} ==="
             ls -lh "artifacts/${out_name}"
             python3 -c 'import sys, zipfile; zf = zipfile.ZipFile(sys.argv[1]); print("\n".join(f"  {i.compress_size/1048576:6.2f} MB comp | {i.file_size/1048576:6.2f} MB raw | {i.filename}" for i in sorted(zf.infolist(), key=lambda x: x.compress_size, reverse=True)[:15]))' "artifacts/${out_name}"
@@ -387,6 +449,24 @@ jobs:
           copy_and_verify "arm" "NovaProxy-${ver}-android-armeabi-v7a.apk" "armeabi-v7a"
           copy_and_verify "x86_64" "NovaProxy-${ver}-android-x86_64.apk" "x86_64"
           copy_and_verify "universal" "NovaProxy-${ver}-android-universal.apk" ""
+
+          # Cross-check that every libnovaproxy_lib.so inside universal.apk is byte-identical to its split APK
+          python3 - "artifacts/NovaProxy-${ver}-android-universal.apk" \
+            "arm64-v8a:artifacts/NovaProxy-${ver}-android-arm64-v8a.apk" \
+            "armeabi-v7a:artifacts/NovaProxy-${ver}-android-armeabi-v7a.apk" \
+            "x86_64:artifacts/NovaProxy-${ver}-android-x86_64.apk" <<'PYEOF'
+          import hashlib, sys, zipfile
+          uni = zipfile.ZipFile(sys.argv[1])
+          for spec in sys.argv[2:]:
+              abi, split_path = spec.split(":", 1)
+              member = f"lib/{abi}/libnovaproxy_lib.so"
+              h_uni = hashlib.sha256(uni.read(member)).hexdigest()
+              with zipfile.ZipFile(split_path) as sp:
+                  h_sp = hashlib.sha256(sp.read(member)).hexdigest()
+              if h_uni != h_sp:
+                  raise SystemExit(f"MISMATCH {member}: universal={h_uni} split={h_sp}")
+              print(f"VERIFIED_PARITY {member} sha256={h_uni[:16]}...")
+          PYEOF
       - name: Cleanup Temporary Keystore
         if: always()
         run: |
@@ -411,7 +491,15 @@ jobs:
           merge-multiple: true
       - name: Compute SHA-256 Checksums
         working-directory: release-assets
-        run: sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f SHA256SUMS.txt
+          tmp_sums=$(mktemp)
+          sha256sum -- * > "$tmp_sums"
+          mv "$tmp_sums" SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           files: release-assets/*

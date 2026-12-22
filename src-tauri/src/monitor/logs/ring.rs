@@ -396,29 +396,33 @@ impl LogRingBuffer {
         return_entry
     }
 
-    /// Retrieves log entries optionally filtered by `since_seq` (exclusive) and `limit` (most recent N)
+    /// Retrieves log entries optionally filtered by `since_seq` (exclusive) and `limit`:
+    /// - When `since_seq` is `None`: returns the most recent `limit` entries in ascending order (tail).
+    /// - When `since_seq` is `Some(since)`: returns the earliest unread `limit` entries strictly after
+    ///   `since` in ascending order so cursor-based incremental backfills never skip intermediate bursts.
     pub fn list(&self, since_seq: Option<u64>, limit: Option<usize>) -> Vec<CoreLogEntry> {
         let guard = self.inner.read();
-        let matches = |e: &&CoreLogEntry| since_seq.map(|s| e.seq > s).unwrap_or(true);
-        match limit {
-            Some(max_len) => {
-                let mut out: Vec<CoreLogEntry> = guard
-                    .entries
-                    .iter()
-                    .rev()
-                    .filter(matches)
-                    .take(max_len)
-                    .cloned()
-                    .collect();
+        match (since_seq, limit) {
+            (Some(since), Some(max_len)) => guard
+                .entries
+                .iter()
+                .filter(|e| e.seq > since)
+                .take(max_len)
+                .cloned()
+                .collect(),
+            (Some(since), None) => guard
+                .entries
+                .iter()
+                .filter(|e| e.seq > since)
+                .cloned()
+                .collect(),
+            (None, Some(max_len)) => {
+                let mut out: Vec<CoreLogEntry> =
+                    guard.entries.iter().rev().take(max_len).cloned().collect();
                 out.reverse();
                 out
             }
-            None => guard
-                .entries
-                .iter()
-                .filter(|e| since_seq.map(|s| e.seq > s).unwrap_or(true))
-                .cloned()
-                .collect(),
+            (None, None) => guard.entries.iter().cloned().collect(),
         }
     }
 

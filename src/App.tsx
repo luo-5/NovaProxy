@@ -529,23 +529,25 @@ export const App: React.FC = () => {
               </button>
             </div>
           )}
-          {currentTab === "dashboard" && <Dashboard />}
-          {currentTab !== "dashboard" && (
-            <Suspense
-              fallback={
-                <div className="flex items-center justify-center h-64 text-muted-foreground">
-                  <Loader2 className="w-5 h-5 animate-spin" aria-hidden="true" />
-                </div>
-              }
-            >
-              {currentTab === "proxies" && <Proxies />}
-              {currentTab === "subscriptions" && <Subscriptions />}
-              {currentTab === "rules" && <Rules />}
-              {currentTab === "connections" && <Connections />}
-              {currentTab === "logs" && <Logs />}
-              {currentTab === "settings" && <Settings />}
-            </Suspense>
-          )}
+          <ErrorBoundary key={currentTab}>
+            {currentTab === "dashboard" && <Dashboard />}
+            {currentTab !== "dashboard" && (
+              <Suspense
+                fallback={
+                  <div className="flex items-center justify-center h-64 text-muted-foreground">
+                    <Loader2 className="w-5 h-5 animate-spin" aria-hidden="true" />
+                  </div>
+                }
+              >
+                {currentTab === "proxies" && <Proxies />}
+                {currentTab === "subscriptions" && <Subscriptions />}
+                {currentTab === "rules" && <Rules />}
+                {currentTab === "connections" && <Connections />}
+                {currentTab === "logs" && <Logs />}
+                {currentTab === "settings" && <Settings />}
+              </Suspense>
+            )}
+          </ErrorBoundary>
         </main>
 
         {isDragging && (

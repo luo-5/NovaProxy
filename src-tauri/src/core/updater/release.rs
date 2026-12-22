@@ -153,7 +153,7 @@ pub(super) fn build_app_release_check_result(
         )
     });
 
-    let can_auto_install = matched_asset.is_some();
+    let can_auto_install = matched_asset.is_some() && expected_sha256.is_some();
     AppReleaseCheckResult {
         current_version,
         latest_version: release.tag_name.clone(),
@@ -218,6 +218,9 @@ pub async fn check_app_update_with_fallback(
         .await
         {
             Ok(hex_hash) => Some(hex_hash),
+            Err(err @ UpdaterError::ChecksumMismatch { .. }) => {
+                return Err(err);
+            }
             Err(err) => {
                 tracing::warn!(
                     asset = %asset.name,

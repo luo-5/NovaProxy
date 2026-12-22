@@ -195,9 +195,10 @@ pub async fn set_clash_url_scheme(
     let db = state.db.clone();
     run_blocking(move || {
         let status = apply_clash_url_scheme(enabled).map_err(|e| e.to_string())?;
-        let mut settings = db.get_app_settings().map_err(|e| e.to_string())?;
-        settings.register_clash_scheme = enabled;
-        db.save_app_settings(&settings).map_err(|e| e.to_string())?;
+        db.modify_app_settings_atomic(false, false, |settings| {
+            settings.register_clash_scheme = enabled;
+            Ok((true, ()))
+        })?;
         Ok(status)
     })
     .await

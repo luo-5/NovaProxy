@@ -303,4 +303,77 @@ describe("AddNodeModal lossless edit merge helpers (F-01)", () => {
     const missingSecret = buildProtocolSettingsFromForm(blank, null);
     expect(missingSecret).toEqual({ ok: false, errorKey: "proxies.uuidRequired" });
   });
+
+  it("enforces strict decimal optInt, preserves TCP header_type, and round-trips quoted Tor extra_args (M-34/M-45/M-54)", async () => {
+    const {
+      optInt,
+      buildProtocolSettingsFromForm,
+      createDefaultFormState,
+      hydrateFormFromNode,
+    } = await import("./node-modal/helpers");
+
+    expect(optInt("1420", 128, 9000)).toBe(1420);
+    expect(optInt("12abc")).toBeNull();
+    expect(optInt("-5")).toBeNull();
+    expect(optInt("12.3")).toBeNull();
+    expect(optInt("70000", 1, 65535)).toBeNull();
+
+    const tcpPrev: TransportConfig = {
+      type: "tcp",
+      header_type: "http",
+      http_host: ["cdn.example.com"],
+      http_path: "/tcp",
+    };
+    const tcpNext: TransportConfig = {
+      type: "tcp",
+      header_type: null,
+      http_host: [],
+      http_path: null,
+    };
+    const tcpMerged = mergeEditedTransport(tcpPrev, tcpNext);
+    expect(tcpMerged).toEqual({
+      type: "tcp",
+      header_type: "http",
+      http_host: ["cdn.example.com"],
+      http_path: "/tcp",
+    });
+
+    const torForm = createDefaultFormState();
+    torForm.protocol = "tor";
+    torForm.torExecPath = "/usr/bin/tor";
+    torForm.torExtraArgs = '--DataDirectory "/path with spaces/tor data" --SocksPort 9050';
+    const builtTor = buildProtocolSettingsFromForm(torForm, null);
+    expect(builtTor.ok).toBe(true);
+    if (builtTor.ok && builtTor.settings.kind === "tor") {
+      expect(builtTor.settings.extra_args).toEqual([
+        "--DataDirectory",
+        "/path with spaces/tor data",
+        "--SocksPort",
+        "9050",
+      ]);
+      const rehydrated = hydrateFormFromNode({
+        id: "tor-1",
+        name: "Tor",
+        server: "127.0.0.1",
+        port: 9050,
+        protocol: "tor",
+        settings: builtTor.settings,
+        tls: null,
+        transport: null,
+        multiplex: null,
+        subscription_id: null,
+        group_id: null,
+        latency: null,
+        dialer_proxy: null,
+        preferred_core: null,
+        sort_order: 0,
+        ipv4_only_egress: null,
+      });
+      const rebuiltAgain = buildProtocolSettingsFromForm(rehydrated, null);
+      expect(rebuiltAgain.ok).toBe(true);
+      if (rebuiltAgain.ok && rebuiltAgain.settings.kind === "tor") {
+        expect(rebuiltAgain.settings.extra_args).toEqual(builtTor.settings.extra_args);
+      }
+    }
+  });
 });

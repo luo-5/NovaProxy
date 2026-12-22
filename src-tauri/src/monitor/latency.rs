@@ -48,22 +48,21 @@ pub async fn tcp_ping(host: &str, port: u16, timeout_duration: Duration) -> Resu
     }
 }
 
-fn shared_clash_delay_client() -> Result<&'static reqwest::Client, String> {
-    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
-        std::sync::OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .no_proxy()
-                .build()
-                .map_err(|e| e.to_string())
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+fn shared_clash_delay_client() -> Result<reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(existing) = CLIENT.get() {
+        return Ok(existing.clone());
+    }
+    let built = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(CLIENT.get_or_init(|| built).clone())
 }
 
 /// Reuses `reqwest::Client` instances keyed by local SOCKS5 port (bounded to 32 ports so
-/// ephemeral probe ports never grow unbounded) to avoid per-probe TLS/pool initialization cost.
+/// ephemeral probe ports never grow unbounded) with `pool_max_idle_per_host(0)` so recycled
+/// ephemeral ports never reuse stale TCP sockets across temporary core instances.
 fn shared_socks_probe_client(socks_port: u16) -> Result<reqwest::Client, String> {
     const MAX_CACHED_SOCKS_CLIENTS: usize = 32;
     static SOCKS_CLIENTS: std::sync::OnceLock<parking_lot::Mutex<HashMap<u16, reqwest::Client>>> =
@@ -79,6 +78,7 @@ fn shared_socks_probe_client(socks_port: u16) -> Result<reqwest::Client, String>
         .map_err(|e| e.to_string())?;
     let built = reqwest::Client::builder()
         .proxy(proxy)
+        .pool_max_idle_per_host(0)
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| e.to_string())?;
@@ -135,15 +135,19 @@ pub async fn probe_clash_api_delay(
                 let status = resp.status();
                 let body = resp.text().await.unwrap_or_default();
                 let err_msg = format!("Clash API delay {} ({}): {}", trimmed, status, body.trim());
-                if status != reqwest::StatusCode::NOT_FOUND
-                    || last_err == "No matching proxy tag found in Clash API"
+                if status != reqwest::StatusCode::NOT_FOUND {
+                    // Proxy exists in the running core (or controller rejected the request);
+                    // stop immediately rather than waiting full timeout on remaining aliases.
+                    return Err(err_msg);
+                }
+                if last_err == "No matching proxy tag found in Clash API"
                     || last_err.contains("404 Not Found")
                 {
                     last_err = err_msg;
                 }
             }
             Err(e) => {
-                last_err = e.to_string();
+                return Err(e.to_string());
             }
         }
     }
@@ -261,7 +265,6 @@ fn remove_dir_with_retry(path: &std::path::Path) {
 
 struct EphemeralCoreProcess {
     child: tokio::process::Child,
-    upstream_child: Option<tokio::process::Child>,
     _job: JobObject,
     _port_lease: ProbePortLease,
     temp_dir: PathBuf,
@@ -275,12 +278,9 @@ impl EphemeralCoreProcess {
     async fn shutdown(mut self) {
         let _ = self.child.kill().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), self.child.wait()).await;
-        if let Some(mut up) = self.upstream_child.take() {
-            let _ = up.kill().await;
-            let _ = tokio::time::timeout(Duration::from_secs(2), up.wait()).await;
-        }
         self._job.terminate();
-        remove_dir_with_retry(&self.temp_dir);
+        let dir = self.temp_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || remove_dir_with_retry(&dir)).await;
         self.cleaned_up = true;
     }
 }
@@ -289,11 +289,11 @@ impl Drop for EphemeralCoreProcess {
     fn drop(&mut self) {
         if !self.cleaned_up {
             let _ = self.child.start_kill();
-            if let Some(ref mut up) = self.upstream_child {
-                let _ = up.start_kill();
-            }
             self._job.terminate();
-            remove_dir_with_retry(&self.temp_dir);
+            let dir = self.temp_dir.clone();
+            let _ = std::thread::Builder::new()
+                .name("novaproxy-probe-cleanup".to_string())
+                .spawn(move || remove_dir_with_retry(&dir));
             self.cleaned_up = true;
         }
     }
@@ -415,7 +415,6 @@ async fn spawn_ephemeral_probe_core(
 
     Ok(EphemeralCoreProcess {
         child,
-        upstream_child: None,
         _job: job,
         _port_lease: port_lease,
         temp_dir,
@@ -522,10 +521,110 @@ pub async fn test_single_node_latency_with_dns(
 
 /// Probes a single node with an optional disambiguated Mihomo proxy name so duplicate node names
 /// do not probe the wrong live Mihomo outbound (NP-P1-06).
+/// Collects all transitive `dialer_proxy` dependency nodes for `targets` from `all_nodes`
+/// using consistent trimmed ID/name matching, and returns `(valid_closure, broken_target_ids)`
+/// without ever silently clearing a dangling or cyclic `dialer_proxy` to direct.
+fn collect_dialer_closure_fail_closed(
+    targets: &[ProxyNode],
+    all_nodes: &[ProxyNode],
+) -> (Vec<ProxyNode>, Vec<(String, String)>) {
+    let find_hop = |raw: &str| -> Option<&ProxyNode> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        all_nodes
+            .iter()
+            .find(|cand| cand.id == trimmed || cand.name.trim() == trimmed)
+    };
+
+    let mut valid_closure: Vec<ProxyNode> = Vec::with_capacity(targets.len());
+    let mut included_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut broken_targets: Vec<(String, String)> = Vec::new();
+
+    for target in targets {
+        let mut chain_nodes: Vec<&ProxyNode> = vec![target];
+        let mut visited: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        visited.insert(target.id.as_str());
+        let mut cur = target;
+        let mut broken_reason: Option<String> = None;
+
+        while let Some(raw_dialer) = cur
+            .dialer_proxy
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if raw_dialer.eq_ignore_ascii_case("direct") {
+                break;
+            }
+            let Some(next) = find_hop(raw_dialer) else {
+                broken_reason = Some(format!(
+                    "dialer_proxy '{}' not found (refusing direct probe)",
+                    raw_dialer
+                ));
+                break;
+            };
+            if !visited.insert(next.id.as_str()) {
+                broken_reason = Some(format!(
+                    "cyclic dialer_proxy chain involving '{}' (refusing direct probe)",
+                    next.name
+                ));
+                break;
+            }
+            chain_nodes.push(next);
+            cur = next;
+        }
+
+        if let Some(reason) = broken_reason {
+            broken_targets.push((target.id.clone(), reason));
+            continue;
+        }
+        for n in chain_nodes {
+            if included_ids.insert(n.id.clone()) {
+                let mut cloned = n.clone();
+                if let Some(ref dp) = cloned.dialer_proxy {
+                    let trimmed = dp.trim().to_string();
+                    cloned.dialer_proxy = (!trimmed.is_empty()).then_some(trimmed);
+                }
+                valid_closure.push(cloned);
+            }
+        }
+    }
+
+    (valid_closure, broken_targets)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn test_single_node_latency_with_dns_and_mihomo_name(
     core_manager: &CoreManager,
     node: &ProxyNode,
+    settings: &AppSettings,
+    base_dns: Option<&DnsSettings>,
+    mode: LatencyTestMode,
+    test_url: &str,
+    timeout_duration: Duration,
+    mihomo_proxy_name: Option<&str>,
+) -> Result<i64, String> {
+    test_single_node_latency_with_context(
+        core_manager,
+        node,
+        std::slice::from_ref(node),
+        settings,
+        base_dns,
+        mode,
+        test_url,
+        timeout_duration,
+        mihomo_proxy_name,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn test_single_node_latency_with_context(
+    core_manager: &CoreManager,
+    node: &ProxyNode,
+    all_nodes: &[ProxyNode],
     settings: &AppSettings,
     base_dns: Option<&DnsSettings>,
     mode: LatencyTestMode,
@@ -599,6 +698,12 @@ pub async fn test_single_node_latency_with_dns_and_mihomo_name(
     }
 
     // 2. Fall back to an isolated ephemeral core instance so UDP/QUIC/XHTTP/offline nodes test accurately.
+    let (probe_nodes, broken) =
+        collect_dialer_closure_fail_closed(std::slice::from_ref(node), all_nodes);
+    if let Some((_, reason)) = broken.into_iter().next() {
+        return Err(reason);
+    }
+
     let available = core_manager.available_cores();
     let sel = core_manager
         .capabilities()
@@ -615,7 +720,7 @@ pub async fn test_single_node_latency_with_dns_and_mihomo_name(
 
     let cfg = generate_core_config_with_resolved_ips(
         sel.core,
-        std::slice::from_ref(node),
+        &probe_nodes,
         &[],
         &probe_settings,
         &effective_dns,
@@ -932,42 +1037,21 @@ pub async fn test_nodes_batch_with_dns(
                 if sub_targets.is_empty() {
                     continue;
                 }
-                // F-05: Preserve cross-region relay chains (e.g. CN hop -> overseas landing node)
-                // by including referenced dialer_proxy dependency nodes in the ephemeral config.
-                let mut sub_nodes = sub_targets.clone();
-                let mut included_ids: std::collections::HashSet<String> =
-                    sub_nodes.iter().map(|n| n.id.clone()).collect();
-                let mut queue: Vec<Option<String>> =
-                    sub_nodes.iter().map(|n| n.dialer_proxy.clone()).collect();
-                while let Some(dep_opt) = queue.pop() {
-                    if let Some(dep_ref) = dep_opt {
-                        let trimmed = dep_ref.trim();
-                        if trimmed.is_empty() {
-                            continue;
-                        }
-                        if let Some(dep_node) = nodes
-                            .iter()
-                            .find(|cand| cand.id == trimmed || cand.name == trimmed)
-                        {
-                            if included_ids.insert(dep_node.id.clone()) {
-                                queue.push(dep_node.dialer_proxy.clone());
-                                sub_nodes.push(dep_node.clone());
-                            }
-                        }
-                    }
+                // F-05 / M-16: Preserve cross-region relay chains using unified trimmed matching
+                // and fail-closed on broken/cyclic dialer_proxy chains (never clear to direct).
+                let (sub_nodes, broken_targets) =
+                    collect_dialer_closure_fail_closed(&sub_targets, &nodes);
+                let broken_ids: std::collections::HashSet<String> =
+                    broken_targets.iter().map(|(id, _)| id.clone()).collect();
+                for (broken_id, reason) in broken_targets {
+                    result_map.insert(broken_id, (None, Some(reason)));
                 }
-                // Sanitize any remaining dangling dialer_proxy references outside `sub_nodes`
-                let sub_ids: std::collections::HashSet<String> =
-                    sub_nodes.iter().map(|n| n.id.clone()).collect();
-                let sub_names: std::collections::HashSet<String> =
-                    sub_nodes.iter().map(|n| n.name.clone()).collect();
-                for node in &mut sub_nodes {
-                    if let Some(ref dialer) = node.dialer_proxy {
-                        let exists = sub_ids.contains(dialer) || sub_names.contains(dialer);
-                        if !exists || dialer == &node.id || dialer == &node.name {
-                            node.dialer_proxy = None;
-                        }
-                    }
+                let sub_targets: Vec<ProxyNode> = sub_targets
+                    .into_iter()
+                    .filter(|n| !broken_ids.contains(&n.id))
+                    .collect();
+                if sub_targets.is_empty() || sub_nodes.is_empty() {
+                    continue;
                 }
 
                 let sub_mihomo_names =
@@ -1079,6 +1163,7 @@ pub async fn test_nodes_batch_with_dns(
         // Xray-exclusive nodes (XHTTP / mKCP): bounded ephemeral SOCKS probes
         if !xray_nodes.is_empty() {
             let sem = Arc::new(Semaphore::new(4));
+            let all_nodes_arc = Arc::new(nodes.clone());
             let mut handles = Vec::with_capacity(xray_nodes.len());
             for node in xray_nodes {
                 let permit_sem = sem.clone();
@@ -1086,16 +1171,19 @@ pub async fn test_nodes_batch_with_dns(
                 let s = settings.clone();
                 let dns_clone = effective_base_dns.clone();
                 let url = test_url.to_string();
+                let all_ref = all_nodes_arc.clone();
                 handles.push(tokio::spawn(async move {
                     let _permit = permit_sem.acquire_owned().await;
-                    let res = test_single_node_latency_with_dns(
+                    let res = test_single_node_latency_with_context(
                         &cm,
                         &node,
+                        &all_ref,
                         &s,
                         Some(&dns_clone),
                         LatencyTestMode::Url,
                         &url,
                         timeout_duration,
+                        None,
                     )
                     .await;
                     (node.id, res)
@@ -1135,15 +1223,20 @@ pub async fn test_nodes_batch_with_dns(
         db_batch.push((node.id.clone(), lat, effective_type, err));
         ordered_results.push((node.id, lat));
     }
-    if let Err(err) = db.record_latencies_batch(&db_batch) {
-        tracing::warn!(
-            target: "novaproxy::latency",
-            count = db_batch.len(),
-            error = %err,
-            "Failed to persist batch latency results to SQLite"
-        );
-    }
-    core_manager.telemetry().persist_snapshot();
+    let db_clone = db.clone();
+    let cm_clone = core_manager.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Err(err) = db_clone.record_latencies_batch(&db_batch) {
+            tracing::warn!(
+                target: "novaproxy::latency",
+                count = db_batch.len(),
+                error = %err,
+                "Failed to persist batch latency results to SQLite"
+            );
+        }
+        cm_clone.telemetry().persist_snapshot();
+    })
+    .await;
     ordered_results
 }
 
@@ -1302,5 +1395,61 @@ mod tests {
 
         http_task.abort();
         socks_task.abort();
+    }
+
+    #[test]
+    fn test_collect_dialer_closure_fail_closed_for_valid_missing_and_cyclic_chains() {
+        let make_socks = |id: &str, name: &str, dialer: Option<&str>| ProxyNode {
+            id: id.to_string(),
+            name: name.to_string(),
+            server: "127.0.0.1".to_string(),
+            port: 1080,
+            protocol: ProtocolType::Socks5,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::Socks5(Socks5Config {
+                username: None,
+                password: None,
+                udp: false,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: dialer.map(str::to_string),
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+
+        let hop1 = make_socks("h1", "Hop-1", None);
+        let hop2 = make_socks("h2", "Hop-2", Some("Hop-1"));
+        let (closure, broken_valid) =
+            collect_dialer_closure_fail_closed(std::slice::from_ref(&hop2), &[hop1, hop2.clone()]);
+        assert!(broken_valid.is_empty(), "valid 2-hop chain must resolve");
+        assert_eq!(closure.len(), 2);
+        assert_eq!(closure[0].id, "h2");
+        assert_eq!(closure[1].id, "h1");
+
+        let broken = make_socks("b1", "Broken", Some("non-existent-hop"));
+        let (broken_closure, broken_errs) = collect_dialer_closure_fail_closed(
+            std::slice::from_ref(&broken),
+            std::slice::from_ref(&broken),
+        );
+        assert!(broken_closure.is_empty());
+        assert_eq!(
+            broken_errs.len(),
+            1,
+            "missing dialer_proxy must fail closed instead of probing direct"
+        );
+
+        let cyc_a = make_socks("ca", "CycA", Some("cb"));
+        let cyc_b = make_socks("cb", "CycB", Some("ca"));
+        let (cyc_closure, cyc_errs) = collect_dialer_closure_fail_closed(
+            std::slice::from_ref(&cyc_a),
+            &[cyc_a.clone(), cyc_b],
+        );
+        assert!(cyc_closure.is_empty());
+        assert_eq!(cyc_errs.len(), 1, "cyclic dialer_proxy must fail closed");
     }
 }

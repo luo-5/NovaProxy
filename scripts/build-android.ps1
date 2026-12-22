@@ -44,26 +44,33 @@ $env:CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER = $env:CC_armv7_linux_androidea
 
 Write-Host "=== 1. Building Frontend Bundle ===" -ForegroundColor Cyan
 pnpm build
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if (-not (Test-Path "src-tauri\gen\android\app\build.gradle.kts")) {
     Write-Host "=== 2. Initializing Tauri Android Project ===" -ForegroundColor Cyan
     pnpm tauri android init --ci --skip-targets-install
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
 Write-Host "=== 3. Applying NovaProxy Android Manifest & Gradle Configuration ===" -ForegroundColor Cyan
 $cfgArgs = @("scripts/configure-android.mjs")
 if ($Release -and $LocalDebugSign) { $cfgArgs += "--local-debug-sign-release" }
 node @cfgArgs
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if (-not $SkipCoreDownload) {
     if ($Abi -eq "arm64") {
         Write-Host "=== 4. Fetching Android Proxy Cores (arm64, mode=$CoreMode) ===" -ForegroundColor Cyan
         ./scripts/fetch-cores.ps1 -Platform android -Arch arm64 -CoreMode $CoreMode
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     } else {
         Write-Host "=== 4. Fetching Android Proxy Cores (arm64 + arm + x86_64, mode=$CoreMode) ===" -ForegroundColor Cyan
         ./scripts/fetch-cores.ps1 -Platform android -Arch arm64 -CoreMode $CoreMode
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         ./scripts/fetch-cores.ps1 -Platform android -Arch arm -CoreMode $CoreMode
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         ./scripts/fetch-cores.ps1 -Platform android -Arch amd64 -CoreMode $CoreMode
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 }
 
@@ -82,6 +89,13 @@ try {
     Pop-Location
 }
 
+if ($Abi -eq "arm64") {
+    # Clean stale non-arm64 Rust .so outputs so single-ABI local builds stay strictly isolated
+    foreach ($staleAbi in @("armeabi-v7a", "x86_64", "x86")) {
+        $staleSo = "src-tauri\gen\android\app\src\main\jniLibs\$staleAbi\libnovaproxy_lib.so"
+        if (Test-Path $staleSo) { Remove-Item $staleSo -Force }
+    }
+}
 New-Item -ItemType Directory -Force -Path "src-tauri\gen\android\app\src\main\jniLibs\arm64-v8a" | Out-Null
 Copy-Item "$($env:CARGO_TARGET_DIR)\aarch64-linux-android\$profileDir\libnovaproxy_lib.so" "src-tauri\gen\android\app\src\main\jniLibs\arm64-v8a\libnovaproxy_lib.so" -Force
 if ($Abi -eq "universal") {

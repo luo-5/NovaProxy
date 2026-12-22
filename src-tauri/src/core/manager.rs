@@ -2008,6 +2008,12 @@ impl CoreManager {
                         finished._job.terminate();
                     }
                     drop(holder);
+                    {
+                        let guard = self.state.lock();
+                        if guard.active_instance_id != watched_instance_id {
+                            break;
+                        }
+                    }
                     let reason = format!("Error polling core {} process: {}", core, e);
                     self.telemetry.record_crash(core, None, &reason);
                     let _ = self.update_lifecycle(CoreLifecycleState::Crashed {
@@ -2086,9 +2092,17 @@ impl CoreManager {
         self.stop_notify.notify_waiters();
 
         if let Some(mut running) = self.child_holder.lock().await.take() {
+            let main_pid = running.child.id();
             gracefully_stop_child(&mut running.child).await;
+            if let Some(pid) = main_pid {
+                running._job.remove_pid(pid);
+            }
             if let Some(mut up) = running.upstream_child.take() {
+                let up_pid = up.id();
                 gracefully_stop_child(&mut up).await;
+                if let Some(pid) = up_pid {
+                    running._job.remove_pid(pid);
+                }
             }
             running._job.terminate();
         }

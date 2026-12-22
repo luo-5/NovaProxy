@@ -12,14 +12,15 @@ pub use connections::{close_clash_connection, fetch_clash_connections};
 pub use health::{FailoverEvent, HealthAlertEvent, HealthCheckResult, HealthError, HealthMonitor};
 pub use latency::{
     tcp_ping, test_nodes_batch, test_nodes_batch_with_dns, test_single_node_latency,
-    test_single_node_latency_with_dns, test_single_node_latency_with_dns_and_mihomo_name,
-    LatencyTestMode, DEFAULT_LATENCY_TEST_URL, DEFAULT_TCP_TIMEOUT_MS, DEFAULT_URL_TIMEOUT_MS,
+    test_single_node_latency_with_context, test_single_node_latency_with_dns,
+    test_single_node_latency_with_dns_and_mihomo_name, LatencyTestMode, DEFAULT_LATENCY_TEST_URL,
+    DEFAULT_TCP_TIMEOUT_MS, DEFAULT_URL_TIMEOUT_MS,
 };
 pub use logs::{
     compute_log_dir_bytes, current_max_log_file_bytes, current_max_rotated_archives,
-    is_verbose_logging, list_log_files, read_log_file_tail, sanitize_log_message,
-    set_verbose_logging, CoreLogEntry, DiagnosticBundleResult, LogFileInfo, LogRingBuffer,
-    LogStream, NovaTracingLayer, PersistentLogWriter, DEFAULT_LOG_RING_CAPACITY,
+    is_verbose_logging, list_log_files, read_log_file_tail, redact_json_value,
+    sanitize_log_message, set_verbose_logging, CoreLogEntry, DiagnosticBundleResult, LogFileInfo,
+    LogRingBuffer, LogStream, NovaTracingLayer, PersistentLogWriter, DEFAULT_LOG_RING_CAPACITY,
     NORMAL_MAX_LOG_FILE_BYTES, NORMAL_MAX_ROTATED_ARCHIVES, VERBOSE_MAX_LOG_FILE_BYTES,
     VERBOSE_MAX_ROTATED_ARCHIVES,
 };

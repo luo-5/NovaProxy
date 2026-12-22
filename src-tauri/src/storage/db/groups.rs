@@ -1,7 +1,7 @@
 use crate::model::{GroupType, NodeGroup, ProxyNode};
 use rusqlite::{params, OptionalExtension};
 
-use super::{escape_like_pattern, Database, StorageError, StorageResult};
+use super::{Database, StorageError, StorageResult};
 
 impl Database {
     // ==================== Groups CRUD ====================
@@ -118,11 +118,10 @@ impl Database {
             let mut conn = self.conn.lock();
             let tx = conn.transaction()?;
             if let Some(sub_id) = subscription_id {
-                let escaped_id = escape_like_pattern(sub_id);
-                let group_prefix = format!("sub:{escaped_id}:%");
+                let exact_prefix = format!("sub:{sub_id}:");
                 tx.execute(
-                    "DELETE FROM groups WHERE id LIKE ?1 ESCAPE '\\'",
-                    params![group_prefix],
+                    "DELETE FROM groups WHERE substr(id, 1, length(?1)) = ?1",
+                    params![exact_prefix],
                 )?;
             }
             for grp in &synced {
@@ -157,7 +156,19 @@ impl Database {
     fn map_group_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NodeGroup> {
         let group_type_str: String = row.get(2)?;
         let node_ids_json: String = row.get(3)?;
-        let node_ids: Vec<String> = serde_json::from_str(&node_ids_json).unwrap_or_default();
+        let node_ids: Vec<String> = match serde_json::from_str(&node_ids_json) {
+            Ok(ids) => ids,
+            Err(err) => {
+                let gid: String = row.get(0).unwrap_or_default();
+                tracing::warn!(
+                    target: "novaproxy::storage",
+                    group_id = %gid,
+                    error = %err,
+                    "Failed to deserialize group node_ids_json; treating group as empty"
+                );
+                Vec::new()
+            }
+        };
 
         Ok(NodeGroup {
             id: row.get(0)?,

@@ -1,14 +1,40 @@
 use crate::model::LogLevel;
 use crate::monitor::{
-    list_log_files, read_log_file_tail, sanitize_log_message, DiagnosticBundleResult, LogFileInfo,
-    LogStream, TelemetrySummary,
+    list_log_files, read_log_file_tail, redact_json_value, sanitize_log_message,
+    DiagnosticBundleResult, LogFileInfo, LogStream, TelemetrySummary,
 };
+use crate::storage::atomic::set_owner_only_file_perms;
 use crate::system::{detect_platform_info, SystemProxyManager};
 use std::io::Write;
+use std::path::PathBuf;
 use tauri::State;
 
 use super::core::resolve_target_node_ips;
 use super::{run_blocking, AppState};
+
+struct TempFileGuard(Option<PathBuf>);
+impl TempFileGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(ref p) = self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn sanitize_config_text(raw: &str) -> String {
+    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(raw) {
+        redact_json_value(&mut val);
+        if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+            return sanitize_log_message(&pretty);
+        }
+    }
+    sanitize_log_message(raw)
+}
 
 #[tauri::command]
 pub async fn get_telemetry_summary(state: State<'_, AppState>) -> Result<TelemetrySummary, String> {
@@ -134,7 +160,7 @@ fn build_redacted_diagnostics_value(state: &AppState) -> Result<serde_json::Valu
         .unwrap_or_else(|| state.app_data_dir.join("logs"));
     let telemetry = state.core_manager.telemetry().summarize(Some(&log_dir));
 
-    Ok(serde_json::json!({
+    let mut payload = serde_json::json!({
         "timestamp": chrono::Utc::now().to_rfc3339(),
         "app_version": env!("CARGO_PKG_VERSION"),
         "platform": detect_platform_info(),
@@ -151,7 +177,9 @@ fn build_redacted_diagnostics_value(state: &AppState) -> Result<serde_json::Valu
         "routing_settings": state.db.get_routing_settings().ok(),
         "telemetry": telemetry,
         "recent_logs": state.core_manager.logs(None, Some(200)),
-    }))
+    });
+    redact_json_value(&mut payload);
+    Ok(payload)
 }
 
 #[tauri::command]
@@ -168,56 +196,69 @@ pub async fn export_diagnostic_bundle(
 ) -> Result<DiagnosticBundleResult, String> {
     use std::io::{BufRead, Seek, SeekFrom};
 
-    // Flush asynchronous log writer before snapshotting log files
-    state.core_manager.logs_buffer().flush_file_writer();
-
-    let exports_dir = state.app_data_dir.join("exports");
-    let diag_val = build_redacted_diagnostics_value(&state)?;
-    let diag_json = serde_json::to_string_pretty(&diag_val).map_err(|e| e.to_string())?;
+    let state_clone = state.inner().clone();
+    // Flush async log writer, snapshot diagnostics & DB inputs off the Tokio worker thread
+    let (diag_json, plan_inputs, log_dir, exports_dir) = run_blocking(move || {
+        state_clone.core_manager.logs_buffer().flush_file_writer();
+        let exports_dir = state_clone.app_data_dir.join("exports");
+        let diag_val = build_redacted_diagnostics_value(&state_clone)?;
+        let diag_json = serde_json::to_string_pretty(&diag_val).map_err(|e| e.to_string())?;
+        let log_dir = state_clone
+            .core_manager
+            .logs_buffer()
+            .log_dir()
+            .unwrap_or_else(|| state_clone.app_data_dir.join("logs"));
+        let inputs = match (
+            state_clone.db.get_app_settings().ok(),
+            state_clone.db.list_nodes().ok(),
+            state_clone.db.list_groups().ok(),
+            state_clone.db.get_dns_settings().ok(),
+            state_clone.db.get_routing_settings().ok(),
+        ) {
+            (Some(settings), Some(nodes), Some(groups), Some(dns), Some(mut routing)) => {
+                routing.mode = settings.routing_mode;
+                Some((settings, nodes, groups, dns, routing))
+            }
+            _ => None,
+        };
+        Ok((diag_json, inputs, log_dir, exports_dir))
+    })
+    .await?;
 
     // Resolve active node IPs asynchronously so effective_config reflects actual runtime DNS/TUN adaptation
-    let (effective_cfg_opt, upstream_cfg_opt) = {
-        let settings = state.db.get_app_settings().ok();
-        let nodes = state.db.list_nodes().ok();
-        let groups = state.db.list_groups().ok();
-        let dns = state.db.get_dns_settings().ok();
-        let routing = state.db.get_routing_settings().ok();
-        if let (Some(settings), Some(nodes), Some(groups), Some(dns), Some(mut routing)) =
-            (settings, nodes, groups, dns, routing)
-        {
-            routing.mode = settings.routing_mode;
+    let (effective_cfg_opt, upstream_cfg_opt) =
+        if let Some((settings, nodes, groups, dns, routing)) = plan_inputs {
             let resolved_ips = resolve_target_node_ips(&nodes, &settings, &dns, None).await;
-            match state.core_manager.plan_start_request_with_resolved_ips(
-                None,
-                None,
-                None,
-                None,
-                &nodes,
-                &groups,
-                &settings,
-                &dns,
-                &routing,
-                None,
-                &resolved_ips,
-            ) {
-                Ok(planned) => (
-                    planned.config_json.map(|c| sanitize_log_message(&c)),
-                    planned
-                        .upstream_config_json
-                        .map(|c| sanitize_log_message(&c)),
-                ),
-                Err(_) => (None, None),
-            }
+            let cm = state.core_manager.clone();
+            run_blocking(move || {
+                Ok(
+                    match cm.plan_start_request_with_resolved_ips(
+                        None,
+                        None,
+                        None,
+                        None,
+                        &nodes,
+                        &groups,
+                        &settings,
+                        &dns,
+                        &routing,
+                        None,
+                        &resolved_ips,
+                    ) {
+                        Ok(planned) => (
+                            planned.config_json.map(|c| sanitize_config_text(&c)),
+                            planned
+                                .upstream_config_json
+                                .map(|c| sanitize_config_text(&c)),
+                        ),
+                        Err(_) => (None, None),
+                    },
+                )
+            })
+            .await?
         } else {
             (None, None)
-        }
-    };
-
-    let log_dir = state
-        .core_manager
-        .logs_buffer()
-        .log_dir()
-        .unwrap_or_else(|| state.app_data_dir.join("logs"));
+        };
 
     tokio::task::spawn_blocking(move || -> Result<DiagnosticBundleResult, String> {
         const MAX_EXPORT_BYTES_PER_LOG: u64 = 8 * 1024 * 1024;
@@ -228,9 +269,11 @@ pub async fn export_diagnostic_bundle(
         let filename = format!("novaproxy-diag-{stamp}-{uniq}.zip");
         let zip_path = exports_dir.join(&filename);
         let tmp_path = exports_dir.join(format!("{filename}.tmp.{uniq}"));
+        let mut tmp_guard = TempFileGuard(Some(tmp_path.clone()));
 
         {
             let file = std::fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+            set_owner_only_file_perms(&tmp_path);
             let mut zip = zip::ZipWriter::new(file);
             let opts = zip::write::SimpleFileOptions::default()
                 .compression_method(zip::CompressionMethod::Deflated);
@@ -302,6 +345,8 @@ pub async fn export_diagnostic_bundle(
             let _ = std::fs::remove_file(&zip_path);
         }
         std::fs::rename(&tmp_path, &zip_path).map_err(|e| e.to_string())?;
+        tmp_guard.disarm();
+        set_owner_only_file_perms(&zip_path);
         let size_bytes = std::fs::metadata(&zip_path).map(|m| m.len()).unwrap_or(0);
 
         tracing::info!(

@@ -10,36 +10,6 @@ pub async fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettings,
     run_blocking(move || db.get_app_settings().map_err(|e| e.to_string())).await
 }
 
-fn sync_dns_ipv6_from_app_settings(db: &crate::storage::Database, ipv6: bool) {
-    if let Ok(mut dns_settings) = db.get_dns_settings() {
-        let mut changed = false;
-        if ipv6 {
-            if dns_settings.disable_ipv6 {
-                dns_settings.disable_ipv6 = false;
-                changed = true;
-            }
-            if dns_settings.strategy == crate::model::DnsStrategy::Ipv4Only {
-                dns_settings.strategy = crate::model::DnsStrategy::PreferIpv4;
-                changed = true;
-            }
-        } else {
-            if !dns_settings.disable_ipv6 {
-                dns_settings.disable_ipv6 = true;
-                changed = true;
-            }
-            if dns_settings.strategy != crate::model::DnsStrategy::Ipv4Only {
-                dns_settings.strategy = crate::model::DnsStrategy::Ipv4Only;
-                changed = true;
-            }
-        }
-        if changed {
-            if let Err(e) = db.save_dns_settings(&dns_settings) {
-                tracing::warn!("Failed to sync ipv6 into dns_settings: {}", e);
-            }
-        }
-    }
-}
-
 #[tauri::command]
 pub async fn save_app_settings(
     state: State<'_, AppState>,
@@ -49,17 +19,8 @@ pub async fn save_app_settings(
     run_blocking(move || {
         state
             .db
-            .save_app_settings(&settings)
+            .save_app_settings_with_sync(&settings)
             .map_err(|e| e.to_string())?;
-        if let Ok(mut routing_settings) = state.db.get_routing_settings() {
-            if routing_settings.mode != settings.routing_mode {
-                routing_settings.mode = settings.routing_mode;
-                if let Err(e) = state.db.save_routing_settings(&routing_settings) {
-                    tracing::warn!("Failed to sync routing_mode into routing_settings: {}", e);
-                }
-            }
-        }
-        sync_dns_ipv6_from_app_settings(&state.db, settings.ipv6);
         set_verbose_logging(settings.should_enable_verbose_logging());
         state.core_manager.mark_config_dirty();
         Ok(settings)
@@ -134,29 +95,20 @@ pub async fn patch_app_settings(
 ) -> Result<AppSettings, String> {
     let state = state.inner().clone();
     run_blocking(move || {
-        let current = state.db.get_app_settings().map_err(|e| e.to_string())?;
-        let (updated, affects_core_config) = merge_app_settings_patch(&current, &patch)?;
-        state
-            .db
-            .save_app_settings(&updated)
-            .map_err(|e| e.to_string())?;
-
-        if patch
+        let sync_routing = patch
             .as_object()
-            .is_some_and(|m| m.contains_key("routing_mode"))
-        {
-            if let Ok(mut routing_settings) = state.db.get_routing_settings() {
-                if routing_settings.mode != updated.routing_mode {
-                    routing_settings.mode = updated.routing_mode;
-                    if let Err(e) = state.db.save_routing_settings(&routing_settings) {
-                        tracing::warn!("Failed to sync routing_mode into routing_settings: {}", e);
-                    }
-                }
-            }
-        }
-        if patch.as_object().is_some_and(|m| m.contains_key("ipv6")) {
-            sync_dns_ipv6_from_app_settings(&state.db, updated.ipv6);
-        }
+            .is_some_and(|m| m.contains_key("routing_mode"));
+        let sync_ipv6 = patch.as_object().is_some_and(|m| m.contains_key("ipv6"));
+
+        let (updated, affects_core_config) =
+            state
+                .db
+                .modify_app_settings_atomic(sync_routing, sync_ipv6, |current| {
+                    let (merged, affects_core) = merge_app_settings_patch(current, &patch)?;
+                    *current = merged.clone();
+                    Ok((true, (merged, affects_core)))
+                })?;
+
         set_verbose_logging(updated.should_enable_verbose_logging());
         if affects_core_config {
             state.core_manager.mark_config_dirty();
