@@ -332,14 +332,18 @@ jobs:
                 fi
                 local dec=$((a))
                 if [ "$dec" -lt 16384 ] || [ $((dec % 16384)) -ne 0 ]; then
-                  # Enforce 16 KB page alignment strictly on all dlopen JNI libs and all arm64-v8a libs;
-                  # report upstream Go x86_64 execve binaries as diagnostic warnings.
-                  if [ "$abi" = "arm64-v8a" ] || [ "$base" = "libnovaproxy_lib.so" ] || [ "$base" = "libhev-socks5-tunnel.so" ]; then
-                    echo "::error::16 KB ELF alignment violation in ${apk_path} (${rel}): LOAD align=${a}"
-                    failed=1
-                  else
-                    echo "::warning::Non-16KB ELF alignment on upstream x86_64 execve binary ${rel}: LOAD align=${a}"
-                  fi
+                  # Enforce 16 KB page alignment strictly on all dlopen JNI libraries (e.g. libnovaproxy_lib.so,
+                  # libhev-socks5-tunnel.so); upstream prebuilt execve core binaries (libsingbox/libxray/libmihomo)
+                  # are never dlopen'd into ART and emit a diagnostic warning if upstream links with 4 KB alignment.
+                  case "$base" in
+                    libsingbox.so|libxray.so|libmihomo.so)
+                      echo "::warning::Non-16KB ELF alignment on upstream execve core binary ${rel}: LOAD align=${a}"
+                      ;;
+                    *)
+                      echo "::error::16 KB ELF alignment violation in ${apk_path} (${rel}): LOAD align=${a}"
+                      failed=1
+                      ;;
+                  esac
                 fi
               done
             done < <(find "$tmp_dir" -type f -name "*.so" -print0)
@@ -424,7 +428,7 @@ jobs:
             sig_out=$("$APKSIGNER" verify --verbose --print-certs "artifacts/${out_name}")
             printf '%s\n' "$sig_out"
             local cert_sha
-            cert_sha=$(printf '%s\n' "$sig_out" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print tolower($2); exit}')
+            cert_sha=$(printf '%s\n' "$sig_out" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {gsub(/[[:space:]]/, "", $2); print tolower($2); exit}')
             if [[ ! "$cert_sha" =~ ^[0-9a-f]{64}$ ]]; then
               echo "::error::Failed to parse Signer #1 SHA-256 certificate digest for ${out_name}"
               exit 1

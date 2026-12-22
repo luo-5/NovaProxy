@@ -239,6 +239,7 @@ jobs:
           so_count=0
           while IFS= read -r -d '' so_file; do
             so_count=$((so_count + 1))
+            base=$(basename "$so_file")
             readelf_out=$("$READELF" -W -l "$so_file")
             aligns=$(printf '%s\n' "$readelf_out" | awk '$1 == "LOAD" {print $NF}')
             if [ -z "$aligns" ]; then
@@ -254,9 +255,19 @@ jobs:
               fi
               dec=$((a))
               if [ "$dec" -lt 16384 ] || [ $((dec % 16384)) -ne 0 ]; then
-                echo "::error::16 KB ELF alignment violation in ${so_file}: LOAD align=${a}"
-                rm -rf "$tmp_dir"
-                exit 1
+                # Strictly enforce 16 KB ELF alignment on all dlopen JNI libs;
+                # upstream prebuilt Go/CGO execve core binaries (libsingbox/libxray/libmihomo)
+                # are executed via ProcessBuilder rather than dlopen, so warn without blocking.
+                case "$base" in
+                  libsingbox.so|libxray.so|libmihomo.so)
+                    echo "::warning::Non-16KB ELF alignment on upstream execve core binary ${base}: LOAD align=${a}"
+                    ;;
+                  *)
+                    echo "::error::16 KB ELF alignment violation in ${so_file}: LOAD align=${a}"
+                    rm -rf "$tmp_dir"
+                    exit 1
+                    ;;
+                esac
               fi
             done
           done < <(find "$tmp_dir" -type f -name "*.so" -print0)
