@@ -12,7 +12,7 @@ import {
   X,
   Moon,
   Sun,
-} from "lucide-react";
+} from "./icons/SketchIcons";
 import { useAppStore, NavTab } from "../stores/appStore";
 import { getAppVersion } from "../lib/ipc";
 import { pushOverlayBackHandler } from "../lib/mobileBackStack";
@@ -202,80 +202,98 @@ export const Sidebar: React.FC = () => {
   return (
     <>
       {/* Desktop Permanent Sidebar (unchanged visual architecture) */}
-      <aside className="hidden md:flex w-56 bg-card border-r border-border flex-col justify-between p-3 select-none shrink-0">
+      <aside className="hidden md:flex w-56 bg-[color:var(--sidebar)] border-r border-ink/60 flex-col justify-between p-3 select-none shrink-0">
         <div>
-          <div className="flex items-center gap-2.5 px-3 py-4 mb-2">
+          <div className="flex items-center gap-2.5 px-3 py-4 mb-2 border-b border-ink/30">
             <img
-              src="/logo.svg"
+              src="/app-icon.png"
               alt="NovaProxy"
-              className="w-8 h-8 rounded-xl shadow-sm shrink-0"
+              className="w-9 h-9 shrink-0 object-contain rounded-[4px] sidebar-brand-icon"
             />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <h1 className="font-bold text-sm leading-none text-foreground tracking-wide">
+                <h1 className="font-serif text-[17px] leading-none text-foreground tracking-tight">
                   NovaProxy
                 </h1>
                 {platformInfo?.is_debug_build && (
-                  <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-500 dark:text-amber-400 text-[9px] font-bold uppercase tracking-wider leading-none">
+                  <span className="sketch-badge sketch-badge-amber text-[9px] font-bold uppercase tracking-wider">
                     DEBUG
                   </span>
                 )}
               </div>
-              <span className="text-[11px] text-muted-foreground">
+              <span className="block mt-1 text-[9px] text-muted-foreground font-mono tabular-nums tracking-[0.25px] truncate">
                 v{appVersion} {platformInfo ? `· ${platformInfo.os}` : "Multi-Core"}
               </span>
             </div>
           </div>
 
           <nav className="space-y-1">
-            {navItems.map((item) => {
-              const active = currentTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-current={active ? "page" : undefined}
-                  onClick={() => setCurrentTab(item.id)}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition-all ${
-                    active
-                      ? "bg-primary text-primary-foreground shadow-sm"
-                      : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
-                  }`}
-                >
+            {navItems.map((item, navIdx) => {
+               const active = currentTab === item.id;
+               const navIndex = String(navIdx + 1).padStart(2, "0");
+               return (
+                 <button
+                   key={item.id}
+                   type="button"
+                   aria-current={active ? "page" : undefined}
+                   onClick={() => setCurrentTab(item.id)}
+                   className={`sketch-nav-item w-full text-left text-xs ${
+                     active ? "sketch-nav-active" : ""
+                   }`}
+                 >
                   {item.icon}
-                  <span>{item.label}</span>
+                  <span className="flex-1 min-w-0 truncate">{item.label}</span>
+                  <span
+                    aria-hidden="true"
+                    className="ml-auto font-mono text-[9px] tabular-nums text-[color:var(--ink-2h)]"
+                  >
+                    {navIndex}
+                  </span>
                 </button>
               );
             })}
           </nav>
         </div>
 
-        <div className="space-y-2 border-t border-border/50 pt-3">
-          <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-secondary/40 text-[11px]">
-            <div className="flex items-center gap-2">
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  isConnected
-                    ? "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.75)]"
-                    : "bg-zinc-500"
-                }`}
-              />
-              <span className="text-muted-foreground font-medium">
-                {isConnected ? t("dashboard.connected") : t("dashboard.disconnected")}
-              </span>
-            </div>
-            <span className="text-muted-foreground font-mono tabular-nums">
+        <div className="space-y-2 border-t border-ink/40 pt-3">
+          <div className="flex items-center gap-2 px-3 text-[11px] whitespace-nowrap">
+            <span
+              aria-hidden="true"
+              className={`inline-block w-1.5 h-1.5 shrink-0 rounded-full border ${
+                isConnected
+                  ? "border-[color:var(--status)] bg-[color:var(--status)]"
+                  : "border-[color:var(--ink-hb)] bg-transparent"
+              }`}
+            />
+            <span className="text-muted-foreground font-medium truncate">
+              {isConnected ? t("dashboard.connected") : t("dashboard.disconnected")}
+            </span>
+            <span className="ml-auto text-muted-foreground font-mono tabular-nums text-[10px]">
               :{coreStatus?.actual_mixed_port ?? appSettings?.mixed_port ?? 7890}
             </span>
           </div>
-          <div className="px-2 text-[10px] text-muted-foreground/60 text-center">
+          <div className="px-2 text-[10px] text-muted-foreground text-center font-mono tracking-[0.5px]">
             sing-box • mihomo • Xray
           </div>
+
+          <button
+            type="button"
+            onClick={handleToggleTheme}
+            aria-label={t("settings.theme")}
+            className="sketch-btn w-full text-xs"
+          >
+            {theme === "dark" ? (
+              <Sun className="w-4 h-4 text-sketch-amber" aria-hidden="true" />
+            ) : (
+              <Moon className="w-4 h-4 text-sketch-blue" aria-hidden="true" />
+            )}
+            <span>{theme === "dark" ? t("settings.lightTheme") : t("settings.darkTheme")}</span>
+          </button>
         </div>
       </aside>
 
       {/* Mobile Compact Top App Bar (56px Material 3 rhythm, v2rayNG contextual actions slot) */}
-      <header className="md:hidden h-14 flex items-center justify-between gap-2 px-3 border-b border-border bg-card shrink-0 select-none z-30">
+      <header className="md:hidden h-14 flex items-center justify-between gap-2 px-3 border-b border-ink/50 bg-[color:var(--sidebar)] shrink-0 select-none z-30">
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
@@ -283,7 +301,7 @@ export const Sidebar: React.FC = () => {
             aria-label={t("nav.openMenu")}
             aria-expanded={drawerExpanded}
             aria-controls="nova-mobile-drawer"
-            className="icon-hit-expand flex items-center justify-center w-9 h-9 -ml-1 rounded-xl text-foreground hover:bg-secondary/70 active:scale-95 transition-all shrink-0"
+            className="icon-hit-expand flex items-center justify-center w-9 h-9 -ml-1 rounded-sketch-control text-foreground hover:bg-secondary/70 active:scale-95 transition-all shrink-0"
           >
             <Menu className="w-5 h-5" aria-hidden="true" />
           </button>
@@ -292,7 +310,7 @@ export const Sidebar: React.FC = () => {
               {currentLabel}
             </span>
             {platformInfo?.is_debug_build && (
-              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-500 dark:text-amber-400 text-[9px] font-bold uppercase tracking-wider leading-none shrink-0">
+              <span className="sketch-badge sketch-badge-amber text-[9px] font-bold uppercase tracking-wider shrink-0">
                 DBG
               </span>
             )}
@@ -307,17 +325,18 @@ export const Sidebar: React.FC = () => {
             type="button"
             onClick={() => setCurrentTab("dashboard")}
             aria-label={isConnected ? t("dashboard.connected") : t("dashboard.disconnected")}
-            className={`flex items-center gap-1.5 px-2 py-1 rounded-full border text-[11px] shrink-0 active:scale-95 transition-all ${
-              isConnected
-                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
-                : "bg-secondary/60 border-border/60 text-muted-foreground"
-            }`}
+              className={`sketch-pill flex items-center gap-1.5 px-2 py-1 text-[11px] shrink-0 whitespace-nowrap active:scale-95 transition-all ${
+                isConnected
+                ? "border-[color:var(--status)] bg-[color:var(--sketch-green-soft)] text-[color:var(--sketch-green-ink)]"
+                : "text-muted-foreground"
+              }`}
           >
             <span
-              className={`w-2 h-2 rounded-full ${
+              aria-hidden="true"
+              className={`w-1.5 h-1.5 rounded-full border ${
                 isConnected
-                  ? "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.75)]"
-                  : "bg-zinc-500"
+                  ? "border-[color:var(--status)] bg-[color:var(--status)]"
+                  : "border-[color:var(--ink-hb)] bg-transparent"
               }`}
             />
             {currentTab === "dashboard" && (
@@ -360,28 +379,28 @@ export const Sidebar: React.FC = () => {
             transform: swipeOffsetX !== 0 ? `translateX(${swipeOffsetX}px)` : undefined,
             transition: isSwiping ? "none" : "transform 180ms ease-out",
           }}
-          className="nova-drawer-sheet bg-card border-r border-border shadow-2xl flex flex-col justify-between p-3.5 select-none animate-in slide-in-from-left duration-200"
+          className="nova-drawer-sheet flex flex-col justify-between p-3.5 select-none"
         >
             <div className="flex flex-col min-h-0">
-              <div className="flex items-center justify-between gap-2 px-1.5 pt-1 pb-3.5 mb-2 border-b border-border/60">
+              <div className="flex items-center justify-between gap-2 px-1.5 pt-1 pb-3.5 mb-2 border-b border-ink/40">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <img
-                    src="/logo.svg"
+                    src="/app-icon.png"
                     alt="NovaProxy"
-                    className="w-8 h-8 rounded-xl shadow-sm shrink-0"
+                    className="w-9 h-9 shrink-0 object-contain rounded-[4px] sidebar-brand-icon"
                   />
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <span className="font-bold text-sm leading-none text-foreground tracking-wide">
+                      <span className="font-serif text-[17px] leading-none text-foreground tracking-tight">
                         NovaProxy
                       </span>
                       {platformInfo?.is_debug_build && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-500 dark:text-amber-400 text-[9px] font-bold uppercase tracking-wider leading-none">
+                        <span className="sketch-badge sketch-badge-amber text-[9px] font-bold uppercase tracking-wider">
                           DEBUG
                         </span>
                       )}
                     </div>
-                    <span className="text-[11px] text-muted-foreground font-mono">
+                    <span className="block mt-1 text-[9px] text-muted-foreground font-mono tabular-nums tracking-[0.25px] truncate">
                       v{appVersion} · {platformInfo?.os ?? "mobile"}
                     </span>
                   </div>
@@ -391,14 +410,14 @@ export const Sidebar: React.FC = () => {
                   autoFocus
                   onClick={closeDrawer}
                   aria-label={t("common.close")}
-                  className="touch-target flex items-center justify-center w-9 h-9 rounded-xl text-muted-foreground hover:text-foreground hover:bg-secondary/70 transition-colors"
+                  className="touch-target flex items-center justify-center w-9 h-9 rounded-sketch-control text-muted-foreground hover:text-foreground hover:bg-secondary/70 transition-colors"
                 >
                   <X className="w-4 h-4" aria-hidden="true" />
                 </button>
               </div>
 
               <nav className="space-y-1 overflow-y-auto py-1">
-                {navItems.map((item) => {
+                {navItems.map((item, navIdx) => {
                   const active = currentTab === item.id;
                   return (
                     <button
@@ -409,39 +428,39 @@ export const Sidebar: React.FC = () => {
                         setCurrentTab(item.id);
                         closeDrawer();
                       }}
-                      className={`w-full min-h-[44px] flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition-all relative ${
-                        active
-                          ? "bg-primary/12 text-primary font-semibold"
-                          : "text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
+                      className={`sketch-nav-item w-full min-h-[44px] text-left text-xs ${
+                        active ? "sketch-nav-active" : ""
                       }`}
                     >
-                      {active && (
-                        <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-primary" />
-                      )}
                       {item.icon}
-                      <span>{item.label}</span>
+                      <span className="flex-1 min-w-0 truncate">{item.label}</span>
+                      <span
+                        aria-hidden="true"
+                        className="ml-auto font-mono text-[9px] tabular-nums text-[color:var(--ink-2h)]"
+                      >
+                        {String(navIdx + 1).padStart(2, "0")}
+                      </span>
                     </button>
                   );
                 })}
               </nav>
             </div>
 
-            <div className="space-y-2 border-t border-border/50 pt-3 pb-[env(safe-area-inset-bottom,0px)]">
+            <div className="space-y-2 border-t border-ink/40 pt-3 pb-[env(safe-area-inset-bottom,0px)]">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex-1 flex items-center justify-between px-3 py-2 rounded-xl bg-secondary/40 text-xs min-w-0">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${
-                        isConnected
-                          ? "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.75)]"
-                          : "bg-zinc-500"
-                      }`}
-                    />
-                    <span className="text-muted-foreground font-medium truncate">
-                      {isConnected ? t("dashboard.connected") : t("dashboard.disconnected")}
-                    </span>
-                  </div>
-                  <span className="text-muted-foreground font-mono tabular-nums shrink-0 ml-1">
+                <div className="flex-1 flex items-center gap-2 px-1 text-xs min-w-0 whitespace-nowrap">
+                  <span
+                    aria-hidden="true"
+                    className={`inline-block w-1.5 h-1.5 shrink-0 rounded-full border ${
+                      isConnected
+                        ? "border-[color:var(--status)] bg-[color:var(--status)]"
+                        : "border-[color:var(--ink-hb)] bg-transparent"
+                    }`}
+                  />
+                  <span className="text-muted-foreground font-medium truncate">
+                    {isConnected ? t("dashboard.connected") : t("dashboard.disconnected")}
+                  </span>
+                  <span className="ml-auto text-muted-foreground font-mono tabular-nums text-[10px] shrink-0">
                     :{coreStatus?.actual_mixed_port ?? appSettings?.mixed_port ?? 7890}
                   </span>
                 </div>
@@ -449,16 +468,16 @@ export const Sidebar: React.FC = () => {
                   type="button"
                   onClick={handleToggleTheme}
                   aria-label={t("settings.theme")}
-                  className="touch-target flex items-center justify-center w-10 h-10 rounded-xl bg-secondary/50 hover:bg-secondary text-foreground transition-colors shrink-0"
+                  className="touch-target sketch-btn w-10 h-10 px-0 shrink-0"
                 >
                   {theme === "dark" ? (
-                    <Sun className="w-4 h-4 text-amber-400" aria-hidden="true" />
+                    <Sun className="w-4 h-4 text-sketch-amber" aria-hidden="true" />
                   ) : (
-                    <Moon className="w-4 h-4 text-indigo-500" aria-hidden="true" />
+                    <Moon className="w-4 h-4 text-sketch-blue" aria-hidden="true" />
                   )}
                 </button>
               </div>
-              <div className="px-2 text-[10px] text-muted-foreground/60 text-center font-mono">
+              <div className="px-2 text-[10px] text-muted-foreground text-center font-mono">
                 sing-box · mihomo · Xray
               </div>
             </div>

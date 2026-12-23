@@ -1,0 +1,317 @@
+/* Theme Skin: Classic Modern (v0.0.20 original clean tech palette & rounded geometry)
+ * Crisp sans-serif hierarchy, clean slate surfaces, electric blue & emerald accents, zero paper grain.
+ */
+
+:root[data-ui-theme="classic-modern"] {
+  --canvas: #F3F6FA;
+  --paper: #FFFFFF;
+  --paper-muted: #F1F5F9;
+  --sidebar: #FFFFFF;
+  --ink-6b: #0F172A;
+  --ink-4b: #1E293B;
+  --ink-2b: #334155;
+  --ink-hb: #475569;
+  --ink-2h: #94A3B8;
+  --line: #CBD5E1;
+  --line-soft: rgba(100, 116, 139, 0.16);
+  --key-line: #CBD5E1;
+  --control-line: #94A3B8;
+  --active-wash: rgba(29, 99, 237, 0.06);
+  --graphite-shadow: rgba(15, 23, 42, 0.08);
+  --accent-blue: #1D63ED;
+  --accent-blue-wash: rgba(29, 99, 237, 0.1);
+  --status: #047857;
+  --status-edge: rgba(4, 120, 87, 0.65);
+  --down: #1D63ED;
+  --up: #047857;
+  --latency-good: #047857;
+  --latency-mid: #B45309;
+  --latency-bad: #DC2626;
+  --hatch-opacity: 0.08;
+  --serif: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --paper-texture: none;
+
+  --background: 214 41% 97%;
+  --foreground: 222 47% 11%;
+  --card: 0 0% 100%;
+  --card-foreground: 222 47% 11%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 222 47% 11%;
+  --primary: 220 85% 52%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 210 40% 96%;
+  --secondary-foreground: 222 47% 14%;
+  --muted: 210 40% 96%;
+  --muted-foreground: 215 19% 35%;
+  --accent: 220 85% 52%;
+  --accent-foreground: 0 0% 100%;
+  --destructive: 0 72% 51%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 214 32% 84%;
+  --input: 215 20% 65%;
+  --ring: 220 85% 52%;
+
+  --sketch-blue: #1D63ED;
+  --sketch-blue-hsl: 220 85% 52%;
+  --sketch-green: #047857;
+  --sketch-green-hsl: 163 94% 24%;
+  --sketch-amber: #B45309;
+  --sketch-amber-hsl: 32 95% 37%;
+  --sketch-red: #DC2626;
+  --sketch-red-hsl: 0 72% 51%;
+  --sketch-blue-soft: rgba(29, 99, 237, 0.09);
+  --sketch-green-soft: rgba(4, 120, 87, 0.09);
+  --sketch-amber-soft: rgba(180, 83, 9, 0.09);
+  --sketch-red-soft: rgba(220, 38, 38, 0.085);
+  --sketch-blue-ink: #1D4ED8;
+  --sketch-green-ink: #047857;
+  --sketch-amber-ink: #92400E;
+  --sketch-red-ink: #B91C1C;
+  --sketch-grid: #94A3B8;
+  --sketch-charcoal: #0F172A;
+  --sketch-backdrop: rgba(15, 23, 42, 0.45);
+  --sketch-organic-radius: 12px;
+  --sketch-control-radius: 8px;
+  --radius: 10px;
+}
+
+:root.dark[data-ui-theme="classic-modern"] {
+  --canvas: #060B16;
+  --paper: #0B1221;
+  --paper-muted: #111C31;
+  --sidebar: #080E1C;
+  --ink-6b: #F1F5F9;
+  --ink-4b: #E2E8F0;
+  --ink-2b: #CBD5E1;
+  --ink-hb: #94A3B8;
+  --ink-2h: #475569;
+  --line: #1E293B;
+  --line-soft: rgba(148, 163, 184, 0.14);
+  --key-line: #1E293B;
+  --control-line: #334155;
+  --active-wash: rgba(59, 130, 246, 0.12);
+  --graphite-shadow: rgba(0, 0, 0, 0.42);
+  --accent-blue: #3B82F6;
+  --accent-blue-wash: rgba(59, 130, 246, 0.14);
+  --status: #34D399;
+  --status-edge: rgba(52, 211, 153, 0.65);
+  --down: #3B82F6;
+  --up: #34D399;
+  --latency-good: #34D399;
+  --latency-mid: #FBBF24;
+  --latency-bad: #F87171;
+  --hatch-opacity: 0.1;
+  --paper-texture: none;
+
+  --background: 221 57% 6%;
+  --foreground: 210 40% 96%;
+  --card: 221 50% 9%;
+  --card-foreground: 210 40% 96%;
+  --popover: 221 50% 9%;
+  --popover-foreground: 210 40% 96%;
+  --primary: 217 91% 60%;
+  --primary-foreground: 222 47% 11%;
+  --secondary: 219 49% 13%;
+  --secondary-foreground: 210 40% 96%;
+  --muted: 219 49% 13%;
+  --muted-foreground: 215 20% 65%;
+  --accent: 217 91% 60%;
+  --accent-foreground: 222 47% 11%;
+  --destructive: 0 91% 71%;
+  --destructive-foreground: 222 47% 11%;
+  --border: 217 33% 20%;
+  --input: 215 25% 27%;
+  --ring: 217 91% 60%;
+
+  --sketch-blue: #3B82F6;
+  --sketch-blue-hsl: 217 91% 60%;
+  --sketch-green: #34D399;
+  --sketch-green-hsl: 158 64% 52%;
+  --sketch-amber: #FBBF24;
+  --sketch-amber-hsl: 43 96% 56%;
+  --sketch-red: #F87171;
+  --sketch-red-hsl: 0 91% 71%;
+  --sketch-blue-soft: rgba(59, 130, 246, 0.15);
+  --sketch-green-soft: rgba(52, 211, 153, 0.14);
+  --sketch-amber-soft: rgba(251, 191, 36, 0.14);
+  --sketch-red-soft: rgba(248, 113, 113, 0.14);
+  --sketch-blue-ink: #60A5FA;
+  --sketch-green-ink: #6EE7B7;
+  --sketch-amber-ink: #FCD34D;
+  --sketch-red-ink: #FCA5A5;
+  --sketch-grid: #475569;
+  --sketch-charcoal: #F1F5F9;
+  --sketch-backdrop: rgba(2, 6, 23, 0.72);
+}
+
+/* Classic modern clean surface & component geometry */
+:root[data-ui-theme="classic-modern"] body {
+  background-image: none;
+}
+
+:root[data-ui-theme="classic-modern"] .draft-registration {
+  display: none;
+}
+
+:root[data-ui-theme="classic-modern"] .draft-card,
+:root[data-ui-theme="classic-modern"] .sketch-card,
+:root[data-ui-theme="classic-modern"] .sketch-modal-panel,
+:root[data-ui-theme="classic-modern"] .sketch-node-card {
+  border-radius: 12px;
+  border-color: var(--key-line);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px var(--graphite-shadow);
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-card-flat {
+  border-radius: 10px;
+  border-color: var(--line);
+  background: var(--paper-muted);
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-btn,
+:root[data-ui-theme="classic-modern"] .sketch-input,
+:root[data-ui-theme="classic-modern"] .sketch-hero-btn,
+:root[data-ui-theme="classic-modern"] .sketch-banner-warn,
+:root[data-ui-theme="classic-modern"] .sketch-banner-danger,
+:root[data-ui-theme="classic-modern"] .sketch-banner-info {
+  border-radius: 8px;
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-badge,
+:root[data-ui-theme="classic-modern"] .sketch-pill {
+  border-radius: 6px;
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-segment,
+:root[data-ui-theme="classic-modern"] .sketch-mode-switch {
+  border-radius: 8px;
+  padding: 2px;
+  background: var(--paper-muted);
+  border-color: var(--line);
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-segment-item,
+:root[data-ui-theme="classic-modern"] .sketch-mode-btn {
+  border-radius: 6px;
+  border-left: 0;
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-segment-item + .sketch-segment-item,
+:root[data-ui-theme="classic-modern"] .sketch-mode-btn + .sketch-mode-btn {
+  border-left: 0;
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-segment-active,
+:root[data-ui-theme="classic-modern"] .sketch-mode-btn-active,
+:root[data-ui-theme="classic-modern"] .sketch-mode-btn[aria-pressed="true"] {
+  background: var(--paper);
+  color: var(--accent-blue);
+  box-shadow: 0 1px 3px var(--graphite-shadow);
+  font-weight: 600;
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-nav-item {
+  border-radius: 8px;
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-nav-item::before,
+:root[data-ui-theme="classic-modern"] .sketch-nav-active::before {
+  display: none;
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-nav-active {
+  background: var(--accent-blue-wash);
+  color: var(--accent-blue);
+  font-weight: 600;
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-metric-cell {
+  border-top: 0;
+  border-bottom: 0;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper-muted);
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-metric-cell::before,
+:root[data-ui-theme="classic-modern"] .sketch-metric-cell::after {
+  display: none;
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-metric-value {
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-node-card-selected,
+:root[data-ui-theme="classic-modern"] .sketch-node-card[aria-pressed="true"] {
+  border-left-width: 1px;
+  border-color: var(--accent-blue);
+  box-shadow: 0 0 0 1px var(--accent-blue), 0 8px 20px var(--graphite-shadow);
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-node-card-selected::before,
+:root[data-ui-theme="classic-modern"] .sketch-node-card-selected::after,
+:root[data-ui-theme="classic-modern"] .sketch-node-card[aria-pressed="true"]::before,
+:root[data-ui-theme="classic-modern"] .sketch-node-card[aria-pressed="true"]::after {
+  display: none;
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-dial-frame {
+  opacity: 0.14;
+  border-style: solid;
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-power-dial {
+  background: linear-gradient(145deg, #FFFFFF 0%, #E2E8F0 100%);
+  border: 1px solid #CBD5E1;
+  color: #1E293B;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+:root.dark[data-ui-theme="classic-modern"] .sketch-power-dial {
+  background: linear-gradient(145deg, #1E293B 0%, #0F172A 100%);
+  border: 1px solid #334155;
+  color: #F1F5F9;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-power-dial.sketch-power-dial-connected,
+:root[data-ui-theme="classic-modern"] .sketch-power-dial[aria-pressed="true"],
+:root[data-ui-theme="classic-modern"] .sketch-power-dial-connected {
+  background: linear-gradient(145deg, #10B981 0%, #047857 100%) !important;
+  border-color: #047857 !important;
+  color: #FFFFFF !important;
+  box-shadow: 0 0 0 6px rgba(16, 185, 129, 0.18), 0 14px 32px rgba(4, 120, 87, 0.28) !important;
+}
+
+:root.dark[data-ui-theme="classic-modern"] .sketch-power-dial.sketch-power-dial-connected,
+:root.dark[data-ui-theme="classic-modern"] .sketch-power-dial[aria-pressed="true"],
+:root.dark[data-ui-theme="classic-modern"] .sketch-power-dial-connected {
+  background: linear-gradient(145deg, #10B981 0%, #059669 100%) !important;
+  border-color: #34D399 !important;
+  color: #022C22 !important;
+  box-shadow: 0 0 0 6px rgba(52, 211, 153, 0.22), 0 14px 36px rgba(16, 185, 129, 0.3) !important;
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-power-dial[aria-pressed="false"],
+:root[data-ui-theme="classic-modern"] .sketch-power-dial-idle {
+  border-style: solid;
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-toggle {
+  border-radius: 999px;
+}
+
+:root[data-ui-theme="classic-modern"] .sketch-toggle::after {
+  border-radius: 50%;
+}
+
+:root[data-ui-theme="classic-modern"] select.sketch-input {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%23334155' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
+}
+
+:root.dark[data-ui-theme="classic-modern"] select.sketch-input {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%23CBD5E1' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
+}

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Copy, Check, QrCode } from "lucide-react";
+import { Copy, Check, QrCode } from "./icons/SketchIcons";
 import { encodeNodeQr, exportNodeLink, type ProxyNode } from "../lib/ipc";
 import { writeClipboardText } from "../lib/clipboard";
 import { MobileSheet } from "./MobileSheet";
@@ -69,13 +69,13 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title={node.name}
-      icon={<QrCode className="w-4 h-4 text-primary" />}
+      icon={<QrCode className="w-4 h-4 text-primary" aria-hidden="true" />}
       size="sm"
       bodyClassName="p-6 flex flex-col items-center justify-center space-y-4"
     >
-      <div className="p-4 bg-white rounded-xl shadow-inner border border-zinc-200 flex items-center justify-center min-w-[200px] min-h-[200px]">
+      <div className="p-4 rounded-[1px] bg-[#FCF9F2] border border-[color:var(--key-line)] flex items-center justify-center min-w-[200px] min-h-[200px]">
         {loading ? (
-          <span className="text-xs text-zinc-400">{t("common.loading")}</span>
+          <span className="text-xs text-[#45423C]">{t("common.loading")}</span>
         ) : svgContent ? (
           <img
             src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgContent)}`}
@@ -83,7 +83,7 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
             className="w-48 h-48 object-contain"
           />
         ) : (
-          <span className="text-xs text-red-500">{t("common.error")}</span>
+          <span className="text-xs text-[#A63029]">{t("common.error")}</span>
         )}
       </div>
 
@@ -97,18 +97,18 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
         type="button"
         onClick={handleCopy}
         disabled={!shareLink}
-        className="w-full min-h-[44px] md:min-h-[38px] flex items-center justify-center gap-2 py-2 px-4 rounded-xl bg-secondary text-secondary-foreground hover:bg-secondary/80 font-medium text-xs transition-colors"
+        className="sketch-btn w-full min-h-[44px] md:min-h-[38px] text-xs"
       >
         {copied ? (
           <>
-            <Check className="w-3.5 h-3.5 text-emerald-500" />
-            <span className="text-emerald-500">{t("common.copied")}</span>
+            <Check className="w-3.5 h-3.5 text-[color:var(--sketch-green-ink)]" aria-hidden="true" />
+            <span className="text-[color:var(--sketch-green-ink)]">{t("common.copied")}</span>
           </>
         ) : copyError ? (
-          <span className="text-red-500">{t("common.clipboardUnavailable")}</span>
+          <span className="text-destructive">{t("common.clipboardUnavailable")}</span>
         ) : (
           <>
-            <Copy className="w-3.5 h-3.5" />
+            <Copy className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{t("proxies.copyLink")}</span>
           </>
         )}

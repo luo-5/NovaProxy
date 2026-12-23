@@ -1,7 +1,6 @@
-import React, { useEffect, useState, useMemo, useRef } from "react";
+import React, { useEffect, useState, useMemo, useRef, useId } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  Power,
   ArrowUp,
   ArrowDown,
   ArrowLeftRight,
@@ -17,7 +16,7 @@ import {
   CheckCircle2,
   Network,
   RefreshCw,
-} from "lucide-react";
+} from "../components/icons/SketchIcons";
 import { useAppStore } from "../stores/appStore";
 import {
   coreStart,
@@ -48,7 +47,7 @@ import {
   type CoreStatusInfo,
   type ProxyNode,
 } from "../lib/ipc";
-import { formatSpeed, formatLatency, getProtocolBadge } from "../lib/utils";
+import { formatBytes, formatLatency, getProtocolBadge } from "../lib/utils";
 import { SpeedChart } from "../components/SpeedChart";
 import { QuickNodeSheet } from "../components/QuickNodeSheet";
 import { MobileSheet } from "../components/MobileSheet";
@@ -686,13 +685,27 @@ export const Dashboard: React.FC = () => {
 
   const activePort = status?.actual_mixed_port ?? appSettings?.mixed_port ?? 7890;
 
+  // Scheme A drafting-sheet dial hatch pattern (unique id for safe SVG refs)
+  const dialHatchId = `power-hatch-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+
+  // Split formatted speeds into big serif value + small mono unit for the metric cells.
+  const downSpeedParts = formatBytes(currentSpeed.down, 1).split(" ");
+  const upSpeedParts = formatBytes(currentSpeed.up, 1).split(" ");
+  const downSpeedValue = downSpeedParts[0] ?? "0";
+  const downSpeedUnit = `${downSpeedParts[1] ?? "B"}/s`;
+  const upSpeedValue = upSpeedParts[0] ?? "0";
+  const upSpeedUnit = `${upSpeedParts[1] ?? "B"}/s`;
+
   return (
-    <div className="p-3 md:p-8 max-w-5xl mx-auto space-y-3 md:space-y-6">
+    <div className="px-3.5 py-3.5 md:p-8 max-w-5xl mx-auto space-y-3 md:space-y-6">
       {/* Top Alert if error exists */}
       {errorMsg && (
-        <div className="p-3 md:p-4 rounded-2xl bg-destructive/10 border border-destructive/20 text-destructive text-xs flex items-center justify-between gap-2">
+        <div
+          role="alert"
+          className="sketch-banner-danger p-3 md:p-4 text-xs items-center justify-between gap-2"
+        >
           <div className="flex items-center gap-2 min-w-0">
-            <AlertCircle className="w-4 h-4 shrink-0" />
+            <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span className="break-words">{errorMsg}</span>
           </div>
           <button
@@ -708,14 +721,14 @@ export const Dashboard: React.FC = () => {
       {(status?.tun_routing_warning ||
         (isWindows && tunMode && (health?.wintun.forwarding_interfaces?.length ?? 0) > 0)) &&
         !isAndroid && (
-        <div className="p-3.5 md:p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-3">
+        <div className="sketch-banner-warn p-3.5 md:p-4 text-xs flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <span className="font-semibold text-amber-300 block">
+              <span className="font-semibold block">
                 {t("dashboard.tunLoopWarningTitle")}
               </span>
-              <span className="text-[11px] text-amber-200/85 block">
+              <span className="text-[11px] block">
                 {t("dashboard.tunLoopWarningDesc")}
                 {!status?.tun_routing_warning &&
                 health?.wintun.forwarding_interfaces?.length
@@ -728,7 +741,7 @@ export const Dashboard: React.FC = () => {
             type="button"
             disabled={busy}
             onClick={() => void switchToSysproxyAndStart()}
-            className="px-3.5 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 font-semibold text-xs transition-colors disabled:opacity-50 shrink-0"
+            className="sketch-btn sketch-btn-primary shrink-0"
           >
             {t("dashboard.tunLoopSwitchSysproxy")}
           </button>
@@ -740,16 +753,16 @@ export const Dashboard: React.FC = () => {
         const runtimeNode = allNodes.find((n) => n.id === status.runtime_active_node_id);
         const preferredNode = allNodes.find((n) => n.id === status.preferred_node_id);
         return (
-          <div className="p-3.5 md:p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-3">
+          <div className="sketch-banner-warn p-3.5 md:p-4 text-xs flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
-              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
               <div className="min-w-0">
-                <span className="font-semibold text-amber-300 block">
+                <span className="font-semibold block">
                   {t("dashboard.failoverBannerTitle", {
                     current: runtimeNode?.name ?? status.runtime_active_node_id ?? "-",
                   })}
                 </span>
-                <span className="text-[11px] text-amber-200/85 block">
+                <span className="text-[11px] block">
                   {t("dashboard.failoverBannerDesc", {
                     preferred: preferredNode?.name ?? status.preferred_node_id ?? "-",
                   })}
@@ -761,7 +774,7 @@ export const Dashboard: React.FC = () => {
                 type="button"
                 disabled={busy || Boolean(switchingNodeId)}
                 onClick={() => void handleQuickSelectNode(preferredNode)}
-                className="px-3.5 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 font-semibold text-xs transition-colors disabled:opacity-50 shrink-0"
+                className="sketch-btn sketch-btn-primary shrink-0"
               >
                 {t("dashboard.failoverSwitchBack")}
               </button>
@@ -772,14 +785,14 @@ export const Dashboard: React.FC = () => {
 
       {/* Single-Stack IPv4-Only Egress Warning Banner */}
       {isConnected && status?.ipv6_egress_warning && (
-        <div className="p-3.5 md:p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-3">
+        <div className="sketch-banner-warn p-3.5 md:p-4 text-xs flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <span className="font-semibold text-amber-300 block">
+              <span className="font-semibold block">
                 {t("dashboard.ipv6EgressWarningTitle")}
               </span>
-              <span className="text-[11px] text-amber-200/85 block">
+              <span className="text-[11px] block">
                 {status.ipv6_egress_warning}
               </span>
             </div>
@@ -793,7 +806,7 @@ export const Dashboard: React.FC = () => {
                 await startCoreInner();
               })
             }
-            className="px-3.5 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 font-semibold text-xs transition-colors disabled:opacity-50 shrink-0"
+            className="sketch-btn sketch-btn-primary shrink-0"
           >
             {t("dashboard.ipv6EgressSwitchIpv4Only")}
           </button>
@@ -802,14 +815,14 @@ export const Dashboard: React.FC = () => {
 
       {/* Missing Components Banner or App Update Banner */}
       {health && health.missing_components.length > 0 ? (
-        <div className="p-3.5 md:p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-3">
+        <div className="sketch-banner-warn p-3.5 md:p-4 text-xs flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
             <div>
-              <span className="font-semibold text-amber-300 block">
+              <span className="font-semibold block">
                 {t("dashboard.missingComponentsTitle")}
               </span>
-              <span className="text-[11px] text-amber-200/80 font-mono">
+              <span className="text-[11px] font-mono">
                 {health.missing_components.join(", ")}
               </span>
             </div>
@@ -818,9 +831,12 @@ export const Dashboard: React.FC = () => {
             type="button"
             disabled={downloadingComponents}
             onClick={handleDownloadMissingComponents}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 font-semibold text-xs transition-colors disabled:opacity-50 shrink-0"
+            className="sketch-btn sketch-btn-primary shrink-0"
           >
-            <Download className={`w-3.5 h-3.5 ${downloadingComponents ? "animate-bounce" : ""}`} />
+            <Download
+              className={`w-3.5 h-3.5 ${downloadingComponents ? "animate-bounce" : ""}`}
+              aria-hidden="true"
+            />
             <span>
               {downloadingComponents
                 ? t("dashboard.downloadingComponents")
@@ -836,37 +852,115 @@ export const Dashboard: React.FC = () => {
         />
       ) : null}
 
-      {/* Hero Connect Switch & Speed Curves */}
-      <div className="bg-card border border-border rounded-2xl p-4 md:p-6 shadow-sm relative overflow-hidden">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 md:gap-6 items-center">
-          {/* Left: Big Connect Button */}
-          <div className="flex flex-col items-center justify-center text-center space-y-2 md:space-y-3">
-            <button
-              disabled={busy}
-              onClick={handleToggleConnect}
-              className={`w-24 h-24 md:w-28 md:h-28 rounded-full flex flex-col items-center justify-center transition-all duration-300 shadow-xl disabled:opacity-50 relative group ${
-                isConnected
-                  ? "bg-emerald-500 text-white shadow-emerald-500/25 ring-4 ring-emerald-500/20 scale-105"
-                  : "bg-secondary text-muted-foreground hover:text-foreground hover:bg-secondary/80 ring-4 ring-transparent"
-              }`}
-            >
-              <Power className={`w-8 h-8 md:w-9 md:h-9 transition-transform group-hover:scale-110 ${busy ? "animate-spin" : ""}`} />
-              <span className="text-[11px] font-semibold mt-1">
-                {isConnected ? t("dashboard.connected") : t("dashboard.clickToConnect")}
-              </span>
-            </button>
-            <div className="flex items-center justify-center gap-2 flex-wrap">
-              <span className="text-xs text-muted-foreground">
+      {/* Hero Connect Switch & Speed Curves (Scheme A · architectural drafting sheet) */}
+      <div className="draft-card">
+        <div className="draft-registration" aria-hidden="true">
+          <i className="tl" />
+          <i className="tr" />
+          <i className="br" />
+          <i className="bl" />
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-[240px_minmax(0,1fr)] min-w-0">
+          {/* Left: architectural tick dial + 5-tone graphite power dial */}
+          <div className="flex flex-col items-center justify-center text-center px-4 py-5 min-w-0 border-b lg:border-b-0 lg:border-r border-ink/30">
+            <div className="w-full flex items-center justify-between font-mono text-[8px] tracking-[1.2px] text-muted-foreground whitespace-nowrap mb-1">
+              <span>CORE / 01</span>
+              <span aria-hidden="true">Ø 138</span>
+            </div>
+            <div className="sketch-connection-dial">
+              <svg
+                className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+                viewBox="0 0 220 220"
+                aria-hidden="true"
+              >
+                <defs>
+                  <pattern
+                    id={dialHatchId}
+                    width="4"
+                    height="4"
+                    patternUnits="userSpaceOnUse"
+                    patternTransform="rotate(45)"
+                  >
+                    <line
+                      x1="0"
+                      y1="0"
+                      x2="0"
+                      y2="4"
+                      stroke="var(--ink-4b)"
+                      strokeWidth="1"
+                      opacity="0.14"
+                    />
+                  </pattern>
+                </defs>
+                {isConnected && (
+                  <g>
+                    <path
+                      d="M44 166 A90 90 0 0 1 24 116"
+                      fill="none"
+                      stroke={`url(#${dialHatchId})`}
+                      strokeWidth="14"
+                      opacity="0.88"
+                    />
+                    <path
+                      d="M176 166 A90 90 0 0 0 196 116"
+                      fill="none"
+                      stroke={`url(#${dialHatchId})`}
+                      strokeWidth="14"
+                      opacity="0.88"
+                    />
+                  </g>
+                )}
+                <circle
+                  cx="110"
+                  cy="110"
+                  r="96"
+                  fill="none"
+                  stroke="var(--ink-hb)"
+                  strokeWidth="1"
+                  strokeDasharray="0.8 5.1"
+                  pathLength="380"
+                  opacity="0.48"
+                />
+                <path
+                  d="M110 2v8M110 210v8M2 110h8M210 110h8"
+                  fill="none"
+                  stroke="var(--line)"
+                  strokeWidth="0.7"
+                  opacity="0.62"
+                />
+              </svg>
+              <span className="sketch-dial-frame" aria-hidden="true" />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleToggleConnect}
+                aria-pressed={isConnected}
+                className="sketch-power-dial"
+              >
+                <span className="font-mono text-[7px] tracking-[1.5px] leading-none opacity-70">
+                  CORE SWITCH
+                </span>
+                <strong className="text-[12.5px] font-semibold tracking-[0.4px] leading-none">
+                  {isConnected ? t("dashboard.connected") : t("dashboard.disconnected")}
+                </strong>
+                <span className="pt-[5px] border-t border-current font-mono text-[7px] tracking-[1.25px] leading-none opacity-60">
+                  {busy ? "···" : isConnected ? "CLICK TO STOP" : "CLICK TO START"}
+                </span>
+              </button>
+            </div>
+            {/* Connection meta — single centered line, never wraps on 390px */}
+            <div className="flex items-center justify-center gap-2 mt-2 font-mono text-[9px] tabular-nums tracking-[0.3px] text-muted-foreground whitespace-nowrap min-w-0 max-w-full">
+              <span className="truncate">
                 {isConnected
                   ? t("dashboard.listeningOnPort", { port: activePort })
                   : t("dashboard.readyToConnect")}
               </span>
               {isAndroid && androidVpnStatus && (
                 <span
-                  className={`text-[10px] px-1.5 py-0.5 rounded-md font-medium ${
+                  className={`sketch-badge text-[9px] shrink-0 ${
                     androidVpnStatus.prepared
-                      ? "bg-emerald-500/10 text-emerald-400"
-                      : "bg-amber-500/10 text-amber-500"
+                      ? "sketch-badge-green"
+                      : "sketch-badge-amber"
                   }`}
                 >
                   {androidVpnStatus.prepared
@@ -877,42 +971,59 @@ export const Dashboard: React.FC = () => {
             </div>
           </div>
 
-          {/* Center: Live Speed & Traffic Stats */}
-          <div className="md:col-span-2 space-y-2.5 md:space-y-4">
-            <div className="grid grid-cols-2 gap-2.5 md:gap-4">
-              <div className="p-2.5 md:p-4 rounded-xl bg-secondary/40 border border-border/50 flex items-center gap-2.5 md:gap-3 min-w-0">
-                <div className="w-8 h-8 md:w-10 md:h-10 shrink-0 rounded-lg md:rounded-xl bg-sky-500/10 text-sky-400 flex items-center justify-center">
-                  <ArrowDown className="w-4 h-4 md:w-5 md:h-5" />
+          {/* Right: telemetry metric cells + embedded speed chart */}
+          <div className="min-w-0 flex flex-col p-4 md:px-5 md:py-5">
+            <div className="grid grid-cols-2 gap-3 mb-3.5">
+              <article className="sketch-metric-cell" aria-label={t("dashboard.downloadSpeed")}>
+                <div className="sketch-metric-head">
+                  <span className="truncate">{t("dashboard.downloadSpeed")}</span>
+                  <ArrowDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 </div>
-                <div className="min-w-0">
-                  <span className="text-[10px] md:text-[11px] text-muted-foreground block truncate">
+                <div className="sketch-metric-reading">
+                  <strong className="sketch-metric-value">{downSpeedValue}</strong>
+                  <span className="sketch-metric-unit">{downSpeedUnit}</span>
+                </div>
+              </article>
+
+              <article
+                className="sketch-metric-cell"
+                data-direction="up"
+                data-metric="up"
+                aria-label={t("dashboard.uploadSpeed")}
+              >
+                <div className="sketch-metric-head">
+                  <span className="truncate">{t("dashboard.uploadSpeed")}</span>
+                  <ArrowUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                </div>
+                <div className="sketch-metric-reading">
+                  <strong className="sketch-metric-value">{upSpeedValue}</strong>
+                  <span className="sketch-metric-unit">{upSpeedUnit}</span>
+                </div>
+              </article>
+            </div>
+
+            <figure className="min-w-0 flex-1 m-0">
+              <figcaption className="flex items-center justify-between gap-3 mb-1.5 min-h-[16px]">
+                <span className="sketch-section-kicker">SPEED / TIME</span>
+                <div className="flex items-center gap-3 font-mono text-[9px] text-muted-foreground min-w-0">
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                    <i
+                      className="inline-block w-[18px] border-t-[1.5px] border-[color:var(--down)]"
+                      aria-hidden="true"
+                    />
                     {t("dashboard.downloadSpeed")}
                   </span>
-                  <span className="text-sm sm:text-base md:text-lg font-bold text-foreground whitespace-nowrap tabular-nums">
-                    {formatSpeed(currentSpeed.down)}
-                  </span>
-                </div>
-              </div>
-
-              <div className="p-2.5 md:p-4 rounded-xl bg-secondary/40 border border-border/50 flex items-center gap-2.5 md:gap-3 min-w-0">
-                <div className="w-8 h-8 md:w-10 md:h-10 shrink-0 rounded-lg md:rounded-xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center">
-                  <ArrowUp className="w-4 h-4 md:w-5 md:h-5" />
-                </div>
-                <div className="min-w-0">
-                  <span className="text-[10px] md:text-[11px] text-muted-foreground block truncate">
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                    <i
+                      className="inline-block w-[14px] sm:w-[18px] border-t-[1.5px] border-[color:var(--up)]"
+                      aria-hidden="true"
+                    />
                     {t("dashboard.uploadSpeed")}
                   </span>
-                  <span className="text-sm sm:text-base md:text-lg font-bold text-foreground whitespace-nowrap tabular-nums">
-                    {formatSpeed(currentSpeed.up)}
-                  </span>
                 </div>
-              </div>
-            </div>
-
-            {/* Speed Curve Chart */}
-            <div className="bg-secondary/20 border border-border/40 rounded-xl px-2 py-1 md:p-2">
+              </figcaption>
               <SpeedChart data={trafficHistory} heightClassName="h-20 md:h-44" />
-            </div>
+            </figure>
           </div>
         </div>
       </div>
@@ -928,38 +1039,40 @@ export const Dashboard: React.FC = () => {
             setNodeSheetOpen(true);
           }
         }}
-        className="relative overflow-hidden bg-card border border-border hover:border-primary/40 rounded-2xl p-3.5 pl-4 md:p-5 md:pl-5 shadow-sm flex items-center justify-between gap-2.5 cursor-pointer active:scale-[0.99] transition-all"
+        className="draft-card flex items-center justify-between gap-2.5 cursor-pointer select-none border-l-[2.5px] border-l-[color:var(--status)] pl-[18px] pr-3.5 md:pl-[18px] md:pr-5 py-3.5 md:py-4 min-w-0 transition-colors hover:border-[color:var(--ink-hb)] hover:border-l-[color:var(--status)]"
       >
-        <span
-          aria-hidden="true"
-          className={`absolute left-0 top-2.5 bottom-2.5 w-[3px] rounded-r-full transition-colors ${
-            isConnected
-              ? "bg-emerald-500"
-              : activeNode
-              ? "bg-primary"
-              : "bg-border"
-          }`}
-        />
         <div className="flex items-center gap-2.5 md:gap-3 min-w-0 flex-1">
-          <div className="w-9 h-9 md:w-10 md:h-10 shrink-0 rounded-xl bg-secondary flex items-center justify-center text-foreground">
-            <Server className="w-4 h-4 md:w-5 md:h-5" />
+          <div className="w-9 h-9 md:w-10 md:h-10 shrink-0 rounded-sketch-control border border-ink/30 bg-secondary/60 flex items-center justify-center text-foreground">
+            <Server className="w-4 h-4 md:w-5 md:h-5" aria-hidden="true" />
           </div>
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-xs sm:text-sm font-semibold truncate">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="sketch-section-kicker shrink-0 hidden md:inline">
+                ACTIVE ROUTE
+              </span>
+              <span className="font-serif text-[15px] leading-tight text-foreground truncate">
                 {activeNode?.name ?? t("dashboard.noProxySelected")}
               </span>
               {protocolBadge && (
                 <span
-                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium shrink-0 ${protocolBadge.bg} ${protocolBadge.text}`}
+                  className={`hidden sm:inline-flex text-[10px] px-1.5 py-0.5 rounded-[1px] font-medium shrink-0 whitespace-nowrap ${protocolBadge.bg} ${protocolBadge.text}`}
                 >
                   {protocolBadge.label}
                 </span>
               )}
             </div>
-            <p className="text-[11px] text-muted-foreground font-mono truncate mt-0.5">
-              {activeNode ? `${activeNode.server}:${activeNode.port}` : t("dashboard.tapToSelectNode")}
-            </p>
+            <div className="flex items-center gap-1.5 min-w-0 mt-0.5">
+              {protocolBadge && (
+                <span
+                  className={`inline-flex sm:hidden text-[9px] px-1.5 py-0.5 rounded-[1px] font-medium leading-none shrink-0 whitespace-nowrap ${protocolBadge.bg} ${protocolBadge.text}`}
+                >
+                  {protocolBadge.label}
+                </span>
+              )}
+              <p className="text-[11px] text-muted-foreground font-mono tabular-nums truncate">
+                {activeNode ? `${activeNode.server}:${activeNode.port}` : t("dashboard.tapToSelectNode")}
+              </p>
+            </div>
           </div>
         </div>
 
@@ -973,7 +1086,7 @@ export const Dashboard: React.FC = () => {
               }}
               disabled={testingNodeIds.has(activeNode.id)}
               aria-label={t("proxies.latency")}
-              className={`inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-lg font-mono tabular-nums border whitespace-nowrap shrink-0 transition-opacity hover:opacity-80 disabled:opacity-60 ${latencyBadge.badgeClass}`}
+              className={`inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-[1px] font-mono tabular-nums border whitespace-nowrap shrink-0 transition-opacity hover:opacity-80 disabled:opacity-60 ${latencyBadge.badgeClass}`}
             >
               <RefreshCw
                 className={`w-2.5 h-2.5 shrink-0 ${
@@ -984,7 +1097,7 @@ export const Dashboard: React.FC = () => {
               <span>{latencyBadge.text}</span>
             </button>
           )}
-          <span className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium whitespace-nowrap shrink-0 transition-colors">
+          <span className="flex items-center gap-1 px-2.5 py-1.5 rounded-sketch-control border border-[color:var(--control-line)] bg-secondary/70 hover:bg-secondary text-xs font-medium whitespace-nowrap shrink-0 transition-colors">
             <ArrowLeftRight className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />
             <span>{t("dashboard.switchNode")}</span>
           </span>
@@ -992,44 +1105,50 @@ export const Dashboard: React.FC = () => {
       </div>
 
       {/* Control Strip: Routing Mode (+ Desktop Traffic Interception Mode) */}
-      <div className={`grid grid-cols-1 ${isAndroid ? "" : "md:grid-cols-2"} gap-3 md:gap-4`}>
+      <div className={`grid grid-cols-1 ${isAndroid ? "" : "lg:grid-cols-2"} gap-4`}>
         {/* 1. Routing Mode (Order: Global -> Rule -> Direct) */}
-        <div className="bg-card border border-border rounded-2xl p-3.5 md:p-5 shadow-sm space-y-2.5 md:space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Globe className="w-4 h-4 text-primary" />
-              <span className="text-xs font-semibold">{t("dashboard.routingMode")}</span>
+        <div className="sketch-card p-3.5 xl:px-5 min-w-0">
+          <div className="flex items-center justify-between gap-2 mb-3 whitespace-nowrap">
+            <div className="flex items-center gap-2 min-w-0">
+              <Globe className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
+              <h3 className="text-[13px] font-semibold text-foreground truncate">
+                {t("dashboard.routingMode")}
+              </h3>
             </div>
-            <span className="text-[11px] text-muted-foreground capitalize">{routingMode}</span>
+            <span className="sketch-section-kicker shrink-0">ROUTE / 01</span>
           </div>
 
-          <div className="grid grid-cols-3 gap-1.5 p-1 bg-secondary/50 rounded-xl border border-border/50">
+          <div
+            className="sketch-mode-switch w-full"
+            role="group"
+            aria-label={t("dashboard.routingMode")}
+          >
             <button
+              type="button"
               onClick={() => handleRoutingModeChange("global")}
-              className={`py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap ${
-                routingMode === "global"
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
+              aria-pressed={routingMode === "global"}
+              className={`sketch-mode-btn ${
+                routingMode === "global" ? "sketch-mode-btn-active" : ""
               }`}
             >
               {t("dashboard.modeGlobal")}
             </button>
             <button
+              type="button"
               onClick={() => handleRoutingModeChange("rule")}
-              className={`py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap ${
-                routingMode === "rule"
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
+              aria-pressed={routingMode === "rule"}
+              className={`sketch-mode-btn ${
+                routingMode === "rule" ? "sketch-mode-btn-active" : ""
               }`}
             >
               {t("dashboard.modeRule")}
             </button>
             <button
+              type="button"
               onClick={() => handleRoutingModeChange("direct")}
-              className={`py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap ${
-                routingMode === "direct"
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
+              aria-pressed={routingMode === "direct"}
+              className={`sketch-mode-btn ${
+                routingMode === "direct" ? "sketch-mode-btn-active" : ""
               }`}
             >
               {t("dashboard.modeDirect")}
@@ -1039,32 +1158,39 @@ export const Dashboard: React.FC = () => {
 
         {/* 2. Unified Traffic Interception Mode (Desktop only; Android defaults directly to VPN mode) */}
         {!isAndroid && (
-          <div className="bg-card border border-border rounded-2xl p-3.5 md:p-5 shadow-sm space-y-2.5 md:space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Network className="w-4 h-4 text-primary" />
-                <span className="text-xs font-semibold">{t("dashboard.trafficModeTitle")}</span>
+          <div className="sketch-card p-3.5 xl:px-5 min-w-0">
+            <div className="flex items-center justify-between gap-2 mb-3 whitespace-nowrap">
+              <div className="flex items-center gap-2 min-w-0">
+                <Network className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
+                <h3 className="text-[13px] font-semibold text-foreground truncate">
+                  {t("dashboard.trafficModeTitle")}
+                </h3>
               </div>
-              {!isElevated && (
+              {!isElevated ? (
                 <button
                   type="button"
                   onClick={() => void activateTunMode(false)}
                   title={t("dashboard.relaunchAdminHint")}
-                  className="text-[10px] bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 px-1.5 py-0.5 rounded font-medium transition-colors"
+                  className="sketch-badge sketch-badge-amber text-[10px] hover:opacity-80 transition-opacity shrink-0"
                 >
                   {isLinux ? "setcap" : "UAC"}
                 </button>
+              ) : (
+                <span className="sketch-section-kicker shrink-0">INTAKE / 02</span>
               )}
             </div>
 
-            <div className="grid grid-cols-3 gap-1 sm:gap-1.5 p-1 bg-secondary/50 rounded-xl border border-border/50">
+            <div
+              className="sketch-mode-switch w-full"
+              role="group"
+              aria-label={t("dashboard.trafficModeTitle")}
+            >
               <button
                 type="button"
                 onClick={() => void handleTrafficModeChange("direct")}
-                className={`py-1.5 px-1 sm:px-2 text-[11px] sm:text-xs font-medium rounded-lg transition-all truncate min-w-0 ${
-                  currentTrafficMode === "direct"
-                    ? "bg-primary text-primary-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
+                aria-pressed={currentTrafficMode === "direct"}
+                className={`sketch-mode-btn ${
+                  currentTrafficMode === "direct" ? "sketch-mode-btn-active" : ""
                 }`}
               >
                 {t("dashboard.trafficDirectOnly")}
@@ -1073,27 +1199,25 @@ export const Dashboard: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void handleTrafficModeChange("sysproxy")}
-                className={`py-1.5 px-1 sm:px-2 text-[11px] sm:text-xs font-medium rounded-lg transition-all flex items-center justify-center gap-1 truncate min-w-0 ${
-                  currentTrafficMode === "sysproxy"
-                    ? "bg-primary text-primary-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
+                aria-pressed={currentTrafficMode === "sysproxy"}
+                className={`sketch-mode-btn ${
+                  currentTrafficMode === "sysproxy" ? "sketch-mode-btn-active" : ""
                 }`}
               >
-                <Zap className="w-3 h-3 shrink-0 hidden sm:inline" />
-                <span className="truncate">{t("dashboard.systemProxy")}</span>
+                <Zap className="w-3 h-3 shrink-0 hidden xl:inline" aria-hidden="true" />
+                <span>{t("dashboard.systemProxy")}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => void handleTrafficModeChange("tun")}
-                className={`py-1.5 px-1 sm:px-2 text-[11px] sm:text-xs font-medium rounded-lg transition-all flex items-center justify-center gap-1 truncate min-w-0 ${
-                  currentTrafficMode === "tun"
-                    ? "bg-primary text-primary-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
+                aria-pressed={currentTrafficMode === "tun"}
+                className={`sketch-mode-btn ${
+                  currentTrafficMode === "tun" ? "sketch-mode-btn-active" : ""
                 }`}
               >
-                <Shield className="w-3 h-3 shrink-0 hidden sm:inline" />
-                <span className="truncate">{t("dashboard.tunVirtualNic")}</span>
+                <Shield className="w-3 h-3 shrink-0 hidden xl:inline" aria-hidden="true" />
+                <span>{t("dashboard.tunVirtualNic")}</span>
               </button>
             </div>
           </div>
@@ -1102,23 +1226,23 @@ export const Dashboard: React.FC = () => {
 
       {/* Core Runtime Status Pill & Component Health Pill */}
       {(status || health) && (
-        <div className="bg-secondary/30 border border-border/50 rounded-2xl px-3.5 py-2.5 md:p-4 flex flex-wrap items-center justify-between gap-2 md:gap-3 text-xs text-muted-foreground">
+        <div className="sketch-card-flat px-4 py-2.5 md:px-5 flex flex-wrap items-center justify-between gap-2 md:gap-3 text-xs text-muted-foreground font-mono tabular-nums">
           {status ? (
-            <div className="flex flex-wrap items-center gap-1.5 md:gap-2">
-              <Cpu className="w-3.5 h-3.5 md:w-4 md:h-4 text-primary shrink-0" />
-              <span>
+            <div className="flex flex-wrap items-center gap-1.5 md:gap-2 min-w-0">
+              <Cpu className="w-3.5 h-3.5 md:w-4 md:h-4 text-primary shrink-0" aria-hidden="true" />
+              <span className="whitespace-nowrap">
                 {t("dashboard.activeCore")}:{" "}
                 <strong className="text-foreground capitalize font-semibold">
                   {status.active_core ?? appSettings?.preferred_core ?? "sing-box"}
                 </strong>
               </span>
               {status.pid && (
-                <span className="hidden sm:inline font-mono text-[11px] text-muted-foreground/70">
+                <span className="hidden sm:inline font-mono text-[11px] text-muted-foreground">
                   (PID: {status.pid})
                 </span>
               )}
               {status.upstream_core && (
-                <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20 font-medium text-[10px] md:text-[11px]">
+                <span className="sketch-badge sketch-badge-blue text-[10px] md:text-[11px]">
                   +{status.upstream_core}
                 </span>
               )}
@@ -1130,12 +1254,14 @@ export const Dashboard: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2 md:gap-3 font-mono text-[11px]">
             {status && (
               <>
-                <span>:{activePort}</span>
+                <span className="whitespace-nowrap">:{activePort}</span>
                 {status.actual_clash_api_port && (
-                  <span className="hidden sm:inline">API: {status.actual_clash_api_port}</span>
+                  <span className="hidden sm:inline whitespace-nowrap">
+                    API: {status.actual_clash_api_port}
+                  </span>
                 )}
                 {status.port_reassigned && (
-                  <span className="text-amber-500 font-sans font-medium">
+                  <span className="text-[color:var(--sketch-amber-ink)] font-sans font-medium">
                     {t("dashboard.portReassigned")}
                   </span>
                 )}
@@ -1146,17 +1272,17 @@ export const Dashboard: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setCurrentTab("settings")}
-                className={`font-sans text-[10px] md:text-[11px] px-2 py-0.5 rounded-full border font-medium flex items-center gap-1 transition-colors ${
+                className={`sketch-badge font-sans text-[10px] md:text-[11px] transition-colors ${
                   health.missing_components.length > 0
-                    ? "bg-amber-500/10 border-amber-500/30 text-amber-400 hover:bg-amber-500/20"
+                    ? "sketch-badge-amber hover:opacity-80"
                     : appUpdateInfo?.has_update
-                    ? "bg-primary/10 border-primary/30 text-primary hover:bg-primary/20"
-                    : "bg-emerald-500/10 border-emerald-500/20 text-emerald-400 hover:bg-emerald-500/20"
+                    ? "sketch-badge-blue hover:opacity-80"
+                    : "sketch-badge-green hover:opacity-80"
                 }`}
               >
                 {health.missing_components.length > 0 ? (
                   <>
-                    <AlertTriangle className="w-3 h-3" />
+                    <AlertTriangle className="w-3 h-3" aria-hidden="true" />
                     <span>
                       {t("dashboard.healthMissingPill", {
                         count: health.missing_components.length,
@@ -1165,12 +1291,12 @@ export const Dashboard: React.FC = () => {
                   </>
                 ) : appUpdateInfo?.has_update ? (
                   <>
-                    <Sparkles className="w-3 h-3" />
+                    <Sparkles className="w-3 h-3" aria-hidden="true" />
                     <span>{t("dashboard.checkUpdatesPill")}</span>
                   </>
                 ) : (
                   <>
-                    <CheckCircle2 className="w-3 h-3" />
+                    <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
                     <span>{t("dashboard.healthReadyPill")}</span>
                   </>
                 )}
@@ -1210,8 +1336,8 @@ export const Dashboard: React.FC = () => {
         onClose={() => setStartWarningOpen(false)}
         title={t("dashboard.startWarningTitle")}
         icon={
-          <span className="w-7 h-7 rounded-lg bg-amber-500/15 text-amber-500 flex items-center justify-center">
-            <AlertTriangle className="w-4 h-4" />
+          <span className="w-7 h-7 rounded-sketch-control border border-[color:var(--sketch-amber)] bg-[color:var(--sketch-amber-soft)] text-[color:var(--sketch-amber-ink)] flex items-center justify-center">
+            <AlertTriangle className="w-4 h-4" aria-hidden="true" />
           </span>
         }
         size="md"
@@ -1232,7 +1358,7 @@ export const Dashboard: React.FC = () => {
                   await switchToSysproxyAndStart();
                 }
               }}
-              className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold transition-colors"
+              className="sketch-btn sketch-btn-primary w-full min-h-[44px] text-xs"
             >
               {isAndroid
                 ? t("dashboard.startWithAndroidVpn")
@@ -1246,7 +1372,7 @@ export const Dashboard: React.FC = () => {
                   setStartWarningOpen(false);
                   void activateTunMode(true);
                 }}
-                className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-secondary hover:bg-secondary/80 text-foreground text-xs font-semibold transition-colors"
+                className="sketch-btn w-full min-h-[44px] text-xs"
               >
                 {t("dashboard.startWithTun")}
               </button>
@@ -1281,8 +1407,8 @@ export const Dashboard: React.FC = () => {
         onClose={() => setElevationPrompt({ open: false, autoConnect: false })}
         title={t("dashboard.elevationModalTitle")}
         icon={
-          <span className="w-7 h-7 rounded-lg bg-amber-500/15 text-amber-500 flex items-center justify-center">
-            <Shield className="w-4 h-4" />
+          <span className="w-7 h-7 rounded-sketch-control border border-[color:var(--sketch-amber)] bg-[color:var(--sketch-amber-soft)] text-[color:var(--sketch-amber-ink)] flex items-center justify-center">
+            <Shield className="w-4 h-4" aria-hidden="true" />
           </span>
         }
         size="md"
@@ -1295,7 +1421,7 @@ export const Dashboard: React.FC = () => {
                   setElevationPrompt({ open: false, autoConnect: false });
                   void switchToSysproxyAndStart();
                 }}
-                className="min-h-[36px] text-xs text-muted-foreground hover:text-foreground underline underline-offset-4"
+                className="sketch-btn sketch-btn-ghost min-h-[36px] text-xs text-muted-foreground hover:text-foreground underline underline-offset-4"
               >
                 {t("dashboard.elevationModalUseSysproxy")}
               </button>
@@ -1306,7 +1432,7 @@ export const Dashboard: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setElevationPrompt({ open: false, autoConnect: false })}
-                className="min-h-[44px] md:min-h-[36px] px-4 py-2 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors"
+                className="sketch-btn min-h-[44px] md:min-h-[36px] text-xs"
               >
                 {t("common.cancel")}
               </button>
@@ -1319,7 +1445,7 @@ export const Dashboard: React.FC = () => {
                     setErrorMsg(String(err));
                   });
                 }}
-                className="min-h-[44px] md:min-h-[36px] px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 text-xs font-semibold transition-colors"
+                className="sketch-btn sketch-btn-primary min-h-[44px] md:min-h-[36px] text-xs"
               >
                 {t("dashboard.elevationModalConfirm")}
               </button>

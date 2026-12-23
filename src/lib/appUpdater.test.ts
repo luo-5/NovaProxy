@@ -151,6 +151,7 @@ describe("appStore verbose_diagnostics & appUpdate integration", () => {
     failover_failure_threshold: 4,
     language: "zh-CN",
     theme: "dark",
+    ui_theme: "architectural-sketch",
   };
 
   beforeEach(() => {

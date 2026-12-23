@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Loader2, X } from "lucide-react";
+import { Loader2, X } from "./icons/SketchIcons";
 import { pushOverlayBackHandler } from "../lib/mobileBackStack";
 
 export interface MobileSheetProps {
@@ -122,16 +122,16 @@ const MobileSheetContent: React.FC<MobileSheetContentProps> = ({
     >
       <div
         ref={panelRef}
-        className={`bg-card text-card-foreground border border-border rounded-t-2xl md:rounded-2xl w-full ${sizeClass} ${heightClass} flex flex-col shadow-2xl overflow-hidden`}
+        className={`sketch-modal-panel w-full ${sizeClass} ${heightClass} flex flex-col md:rounded-[1px]`}
       >
         <div
           className="md:hidden flex justify-center pt-2 pb-0.5 shrink-0"
           aria-hidden="true"
         >
-          <div className="w-9 h-1 rounded-full bg-border" />
+          <div className="w-8 h-[3px] bg-ink/45" />
         </div>
 
-        <div className="px-4 py-3 border-b border-border/60 flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 py-3 border-b border-ink/35 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             {icon && <span className="shrink-0 flex items-center">{icon}</span>}
             <div className="min-w-0 flex-1">
@@ -155,7 +155,7 @@ const MobileSheetContent: React.FC<MobileSheetContentProps> = ({
               type="button"
               onClick={onClose}
               aria-label={t("common.close")}
-              className="touch-target flex items-center justify-center w-8 h-8 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/80 transition-colors shrink-0"
+              className="touch-target flex items-center justify-center w-8 h-8 rounded-sketch-control text-muted-foreground hover:text-foreground hover:bg-secondary/80 transition-colors shrink-0"
             >
               <X className="w-4 h-4" aria-hidden="true" />
             </button>
@@ -169,7 +169,7 @@ const MobileSheetContent: React.FC<MobileSheetContentProps> = ({
         </div>
 
         {footer && (
-          <div className="px-4 py-3 border-t border-border/60 bg-secondary/20 shrink-0 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
+          <div className="px-4 py-3 border-t border-ink/35 bg-secondary/25 shrink-0 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
             {footer}
           </div>
         )}
@@ -227,8 +227,8 @@ export const ConfirmSheet: React.FC<ConfirmSheetProps> = ({
   };
 
   const confirmColorClass = destructive
-    ? "bg-destructive text-destructive-foreground hover:bg-destructive/90"
-    : "bg-primary text-primary-foreground hover:bg-primary/90";
+    ? "sketch-btn-danger"
+    : "sketch-btn-primary";
 
   return (
     <MobileSheet
@@ -244,7 +244,7 @@ export const ConfirmSheet: React.FC<ConfirmSheetProps> = ({
             autoFocus
             disabled={submitting}
             onClick={handleClose}
-            className="min-h-[44px] md:min-h-[36px] px-4 py-2 rounded-xl text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors disabled:opacity-50"
+            className="sketch-btn min-h-[44px] md:min-h-[36px] text-xs text-muted-foreground"
           >
             {cancelLabel ?? t("common.cancel")}
           </button>
@@ -252,7 +252,7 @@ export const ConfirmSheet: React.FC<ConfirmSheetProps> = ({
             type="button"
             disabled={submitting}
             onClick={handleConfirm}
-            className={`min-h-[44px] md:min-h-[36px] px-4 py-2 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 ${confirmColorClass}`}
+            className={`sketch-btn min-h-[44px] md:min-h-[36px] text-xs ${confirmColorClass}`}
           >
             {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
             <span>{confirmLabel}</span>

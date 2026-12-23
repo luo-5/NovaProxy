@@ -1,50 +1,58 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
   <defs>
-    <linearGradient id="bgGrad" x1="48" y1="32" x2="464" y2="480" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0F172A" />
-      <stop offset="55%" stop-color="#111C3A" />
-      <stop offset="100%" stop-color="#0B2942" />
-    </linearGradient>
-    <linearGradient id="shieldStroke" x1="96" y1="64" x2="416" y2="448" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.95" />
-      <stop offset="50%" stop-color="#22D3EE" stop-opacity="0.85" />
-      <stop offset="100%" stop-color="#34D399" stop-opacity="0.95" />
-    </linearGradient>
-    <linearGradient id="shieldFill" x1="120" y1="88" x2="392" y2="430" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1E3A8A" stop-opacity="0.52" />
-      <stop offset="100%" stop-color="#065F46" stop-opacity="0.35" />
-    </linearGradient>
-    <linearGradient id="boltGrad" x1="156" y1="152" x2="360" y2="360" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#7DD3FC" />
-      <stop offset="50%" stop-color="#22D3EE" />
-      <stop offset="100%" stop-color="#34D399" />
-    </linearGradient>
+    <pattern id="paper-fibers" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M5 13L19 12M37 7L48 9M11 46L24 47M43 54L59 52" stroke="#817768" stroke-opacity="0.16" stroke-width="0.8" stroke-linecap="round" />
+      <circle cx="31" cy="29" r="0.8" fill="#6F665A" fill-opacity="0.12" />
+      <circle cx="57" cy="24" r="0.65" fill="#6F665A" fill-opacity="0.1" />
+    </pattern>
+    <pattern id="offset-hatch" width="12" height="12" patternUnits="userSpaceOnUse">
+      <path d="M-3 3L3-3M0 12L12 0M9 15L15 9" stroke="#3A3631" stroke-opacity="0.26" stroke-width="2" />
+    </pattern>
+    <pattern id="shield-hatch" width="14" height="14" patternUnits="userSpaceOnUse">
+      <path d="M-3 3L3-3M0 14L14 0M11 17L17 11" stroke="#3A3631" stroke-opacity="0.14" stroke-width="1.8" />
+      <path d="M0 0L14 14" stroke="#3A3631" stroke-opacity="0.055" stroke-width="1.2" />
+    </pattern>
+    <clipPath id="shield-clip">
+      <path d="M256 91Q322 126 385 135L378 252Q371 347 258 420Q143 350 132 253L126 136Q194 127 256 91Z" />
+    </clipPath>
   </defs>
 
-  <!-- Rounded squircle app base -->
-  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bgGrad)" />
-  <rect x="28" y="28" width="456" height="456" rx="108" stroke="#38BDF8" stroke-opacity="0.18" stroke-width="4" />
+  <!-- Offset pencil-hatched paper shadow -->
+  <rect x="42" y="43" width="446" height="446" rx="103" fill="url(#offset-hatch)" />
 
-  <!-- Outer protective shield -->
-  <path
-    d="M256 78L392 128V246C392 332 333 398 256 434C179 398 120 332 120 246V128L256 78Z"
-    fill="url(#shieldFill)"
-    stroke="url(#shieldStroke)"
-    stroke-width="18"
-    stroke-linejoin="round"
-  />
+  <!-- Warm sketch-paper squircle -->
+  <rect x="26" y="25" width="458" height="458" rx="102" fill="#F5F0E6" />
+  <rect x="26" y="25" width="458" height="458" rx="102" fill="url(#paper-fibers)" />
 
-  <!-- Stylized N routing circuit -->
-  <path
-    d="M180 336V180L332 332V176"
-    stroke="url(#boltGrad)"
-    stroke-width="34"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
+  <!-- Two lightly misregistered graphite contours -->
+  <path d="M124 31Q255 22 386 31Q476 37 480 126Q489 256 479 385Q473 475 384 480Q254 488 124 479Q36 473 31 384Q22 256 31 126Q36 38 124 31Z" stroke="#3A3631" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M126 39Q254 31 382 39Q467 44 472 128Q480 255 471 381Q465 465 381 471Q256 479 128 471Q44 465 39 382Q31 256 39 130Q44 46 126 39Z" stroke="#24221F" stroke-opacity="0.48" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
 
-  <!-- Terminal nodes -->
-  <circle cx="180" cy="336" r="20" fill="#38BDF8" />
-  <circle cx="332" cy="176" r="20" fill="#34D399" />
-  <circle cx="332" cy="176" r="8" fill="#ECFDF5" />
+  <!-- Main hand-drawn shield, with a restrained second pass -->
+  <path d="M256 91Q322 126 385 135L378 252Q371 347 258 420Q143 350 132 253L126 136Q194 127 256 91Z" fill="#FCF9F2" fill-opacity="0.8" stroke="#3A3631" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M257 101Q320 134 375 143L368 249Q362 335 258 405Q153 339 142 251L136 146Q201 136 257 101Z" stroke="#24221F" stroke-opacity="0.5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+  <g clip-path="url(#shield-clip)">
+    <path d="M108 292Q166 347 255 424L131 430L100 337Z" fill="url(#shield-hatch)" />
+    <path d="M405 281Q352 356 263 425L389 425L415 332Z" fill="url(#shield-hatch)" />
+  </g>
+
+  <!-- Graphite underdrawing keeps the route legible at favicon size -->
+  <path d="M180 338Q176 260 180 180L329 331Q334 254 330 175" stroke="#3A3631" stroke-opacity="0.2" stroke-width="42" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Prussian-blue and pine-green colored-pencil N route / lightning stroke -->
+  <path d="M180 338Q176 260 180 180L253 256" stroke="#2B5B84" stroke-width="31" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M253 256L329 331Q334 254 330 175" stroke="#26684A" stroke-width="31" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M174 325Q173 257 177 192L245 264" stroke="#6E94AF" stroke-opacity="0.72" stroke-width="5" stroke-linecap="round" />
+  <path d="M261 260L322 320Q327 252 325 188" stroke="#64A184" stroke-opacity="0.66" stroke-width="5" stroke-linecap="round" />
+
+  <!-- Short pencil cross-strokes on the colored route -->
+  <path d="M165 287L187 280M165 267L187 260M213 219L226 207M286 294L299 281M315 239L339 232M316 218L338 211" stroke="#F5F0E6" stroke-opacity="0.38" stroke-width="3" stroke-linecap="round" />
+
+  <!-- Hand-drawn endpoint anchor circles -->
+  <circle cx="180" cy="338" r="21" fill="#F5F0E6" stroke="#2B5B84" stroke-width="8" />
+  <path d="M161 334Q162 316 181 316Q201 318 201 338Q199 359 180 359Q160 356 161 334Z" stroke="#3A3631" stroke-opacity="0.46" stroke-width="2.5" stroke-linecap="round" />
+  <circle cx="180" cy="338" r="6" fill="#2B5B84" />
+  <circle cx="330" cy="175" r="21" fill="#F5F0E6" stroke="#26684A" stroke-width="8" />
+  <path d="M310 172Q312 153 331 153Q351 155 351 175Q349 195 329 196Q310 193 310 172Z" stroke="#3A3631" stroke-opacity="0.46" stroke-width="2.5" stroke-linecap="round" />
+  <circle cx="330" cy="175" r="6" fill="#26684A" />
 </svg>

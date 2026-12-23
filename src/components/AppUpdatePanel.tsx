@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   Sparkles,
   X,
-} from "lucide-react";
+} from "./icons/SketchIcons";
 import { useAppStore } from "../stores/appStore";
 import {
   formatBytesMB,
@@ -100,13 +100,13 @@ export const AppUpdatePanel: React.FC<AppUpdatePanelProps> = ({
 
   return (
     <div
-      className={`rounded-2xl bg-primary/10 border border-primary/25 text-foreground text-xs space-y-2.5 ${
+      className={`sketch-banner-info text-xs space-y-2.5 ${
         compact ? "p-3" : "p-3.5 md:p-4"
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-start gap-2.5 min-w-0">
-          <Sparkles className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+          <Sparkles className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
           <div className="min-w-0">
             <span className="font-semibold block">
               {t("dashboard.appUpdateTitle", { version: latestLabel })}
@@ -128,21 +128,21 @@ export const AppUpdatePanel: React.FC<AppUpdatePanelProps> = ({
               <button
                 type="button"
                 onClick={() => void cancelAppUpdate()}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-foreground text-xs font-medium transition-colors"
+                className="sketch-btn text-xs"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{t("dashboard.cancelUpdate")}</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => void handleDownloadAndInstall()}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold transition-colors shadow-sm"
+                className="sketch-btn sketch-btn-primary text-xs"
               >
                 {stage === "failed" || stage === "cancelled" ? (
-                  <RotateCcw className="w-3.5 h-3.5" />
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                 ) : (
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 )}
                 <span>{primaryButtonLabel}</span>
               </button>
@@ -161,9 +161,9 @@ export const AppUpdatePanel: React.FC<AppUpdatePanelProps> = ({
               e.preventDefault();
               void handleOpenReleaseUrl();
             }}
-            className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors"
+            className="sketch-btn text-xs"
           >
-            <ExternalLink className="w-3.5 h-3.5" />
+            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{t("dashboard.viewRelease")}</span>
           </a>
         </div>
@@ -175,11 +175,11 @@ export const AppUpdatePanel: React.FC<AppUpdatePanelProps> = ({
           <div className="flex items-center justify-between gap-2 text-[11px]">
             <span className="flex items-center gap-1.5 text-foreground/90 font-medium">
               {stage === "verifying" ? (
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
+                <ShieldCheck className="w-3.5 h-3.5 text-sketch-green animate-pulse" aria-hidden="true" />
               ) : stage === "launching" ? (
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                <CheckCircle2 className="w-3.5 h-3.5 text-sketch-green" aria-hidden="true" />
               ) : (
-                <Loader2 className="w-3.5 h-3.5 text-primary animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 text-primary animate-spin" aria-hidden="true" />
               )}
               <span>{stageLabel}</span>
             </span>
@@ -193,14 +193,29 @@ export const AppUpdatePanel: React.FC<AppUpdatePanelProps> = ({
                 : ""}
             </span>
           </div>
-          <div className="w-full h-1.5 rounded-full bg-secondary overflow-hidden">
+          <div className="w-full h-2 border border-ink/35 bg-secondary/70 overflow-hidden">
             <div
-              className={`h-full rounded-full transition-all duration-150 ${
+              className={`h-full border transition-all duration-150 ${
                 stage === "verifying" || stage === "launching"
-                  ? "bg-emerald-500"
-                  : "bg-primary"
+                  ? "border-[color:var(--sketch-green)]"
+                  : "border-[color:var(--sketch-blue)]"
               } ${percent == null ? "animate-pulse w-2/5" : ""}`}
-              style={percent != null ? { width: `${Math.min(100, Math.max(2, percent))}%` } : undefined}
+              style={{
+                ...(stage === "verifying" || stage === "launching"
+                  ? {
+                      backgroundColor: "var(--sketch-green-soft)",
+                      backgroundImage:
+                        "repeating-linear-gradient(-45deg, var(--sketch-green) 0 3px, transparent 3px 6px)",
+                    }
+                  : {
+                      backgroundColor: "var(--sketch-blue-soft)",
+                      backgroundImage:
+                        "repeating-linear-gradient(-45deg, var(--sketch-blue) 0 3px, transparent 3px 6px)",
+                    }),
+                ...(percent != null
+                  ? { width: `${Math.min(100, Math.max(2, percent))}%` }
+                  : {}),
+              }}
             />
           </div>
         </div>
@@ -208,8 +223,8 @@ export const AppUpdatePanel: React.FC<AppUpdatePanelProps> = ({
 
       {/* Permission Required Notice (Android Unknown Sources) */}
       {stage === "permission_required" && (
-        <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[11px] flex items-start gap-2">
-          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+        <div className="sketch-banner-warn p-2.5 text-[11px] flex items-start gap-2">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
           <span className="break-words">{t("dashboard.updateStagePermissionRequired")}</span>
         </div>
       )}
@@ -221,8 +236,8 @@ export const AppUpdatePanel: React.FC<AppUpdatePanelProps> = ({
 
       {/* Error Detail with Retry Guidance */}
       {stage === "failed" && appUpdateUi.error && (
-        <div className="p-2.5 rounded-xl bg-destructive/10 border border-destructive/25 text-destructive text-[11px] flex items-start gap-2">
-          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+        <div className="sketch-banner-danger p-2.5 text-[11px] flex items-start gap-2">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
           <span className="break-words">
             {t("dashboard.updateStageFailed")}: {appUpdateUi.error}
           </span>

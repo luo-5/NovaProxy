@@ -418,9 +418,29 @@
     "tunDevice": "Adapter Device Name",
     "tunStack": "Network Protocol Stack",
     "appearance": "Appearance & Language",
-    "theme": "Theme Mode",
+    "theme": "Brightness",
     "darkTheme": "Dark Mode",
     "lightTheme": "Light Mode",
+    "uiTheme": "Interface Style",
+    "uiThemeDesc": "Mix any style with light or dark mode; extensible for more themes",
+    "uiThemeActive": "Active",
+    "uiThemes": {
+      "architecturalSketch": {
+        "name": "Architectural Sketch",
+        "desc": "Crisp drafting lines, corner crosshairs & blueprint-blue / pine-green cues",
+        "badge": "Default"
+      },
+      "softSketch": {
+        "name": "Soft Still-Life",
+        "desc": "Gentle rounded paper, smudged shadows & muted slate-blue / sage-green",
+        "badge": "Sketch"
+      },
+      "classicModern": {
+        "name": "Classic Modern",
+        "desc": "Original v0.0.20 crisp sans-serif surfaces & electric-blue / emerald palette",
+        "badge": "Classic"
+      }
+    },
     "language": "Language",
     "diagnosticsTitle": "Diagnostics & Disaster Recovery",
     "verifyDbIntegrity": "Verify SQLite Integrity",

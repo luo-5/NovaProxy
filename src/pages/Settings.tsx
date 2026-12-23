@@ -17,7 +17,7 @@ import {
   CheckCircle2,
   HardDrive,
   RotateCcw,
-} from "lucide-react";
+} from "../components/icons/SketchIcons";
 import { useAppStore } from "../stores/appStore";
 import { writeClipboardText } from "../lib/clipboard";
 import { AppUpdatePanel } from "../components/AppUpdatePanel";
@@ -25,6 +25,7 @@ import {
   deriveVerboseDiagnosticsUiSummary,
   normalizeVersionDisplay,
 } from "../lib/appUpdater";
+import { UI_THEMES, type UiThemeId } from "../lib/themes";
 import {
   getAppVersion,
   getAppSettings,
@@ -60,6 +61,8 @@ export const Settings: React.FC = () => {
   const {
     theme,
     setTheme,
+    uiTheme,
+    setUiTheme,
     appSettings,
     setAppSettings,
     patchSettings,
@@ -333,6 +336,56 @@ export const Settings: React.FC = () => {
     }
   };
 
+  const handleUiThemeChange = async (nextUiTheme: UiThemeId) => {
+    if (uiTheme === nextUiTheme) return;
+    const prevUiTheme = uiTheme;
+    setUiTheme(nextUiTheme);
+    try {
+      await patchSettings({ ui_theme: nextUiTheme });
+    } catch (err) {
+      setUiTheme(prevUiTheme);
+      showToast(String(err));
+    }
+  };
+
+  const renderUiThemePreview = (shape: "architectural" | "soft" | "modern", swatches: { canvas: string; paper: string; primary: string; status: string }) => {
+    const cardRadius = shape === "architectural" ? "1px" : shape === "soft" ? "6px" : "8px";
+    const chipRadius = shape === "architectural" ? "1px" : shape === "soft" ? "4px" : "999px";
+    return (
+      <div
+        aria-hidden="true"
+        className="w-full h-11 p-1.5 border flex items-center gap-1.5 relative overflow-hidden"
+        style={{
+          backgroundColor: swatches.canvas,
+          borderColor: shape === "architectural" ? swatches.primary : "rgba(120,120,120,0.28)",
+          borderRadius: cardRadius,
+        }}
+      >
+        <div
+          className="flex-1 h-full border px-1.5 flex items-center justify-between gap-1"
+          style={{
+            backgroundColor: swatches.paper,
+            borderColor: "rgba(120,120,120,0.22)",
+            borderRadius: cardRadius,
+          }}
+        >
+          <span
+            className="inline-block w-5 h-1.5"
+            style={{ backgroundColor: swatches.primary, borderRadius: chipRadius }}
+          />
+          <span
+            className="inline-block w-3 h-3 rounded-full"
+            style={{ backgroundColor: swatches.status }}
+          />
+        </div>
+        <div className="flex flex-col gap-1 shrink-0">
+          <span className="w-2.5 h-2.5 border border-black/10" style={{ backgroundColor: swatches.primary, borderRadius: chipRadius }} />
+          <span className="w-2.5 h-2.5 border border-black/10" style={{ backgroundColor: swatches.status, borderRadius: chipRadius }} />
+        </div>
+      </div>
+    );
+  };
+
   const handleVerifyDb = async () => {
     try {
       const ok = await checkDatabaseIntegrity();
@@ -518,24 +571,25 @@ export const Settings: React.FC = () => {
     <div className="p-3.5 md:p-8 max-w-5xl mx-auto space-y-4 md:space-y-6">
       {/* Toast Notification */}
       {toastMsg && (
-        <div className="fixed bottom-16 md:bottom-6 right-4 md:right-6 z-50 px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium animate-in fade-in slide-in-from-bottom-2">
+        <div className="fixed bottom-16 md:bottom-6 left-4 right-4 sm:left-auto md:right-6 z-50 max-w-md sketch-card px-4 py-2.5 text-xs font-medium break-words">
           {toastMsg}
         </div>
       )}
 
       <div className="hidden md:flex flex-col">
-        <h2 className="text-xl font-bold">{t("settings.title")}</h2>
-        <p className="text-xs text-muted-foreground">{t("settings.subtitle")}</p>
+        <p className="sketch-section-kicker mb-1.5">FIG. 07 / TITLE BLOCK</p>
+        <h2 className="text-2xl">{t("settings.title")}</h2>
+        <p className="text-xs text-muted-foreground font-mono mt-1">{t("settings.subtitle")}</p>
       </div>
 
       {/* Mobile Native Grouped List Layout */}
       <div className="md:hidden space-y-4">
         {/* 1. Core & Network */}
         <div>
-          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-1 mb-1.5">
+          <h3 className="sketch-section-kicker px-1 mb-1.5">
             {t("settings.coreSettings")}
           </h3>
-          <div className="bg-card border border-border rounded-2xl divide-y divide-border/60 overflow-hidden">
+          <div className="sketch-card divide-y divide-border/60">
             <div className="px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3">
               <label className="text-xs font-medium text-foreground shrink-0">
                 {t("settings.preferredCore")}
@@ -548,7 +602,7 @@ export const Settings: React.FC = () => {
                   setPreferredCore(raw === "" ? "" : (raw as CoreType));
                   handleSaveSettings({ preferred_core: core });
                 }}
-                className="min-h-[40px] max-w-[180px] px-2.5 py-1.5 rounded-xl bg-secondary/50 border border-border text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                className="sketch-input min-h-[40px] min-w-0 max-w-[180px] px-2.5 pr-7 py-1.5 text-xs whitespace-nowrap"
               >
                 <option value="">{t("settings.preferredCoreAuto")}</option>
                 <option value="sing-box">sing-box 1.14</option>
@@ -573,7 +627,7 @@ export const Settings: React.FC = () => {
                     e.currentTarget.blur();
                   }
                 }}
-                className="w-24 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-secondary/50 border border-border text-xs font-mono text-right focus:outline-none focus:ring-1 focus:ring-primary"
+                className="sketch-input w-24 min-h-[40px] px-2.5 py-1.5 text-xs font-mono text-right"
               />
             </div>
 
@@ -593,7 +647,7 @@ export const Settings: React.FC = () => {
                     e.currentTarget.blur();
                   }
                 }}
-                className="w-24 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-secondary/50 border border-border text-xs font-mono text-right focus:outline-none focus:ring-1 focus:ring-primary"
+                className="sketch-input w-24 min-h-[40px] px-2.5 py-1.5 text-xs font-mono text-right"
               />
             </div>
 
@@ -606,7 +660,7 @@ export const Settings: React.FC = () => {
                   setAllowLan(e.target.checked);
                   handleSaveSettings({ allow_lan: e.target.checked });
                 }}
-                className="w-4 h-4 rounded border-border text-primary focus:ring-0"
+                className="w-4 h-4 rounded-[1px] border-border text-primary focus:ring-0"
               />
             </label>
 
@@ -619,7 +673,7 @@ export const Settings: React.FC = () => {
                   setAutoPortFallback(e.target.checked);
                   handleSaveSettings({ auto_port_fallback: e.target.checked });
                 }}
-                className="w-4 h-4 rounded border-border text-primary focus:ring-0"
+                className="w-4 h-4 rounded-[1px] border-border text-primary focus:ring-0"
               />
             </label>
 
@@ -640,7 +694,7 @@ export const Settings: React.FC = () => {
                   setIpv6Enabled(nextIpv6);
                   void handleSaveSettings({ ipv6: nextIpv6 }, t("settings.restartNeededHint"));
                 }}
-                className="w-4 h-4 rounded border-border text-primary focus:ring-0 shrink-0"
+                className="w-4 h-4 rounded-[1px] border-border text-primary accent-primary focus:ring-0 shrink-0"
               />
             </label>
 
@@ -662,7 +716,7 @@ export const Settings: React.FC = () => {
                     setAutoFailoverEnabled(next);
                     void handleSaveSettings({ auto_failover_enabled: next });
                   }}
-                  className="w-4 h-4 rounded border-border text-primary focus:ring-0 shrink-0"
+                  className="w-4 h-4 rounded-[1px] border-border text-primary accent-primary focus:ring-0 shrink-0"
                 />
               </label>
               {autoFailoverEnabled && (
@@ -677,7 +731,7 @@ export const Settings: React.FC = () => {
                       setFailoverThreshold(val);
                       void handleSaveSettings({ failover_failure_threshold: val });
                     }}
-                    className="px-2.5 py-1 rounded-lg bg-secondary/50 border border-border text-xs font-mono"
+                    className="sketch-input w-auto px-2.5 pr-7 py-1 text-xs font-mono whitespace-nowrap min-w-[64px]"
                   >
                     <option value={4}>4</option>
                     <option value={6}>6</option>
@@ -692,10 +746,10 @@ export const Settings: React.FC = () => {
         {/* 2. Platform Status (Android merged card vs narrow desktop) */}
         {platformInfo?.is_mobile ? (
           <div>
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-1 mb-1.5">
+            <h3 className="sketch-section-kicker px-1 mb-1.5">
               {t("settings.mobilePlatformCardTitle")}
             </h3>
-            <div className="bg-card border border-border rounded-2xl divide-y divide-border/60 overflow-hidden">
+            <div className="sketch-card divide-y divide-border/60">
               <div className="px-3.5 py-3 min-h-[48px] flex items-start gap-2.5">
                 <Shield className="w-4 h-4 text-primary shrink-0 mt-0.5" />
                 <div className="space-y-1 min-w-0">
@@ -711,35 +765,30 @@ export const Settings: React.FC = () => {
           </div>
         ) : (
           <div>
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-1 mb-1.5">
+            <h3 className="sketch-section-kicker px-1 mb-1.5">
               {t("settings.systemSettings")}
             </h3>
-            <div className="bg-card border border-border rounded-2xl divide-y divide-border/60 overflow-hidden">
+            <div className="sketch-card divide-y divide-border/60">
               {(platformInfo?.supports_autostart ?? true) && (
                 <div className="px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3">
                   <span className="text-xs font-medium text-foreground">{t("settings.autostart")}</span>
                   <button
                     type="button"
                     onClick={handleToggleAutostart}
-                    className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 ${
-                      autostart ? "bg-primary" : "bg-secondary"
-                    }`}
-                  >
-                    <span
-                      className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                        autostart ? "translate-x-5" : "translate-x-0"
-                      }`}
-                    />
-                  </button>
+                    role="switch"
+                    aria-checked={autostart}
+                    aria-label={t("settings.autostart")}
+                    className="sketch-toggle"
+                  />
                 </div>
               )}
               <div className="px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3">
                 <span className="text-xs font-medium text-foreground">{t("settings.tunReadinessTitle")}</span>
                 <span
-                  className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
+                  className={`sketch-badge text-[10px] ${
                     wintunStatus?.ready
-                      ? "bg-emerald-500/10 text-emerald-400"
-                      : "bg-amber-500/10 text-amber-500"
+                      ? "sketch-badge-green"
+                      : "sketch-badge-amber"
                   }`}
                 >
                   {wintunStatus?.ready ? t("settings.tunReady") : t("settings.tunNeedsElevation")}
@@ -751,20 +800,62 @@ export const Settings: React.FC = () => {
 
         {/* 3. Appearance & Language */}
         <div>
-          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-1 mb-1.5">
+          <h3 className="sketch-section-kicker px-1 mb-1.5">
             {t("settings.appearance")}
           </h3>
-          <div className="bg-card border border-border rounded-2xl divide-y divide-border/60 overflow-hidden">
-            <div className="px-3.5 py-2 min-h-[48px] flex items-center justify-between gap-3">
-              <span className="text-xs font-medium text-foreground">{t("settings.theme")}</span>
-              <div className="flex items-center gap-1 p-1 bg-secondary rounded-xl">
+          <div className="sketch-card divide-y divide-border/60">
+            <div className="px-3.5 py-3 space-y-2.5">
+              <div className="space-y-0.5">
+                <span className="text-xs font-medium text-foreground block">{t("settings.uiTheme")}</span>
+                <span className="text-[11px] text-muted-foreground block">{t("settings.uiThemeDesc")}</span>
+              </div>
+              <div className="grid grid-cols-1 gap-2">
+                {UI_THEMES.map((item) => {
+                  const selected = uiTheme === item.id;
+                  const swatches = theme === "dark" ? item.swatches.dark : item.swatches.light;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => void handleUiThemeChange(item.id)}
+                      className={`sketch-card-flat w-full text-left p-2.5 flex items-center gap-3 transition-colors ${
+                        selected
+                          ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)]"
+                          : "hover:border-[color:var(--ink-hb)]"
+                      }`}
+                    >
+                      <div className="w-20 shrink-0">
+                        {renderUiThemePreview(item.previewShape, swatches)}
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-xs font-semibold text-foreground truncate">
+                            {t(item.nameKey)}
+                          </span>
+                          <span className={`sketch-badge text-[10px] shrink-0 ${selected ? "sketch-badge-blue" : "text-muted-foreground"}`}>
+                            {selected ? t("settings.uiThemeActive") : t(item.badgeKey)}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground leading-snug line-clamp-2">
+                          {t(item.descKey)}
+                        </p>
+                      </div>
+                      {selected && <Check className="w-4 h-4 shrink-0 text-[color:var(--accent-blue)]" aria-hidden="true" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="px-3.5 py-2 min-h-[48px] flex flex-wrap items-center justify-between gap-2.5">
+              <span className="text-xs font-medium text-foreground shrink-0">{t("settings.theme")}</span>
+              <div className="sketch-segment">
                 <button
                   type="button"
                   onClick={() => void handleThemeChange("dark")}
-                  className={`min-h-[36px] flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg transition-all ${
-                    theme === "dark"
-                      ? "bg-primary text-primary-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground"
+                  className={`sketch-segment-item min-h-[36px] gap-1.5 px-2.5 py-1 text-xs ${
+                    theme === "dark" ? "sketch-segment-active" : ""
                   }`}
                 >
                   <Moon className="w-3.5 h-3.5" />
@@ -773,10 +864,8 @@ export const Settings: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void handleThemeChange("light")}
-                  className={`min-h-[36px] flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg transition-all ${
-                    theme === "light"
-                      ? "bg-primary text-primary-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground"
+                  className={`sketch-segment-item min-h-[36px] gap-1.5 px-2.5 py-1 text-xs ${
+                    theme === "light" ? "sketch-segment-active" : ""
                   }`}
                 >
                   <Sun className="w-3.5 h-3.5" />
@@ -785,16 +874,14 @@ export const Settings: React.FC = () => {
               </div>
             </div>
 
-            <div className="px-3.5 py-2 min-h-[48px] flex items-center justify-between gap-3">
-              <span className="text-xs font-medium text-foreground">{t("settings.language")}</span>
-              <div className="flex items-center gap-1 p-1 bg-secondary rounded-xl">
+            <div className="px-3.5 py-2 min-h-[48px] flex flex-wrap items-center justify-between gap-2.5">
+              <span className="text-xs font-medium text-foreground shrink-0">{t("settings.language")}</span>
+              <div className="sketch-segment">
                 <button
                   type="button"
                   onClick={() => handleLanguageChange("zh-CN")}
-                  className={`min-h-[36px] px-2.5 py-1 text-xs rounded-lg transition-all ${
-                    i18n.language === "zh-CN"
-                      ? "bg-primary text-primary-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground"
+                  className={`sketch-segment-item min-h-[36px] px-2.5 py-1 text-xs ${
+                    i18n.language === "zh-CN" ? "sketch-segment-active" : ""
                   }`}
                 >
                   中文
@@ -802,10 +889,8 @@ export const Settings: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleLanguageChange("en-US")}
-                  className={`min-h-[36px] px-2.5 py-1 text-xs rounded-lg transition-all ${
-                    i18n.language === "en-US"
-                      ? "bg-primary text-primary-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground"
+                  className={`sketch-segment-item min-h-[36px] px-2.5 py-1 text-xs ${
+                    i18n.language === "en-US" ? "sketch-segment-active" : ""
                   }`}
                 >
                   EN
@@ -817,10 +902,10 @@ export const Settings: React.FC = () => {
 
         {/* 4. Diagnostics */}
         <div>
-          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-1 mb-1.5">
+          <h3 className="sketch-section-kicker px-1 mb-1.5">
             {t("settings.diagnosticsTitle", "Diagnostics & Disaster Recovery")}
           </h3>
-          <div className="bg-card border border-border rounded-2xl divide-y divide-border/60 overflow-hidden">
+          <div className="sketch-card divide-y divide-border/60">
             <div className="px-3.5 py-3 space-y-2">
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0 space-y-0.5">
@@ -829,10 +914,10 @@ export const Settings: React.FC = () => {
                       {t("settings.verboseLoggingTitle")}
                     </span>
                     <span
-                      className={`text-[10px] px-1.5 py-0.5 rounded-md font-mono font-semibold ${
+                      className={`text-[10px] px-1.5 py-0.5 rounded-[1px] font-mono font-semibold border ${
                         verboseDiagnostics
-                          ? "bg-amber-500/15 text-amber-400"
-                          : "bg-secondary text-muted-foreground"
+                          ? "bg-[color:var(--sketch-amber-soft)] text-[color:var(--sketch-amber-ink)] border-[color:var(--sketch-amber)]"
+                          : "bg-secondary text-muted-foreground border-transparent"
                       }`}
                     >
                       {verboseSummary.badge}
@@ -848,25 +933,17 @@ export const Settings: React.FC = () => {
                   aria-checked={verboseDiagnostics}
                   aria-label={t("settings.verboseLoggingTitle")}
                   onClick={() => void handleToggleVerboseDiagnostics()}
-                  className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 shrink-0 ${
-                    verboseDiagnostics ? "bg-primary" : "bg-secondary"
-                  }`}
-                >
-                  <span
-                    className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                      verboseDiagnostics ? "translate-x-5" : "translate-x-0"
-                    }`}
-                  />
-                </button>
+                  className="sketch-toggle"
+                />
               </div>
               {verboseRestartNeeded && isConnected && (
-                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[11px] flex items-center justify-between gap-2">
+                <div className="sketch-banner-warn p-2.5 text-xs flex-wrap items-center justify-between gap-2">
                   <span>{t("settings.verboseLoggingRestartPrompt")}</span>
                   <button
                     type="button"
                     disabled={restartingCore}
                     onClick={() => void handleRestartCoreForVerbose()}
-                    className="px-2.5 py-1 rounded-lg bg-amber-500 text-zinc-950 font-semibold text-[11px] shrink-0 disabled:opacity-50"
+                    className="sketch-btn px-2.5 py-1 bg-[color:var(--sketch-amber-soft)] text-[color:var(--sketch-amber-ink)] border-[color:var(--sketch-amber)] font-semibold text-[11px] shrink-0 disabled:opacity-50"
                   >
                     {restartingCore ? t("settings.restartingCore") : t("settings.restartCoreNow")}
                   </button>
@@ -879,7 +956,7 @@ export const Settings: React.FC = () => {
               className="w-full px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3 text-xs font-medium text-foreground hover:bg-secondary/50 transition-colors text-left"
             >
               <span className="flex items-center gap-2.5">
-                <Check className="w-4 h-4 text-emerald-500 shrink-0" />
+                <Check className="w-4 h-4 text-sketch-green shrink-0" />
                 <span>{t("settings.verifyDbIntegrity", "Verify SQLite Integrity")}</span>
               </span>
             </button>
@@ -908,10 +985,10 @@ export const Settings: React.FC = () => {
 
         {/* 5. About & App Updates */}
         <div>
-          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-1 mb-1.5">
+          <h3 className="sketch-section-kicker px-1 mb-1.5">
             {t("settings.aboutAndUpdates")}
           </h3>
-          <div className="bg-card border border-border rounded-2xl divide-y divide-border/60 overflow-hidden">
+          <div className="sketch-card divide-y divide-border/60">
             <div className="px-3.5 py-3 min-h-[48px] flex items-center justify-between gap-3 text-xs">
               <div className="min-w-0">
                 <p className="font-semibold text-foreground truncate">
@@ -924,7 +1001,7 @@ export const Settings: React.FC = () => {
                   sing-box 1.14 · mihomo 1.19 · Xray 26.10
                 </p>
               </div>
-              <span className="font-mono text-xs px-2.5 py-1 rounded-xl bg-secondary text-foreground shrink-0">
+              <span className="sketch-badge font-mono text-xs shrink-0">
                 v{version}
               </span>
             </div>
@@ -941,7 +1018,7 @@ export const Settings: React.FC = () => {
                   type="button"
                   disabled={checkingAppUpdate}
                   onClick={() => void handleCheckAppUpdate()}
-                  className="flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors disabled:opacity-50"
+                  className="sketch-btn gap-1.5 px-3 py-1.5 min-h-[36px] text-xs disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${checkingAppUpdate ? "animate-spin" : ""}`} />
                   <span>
@@ -968,7 +1045,7 @@ export const Settings: React.FC = () => {
       <div className="hidden md:block space-y-6">
 
       {/* 1. Core & Network Configuration */}
-      <div className="bg-card border border-border rounded-2xl p-6 shadow-sm space-y-5">
+      <div className="sketch-card p-6 space-y-5">
         <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
           <Cpu className="w-4 h-4 text-primary" />
           <span>{t("settings.coreSettings")}</span>
@@ -987,7 +1064,7 @@ export const Settings: React.FC = () => {
                 setPreferredCore(raw === "" ? "" : (raw as CoreType));
                 handleSaveSettings({ preferred_core: core });
               }}
-              className="w-full px-3 py-2 rounded-xl bg-secondary/50 border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input w-full px-3 pr-7 py-2 text-xs whitespace-nowrap"
             >
               <option value="">{t("settings.preferredCoreAuto")}</option>
               <option value="sing-box">sing-box 1.14</option>
@@ -1012,7 +1089,7 @@ export const Settings: React.FC = () => {
                   e.currentTarget.blur();
                 }
               }}
-              className="w-full px-3 py-2 rounded-xl bg-secondary/50 border border-border text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input w-full px-3 py-2 text-xs font-mono"
             />
           </div>
 
@@ -1032,7 +1109,7 @@ export const Settings: React.FC = () => {
                   e.currentTarget.blur();
                 }
               }}
-              className="w-full px-3 py-2 rounded-xl bg-secondary/50 border border-border text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input w-full px-3 py-2 text-xs font-mono"
             />
           </div>
 
@@ -1045,7 +1122,7 @@ export const Settings: React.FC = () => {
                   setAllowLan(e.target.checked);
                   handleSaveSettings({ allow_lan: e.target.checked });
                 }}
-                className="rounded border-border text-primary focus:ring-0"
+                className="rounded-[1px] border-border text-primary focus:ring-0"
               />
               <span>{t("settings.allowLan")}</span>
             </label>
@@ -1058,7 +1135,7 @@ export const Settings: React.FC = () => {
                   setAutoPortFallback(e.target.checked);
                   handleSaveSettings({ auto_port_fallback: e.target.checked });
                 }}
-                className="rounded border-border text-primary focus:ring-0"
+                className="rounded-[1px] border-border text-primary focus:ring-0"
               />
               <span>{t("settings.autoPortFallback")}</span>
             </label>
@@ -1072,7 +1149,7 @@ export const Settings: React.FC = () => {
                   setIpv6Enabled(nextIpv6);
                   void handleSaveSettings({ ipv6: nextIpv6 }, t("settings.restartNeededHint"));
                 }}
-                className="mt-0.5 rounded border-border text-primary focus:ring-0"
+                className="mt-0.5 rounded-[1px] border-border text-primary focus:ring-0"
               />
               <div>
                 <span className="block">{t("settings.ipv4OnlyEgress")}</span>
@@ -1092,7 +1169,7 @@ export const Settings: React.FC = () => {
                     setAutoFailoverEnabled(next);
                     void handleSaveSettings({ auto_failover_enabled: next });
                   }}
-                  className="mt-0.5 rounded border-border text-primary focus:ring-0"
+                  className="mt-0.5 rounded-[1px] border-border text-primary focus:ring-0"
                 />
                 <div>
                   <span className="block">{t("settings.autoFailoverTitle")}</span>
@@ -1113,7 +1190,7 @@ export const Settings: React.FC = () => {
                       setFailoverThreshold(val);
                       void handleSaveSettings({ failover_failure_threshold: val });
                     }}
-                    className="px-2.5 py-1 rounded-lg bg-secondary/50 border border-border text-xs font-mono"
+                    className="sketch-input w-auto px-2.5 pr-7 py-1 text-xs font-mono whitespace-nowrap min-w-[64px]"
                   >
                     <option value={4}>4</option>
                     <option value={6}>6</option>
@@ -1127,14 +1204,14 @@ export const Settings: React.FC = () => {
       </div>
 
       {/* 2. System & Autostart */}
-      <div className="bg-card border border-border rounded-2xl p-6 shadow-sm space-y-4">
+      <div className="sketch-card p-6 space-y-4">
         <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
           <Shield className="w-4 h-4 text-primary" />
           <span>{t("settings.systemSettings")}</span>
         </h3>
 
         {platformInfo?.is_mobile ? (
-          <div className="p-4 rounded-xl bg-secondary/30 border border-border text-xs text-muted-foreground space-y-1.5">
+          <div className="sketch-card-flat p-4 text-xs text-muted-foreground space-y-1.5">
             <p className="font-semibold text-foreground">{t("settings.mobilePlatformCardTitle")}</p>
             <p className="text-foreground/85">{t("settings.mobileVpnEngineSummary")}</p>
             <p className="text-[11px] text-muted-foreground">{t("settings.mobileSystemManagedHint")}</p>
@@ -1142,7 +1219,7 @@ export const Settings: React.FC = () => {
         ) : (
           <div className="space-y-3">
             {(platformInfo?.supports_autostart ?? true) && (
-              <div className="p-4 rounded-xl bg-secondary/30 border border-border flex items-center justify-between">
+              <div className="sketch-card-flat p-4 flex items-center justify-between">
                 <div>
                   <span className="text-xs font-semibold block">{t("settings.autostart")}</span>
                   <span className="text-[11px] text-muted-foreground">
@@ -1155,20 +1232,15 @@ export const Settings: React.FC = () => {
                 </div>
                 <button
                   onClick={handleToggleAutostart}
-                  className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 ${
-                    autostart ? "bg-primary" : "bg-secondary"
-                  }`}
-                >
-                  <span
-                    className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                      autostart ? "translate-x-5" : "translate-x-0"
-                    }`}
-                  />
-                </button>
+                  role="switch"
+                  aria-checked={autostart}
+                  aria-label={t("settings.autostart")}
+                  className="sketch-toggle"
+                />
               </div>
             )}
 
-            <div className="p-4 rounded-xl bg-secondary/30 border border-border flex items-center justify-between">
+            <div className="sketch-card-flat p-4 flex items-center justify-between">
               <div>
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-semibold block">
@@ -1177,10 +1249,10 @@ export const Settings: React.FC = () => {
                       : "TUN Privilege Elevation"}
                   </span>
                   <span
-                    className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
+                    className={`sketch-badge text-[10px] ${
                       isElevated
-                        ? "bg-emerald-500/10 text-emerald-400"
-                        : "bg-amber-500/10 text-amber-500"
+                        ? "sketch-badge-green"
+                        : "sketch-badge-amber"
                     }`}
                   >
                     {isElevated ? t("settings.isElevated") : "Standard User"}
@@ -1196,7 +1268,7 @@ export const Settings: React.FC = () => {
                   onClick={() =>
                     requestAdminRelaunch().catch((err) => showToast(String(err)))
                   }
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 text-xs font-medium transition-colors"
+                  className="sketch-btn gap-1.5 px-3 py-1.5 bg-[color:var(--sketch-amber-soft)] text-[color:var(--sketch-amber-ink)] border-[color:var(--sketch-amber)] text-xs font-medium"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   <span>{t("settings.runAsAdmin")}</span>
@@ -1205,30 +1277,30 @@ export const Settings: React.FC = () => {
             </div>
 
             {/* TUN & Helper Service Readiness */}
-            <div className="p-4 rounded-xl bg-secondary/30 border border-border flex flex-wrap items-center justify-between gap-3">
+            <div className="sketch-card-flat p-4 flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-semibold">{t("settings.tunReadinessTitle")}</span>
                   <span
-                    className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
+                    className={`sketch-badge text-[10px] ${
                       wintunStatus?.ready
-                        ? "bg-emerald-500/10 text-emerald-400"
-                        : "bg-amber-500/10 text-amber-500"
+                        ? "sketch-badge-green"
+                        : "sketch-badge-amber"
                     }`}
                   >
                     {wintunStatus?.ready ? t("settings.tunReady") : t("settings.tunNeedsElevation")}
                   </span>
                   {(!platformInfo || platformInfo.os === "windows") && (
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-secondary font-mono text-muted-foreground">
+                    <span className="sketch-badge text-[10px] font-mono text-muted-foreground">
                       wintun.dll: {wintunStatus?.wintun_present ? "OK" : "Missing"}
                     </span>
                   )}
                   {platformInfo?.os === "linux" && platformInfo?.distro && (
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-secondary font-mono text-muted-foreground">
+                    <span className="sketch-badge text-[10px] font-mono text-muted-foreground">
                       {platformInfo.distro}
                     </span>
                   )}
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-secondary font-mono text-muted-foreground">
+                  <span className="sketch-badge text-[10px] font-mono text-muted-foreground">
                     Service: {serviceState}
                   </span>
                 </div>
@@ -1244,7 +1316,7 @@ export const Settings: React.FC = () => {
                       type="button"
                       disabled={installingWintun}
                       onClick={handleInstallWintun}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-medium transition-colors disabled:opacity-50"
+                      className="sketch-btn sketch-btn-primary gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
                     >
                       <Download className={`w-3.5 h-3.5 ${installingWintun ? "animate-bounce" : ""}`} />
                       <span>
@@ -1260,7 +1332,7 @@ export const Settings: React.FC = () => {
                       type="button"
                       disabled={grantingSetcap}
                       onClick={handleGrantLinuxSetcap}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-medium transition-colors disabled:opacity-50"
+                      className="sketch-btn sketch-btn-primary gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
                     >
                       <Shield className="w-3.5 h-3.5" />
                       <span>
@@ -1273,7 +1345,7 @@ export const Settings: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => refreshSystemReadiness().catch(() => {})}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors"
+                  className="sketch-btn gap-1.5 px-3 py-1.5 text-xs"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>{t("common.refresh")}</span>
@@ -1282,16 +1354,16 @@ export const Settings: React.FC = () => {
             </div>
 
             {/* URL Scheme Registration */}
-            <div className="p-4 rounded-xl bg-secondary/30 border border-border flex flex-wrap items-center justify-between gap-3">
+            <div className="sketch-card-flat p-4 flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
                   <Link2 className="w-3.5 h-3.5 text-primary" />
                   <span className="text-xs font-semibold">{t("settings.urlSchemeTitle")}</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 font-mono">
+                  <span className="sketch-badge sketch-badge-green text-[10px] font-mono">
                     novaproxy://
                   </span>
                   {urlSchemeStatus?.clash_registered_to_us && (
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary/10 text-primary font-mono">
+                    <span className="sketch-badge sketch-badge-blue text-[10px] font-mono">
                       clash://
                     </span>
                   )}
@@ -1301,17 +1373,17 @@ export const Settings: React.FC = () => {
                 </p>
               </div>
               {platformInfo?.os === "macos" ? (
-                <span className="px-3 py-1.5 rounded-xl text-xs font-medium bg-secondary/60 text-muted-foreground">
+                <span className="sketch-badge px-3 py-1.5 text-xs font-medium text-muted-foreground">
                   {t("settings.clashSchemeMacosManaged", "Managed by macOS Info.plist")}
                 </span>
               ) : (
                 <button
                   type="button"
                   onClick={handleToggleClashScheme}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors ${
+                  className={`sketch-btn px-3 py-1.5 text-xs ${
                     urlSchemeStatus?.clash_registered_to_us
-                      ? "bg-primary/15 text-primary border border-primary/30"
-                      : "bg-secondary hover:bg-secondary/80 text-foreground"
+                      ? "bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] border-[color:var(--sketch-blue)]"
+                      : ""
                   }`}
                 >
                   {urlSchemeStatus?.clash_registered_to_us
@@ -1325,7 +1397,7 @@ export const Settings: React.FC = () => {
       </div>
 
       {/* 2B. Core Binaries & Online Updater */}
-      <div className="bg-card border border-border rounded-2xl p-6 shadow-sm space-y-4">
+      <div className="sketch-card p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
             <HardDrive className="w-4 h-4 text-primary" />
@@ -1339,7 +1411,7 @@ export const Settings: React.FC = () => {
                   type="checkbox"
                   checked={updateViaProxy}
                   onChange={(e) => setUpdateViaProxy(e.target.checked)}
-                  className="rounded border-border text-primary focus:ring-0"
+                  className="rounded-[1px] border-border text-primary focus:ring-0"
                 />
                 <span>{t("settings.updateViaProxy")}</span>
               </label>
@@ -1347,7 +1419,7 @@ export const Settings: React.FC = () => {
                 type="button"
                 disabled={Boolean(checkingAllCores || checkingCore || installingCore || coreStatuses.length === 0)}
                 onClick={handleCheckAllCores}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors disabled:opacity-50"
+                className="sketch-btn gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${checkingAllCores ? "animate-spin" : ""}`} />
                 <span>{t("settings.checkAllUpdates")}</span>
@@ -1357,7 +1429,7 @@ export const Settings: React.FC = () => {
         </div>
 
         {platformInfo && !platformInfo.supports_core_update ? (
-          <p className="text-xs text-muted-foreground p-3.5 rounded-xl bg-secondary/30 border border-border">
+          <p className="text-xs text-muted-foreground sketch-card-flat p-3.5">
             {t("settings.mobileCoreBundledHint")}
           </p>
         ) : (
@@ -1371,22 +1443,22 @@ export const Settings: React.FC = () => {
             return (
               <div
                 key={cs.core}
-                className="p-3.5 rounded-xl bg-secondary/30 border border-border flex flex-wrap items-center justify-between gap-3 text-xs"
+                className="sketch-card-flat p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
               >
                 <div className="space-y-0.5 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold capitalize text-foreground">{cs.core}</span>
                     <span
-                      className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
+                      className={`sketch-badge text-[10px] ${
                         cs.installed
-                          ? "bg-emerald-500/10 text-emerald-400"
-                          : "bg-rose-500/10 text-rose-400"
+                          ? "sketch-badge-green"
+                          : "sketch-badge-red"
                       }`}
                     >
                       {cs.installed ? t("settings.installed") : t("settings.missing")}
                     </span>
                     {cs.installed && cs.source && (
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-secondary font-medium text-muted-foreground">
+                      <span className="sketch-badge text-[10px] text-muted-foreground">
                         {cs.source === "bundled"
                           ? t("settings.coreSourceBundled")
                           : cs.source === "user"
@@ -1411,10 +1483,10 @@ export const Settings: React.FC = () => {
                 <div className="flex flex-wrap items-center gap-2">
                   {checkRes && (
                     <span
-                      className={`text-[11px] px-2 py-0.5 rounded-lg font-mono flex items-center gap-1 ${
+                      className={`sketch-badge text-[11px] font-mono ${
                         checkRes.has_update
-                          ? "bg-amber-500/10 text-amber-500"
-                          : "bg-emerald-500/10 text-emerald-400"
+                          ? "sketch-badge-amber"
+                          : "sketch-badge-green"
                       }`}
                     >
                       <CheckCircle2 className="w-3 h-3" />
@@ -1426,7 +1498,7 @@ export const Settings: React.FC = () => {
                     type="button"
                     disabled={Boolean(checkingAllCores || checkingCore || installingCore)}
                     onClick={() => handleCheckCoreUpdate(cs.core)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors disabled:opacity-50"
+                    className="sketch-btn gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isChecking ? "animate-spin" : ""}`} />
                     <span>{t("settings.checkUpdate")}</span>
@@ -1437,7 +1509,7 @@ export const Settings: React.FC = () => {
                       type="button"
                       disabled={Boolean(checkingAllCores || checkingCore || installingCore)}
                       onClick={() => handleInstallCoreUpdate(cs.core)}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-medium transition-colors disabled:opacity-50"
+                      className="sketch-btn sketch-btn-primary gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
                     >
                       <Download className={`w-3.5 h-3.5 ${isInstalling ? "animate-bounce" : ""}`} />
                       <span>{t("settings.downloadNow")}</span>
@@ -1448,7 +1520,7 @@ export const Settings: React.FC = () => {
                         type="button"
                         disabled={Boolean(checkingAllCores || checkingCore || installingCore)}
                         onClick={() => handleInstallCoreUpdate(cs.core)}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-medium transition-colors disabled:opacity-50"
+                        className="sketch-btn sketch-btn-primary gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
                       >
                         <Download className={`w-3.5 h-3.5 ${isInstalling ? "animate-bounce" : ""}`} />
                         <span>{t("settings.installUpdate")}</span>
@@ -1464,19 +1536,60 @@ export const Settings: React.FC = () => {
       </div>
 
       {/* 3. Appearance & Language */}
-      <div className="bg-card border border-border rounded-2xl p-6 shadow-sm space-y-4">
+      <div className="sketch-card p-6 space-y-4">
         <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
           <Globe className="w-4 h-4 text-primary" />
           <span>{t("settings.appearance")}</span>
         </h3>
 
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <span className="text-xs font-semibold text-foreground">{t("settings.uiTheme")}</span>
+            <span className="text-[11px] text-muted-foreground">{t("settings.uiThemeDesc")}</span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {UI_THEMES.map((item) => {
+              const selected = uiTheme === item.id;
+              const swatches = theme === "dark" ? item.swatches.dark : item.swatches.light;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => void handleUiThemeChange(item.id)}
+                  className={`sketch-card-flat w-full text-left p-3 space-y-2.5 transition-colors flex flex-col ${
+                    selected
+                      ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)]"
+                      : "hover:border-[color:var(--ink-hb)]"
+                  }`}
+                >
+                  {renderUiThemePreview(item.previewShape, swatches)}
+                  <div className="space-y-1 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-foreground truncate">
+                        {t(item.nameKey)}
+                      </span>
+                      <span className={`sketch-badge text-[10px] shrink-0 ${selected ? "sketch-badge-blue" : "text-muted-foreground"}`}>
+                        {selected ? t("settings.uiThemeActive") : t(item.badgeKey)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground leading-relaxed">
+                      {t(item.descKey)}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="p-4 rounded-xl bg-secondary/30 border border-border flex items-center justify-between gap-3">
+          <div className="sketch-card-flat p-4 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               {theme === "dark" ? (
-                <Moon className="w-5 h-5 text-indigo-400" />
+                <Moon className="w-5 h-5 text-sketch-blue" />
               ) : (
-                <Sun className="w-5 h-5 text-amber-400" />
+                <Sun className="w-5 h-5 text-sketch-amber" />
               )}
               <div>
                 <span className="text-xs font-semibold block">{t("settings.theme")}</span>
@@ -1485,14 +1598,12 @@ export const Settings: React.FC = () => {
                 </span>
               </div>
             </div>
-            <div className="flex items-center gap-1 p-1 bg-secondary rounded-xl">
+            <div className="sketch-segment">
               <button
                 type="button"
                 onClick={() => void handleThemeChange("dark")}
-                className={`flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg transition-all ${
-                  theme === "dark"
-                    ? "bg-primary text-primary-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
+                className={`sketch-segment-item gap-1.5 px-2.5 py-1 text-xs ${
+                  theme === "dark" ? "sketch-segment-active" : ""
                 }`}
               >
                 <Moon className="w-3.5 h-3.5" />
@@ -1501,10 +1612,8 @@ export const Settings: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void handleThemeChange("light")}
-                className={`flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg transition-all ${
-                  theme === "light"
-                    ? "bg-primary text-primary-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
+                className={`sketch-segment-item gap-1.5 px-2.5 py-1 text-xs ${
+                  theme === "light" ? "sketch-segment-active" : ""
                 }`}
               >
                 <Sun className="w-3.5 h-3.5" />
@@ -1513,7 +1622,7 @@ export const Settings: React.FC = () => {
             </div>
           </div>
 
-          <div className="p-4 rounded-xl bg-secondary/30 border border-border flex items-center justify-between">
+          <div className="sketch-card-flat p-4 flex items-center justify-between">
             <div className="flex items-center gap-3">
               <Globe className="w-5 h-5 text-primary" />
               <div>
@@ -1523,23 +1632,19 @@ export const Settings: React.FC = () => {
                 </span>
               </div>
             </div>
-            <div className="flex items-center gap-1 p-1 bg-secondary rounded-xl">
+            <div className="sketch-segment">
               <button
                 onClick={() => handleLanguageChange("zh-CN")}
-                className={`px-2.5 py-1 text-xs rounded-lg transition-all ${
-                  i18n.language === "zh-CN"
-                    ? "bg-primary text-primary-foreground shadow-sm"
-                    : "text-muted-foreground"
+                className={`sketch-segment-item px-2.5 py-1 text-xs ${
+                  i18n.language === "zh-CN" ? "sketch-segment-active" : ""
                 }`}
               >
                 中文
               </button>
               <button
                 onClick={() => handleLanguageChange("en-US")}
-                className={`px-2.5 py-1 text-xs rounded-lg transition-all ${
-                  i18n.language === "en-US"
-                    ? "bg-primary text-primary-foreground shadow-sm"
-                    : "text-muted-foreground"
+                className={`sketch-segment-item px-2.5 py-1 text-xs ${
+                  i18n.language === "en-US" ? "sketch-segment-active" : ""
                 }`}
               >
                 EN
@@ -1550,13 +1655,13 @@ export const Settings: React.FC = () => {
       </div>
 
       {/* 4. Diagnostics & Disaster Recovery */}
-      <div className="bg-card border border-border rounded-2xl p-6 shadow-sm space-y-4">
+      <div className="sketch-card p-6 space-y-4">
         <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
           <ShieldAlert className="w-4 h-4 text-primary" />
           <span>{t("settings.diagnosticsTitle", "Diagnostics & Disaster Recovery")}</span>
         </h3>
 
-        <div className="p-4 rounded-xl bg-secondary/30 border border-border space-y-3">
+        <div className="sketch-card-flat p-4 space-y-3">
           <div className="flex items-center justify-between gap-4">
             <div className="space-y-1 min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
@@ -1564,10 +1669,10 @@ export const Settings: React.FC = () => {
                   {t("settings.verboseLoggingTitle")}
                 </span>
                 <span
-                  className={`text-[10px] px-2 py-0.5 rounded-full font-mono font-semibold ${
+                  className={`text-[10px] px-2 py-0.5 rounded-[1px] font-mono font-semibold border ${
                     verboseDiagnostics
-                      ? "bg-amber-500/15 text-amber-400"
-                      : "bg-secondary text-muted-foreground"
+                      ? "bg-[color:var(--sketch-amber-soft)] text-[color:var(--sketch-amber-ink)] border-[color:var(--sketch-amber)]"
+                      : "bg-secondary text-muted-foreground border-transparent"
                   }`}
                 >
                   {verboseSummary.badge}
@@ -1583,26 +1688,18 @@ export const Settings: React.FC = () => {
               aria-checked={verboseDiagnostics}
               aria-label={t("settings.verboseLoggingTitle")}
               onClick={() => void handleToggleVerboseDiagnostics()}
-              className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 shrink-0 ${
-                verboseDiagnostics ? "bg-primary" : "bg-secondary"
-              }`}
-            >
-              <span
-                className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                  verboseDiagnostics ? "translate-x-5" : "translate-x-0"
-                }`}
-              />
-            </button>
+              className="sketch-toggle"
+            />
           </div>
 
           {verboseRestartNeeded && isConnected && (
-            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex flex-wrap items-center justify-between gap-3">
+            <div className="sketch-banner-warn p-3 text-xs flex-wrap items-center justify-between gap-3">
               <span>{t("settings.verboseLoggingRestartPrompt")}</span>
               <button
                 type="button"
                 disabled={restartingCore}
                 onClick={() => void handleRestartCoreForVerbose()}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs transition-colors disabled:opacity-50 shrink-0"
+                className="sketch-btn gap-1.5 px-3 py-1.5 bg-[color:var(--sketch-amber-soft)] text-[color:var(--sketch-amber-ink)] border-[color:var(--sketch-amber)] font-semibold text-xs disabled:opacity-50 shrink-0"
               >
                 <RotateCcw className={`w-3.5 h-3.5 ${restartingCore ? "animate-spin" : ""}`} />
                 <span>
@@ -1617,16 +1714,16 @@ export const Settings: React.FC = () => {
           <button
             type="button"
             onClick={handleVerifyDb}
-            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-border hover:bg-secondary text-xs font-medium transition-all"
+            className="sketch-btn justify-center gap-2 px-4 py-2.5 text-xs"
           >
-            <Check className="w-4 h-4 text-emerald-500" />
+            <Check className="w-4 h-4 text-sketch-green" />
             <span>{t("settings.verifyDbIntegrity", "Verify SQLite Integrity")}</span>
           </button>
 
           <button
             type="button"
             onClick={handleCopyDiagnostics}
-            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-border hover:bg-secondary text-xs font-medium transition-all"
+            className="sketch-btn justify-center gap-2 px-4 py-2.5 text-xs"
           >
             <Copy className="w-4 h-4 text-primary" />
             <span>{t("settings.exportDiagnostics", "Copy Diagnostics Report")}</span>
@@ -1635,7 +1732,7 @@ export const Settings: React.FC = () => {
           <button
             type="button"
             onClick={handleExportBundle}
-            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-border hover:bg-secondary text-xs font-medium transition-all"
+            className="sketch-btn justify-center gap-2 px-4 py-2.5 text-xs"
           >
             <Download className="w-4 h-4 text-primary" />
             <span>{t("logs.exportBundle", "Export Diagnostic .zip")}</span>
@@ -1644,7 +1741,7 @@ export const Settings: React.FC = () => {
       </div>
 
       {/* 5. About & App Updates */}
-      <div className="bg-card border border-border rounded-2xl p-6 shadow-sm space-y-4">
+      <div className="sketch-card p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
             <Info className="w-4 h-4 text-primary" />
@@ -1652,7 +1749,7 @@ export const Settings: React.FC = () => {
           </h3>
           <div className="flex items-center gap-2">
             {appUpdateInfo && !appUpdateInfo.has_update && (
-              <span className="text-[11px] px-2.5 py-1 rounded-xl bg-emerald-500/10 text-emerald-400 font-medium flex items-center gap-1">
+              <span className="sketch-badge sketch-badge-green text-[11px]">
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>
                   {t("settings.appUpToDate", {
@@ -1665,7 +1762,7 @@ export const Settings: React.FC = () => {
               type="button"
               disabled={checkingAppUpdate}
               onClick={() => void handleCheckAppUpdate()}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium transition-colors disabled:opacity-50"
+              className="sketch-btn gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${checkingAppUpdate ? "animate-spin" : ""}`} />
               <span>
@@ -1689,7 +1786,7 @@ export const Settings: React.FC = () => {
               Powered by sing-box (v1.14), mihomo (v1.19), and Xray-core (v26.10)
             </p>
           </div>
-          <span className="font-mono text-xs px-3 py-1 rounded-xl bg-secondary text-foreground">
+          <span className="sketch-badge font-mono text-xs">
             v{version}
           </span>
         </div>

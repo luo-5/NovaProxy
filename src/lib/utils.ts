@@ -27,36 +27,61 @@ export function formatLatency(ms: number | null | undefined): {
   if (ms === null || ms === undefined) {
     return {
       text: "-- ms",
-      badgeClass: "bg-muted text-muted-foreground border-border",
-      textClass: "text-muted-foreground",
+      badgeClass: "!rounded-[1px] border border-[#757068]/55 bg-[#FAF8F3]/30 text-[#5A554E] dark:border-[#A39D91]/55 dark:bg-[#1C1B19]/30 dark:text-[#A39D91]",
+      textClass: "text-[#5A554E] dark:text-[#A39D91]",
     };
   }
   if (ms < 0) {
     return {
       text: "Timeout",
-      badgeClass: "bg-red-500/10 text-red-500 border-red-500/20",
-      textClass: "text-red-500",
+      badgeClass: "!rounded-[1px] border border-dashed border-[#A63029]/55 bg-[#FAF8F3] text-[#A63029] dark:border-[#E47D75]/55 dark:bg-[#1C1B19] dark:text-[#E47D75]",
+      textClass: "text-[#A63029] dark:text-[#E47D75]",
     };
   }
   if (ms < 250) {
     return {
       text: `${ms} ms`,
-      badgeClass: "bg-emerald-500/10 text-emerald-500 border-emerald-500/20",
-      textClass: "text-emerald-500",
+      badgeClass: "!rounded-[1px] border border-[#1C7C54]/55 bg-[#FAF8F3] text-[#1C7C54] dark:border-[#5CC896]/55 dark:bg-[#1C1B19] dark:text-[#5CC896]",
+      textClass: "text-[#1C7C54] dark:text-[#5CC896]",
     };
   }
   if (ms < 600) {
     return {
       text: `${ms} ms`,
-      badgeClass: "bg-amber-500/10 text-amber-500 border-amber-500/20",
-      textClass: "text-amber-500",
+      badgeClass: "!rounded-[1px] border border-dashed border-[#B56812]/55 bg-[#FAF8F3] text-[#9A5810] dark:border-[#E5A952]/55 dark:bg-[#1C1B19] dark:text-[#E5A952]",
+      textClass: "text-[#9A5810] dark:text-[#E5A952]",
     };
   }
   return {
     text: `${ms} ms`,
-    badgeClass: "bg-orange-500/10 text-orange-500 border-orange-500/20",
-    textClass: "text-orange-500",
+    badgeClass: "!rounded-[1px] border border-dashed border-[#A63029]/55 bg-[#FAF8F3] text-[#A63029] dark:border-[#E47D75]/55 dark:bg-[#1C1B19] dark:text-[#E47D75]",
+    textClass: "text-[#A63029] dark:text-[#E47D75]",
   };
+}
+
+type ProtocolTone = "neutral" | "blue" | "green" | "amber";
+
+const protocolTones: Record<ProtocolTone, { bg: string; text: string }> = {
+  neutral: {
+    bg: "!rounded-[1px] border border-[#757068]/55 bg-[#FAF8F3] dark:border-[#A39D91]/55 dark:bg-[#1C1B19]",
+    text: "text-[#45423C] dark:text-[#C8C1B5]",
+  },
+  blue: {
+    bg: "!rounded-[1px] border border-[#1D5A88]/55 bg-[#FAF8F3] dark:border-[#6FB2E6]/55 dark:bg-[#1C1B19]",
+    text: "text-[#1D5A88] dark:text-[#6FB2E6]",
+  },
+  green: {
+    bg: "!rounded-[1px] border border-[#1C7C54]/55 bg-[#FAF8F3] dark:border-[#5CC896]/55 dark:bg-[#1C1B19]",
+    text: "text-[#1C7C54] dark:text-[#5CC896]",
+  },
+  amber: {
+    bg: "!rounded-[1px] border border-[#B56812]/55 bg-[#FAF8F3] dark:border-[#E5A952]/55 dark:bg-[#1C1B19]",
+    text: "text-[#9A5810] dark:text-[#E5A952]",
+  },
+};
+
+function protocolBadge(label: string, tone: ProtocolTone = "neutral") {
+  return { label, ...protocolTones[tone] };
 }
 
 export function getProtocolBadge(protocol: string): {
@@ -67,59 +92,59 @@ export function getProtocolBadge(protocol: string): {
   const p = protocol.toLowerCase();
   switch (p) {
     case "vmess":
-      return { label: "VMess", bg: "bg-blue-500/10", text: "text-blue-400" };
+      return protocolBadge("VMess", "blue");
     case "vless":
-      return { label: "VLESS", bg: "bg-indigo-500/10", text: "text-indigo-400" };
+      return protocolBadge("VLESS", "blue");
     case "trojan":
-      return { label: "Trojan", bg: "bg-purple-500/10", text: "text-purple-400" };
+      return protocolBadge("Trojan");
     case "shadowsocks":
     case "ss":
-      return { label: "SS", bg: "bg-sky-500/10", text: "text-sky-400" };
+      return protocolBadge("SS");
     case "shadowsocksr":
     case "ssr":
-      return { label: "SSR", bg: "bg-cyan-500/10", text: "text-cyan-400" };
+      return protocolBadge("SSR");
     case "hysteria":
     case "hy":
-      return { label: "Hy1", bg: "bg-rose-500/10", text: "text-rose-400" };
+      return protocolBadge("Hy1");
     case "hysteria2":
     case "hy2":
-      return { label: "Hy2", bg: "bg-pink-500/10", text: "text-pink-400" };
+      return protocolBadge("Hy2", "green");
     case "tuic":
-      return { label: "TUIC", bg: "bg-orange-500/10", text: "text-orange-400" };
+      return protocolBadge("TUIC", "amber");
     case "wireguard":
     case "wg":
-      return { label: "WG", bg: "bg-red-500/10", text: "text-red-400" };
+      return protocolBadge("WG", "green");
     case "shadowtls":
-      return { label: "ShadowTLS", bg: "bg-teal-500/10", text: "text-teal-400" };
+      return protocolBadge("ShadowTLS");
     case "naive":
-      return { label: "Naive", bg: "bg-emerald-500/10", text: "text-emerald-400" };
+      return protocolBadge("Naive");
     case "mieru":
-      return { label: "Mieru", bg: "bg-yellow-500/10", text: "text-yellow-400" };
+      return protocolBadge("Mieru");
     case "anytls":
-      return { label: "AnyTLS", bg: "bg-violet-500/10", text: "text-violet-400" };
+      return protocolBadge("AnyTLS");
     case "snell":
-      return { label: "Snell", bg: "bg-amber-500/10", text: "text-amber-400" };
+      return protocolBadge("Snell");
     case "ssh":
-      return { label: "SSH", bg: "bg-lime-500/10", text: "text-lime-400" };
+      return protocolBadge("SSH");
     case "socks5":
-      return { label: "SOCKS5", bg: "bg-slate-500/10", text: "text-slate-400" };
+      return protocolBadge("SOCKS5");
     case "http":
-      return { label: "HTTP", bg: "bg-zinc-500/10", text: "text-zinc-300" };
+      return protocolBadge("HTTP");
     case "amneziawg":
     case "awg":
-      return { label: "AWG", bg: "bg-fuchsia-500/10", text: "text-fuchsia-400" };
+      return protocolBadge("AWG");
     case "trusttunnel":
-      return { label: "TrustTunnel", bg: "bg-sky-500/10", text: "text-sky-300" };
+      return protocolBadge("TrustTunnel");
     case "masque":
-      return { label: "MASQUE", bg: "bg-amber-500/10", text: "text-amber-300" };
+      return protocolBadge("MASQUE");
     case "tailscale":
-      return { label: "Tailscale", bg: "bg-blue-500/10", text: "text-blue-300" };
+      return protocolBadge("Tailscale");
     case "tor":
-      return { label: "Tor", bg: "bg-purple-500/10", text: "text-purple-300" };
+      return protocolBadge("Tor");
     case "sudoku":
-      return { label: "Sudoku", bg: "bg-emerald-500/10", text: "text-emerald-300" };
+      return protocolBadge("Sudoku");
     default:
-      return { label: protocol.toUpperCase(), bg: "bg-zinc-500/10", text: "text-zinc-400" };
+      return protocolBadge(protocol.toUpperCase());
   }
 }
 

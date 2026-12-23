@@ -20,7 +20,7 @@ import {
   ArrowUpDown,
   X,
   Image as ImageIcon,
-} from "lucide-react";
+} from "../components/icons/SketchIcons";
 import { useAppStore } from "../stores/appStore";
 import { readClipboardText, writeClipboardText } from "../lib/clipboard";
 import { importSmartPayload } from "../lib/importPayload";
@@ -661,7 +661,7 @@ export const Proxies: React.FC = () => {
               setMobileBatchMode(false);
               setSelectedIds(new Set());
             }}
-            className="icon-hit-expand px-2.5 h-8 rounded-lg bg-secondary text-foreground text-xs font-medium"
+            className="sketch-btn icon-hit-expand px-2.5 h-8 min-h-0 text-xs"
           >
             {t("proxies.exitBatchManage")}
           </button>
@@ -670,19 +670,19 @@ export const Proxies: React.FC = () => {
             <button
               type="button"
               disabled={testingAll || nodes.length === 0}
-              onClick={handleTestAll}
-              aria-label={t("proxies.testAll")}
-              title={t("proxies.testAll")}
-              className="icon-hit-expand inline-flex items-center justify-center w-8 h-8 rounded-lg text-amber-500 hover:bg-secondary/80 disabled:opacity-40 transition-colors"
+            onClick={handleTestAll}
+            aria-label={t("proxies.testAll")}
+            title={t("proxies.testAll")}
+            className="icon-hit-expand inline-flex items-center justify-center w-8 h-8 rounded-sketch-control text-sketch-amber hover:bg-secondary/80 disabled:opacity-40 transition-colors"
             >
               <Zap className={`w-4 h-4 ${testingAll ? "animate-spin" : ""}`} />
             </button>
             <button
               type="button"
-              onClick={() => setIsQuickImportOpen(true)}
-              aria-label={t("proxies.addNode")}
-              title={t("proxies.addNode")}
-              className="icon-hit-expand inline-flex items-center justify-center w-8 h-8 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors shadow-sm"
+            onClick={() => setIsQuickImportOpen(true)}
+            aria-label={t("proxies.addNode")}
+            title={t("proxies.addNode")}
+            className="sketch-btn sketch-btn-primary icon-hit-expand w-8 h-8 min-h-0 p-0"
             >
               <Plus className="w-4 h-4" />
             </button>
@@ -695,7 +695,7 @@ export const Proxies: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-4 left-1/2 -translate-x-1/2 md:left-auto md:translate-x-0 md:bottom-6 md:right-6 z-50 px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium max-w-[90vw] truncate"
+          className="sketch-card fixed bottom-4 left-1/2 -translate-x-1/2 md:left-auto md:translate-x-0 md:bottom-6 md:right-6 z-50 px-4 py-2.5 text-xs font-medium max-w-[90vw] truncate"
         >
           {toastMsg}
         </div>
@@ -704,13 +704,13 @@ export const Proxies: React.FC = () => {
       {loadError && (
         <div
           role="alert"
-          className="p-3 rounded-xl bg-destructive/10 border border-destructive/25 text-destructive text-xs flex items-center justify-between gap-3"
+          className="sketch-banner-danger p-3 text-xs items-center justify-between gap-3"
         >
           <span>{t("common.loadFailed", { err: loadError })}</span>
           <button
             type="button"
             onClick={() => void fetchAll()}
-            className="px-2.5 py-1 rounded-lg bg-destructive/15 hover:bg-destructive/25 font-medium shrink-0"
+            className="sketch-btn sketch-btn-danger px-2.5 py-1 text-xs shrink-0"
           >
             {t("common.retry")}
           </button>
@@ -718,23 +718,27 @@ export const Proxies: React.FC = () => {
       )}
 
       {/* Desktop Header (hidden on mobile; title lives in Top App Bar) */}
-      <div className="hidden md:flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold">{t("proxies.title")}</h2>
-          <p className="text-xs text-muted-foreground">{t("proxies.subtitle")}</p>
+      <div className="hidden md:flex flex-wrap items-end justify-between gap-4">
+        <div className="min-w-0">
+          <p className="sketch-section-kicker mb-1.5">FIG. 02 / NODE STUDIES</p>
+          <h2 className="text-2xl">{t("proxies.title")}</h2>
+          <p className="text-xs text-muted-foreground font-mono mt-1">
+            {t("proxies.subtitle")}
+            <span className="ml-2 tabular-nums">
+              {filteredNodes.length}/{nodes.length}
+            </span>
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {/* Latency Test Mode Toggle: TCP Ping vs Real Proxy URL Delay */}
-          <div className="flex items-center p-0.5 rounded-xl bg-secondary/70 border border-border/60 text-[11px]">
+          <div className="sketch-segment">
             <button
               type="button"
               onClick={() => setTestMode("tcp")}
               title={t("proxies.testModeTcpHint")}
-              className={`px-2.5 py-1 rounded-lg font-medium transition-all ${
-                testMode === "tcp"
-                  ? "bg-card text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
+              className={`sketch-segment-item px-2.5 py-1 text-[11px] ${
+                testMode === "tcp" ? "sketch-segment-active" : ""
               }`}
             >
               {t("proxies.testModeTcpLabel")}
@@ -743,10 +747,8 @@ export const Proxies: React.FC = () => {
               type="button"
               onClick={() => setTestMode("url")}
               title={t("proxies.testModeUrlHint")}
-              className={`px-2.5 py-1 rounded-lg font-medium transition-all ${
-                testMode === "url"
-                  ? "bg-card text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
+              className={`sketch-segment-item px-2.5 py-1 text-[11px] ${
+                testMode === "url" ? "sketch-segment-active" : ""
               }`}
             >
               {t("proxies.testModeUrlLabel")}
@@ -757,16 +759,16 @@ export const Proxies: React.FC = () => {
             type="button"
             disabled={testingAll || nodes.length === 0}
             onClick={handleTestAll}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-secondary text-secondary-foreground text-xs font-medium rounded-xl hover:bg-secondary/80 transition-colors disabled:opacity-50"
+            className="sketch-btn px-3 py-1.5 text-xs"
           >
-            <Zap className={`w-3.5 h-3.5 text-amber-500 ${testingAll ? "animate-spin" : ""}`} />
+            <Zap className={`w-3.5 h-3.5 text-sketch-amber ${testingAll ? "animate-spin" : ""}`} />
             <span>{testingAll ? t("proxies.testing") : t("proxies.testAll")}</span>
           </button>
 
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-secondary text-secondary-foreground text-xs font-medium rounded-xl hover:bg-secondary/80 transition-colors"
+            className="sketch-btn px-3 py-1.5 text-xs"
           >
             <FileUp className="w-3.5 h-3.5" />
             <span>{t("subscriptions.importLocalFile")}</span>
@@ -776,9 +778,9 @@ export const Proxies: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsQuickImportOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-secondary text-secondary-foreground text-xs font-medium rounded-xl hover:bg-secondary/80 transition-colors"
+              className="sketch-btn px-3 py-1.5 text-xs"
             >
-              <QrCode className="w-3.5 h-3.5 text-sky-500" />
+              <QrCode className="w-3.5 h-3.5 text-sketch-blue" />
               <span>{t("proxies.scanQrImport")}</span>
             </button>
           )}
@@ -786,7 +788,7 @@ export const Proxies: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsAddOpen(true)}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-primary text-primary-foreground text-xs font-medium rounded-xl hover:bg-primary/90 transition-colors shadow-sm"
+            className="sketch-btn sketch-btn-primary px-3.5 py-1.5 text-xs"
           >
             <Plus className="w-4 h-4" />
             <span>{t("proxies.addNode")}</span>
@@ -805,7 +807,7 @@ export const Proxies: React.FC = () => {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t("proxies.searchPlaceholder")}
-              className="w-full h-9 pl-8 pr-7 rounded-xl bg-card border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input w-full h-9 pl-8 pr-7 text-xs"
             />
             {searchQuery && (
               <button
@@ -831,7 +833,7 @@ export const Proxies: React.FC = () => {
               );
             }}
             title={testMode === "url" ? t("proxies.testModeUrlHint") : t("proxies.testModeTcpHint")}
-            className="h-9 px-2.5 rounded-xl bg-card border border-border text-[11px] font-semibold text-foreground shrink-0 active:bg-secondary"
+            className="sketch-btn h-9 px-2.5 text-[11px] shrink-0 active:bg-secondary"
           >
             {testMode === "url" ? t("proxies.testModeUrlShort") : t("proxies.testModeTcpShort")}
           </button>
@@ -846,10 +848,10 @@ export const Proxies: React.FC = () => {
                 ? t("proxies.sortName")
                 : t("proxies.sortOrder")
             }
-            className={`h-9 px-2.5 rounded-xl border text-[11px] font-medium inline-flex items-center gap-1 shrink-0 transition-colors ${
+            className={`sketch-btn h-9 px-2.5 text-[11px] inline-flex items-center gap-1 shrink-0 transition-colors ${
               sortBy !== "order"
-                ? "bg-primary/10 border-primary/40 text-primary"
-                : "bg-card border-border text-muted-foreground"
+                ? "bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] border-[color:var(--sketch-blue)]"
+                : "text-muted-foreground"
             }`}
           >
             <ArrowUpDown className="w-3.5 h-3.5" />
@@ -867,10 +869,10 @@ export const Proxies: React.FC = () => {
               }}
               aria-label={mobileBatchMode ? t("proxies.exitBatchManage") : t("proxies.batchManage")}
               title={mobileBatchMode ? t("proxies.exitBatchManage") : t("proxies.batchManage")}
-              className={`h-9 w-9 rounded-xl border inline-flex items-center justify-center shrink-0 transition-colors ${
+              className={`sketch-btn h-9 w-9 p-0 shrink-0 transition-colors ${
                 mobileBatchMode
-                  ? "bg-primary/15 border-primary text-primary"
-                  : "bg-card border-border text-muted-foreground"
+                  ? "bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] border-[color:var(--sketch-blue)]"
+                  : "text-muted-foreground"
               }`}
             >
               <CheckSquare className="w-4 h-4" />
@@ -883,10 +885,10 @@ export const Proxies: React.FC = () => {
           <button
             type="button"
             onClick={clearAllChipFilters}
-            className={`h-7 px-2.5 rounded-lg text-[11px] font-medium shrink-0 transition-colors ${
+            className={`sketch-pill h-7 px-2.5 text-[11px] shrink-0 transition-colors ${
               !hasActiveFilters
-                ? "bg-primary text-primary-foreground shadow-sm"
-                : "bg-card border border-border text-muted-foreground"
+                ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)] text-[color:var(--accent-blue)] font-semibold"
+                : "text-muted-foreground"
             }`}
           >
             {t("common.all")} ({nodes.length})
@@ -899,10 +901,10 @@ export const Proxies: React.FC = () => {
               onClick={() =>
                 setSelectedSubId((curr) => (curr === sub.id ? "all" : sub.id))
               }
-              className={`h-7 px-2.5 rounded-lg text-[11px] font-medium shrink-0 transition-colors ${
+              className={`sketch-pill h-7 px-2.5 text-[11px] shrink-0 transition-colors ${
                 selectedSubId === sub.id
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "bg-card border border-border text-muted-foreground"
+                  ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)] text-[color:var(--accent-blue)] font-semibold"
+                  : "text-muted-foreground"
               }`}
             >
               {sub.name}
@@ -916,10 +918,10 @@ export const Proxies: React.FC = () => {
               onClick={() =>
                 setSelectedGroupId((curr) => (curr === grp.id ? "all" : grp.id))
               }
-              className={`h-7 px-2.5 rounded-lg text-[11px] font-medium shrink-0 inline-flex items-center gap-1 transition-colors ${
+              className={`sketch-pill h-7 px-2.5 text-[11px] shrink-0 inline-flex items-center gap-1 transition-colors ${
                 selectedGroupId === grp.id
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "bg-card border border-border text-muted-foreground"
+                  ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)] text-[color:var(--accent-blue)] font-semibold"
+                  : "text-muted-foreground"
               }`}
             >
               <Layers className="w-3 h-3 opacity-75" />
@@ -939,9 +941,9 @@ export const Proxies: React.FC = () => {
                 key={`proto-${p}`}
                 type="button"
                 onClick={() => setSelectedProtocol((curr) => (curr === p ? "all" : p))}
-                className={`h-7 px-2.5 rounded-lg text-[11px] font-medium shrink-0 transition-colors ${
+                className={`sketch-pill h-7 px-2.5 text-[11px] shrink-0 transition-colors ${
                   active
-                    ? "bg-primary text-primary-foreground shadow-sm"
+                    ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)] text-[color:var(--accent-blue)] font-semibold"
                     : `${badge.bg} ${badge.text}`
                 }`}
               >
@@ -953,17 +955,17 @@ export const Proxies: React.FC = () => {
       </div>
 
       {/* Desktop Search & Filter Toolbar (100% preserved) */}
-      <div className="hidden md:block bg-card border border-border rounded-2xl p-4 shadow-sm space-y-3">
+      <div className="hidden md:block sketch-card p-4 space-y-3">
         <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
           {/* Search Input */}
           <div className="relative md:col-span-2">
-            <Search className="w-4 h-4 absolute left-3 top-2.5 text-muted-foreground" />
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t("proxies.searchPlaceholder")}
-              className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-secondary/50 border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input w-full pl-9 pr-3 py-1.5 text-xs"
             />
           </div>
 
@@ -972,7 +974,7 @@ export const Proxies: React.FC = () => {
             <select
               value={selectedSubId}
               onChange={(e) => setSelectedSubId(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-xl bg-secondary/50 border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input w-full px-3 pr-7 py-1.5 text-xs whitespace-nowrap"
             >
               <option value="all">{t("proxies.allSubscriptions")}</option>
               <option value="manual">{t("proxies.manualClipboard")}</option>
@@ -989,7 +991,7 @@ export const Proxies: React.FC = () => {
             <select
               value={selectedProtocol}
               onChange={(e) => setSelectedProtocol(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-xl bg-secondary/50 border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input w-full px-3 pr-7 py-1.5 text-xs whitespace-nowrap"
             >
               <option value="all">{t("proxies.allProtocols")}</option>
               {ALL_PROTOCOLS.map((p) => (
@@ -1005,7 +1007,7 @@ export const Proxies: React.FC = () => {
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as SortOrderMode)}
-              className="w-full px-3 py-1.5 rounded-xl bg-secondary/50 border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input w-full px-3 pr-7 py-1.5 text-xs whitespace-nowrap"
             >
               <option value="order">{t("proxies.sortOrder")}</option>
               <option value="latency">{t("proxies.sortLatency")}</option>
@@ -1016,7 +1018,7 @@ export const Proxies: React.FC = () => {
 
         {/* Clash Strategy Groups Bar (shown when Clash YAML imported groups) */}
         {groups.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-border/50">
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-ink/30">
             <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground mr-1">
               <Layers className="w-3.5 h-3.5 text-primary" />
               <span>{t("proxies.groupsLabel")}:</span>
@@ -1024,10 +1026,10 @@ export const Proxies: React.FC = () => {
             <button
               type="button"
               onClick={() => setSelectedGroupId("all")}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all ${
+              className={`sketch-pill px-2.5 py-1 text-[11px] transition-all ${
                 selectedGroupId === "all"
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "bg-secondary/40 text-muted-foreground hover:text-foreground"
+                  ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)] text-[color:var(--accent-blue)] font-semibold"
+                  : "text-muted-foreground hover:text-foreground"
               }`}
             >
               {t("common.all")}
@@ -1037,10 +1039,10 @@ export const Proxies: React.FC = () => {
                 key={grp.id}
                 type="button"
                 onClick={() => setSelectedGroupId(grp.id)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all flex items-center gap-1.5 ${
+                className={`sketch-pill px-2.5 py-1 text-[11px] transition-all flex items-center gap-1.5 ${
                   selectedGroupId === grp.id
-                    ? "bg-primary text-primary-foreground shadow-sm"
-                    : "bg-secondary/40 text-muted-foreground hover:text-foreground"
+                    ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)] text-[color:var(--accent-blue)] font-semibold"
+                    : "text-muted-foreground hover:text-foreground"
                 }`}
               >
                 <span>{grp.name}</span>
@@ -1053,14 +1055,14 @@ export const Proxies: React.FC = () => {
         )}
 
         {/* Protocol Filter Pills */}
-        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/50">
+        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-ink/30">
           <button
             type="button"
             onClick={() => setSelectedProtocol("all")}
-            className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all ${
+            className={`sketch-pill px-2.5 py-1 text-[11px] transition-all ${
               selectedProtocol === "all"
-                ? "bg-primary text-primary-foreground shadow-sm"
-                : "bg-secondary/40 text-muted-foreground hover:text-foreground"
+                ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)] text-[color:var(--accent-blue)] font-semibold"
+                : "text-muted-foreground hover:text-foreground"
             }`}
           >
             All ({nodes.length})
@@ -1073,9 +1075,9 @@ export const Proxies: React.FC = () => {
                 key={p}
                 type="button"
                 onClick={() => setSelectedProtocol(p)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all ${
+                className={`sketch-pill px-2.5 py-1 text-[11px] transition-all ${
                   selectedProtocol === p
-                    ? "bg-primary text-primary-foreground shadow-sm"
+                    ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)] text-[color:var(--accent-blue)] font-semibold"
                     : `${badge.bg} ${badge.text} hover:opacity-80`
                 }`}
               >
@@ -1088,7 +1090,7 @@ export const Proxies: React.FC = () => {
 
       {/* Batch Action Bar if any selected (or active mobile batch mode) */}
       {(selectedIds.size > 0 || mobileBatchMode) && (
-        <div className="bg-secondary/70 border border-border rounded-xl px-3 md:px-4 py-2 flex items-center justify-between gap-2 text-xs">
+        <div className="sketch-card-flat px-3 md:px-4 py-2 flex items-center justify-between gap-2 text-xs">
           <button
             type="button"
             onClick={selectAll}
@@ -1102,7 +1104,7 @@ export const Proxies: React.FC = () => {
               type="button"
               disabled={selectedIds.size === 0}
               onClick={() => setBatchDeleteOpen(true)}
-              className="min-h-[36px] flex items-center gap-1 px-3 py-1 bg-destructive/10 text-destructive rounded-lg hover:bg-destructive/20 font-medium transition-colors disabled:opacity-40"
+              className="sketch-btn min-h-[36px] px-3 py-1 text-xs bg-[color:var(--sketch-red-soft)] text-[color:var(--sketch-red-ink)] border-[color:var(--sketch-red)] disabled:opacity-40"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>{t("proxies.deleteBatch")}</span>
@@ -1117,10 +1119,10 @@ export const Proxies: React.FC = () => {
           {t("common.loading")}
         </div>
       ) : filteredNodes.length === 0 ? (
-        <div className="bg-card border border-border rounded-2xl p-10 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
-          <Server className="w-10 h-10 md:w-12 md:h-12 stroke-[1.5] mb-3 text-muted-foreground/60" />
+        <div className="sketch-card sketch-hatch-soft p-10 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
+          <Server className="w-10 h-10 md:w-12 md:h-12 mb-3 text-muted-foreground" />
           <p className="text-sm font-medium text-foreground">{t("proxies.noNodes")}</p>
-          <p className="text-xs text-muted-foreground/80 mt-1 max-w-sm">
+          <p className="text-xs text-muted-foreground mt-1 max-w-sm">
             {t("proxies.noNodesHint")}
           </p>
         </div>
@@ -1143,6 +1145,7 @@ export const Proxies: React.FC = () => {
               const isActive = activeNode?.id === node.id;
               const isSelected = selectedIds.has(node.id);
               const isTesting = testingIds.has(node.id);
+              const isTimeout = node.latency !== null && node.latency < 0;
               const badge = getProtocolBadge(node.protocol);
               const lat = formatLatency(
                 node.latency !== null
@@ -1154,17 +1157,13 @@ export const Proxies: React.FC = () => {
               const hints = getNodeCapabilityHints(
                 node as unknown as Parameters<typeof getNodeCapabilityHints>[0]
               );
-              const accentBarClass = isActive
-                ? isConnected
-                  ? "bg-emerald-500"
-                  : "bg-primary"
-                : "bg-transparent";
 
               return (
                 <div
                   key={node.id}
                   role="button"
                   tabIndex={0}
+                  aria-pressed={isActive}
                   onClick={() =>
                     mobileBatchMode ? toggleSelect(node.id) : handleSelectActive(node)
                   }
@@ -1175,25 +1174,19 @@ export const Proxies: React.FC = () => {
                       else void handleSelectActive(node);
                     }
                   }}
-                  className={`relative overflow-hidden rounded-xl border transition-colors select-none pl-3 pr-1.5 py-2 min-h-[64px] flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                  className={`sketch-card-flat relative transition-colors select-none border-l-[2.5px] pl-3.5 pr-1.5 py-2 min-h-[64px] flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                     isActive
-                      ? "bg-primary/5 border-primary/60 shadow-sm"
-                      : "bg-card border-border/85 active:bg-secondary/40"
-                  }`}
+                      ? "border-l-[color:var(--status)] after:content-[''] after:absolute after:inset-y-0 after:left-0 after:w-[5px] after:pointer-events-none after:opacity-10 after:[background:repeating-linear-gradient(45deg,var(--ink-hb)_0_1px,transparent_1px_4px)]"
+                      : "border-l-[color:var(--control-line)]"
+                  } ${isTimeout ? "border-dashed" : "active:bg-secondary/40"}`}
                 >
-                  {/* 3px v2rayNG Left Status Accent Bar */}
-                  <span
-                    aria-hidden="true"
-                    className={`absolute left-0 top-0 bottom-0 w-[3px] ${accentBarClass}`}
-                  />
-
                   {/* Batch Mode Checkbox (hidden in normal mode to preserve name width) */}
                   {mobileBatchMode && (
                     <div className="shrink-0 pl-0.5 text-muted-foreground">
                       {isSelected ? (
                         <CheckSquare className="w-4 h-4 text-primary" />
                       ) : (
-                        <Square className="w-4 h-4 text-muted-foreground/50" />
+                        <Square className="w-4 h-4 text-muted-foreground" />
                       )}
                     </div>
                   )}
@@ -1207,21 +1200,21 @@ export const Proxies: React.FC = () => {
                           <span
                             className={`inline-flex items-center justify-center w-3.5 h-3.5 rounded-full shrink-0 ${
                               isConnected
-                                ? "bg-emerald-500 text-white"
+                                ? "bg-[color:var(--status)] text-primary-foreground"
                                 : "bg-primary text-primary-foreground"
                             }`}
                           >
                             <Check className="w-2.5 h-2.5" />
                           </span>
                         )}
-                        <span className="font-semibold text-xs text-foreground truncate">
+                        <span className="font-medium text-xs text-foreground truncate">
                           {node.name}
                         </span>
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
                         <span
-                          className={`text-[10px] px-1.5 py-0.5 rounded-md font-medium leading-none ${badge.bg} ${badge.text}`}
+                          className={`text-[10px] px-1.5 py-0.5 rounded-[1px] font-medium leading-none whitespace-nowrap ${badge.bg} ${badge.text}`}
                         >
                           {badge.label}
                         </span>
@@ -1229,7 +1222,7 @@ export const Proxies: React.FC = () => {
                           type="button"
                           onClick={(e) => handleTestLatency(e, node.id)}
                           aria-label={t("proxies.latency")}
-                          className={`min-h-[26px] px-1.5 py-0.5 rounded-md border font-mono text-[11px] leading-none inline-flex items-center gap-1 ${lat.badgeClass}`}
+                          className={`min-h-[26px] px-1.5 py-0.5 rounded-[1px] border font-mono tabular-nums text-[11px] leading-none inline-flex items-center gap-1 whitespace-nowrap ${lat.badgeClass}`}
                         >
                           <RefreshCw
                             className={`w-2.5 h-2.5 ${
@@ -1243,18 +1236,18 @@ export const Proxies: React.FC = () => {
 
                     {/* Line 2: server:port + capability hints */}
                     <div className="flex items-center justify-between gap-1.5 min-w-0">
-                      <p className="text-[11px] text-muted-foreground font-mono truncate min-w-0">
+                      <p className="text-[11px] text-muted-foreground font-mono tabular-nums truncate min-w-0">
                         {node.server}:{node.port}
                       </p>
                       {(hints.hoppingPorts || hints.engineLabel) && (
                         <div className="flex items-center gap-1 shrink-0">
                           {hints.hoppingPorts && (
-                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-500 border border-amber-500/20 font-mono leading-none">
+                            <span className="sketch-badge sketch-badge-amber text-[9px] px-1.5 py-0.5 font-mono leading-none">
                               :{hints.hoppingPorts}
                             </span>
                           )}
                           {hints.engineLabel && (
-                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 font-medium leading-none">
+                            <span className="sketch-badge sketch-badge-blue text-[9px] px-1.5 py-0.5 font-medium leading-none">
                               {hints.isRelayRequired
                                 ? `${hints.engineLabel} Relay`
                                 : hints.engineLabel}
@@ -1274,7 +1267,7 @@ export const Proxies: React.FC = () => {
                         setActionNode(node);
                       }}
                       aria-label={t("proxies.moreActions")}
-                      className="touch-target w-9 h-9 -mr-0.5 rounded-lg inline-flex items-center justify-center text-muted-foreground hover:text-foreground active:bg-secondary shrink-0"
+                      className="touch-target w-9 h-9 -mr-0.5 rounded-sketch-control inline-flex items-center justify-center text-muted-foreground hover:text-foreground active:bg-secondary shrink-0"
                     >
                       <MoreVertical className="w-4 h-4" />
                     </button>
@@ -1297,6 +1290,7 @@ export const Proxies: React.FC = () => {
                   const isActive = activeNode?.id === node.id;
                   const isSelected = selectedIds.has(node.id);
                   const isTesting = testingIds.has(node.id);
+                  const isTimeout = node.latency !== null && node.latency < 0;
                   const badge = getProtocolBadge(node.protocol);
                   const lat = formatLatency(
                     node.latency !== null
@@ -1314,6 +1308,7 @@ export const Proxies: React.FC = () => {
                       key={node.id}
                       role="button"
                       tabIndex={0}
+                      aria-pressed={isActive}
                       onClick={() => handleSelectActive(node)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
@@ -1321,11 +1316,9 @@ export const Proxies: React.FC = () => {
                           void handleSelectActive(node);
                         }
                       }}
-                      className={`h-[96px] p-3.5 rounded-2xl border transition-all cursor-pointer select-none relative group flex flex-col justify-between focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-                        isActive
-                          ? "bg-primary/5 border-primary shadow-sm ring-1 ring-primary/30"
-                          : "bg-card border-border hover:border-primary/50 hover:shadow-sm"
-                      }`}
+                      className={`sketch-node-card h-[96px] transition-colors cursor-pointer select-none group flex flex-col justify-between focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                        isActive ? "sketch-node-card-selected" : ""
+                      } ${isTimeout ? "border-dashed" : ""}`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -1339,7 +1332,7 @@ export const Proxies: React.FC = () => {
                             {isSelected ? (
                               <CheckSquare className="w-4 h-4 text-primary" />
                             ) : (
-                              <Square className="w-4 h-4 text-muted-foreground/40 group-hover:text-muted-foreground" />
+                              <Square className="w-4 h-4 text-muted-foreground/75 group-hover:text-muted-foreground" />
                             )}
                           </div>
 
@@ -1347,16 +1340,16 @@ export const Proxies: React.FC = () => {
                             {isActive && (
                               <span
                                 title="Active"
-                                className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-primary text-primary-foreground shrink-0"
+                                className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[color:var(--status)] text-primary-foreground shrink-0"
                               >
                                 <Check className="w-2.5 h-2.5" />
                               </span>
                             )}
-                            <span className="font-semibold text-xs truncate" title={node.name}>
+                            <span className="font-medium text-xs truncate" title={node.name}>
                               {node.name}
                             </span>
                             <span
-                              className={`text-[10px] px-2 py-0.5 rounded-full font-medium shrink-0 ${badge.bg} ${badge.text}`}
+                              className={`text-[10px] px-2 py-0.5 rounded-[1px] font-medium shrink-0 whitespace-nowrap ${badge.bg} ${badge.text}`}
                             >
                               {badge.label}
                             </span>
@@ -1368,7 +1361,7 @@ export const Proxies: React.FC = () => {
                           <button
                             type="button"
                             onClick={(e) => handleTestLatency(e, node.id)}
-                            className={`text-[11px] px-2 py-0.5 rounded-lg border font-mono transition-all flex items-center gap-1 ${lat.badgeClass}`}
+                            className={`text-[11px] px-2 py-0.5 rounded-[1px] border font-mono tabular-nums transition-colors flex items-center gap-1 whitespace-nowrap ${lat.badgeClass}`}
                           >
                             <RefreshCw
                               className={`w-2.5 h-2.5 ${isTesting ? "animate-spin text-primary" : "opacity-60"}`}
@@ -1380,20 +1373,20 @@ export const Proxies: React.FC = () => {
 
                       {/* Bottom Meta Row: server:port + badges + action icons */}
                       <div className="flex items-center justify-between gap-2 pl-6 min-w-0">
-                        <p className="text-[11px] text-muted-foreground font-mono truncate min-w-0">
+                        <p className="text-[11px] text-muted-foreground font-mono tabular-nums truncate min-w-0">
                           {node.server}:{node.port}
                         </p>
                         <div className="flex items-center gap-1 shrink-0">
                           {hints.hoppingPorts && (
                             <span
                               title={`Hysteria2 Port Hopping: ${hints.hoppingPorts}`}
-                              className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-500/10 text-amber-500 border border-amber-500/20 font-mono"
+                              className="sketch-badge sketch-badge-amber text-[10px] px-1.5 py-0.5 font-mono"
                             >
                               :{hints.hoppingPorts}
                             </span>
                           )}
                           {hints.engineLabel && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/20 font-medium">
+                            <span className="sketch-badge sketch-badge-blue text-[10px] px-1.5 py-0.5 font-medium">
                               {hints.isRelayRequired ? `${hints.engineLabel} Relay` : hints.engineLabel}
                             </span>
                           )}
@@ -1406,7 +1399,7 @@ export const Proxies: React.FC = () => {
                               }}
                               title={t("proxies.editNode")}
                               aria-label={t("proxies.editNode")}
-                              className="p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary"
+                              className="p-1 rounded-sketch-control text-muted-foreground hover:text-foreground hover:bg-secondary"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
@@ -1418,7 +1411,7 @@ export const Proxies: React.FC = () => {
                               }}
                               title={t("proxies.showQr")}
                               aria-label={t("proxies.showQr")}
-                              className="p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary"
+                              className="p-1 rounded-sketch-control text-muted-foreground hover:text-foreground hover:bg-secondary"
                             >
                               <QrCode className="w-3.5 h-3.5" />
                             </button>
@@ -1427,7 +1420,7 @@ export const Proxies: React.FC = () => {
                               onClick={(e) => handleCopyLink(e, node)}
                               title={t("proxies.copyLink")}
                               aria-label={t("proxies.copyLink")}
-                              className="p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary"
+                              className="p-1 rounded-sketch-control text-muted-foreground hover:text-foreground hover:bg-secondary"
                             >
                               <Copy className="w-3.5 h-3.5" />
                             </button>
@@ -1439,7 +1432,7 @@ export const Proxies: React.FC = () => {
                               }}
                               title={t("proxies.deleteNode")}
                               aria-label={t("proxies.deleteNode")}
-                              className="p-1 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                              className="p-1 rounded-sketch-control text-muted-foreground hover:text-destructive hover:bg-destructive/10"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1467,9 +1460,9 @@ export const Proxies: React.FC = () => {
           <button
             type="button"
             onClick={handleImportClipboard}
-            className="w-full min-h-[52px] px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-left hover:bg-secondary/70 active:bg-secondary transition-colors"
+            className="w-full min-h-[52px] px-3.5 py-2.5 rounded-sketch-control flex items-center gap-3 text-left hover:bg-secondary/70 active:bg-secondary transition-colors"
           >
-            <span className="w-9 h-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+            <span className="w-9 h-9 rounded-sketch-control border border-ink/30 bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] flex items-center justify-center shrink-0">
               <Clipboard className="w-4 h-4" />
             </span>
             <span className="min-w-0 flex-1">
@@ -1485,9 +1478,9 @@ export const Proxies: React.FC = () => {
           <button
             type="button"
             onClick={handleScanMobileQr}
-            className="w-full min-h-[52px] px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-left hover:bg-secondary/70 active:bg-secondary transition-colors"
+            className="w-full min-h-[52px] px-3.5 py-2.5 rounded-sketch-control flex items-center gap-3 text-left hover:bg-secondary/70 active:bg-secondary transition-colors"
           >
-            <span className="w-9 h-9 rounded-xl bg-sky-500/10 text-sky-500 flex items-center justify-center shrink-0">
+            <span className="w-9 h-9 rounded-sketch-control border border-ink/30 bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] flex items-center justify-center shrink-0">
               <QrCode className="w-4 h-4" />
             </span>
             <span className="min-w-0 flex-1">
@@ -1503,9 +1496,9 @@ export const Proxies: React.FC = () => {
           <button
             type="button"
             onClick={handlePickMobileQrImage}
-            className="w-full min-h-[52px] px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-left hover:bg-secondary/70 active:bg-secondary transition-colors"
+            className="w-full min-h-[52px] px-3.5 py-2.5 rounded-sketch-control flex items-center gap-3 text-left hover:bg-secondary/70 active:bg-secondary transition-colors"
           >
-            <span className="w-9 h-9 rounded-xl bg-violet-500/10 text-violet-500 flex items-center justify-center shrink-0">
+            <span className="w-9 h-9 rounded-sketch-control border border-ink/30 bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] flex items-center justify-center shrink-0">
               <ImageIcon className="w-4 h-4" />
             </span>
             <span className="min-w-0 flex-1">
@@ -1524,9 +1517,9 @@ export const Proxies: React.FC = () => {
               setIsQuickImportOpen(false);
               setIsAddOpen(true);
             }}
-            className="w-full min-h-[52px] px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-left hover:bg-secondary/70 active:bg-secondary transition-colors"
+            className="w-full min-h-[52px] px-3.5 py-2.5 rounded-sketch-control flex items-center gap-3 text-left hover:bg-secondary/70 active:bg-secondary transition-colors"
           >
-            <span className="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0">
+            <span className="w-9 h-9 rounded-sketch-control border border-ink/30 bg-[color:var(--sketch-green-soft)] text-[color:var(--sketch-green-ink)] flex items-center justify-center shrink-0">
               <Plus className="w-4 h-4" />
             </span>
             <span className="min-w-0 flex-1">
@@ -1545,9 +1538,9 @@ export const Proxies: React.FC = () => {
               setIsQuickImportOpen(false);
               fileInputRef.current?.click();
             }}
-            className="w-full min-h-[52px] px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-left hover:bg-secondary/70 active:bg-secondary transition-colors"
+            className="w-full min-h-[52px] px-3.5 py-2.5 rounded-sketch-control flex items-center gap-3 text-left hover:bg-secondary/70 active:bg-secondary transition-colors"
           >
-            <span className="w-9 h-9 rounded-xl bg-amber-500/10 text-amber-500 flex items-center justify-center shrink-0">
+            <span className="w-9 h-9 rounded-sketch-control border border-ink/30 bg-[color:var(--sketch-amber-soft)] text-[color:var(--sketch-amber-ink)] flex items-center justify-center shrink-0">
               <FileUp className="w-4 h-4" />
             </span>
             <span className="min-w-0 flex-1">
@@ -1580,7 +1573,7 @@ export const Proxies: React.FC = () => {
                 setActionNode(null);
                 setEditNode(target);
               }}
-              className="w-full min-h-[46px] px-3.5 rounded-xl flex items-center gap-3 text-xs font-medium text-foreground hover:bg-secondary/70 active:bg-secondary transition-colors"
+              className="w-full min-h-[46px] px-3.5 rounded-sketch-control flex items-center gap-3 text-xs font-medium text-foreground hover:bg-secondary/70 active:bg-secondary transition-colors"
             >
               <Pencil className="w-4 h-4 text-muted-foreground" />
               <span>{t("proxies.editNode")}</span>
@@ -1593,7 +1586,7 @@ export const Proxies: React.FC = () => {
                 setActionNode(null);
                 setQrNode(target);
               }}
-              className="w-full min-h-[46px] px-3.5 rounded-xl flex items-center gap-3 text-xs font-medium text-foreground hover:bg-secondary/70 active:bg-secondary transition-colors"
+              className="w-full min-h-[46px] px-3.5 rounded-sketch-control flex items-center gap-3 text-xs font-medium text-foreground hover:bg-secondary/70 active:bg-secondary transition-colors"
             >
               <QrCode className="w-4 h-4 text-muted-foreground" />
               <span>{t("proxies.showQr")}</span>
@@ -1606,7 +1599,7 @@ export const Proxies: React.FC = () => {
                 setActionNode(null);
                 void copyShareLink(target);
               }}
-              className="w-full min-h-[46px] px-3.5 rounded-xl flex items-center gap-3 text-xs font-medium text-foreground hover:bg-secondary/70 active:bg-secondary transition-colors"
+              className="w-full min-h-[46px] px-3.5 rounded-sketch-control flex items-center gap-3 text-xs font-medium text-foreground hover:bg-secondary/70 active:bg-secondary transition-colors"
             >
               <Copy className="w-4 h-4 text-muted-foreground" />
               <span>{t("proxies.copyLink")}</span>
@@ -1620,13 +1613,13 @@ export const Proxies: React.FC = () => {
                 setMobileBatchMode(true);
                 setSelectedIds(new Set([target.id]));
               }}
-              className="w-full min-h-[46px] px-3.5 rounded-xl flex items-center gap-3 text-xs font-medium text-foreground hover:bg-secondary/70 active:bg-secondary transition-colors"
+              className="w-full min-h-[46px] px-3.5 rounded-sketch-control flex items-center gap-3 text-xs font-medium text-foreground hover:bg-secondary/70 active:bg-secondary transition-colors"
             >
               <CheckSquare className="w-4 h-4 text-muted-foreground" />
               <span>{t("proxies.batchManage")}</span>
             </button>
 
-            <div className="my-1 border-t border-border/60" />
+            <div className="sketch-divider my-1" />
 
             <button
               type="button"
@@ -1635,7 +1628,7 @@ export const Proxies: React.FC = () => {
                 setActionNode(null);
                 setPendingDeleteNode(target);
               }}
-              className="w-full min-h-[46px] px-3.5 rounded-xl flex items-center gap-3 text-xs font-medium text-destructive hover:bg-destructive/10 active:bg-destructive/15 transition-colors"
+              className="w-full min-h-[46px] px-3.5 rounded-sketch-control flex items-center gap-3 text-xs font-medium text-destructive hover:bg-destructive/10 active:bg-destructive/15 transition-colors"
             >
               <Trash2 className="w-4 h-4" />
               <span>{t("proxies.deleteNode")}</span>

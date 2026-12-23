@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Network, AlertCircle } from "lucide-react";
+import { Network, AlertCircle } from "./icons/SketchIcons";
 import { upsertRoutingRule, type RuleItem, type RuleType, type RuleAction } from "../lib/ipc";
 import { MobileSheet } from "./MobileSheet";
 
@@ -82,7 +82,7 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[44px] md:min-h-[36px] px-4 py-2 rounded-xl text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors"
+            className="sketch-btn min-h-[44px] md:min-h-[36px] text-xs text-muted-foreground"
           >
             {t("common.cancel")}
           </button>
@@ -90,7 +90,7 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
             type="submit"
             form={formId}
             disabled={loading}
-            className="min-h-[44px] md:min-h-[36px] px-4 py-2 rounded-xl text-xs font-medium bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50 transition-colors"
+            className="sketch-btn sketch-btn-primary min-h-[44px] md:min-h-[36px] text-xs"
           >
             {loading ? t("common.loading") : t("common.add")}
           </button>
@@ -99,7 +99,7 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
     >
       <form id={formId} onSubmit={handleSubmit} className="space-y-4">
         {errorMsg && (
-          <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs flex items-start gap-2">
+          <div className="sketch-banner-danger p-3 text-xs">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span className="break-all">{errorMsg}</span>
           </div>
@@ -112,7 +112,7 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
           <select
             value={ruleType}
             onChange={(e) => setRuleType(e.target.value as RuleType)}
-            className="w-full min-h-[44px] md:min-h-[38px] rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input w-full min-h-[44px] md:min-h-[38px] text-xs"
           >
             <option value="domain_suffix">{t("rules.typeDomainSuffix")}</option>
             <option value="domain_keyword">{t("rules.typeDomainKeyword")}</option>
@@ -136,7 +136,7 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
             value={rulePattern}
             onChange={(e) => setRulePattern(e.target.value)}
             placeholder="e.g. openai.com or 8.8.8.8/32"
-            className="w-full min-h-[44px] md:min-h-[38px] rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input w-full min-h-[44px] md:min-h-[38px] text-xs font-mono"
           />
         </div>
 
@@ -144,39 +144,33 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
           <label className="block text-xs font-medium text-muted-foreground mb-1">
             {t("rules.ruleAction")}
           </label>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="sketch-segment w-full grid grid-cols-3">
             <button
               type="button"
               onClick={() => setAction("Proxy")}
-              className={`min-h-[44px] md:min-h-[38px] py-2 text-xs font-medium rounded-xl border transition-all ${
-                action === "Proxy"
-                  ? "bg-primary text-primary-foreground border-primary"
-                  : "bg-secondary/50 text-muted-foreground border-border hover:text-foreground"
+              className={`sketch-segment-item w-full min-w-0 justify-center px-1.5 sm:px-3 min-h-[44px] md:min-h-[38px] text-xs ${
+                action === "Proxy" ? "sketch-segment-active" : ""
               }`}
             >
-              {t("rules.actionProxy")}
+              <span className="truncate">{t("rules.actionProxy")}</span>
             </button>
             <button
               type="button"
               onClick={() => setAction("Direct")}
-              className={`min-h-[44px] md:min-h-[38px] py-2 text-xs font-medium rounded-xl border transition-all ${
-                action === "Direct"
-                  ? "bg-emerald-500 text-white border-emerald-500"
-                  : "bg-secondary/50 text-muted-foreground border-border hover:text-foreground"
+              className={`sketch-segment-item w-full min-w-0 justify-center px-1.5 sm:px-3 min-h-[44px] md:min-h-[38px] text-xs ${
+                action === "Direct" ? "sketch-segment-active" : ""
               }`}
             >
-              {t("rules.actionDirect")}
+              <span className="truncate">{t("rules.actionDirect")}</span>
             </button>
             <button
               type="button"
               onClick={() => setAction("Block")}
-              className={`min-h-[44px] md:min-h-[38px] py-2 text-xs font-medium rounded-xl border transition-all ${
-                action === "Block"
-                  ? "bg-destructive text-destructive-foreground border-destructive"
-                  : "bg-secondary/50 text-muted-foreground border-border hover:text-foreground"
+              className={`sketch-segment-item w-full min-w-0 justify-center px-1.5 sm:px-3 min-h-[44px] md:min-h-[38px] text-xs ${
+                action === "Block" ? "sketch-segment-active" : ""
               }`}
             >
-              {t("rules.actionBlock")}
+              <span className="truncate">{t("rules.actionBlock")}</span>
             </button>
           </div>
         </div>

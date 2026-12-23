@@ -141,9 +141,9 @@ class MainActivity : TauriActivity() {
   override val handleBackNavigation: Boolean = false
 
   private fun applySystemBarColors(isLight: Boolean) {
-    val contentBg = Color.parseColor(if (isLight) "#F4F7FA" else "#0B1120")
-    val statusBg = Color.parseColor(if (isLight) "#FFFFFF" else "#0B1120")
-    val navBg = Color.parseColor(if (isLight) "#F4F7FA" else "#0B1120")
+    val contentBg = Color.parseColor(if (isLight) "#EFEBE2" else "#151514")
+    val statusBg = Color.parseColor(if (isLight) "#FAF8F3" else "#151514")
+    val navBg = Color.parseColor(if (isLight) "#EFEBE2" else "#151514")
     findViewById<View>(android.R.id.content)?.setBackgroundColor(contentBg)
     window.decorView.setBackgroundColor(contentBg)
     @Suppress("DEPRECATION")
@@ -166,13 +166,13 @@ class MainActivity : TauriActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge(
-      statusBarStyle = SystemBarStyle.dark(Color.parseColor("#0B1120")),
-      navigationBarStyle = SystemBarStyle.dark(Color.parseColor("#0B1120"))
+      statusBarStyle = SystemBarStyle.light(Color.parseColor("#FAF8F3"), Color.parseColor("#151514")),
+      navigationBarStyle = SystemBarStyle.light(Color.parseColor("#EFEBE2"), Color.parseColor("#151514"))
     )
     super.onCreate(savedInstanceState)
     val contentView = findViewById<View>(android.R.id.content)
     contentView?.let { view ->
-      applySystemBarColors(false)
+      applySystemBarColors(true)
       ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
         val bars = insets.getInsets(
           WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
@@ -227,7 +227,7 @@ if (fs.existsSync(androidIconsSrc)) {
   const bgXmlPath = path.join(valuesDir, "ic_launcher_background.xml");
   fs.writeFileSync(
     bgXmlPath,
-    '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0F172A</color>\n</resources>\n',
+    '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#EEE8DF</color>\n</resources>\n',
     "utf8"
   );
   console.log("Copied NovaProxy brand icons to Android res/.");

@@ -8,7 +8,7 @@ import {
   ArrowUp,
   ArrowDown,
   Radio,
-} from "lucide-react";
+} from "../components/icons/SketchIcons";
 import { useAppStore } from "../stores/appStore";
 import {
   getCoreConnections,
@@ -168,7 +168,7 @@ export const Connections: React.FC = () => {
           disabled={!isConnected || connections.length === 0}
           onClick={() => setConfirmCloseAllOpen(true)}
           aria-label={t("connections.closeAll")}
-          className="icon-hit-expand inline-flex items-center gap-1 px-2.5 h-8 rounded-lg bg-destructive/15 text-destructive text-xs font-medium hover:bg-destructive/25 transition-colors disabled:bg-secondary/60 disabled:text-muted-foreground/60"
+          className="icon-hit-expand sketch-btn sketch-btn-danger px-2.5 text-xs"
         >
           <Trash2 className="w-3.5 h-3.5 shrink-0" />
           <span>{t("connections.closeAll")}</span>
@@ -180,26 +180,30 @@ export const Connections: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 md:bottom-6 right-4 md:right-6 z-50 px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium animate-in fade-in slide-in-from-bottom-2"
+          className="sketch-card fixed bottom-20 md:bottom-6 left-4 right-4 sm:left-auto md:right-6 z-50 max-w-md px-4 py-2.5 text-xs font-medium break-words"
         >
           {toastMsg}
         </div>
       )}
 
       {/* Header (Desktop) */}
-      <div className="hidden md:flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold">{t("connections.title")}</h2>
-          <p className="text-xs text-muted-foreground">{t("connections.subtitle")}</p>
+      <div className="hidden md:flex flex-wrap items-end justify-between gap-4">
+        <div className="min-w-0">
+          <p className="sketch-section-kicker mb-1.5">FIG. 05 / LINE SURVEY</p>
+          <h2 className="text-2xl">{t("connections.title")}</h2>
+          <p className="text-xs text-muted-foreground font-mono mt-1">
+            {t("connections.subtitle")}
+            <span className="ml-2 tabular-nums">{connections.length}</span>
+          </p>
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="flex items-center gap-4 text-xs font-mono bg-secondary/50 px-4 py-1.5 rounded-xl border border-border/50">
-            <span className="flex items-center gap-1 text-sky-600 dark:text-sky-400">
+          <div className="flex items-center gap-4 text-xs font-mono tabular-nums bg-secondary/50 px-4 py-1.5 rounded-sketch-control border border-ink/30">
+            <span className="flex items-center gap-1 text-[color:var(--sketch-blue-ink)]">
               <ArrowDown className="w-3.5 h-3.5" />
               <span>{formatBytes(downloadTotal)}</span>
             </span>
-            <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+            <span className="flex items-center gap-1 text-[color:var(--sketch-green-ink)]">
               <ArrowUp className="w-3.5 h-3.5" />
               <span>{formatBytes(uploadTotal)}</span>
             </span>
@@ -209,7 +213,7 @@ export const Connections: React.FC = () => {
             type="button"
             disabled={!isConnected || connections.length === 0}
             onClick={() => setConfirmCloseAllOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-destructive/10 text-destructive text-xs font-medium rounded-xl hover:bg-destructive/20 transition-colors disabled:opacity-50"
+            className="sketch-btn sketch-btn-danger px-3 py-1.5 text-xs"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>{t("connections.closeAll")}</span>
@@ -218,19 +222,19 @@ export const Connections: React.FC = () => {
       </div>
 
       {/* Filter toolbar */}
-      <div className="bg-card border border-border rounded-2xl p-3 md:p-4 shadow-sm flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between gap-2.5 md:gap-3">
+      <div className="sketch-card p-3 md:p-4 flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between gap-2.5 md:gap-3">
         {/* Mobile compact stats line */}
         <div className="flex md:hidden items-center justify-between gap-2 pb-2 border-b border-border/60 text-xs">
           <span className="text-muted-foreground font-medium">
             {t("connections.activeCount")}:{" "}
             <span className="font-mono font-semibold text-foreground">{connections.length}</span>
           </span>
-          <div className="flex items-center gap-3 font-mono text-[11px]">
-            <span className="flex items-center gap-0.5 text-sky-600 dark:text-sky-400">
+          <div className="flex items-center gap-3 font-mono tabular-nums text-[11px]">
+            <span className="flex items-center gap-0.5 text-[color:var(--sketch-blue-ink)]">
               <ArrowDown className="w-3 h-3" />
               <span>{formatBytes(downloadTotal)}</span>
             </span>
-            <span className="flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400">
+            <span className="flex items-center gap-0.5 text-[color:var(--sketch-green-ink)]">
               <ArrowUp className="w-3 h-3" />
               <span>{formatBytes(uploadTotal)}</span>
             </span>
@@ -244,18 +248,16 @@ export const Connections: React.FC = () => {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={t("connections.searchPlaceholder")}
-            className="w-full pl-9 pr-3 min-h-[40px] md:min-h-0 py-1.5 rounded-xl bg-secondary/50 border border-border text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input w-full pl-9 pr-3 min-h-[40px] md:min-h-0 py-1.5 text-xs"
           />
         </div>
 
-        <div className="grid grid-cols-3 md:flex items-center gap-1.5 p-1 bg-secondary/60 rounded-xl border border-border/50">
+        <div className="sketch-segment grid grid-cols-3 md:flex">
           <button
             type="button"
             onClick={() => setSelectedNetwork("all")}
-            className={`min-h-[36px] md:min-h-0 px-3 py-1 text-xs font-medium rounded-lg transition-all ${
-              selectedNetwork === "all"
-                ? "bg-primary text-primary-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground"
+            className={`sketch-segment-item min-h-[36px] md:min-h-0 px-3 py-1 text-xs ${
+              selectedNetwork === "all" ? "sketch-segment-active" : ""
             }`}
           >
             {t("common.all")} ({connections.length})
@@ -263,10 +265,8 @@ export const Connections: React.FC = () => {
           <button
             type="button"
             onClick={() => setSelectedNetwork("tcp")}
-            className={`min-h-[36px] md:min-h-0 px-3 py-1 text-xs font-medium rounded-lg transition-all ${
-              selectedNetwork === "tcp"
-                ? "bg-primary text-primary-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground"
+            className={`sketch-segment-item min-h-[36px] md:min-h-0 px-3 py-1 text-xs ${
+              selectedNetwork === "tcp" ? "sketch-segment-active" : ""
             }`}
           >
             TCP
@@ -274,10 +274,8 @@ export const Connections: React.FC = () => {
           <button
             type="button"
             onClick={() => setSelectedNetwork("udp")}
-            className={`min-h-[36px] md:min-h-0 px-3 py-1 text-xs font-medium rounded-lg transition-all ${
-              selectedNetwork === "udp"
-                ? "bg-primary text-primary-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground"
+            className={`sketch-segment-item min-h-[36px] md:min-h-0 px-3 py-1 text-xs ${
+              selectedNetwork === "udp" ? "sketch-segment-active" : ""
             }`}
           >
             UDP
@@ -287,33 +285,33 @@ export const Connections: React.FC = () => {
 
       {/* Connections List / Table */}
       {!isConnected ? (
-        <div className="bg-card border border-border rounded-2xl p-8 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
-          <Radio className="w-10 h-10 md:w-12 md:h-12 stroke-[1.5] mb-3 text-muted-foreground/60" />
+        <div className="sketch-hatch-soft border border-ink/30 rounded-sketch p-8 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
+          <Radio className="w-10 h-10 md:w-12 md:h-12 stroke-[1.5] mb-3 text-muted-foreground" />
           <p className="text-sm font-medium text-foreground">{t("connections.notConnectedTitle")}</p>
-          <p className="text-xs text-muted-foreground/80 mt-1">
+          <p className="text-xs text-muted-foreground mt-1">
             {t("connections.notConnectedDesc")}
           </p>
         </div>
       ) : isStandaloneXray ? (
-        <div className="bg-card border border-border rounded-2xl p-8 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
-          <Radio className="w-10 h-10 md:w-12 md:h-12 stroke-[1.5] mb-3 text-amber-500/80" />
+        <div className="sketch-hatch-soft border border-ink/30 rounded-sketch p-8 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
+          <Radio className="w-10 h-10 md:w-12 md:h-12 stroke-[1.5] mb-3 text-sketch-amber" />
           <p className="text-sm font-medium text-foreground">{t("connections.xrayUnsupportedTitle")}</p>
-          <p className="text-xs text-muted-foreground/80 mt-1 max-w-md">
+          <p className="text-xs text-muted-foreground mt-1 max-w-md">
             {t("connections.xrayUnsupportedDesc")}
           </p>
         </div>
       ) : filtered.length === 0 ? (
-        <div className="bg-card border border-border rounded-2xl p-8 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
-          <Activity className="w-10 h-10 md:w-12 md:h-12 stroke-[1.5] mb-3 text-muted-foreground/60" />
+        <div className="sketch-hatch-soft border border-ink/30 rounded-sketch p-8 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
+          <Activity className="w-10 h-10 md:w-12 md:h-12 stroke-[1.5] mb-3 text-muted-foreground" />
           <p className="text-sm font-medium text-foreground">{t("connections.noActiveTitle")}</p>
-          <p className="text-xs text-muted-foreground/80 mt-1">
+          <p className="text-xs text-muted-foreground mt-1">
             {t("connections.noActiveDesc")}
           </p>
         </div>
       ) : (
         <>
           {/* Mobile high-density 2-line card list */}
-          <div className="md:hidden bg-card border border-border rounded-2xl divide-y divide-border/60 overflow-hidden shadow-sm">
+          <div className="md:hidden sketch-card divide-y divide-border/60">
             {filtered.map((c) => {
               const targetHost = c.metadata.host || c.metadata.destinationIP || "unknown";
               const targetPort = c.metadata.destinationPort || "";
@@ -336,10 +334,10 @@ export const Connections: React.FC = () => {
                           <span className="text-muted-foreground font-normal">:{targetPort}</span>
                         )}
                       </span>
-                      <span className="shrink-0 text-[10px] font-mono px-1.5 py-0.5 rounded bg-secondary text-foreground">
+                      <span className="sketch-badge font-mono text-[10px] shrink-0">
                         {net}
                       </span>
-                      <span className="shrink-0 max-w-[96px] truncate px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-primary/10 text-primary">
+                      <span className="shrink-0 max-w-[96px] truncate px-1.5 py-0.5 rounded-sketch-control text-[10px] font-semibold bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] border border-[color:var(--sketch-blue)]">
                         {c.rule || "Match"}
                       </span>
                     </div>
@@ -361,7 +359,7 @@ export const Connections: React.FC = () => {
                     onClick={() => handleCloseOne(c.id)}
                     aria-label={t("connections.closeConn")}
                     title={t("connections.closeConn")}
-                    className="touch-target shrink-0 flex items-center justify-center w-11 h-11 -mr-1.5 rounded-xl text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
+                    className="touch-target shrink-0 flex items-center justify-center w-11 h-11 -mr-1.5 rounded-sketch-control text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -371,15 +369,15 @@ export const Connections: React.FC = () => {
           </div>
 
           {/* Desktop Table */}
-          <div className="hidden md:block bg-card border border-border rounded-2xl overflow-hidden shadow-sm">
+          <div className="hidden md:block sketch-card">
             <div
               role="region"
               tabIndex={0}
               aria-label={t("connections.title")}
-              className="overflow-x-auto overflow-y-auto max-h-[calc(100vh-260px)] focus:outline-none"
+              className="overflow-x-auto overflow-y-auto max-h-[calc(100vh-260px)] rounded-[inherit]"
             >
               <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 z-10 bg-secondary/95 backdrop-blur-sm border-b border-border text-muted-foreground uppercase text-[10px] tracking-wider">
+                <thead className="sticky top-0 z-10 bg-secondary border-b border-border text-muted-foreground uppercase text-[10px] tracking-wider">
                   <tr>
                     <th className="py-3 px-4">{t("connections.host")}</th>
                     <th className="py-3 px-3">{t("connections.network")}</th>
@@ -408,15 +406,15 @@ export const Connections: React.FC = () => {
                           )}
                         </td>
                         <td className="py-3 px-3">
-                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-secondary text-foreground">
+                          <span className="sketch-badge font-mono text-[10px]">
                             {net}
                           </span>
                         </td>
-                        <td className="py-3 px-3 text-muted-foreground truncate max-w-[180px]" title={chain}>
+                        <td className="py-3 px-3 text-muted-foreground truncate max-w-[280px]" title={chain}>
                           {chain}
                         </td>
                         <td className="py-3 px-3">
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-primary/10 text-primary">
+                          <span className="sketch-badge sketch-badge-blue text-[10px]">
                             {c.rule || "Match"}
                           </span>
                         </td>
@@ -429,7 +427,7 @@ export const Connections: React.FC = () => {
                             onClick={() => handleCloseOne(c.id)}
                             title={t("connections.closeConn")}
                             aria-label={t("connections.closeConn")}
-                            className="p-1 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
+                            className="p-1 rounded-sketch-control text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>

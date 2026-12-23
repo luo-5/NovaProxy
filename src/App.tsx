@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { FileUp, AlertTriangle, Loader2 } from "lucide-react";
+import { FileUp, AlertTriangle, Loader2 } from "./components/icons/SketchIcons";
 import { Sidebar } from "./components/Sidebar";
 import { Dashboard } from "./pages/Dashboard";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -17,6 +17,7 @@ const Connections = lazy(() =>
 const Logs = lazy(() => import("./pages/Logs").then((m) => ({ default: m.Logs })));
 const Settings = lazy(() => import("./pages/Settings").then((m) => ({ default: m.Settings })));
 import { useAppStore } from "./stores/appStore";
+import { normalizeUiTheme } from "./lib/themes";
 import {
   coreStatus,
   coreStop,
@@ -64,6 +65,7 @@ export const App: React.FC = () => {
     setPlatformInfo,
     setAppSettings,
     setTheme,
+    setUiTheme,
     setSystemProxy,
     setTunMode,
     setRoutingMode,
@@ -221,6 +223,7 @@ export const App: React.FC = () => {
       .then((s) => {
         setAppSettings(s);
         setTheme(s.theme === "light" ? "light" : "dark");
+        setUiTheme(normalizeUiTheme(s.ui_theme));
         setSystemProxy(s.system_proxy);
         setTunMode(s.tun_mode);
         setRoutingMode(s.routing_mode);
@@ -239,6 +242,7 @@ export const App: React.FC = () => {
     setPlatformInfo,
     setAppSettings,
     setTheme,
+    setUiTheme,
     setSystemProxy,
     setTunMode,
     setRoutingMode,
@@ -483,16 +487,20 @@ export const App: React.FC = () => {
 
   return (
     <ErrorBoundary>
-      <div className="flex flex-col md:flex-row h-[100dvh] w-screen bg-background text-foreground overflow-hidden relative">
+      <div className="flex flex-col md:flex-row h-[100dvh] w-full bg-background text-foreground overflow-hidden relative">
         <Sidebar />
         <main ref={mainRef} className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain min-w-0">
           {deepLinkNotice && (
-            <div className="fixed top-4 right-4 z-50 flex items-center gap-3 px-4 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-medium shadow-lg backdrop-blur-md">
+            <div
+              role="status"
+              className="sketch-card-flat fixed top-16 md:top-4 left-4 right-4 sm:left-auto z-50 flex items-center justify-between gap-3 px-4 py-2.5 text-xs font-medium max-w-md border-[color:var(--sketch-green)] bg-[color:var(--sketch-green-soft)] text-[color:var(--sketch-green-ink)]"
+            >
               <span>{deepLinkNotice}</span>
               <button
                 type="button"
                 onClick={() => setDeepLinkNotice(null)}
-                className="text-emerald-300/80 hover:text-emerald-200 px-1"
+                aria-label={t("common.close")}
+                className="px-1 opacity-75 hover:opacity-100 transition-opacity"
               >
                 ×
               </button>
@@ -500,13 +508,16 @@ export const App: React.FC = () => {
           )}
           {dropToast && (
             <div
-              className={`fixed top-4 right-4 z-50 flex items-center gap-3 px-4 py-2.5 rounded-xl border text-xs font-medium shadow-xl backdrop-blur-md max-w-md ${
+              role="status"
+              className={`sketch-card-flat fixed top-16 md:top-4 left-4 right-4 sm:left-auto z-50 flex items-center gap-3 px-4 py-2.5 border text-xs font-medium max-w-md ${
                 dropToast.kind === "success"
-                  ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
-                  : "bg-amber-500/15 border-amber-500/30 text-amber-400"
+                  ? "border-[color:var(--sketch-green)] bg-[color:var(--sketch-green-soft)] text-[color:var(--sketch-green-ink)]"
+                  : "border-[color:var(--sketch-amber)] bg-[color:var(--sketch-amber-soft)] text-[color:var(--sketch-amber-ink)]"
               }`}
             >
-              {dropToast.kind === "warn" && <AlertTriangle className="w-4 h-4 shrink-0" />}
+              {dropToast.kind === "warn" && (
+                <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              )}
               <span className="break-words">{dropToast.message}</span>
               {dropToast.kind === "success" && (
                 <button
@@ -515,7 +526,7 @@ export const App: React.FC = () => {
                     setCurrentTab("proxies");
                     setDropToast(null);
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 font-semibold shrink-0 transition-colors"
+                  className="sketch-btn sketch-btn-ghost px-2.5 py-1 text-xs text-[color:var(--sketch-green-ink)] shrink-0"
                 >
                   {t("common.viewProxies")}
                 </button>
@@ -551,10 +562,10 @@ export const App: React.FC = () => {
         </main>
 
         {isDragging && (
-          <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-md flex items-center justify-center p-6 pointer-events-none">
-            <div className="border-2 border-dashed border-primary/60 bg-card/90 rounded-3xl px-10 py-12 text-center shadow-2xl max-w-md w-full space-y-3">
-              <div className="w-14 h-14 rounded-2xl bg-primary/15 text-primary flex items-center justify-center mx-auto">
-                <FileUp className="w-7 h-7" />
+          <div className="fixed inset-0 z-50 bg-background/85 flex items-center justify-center p-6 pointer-events-none">
+            <div className="sketch-card border-dashed bg-card px-10 py-12 text-center max-w-md w-full space-y-3">
+              <div className="w-14 h-14 rounded-sketch-control border border-ink/45 bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] flex items-center justify-center mx-auto">
+                <FileUp className="w-7 h-7" aria-hidden="true" />
               </div>
               <h3 className="text-base font-bold text-foreground">
                 {t("common.dropOverlayTitle")}

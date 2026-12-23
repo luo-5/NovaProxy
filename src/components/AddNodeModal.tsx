@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Sparkles, Plus, AlertCircle, Pencil } from "lucide-react";
+import { Sparkles, Plus, AlertCircle, Pencil } from "./icons/SketchIcons";
 import { MobileSheet } from "./MobileSheet";
 import {
   parseLink,
@@ -250,7 +250,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[44px] md:min-h-[36px] px-4 py-2 rounded-xl text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors"
+            className="sketch-btn min-h-[44px] md:min-h-[36px] text-xs text-muted-foreground"
           >
             {t("common.cancel")}
           </button>
@@ -259,7 +259,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
               type="button"
               disabled={loading || !shareUri.trim()}
               onClick={handleQuickImport}
-              className="min-h-[44px] md:min-h-[36px] px-4 py-2 rounded-xl text-xs font-medium bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50 transition-colors"
+              className="sketch-btn sketch-btn-primary min-h-[44px] md:min-h-[36px] text-xs"
             >
               {loading ? t("common.loading") : t("common.add")}
             </button>
@@ -268,7 +268,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
               type="submit"
               form="add-node-manual-form"
               disabled={loading}
-              className="min-h-[44px] md:min-h-[36px] px-4 py-2 rounded-xl text-xs font-medium bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50 transition-colors"
+              className="sketch-btn sketch-btn-primary min-h-[44px] md:min-h-[36px] text-xs"
             >
               {loading
                 ? t("common.loading")
@@ -282,7 +282,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
     >
       {/* Sticky Tab Switcher (hidden when editing existing node) */}
       {!isEditing && (
-        <div className="sticky top-0 z-10 flex border-b border-border bg-card px-4 md:px-6 pt-1.5">
+        <div className="sticky top-0 z-10 flex border-b border-ink/35 bg-card px-4 md:px-6 pt-1.5">
           <button
             type="button"
             onClick={() => {
@@ -318,7 +318,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
 
       <div className="p-4 md:p-6">
         {errorMsg && (
-          <div className="mb-4 p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs flex items-start gap-2">
+          <div className="sketch-banner-danger mb-4 p-3 text-xs">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span className="break-all">{errorMsg}</span>
           </div>
@@ -335,7 +335,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                 value={shareUri}
                 onChange={(e) => setShareUri(e.target.value)}
                 placeholder="vless://... or vmess://... or ss://..."
-                className="w-full rounded-xl bg-secondary/50 border border-border p-3 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                className="sketch-input w-full p-3 text-xs font-mono"
               />
               <p className="text-[11px] text-muted-foreground mt-1.5">
                 {t("proxies.manualImportHint")}
@@ -357,7 +357,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                 value={form.name}
                 onChange={(e) => setField("name", e.target.value)}
                 placeholder="e.g. Hong Kong 01"
-                className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                className="sketch-input w-full px-3 py-2 text-xs"
               />
             </div>
 
@@ -369,7 +369,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                 <select
                   value={form.protocol}
                   onChange={(e) => handleProtocolChange(e.target.value as ProtocolType)}
-                  className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="sketch-input w-full px-3 py-2 text-xs"
                 >
                   {ALL_PROTOCOLS.map((p) => (
                     <option key={p.value} value={p.value}>
@@ -388,7 +388,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                   max={65535}
                   value={form.port}
                   onChange={(e) => setField("port", e.target.value)}
-                  className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="sketch-input w-full px-3 py-2 text-xs"
                 />
               </div>
             </div>
@@ -403,7 +403,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                 value={form.server}
                 onChange={(e) => setField("server", e.target.value)}
                 placeholder="domain or IP address"
-                className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                className="sketch-input w-full px-3 py-2 text-xs"
               />
             </div>
 

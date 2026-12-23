@@ -52,6 +52,7 @@ pub fn merge_app_settings_patch(
         if !matches!(
             k.as_str(),
             "theme"
+                | "ui_theme"
                 | "language"
                 | "minimize_to_tray"
                 | "auto_start"
@@ -72,6 +73,9 @@ pub fn merge_app_settings_patch(
     }
     if updated.failover_failure_threshold == 0 {
         updated.failover_failure_threshold = 1;
+    }
+    if updated.ui_theme.trim().is_empty() {
+        updated.ui_theme = "architectural-sketch".to_string();
     }
     // Enforce mutual exclusion when explicitly enabling TUN or System Proxy in patch
     if patch_map.get("tun_mode").and_then(|v| v.as_bool()) == Some(true)
@@ -116,4 +120,27 @@ pub async fn patch_app_settings(
         Ok(updated)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_patch_ui_theme_does_not_mark_core_dirty_and_normalizes_empty() {
+        let base = AppSettings::default();
+        assert_eq!(base.ui_theme, "architectural-sketch");
+
+        let (updated, affects_core) =
+            merge_app_settings_patch(&base, &serde_json::json!({ "ui_theme": "soft-sketch" }))
+                .expect("patch ui_theme");
+        assert!(!affects_core);
+        assert_eq!(updated.ui_theme, "soft-sketch");
+
+        let (fallback, affects_core_empty) =
+            merge_app_settings_patch(&updated, &serde_json::json!({ "ui_theme": "   " }))
+                .expect("patch empty ui_theme");
+        assert!(!affects_core_empty);
+        assert_eq!(fallback.ui_theme, "architectural-sketch");
+    }
 }

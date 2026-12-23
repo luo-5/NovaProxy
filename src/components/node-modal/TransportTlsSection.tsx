@@ -1,6 +1,6 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight } from "../../components/icons/SketchIcons";
 import type { ProxyNode, TransportKind } from "../../lib/ipc";
 import { TLS_FORCED_PROTOCOLS, TLS_UNSUPPORTED_PROTOCOLS } from "./constants";
 import type { NodeFormFieldSetter, NodeFormState } from "./types";
@@ -36,7 +36,7 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
               checked={tlsForced ? true : form.enableTls}
               disabled={tlsForced}
               onChange={(e) => setField("enableTls", e.target.checked)}
-              className="rounded border-border text-primary focus:ring-0"
+              className="w-4 h-4 accent-primary"
             />
             <span>TLS</span>
           </label>
@@ -46,18 +46,18 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
               value={form.sni}
               onChange={(e) => setField("sni", e.target.value)}
               placeholder="SNI (optional)"
-              className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-1.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input text-xs font-mono"
             />
           )}
         </div>
       )}
 
       {/* Collapsible Advanced Transport / TLS / Multiplex / Chain */}
-      <div className="border border-border rounded-xl overflow-hidden">
+      <div className="sketch-card-flat overflow-hidden">
         <button
           type="button"
           onClick={onToggleAdvanced}
-          className="w-full px-3.5 py-2.5 bg-secondary/30 hover:bg-secondary/50 flex items-center justify-between text-xs font-medium transition-colors"
+          className="sketch-btn sketch-btn-ghost w-full justify-between text-xs text-foreground"
         >
           <span>{t("proxies.advancedSection")}</span>
           {showAdvanced ? (
@@ -79,7 +79,7 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                 onChange={(e) =>
                   setField("transportType", e.target.value as "none" | TransportKind)
                 }
-                className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                className="sketch-input text-xs"
               >
                 <option value="none">None (Raw)</option>
                 <option value="tcp">TCP</option>
@@ -103,14 +103,14 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                     value={form.transHost}
                     onChange={(e) => setField("transHost", e.target.value)}
                     placeholder="Host (optional)"
-                    className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+                    className="sketch-input text-xs font-mono"
                   />
                   <input
                     type="text"
                     value={form.transPath}
                     onChange={(e) => setField("transPath", e.target.value)}
                     placeholder="Path (/)"
-                    className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+                    className="sketch-input text-xs font-mono"
                   />
                 </div>
               )}
@@ -121,7 +121,7 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                   value={form.xhttpMode}
                   onChange={(e) => setField("xhttpMode", e.target.value)}
                   placeholder="XHTTP mode (auto)"
-                  className="w-full rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+                  className="sketch-input text-xs font-mono"
                 />
               )}
 
@@ -132,14 +132,14 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                     value={form.transServiceName}
                     onChange={(e) => setField("transServiceName", e.target.value)}
                     placeholder="gRPC serviceName"
-                    className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+                    className="sketch-input text-xs font-mono"
                   />
                   <input
                     type="text"
                     value={form.transHost}
                     onChange={(e) => setField("transHost", e.target.value)}
                     placeholder="Authority (optional)"
-                    className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+                    className="sketch-input text-xs font-mono"
                   />
                 </div>
               )}
@@ -151,14 +151,14 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                     value={form.mkcpSeed}
                     onChange={(e) => setField("mkcpSeed", e.target.value)}
                     placeholder="mKCP Seed"
-                    className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+                    className="sketch-input text-xs font-mono"
                   />
                   <input
                     type="text"
                     value={form.mkcpHeader}
                     onChange={(e) => setField("mkcpHeader", e.target.value)}
                     placeholder="Header type (none)"
-                    className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+                    className="sketch-input text-xs font-mono"
                   />
                 </div>
               )}
@@ -171,7 +171,7 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                   <select
                     value={form.tlsFingerprint}
                     onChange={(e) => setField("tlsFingerprint", e.target.value)}
-                    className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+                    className="sketch-input text-xs font-mono"
                   >
                     <option value="">uTLS: None (Default)</option>
                     <option value="chrome">uTLS: chrome</option>
@@ -182,13 +182,13 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                     <option value="edge">uTLS: edge</option>
                     <option value="random">uTLS: random</option>
                   </select>
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
                     <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
                       <input
                         type="checkbox"
                         checked={form.tlsInsecure}
                         onChange={(e) => setField("tlsInsecure", e.target.checked)}
-                        className="rounded border-border text-primary focus:ring-0"
+                        className="w-4 h-4 accent-primary"
                       />
                       <span>Insecure</span>
                     </label>
@@ -197,7 +197,7 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                         type="checkbox"
                         checked={form.tlsFragment}
                         onChange={(e) => setField("tlsFragment", e.target.checked)}
-                        className="rounded border-border text-primary focus:ring-0"
+                        className="w-4 h-4 accent-primary"
                       />
                       <span>Fragment</span>
                     </label>
@@ -209,14 +209,14 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                     value={form.realityPubKey}
                     onChange={(e) => setField("realityPubKey", e.target.value)}
                     placeholder="REALITY Public Key"
-                    className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+                    className="sketch-input text-xs font-mono"
                   />
                   <input
                     type="text"
                     value={form.realityShortId}
                     onChange={(e) => setField("realityShortId", e.target.value)}
                     placeholder="REALITY Short ID"
-                    className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+                    className="sketch-input text-xs font-mono"
                   />
                 </div>
                 {form.realityPubKey.trim() && (
@@ -225,7 +225,7 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                       type="checkbox"
                       checked={form.realitySupportPq}
                       onChange={(e) => setField("realitySupportPq", e.target.checked)}
-                      className="rounded border-border text-primary focus:ring-0"
+                      className="w-4 h-4 accent-primary"
                     />
                     <span>{t("proxies.realitySupportPq")}</span>
                   </label>
@@ -235,13 +235,13 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
 
             {/* Multiplex */}
             <div className="space-y-2 pt-2 border-t border-border/60">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={form.muxEnabled}
                     onChange={(e) => setField("muxEnabled", e.target.checked)}
-                    className="rounded border-border text-primary focus:ring-0"
+                    className="w-4 h-4 accent-primary"
                   />
                   <span>{t("proxies.multiplexEnabled")}</span>
                 </label>
@@ -250,7 +250,7 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                     <select
                       value={form.muxProtocol}
                       onChange={(e) => setField("muxProtocol", e.target.value)}
-                      className="rounded-lg bg-secondary/50 border border-border px-2 py-1 text-xs font-mono"
+                      className="sketch-input text-xs font-mono"
                     >
                       <option value="h2mux">h2mux</option>
                       <option value="smux">smux</option>
@@ -261,7 +261,7 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                         type="checkbox"
                         checked={form.muxPadding}
                         onChange={(e) => setField("muxPadding", e.target.checked)}
-                        className="rounded border-border text-primary focus:ring-0"
+                        className="w-4 h-4 accent-primary"
                       />
                       <span>Padding</span>
                     </label>
@@ -277,7 +277,7 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                   type="checkbox"
                   checked={form.ipv4OnlyEgress}
                   onChange={(e) => setField("ipv4OnlyEgress", e.target.checked)}
-                  className="rounded border-border text-primary focus:ring-0"
+                  className="w-4 h-4 accent-primary"
                 />
                 <span>{t("rules.ipv4OnlyEgress")}</span>
               </label>
@@ -294,7 +294,7 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                 value={form.dialerProxy}
                 onChange={(e) => setField("dialerProxy", e.target.value)}
                 placeholder="Upstream proxy name/tag (optional)"
-                className="w-full rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+                className="sketch-input text-xs font-mono"
               />
               <datalist id="novaproxy-dialer-candidates">
                 {chainCandidates.map((n) => (

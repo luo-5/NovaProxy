@@ -5,56 +5,213 @@
 @layer base {
   :root {
     color-scheme: light;
-    --background: 210 38% 97%;
-    --foreground: 222 47% 11%;
-    --card: 0 0% 100%;
-    --card-foreground: 222 47% 11%;
-    --popover: 0 0% 100%;
-    --popover-foreground: 222 47% 11%;
-    --primary: 217 91% 50%;
-    --primary-foreground: 0 0% 100%;
-    --secondary: 214 30% 91%;
-    --secondary-foreground: 222 47% 14%;
-    --muted: 210 32% 93%;
-    --muted-foreground: 215 16% 42%;
-    --accent: 214 30% 90%;
-    --accent-foreground: 222 47% 11%;
-    --destructive: 0 72% 51%;
-    --destructive-foreground: 0 0% 100%;
-    --border: 214 24% 84%;
-    --input: 214 24% 84%;
-    --ring: 217 91% 50%;
-    --radius: 0.5rem;
+
+    /* Scheme A · Architectural graphite drafting sheet. */
+    --canvas: #EFEBE2;
+    --paper: #FAF8F3;
+    --paper-muted: #F3F0E9;
+    --sidebar: #F5F2EB;
+    --ink-6b: #1E1D1A;
+    --ink-4b: #2D2B27;
+    --ink-2b: #45423C;
+    --ink-hb: #67625A;
+    --ink-2h: #BDB7AA;
+    --line: #BDB7AA;
+    --line-soft: rgba(117, 112, 104, 0.18);
+    --key-line: #AAA398;
+    --active-wash: rgba(117, 112, 104, 0.075);
+    --graphite-shadow: rgba(30, 29, 26, 0.09);
+    --accent-blue: #1D5A88;
+    --accent-blue-wash: rgba(29, 90, 136, 0.08);
+    --status: #1C7C54;
+    --status-edge: rgba(28, 124, 84, 0.72);
+    --down: #1D5A88;
+    --up: #1C7C54;
+    --latency-good: #1C7C54;
+    --latency-mid: #B56812;
+    --latency-bad: #B83830;
+    --hatch-opacity: 0.16;
+    --serif: Georgia, "Songti SC", "Noto Serif SC", "STSong", serif;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+
+    /* Tailwind / shadcn semantic HSL channels. */
+    --background: 42 29% 91%;
+    --foreground: 40 7% 16%;
+    --card: 43 41% 97%;
+    --card-foreground: 40 7% 16%;
+    --popover: 43 41% 97%;
+    --popover-foreground: 40 7% 16%;
+    --primary: 206 65% 32%;
+    --primary-foreground: 43 41% 97%;
+    --secondary: 42 29% 93%;
+    --secondary-foreground: 40 7% 25%;
+    --muted: 42 29% 93%;
+    --muted-foreground: 40 7% 25%;
+    --accent: 206 65% 32%;
+    --accent-foreground: 43 41% 97%;
+    --destructive: 4 59% 45%;
+    --destructive-foreground: 43 41% 97%;
+    --border: 37 6% 43%;
+    --input: 37 6% 43%;
+    --ring: 206 65% 32%;
+
+    /* Backward-compatible sketch aliases, now restrained pencil washes. */
+    --ink: #2D2B27;
+    --ink-hsl: 40 7% 16%;
+    --ink-rgb: 45 43 39;
+    --paper-hsl: 43 41% 97%;
+    --sketch-blue: #1D5A88;
+    --sketch-blue-hsl: 206 65% 32%;
+    --sketch-green: #1C7C54;
+    --sketch-green-hsl: 155 63% 30%;
+    --sketch-amber: #B56812;
+    --sketch-amber-hsl: 32 82% 39%;
+    --sketch-red: #B83830;
+    --sketch-red-hsl: 4 59% 45%;
+    --sketch-success: var(--sketch-green);
+    --sketch-warning: var(--sketch-amber);
+    --sketch-blue-soft: rgba(29, 90, 136, 0.08);
+    --sketch-green-soft: rgba(28, 124, 84, 0.08);
+    --sketch-success-soft: var(--sketch-green-soft);
+    --sketch-amber-soft: rgba(181, 104, 18, 0.075);
+    --sketch-warning-soft: var(--sketch-amber-soft);
+    --sketch-red-soft: rgba(184, 56, 48, 0.07);
+    --sketch-danger-soft: var(--sketch-red-soft);
+    --sketch-blue-ink: #1D5A88;
+    --sketch-green-ink: #186E4A;
+    --sketch-amber-ink: #9A5810;
+    --sketch-red-ink: #A63029;
+    --sketch-grid: #757068;
+    --sketch-charcoal: #2D2B27;
+    --sketch-backdrop: rgba(30, 29, 26, 0.42);
+    --sketch-hatch-line: rgba(117, 112, 104, 0.16);
+    --sketch-hatch-line-soft: rgba(117, 112, 104, 0.14);
+    --sketch-organic-radius: 2px;
+    --sketch-control-radius: 1px;
+    --control-line: #757068;
+    --paper-texture: radial-gradient(rgba(69, 66, 60, 0.035) 0.45px, transparent 0.55px);
+    --paper-texture-size: 5px 5px;
+
+    --radius: 2px;
     --target-size: 24px;
   }
 
   :root.dark {
     color-scheme: dark;
-    --background: 224 71% 4%;
-    --foreground: 213 31% 91%;
-    --card: 224 71% 7%;
-    --card-foreground: 213 31% 91%;
-    --popover: 224 71% 6%;
-    --popover-foreground: 213 31% 91%;
-    --primary: 210 100% 50%;
-    --primary-foreground: 0 0% 100%;
-    --secondary: 222 47% 16%;
-    --secondary-foreground: 210 40% 98%;
-    --muted: 223 47% 14%;
-    --muted-foreground: 215 20% 65%;
-    --accent: 216 34% 17%;
-    --accent-foreground: 210 40% 98%;
-    --destructive: 0 63% 31%;
-    --destructive-foreground: 210 40% 98%;
-    --border: 216 34% 17%;
-    --input: 216 34% 17%;
-    --ring: 216 100% 50%;
+
+    --canvas: #151514;
+    --paper: #1C1B19;
+    --paper-muted: #22201D;
+    --sidebar: #191816;
+    --ink-6b: #E8E3D9;
+    --ink-4b: #DDD7CC;
+    --ink-2b: #C8C1B5;
+    --ink-hb: #A39D91;
+    --ink-2h: #4F4B44;
+    --line: #4F4B44;
+    --line-soft: rgba(163, 157, 145, 0.17);
+    --key-line: #757068;
+    --active-wash: rgba(232, 227, 217, 0.065);
+    --graphite-shadow: rgba(0, 0, 0, 0.32);
+    --accent-blue: #6FB2E6;
+    --accent-blue-wash: rgba(111, 178, 230, 0.12);
+    --status: #5CC896;
+    --status-edge: rgba(92, 200, 150, 0.76);
+    --down: #6FB2E6;
+    --up: #5CC896;
+    --latency-good: #5CC896;
+    --latency-mid: #E5A952;
+    --latency-bad: #E47D75;
+    --hatch-opacity: 0.2;
+
+    --background: 60 2% 8%;
+    --foreground: 39 20% 83%;
+    --card: 40 6% 10%;
+    --card-foreground: 39 20% 83%;
+    --popover: 40 6% 10%;
+    --popover-foreground: 39 20% 83%;
+    --primary: 206 70% 67%;
+    --primary-foreground: 60 2% 8%;
+    --secondary: 36 8% 12%;
+    --secondary-foreground: 38 15% 75%;
+    --muted: 36 8% 12%;
+    --muted-foreground: 40 9% 60%;
+    --accent: 206 70% 67%;
+    --accent-foreground: 60 2% 8%;
+    --destructive: 4 67% 68%;
+    --destructive-foreground: 60 2% 8%;
+    --border: 37 6% 43%;
+    --input: 37 6% 43%;
+    --ring: 206 70% 67%;
+
+    --ink: #DDD7CC;
+    --ink-hsl: 39 20% 83%;
+    --ink-rgb: 221 215 204;
+    --paper-hsl: 40 6% 10%;
+    --sketch-blue: #6FB2E6;
+    --sketch-blue-hsl: 206 70% 67%;
+    --sketch-green: #5CC896;
+    --sketch-green-hsl: 152 50% 57%;
+    --sketch-amber: #E5A952;
+    --sketch-amber-hsl: 36 74% 61%;
+    --sketch-red: #E47D75;
+    --sketch-red-hsl: 4 67% 68%;
+    --sketch-blue-soft: rgba(111, 178, 230, 0.12);
+    --sketch-green-soft: rgba(92, 200, 150, 0.12);
+    --sketch-amber-soft: rgba(229, 169, 82, 0.11);
+    --sketch-red-soft: rgba(228, 125, 117, 0.11);
+    --sketch-blue-ink: #6FB2E6;
+    --sketch-green-ink: #5CC896;
+    --sketch-amber-ink: #E5A952;
+    --sketch-red-ink: #E47D75;
+    --sketch-grid: #A39D91;
+    --sketch-charcoal: #DDD7CC;
+    --sketch-backdrop: rgba(0, 0, 0, 0.68);
+    --sketch-hatch-line: rgba(232, 227, 217, 0.2);
+    --sketch-hatch-line-soft: rgba(232, 227, 217, 0.16);
+    --control-line: #757068;
+    --paper-texture: radial-gradient(rgba(232, 227, 217, 0.025) 0.45px, transparent 0.55px);
   }
 
   @media (pointer: coarse) {
     :root {
       --target-size: 44px;
     }
+  }
+
+  html {
+    min-width: 280px;
+    background-color: var(--canvas);
+    scroll-behavior: smooth;
+    scrollbar-color: hsl(var(--muted-foreground) / 0.58) hsl(var(--secondary) / 0.7);
+    scrollbar-width: thin;
+  }
+
+  body {
+    min-width: 280px;
+    min-height: 100vh;
+    min-height: 100dvh;
+    background-color: var(--canvas);
+    background-image: var(--paper-texture);
+    background-repeat: repeat;
+    background-size: var(--paper-texture-size);
+    color: var(--ink-4b);
+    font-family: var(--sans);
+    font-size: 13px;
+    font-synthesis: none;
+    overflow: hidden;
+    overflow-wrap: break-word;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1,
+  h2,
+  .sketch-heading {
+    font-family: var(--serif);
+    font-weight: 400;
+    letter-spacing: -0.015em;
   }
 
   h1,
@@ -71,28 +228,902 @@
   :where(a, code) {
     overflow-wrap: anywhere;
   }
-}
 
-body {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  overflow: hidden;
-  overflow-wrap: break-word;
-}
-
-button,
-[role="button"] {
-  user-select: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+  :where(code, kbd, samp, .sketch-kbd) {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums lining-nums;
   }
+
+  :where([data-sketch-number], .sketch-number) {
+    font-variant-numeric: tabular-nums lining-nums;
+  }
+
+  ::selection {
+    background: var(--ink-hb);
+    color: var(--paper);
+  }
+
+  :where(a, button, input, select, textarea, [role="button"], [tabindex]):focus-visible {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: 3px;
+  }
+
+  button,
+  [role="button"] {
+    user-select: none;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+}
+
+@layer components {
+  .sketch-paper {
+    background-color: var(--canvas);
+    background-image: var(--paper-texture);
+    background-repeat: repeat;
+    background-size: var(--paper-texture-size);
+    color: var(--ink-4b);
+  }
+
+  .draft-card,
+  .sketch-card,
+  .sketch-card-flat,
+  .sketch-modal-panel {
+    position: relative;
+    min-width: 0;
+    border: 1px solid var(--key-line);
+    border-radius: 1px;
+    background: var(--paper);
+    color: var(--ink-4b);
+  }
+
+  .sketch-card,
+  .sketch-card-flat,
+  .sketch-modal-panel {
+    border-color: var(--control-line);
+  }
+
+  .draft-card,
+  .sketch-card,
+  .sketch-modal-panel {
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.42), 0 6px 20px var(--graphite-shadow);
+  }
+
+  :root.dark .draft-card,
+  :root.dark .sketch-card,
+  :root.dark .sketch-modal-panel {
+    box-shadow: 0 1px 0 rgba(232, 227, 217, 0.025), 0 6px 20px var(--graphite-shadow);
+  }
+
+  .sketch-card-flat {
+    box-shadow: none;
+  }
+
+  .draft-registration {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    pointer-events: none;
+  }
+
+  .draft-registration i {
+    position: absolute;
+    width: 20px;
+    height: 20px;
+    color: var(--line);
+    background:
+      linear-gradient(currentColor, currentColor) 0 10px / 10px 1px no-repeat,
+      linear-gradient(currentColor, currentColor) 10px 0 / 1px 10px no-repeat,
+      linear-gradient(currentColor, currentColor) 3px 5px / 5px 1px no-repeat,
+      linear-gradient(currentColor, currentColor) 5px 3px / 1px 5px no-repeat;
+    opacity: 0.68;
+  }
+
+  .draft-registration .tl { top: -11px; left: -11px; }
+  .draft-registration .tr { top: -11px; right: -11px; transform: rotate(90deg); }
+  .draft-registration .br { right: -11px; bottom: -11px; transform: rotate(180deg); }
+  .draft-registration .bl { bottom: -11px; left: -11px; transform: rotate(270deg); }
+
+  /* Five-tone graphite instrument dial, with precise circular geometry. */
+  .sketch-connection-dial {
+    position: relative;
+    width: 214px;
+    height: 214px;
+    flex: 0 0 auto;
+    margin: 2px auto 0;
+    isolation: isolate;
+  }
+
+  .sketch-dial-frame {
+    position: absolute;
+    inset: 6px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    pointer-events: none;
+    transition: border-color 180ms ease, box-shadow 180ms ease;
+  }
+
+  .sketch-dial-frame::before,
+  .sketch-dial-frame::after {
+    content: "";
+    position: absolute;
+    border-radius: 50%;
+    pointer-events: none;
+  }
+
+  .sketch-dial-frame::before {
+    inset: 9px;
+    border: 1px dashed var(--line-soft);
+  }
+
+  .sketch-dial-frame::after {
+    inset: 4px;
+    border: 1px dashed var(--ink-hb);
+    opacity: 0.34;
+  }
+
+  .sketch-connection-dial:has(.sketch-power-dial-connected) .sketch-dial-frame,
+  .sketch-connection-dial:has(.sketch-power-dial[aria-pressed="true"]) .sketch-dial-frame,
+  .sketch-dial-frame:has(.sketch-power-dial-connected),
+  .sketch-dial-frame:has(.sketch-power-dial[aria-pressed="true"]) {
+    border-color: var(--status-edge);
+    box-shadow: 0 0 0 1px var(--sketch-green-soft);
+  }
+
+  .sketch-power-dial {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 138px;
+    height: 138px;
+    transform: translate(-50%, -50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 0;
+    border: 1px solid var(--ink-hb);
+    border-radius: 50%;
+    background:
+      radial-gradient(circle at 32% 25%, rgba(255, 255, 255, 0.94) 0%, rgba(255, 255, 255, 0.42) 19%, transparent 42%),
+      radial-gradient(circle at 39% 34%, #FBF9F4 0%, #E5E0D6 42%, #AAA398 70%, #625E56 100%);
+    color: #2D2B27;
+    box-shadow:
+      inset 1px 1px 0 rgba(255, 255, 255, 0.82),
+      inset -2px -3px 7px rgba(30, 29, 26, 0.19),
+      0 2px 4px rgba(30, 29, 26, 0.08),
+      0 14px 22px rgba(30, 29, 26, 0.15);
+    cursor: pointer;
+    white-space: nowrap;
+    word-break: keep-all;
+    transition: transform 160ms ease, box-shadow 180ms ease, border-color 180ms ease;
+  }
+
+  .sketch-power-dial :where(span, strong, small) {
+    max-width: calc(100% - 16px);
+    white-space: nowrap;
+    word-break: keep-all;
+  }
+
+  .sketch-power-dial-connected,
+  .sketch-power-dial[aria-pressed="true"] {
+    border-color: var(--status);
+    box-shadow:
+      inset 0 0 0 1px var(--status-edge),
+      inset -2px -3px 7px rgba(30, 29, 26, 0.14),
+      0 0 0 4px var(--sketch-green-soft),
+      0 14px 24px rgba(30, 29, 26, 0.13);
+  }
+
+  .sketch-power-dial-idle,
+  .sketch-power-dial[aria-pressed="false"] {
+    border-color: var(--control-line);
+    border-style: dashed;
+    background:
+      radial-gradient(circle at 34% 27%, rgba(255, 255, 255, 0.72), transparent 44%),
+      radial-gradient(circle at 40% 36%, var(--paper) 0%, var(--paper-muted) 67%, var(--ink-2h) 135%);
+    color: var(--ink-hb);
+    box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.35), 0 8px 18px var(--graphite-shadow);
+  }
+
+  .sketch-power-dial:hover:not(:disabled) {
+    transform: translate(-50%, -50%) scale(1.015);
+  }
+
+  .sketch-power-dial:active:not(:disabled) {
+    transform: translate(-50%, -50%) scale(0.985);
+  }
+
+  .sketch-power-dial:disabled {
+    cursor: not-allowed;
+    opacity: 0.58;
+  }
+
+  :root.dark .sketch-power-dial {
+    background:
+      radial-gradient(circle at 32% 25%, rgba(232, 227, 217, 0.28) 0%, rgba(232, 227, 217, 0.09) 21%, transparent 43%),
+      radial-gradient(circle at 39% 34%, #625E56 0%, #45423C 42%, #2D2B27 72%, #1C1B19 100%);
+    color: #E8E3D9;
+    box-shadow:
+      inset 1px 1px 0 rgba(232, 227, 217, 0.28),
+      inset -2px -3px 7px rgba(0, 0, 0, 0.32),
+      0 14px 22px rgba(0, 0, 0, 0.32);
+  }
+
+  :root.dark .sketch-power-dial-connected,
+  :root.dark .sketch-power-dial[aria-pressed="true"] {
+    box-shadow:
+      inset 0 0 0 1px var(--status-edge),
+      inset -2px -3px 7px rgba(0, 0, 0, 0.34),
+      0 0 0 4px var(--sketch-green-soft),
+      0 14px 24px rgba(0, 0, 0, 0.34);
+  }
+
+  :root.dark .sketch-power-dial-idle,
+  :root.dark .sketch-power-dial[aria-pressed="false"] {
+    background: radial-gradient(circle at 38% 32%, #2D2B27 0%, #22201D 64%, #1C1B19 100%);
+    color: #A39D91;
+    box-shadow: inset 1px 1px 0 rgba(232, 227, 217, 0.08), 0 8px 18px rgba(0, 0, 0, 0.24);
+  }
+
+  .sketch-metric-cell {
+    position: relative;
+    min-width: 0;
+    min-height: 84px;
+    padding: 12px 14px 10px;
+    border-top: 1px solid var(--down);
+    border-bottom: 1px solid var(--line-soft);
+    background: var(--paper);
+    color: var(--ink-6b);
+    white-space: nowrap;
+  }
+
+  .sketch-metric-cell:first-child {
+    border-top-color: var(--down);
+  }
+
+  .sketch-metric-cell:last-child:not(:first-child),
+  .sketch-metric-cell[data-direction="up"],
+  .sketch-metric-cell[data-metric="up"] {
+    border-top-color: var(--up);
+  }
+
+  .sketch-metric-cell::before,
+  .sketch-metric-cell::after {
+    content: "";
+    position: absolute;
+    top: -4px;
+    width: 1px;
+    height: 7px;
+    background: var(--line);
+  }
+
+  .sketch-metric-cell::before { left: 5px; }
+  .sketch-metric-cell::after { right: 5px; }
+
+  .sketch-metric-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: var(--ink-hb);
+    font-family: var(--mono);
+    font-size: 8px;
+    letter-spacing: 1px;
+    line-height: 1;
+  }
+
+  .sketch-metric-cell:first-child .sketch-metric-head { color: var(--down); }
+  .sketch-metric-cell:last-child:not(:first-child) .sketch-metric-head,
+  .sketch-metric-cell[data-direction="up"] .sketch-metric-head,
+  .sketch-metric-cell[data-metric="up"] .sketch-metric-head { color: var(--up); }
+
+  .sketch-metric-reading {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+    margin-top: 10px;
+  }
+
+  .sketch-metric-value,
+  .sketch-metric-cell > strong {
+    font-family: var(--serif);
+    font-size: 29px;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums lining-nums;
+    letter-spacing: -0.8px;
+    line-height: 1;
+  }
+
+  .sketch-metric-unit {
+    color: var(--ink-hb);
+    font-family: var(--mono);
+    font-size: 9px;
+    line-height: 1;
+  }
+
+  .sketch-node-card {
+    position: relative;
+    min-width: 0;
+    border: 1px solid var(--control-line);
+    border-radius: 1px;
+    background: var(--paper);
+    padding: 15px 16px 13px 18px;
+    color: var(--ink-2b);
+    box-shadow: 0 5px 16px var(--graphite-shadow);
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+
+  .sketch-node-card:is(button, a) {
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .sketch-node-card::before {
+    content: "";
+    position: absolute;
+    top: -1px;
+    bottom: -1px;
+    left: -1px;
+    width: 2.5px;
+    background: transparent;
+  }
+
+  .sketch-node-card:hover {
+    border-color: var(--ink-hb);
+  }
+
+  .sketch-node-card-selected,
+  .sketch-node-card[aria-pressed="true"],
+  .sketch-node-card-selected:hover,
+  .sketch-node-card[aria-pressed="true"]:hover {
+    border-color: var(--control-line);
+    border-left: 2.5px solid var(--status);
+    background: var(--paper);
+  }
+
+  .sketch-node-card-selected::before,
+  .sketch-node-card[aria-pressed="true"]::before {
+    background: var(--status);
+  }
+
+  .sketch-node-card-selected::after,
+  .sketch-node-card[aria-pressed="true"]::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 1px;
+    width: 5px;
+    background: repeating-linear-gradient(45deg, var(--ink-hb) 0 1px, transparent 1px 4px);
+    opacity: 0.1;
+    pointer-events: none;
+  }
+
+  .sketch-section-kicker {
+    color: var(--ink-hb);
+    font-family: var(--mono);
+    font-size: 9px;
+    font-weight: 500;
+    letter-spacing: 1.55px;
+    line-height: 1;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .sketch-mode-switch {
+    display: flex;
+    align-items: stretch;
+    min-width: 0;
+    border: 1px solid var(--control-line);
+    border-radius: 1px;
+    background: var(--paper);
+  }
+
+  .sketch-mode-btn {
+    position: relative;
+    flex: 1 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-width: 0;
+    min-height: 35px;
+    padding: 7px 6px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink-hb);
+    cursor: pointer;
+    font-size: 11px;
+    line-height: 1;
+    white-space: nowrap;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+
+  .sketch-mode-btn + .sketch-mode-btn {
+    border-left: 1px solid var(--line-soft);
+  }
+
+  .sketch-mode-btn:hover {
+    color: var(--ink-6b);
+    background: var(--active-wash);
+  }
+
+  .sketch-mode-btn-active,
+  .sketch-mode-btn[aria-pressed="true"] {
+    color: var(--accent-blue);
+    background: var(--accent-blue-wash);
+    box-shadow: inset 0 -2px 0 var(--accent-blue);
+    font-weight: 600;
+  }
+
+  .sketch-btn {
+    display: inline-flex;
+    min-height: 2.25rem;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    border: 1px solid var(--control-line);
+    border-radius: 1px;
+    outline-offset: 3px;
+    background: var(--paper);
+    padding: 0.45rem 0.85rem;
+    box-shadow: 0 1px 3px var(--graphite-shadow);
+    color: var(--ink-4b);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    line-height: 1.2;
+    text-decoration: none;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+
+  .sketch-btn:hover:not(:disabled):not([aria-disabled="true"]) {
+    border-color: var(--ink-4b);
+    background: var(--paper-muted);
+    color: var(--ink-6b);
+  }
+
+  .sketch-btn:active:not(:disabled):not([aria-disabled="true"]) {
+    background: var(--active-wash);
+  }
+
+  .sketch-btn:disabled,
+  .sketch-btn[aria-disabled="true"] {
+    cursor: not-allowed;
+    opacity: 0.52;
+  }
+
+  .sketch-btn-primary {
+    border-color: var(--accent-blue);
+    background: var(--accent-blue);
+    color: hsl(var(--primary-foreground));
+  }
+
+  .sketch-btn-primary:hover:not(:disabled):not([aria-disabled="true"]) {
+    border-color: var(--accent-blue);
+    background: var(--accent-blue);
+    color: hsl(var(--primary-foreground));
+    box-shadow: inset 0 0 0 1px hsl(var(--primary-foreground) / 0.24);
+  }
+
+  .sketch-btn-success {
+    border-color: var(--status);
+    background: var(--status);
+    color: #FAF8F3;
+  }
+
+  :root.dark .sketch-btn-success {
+    color: #151514;
+  }
+
+  .sketch-btn-success:hover:not(:disabled):not([aria-disabled="true"]) {
+    border-color: var(--status);
+    background: var(--status);
+    color: #FAF8F3;
+    box-shadow: inset 0 0 0 1px var(--status-edge);
+  }
+
+  :root.dark .sketch-btn-success:hover:not(:disabled):not([aria-disabled="true"]) {
+    color: #151514;
+  }
+
+  .sketch-btn-danger {
+    border-color: var(--latency-bad);
+    background: var(--latency-bad);
+    color: #FAF8F3;
+  }
+
+  :root.dark .sketch-btn-danger {
+    color: #151514;
+  }
+
+  .sketch-btn-danger:hover:not(:disabled):not([aria-disabled="true"]) {
+    border-color: var(--latency-bad);
+    background: var(--latency-bad);
+    color: #FAF8F3;
+    box-shadow: inset 0 0 0 1px rgba(250, 248, 243, 0.24);
+  }
+
+  :root.dark .sketch-btn-danger:hover:not(:disabled):not([aria-disabled="true"]) {
+    color: #151514;
+  }
+
+  .sketch-btn-ghost {
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .sketch-btn-ghost:hover:not(:disabled):not([aria-disabled="true"]) {
+    border-color: var(--control-line);
+    background: var(--active-wash);
+    box-shadow: none;
+  }
+
+  .sketch-input {
+    width: 100%;
+    min-height: 2.375rem;
+    border: 1px solid var(--control-line);
+    border-radius: 1px;
+    background: var(--paper);
+    padding: 0.5rem 0.7rem;
+    box-shadow: none;
+    color: var(--ink-4b);
+    caret-color: var(--accent-blue);
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+  }
+
+  .sketch-input::placeholder {
+    color: var(--ink-hb);
+    opacity: 1;
+  }
+
+  .sketch-input:focus {
+    border-color: var(--accent-blue);
+    box-shadow: 0 0 0 2px var(--accent-blue-wash);
+  }
+
+  .sketch-input:disabled {
+    background: var(--paper-muted);
+    cursor: not-allowed;
+    opacity: 0.64;
+  }
+
+  select.sketch-input {
+    -webkit-appearance: none !important;
+    -moz-appearance: none !important;
+    appearance: none !important;
+    padding-right: 1.9rem !important;
+    white-space: nowrap;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%2345423C' stroke-width='1.35' stroke-linecap='square' stroke-linejoin='miter'/%3E%3C/svg%3E") !important;
+    background-position: right 0.6rem center !important;
+    background-repeat: no-repeat !important;
+    background-size: 10px 6px !important;
+  }
+
+  select.sketch-input::picker-icon {
+    display: none;
+  }
+
+  select.sketch-input::-ms-expand {
+    display: none;
+  }
+
+  :root.dark select.sketch-input {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%23C8C1B5' stroke-width='1.35' stroke-linecap='square' stroke-linejoin='miter'/%3E%3C/svg%3E") !important;
+  }
+
+  .sketch-badge,
+  .sketch-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.3rem;
+    border: 1px solid var(--key-line);
+    border-radius: 1px;
+    background: transparent;
+    color: var(--ink-2b);
+    font-family: var(--mono);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums lining-nums;
+    letter-spacing: 0.035em;
+    line-height: 1.15;
+    white-space: nowrap;
+  }
+
+  .sketch-badge {
+    min-height: 1.35rem;
+    padding: 0.2rem 0.45rem;
+  }
+
+  .sketch-badge-blue {
+    border-color: var(--sketch-blue);
+    background: var(--sketch-blue-soft);
+    color: var(--sketch-blue-ink);
+  }
+
+  .sketch-badge-green {
+    border-color: var(--sketch-green);
+    background: var(--sketch-green-soft);
+    color: var(--sketch-green-ink);
+  }
+
+  .sketch-badge-amber {
+    border-color: var(--sketch-amber);
+    background: var(--sketch-amber-soft);
+    color: var(--sketch-amber-ink);
+  }
+
+  .sketch-badge-red {
+    border-color: var(--sketch-red);
+    background: var(--sketch-red-soft);
+    color: var(--sketch-red-ink);
+  }
+
+  .sketch-pill {
+    min-height: 1.5rem;
+    padding: 0.22rem 0.62rem;
+    background: var(--paper);
+  }
+
+  .sketch-hatch,
+  .sketch-hatch-soft {
+    background-color: transparent;
+    background-repeat: repeat;
+  }
+
+  .sketch-hatch {
+    background-image: repeating-linear-gradient(45deg, transparent 0 4px, var(--sketch-hatch-line) 4px 5px);
+  }
+
+  .sketch-hatch-soft {
+    background-image: repeating-linear-gradient(45deg, transparent 0 5px, var(--sketch-hatch-line-soft) 5px 6px);
+  }
+
+  .sketch-divider {
+    height: 1px;
+    border: 0;
+    background: var(--line);
+  }
+
+  .sketch-hero-btn {
+    display: inline-flex;
+    min-height: 3.25rem;
+    align-items: center;
+    justify-content: center;
+    gap: 0.65rem;
+    border: 1px solid var(--control-line);
+    border-radius: 2px;
+    outline-offset: 3px;
+    background: var(--paper);
+    padding: 0.8rem 1.25rem;
+    box-shadow: 0 6px 20px var(--graphite-shadow);
+    color: var(--ink-4b);
+    font-weight: 500;
+    transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+  }
+
+  .sketch-hero-btn:hover:not(:disabled) {
+    border-color: var(--ink-4b);
+    background: var(--paper-muted);
+  }
+
+  .sketch-hero-btn-active,
+  .sketch-hero-btn[aria-pressed="true"] {
+    border-color: var(--status);
+    background: var(--sketch-green-soft);
+    box-shadow: 0 0 0 4px var(--sketch-green-soft), 0 8px 20px var(--graphite-shadow);
+    color: var(--sketch-green-ink);
+  }
+
+  .sketch-segment {
+    display: inline-grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    align-items: stretch;
+    border: 1px solid var(--control-line);
+    border-radius: 1px;
+    background: var(--paper);
+  }
+
+  .sketch-segment-item {
+    position: relative;
+    display: inline-flex;
+    min-height: 1.9rem;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    padding: 0.35rem 0.7rem;
+    color: var(--ink-hb);
+    font-size: 0.75rem;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .sketch-segment-item + .sketch-segment-item {
+    border-left: 1px solid var(--line-soft);
+  }
+
+  .sketch-segment-item:hover {
+    color: var(--ink-6b);
+    background: var(--active-wash);
+  }
+
+  .sketch-segment-active,
+  .sketch-segment-item[aria-pressed="true"] {
+    color: var(--accent-blue);
+    background: var(--accent-blue-wash);
+    box-shadow: inset 0 -2px 0 var(--accent-blue);
+    font-weight: 600;
+  }
+
+  .sketch-nav-item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    padding: 0.6rem 0.7rem 0.6rem 0.85rem;
+    color: var(--ink-hb);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    text-decoration: none;
+    transition: color 140ms ease, background-color 140ms ease;
+  }
+
+  .sketch-nav-item::before {
+    content: "";
+    position: absolute;
+    top: 8px;
+    bottom: 8px;
+    left: 0;
+    width: 2.5px;
+    background: transparent;
+  }
+
+  .sketch-nav-item:hover {
+    background: var(--active-wash);
+    color: var(--ink-6b);
+  }
+
+  .sketch-nav-active,
+  .sketch-nav-item[aria-current="page"] {
+    background: var(--accent-blue-wash);
+    color: var(--accent-blue);
+    font-weight: 600;
+  }
+
+  .sketch-nav-active::before,
+  .sketch-nav-item[aria-current="page"]::before {
+    background: var(--accent-blue);
+  }
+
+  .sketch-banner-warn,
+  .sketch-banner-danger,
+  .sketch-banner-info {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    border: 1px solid var(--banner-tone);
+    border-left-width: 2.5px;
+    border-radius: 1px;
+    background-color: var(--paper);
+    background-image: linear-gradient(var(--banner-wash), var(--banner-wash));
+    padding: 0.7rem 0.8rem;
+    color: var(--banner-ink);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+  }
+
+  .sketch-banner-warn {
+    --banner-tone: var(--sketch-amber);
+    --banner-wash: var(--sketch-amber-soft);
+    --banner-ink: var(--sketch-amber-ink);
+  }
+
+  .sketch-banner-danger {
+    --banner-tone: var(--sketch-red);
+    --banner-wash: var(--sketch-red-soft);
+    --banner-ink: var(--sketch-red-ink);
+  }
+
+  .sketch-banner-info {
+    --banner-tone: var(--sketch-blue);
+    --banner-wash: var(--sketch-blue-soft);
+    --banner-ink: var(--sketch-blue-ink);
+  }
+
+  .sketch-toggle {
+    position: relative;
+    display: inline-block;
+    width: 2.5rem;
+    height: 1.375rem;
+    flex: none;
+    border: 1px solid var(--control-line);
+    border-radius: 2px;
+    background: var(--paper-muted);
+    box-shadow: none;
+    vertical-align: middle;
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
+
+  .sketch-toggle::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 0.875rem;
+    height: 0.875rem;
+    border: 1px solid var(--control-line);
+    border-radius: 1px;
+    background: var(--paper);
+    box-shadow: none;
+    transition: transform 150ms ease;
+  }
+
+  .sketch-toggle[aria-checked="true"],
+  .sketch-toggle[data-state="checked"] {
+    border-color: var(--status);
+    background: var(--status);
+  }
+
+  .sketch-toggle[aria-checked="true"]::after,
+  .sketch-toggle[data-state="checked"]::after {
+    border-color: var(--status-edge);
+    transform: translateX(1.125rem);
+  }
+
+  .sketch-toggle:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  .sketch-modal-panel {
+    background: var(--paper);
+    color: var(--ink-4b);
+  }
+
+  .sketch-kbd {
+    display: inline-flex;
+    min-width: 1.45rem;
+    min-height: 1.35rem;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--control-line);
+    border-radius: 1px;
+    background: var(--paper-muted);
+    padding: 0.12rem 0.35rem;
+    box-shadow: none;
+    color: var(--ink-4b);
+    font-size: 0.6875rem;
+    line-height: 1;
+  }
+}
+
+.sidebar-brand-icon {
+  transition: filter 160ms ease;
+}
+
+:root.dark .sidebar-brand-icon {
+  filter: invert(1) sepia(0.12) brightness(0.9) contrast(0.95);
+}
+
+:root.dark[data-ui-theme="classic-modern"] .sidebar-brand-icon {
+  filter: invert(0.92) hue-rotate(190deg) brightness(0.92) contrast(1.05);
+  border-radius: 8px;
 }
 
 .no-scrollbar::-webkit-scrollbar {
@@ -104,7 +1135,7 @@ button,
   scrollbar-width: none;
 }
 
-/* Touch-friendly target sizing without inflating compact desktop controls */
+/* Touch-friendly target sizing without inflating compact desktop controls. */
 .touch-target {
   min-block-size: var(--target-size);
   min-inline-size: var(--target-size);
@@ -122,7 +1153,7 @@ button,
   }
 }
 
-/* Native <dialog> modal scroll containment (blocks background page scroll) */
+/* Native <dialog> modal scroll containment (blocks background page scroll). */
 dialog.nova-modal-dialog {
   padding: 0;
   margin: 0;
@@ -146,13 +1177,20 @@ dialog.nova-modal-dialog:modal {
 }
 
 dialog.nova-modal-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.62);
-  backdrop-filter: blur(3px);
+  background: var(--sketch-backdrop);
   overflow: hidden;
   overscroll-behavior: contain;
 }
 
-/* Mobile navigation drawer (<dialog> top-layer with touch swipe-to-dismiss, zero scrollbars) */
+dialog.nova-modal-dialog > div {
+  border: 1px solid var(--key-line);
+  border-radius: 1px;
+  background: var(--paper);
+  box-shadow: 0 20px 60px var(--graphite-shadow);
+  color: var(--ink-4b);
+}
+
+/* Mobile navigation drawer (<dialog> top-layer with touch swipe-to-dismiss). */
 dialog.nova-drawer {
   inset: 0;
   width: 100%;
@@ -178,8 +1216,7 @@ dialog.nova-drawer:modal {
 }
 
 dialog.nova-drawer::backdrop {
-  background: rgba(0, 0, 0, 0.56);
-  backdrop-filter: blur(2px);
+  background: var(--sketch-backdrop);
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -191,8 +1228,161 @@ dialog.nova-drawer::backdrop {
   overflow-x: hidden;
   overscroll-behavior: contain;
   scrollbar-width: none;
+  border-right: 1px solid var(--key-line);
+  background: var(--sidebar);
+  box-shadow: 12px 0 36px var(--graphite-shadow);
 }
 
 .nova-drawer-sheet::-webkit-scrollbar {
   display: none;
+}
+
+@supports not (scrollbar-color: auto) {
+  *::-webkit-scrollbar {
+    width: 9px;
+    height: 9px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: var(--paper-muted);
+  }
+
+  *::-webkit-scrollbar-thumb {
+    min-height: 32px;
+    border: 2px solid var(--paper-muted);
+    border-radius: 1px;
+    background: var(--ink-hb);
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: var(--ink-2b);
+  }
+
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  .no-scrollbar::-webkit-scrollbar,
+  .nova-drawer-sheet::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:focus-within {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (forced-colors: active) {
+  :root,
+  :root.dark {
+    --paper-texture: none;
+    --sketch-hatch-line: CanvasText;
+    --sketch-hatch-line-soft: CanvasText;
+    --sketch-blue-soft: transparent;
+    --sketch-green-soft: transparent;
+    --sketch-amber-soft: transparent;
+    --sketch-red-soft: transparent;
+    --line: CanvasText;
+    --line-soft: CanvasText;
+    --key-line: CanvasText;
+    --control-line: CanvasText;
+    --status-edge: CanvasText;
+  }
+
+  html,
+  body,
+  .sketch-paper,
+  .draft-card,
+  .sketch-card,
+  .sketch-card-flat,
+  .sketch-btn,
+  .sketch-input,
+  .sketch-badge,
+  .sketch-hero-btn,
+  .sketch-segment,
+  .sketch-segment-item,
+  .sketch-mode-switch,
+  .sketch-mode-btn,
+  .sketch-nav-item,
+  .sketch-node-card,
+  .sketch-metric-cell,
+  .sketch-banner-warn,
+  .sketch-banner-danger,
+  .sketch-banner-info,
+  .sketch-toggle,
+  .sketch-power-dial,
+  .sketch-modal-panel,
+  .sketch-pill,
+  .sketch-kbd,
+  .nova-drawer-sheet,
+  dialog.nova-modal-dialog > div {
+    border-color: CanvasText;
+    background: Canvas;
+    box-shadow: none;
+    color: CanvasText;
+    outline-color: CanvasText;
+    text-shadow: none;
+  }
+
+  .sketch-dial-frame {
+    border-color: CanvasText;
+    box-shadow: none;
+  }
+
+  .draft-registration i {
+    color: CanvasText;
+    opacity: 1;
+  }
+
+  .sketch-hatch,
+  .sketch-hatch-soft,
+  .sketch-node-card-selected::after,
+  .sketch-node-card[aria-pressed="true"]::after {
+    background-image: none;
+  }
+
+  .sketch-btn-primary,
+  .sketch-btn-success,
+  .sketch-btn-danger,
+  .sketch-hero-btn-active,
+  .sketch-segment-active,
+  .sketch-mode-btn-active,
+  .sketch-mode-btn[aria-pressed="true"],
+  .sketch-nav-active,
+  .sketch-node-card-selected,
+  .sketch-power-dial-connected,
+  .sketch-toggle[aria-checked="true"],
+  .sketch-toggle[data-state="checked"] {
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .sketch-toggle::after {
+    border-color: CanvasText;
+    background: Canvas;
+    box-shadow: none;
+  }
+
+  :where(a, button, input, select, textarea, [role="button"], [tabindex]):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 3px;
+  }
+
+  dialog.nova-modal-dialog::backdrop,
+  dialog.nova-drawer::backdrop {
+    background: rgba(0, 0, 0, 0.72);
+    backdrop-filter: none;
+  }
 }

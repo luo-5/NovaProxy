@@ -52,7 +52,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
           <select
             value={form.ssMethod}
             onChange={(e) => setField("ssMethod", e.target.value)}
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs"
           >
             <option value="chacha20-ietf-poly1305">chacha20-ietf-poly1305</option>
             <option value="aes-256-gcm">aes-256-gcm</option>
@@ -86,14 +86,14 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             value={form.ssPlugin}
             onChange={(e) => setField("ssPlugin", e.target.value)}
             placeholder="Plugin (e.g. obfs-local)"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.ssPluginOpts}
             onChange={(e) => setField("ssPluginOpts", e.target.value)}
             placeholder="Plugin opts"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
         </div>
       )}
@@ -105,28 +105,28 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             value={form.ssrProtocol}
             onChange={(e) => setField("ssrProtocol", e.target.value)}
             placeholder="SSR protocol (origin)"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.ssrProtocolParam}
             onChange={(e) => setField("ssrProtocolParam", e.target.value)}
             placeholder="Protocol param"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.ssrObfs}
             onChange={(e) => setField("ssrObfs", e.target.value)}
             placeholder="Obfs (plain)"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.ssrObfsParam}
             onChange={(e) => setField("ssrObfsParam", e.target.value)}
             placeholder="Obfs param"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
         </div>
       )}
@@ -147,7 +147,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             placeholder={
               protocol === "tuic" ? "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" : ""
             }
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
         </div>
       )}
@@ -166,7 +166,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
                 ? "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
                 : "Enter secret or key"
             }
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
         </div>
       )}
@@ -182,7 +182,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             value={form.vlessFlow}
             onChange={(e) => setField("vlessFlow", e.target.value)}
             placeholder="xtls-rprx-vision (optional)"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
         </div>
       )}
@@ -198,7 +198,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
               type="number"
               value={form.vmessAlterId}
               onChange={(e) => setField("vmessAlterId", e.target.value)}
-              className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input text-xs font-mono"
             />
           </div>
           <div>
@@ -208,7 +208,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             <select
               value={form.vmessSecurity}
               onChange={(e) => setField("vmessSecurity", e.target.value)}
-              className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input text-xs"
             >
               <option value="auto">auto</option>
               <option value="aes-128-gcm">aes-128-gcm</option>
@@ -225,7 +225,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
           <select
             value={form.hyProtocol}
             onChange={(e) => setField("hyProtocol", e.target.value)}
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs"
           >
             <option value="udp">udp</option>
             <option value="wechat-video">wechat-video</option>
@@ -236,21 +236,21 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             value={form.hyObfs}
             onChange={(e) => setField("hyObfs", e.target.value)}
             placeholder="Obfs (optional)"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="number"
             value={form.upMbps}
             onChange={(e) => setField("upMbps", e.target.value)}
             placeholder="Up Mbps (50)"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="number"
             value={form.downMbps}
             onChange={(e) => setField("downMbps", e.target.value)}
             placeholder="Down Mbps (100)"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
         </div>
       )}
@@ -263,49 +263,49 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             value={form.hyPorts}
             onChange={(e) => setField("hyPorts", e.target.value)}
             placeholder="Port hop (e.g. 20000-30000)"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="number"
             value={form.hyHopInterval}
             onChange={(e) => setField("hyHopInterval", e.target.value)}
             placeholder="Hop interval (s)"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.hyObfs}
             onChange={(e) => setField("hyObfs", e.target.value)}
             placeholder="Obfs type (salamander)"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.hyObfsPassword}
             onChange={(e) => setField("hyObfsPassword", e.target.value)}
             placeholder="Obfs password"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="number"
             value={form.upMbps}
             onChange={(e) => setField("upMbps", e.target.value)}
             placeholder="Up Mbps (optional)"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="number"
             value={form.downMbps}
             onChange={(e) => setField("downMbps", e.target.value)}
             placeholder="Down Mbps (optional)"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
           <label className="col-span-2 flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
             <input
               type="checkbox"
               checked={form.hy2DisableMtuDiscovery}
               onChange={(e) => setField("hy2DisableMtuDiscovery", e.target.checked)}
-              className="rounded border-border text-primary focus:ring-0"
+              className="w-4 h-4 accent-primary"
             />
             <span>{t("proxies.hy2DisableMtuDiscovery")}</span>
           </label>
@@ -318,7 +318,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
           <select
             value={form.tuicCongestion}
             onChange={(e) => setField("tuicCongestion", e.target.value)}
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs"
           >
             <option value="bbr">bbr</option>
             <option value="cubic">cubic</option>
@@ -327,7 +327,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
           <select
             value={form.tuicUdpMode}
             onChange={(e) => setField("tuicUdpMode", e.target.value)}
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs"
           >
             <option value="native">native</option>
             <option value="quic">quic</option>
@@ -337,7 +337,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
               type="checkbox"
               checked={form.tuicZeroRtt}
               onChange={(e) => setField("tuicZeroRtt", e.target.checked)}
-              className="rounded border-border text-primary focus:ring-0"
+              className="w-4 h-4 accent-primary"
             />
             <span>0-RTT Handshake</span>
           </label>
@@ -358,7 +358,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
               value={form.wgPublicKey}
               onChange={(e) => setField("wgPublicKey", e.target.value)}
               placeholder="Base64 public key"
-              className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input text-xs font-mono"
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -367,14 +367,14 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
               value={form.wgLocalAddress}
               onChange={(e) => setField("wgLocalAddress", e.target.value)}
               placeholder="Local CIDR (10.0.0.2/32)"
-              className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input text-xs font-mono"
             />
             <input
               type="number"
               value={form.wgMtu}
               onChange={(e) => setField("wgMtu", e.target.value)}
               placeholder="MTU (1420)"
-              className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input text-xs font-mono"
             />
           </div>
           {protocol !== "masque" && (
@@ -383,7 +383,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
               value={form.wgPresharedKey}
               onChange={(e) => setField("wgPresharedKey", e.target.value)}
               placeholder="Preshared Key (optional)"
-              className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input text-xs font-mono"
             />
           )}
           {protocol === "masque" && (
@@ -392,7 +392,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
               value={form.masqueCongestion}
               onChange={(e) => setField("masqueCongestion", e.target.value)}
               placeholder="Congestion control (optional)"
-              className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input text-xs font-mono"
             />
           )}
         </div>
@@ -400,7 +400,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
 
       {/* AmneziaWG obfuscation parameters */}
       {protocol === "amneziawg" && (
-        <div className="p-3 rounded-xl bg-secondary/30 border border-border space-y-2">
+        <div className="sketch-card-flat p-3 space-y-2">
           <p className="text-[11px] font-semibold text-muted-foreground">
             AmneziaWG Obfuscation (Jc / Jmin / Jmax / S1-S2 / H1-H4)
           </p>
@@ -410,21 +410,21 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
               value={form.awgJc}
               onChange={(e) => setField("awgJc", e.target.value)}
               placeholder="Jc"
-              className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+              className="sketch-input text-xs font-mono"
             />
             <input
               type="number"
               value={form.awgJmin}
               onChange={(e) => setField("awgJmin", e.target.value)}
               placeholder="Jmin"
-              className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+              className="sketch-input text-xs font-mono"
             />
             <input
               type="number"
               value={form.awgJmax}
               onChange={(e) => setField("awgJmax", e.target.value)}
               placeholder="Jmax"
-              className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+              className="sketch-input text-xs font-mono"
             />
           </div>
           <div className="grid grid-cols-2 gap-2">
@@ -433,14 +433,14 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
               value={form.awgS1}
               onChange={(e) => setField("awgS1", e.target.value)}
               placeholder="S1"
-              className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+              className="sketch-input text-xs font-mono"
             />
             <input
               type="number"
               value={form.awgS2}
               onChange={(e) => setField("awgS2", e.target.value)}
               placeholder="S2"
-              className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+              className="sketch-input text-xs font-mono"
             />
           </div>
           <div className="grid grid-cols-4 gap-2">
@@ -449,28 +449,28 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
               value={form.awgH1}
               onChange={(e) => setField("awgH1", e.target.value)}
               placeholder="H1"
-              className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+              className="sketch-input text-xs font-mono"
             />
             <input
               type="number"
               value={form.awgH2}
               onChange={(e) => setField("awgH2", e.target.value)}
               placeholder="H2"
-              className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+              className="sketch-input text-xs font-mono"
             />
             <input
               type="number"
               value={form.awgH3}
               onChange={(e) => setField("awgH3", e.target.value)}
               placeholder="H3"
-              className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+              className="sketch-input text-xs font-mono"
             />
             <input
               type="number"
               value={form.awgH4}
               onChange={(e) => setField("awgH4", e.target.value)}
               placeholder="H4"
-              className="rounded-lg bg-secondary/50 border border-border px-2.5 py-1.5 text-xs font-mono"
+              className="sketch-input text-xs font-mono"
             />
           </div>
         </div>
@@ -484,21 +484,21 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             value={form.anytlsCheckInterval}
             onChange={(e) => setField("anytlsCheckInterval", e.target.value)}
             placeholder="Check (30s)"
-            className="rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.anytlsTimeout}
             onChange={(e) => setField("anytlsTimeout", e.target.value)}
             placeholder="Timeout (30s)"
-            className="rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="number"
             value={form.anytlsMinIdle}
             onChange={(e) => setField("anytlsMinIdle", e.target.value)}
             placeholder="Min idle"
-            className="rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono"
+            className="sketch-input text-xs font-mono"
           />
         </div>
       )}
@@ -509,7 +509,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
           <select
             value={form.shadowtlsVersion}
             onChange={(e) => setField("shadowtlsVersion", e.target.value)}
-            className="rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs"
+            className="sketch-input text-xs"
           >
             <option value="3">Version 3</option>
             <option value="2">Version 2</option>
@@ -520,21 +520,21 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             value={form.shadowtlsInnerProto}
             onChange={(e) => setField("shadowtlsInnerProto", e.target.value)}
             placeholder="Inner proto (shadowsocks)"
-            className="rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.shadowtlsInnerMethod}
             onChange={(e) => setField("shadowtlsInnerMethod", e.target.value)}
             placeholder="Inner method"
-            className="rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.shadowtlsInnerPass}
             onChange={(e) => setField("shadowtlsInnerPass", e.target.value)}
             placeholder="Inner password"
-            className="rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono"
+            className="sketch-input text-xs font-mono"
           />
         </div>
       )}
@@ -546,7 +546,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             type="checkbox"
             checked={form.naiveQuic}
             onChange={(e) => setField("naiveQuic", e.target.checked)}
-            className="rounded border-border text-primary focus:ring-0"
+            className="w-4 h-4 accent-primary"
           />
           <span>Enable QUIC (HTTP/3)</span>
         </label>
@@ -558,7 +558,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
           <select
             value={form.snellVersion}
             onChange={(e) => setField("snellVersion", e.target.value)}
-            className="rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs"
+            className="sketch-input text-xs"
           >
             <option value="4">v4</option>
             <option value="5">v5</option>
@@ -569,14 +569,14 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             value={form.snellObfsMode}
             onChange={(e) => setField("snellObfsMode", e.target.value)}
             placeholder="Obfs (http/tls)"
-            className="rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.snellObfsHost}
             onChange={(e) => setField("snellObfsHost", e.target.value)}
             placeholder="Obfs host"
-            className="rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono"
+            className="sketch-input text-xs font-mono"
           />
         </div>
       )}
@@ -587,7 +587,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
           <select
             value={form.mieruTransport}
             onChange={(e) => setField("mieruTransport", e.target.value)}
-            className="rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs"
+            className="sketch-input text-xs"
           >
             <option value="TCP">TCP</option>
             <option value="UDP">UDP</option>
@@ -597,14 +597,14 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             value={form.mieruPortRange}
             onChange={(e) => setField("mieruPortRange", e.target.value)}
             placeholder="Port range"
-            className="rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.mieruMux}
             onChange={(e) => setField("mieruMux", e.target.value)}
             placeholder="Multiplexing"
-            className="rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono"
+            className="sketch-input text-xs font-mono"
           />
         </div>
       )}
@@ -617,14 +617,14 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             value={form.sshPrivateKey}
             onChange={(e) => setField("sshPrivateKey", e.target.value)}
             placeholder="SSH Private Key (optional)"
-            className="w-full rounded-xl bg-secondary/50 border border-border p-2.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.sshPassphrase}
             onChange={(e) => setField("sshPassphrase", e.target.value)}
             placeholder="Private Key Passphrase (optional)"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
         </div>
       )}
@@ -637,7 +637,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
               type="checkbox"
               checked={form.trustQuic}
               onChange={(e) => setField("trustQuic", e.target.checked)}
-              className="rounded border-border text-primary focus:ring-0"
+              className="w-4 h-4 accent-primary"
             />
             <span>QUIC</span>
           </label>
@@ -646,7 +646,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
               type="checkbox"
               checked={form.trustHealthCheck}
               onChange={(e) => setField("trustHealthCheck", e.target.checked)}
-              className="rounded border-border text-primary focus:ring-0"
+              className="w-4 h-4 accent-primary"
             />
             <span>Health Check</span>
           </label>
@@ -661,14 +661,14 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             value={form.tsControlUrl}
             onChange={(e) => setField("tsControlUrl", e.target.value)}
             placeholder="Headscale / Control URL (optional)"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.tsExitNode}
             onChange={(e) => setField("tsExitNode", e.target.value)}
             placeholder="Exit Node IP or Name (optional)"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
           <div className="flex items-center gap-4">
             <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
@@ -676,7 +676,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
                 type="checkbox"
                 checked={form.tsAcceptRoutes}
                 onChange={(e) => setField("tsAcceptRoutes", e.target.checked)}
-                className="rounded border-border text-primary focus:ring-0"
+                className="w-4 h-4 accent-primary"
               />
               <span>Accept Routes</span>
             </label>
@@ -685,7 +685,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
                 type="checkbox"
                 checked={form.tsEphemeral}
                 onChange={(e) => setField("tsEphemeral", e.target.checked)}
-                className="rounded border-border text-primary focus:ring-0"
+                className="w-4 h-4 accent-primary"
               />
               <span>Ephemeral</span>
             </label>
@@ -701,14 +701,14 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             value={form.torExecPath}
             onChange={(e) => setField("torExecPath", e.target.value)}
             placeholder="Tor executable path (optional)"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.torExtraArgs}
             onChange={(e) => setField("torExtraArgs", e.target.value)}
             placeholder="Extra args (space-separated)"
-            className="w-full rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input text-xs font-mono"
           />
         </div>
       )}
@@ -721,28 +721,28 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             value={form.sudokuAead}
             onChange={(e) => setField("sudokuAead", e.target.value)}
             placeholder="AEAD method (chacha20-poly1305)"
-            className="rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.sudokuTableType}
             onChange={(e) => setField("sudokuTableType", e.target.value)}
             placeholder="Table type (optional)"
-            className="rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="number"
             value={form.sudokuPadMin}
             onChange={(e) => setField("sudokuPadMin", e.target.value)}
             placeholder="Padding min"
-            className="rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono"
+            className="sketch-input text-xs font-mono"
           />
           <input
             type="number"
             value={form.sudokuPadMax}
             onChange={(e) => setField("sudokuPadMax", e.target.value)}
             placeholder="Padding max"
-            className="rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono"
+            className="sketch-input text-xs font-mono"
           />
         </div>
       )}

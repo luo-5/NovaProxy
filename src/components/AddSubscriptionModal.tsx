@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Rss, AlertCircle } from "lucide-react";
+import { Rss, AlertCircle } from "./icons/SketchIcons";
 import { upsertSubscription, type Subscription } from "../lib/ipc";
 import { MobileSheet } from "./MobileSheet";
 
@@ -141,7 +141,7 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[44px] md:min-h-[36px] px-4 py-2 rounded-xl text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors"
+            className="sketch-btn min-h-[44px] md:min-h-[36px] text-xs text-muted-foreground"
           >
             {t("common.cancel")}
           </button>
@@ -149,7 +149,7 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
             type="submit"
             form={formId}
             disabled={loading}
-            className="min-h-[44px] md:min-h-[36px] px-4 py-2 rounded-xl text-xs font-medium bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50 transition-colors"
+            className="sketch-btn sketch-btn-primary min-h-[44px] md:min-h-[36px] text-xs"
           >
             {loading ? t("common.loading") : isEditing ? t("common.save") : t("common.add")}
           </button>
@@ -158,7 +158,7 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
     >
       <form id={formId} onSubmit={handleSubmit} className="space-y-4">
         {errorMsg && (
-          <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs flex items-start gap-2">
+          <div className="sketch-banner-danger p-3 text-xs">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span className="break-all">{errorMsg}</span>
           </div>
@@ -173,7 +173,7 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="e.g. My Provider VIP"
-            className="w-full min-h-[44px] md:min-h-[38px] rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input w-full min-h-[44px] md:min-h-[38px] text-xs"
           />
         </div>
 
@@ -187,7 +187,7 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             placeholder="https://example.com/api/v1/client/subscribe?token=..."
-            className="w-full min-h-[44px] md:min-h-[38px] rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input w-full min-h-[44px] md:min-h-[38px] text-xs font-mono"
           />
         </div>
 
@@ -201,7 +201,7 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
               value={userAgent}
               onChange={(e) => setUserAgent(e.target.value)}
               placeholder="clash.meta / sing-box"
-              className="w-full min-h-[44px] md:min-h-[38px] rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input w-full min-h-[44px] md:min-h-[38px] text-xs"
             />
           </div>
           <div>
@@ -211,7 +211,7 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
             <select
               value={refreshMode}
               onChange={(e) => setRefreshMode(e.target.value as RefreshMode)}
-              className="w-full min-h-[44px] md:min-h-[38px] rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input w-full min-h-[44px] md:min-h-[38px] text-xs"
             >
               <option value="manual">{t("subscriptions.refreshManual")}</option>
               <option value="startup">{t("subscriptions.refreshOnStartup")}</option>
@@ -230,12 +230,12 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
               min={MIN_PERIODIC_MINS}
               value={updateIntervalMins}
               onChange={(e) => setUpdateIntervalMins(Number(e.target.value))}
-              className="w-full min-h-[44px] md:min-h-[38px] rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+              className="sketch-input w-full min-h-[44px] md:min-h-[38px] text-xs"
             />
           </div>
         )}
 
-        <label className="flex items-center justify-between gap-3 rounded-xl bg-secondary/30 border border-border/60 px-3 py-2.5 cursor-pointer">
+        <label className="flex items-center justify-between gap-3 rounded-sketch-control border border-ink/30 bg-secondary/30 px-3 py-2.5 cursor-pointer">
           <span className="text-xs text-foreground">{t("subscriptions.useProxy")}</span>
           <input
             type="checkbox"

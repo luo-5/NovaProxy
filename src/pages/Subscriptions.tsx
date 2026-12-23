@@ -12,7 +12,7 @@ import {
   FileUp,
   Image as ImageIcon,
   Pencil,
-} from "lucide-react";
+} from "../components/icons/SketchIcons";
 import {
   getAppSettings,
   listNodes,
@@ -330,7 +330,7 @@ export const Subscriptions: React.FC = () => {
           disabled={updatingAll || subscriptions.length === 0}
           onClick={handleUpdateAll}
           aria-label={updatingAll ? t("subscriptions.updating") : t("subscriptions.updateAll")}
-          className="icon-hit-expand flex items-center justify-center w-8 h-8 rounded-lg bg-secondary text-secondary-foreground hover:bg-secondary/80 transition-colors disabled:opacity-50"
+          className="sketch-btn icon-hit-expand w-9 px-0"
         >
           <RefreshCw className={`w-4 h-4 text-primary ${updatingAll ? "animate-spin" : ""}`} />
         </button>
@@ -338,7 +338,7 @@ export const Subscriptions: React.FC = () => {
           type="button"
           onClick={() => setIsAddOpen(true)}
           aria-label={t("subscriptions.addSub")}
-          className="icon-hit-expand flex items-center justify-center gap-1 px-2.5 h-8 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-medium transition-colors shadow-sm"
+          className="sketch-btn sketch-btn-primary icon-hit-expand text-xs"
         >
           <Plus className="w-3.5 h-3.5" />
           <span>{t("common.add")}</span>
@@ -359,7 +359,7 @@ export const Subscriptions: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-16 md:bottom-6 right-4 md:right-6 z-50 px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium animate-in fade-in slide-in-from-bottom-2"
+          className="fixed bottom-16 md:bottom-6 left-4 right-4 sm:left-auto md:right-6 z-50 max-w-md sketch-card-flat px-4 py-2.5 text-xs font-medium break-words"
         >
           {toastMsg}
         </div>
@@ -368,13 +368,13 @@ export const Subscriptions: React.FC = () => {
       {loadError && (
         <div
           role="alert"
-          className="p-3 rounded-xl bg-destructive/10 border border-destructive/25 text-destructive text-xs flex items-center justify-between gap-3"
+          className="sketch-banner-danger p-3 text-xs items-center justify-between gap-3"
         >
           <span>{t("common.loadFailed", { err: loadError })}</span>
           <button
             type="button"
             onClick={() => void fetchSubs()}
-            className="px-2.5 py-1 rounded-lg bg-destructive/15 hover:bg-destructive/25 font-medium shrink-0"
+            className="sketch-btn sketch-btn-danger shrink-0"
           >
             {t("common.retry")}
           </button>
@@ -386,7 +386,7 @@ export const Subscriptions: React.FC = () => {
         <button
           type="button"
           onClick={handleImportClipboard}
-          className="min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 bg-card border border-border text-foreground text-xs font-medium rounded-xl hover:bg-secondary/60 active:scale-[0.99] transition-all shadow-sm"
+          className="sketch-btn min-h-[44px] text-xs"
         >
           <Clipboard className="w-4 h-4 text-primary shrink-0" />
           <span className="truncate">{t("subscriptions.importClipboard")}</span>
@@ -394,41 +394,45 @@ export const Subscriptions: React.FC = () => {
         <button
           type="button"
           onClick={handleScanMobileQr}
-          className="min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 bg-card border border-border text-foreground text-xs font-medium rounded-xl hover:bg-secondary/60 active:scale-[0.99] transition-all shadow-sm"
+          className="sketch-btn min-h-[44px] text-xs"
         >
-          <QrCode className="w-4 h-4 text-sky-500 shrink-0" />
+          <QrCode className="w-4 h-4 text-sketch-blue shrink-0" />
           <span className="truncate">{t("subscriptions.scanQrCamera")}</span>
         </button>
         <button
           type="button"
           onClick={handlePickMobileQrImage}
-          className="min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 bg-card border border-border text-foreground text-xs font-medium rounded-xl hover:bg-secondary/60 active:scale-[0.99] transition-all shadow-sm"
+          className="sketch-btn min-h-[44px] text-xs"
         >
-          <ImageIcon className="w-4 h-4 text-violet-500 shrink-0" />
+          <ImageIcon className="w-4 h-4 text-sketch-blue shrink-0" />
           <span className="truncate">{t("subscriptions.pickQrImage")}</span>
         </button>
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
-          className="min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 bg-card border border-border text-foreground text-xs font-medium rounded-xl hover:bg-secondary/60 active:scale-[0.99] transition-all shadow-sm"
+          className="sketch-btn min-h-[44px] text-xs"
         >
-          <FileUp className="w-4 h-4 text-amber-500 shrink-0" />
+          <FileUp className="w-4 h-4 text-sketch-amber shrink-0" />
           <span className="truncate">{t("subscriptions.importLocalFile")}</span>
         </button>
       </div>
 
       {/* Header */}
-      <div className="hidden md:flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold">{t("subscriptions.title")}</h2>
-          <p className="text-xs text-muted-foreground">{t("subscriptions.subtitle")}</p>
+      <div className="hidden md:flex flex-wrap items-end justify-between gap-4">
+        <div className="min-w-0">
+          <p className="sketch-section-kicker mb-1.5">FIG. 03 / FEED REGISTRY</p>
+          <h2 className="text-2xl">{t("subscriptions.title")}</h2>
+          <p className="text-xs text-muted-foreground font-mono mt-1">
+            {t("subscriptions.subtitle")}
+            <span className="ml-2 tabular-nums">{subscriptions.length}</span>
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-secondary text-secondary-foreground text-xs font-medium rounded-xl hover:bg-secondary/80 transition-colors"
+            className="sketch-btn text-xs"
           >
             <FileUp className="w-3.5 h-3.5" />
             <span>{t("subscriptions.importLocalFile")}</span>
@@ -436,7 +440,7 @@ export const Subscriptions: React.FC = () => {
 
           <button
             onClick={handleImportClipboard}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-secondary text-secondary-foreground text-xs font-medium rounded-xl hover:bg-secondary/80 transition-colors"
+            className="sketch-btn text-xs"
           >
             <Clipboard className="w-3.5 h-3.5" />
             <span>{t("subscriptions.importClipboard")}</span>
@@ -446,7 +450,7 @@ export const Subscriptions: React.FC = () => {
             <button
               type="button"
               onClick={handleScanScreenQr}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-secondary text-secondary-foreground text-xs font-medium rounded-xl hover:bg-secondary/80 transition-colors"
+              className="sketch-btn text-xs"
             >
               <QrCode className="w-3.5 h-3.5" />
               <span>{t("subscriptions.scanQr")}</span>
@@ -458,17 +462,17 @@ export const Subscriptions: React.FC = () => {
               <button
                 type="button"
                 onClick={handleScanMobileQr}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-secondary text-secondary-foreground text-xs font-medium rounded-xl hover:bg-secondary/80 transition-colors"
+                className="sketch-btn text-xs"
               >
-                <QrCode className="w-3.5 h-3.5 text-sky-500" />
+                <QrCode className="w-3.5 h-3.5 text-sketch-blue" />
                 <span>{t("subscriptions.scanQrCamera")}</span>
               </button>
               <button
                 type="button"
                 onClick={handlePickMobileQrImage}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-secondary text-secondary-foreground text-xs font-medium rounded-xl hover:bg-secondary/80 transition-colors"
+                className="sketch-btn text-xs"
               >
-                <ImageIcon className="w-3.5 h-3.5 text-violet-500" />
+                <ImageIcon className="w-3.5 h-3.5 text-sketch-blue" />
                 <span>{t("subscriptions.pickQrImage")}</span>
               </button>
             </>
@@ -477,7 +481,7 @@ export const Subscriptions: React.FC = () => {
           <button
             disabled={updatingAll || subscriptions.length === 0}
             onClick={handleUpdateAll}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-secondary text-secondary-foreground text-xs font-medium rounded-xl hover:bg-secondary/80 transition-colors disabled:opacity-50"
+            className="sketch-btn text-xs"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-primary ${updatingAll ? "animate-spin" : ""}`} />
             <span>{updatingAll ? t("subscriptions.updating") : t("subscriptions.updateAll")}</span>
@@ -485,7 +489,7 @@ export const Subscriptions: React.FC = () => {
 
           <button
             onClick={() => setIsAddOpen(true)}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-primary text-primary-foreground text-xs font-medium rounded-xl hover:bg-primary/90 transition-colors shadow-sm"
+            className="sketch-btn sketch-btn-primary text-xs"
           >
             <Plus className="w-4 h-4" />
             <span>{t("subscriptions.addSub")}</span>
@@ -499,10 +503,10 @@ export const Subscriptions: React.FC = () => {
           {t("common.loading")}
         </div>
       ) : subscriptions.length === 0 ? (
-        <div className="bg-card border border-border rounded-2xl p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
-          <Rss className="w-12 h-12 stroke-[1.5] mb-3 text-muted-foreground/60" />
+        <div className="sketch-card sketch-hatch-soft p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
+          <Rss className="w-12 h-12 stroke-[1.5] mb-3 text-muted-foreground" />
           <p className="text-sm font-medium">{t("subscriptions.noSubs")}</p>
-          <p className="text-xs text-muted-foreground/80 mt-1 max-w-sm">
+          <p className="text-xs text-muted-foreground mt-1 max-w-sm">
             {t("subscriptions.noSubsHint")}
           </p>
         </div>
@@ -525,25 +529,25 @@ export const Subscriptions: React.FC = () => {
             return (
               <div
                 key={sub.id}
-                className="bg-card border border-border rounded-2xl p-3.5 md:p-5 shadow-sm space-y-2.5 md:space-y-4 hover:border-primary/40 transition-all"
+                className="sketch-card p-3.5 md:p-5 space-y-2.5 md:space-y-4 hover:border-primary/40 transition-all"
               >
                 <div className="flex items-start justify-between gap-2.5 md:gap-3">
                   <div className="flex items-center gap-2.5 md:gap-3 min-w-0 flex-1">
-                    <div className="w-9 h-9 md:w-10 md:h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                    <div className="w-9 h-9 md:w-10 md:h-10 shrink-0 rounded-sketch-control border border-ink/30 bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] flex items-center justify-center">
                       <Rss className="w-4 h-4 md:w-5 md:h-5" />
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 min-w-0">
-                        <h4 className="font-semibold text-sm truncate" title={sub.name}>
+                        <h4 className="font-serif text-[15px] leading-tight truncate" title={sub.name}>
                           {sub.name}
                         </h4>
                         {isLocalFile && (
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/10 text-sky-400 border border-sky-500/20 font-medium shrink-0">
+                          <span className="sketch-pill text-[10px] font-medium shrink-0 bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] border-[color:var(--sketch-blue)]">
                             {t("subscriptions.localFileBadge")}
                           </span>
                         )}
                       </div>
-                      <p className="text-[11px] text-muted-foreground font-mono truncate md:max-w-[220px]">
+                      <p className="text-[11px] text-muted-foreground font-mono tabular-nums truncate" title={sub.url}>
                         {displayUrl}
                       </p>
                     </div>
@@ -559,40 +563,40 @@ export const Subscriptions: React.FC = () => {
                     className="min-h-[40px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-end shrink-0"
                   >
                     <span
-                      className={`w-10 h-5 rounded-full transition-colors relative flex items-center p-0.5 ${
-                        sub.enabled ? "bg-primary" : "bg-secondary"
-                      }`}
-                    >
-                      <span
-                        className={`w-4 h-4 rounded-full bg-white transition-transform ${
-                          sub.enabled ? "translate-x-5" : "translate-x-0"
-                        }`}
-                      />
-                    </span>
+                      aria-hidden="true"
+                      className="sketch-toggle"
+                      data-state={sub.enabled ? "checked" : "unchecked"}
+                    />
                   </button>
                 </div>
 
                 {/* Traffic Usage Progress Bar */}
                 {total > 0 && (
-                  <div className="space-y-1.5 bg-secondary/30 rounded-xl p-2.5 md:p-3 border border-border/40">
+                  <div className="sketch-card-flat space-y-1.5 p-2.5 md:p-3">
                     <div className="flex items-center justify-between gap-2 text-[11px]">
                       <span className="text-muted-foreground flex items-center gap-1.5 shrink-0">
                         <HardDrive className="w-3.5 h-3.5" />
                         <span>{t("subscriptions.trafficUsage")}</span>
                       </span>
-                      <span className="font-mono font-medium truncate">
+                      <span className="font-mono tabular-nums font-medium truncate">
                         {formatBytes(used)} / {formatBytes(total)} ({percent}%)
                       </span>
                     </div>
 
-                    <div className="w-full h-1.5 md:h-2 bg-secondary rounded-full overflow-hidden">
+                    <div
+                      className="w-full h-1.5 md:h-2 border border-ink/25 bg-secondary/70 overflow-hidden"
+                      role="progressbar"
+                      aria-valuenow={percent}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                    >
                       <div
-                        className={`h-full rounded-full transition-all duration-500 ${
+                        className={`h-full transition-all duration-500 ${
                           percent > 90
-                            ? "bg-rose-500"
+                            ? "bg-sketch-red"
                             : percent > 75
-                            ? "bg-amber-500"
-                            : "bg-emerald-500"
+                            ? "bg-sketch-amber"
+                            : "bg-sketch-green"
                         }`}
                         style={{ width: `${percent}%` }}
                       />
@@ -610,7 +614,7 @@ export const Subscriptions: React.FC = () => {
                       </strong>
                     </span>
                     {!isLocalFile && (
-                      <span className="px-1.5 py-0.5 rounded bg-secondary/60 text-[10px] text-muted-foreground">
+                      <span className="sketch-badge text-[10px] text-muted-foreground">
                         {(() => {
                           const mins = sub.update_interval_mins ?? 0;
                           if (mins === 0) return t("subscriptions.refreshManual");
@@ -624,7 +628,7 @@ export const Subscriptions: React.FC = () => {
                     )}
                     {expireDate && (
                       <span className="flex items-center gap-1">
-                        <Calendar className="w-3 h-3 text-muted-foreground/70" />
+                        <Calendar className="w-3 h-3 text-muted-foreground" />
                         <span>{expireDate}</span>
                       </span>
                     )}
@@ -643,7 +647,7 @@ export const Subscriptions: React.FC = () => {
                       }}
                       title={isLocalFile ? t("subscriptions.importLocalFile") : t("common.update")}
                       aria-label={isLocalFile ? t("subscriptions.importLocalFile") : t("common.update")}
-                      className="touch-target min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 flex items-center justify-center p-1.5 rounded-lg bg-secondary/60 hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
+                      className="sketch-btn touch-target min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 p-1.5 text-muted-foreground hover:text-foreground"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${isUpdating ? "animate-spin text-primary" : ""}`} />
                     </button>
@@ -657,7 +661,7 @@ export const Subscriptions: React.FC = () => {
                         }}
                         title={t("common.edit")}
                         aria-label={t("common.edit")}
-                        className="touch-target min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 flex items-center justify-center p-1.5 rounded-lg bg-secondary/60 hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                        className="sketch-btn touch-target min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 p-1.5 text-muted-foreground hover:text-foreground"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
@@ -668,7 +672,7 @@ export const Subscriptions: React.FC = () => {
                       onClick={() => setPendingDeleteId(sub.id)}
                       title={t("common.delete")}
                       aria-label={t("common.delete")}
-                      className="touch-target min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 flex items-center justify-center p-1.5 rounded-lg bg-destructive/10 hover:bg-destructive/20 text-destructive transition-colors"
+                      className="sketch-btn touch-target min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 p-1.5 text-destructive"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

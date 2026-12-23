@@ -73,6 +73,12 @@ pub struct AppSettings {
     pub failover_failure_threshold: u32,
     pub language: String,
     pub theme: String,
+    #[serde(default = "default_ui_theme")]
+    pub ui_theme: String,
+}
+
+fn default_ui_theme() -> String {
+    "architectural-sketch".to_string()
 }
 
 fn default_failover_failure_threshold() -> u32 {
@@ -101,7 +107,8 @@ impl Default for AppSettings {
             auto_failover_enabled: false,
             failover_failure_threshold: default_failover_failure_threshold(),
             language: "zh-CN".to_string(),
-            theme: "dark".to_string(),
+            theme: "light".to_string(),
+            ui_theme: default_ui_theme(),
         }
     }
 }
@@ -169,5 +176,6 @@ mod tests {
         let parsed: AppSettings = serde_json::from_str(legacy_json).expect("legacy AppSettings");
         assert!(!parsed.auto_failover_enabled);
         assert_eq!(parsed.failover_failure_threshold, 4);
+        assert_eq!(parsed.ui_theme, "architectural-sketch");
     }
 }

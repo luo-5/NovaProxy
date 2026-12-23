@@ -9,7 +9,7 @@ import {
   Database,
   Sliders,
   Check,
-} from "lucide-react";
+} from "../components/icons/SketchIcons";
 import {
   getRoutingSettings,
   saveRoutingSettings,
@@ -250,7 +250,7 @@ export const Rules: React.FC = () => {
             setActiveTab("routing");
             setIsAddOpen(true);
           }}
-          className="icon-hit-expand flex items-center gap-1 px-2.5 h-8 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:bg-primary/90 transition-colors shadow-sm"
+          className="icon-hit-expand sketch-btn sketch-btn-primary px-2.5 text-xs"
         >
           <Plus className="w-3.5 h-3.5" />
           <span>{t("rules.addRule")}</span>
@@ -262,7 +262,7 @@ export const Rules: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-16 md:bottom-6 right-4 md:right-6 z-50 px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium animate-in fade-in slide-in-from-bottom-2"
+          className="sketch-card fixed bottom-16 md:bottom-6 left-4 right-4 sm:left-auto md:right-6 z-50 max-w-md px-4 py-2.5 text-xs font-medium break-words"
         >
           {toastMsg}
         </div>
@@ -271,13 +271,13 @@ export const Rules: React.FC = () => {
       {loadError && (
         <div
           role="alert"
-          className="p-3 rounded-xl bg-destructive/10 border border-destructive/25 text-destructive text-xs flex items-center justify-between gap-3"
+          className="sketch-banner-danger p-3 text-xs items-center justify-between gap-3"
         >
           <span>{t("common.loadFailed", { err: loadError })}</span>
           <button
             type="button"
             onClick={() => void fetchAll()}
-            className="px-2.5 py-1 rounded-lg bg-destructive/15 hover:bg-destructive/25 font-medium shrink-0"
+            className="sketch-btn sketch-btn-danger px-2.5 py-1 text-xs shrink-0"
           >
             {t("common.retry")}
           </button>
@@ -285,42 +285,42 @@ export const Rules: React.FC = () => {
       )}
 
       {/* Header & Tabs */}
-      <div className="flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between gap-3 md:gap-4">
-        <div className="hidden md:block">
-          <h2 className="text-xl font-bold">{t("rules.title")}</h2>
-          <p className="text-xs text-muted-foreground">{t("rules.subtitle")}</p>
+      <div className="flex flex-col md:flex-row md:flex-wrap md:items-end md:justify-between gap-3 md:gap-4">
+        <div className="hidden md:block min-w-0">
+          <p className="sketch-section-kicker mb-1.5">FIG. 04 / FLOW CHART</p>
+          <h2 className="text-2xl">{t("rules.title")}</h2>
+          <p className="text-xs text-muted-foreground font-mono mt-1">
+            {t("rules.subtitle")}
+            <span className="ml-2 tabular-nums">{rules.length}</span>
+          </p>
         </div>
 
         <div
           role="tablist"
           aria-label={t("rules.title")}
-          className="grid grid-cols-2 w-full md:inline-flex md:w-auto items-center gap-1.5 p-1 bg-secondary/60 rounded-xl border border-border/50"
+          className="sketch-segment grid grid-cols-2 w-full md:inline-flex md:w-auto"
         >
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === "routing"}
             onClick={() => setActiveTab("routing")}
-            className={`min-h-[40px] md:min-h-0 px-3 py-1.5 text-xs font-medium rounded-lg transition-all text-center ${
-              activeTab === "routing"
-                ? "bg-primary text-primary-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground"
+            className={`sketch-segment-item min-w-0 min-h-[40px] md:min-h-0 px-2.5 md:px-3 py-1.5 text-xs ${
+              activeTab === "routing" ? "sketch-segment-active" : ""
             }`}
           >
-            {t("rules.tabRouting")}
+            <span className="truncate">{t("rules.tabRouting")}</span>
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === "dns"}
             onClick={() => setActiveTab("dns")}
-            className={`min-h-[40px] md:min-h-0 px-3 py-1.5 text-xs font-medium rounded-lg transition-all text-center ${
-              activeTab === "dns"
-                ? "bg-primary text-primary-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground"
+            className={`sketch-segment-item min-w-0 min-h-[40px] md:min-h-0 px-2.5 md:px-3 py-1.5 text-xs ${
+              activeTab === "dns" ? "sketch-segment-active" : ""
             }`}
           >
-            {t("rules.tabDnsFull")}
+            <span className="truncate">{t("rules.tabDnsFull")}</span>
           </button>
         </div>
       </div>
@@ -329,7 +329,7 @@ export const Rules: React.FC = () => {
         <div className="space-y-4 md:space-y-6">
           {/* Built-in Presets Card */}
           {routingSettings && (
-            <div className="bg-card border border-border rounded-2xl p-4 md:p-6 shadow-sm space-y-3 md:space-y-4">
+            <div className="sketch-card p-4 md:p-6 space-y-3 md:space-y-4">
               <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
                 <Sliders className="w-4 h-4 text-primary" />
                 <span>{t("rules.systemRules")}</span>
@@ -340,10 +340,10 @@ export const Rules: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleToggleBuiltin("private_direct")}
-                  className={`min-h-[48px] md:min-h-0 w-full text-left px-3.5 py-2.5 md:p-4 rounded-xl border cursor-pointer select-none transition-all flex items-center md:items-start justify-between gap-3 ${
+                  className={`sketch-card-flat min-h-[48px] md:min-h-0 w-full text-left px-3.5 py-2.5 md:p-4 cursor-pointer select-none transition-all flex items-center md:items-start justify-between gap-3 ${
                     routingSettings.private_direct
-                      ? "bg-primary/5 border-primary/40 ring-1 ring-primary/20"
-                      : "bg-secondary/30 border-border opacity-70"
+                      ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)]"
+                      : "bg-secondary/45 border-[color:var(--control-line)]"
                   }`}
                 >
                   <div className="min-w-0 space-y-0.5 md:space-y-1">
@@ -355,10 +355,10 @@ export const Rules: React.FC = () => {
                     </span>
                   </div>
                   <div
-                    className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 md:mt-0.5 ${
+                    className={`w-5 h-5 rounded-sketch-control border flex items-center justify-center shrink-0 md:mt-0.5 ${
                       routingSettings.private_direct
-                        ? "bg-primary text-primary-foreground"
-                        : "bg-secondary border border-border"
+                        ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)] text-[color:var(--accent-blue)]"
+                        : "bg-secondary border-[color:var(--control-line)] text-transparent"
                     }`}
                   >
                     {routingSettings.private_direct && <Check className="w-3.5 h-3.5" />}
@@ -369,10 +369,10 @@ export const Rules: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleToggleBuiltin("cn_direct")}
-                  className={`min-h-[48px] md:min-h-0 w-full text-left px-3.5 py-2.5 md:p-4 rounded-xl border cursor-pointer select-none transition-all flex items-center md:items-start justify-between gap-3 ${
+                  className={`sketch-card-flat min-h-[48px] md:min-h-0 w-full text-left px-3.5 py-2.5 md:p-4 cursor-pointer select-none transition-all flex items-center md:items-start justify-between gap-3 ${
                     routingSettings.cn_direct
-                      ? "bg-primary/5 border-primary/40 ring-1 ring-primary/20"
-                      : "bg-secondary/30 border-border opacity-70"
+                      ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)]"
+                      : "bg-secondary/45 border-[color:var(--control-line)]"
                   }`}
                 >
                   <div className="min-w-0 space-y-0.5 md:space-y-1">
@@ -384,10 +384,10 @@ export const Rules: React.FC = () => {
                     </span>
                   </div>
                   <div
-                    className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 md:mt-0.5 ${
+                    className={`w-5 h-5 rounded-sketch-control border flex items-center justify-center shrink-0 md:mt-0.5 ${
                       routingSettings.cn_direct
-                        ? "bg-primary text-primary-foreground"
-                        : "bg-secondary border border-border"
+                        ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)] text-[color:var(--accent-blue)]"
+                        : "bg-secondary border-[color:var(--control-line)] text-transparent"
                     }`}
                   >
                     {routingSettings.cn_direct && <Check className="w-3.5 h-3.5" />}
@@ -398,10 +398,10 @@ export const Rules: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleToggleBuiltin("ads_block")}
-                  className={`min-h-[48px] md:min-h-0 w-full text-left px-3.5 py-2.5 md:p-4 rounded-xl border cursor-pointer select-none transition-all flex items-center md:items-start justify-between gap-3 ${
+                  className={`sketch-card-flat min-h-[48px] md:min-h-0 w-full text-left px-3.5 py-2.5 md:p-4 cursor-pointer select-none transition-all flex items-center md:items-start justify-between gap-3 ${
                     routingSettings.ads_block
-                      ? "bg-primary/5 border-primary/40 ring-1 ring-primary/20"
-                      : "bg-secondary/30 border-border opacity-70"
+                      ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)]"
+                      : "bg-secondary/45 border-[color:var(--control-line)]"
                   }`}
                 >
                   <div className="min-w-0 space-y-0.5 md:space-y-1">
@@ -413,10 +413,10 @@ export const Rules: React.FC = () => {
                     </span>
                   </div>
                   <div
-                    className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 md:mt-0.5 ${
+                    className={`w-5 h-5 rounded-sketch-control border flex items-center justify-center shrink-0 md:mt-0.5 ${
                       routingSettings.ads_block
-                        ? "bg-primary text-primary-foreground"
-                        : "bg-secondary border border-border"
+                        ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)] text-[color:var(--accent-blue)]"
+                        : "bg-secondary border-[color:var(--control-line)] text-transparent"
                     }`}
                   >
                     {routingSettings.ads_block && <Check className="w-3.5 h-3.5" />}
@@ -444,12 +444,12 @@ export const Rules: React.FC = () => {
                         }
                       }}
                       placeholder="https://example.com/hy2-panel/rulesets"
-                      className="flex-1 min-w-0 rounded-xl bg-secondary/50 border border-border px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                      className="sketch-input flex-1 min-w-0 px-3 py-2 text-xs font-mono"
                     />
                     <button
                       type="button"
                       onClick={handleSaveRulesetMirror}
-                      className="px-3.5 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-medium hover:bg-primary/90 transition-colors shrink-0"
+                      className="sketch-btn sketch-btn-primary px-3.5 py-2 text-xs shrink-0"
                     >
                       {t("rules.saveMirror")}
                     </button>
@@ -460,7 +460,7 @@ export const Rules: React.FC = () => {
           )}
 
           {/* Custom Rules List */}
-          <div className="bg-card border border-border rounded-2xl p-4 md:p-6 shadow-sm space-y-3 md:space-y-4">
+          <div className="sketch-card p-4 md:p-6 space-y-3 md:space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h3 className="font-semibold text-sm">{t("rules.customRules")}</h3>
@@ -470,7 +470,7 @@ export const Rules: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsAddOpen(true)}
-                className="hidden md:flex items-center gap-1.5 px-3 py-1.5 bg-primary text-primary-foreground text-xs font-medium rounded-xl hover:bg-primary/90 transition-colors shadow-sm"
+                className="sketch-btn sketch-btn-primary hidden md:flex px-3 py-1.5 text-xs"
               >
                 <Plus className="w-4 h-4" />
                 <span>{t("rules.addRule")}</span>
@@ -478,7 +478,7 @@ export const Rules: React.FC = () => {
             </div>
 
             {rules.length === 0 ? (
-              <div className="p-8 text-center text-xs text-muted-foreground border border-dashed border-border rounded-xl">
+              <div className="sketch-hatch-soft border border-dashed border-ink/40 rounded-sketch p-8 text-center text-xs text-muted-foreground">
                 {t("rules.noCustomRules")}
               </div>
             ) : (
@@ -487,10 +487,10 @@ export const Rules: React.FC = () => {
                   const actionType = rule.action.type;
                   const actionStyle =
                     actionType === "proxy"
-                      ? "bg-primary/10 text-primary border-primary/20"
+                      ? "sketch-badge sketch-badge-blue"
                       : actionType === "direct"
-                      ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
-                      : "bg-rose-500/10 text-rose-400 border-rose-500/20";
+                      ? "sketch-badge sketch-badge-green"
+                      : "sketch-badge sketch-badge-red";
 
                   const isDragging = draggingId === rule.id;
                   const isDragOver = dragOverId === rule.id && draggingId !== rule.id;
@@ -522,12 +522,12 @@ export const Rules: React.FC = () => {
                         setDraggingId(null);
                         setDragOverId(null);
                       }}
-                      className={`p-3 bg-secondary/30 border rounded-xl flex flex-col md:flex-row md:items-center md:justify-between gap-2 md:gap-4 text-xs group transition-all ${
+                      className={`sketch-card-flat p-3 flex flex-col md:flex-row md:items-center md:justify-between gap-2 md:gap-4 text-xs group transition-all ${
                         isDragging
                           ? "opacity-50 border-primary/50"
                           : isDragOver
-                          ? "border-primary ring-2 ring-primary/30 bg-primary/5"
-                          : "border-border/60 hover:border-primary/40"
+                          ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)]"
+                          : "hover:border-primary"
                       }`}
                     >
                       <div className="flex items-center gap-2 md:gap-3 min-w-0">
@@ -558,7 +558,7 @@ export const Rules: React.FC = () => {
                         </div>
 
                         {/* Rule Type */}
-                        <span className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-secondary text-foreground shrink-0 border border-border">
+                        <span className="sketch-badge font-mono text-[11px] shrink-0">
                           {rule.rule_type}
                         </span>
 
@@ -570,7 +570,7 @@ export const Rules: React.FC = () => {
 
                       <div className="flex items-center justify-between md:justify-end gap-2 md:gap-3 shrink-0">
                         {/* Action Badge */}
-                        <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border capitalize ${actionStyle}`}>
+                        <span className={`sketch-badge text-[11px] capitalize ${actionStyle}`}>
                           {actionType}
                         </span>
 
@@ -581,7 +581,7 @@ export const Rules: React.FC = () => {
                             disabled={idx === 0}
                             onClick={() => handleMoveRule(idx, "up")}
                             aria-label={t("rules.moveUp")}
-                            className="md:hidden touch-target min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/60 disabled:opacity-30"
+                            className="md:hidden touch-target min-w-[40px] min-h-[40px] flex items-center justify-center rounded-sketch-control text-muted-foreground hover:text-foreground hover:bg-secondary/60 disabled:opacity-30"
                           >
                             <ArrowUp className="w-3.5 h-3.5" />
                           </button>
@@ -590,7 +590,7 @@ export const Rules: React.FC = () => {
                             disabled={idx === rules.length - 1}
                             onClick={() => handleMoveRule(idx, "down")}
                             aria-label={t("rules.moveDown")}
-                            className="md:hidden touch-target min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/60 disabled:opacity-30"
+                            className="md:hidden touch-target min-w-[40px] min-h-[40px] flex items-center justify-center rounded-sketch-control text-muted-foreground hover:text-foreground hover:bg-secondary/60 disabled:opacity-30"
                           >
                             <ArrowDown className="w-3.5 h-3.5" />
                           </button>
@@ -600,7 +600,7 @@ export const Rules: React.FC = () => {
                             type="button"
                             onClick={() => setPendingDeleteRuleId(rule.id)}
                             aria-label={t("common.delete")}
-                            className="touch-target min-w-[44px] min-h-[44px] md:min-w-0 md:min-h-0 flex items-center justify-center md:p-1 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
+                            className="touch-target min-w-[44px] min-h-[44px] md:min-w-0 md:min-h-0 flex items-center justify-center md:p-1 rounded-sketch-control text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -616,14 +616,14 @@ export const Rules: React.FC = () => {
       ) : (
         /* DNS & Anti-Leak Tab */
         dnsSettings && (
-          <div className="bg-card border border-border rounded-2xl p-4 md:p-6 shadow-sm space-y-4 md:space-y-6">
+          <div className="sketch-card p-4 md:p-6 space-y-4 md:space-y-6">
             <h3 className="font-semibold text-sm flex items-center gap-2">
               <Database className="w-4 h-4 text-primary" />
               <span>{t("rules.dnsTitle")}</span>
             </h3>
 
             {/* Auto Adapt DNS by Node Region Switch */}
-            <div className="p-3.5 md:p-4 min-h-[48px] rounded-xl bg-secondary/30 border border-border flex items-center justify-between gap-3">
+            <div className="sketch-card-flat p-3.5 md:p-4 min-h-[48px] flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <span className="text-xs font-semibold block">
                   {t("rules.autoAdaptNodeDns")}
@@ -645,16 +645,10 @@ export const Rules: React.FC = () => {
                 className="min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-end shrink-0"
               >
                 <span
-                  className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 ${
-                    dnsSettings.auto_adapt_node_dns ? "bg-primary" : "bg-secondary"
-                  }`}
-                >
-                  <span
-                    className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                      dnsSettings.auto_adapt_node_dns ? "translate-x-5" : "translate-x-0"
-                    }`}
-                  />
-                </span>
+                  aria-hidden="true"
+                  className="sketch-toggle"
+                  data-state={dnsSettings.auto_adapt_node_dns ? "checked" : "unchecked"}
+                />
               </button>
             </div>
 
@@ -668,7 +662,7 @@ export const Rules: React.FC = () => {
                   onChange={(e) =>
                     handleSaveDns({ strategy: e.target.value as DnsStrategy })
                   }
-                  className="w-full min-h-[44px] md:min-h-0 px-3 py-2 rounded-xl bg-secondary/50 border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="sketch-input w-full min-h-[44px] md:min-h-0 px-3 pr-7 py-2 text-xs whitespace-nowrap"
                 >
                   <option value="prefer_ipv4">Prefer IPv4 (Recommended)</option>
                   <option value="ipv4_only">IPv4 Only</option>
@@ -692,7 +686,7 @@ export const Rules: React.FC = () => {
                     }
                   }}
                   placeholder="223.5.5.5, 119.29.29.29"
-                  className="w-full min-h-[44px] md:min-h-0 px-3 py-2 rounded-xl bg-secondary/50 border border-border text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="sketch-input w-full min-h-[44px] md:min-h-0 px-3 py-2 text-xs font-mono"
                 />
               </div>
 
@@ -711,7 +705,7 @@ export const Rules: React.FC = () => {
                     }
                   }}
                   placeholder="https://1.1.1.1/dns-query, https://dns.google/dns-query"
-                  className="w-full min-h-[44px] md:min-h-0 px-3 py-2 rounded-xl bg-secondary/50 border border-border text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="sketch-input w-full min-h-[44px] md:min-h-0 px-3 py-2 text-xs font-mono"
                 />
                 {dnsSettings.auto_adapt_node_dns ? (
                   <p className="mt-1.5 text-[11px] text-muted-foreground">
@@ -732,7 +726,7 @@ export const Rules: React.FC = () => {
                           ],
                         })
                       }
-                      className="px-2.5 py-1 rounded-lg text-[11px] bg-secondary/60 border border-border hover:bg-secondary transition-colors"
+                      className="sketch-btn px-2.5 py-1 text-[11px]"
                     >
                       {t("rules.remoteDnsPresetCn")}
                     </button>
@@ -746,7 +740,7 @@ export const Rules: React.FC = () => {
                           ],
                         })
                       }
-                      className="px-2.5 py-1 rounded-lg text-[11px] bg-secondary/60 border border-border hover:bg-secondary transition-colors"
+                      className="sketch-btn px-2.5 py-1 text-[11px]"
                     >
                       {t("rules.remoteDnsPresetGlobal")}
                     </button>
@@ -756,7 +750,7 @@ export const Rules: React.FC = () => {
             </div>
 
             {/* Fake-IP Switch */}
-            <div className="p-3.5 md:p-4 min-h-[48px] rounded-xl bg-secondary/30 border border-border flex items-center justify-between gap-3">
+            <div className="sketch-card-flat p-3.5 md:p-4 min-h-[48px] flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <span className="text-xs font-semibold block">{t("rules.fakeIp")}</span>
                 <span className="text-[11px] text-muted-foreground">
@@ -765,21 +759,17 @@ export const Rules: React.FC = () => {
               </div>
               <button
                 type="button"
+                role="switch"
+                aria-checked={dnsSettings.fake_ip}
                 onClick={() => handleSaveDns({ fake_ip: !dnsSettings.fake_ip })}
                 aria-label={t("rules.fakeIp")}
                 className="min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-end shrink-0"
               >
                 <span
-                  className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 ${
-                    dnsSettings.fake_ip ? "bg-primary" : "bg-secondary"
-                  }`}
-                >
-                  <span
-                    className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                      dnsSettings.fake_ip ? "translate-x-5" : "translate-x-0"
-                    }`}
-                  />
-                </span>
+                  aria-hidden="true"
+                  className="sketch-toggle"
+                  data-state={dnsSettings.fake_ip ? "checked" : "unchecked"}
+                />
               </button>
             </div>
 
@@ -788,7 +778,7 @@ export const Rules: React.FC = () => {
               const ipv4OnlyActive =
                 dnsSettings.disable_ipv6 || dnsSettings.strategy === "ipv4_only";
               return (
-                <div className="p-3.5 md:p-4 min-h-[48px] rounded-xl bg-secondary/30 border border-border flex items-center justify-between gap-3">
+                <div className="sketch-card-flat p-3.5 md:p-4 min-h-[48px] flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <span className="text-xs font-semibold block">
                       {t("rules.ipv4OnlyEgress")}
@@ -799,6 +789,8 @@ export const Rules: React.FC = () => {
                   </div>
                   <button
                     type="button"
+                    role="switch"
+                    aria-checked={ipv4OnlyActive}
                     onClick={() => {
                       const next = !ipv4OnlyActive;
                       void handleSaveDns({
@@ -810,16 +802,10 @@ export const Rules: React.FC = () => {
                     className="min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-end shrink-0"
                   >
                     <span
-                      className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 ${
-                        ipv4OnlyActive ? "bg-primary" : "bg-secondary"
-                      }`}
-                    >
-                      <span
-                        className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                          ipv4OnlyActive ? "translate-x-5" : "translate-x-0"
-                        }`}
-                      />
-                    </span>
+                      aria-hidden="true"
+                      className="sketch-toggle"
+                      data-state={ipv4OnlyActive ? "checked" : "unchecked"}
+                    />
                   </button>
                 </div>
               );

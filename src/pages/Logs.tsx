@@ -23,7 +23,7 @@ import {
   Eye,
   ChevronDown,
   ChevronUp,
-} from "lucide-react";
+} from "../components/icons/SketchIcons";
 import {
   coreClearLogs,
   coreLogs,
@@ -145,7 +145,7 @@ export const Logs: React.FC = () => {
   const isPageVisibleRef = useRef<boolean>(isPageVisible);
   isPageVisibleRef.current = isPageVisible;
 
-  const logBottomRef = useRef<HTMLDivElement | null>(null);
+  const logContainerRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const pendingLogsRef = useRef<CoreLogEntry[]>([]);
   const seenSeqRef = useRef<Set<number>>(new Set());
@@ -376,8 +376,8 @@ export const Logs: React.FC = () => {
   }, [viewMode, selectedLogFile]);
 
   useEffect(() => {
-    if (autoScroll && viewMode === "live" && isPageVisible) {
-      logBottomRef.current?.scrollIntoView({ behavior: "auto" });
+    if (autoScroll && viewMode === "live" && isPageVisible && logContainerRef.current) {
+      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
     }
   }, [logs, autoScroll, viewMode, isPageVisible]);
 
@@ -593,25 +593,25 @@ export const Logs: React.FC = () => {
   const levelBadgeClass = (level: string) => {
     switch (level) {
       case "error":
-        return "text-red-400 bg-red-500/10 border-red-500/30";
+        return "sketch-badge sketch-badge-red text-[10px] uppercase font-mono tabular-nums shrink-0";
       case "warn":
-        return "text-amber-400 bg-amber-500/10 border-amber-500/30";
+        return "sketch-badge sketch-badge-amber text-[10px] uppercase font-mono tabular-nums shrink-0";
       case "debug":
       case "trace":
-        return "text-purple-400 bg-purple-500/10 border-purple-500/30";
+        return "sketch-badge text-[10px] uppercase font-mono tabular-nums shrink-0";
       default:
-        return "text-emerald-400 bg-emerald-500/10 border-emerald-500/30";
+        return "sketch-badge sketch-badge-blue text-[10px] uppercase font-mono tabular-nums shrink-0";
     }
   };
 
   const insightSeverityClass = (sev: string) => {
     switch (sev) {
       case "critical":
-        return "border-red-500/30 bg-red-500/10 text-red-400";
+        return "border-[color:var(--sketch-red)] bg-[color:var(--sketch-red-soft)] text-[color:var(--sketch-red-ink)]";
       case "warn":
-        return "border-amber-500/30 bg-amber-500/10 text-amber-400";
+        return "border-[color:var(--sketch-amber)] bg-[color:var(--sketch-amber-soft)] text-[color:var(--sketch-amber-ink)]";
       default:
-        return "border-sky-500/30 bg-sky-500/10 text-sky-400";
+        return "border-[color:var(--sketch-blue)] bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)]";
     }
   };
 
@@ -632,7 +632,7 @@ export const Logs: React.FC = () => {
         <button
           type="button"
           onClick={() => void refreshDiagnostics()}
-          className="flex items-center gap-1.5 px-2.5 min-h-[36px] md:min-h-0 py-1 rounded-xl bg-secondary hover:bg-secondary/80 text-xs text-muted-foreground hover:text-foreground transition-colors"
+          className="sketch-btn px-2.5 min-h-[36px] md:min-h-0 py-1 text-xs text-muted-foreground hover:text-foreground"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loadingDiagnostics ? "animate-spin" : ""}`} />
           <span>{t("common.refresh")}</span>
@@ -641,46 +641,46 @@ export const Logs: React.FC = () => {
 
       {/* Metrics Strip */}
       <div className="grid grid-cols-2 md:grid-cols-6 gap-2.5 text-xs">
-        <div className="p-3 rounded-xl bg-secondary/40 border border-border/50">
+        <div className="p-3 sketch-card-flat">
           <span className="text-[11px] text-muted-foreground block">{t("logs.avgStartMs")}</span>
-          <span className="text-sm font-bold font-mono text-foreground">
+          <span className="text-sm font-bold font-mono tabular-nums text-foreground">
             {telemetry?.avg_core_start_ms ?? 0} ms
           </span>
         </div>
-        <div className="p-3 rounded-xl bg-secondary/40 border border-border/50">
+        <div className="p-3 sketch-card-flat">
           <span className="text-[11px] text-muted-foreground block">{t("logs.crashCount")}</span>
           <span
-            className={`text-sm font-bold font-mono ${
+            className={`text-sm font-bold font-mono tabular-nums ${
               (telemetry?.crash_count ?? 0) > 0 ? "text-destructive" : "text-foreground"
             }`}
           >
             {telemetry?.crash_count ?? 0}
           </span>
         </div>
-        <div className="p-3 rounded-xl bg-secondary/40 border border-border/50">
+        <div className="p-3 sketch-card-flat">
           <span className="text-[11px] text-muted-foreground block">{t("logs.failoverCount")}</span>
-          <span className="text-sm font-bold font-mono text-foreground">
+          <span className="text-sm font-bold font-mono tabular-nums text-foreground">
             {telemetry?.failover_count ?? 0}
           </span>
         </div>
-        <div className="p-3 rounded-xl bg-secondary/40 border border-border/50">
+        <div className="p-3 sketch-card-flat">
           <span className="text-[11px] text-muted-foreground block">{t("logs.netChanges")}</span>
-          <span className="text-sm font-bold font-mono text-foreground">
+          <span className="text-sm font-bold font-mono tabular-nums text-foreground">
             {telemetry?.network_change_count ?? 0}
           </span>
         </div>
-        <div className="p-3 rounded-xl bg-secondary/40 border border-border/50">
+        <div className="p-3 sketch-card-flat">
           <span className="text-[11px] text-muted-foreground block">{t("logs.subRefreshStats")}</span>
-          <span className="text-sm font-bold font-mono text-foreground">
+          <span className="text-sm font-bold font-mono tabular-nums text-foreground">
             {telemetry?.subscription_refresh_count ?? 0} /{" "}
-            <span className={(telemetry?.subscription_fail_count ?? 0) > 0 ? "text-amber-500 dark:text-amber-400" : ""}>
+            <span className={(telemetry?.subscription_fail_count ?? 0) > 0 ? "text-[color:var(--sketch-amber-ink)]" : ""}>
               {telemetry?.subscription_fail_count ?? 0} err
             </span>
           </span>
         </div>
-        <div className="p-3 rounded-xl bg-secondary/40 border border-border/50">
+        <div className="p-3 sketch-card-flat">
           <span className="text-[11px] text-muted-foreground block">{t("logs.logStorage")}</span>
-          <span className="text-sm font-bold font-mono text-foreground">
+          <span className="text-sm font-bold font-mono tabular-nums text-foreground">
             {formatBytes(telemetry?.total_log_bytes ?? 0)}
           </span>
         </div>
@@ -692,7 +692,7 @@ export const Logs: React.FC = () => {
           {telemetry.insights.map((ins) => (
             <div
               key={ins.code}
-              className={`p-3 rounded-xl border text-xs flex flex-col gap-1 ${insightSeverityClass(ins.severity)}`}
+              className={`p-3 rounded-sketch border text-xs flex flex-col gap-1 ${insightSeverityClass(ins.severity)}`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 font-semibold">
@@ -712,7 +712,7 @@ export const Logs: React.FC = () => {
           ))}
         </div>
       ) : (
-        <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-500/5 border border-emerald-500/20 text-xs text-emerald-600 dark:text-emerald-400">
+        <div className="flex items-center gap-2 px-3 py-2 rounded-sketch-control border bg-[color:var(--sketch-green-soft)] border-[color:var(--sketch-green)] text-xs text-[color:var(--sketch-green-ink)]">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{t("logs.noInsights")}</span>
         </div>
@@ -728,14 +728,14 @@ export const Logs: React.FC = () => {
             {telemetry.latency_by_protocol.map((p) => (
               <div
                 key={p.protocol}
-                className="px-2.5 py-1.5 rounded-xl bg-secondary/40 border border-border/50 text-[11px] font-mono flex items-center gap-2"
+                className="sketch-pill px-2.5 py-1.5 text-[11px] font-mono flex items-center gap-2"
               >
                 <span className="font-semibold uppercase text-foreground">{p.protocol}</span>
-                <span className="text-emerald-600 dark:text-emerald-400">
+                <span className="text-[color:var(--sketch-green-ink)]">
                   {p.successes} {t("logs.protoSuccess")}
                 </span>
                 {p.timeouts > 0 && (
-                  <span className="text-amber-600 dark:text-amber-400">
+                  <span className="text-[color:var(--sketch-amber-ink)]">
                     {p.timeouts} {t("logs.protoTimeouts")}
                   </span>
                 )}
@@ -760,7 +760,7 @@ export const Logs: React.FC = () => {
               setCoreManuallySelected(true);
               setConfigEdited(false);
             }}
-            className="bg-secondary/70 text-foreground text-xs rounded-xl px-2.5 py-1.5 min-h-[38px] md:min-h-0 border border-border focus:outline-none"
+            className="sketch-input !w-auto text-xs px-2.5 pr-7 py-1.5 min-h-[38px] md:min-h-0 whitespace-nowrap shrink-0 min-w-[110px]"
           >
             <option value="sing-box">sing-box</option>
             <option value="mihomo">mihomo</option>
@@ -791,14 +791,14 @@ export const Logs: React.FC = () => {
                 setMixedPortInput(String(mixedPort));
               }
             }}
-            className="w-20 bg-secondary/70 text-foreground text-xs font-mono rounded-xl px-2 py-1.5 min-h-[38px] md:min-h-0 border border-border focus:outline-none"
+            className="sketch-input w-20 text-xs font-mono px-2 py-1.5 min-h-[38px] md:min-h-0"
           />
         </label>
 
         <button
           type="button"
           onClick={() => setShowConfigEditor(!showConfigEditor)}
-          className="flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] md:min-h-0 rounded-xl text-xs bg-secondary hover:bg-secondary/80 text-foreground transition-colors"
+          className="sketch-btn text-xs min-h-[38px] md:min-h-0"
         >
           <Code2 className="w-3.5 h-3.5" />
           <span>{showConfigEditor ? "Hide Config" : "Edit Config"}</span>
@@ -813,7 +813,7 @@ export const Logs: React.FC = () => {
               setLogLevel(nextLevel);
               void handlePersistLogSettings({ log_level: nextLevel });
             }}
-            className="bg-secondary/70 text-foreground text-xs rounded-xl px-2.5 py-1.5 min-h-[38px] md:min-h-0 border border-border focus:outline-none"
+            className="sketch-input w-auto text-xs px-2.5 pr-7 py-1.5 min-h-[38px] md:min-h-0 whitespace-nowrap min-w-[84px]"
           >
             <option value="trace">trace</option>
             <option value="debug">debug</option>
@@ -823,7 +823,7 @@ export const Logs: React.FC = () => {
           </select>
         </label>
 
-        <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none px-2.5 py-1.5 min-h-[38px] md:min-h-0 md:py-1 rounded-xl bg-secondary/40 border border-border/50">
+        <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none px-2.5 py-1.5 min-h-[38px] md:min-h-0 md:py-1 rounded-sketch-control bg-secondary/40 border border-border/50">
           <input
             type="checkbox"
             checked={verboseDiagnostics}
@@ -832,7 +832,7 @@ export const Logs: React.FC = () => {
               setVerboseDiagnostics(checked);
               void handlePersistLogSettings({ verbose_diagnostics: checked });
             }}
-            className="rounded border-border text-primary focus:ring-0"
+            className="rounded-[1px] border-border text-primary accent-primary focus:ring-0"
           />
           <span>{t("logs.verboseDiagnostics")}</span>
         </label>
@@ -840,7 +840,7 @@ export const Logs: React.FC = () => {
         <button
           type="button"
           onClick={handleToggleEffectiveConfig}
-          className="flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] md:min-h-0 rounded-xl text-xs bg-secondary hover:bg-secondary/80 text-foreground transition-colors"
+          className="sketch-btn text-xs min-h-[38px] md:min-h-0"
         >
           <Eye className="w-3.5 h-3.5" />
           <span>{t("logs.effectiveConfigBtn")}</span>
@@ -857,7 +857,7 @@ export const Logs: React.FC = () => {
           type="button"
           disabled={busy || isRunning}
           onClick={handleStart}
-          className="flex items-center gap-1.5 px-3 py-1.5 min-h-[40px] md:min-h-0 rounded-xl text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white transition-colors"
+          className="sketch-btn sketch-btn-success text-xs min-h-[40px] md:min-h-0 disabled:opacity-40"
         >
           <Play className="w-3.5 h-3.5" />
           <span>Start</span>
@@ -867,7 +867,7 @@ export const Logs: React.FC = () => {
           type="button"
           disabled={busy || !isRunning}
           onClick={handleStop}
-          className="flex items-center gap-1.5 px-3 py-1.5 min-h-[40px] md:min-h-0 rounded-xl text-xs font-medium bg-red-600 hover:bg-red-500 disabled:opacity-40 text-white transition-colors"
+          className="sketch-btn sketch-btn-danger text-xs min-h-[40px] md:min-h-0 disabled:opacity-40"
         >
           <Square className="w-3.5 h-3.5" />
           <span>Stop</span>
@@ -877,7 +877,7 @@ export const Logs: React.FC = () => {
           type="button"
           disabled={busy}
           onClick={handleRestart}
-          className="flex items-center gap-1.5 px-3 py-1.5 min-h-[40px] md:min-h-0 rounded-xl text-xs font-medium bg-primary hover:bg-primary/90 disabled:opacity-40 text-primary-foreground transition-colors"
+          className="sketch-btn sketch-btn-primary text-xs min-h-[40px] md:min-h-0 disabled:opacity-40"
         >
           <RotateCcw className="w-3.5 h-3.5" />
           <span>Restart</span>
@@ -886,7 +886,7 @@ export const Logs: React.FC = () => {
         <button
           type="button"
           onClick={handleClearLogs}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 min-h-[40px] md:min-h-0 rounded-xl text-xs font-medium bg-secondary hover:bg-secondary/80 text-muted-foreground hover:text-foreground transition-colors"
+          className="sketch-btn text-xs min-h-[40px] md:min-h-0 text-muted-foreground hover:text-foreground"
         >
           <Trash2 className="w-3.5 h-3.5" />
           <span>Clear</span>
@@ -913,7 +913,7 @@ export const Logs: React.FC = () => {
           onClick={handleExportBundle}
           aria-label={t("logs.exportBundle")}
           title={t("logs.exportBundle")}
-          className="icon-hit-expand inline-flex items-center gap-1 px-2.5 h-8 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:bg-primary/90 disabled:opacity-50 transition-colors shadow-sm"
+          className="icon-hit-expand sketch-btn sketch-btn-primary h-8 min-h-0 px-2.5 text-xs disabled:opacity-50"
         >
           <Download className={`w-3.5 h-3.5 shrink-0 ${exportingBundle ? "animate-bounce" : ""}`} />
           <span>.zip</span>
@@ -923,7 +923,7 @@ export const Logs: React.FC = () => {
           onClick={handleClearLogs}
           aria-label={t("logs.clear")}
           title={t("logs.clear")}
-          className="icon-hit-expand inline-flex items-center justify-center w-8 h-8 rounded-lg bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+          className="icon-hit-expand sketch-btn w-8 h-8 min-h-0 p-0 text-muted-foreground hover:text-foreground"
         >
           <Trash2 className="w-4 h-4" />
         </button>
@@ -933,45 +933,46 @@ export const Logs: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 md:bottom-6 right-4 md:right-6 z-50 max-w-md px-4 py-2.5 rounded-xl bg-card border border-border text-foreground shadow-2xl text-xs font-medium break-all"
+          className="fixed bottom-20 md:bottom-6 left-4 right-4 sm:left-auto md:right-6 z-50 max-w-md px-4 py-2.5 sketch-card-flat text-foreground text-xs font-medium break-all"
         >
           {toastMsg}
         </div>
       )}
 
       {/* Header (Desktop) */}
-      <div className="hidden md:flex flex-wrap items-center justify-between gap-4">
-        <div>
+      <div className="hidden md:flex flex-wrap items-end justify-between gap-4">
+        <div className="min-w-0">
+          <p className="sketch-section-kicker mb-1.5">FIG. 06 / FIELD NOTES</p>
           <div className="flex items-center gap-2">
-            <h2 className="text-xl font-bold">{t("logs.title")}</h2>
+            <h2 className="text-2xl">{t("logs.title")}</h2>
             {platformInfo?.is_debug_build && (
-              <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-400 text-[10px] font-bold uppercase tracking-wider">
+              <span className="sketch-badge sketch-badge-amber text-[10px] font-bold uppercase tracking-wider">
                 DEBUG
               </span>
             )}
           </div>
-          <p className="text-xs text-muted-foreground">{t("logs.subtitle")}</p>
+          <p className="text-xs text-muted-foreground font-mono mt-1">{t("logs.subtitle")}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <span
-            className={`px-2.5 py-1 rounded-full text-xs font-semibold uppercase tracking-wide ${
+            className={`sketch-badge text-xs font-semibold uppercase tracking-wide ${
               isRunning
-                ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
+                ? "sketch-badge-green"
                 : lifecycleState === "crashed"
-                ? "bg-red-500/20 text-red-400 border border-red-500/30"
-                : "bg-secondary text-muted-foreground"
+                ? "sketch-badge-red"
+                : ""
             }`}
           >
             {lifecycleState}
           </span>
           {status?.pid && (
-            <span className="text-xs font-mono px-2 py-1 rounded-xl bg-secondary text-foreground">
+            <span className="sketch-badge text-xs font-mono">
               PID: {status.pid}
             </span>
           )}
           {status?.actual_mixed_port && (
-            <span className="text-xs font-mono px-2 py-1 rounded-xl bg-primary/15 text-primary">
+            <span className="sketch-badge sketch-badge-blue text-xs font-mono">
               Port: {status.actual_mixed_port}
               {status.port_reassigned ? " (auto-switched)" : ""}
             </span>
@@ -980,7 +981,7 @@ export const Logs: React.FC = () => {
             <button
               type="button"
               onClick={handleOpenLogDirectory}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-secondary hover:bg-secondary/80 text-foreground transition-colors"
+              className="sketch-btn text-xs"
             >
               <FolderOpen className="w-3.5 h-3.5" />
               <span>{t("logs.openLogFolder")}</span>
@@ -990,7 +991,7 @@ export const Logs: React.FC = () => {
             type="button"
             disabled={exportingBundle}
             onClick={handleExportBundle}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50 transition-colors shadow-sm"
+            className="sketch-btn sketch-btn-primary text-xs disabled:opacity-50"
           >
             <Download className={`w-3.5 h-3.5 ${exportingBundle ? "animate-bounce" : ""}`} />
             <span>{t("logs.exportBundle")}</span>
@@ -999,18 +1000,18 @@ export const Logs: React.FC = () => {
       </div>
 
       {platformInfo?.is_debug_build && (
-        <div className="px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-amber-300 text-xs flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+        <div className="sketch-banner-warn px-4 py-2.5 text-xs flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>{t("logs.debugBuildBanner")}</span>
         </div>
       )}
 
       {/* Telemetry & Optimization Insights Panel (Desktop expanded, Mobile collapsible) */}
-      <div className="hidden md:block bg-card border border-border rounded-2xl p-5 shadow-sm">
+      <div className="hidden md:block sketch-card p-5">
         {telemetryBody}
       </div>
 
-      <details className="md:hidden group bg-card border border-border rounded-2xl shadow-sm overflow-hidden">
+      <details className="md:hidden group sketch-card">
         <summary className="list-none cursor-pointer min-h-[44px] px-3.5 py-2.5 flex items-center justify-between gap-2 select-none">
           <div className="flex items-center gap-2 min-w-0">
             <Activity className="w-4 h-4 text-primary shrink-0" />
@@ -1021,14 +1022,12 @@ export const Logs: React.FC = () => {
           <div className="flex items-center gap-1.5 shrink-0">
             {telemetry && (
               <>
-                <span className="px-1.5 py-0.5 rounded bg-secondary text-[10px] font-mono text-muted-foreground">
+                <span className="sketch-badge text-[10px] font-mono text-muted-foreground">
                   {telemetry.avg_core_start_ms}ms
                 </span>
                 <span
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
-                    telemetry.crash_count > 0
-                      ? "bg-destructive/15 text-destructive"
-                      : "bg-secondary text-muted-foreground"
+                  className={`sketch-badge text-[10px] font-mono ${
+                    telemetry.crash_count > 0 ? "sketch-badge-red" : "text-muted-foreground"
                   }`}
                 >
                   {telemetry.crash_count} err
@@ -1044,11 +1043,11 @@ export const Logs: React.FC = () => {
       </details>
 
       {/* Control Bar (Desktop expanded, Mobile collapsible) */}
-      <div className="hidden md:block bg-card border border-border rounded-2xl p-4 shadow-sm">
+      <div className="hidden md:block sketch-card p-4">
         {controlsBody}
       </div>
 
-      <details className="md:hidden group bg-card border border-border rounded-2xl shadow-sm overflow-hidden">
+      <details className="md:hidden group sketch-card">
         <summary className="list-none cursor-pointer min-h-[44px] px-3.5 py-2.5 flex items-center justify-between gap-2 select-none">
           <div className="flex items-center gap-2 min-w-0">
             <Code2 className="w-4 h-4 text-primary shrink-0" />
@@ -1057,14 +1056,12 @@ export const Logs: React.FC = () => {
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            <span className="px-1.5 py-0.5 rounded bg-secondary text-[10px] font-mono text-foreground">
+            <span className="sketch-badge text-[10px] font-mono">
               {selectedCore}
             </span>
             <span
-              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase ${
-                isRunning
-                  ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                  : "bg-secondary text-muted-foreground"
+              className={`sketch-badge text-[10px] font-semibold uppercase ${
+                isRunning ? "sketch-badge-green" : "text-muted-foreground"
               }`}
             >
               {lifecycleState}
@@ -1078,7 +1075,7 @@ export const Logs: React.FC = () => {
       </details>
 
       {errorMsg && (
-        <div className="bg-destructive/10 border border-destructive/20 rounded-2xl p-3 text-xs text-destructive font-mono whitespace-pre-wrap">
+        <div className="sketch-banner-danger p-3 text-xs font-mono whitespace-pre-wrap [overflow-wrap:anywhere] overflow-x-auto">
           {errorMsg}
         </div>
       )}
@@ -1098,13 +1095,13 @@ export const Logs: React.FC = () => {
                 .then(() => showToast(t("common.copied")))
                 .catch((err) => showToast(String(err)));
             }}
-            className="min-h-[36px] px-2.5 py-1 rounded-lg bg-secondary hover:bg-secondary/80 text-xs font-medium text-primary"
+            className="sketch-btn min-h-[36px] px-2.5 py-1 text-xs text-primary"
           >
             {t("common.copy")}
           </button>
         }
       >
-        <pre className="w-full overflow-x-auto bg-background border border-border rounded-xl p-3 font-mono text-xs text-foreground/90 whitespace-pre-wrap break-all select-text">
+        <pre className="w-full overflow-x-auto sketch-card-flat p-3 font-mono text-xs text-foreground/90 whitespace-pre-wrap break-all select-text">
           {loadingEffectiveConfig
             ? t("common.loading")
             : effectiveConfigText || t("logs.emptyFile")}
@@ -1113,7 +1110,7 @@ export const Logs: React.FC = () => {
 
       {/* Minimal Config Editor */}
       {showConfigEditor && (
-        <div className="bg-card border border-border rounded-2xl p-4 shadow-sm space-y-2">
+        <div className="sketch-card p-4 space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-muted-foreground">
               Direct JSON / YAML Config Editor
@@ -1136,37 +1133,33 @@ export const Logs: React.FC = () => {
             }}
             rows={8}
             spellCheck={false}
-            className="w-full bg-background border border-border rounded-xl p-3 font-mono text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+            className="sketch-input w-full p-3 font-mono text-xs"
           />
         </div>
       )}
 
       {/* Filter and Stream Toolbar */}
-      <div className="bg-card border border-border rounded-2xl p-3 shadow-sm flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between gap-2.5 md:gap-3 text-xs">
+      <div className="sketch-card p-3 flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between gap-2.5 md:gap-3 text-xs">
         <div className="flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 flex-1 md:min-w-[240px]">
           {/* Mode Switch: Live vs Saved Files */}
-          <div className="grid grid-cols-2 md:flex items-center gap-1 p-1 rounded-xl bg-secondary/60 border border-border/50">
+          <div className="sketch-segment grid grid-cols-2 md:flex">
             <button
               type="button"
               onClick={() => setViewMode("live")}
-              className={`min-h-[36px] md:min-h-0 px-2.5 py-1 rounded-lg font-medium transition-all ${
-                viewMode === "live"
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
+              className={`sketch-segment-item min-w-0 min-h-[36px] md:min-h-0 px-2 md:px-2.5 py-1 ${
+                viewMode === "live" ? "sketch-segment-active" : ""
               }`}
             >
-              {t("logs.viewLiveStream")}
+              <span className="truncate">{t("logs.viewLiveStream")}</span>
             </button>
             <button
               type="button"
               onClick={() => setViewMode("files")}
-              className={`min-h-[36px] md:min-h-0 px-2.5 py-1 rounded-lg font-medium transition-all ${
-                viewMode === "files"
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
+              className={`sketch-segment-item min-w-0 min-h-[36px] md:min-h-0 px-2 md:px-2.5 py-1 ${
+                viewMode === "files" ? "sketch-segment-active" : ""
               }`}
             >
-              {t("logs.viewSavedFiles")} ({logFiles.length})
+              <span className="truncate">{t("logs.viewSavedFiles")} ({logFiles.length})</span>
             </button>
           </div>
 
@@ -1179,7 +1172,7 @@ export const Logs: React.FC = () => {
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={t("logs.searchPlaceholder")}
-                  className="w-full pl-8 pr-3 min-h-[38px] md:min-h-0 py-1.5 rounded-xl bg-secondary/50 border border-border text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="sketch-input w-full pl-8 pr-3 min-h-[38px] md:min-h-0 py-1.5 text-xs"
                 />
               </div>
 
@@ -1190,10 +1183,8 @@ export const Logs: React.FC = () => {
                     key={chip.value}
                     type="button"
                     onClick={() => setLevelFilter(chip.value)}
-                    className={`shrink-0 min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold transition-colors ${
-                      levelFilter === chip.value
-                        ? "bg-primary text-primary-foreground shadow-sm"
-                        : "bg-secondary/60 text-muted-foreground hover:text-foreground"
+                    className={`shrink-0 sketch-badge min-h-[34px] px-2.5 py-1 text-[11px] font-mono ${
+                      levelFilter === chip.value ? "sketch-badge-blue" : "text-muted-foreground"
                     }`}
                   >
                     {chip.label}
@@ -1204,7 +1195,7 @@ export const Logs: React.FC = () => {
               <select
                 value={sourceFilter}
                 onChange={(e) => setSourceFilter(e.target.value)}
-                className="hidden md:block bg-secondary/70 text-foreground text-xs rounded-xl px-2.5 py-1.5 border border-border focus:outline-none"
+                className="hidden md:inline-block sketch-input !w-auto text-xs px-2.5 !pr-8 py-1.5 whitespace-nowrap shrink-0 min-w-[138px]"
               >
                 <option value="all">{t("logs.allSources")}</option>
                 <option value="cores">All Cores</option>
@@ -1219,7 +1210,7 @@ export const Logs: React.FC = () => {
               <select
                 value={levelFilter}
                 onChange={(e) => setLevelFilter(e.target.value)}
-                className="hidden md:block bg-secondary/70 text-foreground text-xs rounded-xl px-2.5 py-1.5 border border-border focus:outline-none"
+                className="hidden md:inline-block sketch-input !w-auto text-xs px-2.5 !pr-8 py-1.5 whitespace-nowrap shrink-0 min-w-[116px]"
               >
                 <option value="all">All Levels</option>
                 <option value="info">Info</option>
@@ -1235,7 +1226,7 @@ export const Logs: React.FC = () => {
               <select
                 value={selectedLogFile}
                 onChange={(e) => setSelectedLogFile(e.target.value)}
-                className="flex-1 md:flex-initial min-w-0 bg-secondary/70 text-foreground text-xs font-mono rounded-xl px-2.5 py-1.5 min-h-[38px] md:min-h-0 border border-border focus:outline-none"
+                className="sketch-input w-auto flex-1 md:flex-initial min-w-0 text-xs font-mono px-2.5 pr-7 py-1.5 min-h-[38px] md:min-h-0 whitespace-nowrap"
               >
                 {logFiles.length === 0 ? (
                   <option value="">{t("logs.emptyFile")}</option>
@@ -1254,7 +1245,7 @@ export const Logs: React.FC = () => {
                     void readLogFile(selectedLogFile, 500).then(setDiskFileContent);
                   }
                 }}
-                className="px-2.5 py-1.5 min-h-[38px] md:min-h-0 rounded-xl bg-secondary hover:bg-secondary/80 text-xs font-medium"
+                className="sketch-btn text-xs min-h-[38px] md:min-h-0"
               >
                 {t("common.refresh")}
               </button>
@@ -1267,10 +1258,10 @@ export const Logs: React.FC = () => {
             <button
               type="button"
               onClick={() => setAutoScroll(!autoScroll)}
-              className={`flex-1 md:flex-initial flex items-center justify-center gap-1.5 px-3 py-1.5 min-h-[40px] md:min-h-0 rounded-xl font-medium transition-colors ${
+              className={`sketch-btn flex-1 md:flex-initial text-xs min-h-[40px] md:min-h-0 ${
                 autoScroll
-                  ? "bg-primary/10 text-primary"
-                  : "bg-secondary text-muted-foreground hover:text-foreground"
+                  ? "bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] border-[color:var(--sketch-blue)]"
+                  : "text-muted-foreground hover:text-foreground"
               }`}
             >
               {autoScroll ? (
@@ -1285,10 +1276,10 @@ export const Logs: React.FC = () => {
           <button
             type="button"
             onClick={handleCopyLogs}
-            className="flex-1 md:flex-initial flex items-center justify-center gap-1.5 px-3 py-1.5 min-h-[40px] md:min-h-0 rounded-xl bg-secondary hover:bg-secondary/80 text-muted-foreground hover:text-foreground font-medium transition-colors"
+            className="sketch-btn flex-1 md:flex-initial text-xs min-h-[40px] md:min-h-0 text-muted-foreground hover:text-foreground"
           >
             {copied ? (
-              <Check className="w-3.5 h-3.5 text-emerald-500" />
+              <Check className="w-3.5 h-3.5 text-sketch-green" />
             ) : (
               <Copy className="w-3.5 h-3.5" />
             )}
@@ -1300,6 +1291,7 @@ export const Logs: React.FC = () => {
       {/* Console Display */}
       {viewMode === "live" ? (
         <div
+          ref={logContainerRef}
           onScroll={(e) => {
             const el = e.currentTarget;
             const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -1309,12 +1301,14 @@ export const Logs: React.FC = () => {
               setAutoScroll(true);
             }
           }}
-          className="bg-card border border-border rounded-2xl p-3 md:p-5 font-mono text-xs h-[58dvh] md:h-96 overflow-y-auto space-y-2 md:space-y-1.5 select-text shadow-sm"
+          className="sketch-card p-3 md:p-5 font-mono tabular-nums text-xs h-[58dvh] md:h-96 overflow-y-auto space-y-2 md:space-y-1.5 select-text bg-[color:var(--paper)]"
         >
-          <div className="flex items-center justify-between text-primary font-sans font-medium pb-2 mb-2 border-b border-border/60">
+          <div className="flex items-center justify-between text-primary font-sans font-medium pb-2 mb-2 border-b border-border/60 bg-[color:var(--paper-muted)] px-2 -mx-1">
             <div className="flex items-center gap-2">
               <Terminal className="w-4 h-4 shrink-0" />
-              <span>Unified Log Console ({filteredLogs.length} events)</span>
+              <span className="truncate">
+                Unified Log Console ({filteredLogs.length} events)
+              </span>
             </div>
             {telemetry?.log_dir && (
               <span className="hidden md:inline text-[10px] font-mono text-muted-foreground truncate max-w-xs">
@@ -1324,7 +1318,7 @@ export const Logs: React.FC = () => {
           </div>
 
           {isLogsCapped && (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-secondary/60 border border-border/60 font-sans text-[11px] text-muted-foreground">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 sketch-card-flat font-sans text-[11px] text-muted-foreground bg-[color:var(--paper-muted)]">
               <span>
                 {t("logs.showingRecentLogs", {
                   shown: MOBILE_LOG_CAP,
@@ -1342,7 +1336,7 @@ export const Logs: React.FC = () => {
           )}
 
           {filteredLogs.length === 0 ? (
-            <p className="text-muted-foreground/60">
+            <p className="text-muted-foreground">
               [System] Console ready. Core stdout/stderr, Rust subsystem traces, and UI errors stream here in real time.
             </p>
           ) : (
@@ -1352,24 +1346,20 @@ export const Logs: React.FC = () => {
                 <div
                   key={entry.seq}
                   onClick={() => handleCopySingleLog(entry)}
-                  className="flex flex-col md:flex-row md:items-baseline gap-0.5 md:gap-2 leading-relaxed cursor-pointer active:bg-secondary/40 rounded px-1 -mx-1 transition-colors"
+                  className="flex flex-col md:flex-row md:items-baseline gap-0.5 md:gap-2 leading-relaxed cursor-pointer active:bg-secondary/40 rounded-[1px] px-1 -mx-1 transition-colors"
                 >
                   <div className="flex items-center flex-wrap gap-1.5 md:contents">
-                    <span className="text-muted-foreground/60 shrink-0 font-mono text-[10px] md:text-[11px]">
+                    <span className="text-muted-foreground shrink-0 font-mono tabular-nums text-[10px] md:text-[11px]">
                       {new Date(entry.timestamp).toLocaleTimeString()}
                     </span>
-                    <span
-                      className={`px-1.5 py-0.2 rounded text-[10px] uppercase border shrink-0 font-sans font-semibold ${levelBadgeClass(
-                        entry.level
-                      )}`}
-                    >
+                    <span className={levelBadgeClass(entry.level)}>
                       {entry.level}
                     </span>
-                    <span className="px-1.5 py-0.2 rounded text-[10px] bg-secondary text-muted-foreground shrink-0 font-mono">
+                    <span className="sketch-badge text-[10px] font-mono text-muted-foreground shrink-0">
                       {sourceTag}
                     </span>
                     {entry.duration_ms != null && (
-                      <span className="text-[10px] text-sky-600 dark:text-sky-400 shrink-0 font-mono">
+                      <span className="text-[10px] text-[color:var(--sketch-blue-ink)] shrink-0 font-mono tabular-nums">
                         {entry.duration_ms}ms
                       </span>
                     )}
@@ -1381,10 +1371,9 @@ export const Logs: React.FC = () => {
               );
             })
           )}
-          <div ref={logBottomRef} />
         </div>
       ) : (
-        <div className="bg-card border border-border rounded-2xl p-3 md:p-5 font-mono text-xs h-[58dvh] md:h-96 overflow-y-auto select-text shadow-sm">
+        <div className="sketch-card p-3 md:p-5 font-mono tabular-nums text-xs h-[58dvh] md:h-96 overflow-y-auto select-text bg-[color:var(--paper)]">
           <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] break-words text-foreground/90 leading-relaxed">
             {diskFileContent || t("logs.emptyFile")}
           </pre>

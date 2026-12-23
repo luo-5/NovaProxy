@@ -21,6 +21,11 @@ import {
   reduceAppUpdateProgress,
   type AppUpdateUiState,
 } from "../lib/appUpdater";
+import {
+  DEFAULT_UI_THEME,
+  normalizeUiTheme,
+  type UiThemeId,
+} from "../lib/themes";
 
 export type NavTab =
   | "dashboard"
@@ -59,6 +64,9 @@ interface AppState {
   theme: "dark" | "light";
   setTheme: (theme: "dark" | "light") => void;
 
+  uiTheme: UiThemeId;
+  setUiTheme: (uiTheme: UiThemeId) => void;
+
   activeNode: ProxyNode | null;
   setActiveNode: (node: ProxyNode | null) => void;
 
@@ -95,17 +103,42 @@ declare global {
 function getInitialTheme(): "dark" | "light" {
   try {
     if (typeof localStorage !== "undefined") {
-      return localStorage.getItem("novaproxy-theme") === "light" ? "light" : "dark";
+      return localStorage.getItem("novaproxy-theme") === "dark" ? "dark" : "light";
     }
   } catch {
     // ignore
   }
-  return "dark";
+  return "light";
+}
+
+function getInitialUiTheme(): UiThemeId {
+  try {
+    if (typeof localStorage !== "undefined") {
+      return normalizeUiTheme(localStorage.getItem("novaproxy-ui-theme"));
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_UI_THEME;
+}
+
+function applyUiThemeToDocument(uiTheme: UiThemeId) {
+  if (typeof document !== "undefined") {
+    document.documentElement.dataset.uiTheme = uiTheme;
+  }
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem("novaproxy-ui-theme", uiTheme);
+    }
+  } catch {
+    // ignore
+  }
 }
 
 function applyThemeToDocument(theme: "dark" | "light") {
   if (typeof document !== "undefined") {
     document.documentElement.classList.toggle("dark", theme === "dark");
+    document.documentElement.style.colorScheme = theme === "dark" ? "dark" : "light";
   }
   try {
     if (typeof localStorage !== "undefined") {
@@ -152,6 +185,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ theme });
   },
 
+  uiTheme: (() => {
+    const initial = getInitialUiTheme();
+    applyUiThemeToDocument(initial);
+    return initial;
+  })(),
+  setUiTheme: (uiTheme) => {
+    const normalized = normalizeUiTheme(uiTheme);
+    applyUiThemeToDocument(normalized);
+    set({ uiTheme: normalized });
+  },
+
   activeNode: null,
   setActiveNode: (node) => set({ activeNode: node }),
 
@@ -165,9 +209,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       tunMode: saved.tun_mode,
       routingMode: saved.routing_mode,
       theme: saved.theme === "light" ? "light" : saved.theme === "dark" ? "dark" : state.theme,
+      uiTheme: saved.ui_theme ? normalizeUiTheme(saved.ui_theme) : state.uiTheme,
     }));
     if (saved.theme === "light" || saved.theme === "dark") {
       applyThemeToDocument(saved.theme);
+    }
+    if (saved.ui_theme) {
+      applyUiThemeToDocument(normalizeUiTheme(saved.ui_theme));
     }
     return saved;
   },

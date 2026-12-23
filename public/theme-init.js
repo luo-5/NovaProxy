@@ -1,13 +1,26 @@
 (function () {
   try {
     var saved = localStorage.getItem("novaproxy-theme");
-    var isLight = saved === "light";
-    document.documentElement.classList.toggle("dark", !isLight);
+    var isDark = saved === "dark";
+    document.documentElement.classList.toggle("dark", isDark);
+    document.documentElement.style.colorScheme = isDark ? "dark" : "light";
+
+    var savedUiTheme = localStorage.getItem("novaproxy-ui-theme");
+    var validUiThemes = {
+      "architectural-sketch": true,
+      "soft-sketch": true,
+      "classic-modern": true,
+    };
+    document.documentElement.dataset.uiTheme =
+      savedUiTheme && validUiThemes[savedUiTheme]
+        ? savedUiTheme
+        : "architectural-sketch";
+
     if (
       window.NovaAndroidTheme &&
       typeof window.NovaAndroidTheme.setLightTheme === "function"
     ) {
-      window.NovaAndroidTheme.setLightTheme(isLight);
+      window.NovaAndroidTheme.setLightTheme(!isDark);
     }
   } catch (_e) {
     // Ignore storage access failures during early boot

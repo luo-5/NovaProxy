@@ -1,0 +1,120 @@
+/**
+ * Declarative UI theme registry for NovaProxy.
+ *
+ * How to add a new UI theme in 3 steps:
+ * 1. Create `src/styles/themes/<your-theme>.css` defining Light
+ *    `[data-ui-theme="<your-theme>"]` and Dark `:root.dark[data-ui-theme="<your-theme>"]`
+ *    CSS variable & component overrides, then `@import` it in `src/styles/themes/index.css`.
+ * 2. Append one entry below in `UI_THEMES` (and add `<your-theme>` to `UiThemeId`).
+ * 3. Add matching `settings.uiThemes.<camelCase>.{name,desc,badge}` strings in
+ *    `src/i18n/locales/zh-CN.json` and `src/i18n/locales/en-US.json`.
+ */
+
+export type UiThemeId =
+  | "architectural-sketch"
+  | "soft-sketch"
+  | "classic-modern";
+
+export type UiThemePreviewShape = "architectural" | "soft" | "modern";
+
+export interface UiThemeSwatches {
+  canvas: string;
+  paper: string;
+  primary: string;
+  status: string;
+}
+
+export interface UiThemeDefinition {
+  id: UiThemeId;
+  nameKey: string;
+  descKey: string;
+  badgeKey: string;
+  previewShape: UiThemePreviewShape;
+  swatches: {
+    light: UiThemeSwatches;
+    dark: UiThemeSwatches;
+  };
+}
+
+export const DEFAULT_UI_THEME: UiThemeId = "architectural-sketch";
+
+export const UI_THEMES: readonly UiThemeDefinition[] = [
+  {
+    id: "architectural-sketch",
+    nameKey: "settings.uiThemes.architecturalSketch.name",
+    descKey: "settings.uiThemes.architecturalSketch.desc",
+    badgeKey: "settings.uiThemes.architecturalSketch.badge",
+    previewShape: "architectural",
+    swatches: {
+      light: {
+        canvas: "#EFEBE2",
+        paper: "#FAF8F3",
+        primary: "#1D5A88",
+        status: "#1C7C54",
+      },
+      dark: {
+        canvas: "#151514",
+        paper: "#1C1B19",
+        primary: "#6FB2E6",
+        status: "#5CC896",
+      },
+    },
+  },
+  {
+    id: "soft-sketch",
+    nameKey: "settings.uiThemes.softSketch.name",
+    descKey: "settings.uiThemes.softSketch.desc",
+    badgeKey: "settings.uiThemes.softSketch.badge",
+    previewShape: "soft",
+    swatches: {
+      light: {
+        canvas: "#F2EEE6",
+        paper: "#FCFBF7",
+        primary: "#4B6982",
+        status: "#447260",
+      },
+      dark: {
+        canvas: "#161514",
+        paper: "#1F1E1C",
+        primary: "#8EB2C9",
+        status: "#86B39F",
+      },
+    },
+  },
+  {
+    id: "classic-modern",
+    nameKey: "settings.uiThemes.classicModern.name",
+    descKey: "settings.uiThemes.classicModern.desc",
+    badgeKey: "settings.uiThemes.classicModern.badge",
+    previewShape: "modern",
+    swatches: {
+      light: {
+        canvas: "#F3F6FA",
+        paper: "#FFFFFF",
+        primary: "#1D63ED",
+        status: "#047857",
+      },
+      dark: {
+        canvas: "#060B16",
+        paper: "#0B1221",
+        primary: "#3B82F6",
+        status: "#34D399",
+      },
+    },
+  },
+] as const;
+
+const UI_THEME_ID_SET = new Set<string>(UI_THEMES.map((item) => item.id));
+
+export function isValidUiTheme(value: unknown): value is UiThemeId {
+  return typeof value === "string" && UI_THEME_ID_SET.has(value);
+}
+
+export function normalizeUiTheme(value: unknown): UiThemeId {
+  return isValidUiTheme(value) ? value : DEFAULT_UI_THEME;
+}
+
+export function getUiThemeById(id: string | null | undefined): UiThemeDefinition {
+  const normalized = normalizeUiTheme(id);
+  return UI_THEMES.find((item) => item.id === normalized) ?? UI_THEMES[0];
+}

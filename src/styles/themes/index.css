@@ -1,0 +1,6 @@
+/* NovaProxy UI theme stylesheet registry.
+ * Default theme (`architectural-sketch`) lives in `src/index.css`.
+ * Add new theme stylesheets below to make them available app-wide.
+ */
+@import "./soft-sketch.css";
+@import "./classic-modern.css";

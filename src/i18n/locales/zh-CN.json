@@ -418,9 +418,29 @@
     "tunDevice": "虚拟网卡名称",
     "tunStack": "网络协议栈",
     "appearance": "外观与语言",
-    "theme": "主题模式",
+    "theme": "明暗模式",
     "darkTheme": "深色模式",
     "lightTheme": "浅色模式",
+    "uiTheme": "界面主题风格",
+    "uiThemeDesc": "风格与明暗可自由组合，后续可扩展更多主题",
+    "uiThemeActive": "当前使用",
+    "uiThemes": {
+      "architecturalSketch": {
+        "name": "建筑彩铅素描",
+        "desc": "直角制图细线、十字准星与克制的蓝图蓝 / 松针绿点睛",
+        "badge": "默认"
+      },
+      "softSketch": {
+        "name": "柔和静物素描",
+        "desc": "温润圆角纸面、擦笔漫射阴影与雾灰蓝 / 鼠尾草绿",
+        "badge": "素描"
+      },
+      "classicModern": {
+        "name": "经典现代风",
+        "desc": "原版 v0.0.20 无衬线净透界面与科技蓝 / 翠绿配色",
+        "badge": "经典"
+      }
+    },
     "language": "语言",
     "diagnosticsTitle": "诊断与容灾备份",
     "verifyDbIntegrity": "验证 SQLite 完整性",

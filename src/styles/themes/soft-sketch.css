@@ -1,0 +1,280 @@
+/* Theme Skin: Soft Still-Life Sketch (Scheme C)
+ * Gentle rounded paper contours, smudged charcoal shadows, muted slate-blue & sage-green accents.
+ */
+
+:root[data-ui-theme="soft-sketch"] {
+  --canvas: #F2EEE6;
+  --paper: #FCFBF7;
+  --paper-muted: #F5F1E9;
+  --sidebar: #F7F4EE;
+  --ink-6b: #1E1D1A;
+  --ink-4b: #2D2B27;
+  --ink-2b: #45423C;
+  --ink-hb: #645F57;
+  --ink-2h: #C3BCB0;
+  --line: rgba(100, 95, 87, 0.24);
+  --line-soft: rgba(100, 95, 87, 0.13);
+  --key-line: rgba(69, 66, 60, 0.3);
+  --control-line: rgba(69, 66, 60, 0.42);
+  --active-wash: rgba(75, 105, 130, 0.065);
+  --graphite-shadow: rgba(30, 29, 26, 0.075);
+  --accent-blue: #3F5E78;
+  --accent-blue-wash: rgba(75, 105, 130, 0.09);
+  --status: #3B6A58;
+  --status-edge: rgba(68, 114, 96, 0.52);
+  --down: #3F5E78;
+  --up: #3B6A58;
+  --latency-good: #3B6A58;
+  --latency-mid: #85663C;
+  --latency-bad: #8E4A44;
+  --hatch-opacity: 0.09;
+
+  --background: 40 31% 93%;
+  --foreground: 40 7% 16%;
+  --card: 48 45% 98%;
+  --card-foreground: 40 7% 16%;
+  --popover: 48 45% 98%;
+  --popover-foreground: 40 7% 16%;
+  --primary: 207 31% 36%;
+  --primary-foreground: 48 45% 98%;
+  --secondary: 40 31% 94%;
+  --secondary-foreground: 40 7% 25%;
+  --muted: 40 31% 94%;
+  --muted-foreground: 37 7% 36%;
+  --accent: 207 31% 36%;
+  --accent-foreground: 48 45% 98%;
+  --destructive: 5 35% 41%;
+  --destructive-foreground: 48 45% 98%;
+  --border: 37 8% 58%;
+  --input: 37 8% 58%;
+  --ring: 207 31% 36%;
+
+  --sketch-blue: #3F5E78;
+  --sketch-blue-hsl: 207 31% 36%;
+  --sketch-green: #3B6A58;
+  --sketch-green-hsl: 157 28% 32%;
+  --sketch-amber: #85663C;
+  --sketch-amber-hsl: 35 38% 38%;
+  --sketch-red: #8E4A44;
+  --sketch-red-hsl: 5 35% 41%;
+  --sketch-blue-soft: rgba(75, 105, 130, 0.09);
+  --sketch-green-soft: rgba(68, 114, 96, 0.09);
+  --sketch-amber-soft: rgba(139, 114, 78, 0.09);
+  --sketch-red-soft: rgba(142, 85, 79, 0.085);
+  --sketch-blue-ink: #335069;
+  --sketch-green-ink: #2F5B4A;
+  --sketch-amber-ink: #72532C;
+  --sketch-red-ink: #7C3C37;
+  --sketch-organic-radius: 10px;
+  --sketch-control-radius: 7px;
+  --radius: 8px;
+}
+
+:root.dark[data-ui-theme="soft-sketch"] {
+  --canvas: #161514;
+  --paper: #1F1E1C;
+  --paper-muted: #262421;
+  --sidebar: #1B1A18;
+  --ink-6b: #EAE5DC;
+  --ink-4b: #DFD9CE;
+  --ink-2b: #CAC3B7;
+  --ink-hb: #A59F93;
+  --ink-2h: #545049;
+  --line: rgba(165, 159, 147, 0.2);
+  --line-soft: rgba(165, 159, 147, 0.11);
+  --key-line: rgba(200, 193, 181, 0.28);
+  --control-line: rgba(200, 193, 181, 0.34);
+  --active-wash: rgba(142, 178, 201, 0.08);
+  --graphite-shadow: rgba(0, 0, 0, 0.34);
+  --accent-blue: #8EB2C9;
+  --accent-blue-wash: rgba(142, 178, 201, 0.13);
+  --status: #86B39F;
+  --status-edge: rgba(134, 179, 159, 0.58);
+  --down: #8EB2C9;
+  --up: #86B39F;
+  --latency-good: #86B39F;
+  --latency-mid: #C5A87E;
+  --latency-bad: #C98982;
+  --hatch-opacity: 0.11;
+
+  --background: 30 5% 8%;
+  --foreground: 38 19% 87%;
+  --card: 40 5% 12%;
+  --card-foreground: 38 19% 87%;
+  --popover: 40 5% 12%;
+  --popover-foreground: 38 19% 87%;
+  --primary: 203 34% 67%;
+  --primary-foreground: 30 5% 8%;
+  --secondary: 36 7% 14%;
+  --secondary-foreground: 38 16% 78%;
+  --muted: 36 7% 14%;
+  --muted-foreground: 40 9% 61%;
+  --accent: 203 34% 67%;
+  --accent-foreground: 30 5% 8%;
+  --destructive: 6 38% 65%;
+  --destructive-foreground: 30 5% 8%;
+  --border: 38 6% 36%;
+  --input: 38 6% 36%;
+  --ring: 203 34% 67%;
+
+  --sketch-blue: #8EB2C9;
+  --sketch-blue-hsl: 203 34% 67%;
+  --sketch-green: #86B39F;
+  --sketch-green-hsl: 153 23% 61%;
+  --sketch-amber: #C5A87E;
+  --sketch-amber-hsl: 36 38% 63%;
+  --sketch-red: #C98982;
+  --sketch-red-hsl: 6 38% 65%;
+  --sketch-blue-soft: rgba(142, 178, 201, 0.13);
+  --sketch-green-soft: rgba(134, 179, 159, 0.13);
+  --sketch-amber-soft: rgba(197, 168, 126, 0.13);
+  --sketch-red-soft: rgba(201, 137, 130, 0.13);
+  --sketch-blue-ink: #A3C4DA;
+  --sketch-green-ink: #9DC6B3;
+  --sketch-amber-ink: #D8BF98;
+  --sketch-red-ink: #DDA29B;
+}
+
+/* Soft still-life geometry & smudged shadow overrides */
+:root[data-ui-theme="soft-sketch"] .draft-registration {
+  display: none;
+}
+
+:root[data-ui-theme="soft-sketch"] .draft-card,
+:root[data-ui-theme="soft-sketch"] .sketch-card,
+:root[data-ui-theme="soft-sketch"] .sketch-modal-panel,
+:root[data-ui-theme="soft-sketch"] .sketch-node-card {
+  border-radius: 10px;
+  border-color: var(--key-line);
+  box-shadow: 0 2px 6px rgba(30, 29, 26, 0.04), 0 14px 36px var(--graphite-shadow);
+}
+
+:root.dark[data-ui-theme="soft-sketch"] .draft-card,
+:root.dark[data-ui-theme="soft-sketch"] .sketch-card,
+:root.dark[data-ui-theme="soft-sketch"] .sketch-modal-panel,
+:root.dark[data-ui-theme="soft-sketch"] .sketch-node-card {
+  border-color: rgba(200, 193, 181, 0.14);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28), 0 16px 40px rgba(0, 0, 0, 0.36);
+}
+
+:root[data-ui-theme="soft-sketch"] .sketch-card-flat {
+  border-radius: 8px;
+  border-color: var(--line);
+  background: var(--paper-muted);
+}
+
+:root[data-ui-theme="soft-sketch"] .sketch-btn,
+:root[data-ui-theme="soft-sketch"] .sketch-input,
+:root[data-ui-theme="soft-sketch"] .sketch-hero-btn,
+:root[data-ui-theme="soft-sketch"] .sketch-badge,
+:root[data-ui-theme="soft-sketch"] .sketch-pill,
+:root[data-ui-theme="soft-sketch"] .sketch-banner-warn,
+:root[data-ui-theme="soft-sketch"] .sketch-banner-danger,
+:root[data-ui-theme="soft-sketch"] .sketch-banner-info {
+  border-radius: 7px;
+}
+
+:root[data-ui-theme="soft-sketch"] .sketch-segment,
+:root[data-ui-theme="soft-sketch"] .sketch-mode-switch {
+  border-radius: 8px;
+  overflow: hidden;
+  border-color: var(--line);
+}
+
+:root[data-ui-theme="soft-sketch"] .sketch-segment-item,
+:root[data-ui-theme="soft-sketch"] .sketch-mode-btn {
+  border-radius: 6px;
+}
+
+:root[data-ui-theme="soft-sketch"] .sketch-nav-item {
+  border-radius: 6px;
+}
+
+:root[data-ui-theme="soft-sketch"] .sketch-nav-item::before,
+:root[data-ui-theme="soft-sketch"] .sketch-nav-active::before {
+  display: none;
+}
+
+:root[data-ui-theme="soft-sketch"] .sketch-nav-active {
+  background: var(--accent-blue-wash);
+  color: var(--accent-blue);
+  font-weight: 600;
+}
+
+:root[data-ui-theme="soft-sketch"] .sketch-metric-cell {
+  border-top: 0;
+  border-bottom: 0;
+  border-radius: 8px;
+  background: var(--paper-muted);
+}
+
+:root[data-ui-theme="soft-sketch"] .sketch-metric-cell::before,
+:root[data-ui-theme="soft-sketch"] .sketch-metric-cell::after {
+  display: none;
+}
+
+:root[data-ui-theme="soft-sketch"] .sketch-node-card-selected,
+:root[data-ui-theme="soft-sketch"] .sketch-node-card[aria-pressed="true"] {
+  border-left-width: 1px;
+  border-color: var(--status-edge);
+  box-shadow: 0 3px 10px rgba(30, 29, 26, 0.055), 0 12px 28px rgba(68, 114, 96, 0.12);
+}
+
+:root[data-ui-theme="soft-sketch"] .sketch-node-card-selected::before,
+:root[data-ui-theme="soft-sketch"] .sketch-node-card-selected::after,
+:root[data-ui-theme="soft-sketch"] .sketch-node-card[aria-pressed="true"]::before,
+:root[data-ui-theme="soft-sketch"] .sketch-node-card[aria-pressed="true"]::after {
+  display: none;
+}
+
+:root[data-ui-theme="soft-sketch"] .sketch-dial-frame {
+  opacity: 0.42;
+  border-style: solid;
+}
+
+:root[data-ui-theme="soft-sketch"] .sketch-power-dial {
+  background:
+    radial-gradient(circle at 30% 24%, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.45) 26%, transparent 54%),
+    radial-gradient(circle at 42% 38%, #FEFDFA 0%, #ECE7DD 58%, #CFC8BA 100%);
+  border-color: rgba(100, 95, 87, 0.28);
+  box-shadow:
+    0 18px 34px rgba(30, 29, 26, 0.12),
+    0 4px 10px rgba(30, 29, 26, 0.06),
+    inset 0 2px 6px rgba(255, 255, 255, 0.85);
+}
+
+:root.dark[data-ui-theme="soft-sketch"] .sketch-power-dial {
+  background:
+    radial-gradient(circle at 30% 24%, rgba(232, 227, 217, 0.2) 0%, transparent 48%),
+    radial-gradient(circle at 42% 38%, #3B3833 0%, #292724 62%, #1D1C1A 100%);
+  border-color: rgba(200, 193, 181, 0.2);
+  box-shadow: 0 18px 38px rgba(0, 0, 0, 0.45), inset 0 1px 4px rgba(232, 227, 217, 0.12);
+}
+
+:root[data-ui-theme="soft-sketch"] .sketch-power-dial.sketch-power-dial-connected,
+:root[data-ui-theme="soft-sketch"] .sketch-power-dial[aria-pressed="true"],
+:root[data-ui-theme="soft-sketch"] .sketch-power-dial-connected {
+  border-color: var(--status) !important;
+  box-shadow:
+    0 0 0 5px rgba(68, 114, 96, 0.12),
+    0 18px 34px rgba(30, 29, 26, 0.12),
+    inset 0 2px 6px rgba(255, 255, 255, 0.8) !important;
+}
+
+:root.dark[data-ui-theme="soft-sketch"] .sketch-power-dial.sketch-power-dial-connected,
+:root.dark[data-ui-theme="soft-sketch"] .sketch-power-dial[aria-pressed="true"],
+:root.dark[data-ui-theme="soft-sketch"] .sketch-power-dial-connected {
+  border-color: var(--status) !important;
+  box-shadow:
+    0 0 0 5px rgba(134, 179, 159, 0.18),
+    0 18px 38px rgba(0, 0, 0, 0.45),
+    inset 0 1px 4px rgba(232, 227, 217, 0.14) !important;
+}
+
+:root[data-ui-theme="soft-sketch"] .sketch-toggle {
+  border-radius: 999px;
+}
+
+:root[data-ui-theme="soft-sketch"] .sketch-toggle::after {
+  border-radius: 50%;
+}
