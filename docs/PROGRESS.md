@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P24 全部完成 + **`v0.0.20`（远程规则集直连 HTTP 客户端与启动早退真实 `FATAL` 报错透出）** 已完成
+- **当前阶段**：P0 ~ P25 全部完成 + **`v0.0.21`（建筑素描全应用 UI、立体「N」全平台新图标与可扩展三套主题切换系统）** 已完成
 - **当前执行模型**：Antigravity
-- **下一动作**：推送 `master` 与 Tag `v0.0.20` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（内置源码裁剪 `sing-box v1.14.10`）全平台正式版与 `SHA256SUMS.txt`**
-- **版本产物**：NovaProxy v0.0.20（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
+- **下一动作**：推送 `master` 与 Tag `v0.0.21` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（内置源码裁剪 `sing-box v1.14.10`）全平台正式版与 `SHA256SUMS.txt`**
+- **版本产物**：NovaProxy v0.0.21（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
@@ -250,3 +250,10 @@
 - **2026-12-23 `v0.0.20` 规则集启动稳定性与诊断体验收口**：
   - **远程规则集显式绑定直连 `http_clients`**：`sing-box` 规则分流模式下自动声明无 `detour` 的顶层直连 HTTP 客户端 `rule-set-direct` 并设置 `route.default_http_client`，不再隐式回落到 `outbounds[0]`（当前代理节点），既避免单节点故障（如手机时钟偏差引发 `reality verification failed`）导致规则集初始化失败而炸掉整个核心，也消除 `sing-box 1.14` 废弃警告；全局/直连模式自动省略。
   - **启动早退透出真实 `FATAL` 报错原因**：主核或上游中继核在就绪前早退时，短暂等待管道日志读取任务刷完（最多 250 ms），按 `FATAL` → `ERROR` → 最后一行 stdout/stderr 的优先级提取已脱敏关键行并安全截断拼入错误提示，不再只显示 `exit code: Some(1)`。
+
+### 阶段 P25：建筑素描全应用 UI、全平台新图标与可扩展三套主题切换系统（`v0.0.21`）- 【已完成】
+- **2026-12-23 `v0.0.21` 视觉体系与主题架构升级**：
+  - **全平台建筑素描立体「N」图标套件**：基于原画生成 `public/app-icon.png`、桌面端全尺寸/托盘图标（小尺寸智能裁切中央主体并增强对比度）与 Android 全密度自适应图标（无缝温润米纸底色），并同步对齐 Android 系统栏默认浅/深配色。
+  - **方案 A（建筑彩铅点睛）全应用重构**：由香橙派 3B 三组模型（Kimi K3.1 Pro → GLM-5.3 → Gemini Helium XHigh）接力重塑全部 7 页面、侧栏、弹窗/抽屉、65 枚几何制图线稿图标（全面移除 `lucide-react`）、独立 Y 轴实时速率折线图与统一建筑尖角下拉箭头，默认启用浅色素描纸面并完整支持深色炭黑银尖纸面。
+  - **可扩展「风格 × 明暗」双维度正交主题系统**：新增 `AppSettings.ui_theme`（默认 `architectural-sketch`、向后兼容反序列化、切换不触发代理核心重启）及声明式主题注册表 `src/lib/themes.ts` + 模块化 CSS `src/styles/themes/`，首批内置 **建筑彩铅素描 / 柔和静物素描 / 经典现代风（原版 v0.0.20）** 三套风格并与明暗开关自由组合，设置页桌面端与移动端均可一键实时预览切换。
+  - **验证与门禁**：前端 `tsc --noEmit` / `eslint --max-warnings 0` / `vitest run`（11 文件 · 46 用例）/ `vite build` 全部通过；Rust `cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` / 全量 `cargo test`（185 项通过、1 项忽略）全部通过；浏览器真实运行态多端多主题实拍 0 console error、0 横向溢出。
