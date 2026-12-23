@@ -1095,7 +1095,7 @@ impl CoreManager {
         core: CoreType,
         stream: LogStream,
         reader: R,
-    ) {
+    ) -> tokio::task::JoinHandle<()> {
         let mgr = self.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(reader).lines();
@@ -1103,17 +1103,39 @@ impl CoreManager {
                 mgr.inspect_core_output_line(&line);
                 let _ = mgr.logs.push(Some(core), stream, line);
             }
-        });
+        })
     }
 
-    fn attach_pipe_readers(&self, core: CoreType, child: &mut tokio::process::Child) {
+    fn attach_pipe_readers(
+        &self,
+        core: CoreType,
+        child: &mut tokio::process::Child,
+    ) -> Vec<tokio::task::JoinHandle<()>> {
+        let mut handles = Vec::with_capacity(2);
         if let Some(stdout) = child.stdout.take() {
-            self.spawn_pipe_log_reader(core, LogStream::Stdout, stdout);
+            handles.push(self.spawn_pipe_log_reader(core, LogStream::Stdout, stdout));
         }
 
         if let Some(stderr) = child.stderr.take() {
-            self.spawn_pipe_log_reader(core, LogStream::Stderr, stderr);
+            handles.push(self.spawn_pipe_log_reader(core, LogStream::Stderr, stderr));
         }
+        handles
+    }
+
+    async fn collect_startup_exit_detail(
+        &self,
+        core: CoreType,
+        since_seq: u64,
+        pipe_handles: Vec<tokio::task::JoinHandle<()>>,
+    ) -> Option<String> {
+        let _ = tokio::time::timeout(Duration::from_millis(250), async {
+            for handle in pipe_handles {
+                let _ = handle.await;
+            }
+        })
+        .await;
+        let entries = self.logs.list(Some(since_seq), Some(64));
+        extract_startup_failure_detail(&entries, core)
     }
 
     async fn start_locked(&self, req: CoreStartRequest) -> Result<CoreStatusInfo, ManagerError> {
@@ -1424,8 +1446,11 @@ impl CoreManager {
         let mut upstream_pid: Option<u32> = None;
         let mut upstream_core_out: Option<CoreType> = None;
         let mut actual_relay_port: Option<u16> = None;
+        let mut upstream_log_seq: Option<u64> = None;
 
         if let Some((up_core, up_bin, up_cfg_path, relay_p)) = prepared_upstream {
+            let up_log_seq = self.logs.latest_seq();
+            upstream_log_seq = Some(up_log_seq);
             let mut up_cmd = build_core_run_command_with_role(
                 up_core,
                 &up_bin,
@@ -1464,17 +1489,25 @@ impl CoreManager {
                 }
                 upstream_pid = Some(up_pid);
             }
-            self.attach_pipe_readers(up_core, &mut up_proc);
+            let mut up_pipe_handles = Some(self.attach_pipe_readers(up_core, &mut up_proc));
             // Poll upstream TCP listener readiness instead of fixed blind sleep
             let ready_deadline = Instant::now() + Duration::from_millis(1200);
             loop {
                 if let Ok(Some(early_exit)) = up_proc.try_wait() {
                     job.terminate();
-                    let reason = format!(
+                    let base = format!(
                         "Upstream {} exited prematurely with code {:?}",
                         up_core,
                         early_exit.code()
                     );
+                    let detail = self
+                        .collect_startup_exit_detail(
+                            up_core,
+                            up_log_seq,
+                            up_pipe_handles.take().unwrap_or_default(),
+                        )
+                        .await;
+                    let reason = format_startup_exit_reason(base, detail);
                     self.mark_crashed(Some(up_core), early_exit.code(), &reason);
                     record_start_err(
                         port_resolve_ms,
@@ -1558,7 +1591,8 @@ impl CoreManager {
         }
 
         // 5. Attach primary stdout and stderr readers to ring buffer + event sink
-        self.attach_pipe_readers(core, &mut child);
+        let primary_log_seq = self.logs.latest_seq();
+        let mut primary_pipe_handles = Some(self.attach_pipe_readers(core, &mut child));
 
         // 5.5 Verify primary core does not exit immediately (e.g. missing TUN privilege / bind failure)
         // and wait until its local mixed inbound starts accepting connections (fail closed on timeout).
@@ -1572,11 +1606,19 @@ impl CoreManager {
                     let _ = tokio::time::timeout(Duration::from_secs(1), up.wait()).await;
                 }
                 job.terminate();
-                let reason = format!(
+                let base = format!(
                     "Core {} exited prematurely during startup (exit code: {:?})",
                     core,
                     early_exit.code()
                 );
+                let detail = self
+                    .collect_startup_exit_detail(
+                        core,
+                        primary_log_seq,
+                        primary_pipe_handles.take().unwrap_or_default(),
+                    )
+                    .await;
+                let reason = format_startup_exit_reason(base, detail);
                 self.mark_crashed(Some(core), early_exit.code(), &reason);
                 record_start_err(
                     port_resolve_ms,
@@ -1593,12 +1635,20 @@ impl CoreManager {
                     let _ = child.kill().await;
                     let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
                     job.terminate();
-                    let reason = format!(
+                    let base = format!(
                         "Upstream core {:?} exited while primary {} was starting (exit code: {:?})",
                         upstream_core_out,
                         core,
                         up_exit.code()
                     );
+                    let detail = match (upstream_core_out, upstream_log_seq) {
+                        (Some(up_core), Some(seq)) => {
+                            let entries = self.logs.list(Some(seq), Some(64));
+                            extract_startup_failure_detail(&entries, up_core)
+                        }
+                        _ => None,
+                    };
+                    let reason = format_startup_exit_reason(base, detail);
                     self.mark_crashed(upstream_core_out, up_exit.code(), &reason);
                     record_start_err(
                         port_resolve_ms,
@@ -2147,6 +2197,50 @@ impl CoreManager {
         let _lifecycle = self.lifecycle_lock.lock().await;
         self.stop_locked().await?;
         self.start_locked(req).await
+    }
+}
+
+const STARTUP_FAILURE_DETAIL_MAX_CHARS: usize = 280;
+
+fn normalize_and_truncate_detail(raw: &str) -> Option<String> {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let mut chars = collapsed.chars();
+    let head: String = chars
+        .by_ref()
+        .take(STARTUP_FAILURE_DETAIL_MAX_CHARS)
+        .collect();
+    if chars.next().is_some() {
+        Some(format!("{head}..."))
+    } else {
+        Some(head)
+    }
+}
+
+fn extract_startup_failure_detail(entries: &[CoreLogEntry], core: CoreType) -> Option<String> {
+    let core_lines: Vec<&CoreLogEntry> = entries
+        .iter()
+        .filter(|e| {
+            e.core == Some(core)
+                && matches!(e.stream, LogStream::Stderr | LogStream::Stdout)
+                && !e.message.trim().is_empty()
+        })
+        .collect();
+    let picked = core_lines
+        .iter()
+        .rev()
+        .find(|e| e.message.to_ascii_lowercase().contains("fatal"))
+        .or_else(|| core_lines.iter().rev().find(|e| e.level == LogLevel::Error))
+        .or_else(|| core_lines.last())?;
+    normalize_and_truncate_detail(&picked.message)
+}
+
+fn format_startup_exit_reason(base: String, detail: Option<String>) -> String {
+    match detail {
+        Some(d) => format!("{base}: {d}"),
+        None => base,
     }
 }
 
@@ -2835,5 +2929,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn test_collect_startup_exit_detail_drains_pipe_and_prioritizes_fatal() {
+        use tokio::io::AsyncWriteExt;
+
+        let test_root = std::env::temp_dir().join(format!(
+            "novaproxy_test_startup_detail_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let mgr = CoreManager::new(test_root.join("cores"), test_root.join("work"));
+        let since_seq = mgr.logs.latest_seq();
+
+        let (mut writer, reader) = tokio::io::duplex(4096);
+        let handle = mgr.spawn_pipe_log_reader(CoreType::SingBox, LogStream::Stderr, reader);
+        writer
+            .write_all(
+                b"INFO starting core\n\
+WARN something non-fatal\n\
+FATAL[0000] start service:   reality verification\tfailed\n\
+INFO trailing shutdown line\n",
+            )
+            .await
+            .expect("write simulated stderr");
+        writer.shutdown().await.expect("close writer");
+        drop(writer);
+
+        let detail = mgr
+            .collect_startup_exit_detail(CoreType::SingBox, since_seq, vec![handle])
+            .await
+            .expect("should extract FATAL detail");
+        assert_eq!(
+            detail,
+            "FATAL[0000] start service: reality verification failed"
+        );
+        let reason = format_startup_exit_reason(
+            "Core sing-box exited prematurely during startup (exit code: Some(1))".to_string(),
+            Some(detail),
+        );
+        assert!(reason.contains("reality verification failed"));
+
+        // Verify safe truncation on long multi-byte Chinese text without panicking
+        let long_cn = "致命错误".repeat(100);
+        let truncated = normalize_and_truncate_detail(&long_cn).expect("truncated detail");
+        assert!(truncated.ends_with("..."));
+        assert_eq!(
+            truncated.chars().count(),
+            STARTUP_FAILURE_DETAIL_MAX_CHARS + 3
+        );
+        let _ = std::fs::remove_dir_all(&test_root);
     }
 }

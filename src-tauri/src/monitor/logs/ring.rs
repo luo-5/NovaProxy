@@ -180,6 +180,10 @@ impl LogRingBuffer {
         self.inner.write().live_emitter = Some(emitter);
     }
 
+    pub fn latest_seq(&self) -> u64 {
+        self.inner.read().next_seq.saturating_sub(1)
+    }
+
     pub fn log_dir(&self) -> Option<PathBuf> {
         self.inner
             .read()

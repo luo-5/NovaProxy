@@ -6,6 +6,8 @@ use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 
+pub const SINGBOX_DIRECT_HTTP_CLIENT_TAG: &str = "rule-set-direct";
+
 /// Normalizes a bare IP (`1.2.3.4`, `2001:db8::1`) or CIDR (`1.2.3.0/24`) into a valid CIDR string,
 /// returning `None` if malformed so invalid user input never breaks core config validation.
 fn normalize_ip_cidr(raw: &str) -> Option<String> {
@@ -209,8 +211,10 @@ pub fn generate_singbox_route_with_egress(
             }
 
             // Preset: Ads block
-            // NOTE: Omit `download_detour` / `http_client.detour` — sing-box 1.14 defaults to
-            // direct download and fatally rejects `"detour": "direct"` on an empty direct outbound.
+            // NOTE: Omit `download_detour` and `"detour": "direct"` on remote rule-sets;
+            // sing-box 1.14 treats an omitted HTTP client as the default outbound (`outbounds[0]` = `proxy`)
+            // and logs a deprecation warning, so remote rule-sets bind to the top-level direct
+            // `http_clients` entry (`SINGBOX_DIRECT_HTTP_CLIENT_TAG`, no `detour` field) via `route.default_http_client`.
             if routing.ads_block {
                 rules.push(json!({
                     "rule_set": ["geosite-ads"],
@@ -320,6 +324,7 @@ pub fn generate_singbox_route_with_egress(
 
     if !rule_sets.is_empty() {
         route_obj["rule_set"] = Value::Array(rule_sets);
+        route_obj["default_http_client"] = json!(SINGBOX_DIRECT_HTTP_CLIENT_TAG);
     }
 
     route_obj
@@ -1021,6 +1026,10 @@ mod tests {
         assert!(sb.get("rules").is_some());
         assert_eq!(sb["final"], "proxy");
         assert_eq!(
+            sb["default_http_client"],
+            json!(SINGBOX_DIRECT_HTTP_CLIENT_TAG)
+        );
+        assert_eq!(
             sb["auto_detect_interface"],
             json!(!cfg!(target_os = "android"))
         );
@@ -1043,6 +1052,7 @@ mod tests {
         let sb_global = generate_singbox_route(&global_routing, "proxy");
         assert_eq!(sb_global["final"], "proxy");
         assert!(sb_global.get("rule_set").is_none());
+        assert!(sb_global.get("default_http_client").is_none());
 
         let direct_routing = RoutingSettings {
             mode: RoutingMode::Direct,
@@ -1051,6 +1061,7 @@ mod tests {
         let sb_direct = generate_singbox_route(&direct_routing, "proxy");
         assert_eq!(sb_direct["final"], "direct");
         assert!(sb_direct.get("rule_set").is_none());
+        assert!(sb_direct.get("default_http_client").is_none());
     }
 
     #[test]

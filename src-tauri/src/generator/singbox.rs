@@ -5,7 +5,9 @@ use crate::generator::dns::{
     is_domestic_or_lan_node, resolve_effective_ipv4_only_dns, resolve_latency_probe_url,
     resolve_target_node,
 };
-use crate::generator::routing::generate_singbox_route_with_egress;
+use crate::generator::routing::{
+    generate_singbox_route_with_egress, SINGBOX_DIRECT_HTTP_CLIENT_TAG,
+};
 use crate::model::node::{
     ProtocolConfig, ProxyNode, RealityConfig, TlsConfig, TransportConfig, TransportKind,
 };
@@ -492,16 +494,28 @@ pub fn generate_singbox_config_with_resolved_ips(
     valid_route_tags.insert("proxy".to_string());
     valid_route_tags.insert("direct".to_string());
     valid_route_tags.insert("block".to_string());
-    root.insert(
-        "route".to_string(),
-        generate_singbox_route_with_egress(
-            routing,
-            "proxy",
-            settings.tun_mode,
-            Some(&valid_route_tags),
-            ipv4_only_egress,
-        ),
+    let route_obj = generate_singbox_route_with_egress(
+        routing,
+        "proxy",
+        settings.tun_mode,
+        Some(&valid_route_tags),
+        ipv4_only_egress,
     );
+    if route_obj.get("default_http_client").and_then(Value::as_str)
+        == Some(SINGBOX_DIRECT_HTTP_CLIENT_TAG)
+    {
+        // Omit `detour` so sing-box 1.14 dials directly without relying on outbounds[0]
+        // and without emitting the deprecation warning for implicit default HTTP client.
+        root.insert(
+            "http_clients".to_string(),
+            json!([
+                {
+                    "tag": SINGBOX_DIRECT_HTTP_CLIENT_TAG
+                }
+            ]),
+        );
+    }
+    root.insert("route".to_string(), route_obj);
 
     let formatted = serde_json::to_string_pretty(&root)?;
     Ok(formatted)
@@ -1580,6 +1594,115 @@ mod tests {
                 std::process::id()
             ));
             std::fs::write(&tmp_path, &cfg_str).unwrap();
+            let output = std::process::Command::new(&singbox_bin)
+                .args(["check", "-c", tmp_path.to_string_lossy().as_ref()])
+                .output()
+                .expect("run sing-box check");
+            let _ = std::fs::remove_file(&tmp_path);
+            let combined = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                output.status.success(),
+                "sing-box check failed: {}",
+                combined
+            );
+            assert!(
+                !combined.contains("WARN"),
+                "sing-box check emitted warnings: {}",
+                combined
+            );
+        }
+    }
+
+    #[test]
+    fn test_singbox_remote_ruleset_uses_direct_http_client_and_passes_check() {
+        let node = ProxyNode {
+            id: "vless-1".to_string(),
+            name: "US-Reality".to_string(),
+            server: "198.51.100.10".to_string(),
+            port: 443,
+            protocol: crate::model::node::ProtocolType::Vless,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::Vless(VlessConfig {
+                uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+                flow: None,
+                encryption: "none".to_string(),
+                packet_encoding: None,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+        let settings = AppSettings::default();
+        let dns = DnsSettings::default();
+
+        // 1. Rule mode with remote rule-sets emits direct http_clients without detour
+        let rule_cfg_str = generate_singbox_config(
+            std::slice::from_ref(&node),
+            &[],
+            &settings,
+            &dns,
+            &RoutingSettings::default(),
+            Some("vless-1"),
+        )
+        .unwrap();
+        let rule_cfg: Value = serde_json::from_str(&rule_cfg_str).unwrap();
+        assert_eq!(
+            rule_cfg["route"]["default_http_client"],
+            json!(SINGBOX_DIRECT_HTTP_CLIENT_TAG)
+        );
+        let clients = rule_cfg["http_clients"]
+            .as_array()
+            .expect("http_clients should be present in rule mode");
+        assert_eq!(clients.len(), 1);
+        assert_eq!(clients[0]["tag"], json!(SINGBOX_DIRECT_HTTP_CLIENT_TAG));
+        assert!(
+            clients[0].get("detour").is_none(),
+            "direct http_client must omit detour field"
+        );
+
+        // 2. Global and Direct modes omit http_clients and default_http_client
+        for mode in [RoutingMode::Global, RoutingMode::Direct] {
+            let mode_routing = RoutingSettings {
+                mode,
+                ..Default::default()
+            };
+            let cfg_str = generate_singbox_config(
+                std::slice::from_ref(&node),
+                &[],
+                &settings,
+                &dns,
+                &mode_routing,
+                Some("vless-1"),
+            )
+            .unwrap();
+            let cfg: Value = serde_json::from_str(&cfg_str).unwrap();
+            assert!(cfg.get("http_clients").is_none());
+            assert!(cfg["route"].get("default_http_client").is_none());
+        }
+
+        // 3. Real sing-box binary check passes with zero warnings
+        let singbox_bin = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("cores")
+            .join(if cfg!(windows) {
+                "sing-box.exe"
+            } else {
+                "sing-box"
+            });
+        if singbox_bin.exists() {
+            let tmp_path = std::env::temp_dir()
+                .join(format!("novaproxy_test_sb_hc_{}.json", std::process::id()));
+            std::fs::write(&tmp_path, &rule_cfg_str).unwrap();
             let output = std::process::Command::new(&singbox_bin)
                 .args(["check", "-c", tmp_path.to_string_lossy().as_ref()])
                 .output()
