@@ -52,6 +52,15 @@ import { SpeedChart } from "../components/SpeedChart";
 import { QuickNodeSheet } from "../components/QuickNodeSheet";
 import { MobileSheet } from "../components/MobileSheet";
 import { AppUpdatePanel } from "../components/AppUpdatePanel";
+import {
+  SkinCornerOrnaments,
+  SkinDivider,
+  SkinIcon,
+  SkinPowerArtwork,
+  getProtocolFrameVariant,
+  useIsMoonlitSketch,
+  } from "../components/SkinDecor";
+import { MOONLIT_ASSETS } from "../lib/skinAssets";
 import { usePageVisibility } from "../hooks/usePageVisibility";
 
 let appUpdateCheckInFlight = false;
@@ -59,9 +68,11 @@ let appUpdateCheckInFlight = false;
 export const Dashboard: React.FC = () => {
   const { t } = useTranslation();
   const isPageVisible = usePageVisibility();
+  const isMoonlit = useIsMoonlitSketch();
   const {
     isConnected,
     setCoreStatus,
+    theme,
     systemProxy,
     setSystemProxy,
     tunMode,
@@ -695,9 +706,22 @@ export const Dashboard: React.FC = () => {
   const downSpeedUnit = `${downSpeedParts[1] ?? "B"}/s`;
   const upSpeedValue = upSpeedParts[0] ?? "0";
   const upSpeedUnit = `${upSpeedParts[1] ?? "B"}/s`;
+  const connectionLabel = busy
+    ? isConnected
+      ? t("dashboard.stopping")
+      : t("dashboard.connecting")
+    : isConnected
+    ? t("dashboard.connected")
+    : t("dashboard.disconnected");
+  const protocolFrame = getProtocolFrameVariant(activeNode?.protocol ?? "");
+  const isTesting = testingAllNodes || testingNodeIds.size > 0;
 
   return (
-    <div className="px-3.5 py-3.5 md:p-8 max-w-5xl mx-auto space-y-3 md:space-y-6">
+    <div
+      className={`px-3.5 py-3.5 md:p-8 max-w-5xl mx-auto space-y-3 md:space-y-6 ${
+        isMoonlit ? "overflow-x-hidden" : ""
+      }`}
+    >
       {/* Top Alert if error exists */}
       {errorMsg && (
         <div
@@ -852,139 +876,547 @@ export const Dashboard: React.FC = () => {
         />
       ) : null}
 
-      {/* Hero Connect Switch & Speed Curves (Scheme A · architectural drafting sheet) */}
-      <div className="draft-card">
-        <div className="draft-registration" aria-hidden="true">
-          <i className="tl" />
-          <i className="tr" />
-          <i className="br" />
-          <i className="bl" />
-        </div>
-        <div className="grid grid-cols-1 lg:grid-cols-[240px_minmax(0,1fr)] min-w-0">
-          {/* Left: architectural tick dial + 5-tone graphite power dial */}
-          <div className="flex flex-col items-center justify-center text-center px-4 py-5 min-w-0 border-b lg:border-b-0 lg:border-r border-ink/30">
-            <div className="w-full flex items-center justify-between font-mono text-[8px] tracking-[1.2px] text-muted-foreground whitespace-nowrap mb-1">
-              <span>CORE / 01</span>
-              <span aria-hidden="true">Ø 138</span>
-            </div>
-            <div className="sketch-connection-dial">
+      {/* Scheme 4 · Album stage + desktop control column / mobile immersive canvas */}
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(320px,42%)_minmax(0,1fr)] gap-4 lg:gap-5 items-stretch">
+        <section
+          aria-label={t("dashboard.coreInfo")}
+          className={
+            isMoonlit
+              ? "moonlit-stage -mx-3.5 first:-mt-3.5 relative h-[clamp(360px,58vh,480px)] w-[calc(100%+1.75rem)] overflow-hidden sm:h-[min(480px,70vh)] md:-mx-8 md:first:-mt-8 md:w-[calc(100%+4rem)] lg:m-0 lg:first:mt-0 lg:flex lg:h-auto lg:min-h-[480px] lg:w-auto lg:flex-col lg:justify-between lg:rounded-[10px] lg:border lg:border-[color:var(--key-line)]"
+              : "draft-card relative flex flex-col items-center justify-between overflow-hidden px-4 py-4 lg:min-h-[480px] lg:px-5 lg:py-5"
+          }
+        >
+          {isMoonlit ? (
+            <>
+              <div className="absolute inset-0" aria-hidden="true">
+                {theme === "dark" ? (
+                  <img
+                    src={MOONLIT_ASSETS.misc.darkHero}
+                    alt=""
+                    aria-hidden="true"
+                    decoding="async"
+                    draggable={false}
+                    className="moonlit-dark-hero absolute inset-0 h-full w-full object-cover object-right lg:object-[76%_28%]"
+                  />
+                ) : (
+                  <picture aria-hidden="true">
+                    <source
+                      media="(max-width: 1023px)"
+                      srcSet={MOONLIT_ASSETS.heroes.mobilePortrait}
+                    />
+                    <img
+                      src={
+                        isConnected
+                          ? MOONLIT_ASSETS.heroes.desktopConnected
+                          : MOONLIT_ASSETS.heroes.desktopIdle
+                      }
+                      alt=""
+                      aria-hidden="true"
+                      decoding="async"
+                      draggable={false}
+                      className="absolute inset-0 h-full w-full object-cover object-[50%_92%] sm:object-bottom sm:object-contain lg:object-cover lg:object-[78%_center]"
+                    />
+                  </picture>
+                )}
+              </div>
+
+              <div
+                className="pointer-events-none absolute inset-x-0 top-0 hidden h-20 bg-gradient-to-b from-[color:var(--canvas)] to-transparent lg:block"
+                aria-hidden="true"
+              />
+              <div
+                className="moonlit-mobile-fade pointer-events-none absolute inset-x-0 bottom-0 h-[32%] lg:hidden"
+                aria-hidden="true"
+              />
+              <div
+                className="moonlit-stage-fade pointer-events-none absolute inset-x-0 bottom-0 hidden h-32 lg:block"
+                aria-hidden="true"
+              />
+
+              <SkinCornerOrnaments
+                variant="lace"
+                className="moonlit-corners-lace hidden lg:block"
+              />
+              <SkinCornerOrnaments
+                variant="ribbon"
+                className="moonlit-corners-ribbon hidden lg:block opacity-50"
+              />
+
+              <div className="relative z-20 hidden w-full items-start justify-between gap-3 p-5 lg:flex">
+                <div>
+                  <span className="sketch-section-kicker">PLATE / 04</span>
+                  <p className="mt-1.5 font-serif text-sm text-muted-foreground">
+                    {t("dashboard.stageCaption")}
+                  </p>
+                </div>
+                <span
+                  className={`mt-1 h-2 w-2 shrink-0 rounded-full ${
+                    isConnected ? "bg-[color:var(--status)]" : "bg-[color:var(--down)]"
+                  }`}
+                  aria-hidden="true"
+                />
+              </div>
+
+              {(errorMsg || isTesting) && (
+                <div className="absolute left-4 top-20 z-20 hidden max-w-[154px] flex-col gap-2 lg:flex">
+                  {errorMsg && (
+                    <div className="moonlit-stage-badge flex items-center gap-2 rounded-lg border border-[color:var(--key-line)] p-2 shadow-sm backdrop-blur-md">
+                      <img
+                        src={MOONLIT_ASSETS.heroes.error}
+                        alt=""
+                        aria-hidden="true"
+                        decoding="async"
+                        draggable={false}
+                        className="moonlit-ink-asset h-12 w-12 shrink-0 object-contain"
+                      />
+                      <span className="text-[10px] font-medium leading-tight text-muted-foreground">
+                        {t("dashboard.errorBadge")}
+                      </span>
+                    </div>
+                  )}
+                  {isTesting && (
+                    <div className="moonlit-stage-badge flex items-center gap-2 rounded-lg border border-[color:var(--key-line)] p-2 shadow-sm backdrop-blur-md">
+                      <img
+                        src={MOONLIT_ASSETS.heroes.testing}
+                        alt=""
+                        aria-hidden="true"
+                        decoding="async"
+                        draggable={false}
+                        className="moonlit-ink-asset h-12 w-12 shrink-0 object-contain"
+                      />
+                      <span className="text-[10px] font-medium leading-tight text-muted-foreground">
+                        {t("dashboard.testingBadge")}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {isConnected && (
+                <>
+                  <div className="pointer-events-none absolute inset-0 hidden lg:block" aria-hidden="true">
+                    <img
+                      src={MOONLIT_ASSETS.ornaments.sparkleClusterLeft}
+                      alt=""
+                      aria-hidden="true"
+                      decoding="async"
+                      draggable={false}
+                      className="moonlit-ink-asset moonlit-float absolute left-[5%] top-[18%] h-20 w-20 object-contain opacity-[0.45]"
+                    />
+                    <img
+                      src={MOONLIT_ASSETS.ornaments.sparkleClusterRight}
+                      alt=""
+                      aria-hidden="true"
+                      decoding="async"
+                      draggable={false}
+                      className="moonlit-ink-asset moonlit-float absolute right-[4%] top-[16%] h-20 w-20 object-contain opacity-[0.45]"
+                    />
+                    <img
+                      src={MOONLIT_ASSETS.ornaments.featherLeft}
+                      alt=""
+                      aria-hidden="true"
+                      decoding="async"
+                      draggable={false}
+                      className="moonlit-ink-asset absolute bottom-[25%] left-[8%] h-24 w-16 object-contain opacity-30"
+                    />
+                    <img
+                      src={MOONLIT_ASSETS.ornaments.featherRight}
+                      alt=""
+                      aria-hidden="true"
+                      decoding="async"
+                      draggable={false}
+                      className="moonlit-ink-asset absolute bottom-[27%] right-[6%] h-24 w-16 -scale-x-100 object-contain opacity-30"
+                    />
+                    <img
+                      src={MOONLIT_ASSETS.ornaments.swirlBreezeWide}
+                      alt=""
+                      aria-hidden="true"
+                      decoding="async"
+                      draggable={false}
+                      className="moonlit-ink-asset absolute bottom-[19%] left-[8%] w-[84%] object-contain opacity-25"
+                    />
+                  </div>
+                  <img
+                    src={MOONLIT_ASSETS.ornaments.sparkleClusterLeft}
+                    alt=""
+                    aria-hidden="true"
+                    decoding="async"
+                    draggable={false}
+                    className="moonlit-ink-asset moonlit-float pointer-events-none absolute left-4 top-14 z-10 h-14 w-14 object-contain opacity-[0.45] lg:hidden"
+                  />
+                  <img
+                    src={MOONLIT_ASSETS.ornaments.sparkleClusterRight}
+                    alt=""
+                    aria-hidden="true"
+                    decoding="async"
+                    draggable={false}
+                    className="moonlit-ink-asset moonlit-float pointer-events-none absolute right-4 top-20 z-10 h-14 w-14 object-contain opacity-[0.45] lg:hidden"
+                  />
+                </>
+              )}
+
+              <div className="moonlit-dock absolute bottom-5 left-1/2 z-20 hidden w-[calc(100%-2rem)] max-w-[380px] -translate-x-1/2 items-center gap-3 rounded-xl p-3 lg:flex">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleToggleConnect}
+                  aria-pressed={isConnected}
+                  aria-label={
+                    isConnected
+                      ? t("dashboard.clickToDisconnect")
+                      : t("dashboard.clickToConnect")
+                  }
+                  className="moonlit-power-button h-16 w-16"
+                >
+                  <SkinPowerArtwork
+                    connected={isConnected}
+                    busy={busy}
+                    className="h-16 w-16"
+                  />
+                </button>
+                <div className="min-w-0 flex-1">
+                  <div
+                    className={`font-serif text-[17px] font-semibold leading-tight ${
+                      isConnected ? "text-[color:var(--status)]" : "text-foreground"
+                    }`}
+                  >
+                    {connectionLabel}
+                  </div>
+                  <p className="mt-1 truncate font-mono text-[9px] tabular-nums text-muted-foreground">
+                    {isConnected
+                      ? t("dashboard.listeningOnPort", { port: activePort })
+                      : t("dashboard.readyToConnect")}
+                  </p>
+                  {isAndroid && androidVpnStatus && (
+                    <span
+                      className={`sketch-badge mt-1.5 text-[8px] ${
+                        androidVpnStatus.prepared
+                          ? "sketch-badge-green"
+                          : "sketch-badge-amber"
+                      }`}
+                    >
+                      {androidVpnStatus.prepared
+                        ? t("dashboard.androidVpnShort")
+                        : t("dashboard.grantVpnConsent")}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="draft-registration" aria-hidden="true">
+                <i className="tl" />
+                <i className="tr" />
+                <i className="br" />
+                <i className="bl" />
+              </div>
               <svg
-                className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
-                viewBox="0 0 220 220"
+                className="pointer-events-none absolute inset-0 h-full w-full text-[color:var(--ink-hb)] opacity-30"
+                viewBox="0 0 400 480"
+                preserveAspectRatio="none"
                 aria-hidden="true"
               >
-                <defs>
-                  <pattern
-                    id={dialHatchId}
-                    width="4"
-                    height="4"
-                    patternUnits="userSpaceOnUse"
-                    patternTransform="rotate(45)"
-                  >
-                    <line
-                      x1="0"
-                      y1="0"
-                      x2="0"
-                      y2="4"
-                      stroke="var(--ink-4b)"
-                      strokeWidth="1"
-                      opacity="0.14"
-                    />
-                  </pattern>
-                </defs>
-                {isConnected && (
-                  <g>
-                    <path
-                      d="M44 166 A90 90 0 0 1 24 116"
-                      fill="none"
-                      stroke={`url(#${dialHatchId})`}
-                      strokeWidth="14"
-                      opacity="0.88"
-                    />
-                    <path
-                      d="M176 166 A90 90 0 0 0 196 116"
-                      fill="none"
-                      stroke={`url(#${dialHatchId})`}
-                      strokeWidth="14"
-                      opacity="0.88"
-                    />
-                  </g>
-                )}
-                <circle
-                  cx="110"
-                  cy="110"
-                  r="96"
+                <path
+                  d="M20 72H128M272 72H380M20 408H128M272 408H380M64 24V120M336 24V120M64 360V456M336 360V456"
                   fill="none"
-                  stroke="var(--ink-hb)"
-                  strokeWidth="1"
-                  strokeDasharray="0.8 5.1"
-                  pathLength="380"
-                  opacity="0.48"
+                  stroke="currentColor"
+                  strokeWidth="0.7"
+                  strokeDasharray="2 5"
+                  vectorEffect="non-scaling-stroke"
                 />
                 <path
-                  d="M110 2v8M110 210v8M2 110h8M210 110h8"
+                  d="M200 20V42M200 438V460M18 240H42M358 240H382"
                   fill="none"
-                  stroke="var(--line)"
-                  strokeWidth="0.7"
-                  opacity="0.62"
+                  stroke="currentColor"
+                  strokeWidth="0.8"
+                  vectorEffect="non-scaling-stroke"
+                />
+                <circle
+                  cx="200"
+                  cy="240"
+                  r="142"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="0.55"
+                  strokeDasharray="1 8"
+                  vectorEffect="non-scaling-stroke"
                 />
               </svg>
-              <span className="sketch-dial-frame" aria-hidden="true" />
+              <div className="relative z-10 flex w-full items-center justify-between whitespace-nowrap font-mono text-[8px] tracking-[1.2px] text-muted-foreground">
+                <span>CORE / 01</span>
+                <span aria-hidden="true">Ø 138</span>
+              </div>
+              <div className="relative z-10 -my-3 scale-[0.82] lg:my-1 lg:scale-100">
+                <div className="sketch-connection-dial">
+                  <svg
+                    className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+                    viewBox="0 0 220 220"
+                    aria-hidden="true"
+                  >
+                    <defs>
+                      <pattern
+                        id={dialHatchId}
+                        width="4"
+                        height="4"
+                        patternUnits="userSpaceOnUse"
+                        patternTransform="rotate(45)"
+                      >
+                        <line
+                          x1="0"
+                          y1="0"
+                          x2="0"
+                          y2="4"
+                          stroke="var(--ink-4b)"
+                          strokeWidth="1"
+                          opacity="0.14"
+                        />
+                      </pattern>
+                    </defs>
+                    {isConnected && (
+                      <g>
+                        <path
+                          d="M44 166 A90 90 0 0 1 24 116"
+                          fill="none"
+                          stroke={`url(#${dialHatchId})`}
+                          strokeWidth="14"
+                          opacity="0.88"
+                        />
+                        <path
+                          d="M176 166 A90 90 0 0 0 196 116"
+                          fill="none"
+                          stroke={`url(#${dialHatchId})`}
+                          strokeWidth="14"
+                          opacity="0.88"
+                        />
+                      </g>
+                    )}
+                    <circle
+                      cx="110"
+                      cy="110"
+                      r="96"
+                      fill="none"
+                      stroke="var(--ink-hb)"
+                      strokeWidth="1"
+                      strokeDasharray="0.8 5.1"
+                      pathLength="380"
+                      opacity="0.48"
+                    />
+                    <path
+                      d="M110 2v8M110 210v8M2 110h8M210 110h8"
+                      fill="none"
+                      stroke="var(--line)"
+                      strokeWidth="0.7"
+                      opacity="0.62"
+                    />
+                  </svg>
+                  <span className="sketch-dial-frame" aria-hidden="true" />
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleToggleConnect}
+                    aria-pressed={isConnected}
+                    aria-label={
+                      isConnected
+                        ? t("dashboard.clickToDisconnect")
+                        : t("dashboard.clickToConnect")
+                    }
+                    className="sketch-power-dial"
+                  >
+                    <span className="font-mono text-[7px] leading-none tracking-[1.5px] opacity-70">
+                      CORE SWITCH
+                    </span>
+                    <strong className="text-[12.5px] font-semibold leading-none tracking-[0.4px]">
+                      {connectionLabel}
+                    </strong>
+                    <span className="border-t border-current pt-[5px] font-mono text-[7px] leading-none tracking-[1.25px] opacity-60">
+                      {busy ? "···" : isConnected ? "CLICK TO STOP" : "CLICK TO START"}
+                    </span>
+                  </button>
+                </div>
+              </div>
+              <div className="relative z-10 flex min-w-0 max-w-full items-center justify-center gap-2 whitespace-nowrap font-mono text-[9px] tabular-nums tracking-[0.3px] text-muted-foreground">
+                <span className="truncate">
+                  {isConnected
+                    ? t("dashboard.listeningOnPort", { port: activePort })
+                    : t("dashboard.readyToConnect")}
+                </span>
+                {isAndroid && androidVpnStatus && (
+                  <span
+                    className={`sketch-badge shrink-0 text-[9px] ${
+                      androidVpnStatus.prepared
+                        ? "sketch-badge-green"
+                        : "sketch-badge-amber"
+                    }`}
+                  >
+                    {androidVpnStatus.prepared
+                      ? t("dashboard.androidVpnShort")
+                      : t("dashboard.grantVpnConsent")}
+                  </span>
+                )}
+              </div>
+            </>
+          )}
+        </section>
+
+        <div className="flex min-w-0 flex-col gap-4">
+          {/* Active node + mobile floating power control */}
+          <section
+            aria-label={t("dashboard.currentProxy")}
+            className={`relative z-10 min-w-0 p-3 lg:p-4 ${
+              isMoonlit
+                ? "moonlit-fusion-card -mt-10 lg:mt-0"
+                : "draft-card"
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-2.5 lg:gap-3">
+              {isMoonlit && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleToggleConnect}
+                  aria-pressed={isConnected}
+                  aria-label={
+                    isConnected
+                      ? t("dashboard.clickToDisconnect")
+                      : t("dashboard.clickToConnect")
+                  }
+                  className="moonlit-power-button h-14 w-14 lg:hidden"
+                >
+                  <SkinPowerArtwork
+                    connected={isConnected}
+                    busy={busy}
+                    className="h-14 w-14"
+                  />
+                </button>
+              )}
+
               <button
                 type="button"
-                disabled={busy}
-                onClick={handleToggleConnect}
-                aria-pressed={isConnected}
-                className="sketch-power-dial"
+                onClick={() => setNodeSheetOpen(true)}
+                className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg text-left lg:gap-3"
+                aria-label={t("dashboard.selectProxy")}
               >
-                <span className="font-mono text-[7px] tracking-[1.5px] leading-none opacity-70">
-                  CORE SWITCH
+                <span
+                  className={`${
+                    isMoonlit ? "hidden lg:flex" : "flex"
+                  } h-9 w-9 shrink-0 items-center justify-center rounded-sketch-control border border-ink/30 bg-secondary/60 text-foreground lg:h-10 lg:w-10`}
+                >
+                  <SkinIcon
+                    asset={MOONLIT_ASSETS.nav.proxies}
+                    fallback={<Server className="h-4 w-4 lg:h-5 lg:w-5" aria-hidden="true" />}
+                    className="h-7 w-7"
+                  />
                 </span>
-                <strong className="text-[12.5px] font-semibold tracking-[0.4px] leading-none">
-                  {isConnected ? t("dashboard.connected") : t("dashboard.disconnected")}
-                </strong>
-                <span className="pt-[5px] border-t border-current font-mono text-[7px] tracking-[1.25px] leading-none opacity-60">
-                  {busy ? "···" : isConnected ? "CLICK TO STOP" : "CLICK TO START"}
+                <span className="min-w-0 flex-1">
+                  <span className="mb-1 hidden items-center justify-between gap-2 lg:flex">
+                    <span className="sketch-section-kicker">ACTIVE ROUTE</span>
+                    <span
+                      className={`text-[10px] font-medium ${
+                        isConnected ? "text-[color:var(--status)]" : "text-muted-foreground"
+                      }`}
+                    >
+                      {connectionLabel}
+                    </span>
+                  </span>
+                  <span className="mb-0.5 block truncate text-[10px] font-medium text-muted-foreground lg:hidden">
+                    {connectionLabel}
+                  </span>
+                  <span className="block truncate font-serif text-[14px] font-semibold leading-tight text-foreground lg:text-[15px]">
+                    {activeNode?.name ?? t("dashboard.noProxySelected")}
+                  </span>
+                  <span className="mt-1 flex min-w-0 items-center gap-1.5">
+                    {protocolBadge && (
+                      <span
+                        data-frame={protocolFrame}
+                        className={`shrink-0 whitespace-nowrap px-1.5 py-0.5 text-[9px] ${
+                          isMoonlit
+                            ? "moonlit-protocol-badge"
+                            : `rounded-[1px] font-medium ${protocolBadge.bg} ${protocolBadge.text}`
+                        }`}
+                      >
+                        {protocolBadge.label}
+                      </span>
+                    )}
+                    <span className="hidden truncate font-mono text-[11px] tabular-nums text-muted-foreground lg:block">
+                      {activeNode
+                        ? `${activeNode.server}:${activeNode.port}`
+                        : t("dashboard.tapToSelectNode")}
+                    </span>
+                    <span className="truncate font-mono text-[9px] tabular-nums text-muted-foreground lg:hidden">
+                      {latencyBadge?.text ?? t("dashboard.tapToSelectNode")}
+                    </span>
+                  </span>
+                  {isAndroid && androidVpnStatus && (
+                    <span className="mt-1 block truncate text-[8px] text-muted-foreground lg:hidden">
+                      {androidVpnStatus.prepared
+                        ? t("dashboard.androidVpnShort")
+                        : t("dashboard.grantVpnConsent")}
+                    </span>
+                  )}
                 </span>
               </button>
-            </div>
-            {/* Connection meta — single centered line, never wraps on 390px */}
-            <div className="flex items-center justify-center gap-2 mt-2 font-mono text-[9px] tabular-nums tracking-[0.3px] text-muted-foreground whitespace-nowrap min-w-0 max-w-full">
-              <span className="truncate">
-                {isConnected
-                  ? t("dashboard.listeningOnPort", { port: activePort })
-                  : t("dashboard.readyToConnect")}
-              </span>
-              {isAndroid && androidVpnStatus && (
-                <span
-                  className={`sketch-badge text-[9px] shrink-0 ${
-                    androidVpnStatus.prepared
-                      ? "sketch-badge-green"
-                      : "sketch-badge-amber"
-                  }`}
-                >
-                  {androidVpnStatus.prepared
-                    ? t("dashboard.androidVpnShort")
-                    : t("dashboard.grantVpnConsent")}
-                </span>
-              )}
-            </div>
-          </div>
 
-          {/* Right: telemetry metric cells + embedded speed chart */}
-          <div className="min-w-0 flex flex-col p-4 md:px-5 md:py-5">
-            <div className="grid grid-cols-2 gap-3 mb-3.5">
+              <div className="flex shrink-0 items-center gap-1.5">
+                {activeNode && latencyBadge && (
+                  <button
+                    type="button"
+                    onClick={() => void handleQuickTestLatency(activeNode.id)}
+                    disabled={testingNodeIds.has(activeNode.id)}
+                    aria-label={t("proxies.latency")}
+                    title={latencyBadge.text}
+                    className={`inline-flex min-h-10 min-w-10 items-center justify-center gap-1 rounded-lg border px-1.5 font-mono text-[10px] tabular-nums transition-opacity hover:opacity-80 disabled:opacity-60 lg:px-2 ${latencyBadge.badgeClass}`}
+                  >
+                    <SkinIcon
+                      asset={MOONLIT_ASSETS.buttons.latencyTest}
+                      fallback={
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${
+                            testingNodeIds.has(activeNode.id) ? "animate-spin" : ""
+                          }`}
+                          aria-hidden="true"
+                        />
+                      }
+                      className="h-8 w-8"
+                      imgClassName={
+                        testingNodeIds.has(activeNode.id) ? "moonlit-spin-slow" : ""
+                      }
+                    />
+                    <span className="hidden xl:inline">{latencyBadge.text}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setNodeSheetOpen(true)}
+                  className="inline-flex min-h-10 min-w-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[color:var(--control-line)] bg-secondary/70 px-1.5 text-xs font-medium transition-colors hover:bg-secondary lg:px-2.5"
+                  aria-label={t("dashboard.switchNode")}
+                >
+                  <SkinIcon
+                    asset={MOONLIT_ASSETS.buttons.switchNode}
+                    fallback={
+                      <ArrowLeftRight className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                    }
+                    className="h-8 w-8"
+                  />
+                  <span className="hidden xl:inline">{t("dashboard.switchNode")}</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* Live telemetry */}
+          <section className="draft-card min-w-0 p-3.5 md:p-4" aria-label={t("dashboard.coreInfo")}>
+            <div className="mb-3 grid grid-cols-2 gap-3">
               <article className="sketch-metric-cell" aria-label={t("dashboard.downloadSpeed")}>
                 <div className="sketch-metric-head">
                   <span className="truncate">{t("dashboard.downloadSpeed")}</span>
-                  <ArrowDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <ArrowDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 </div>
                 <div className="sketch-metric-reading">
                   <strong className="sketch-metric-value">{downSpeedValue}</strong>
                   <span className="sketch-metric-unit">{downSpeedUnit}</span>
                 </div>
               </article>
-
               <article
                 className="sketch-metric-cell"
                 data-direction="up"
@@ -993,7 +1425,7 @@ export const Dashboard: React.FC = () => {
               >
                 <div className="sketch-metric-head">
                   <span className="truncate">{t("dashboard.uploadSpeed")}</span>
-                  <ArrowUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <ArrowUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 </div>
                 <div className="sketch-metric-reading">
                   <strong className="sketch-metric-value">{upSpeedValue}</strong>
@@ -1001,310 +1433,247 @@ export const Dashboard: React.FC = () => {
                 </div>
               </article>
             </div>
-
-            <figure className="min-w-0 flex-1 m-0">
-              <figcaption className="flex items-center justify-between gap-3 mb-1.5 min-h-[16px]">
-                <span className="sketch-section-kicker">SPEED / TIME</span>
-                <div className="flex items-center gap-3 font-mono text-[9px] text-muted-foreground min-w-0">
+            <figure className="m-0 min-w-0">
+              <figcaption className="mb-1.5 flex min-h-[16px] items-center justify-between gap-3">
+                <span className="sketch-section-kicker">LIVE / SPEED</span>
+                <span className="flex min-w-0 items-center gap-3 font-mono text-[9px] text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                    <i
-                      className="inline-block w-[18px] border-t-[1.5px] border-[color:var(--down)]"
-                      aria-hidden="true"
-                    />
+                    <i className="inline-block w-[14px] border-t-[1.5px] border-[color:var(--down)] sm:w-[18px]" aria-hidden="true" />
                     {t("dashboard.downloadSpeed")}
                   </span>
                   <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                    <i
-                      className="inline-block w-[14px] sm:w-[18px] border-t-[1.5px] border-[color:var(--up)]"
-                      aria-hidden="true"
-                    />
+                    <i className="inline-block w-[14px] border-t-[1.5px] border-[color:var(--up)] sm:w-[18px]" aria-hidden="true" />
                     {t("dashboard.uploadSpeed")}
                   </span>
-                </div>
+                </span>
               </figcaption>
-              <SpeedChart data={trafficHistory} heightClassName="h-20 md:h-44" />
+              <SpeedChart data={trafficHistory} heightClassName="h-28 md:h-44 lg:h-48" />
             </figure>
-          </div>
-        </div>
-      </div>
+          </section>
 
-      {/* Active Node Quick-Switch Card (v2rayNG left status bar + inline quick ping) */}
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={() => setNodeSheetOpen(true)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            setNodeSheetOpen(true);
-          }
-        }}
-        className="draft-card flex items-center justify-between gap-2.5 cursor-pointer select-none border-l-[2.5px] border-l-[color:var(--status)] pl-[18px] pr-3.5 md:pl-[18px] md:pr-5 py-3.5 md:py-4 min-w-0 transition-colors hover:border-[color:var(--ink-hb)] hover:border-l-[color:var(--status)]"
-      >
-        <div className="flex items-center gap-2.5 md:gap-3 min-w-0 flex-1">
-          <div className="w-9 h-9 md:w-10 md:h-10 shrink-0 rounded-sketch-control border border-ink/30 bg-secondary/60 flex items-center justify-center text-foreground">
-            <Server className="w-4 h-4 md:w-5 md:h-5" aria-hidden="true" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="sketch-section-kicker shrink-0 hidden md:inline">
-                ACTIVE ROUTE
-              </span>
-              <span className="font-serif text-[15px] leading-tight text-foreground truncate">
-                {activeNode?.name ?? t("dashboard.noProxySelected")}
-              </span>
-              {protocolBadge && (
-                <span
-                  className={`hidden sm:inline-flex text-[10px] px-1.5 py-0.5 rounded-[1px] font-medium shrink-0 whitespace-nowrap ${protocolBadge.bg} ${protocolBadge.text}`}
-                >
-                  {protocolBadge.label}
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-1.5 min-w-0 mt-0.5">
-              {protocolBadge && (
-                <span
-                  className={`inline-flex sm:hidden text-[9px] px-1.5 py-0.5 rounded-[1px] font-medium leading-none shrink-0 whitespace-nowrap ${protocolBadge.bg} ${protocolBadge.text}`}
-                >
-                  {protocolBadge.label}
-                </span>
-              )}
-              <p className="text-[11px] text-muted-foreground font-mono tabular-nums truncate">
-                {activeNode ? `${activeNode.server}:${activeNode.port}` : t("dashboard.tapToSelectNode")}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1.5 md:gap-2 shrink-0">
-          {activeNode && latencyBadge && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void handleQuickTestLatency(activeNode.id);
-              }}
-              disabled={testingNodeIds.has(activeNode.id)}
-              aria-label={t("proxies.latency")}
-              className={`inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-[1px] font-mono tabular-nums border whitespace-nowrap shrink-0 transition-opacity hover:opacity-80 disabled:opacity-60 ${latencyBadge.badgeClass}`}
-            >
-              <RefreshCw
-                className={`w-2.5 h-2.5 shrink-0 ${
-                  testingNodeIds.has(activeNode.id) ? "animate-spin" : "opacity-60"
-                }`}
-                aria-hidden="true"
-              />
-              <span>{latencyBadge.text}</span>
-            </button>
-          )}
-          <span className="flex items-center gap-1 px-2.5 py-1.5 rounded-sketch-control border border-[color:var(--control-line)] bg-secondary/70 hover:bg-secondary text-xs font-medium whitespace-nowrap shrink-0 transition-colors">
-            <ArrowLeftRight className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />
-            <span>{t("dashboard.switchNode")}</span>
-          </span>
-        </div>
-      </div>
-
-      {/* Control Strip: Routing Mode (+ Desktop Traffic Interception Mode) */}
-      <div className={`grid grid-cols-1 ${isAndroid ? "" : "lg:grid-cols-2"} gap-4`}>
-        {/* 1. Routing Mode (Order: Global -> Rule -> Direct) */}
-        <div className="sketch-card p-3.5 xl:px-5 min-w-0">
-          <div className="flex items-center justify-between gap-2 mb-3 whitespace-nowrap">
-            <div className="flex items-center gap-2 min-w-0">
-              <Globe className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
-              <h3 className="text-[13px] font-semibold text-foreground truncate">
-                {t("dashboard.routingMode")}
-              </h3>
-            </div>
-            <span className="sketch-section-kicker shrink-0">ROUTE / 01</span>
-          </div>
-
-          <div
-            className="sketch-mode-switch w-full"
-            role="group"
-            aria-label={t("dashboard.routingMode")}
-          >
-            <button
-              type="button"
-              onClick={() => handleRoutingModeChange("global")}
-              aria-pressed={routingMode === "global"}
-              className={`sketch-mode-btn ${
-                routingMode === "global" ? "sketch-mode-btn-active" : ""
-              }`}
-            >
-              {t("dashboard.modeGlobal")}
-            </button>
-            <button
-              type="button"
-              onClick={() => handleRoutingModeChange("rule")}
-              aria-pressed={routingMode === "rule"}
-              className={`sketch-mode-btn ${
-                routingMode === "rule" ? "sketch-mode-btn-active" : ""
-              }`}
-            >
-              {t("dashboard.modeRule")}
-            </button>
-            <button
-              type="button"
-              onClick={() => handleRoutingModeChange("direct")}
-              aria-pressed={routingMode === "direct"}
-              className={`sketch-mode-btn ${
-                routingMode === "direct" ? "sketch-mode-btn-active" : ""
-              }`}
-            >
-              {t("dashboard.modeDirect")}
-            </button>
-          </div>
-        </div>
-
-        {/* 2. Unified Traffic Interception Mode (Desktop only; Android defaults directly to VPN mode) */}
-        {!isAndroid && (
-          <div className="sketch-card p-3.5 xl:px-5 min-w-0">
-            <div className="flex items-center justify-between gap-2 mb-3 whitespace-nowrap">
-              <div className="flex items-center gap-2 min-w-0">
-                <Network className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
-                <h3 className="text-[13px] font-semibold text-foreground truncate">
-                  {t("dashboard.trafficModeTitle")}
+          {/* Routing mode */}
+          <section className="sketch-card min-w-0 p-3.5 lg:px-4">
+            <div className="mb-3 flex items-center justify-between gap-2 whitespace-nowrap">
+              <div className="flex min-w-0 items-center gap-2">
+                <Globe className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                <h3 className="truncate text-[13px] font-semibold text-foreground">
+                  {t("dashboard.routingMode")}
                 </h3>
               </div>
-              {!isElevated ? (
-                <button
-                  type="button"
-                  onClick={() => void activateTunMode(false)}
-                  title={t("dashboard.relaunchAdminHint")}
-                  className="sketch-badge sketch-badge-amber text-[10px] hover:opacity-80 transition-opacity shrink-0"
-                >
-                  {isLinux ? "setcap" : "UAC"}
-                </button>
-              ) : (
-                <span className="sketch-section-kicker shrink-0">INTAKE / 02</span>
-              )}
+              <span className="sketch-section-kicker shrink-0">ROUTE / 01</span>
             </div>
-
             <div
               className="sketch-mode-switch w-full"
               role="group"
-              aria-label={t("dashboard.trafficModeTitle")}
+              aria-label={t("dashboard.routingMode")}
             >
               <button
                 type="button"
-                onClick={() => void handleTrafficModeChange("direct")}
-                aria-pressed={currentTrafficMode === "direct"}
-                className={`sketch-mode-btn ${
-                  currentTrafficMode === "direct" ? "sketch-mode-btn-active" : ""
+                onClick={() => handleRoutingModeChange("global")}
+                aria-pressed={routingMode === "global"}
+                className={`sketch-mode-btn ${isMoonlit ? "moonlit-capsule-btn" : ""} ${
+                  routingMode === "global" ? "sketch-mode-btn-active" : ""
                 }`}
               >
-                {t("dashboard.trafficDirectOnly")}
+                <SkinIcon
+                  asset={MOONLIT_ASSETS.buttons.modeGlobal}
+                  fallback={<Globe className="hidden h-4 w-4 sm:block" aria-hidden="true" />}
+                  className="h-5 w-5"
+                />
+                <span>{t("dashboard.modeGlobal")}</span>
               </button>
-
               <button
                 type="button"
-                onClick={() => void handleTrafficModeChange("sysproxy")}
-                aria-pressed={currentTrafficMode === "sysproxy"}
-                className={`sketch-mode-btn ${
-                  currentTrafficMode === "sysproxy" ? "sketch-mode-btn-active" : ""
+                onClick={() => handleRoutingModeChange("rule")}
+                aria-pressed={routingMode === "rule"}
+                className={`sketch-mode-btn ${isMoonlit ? "moonlit-capsule-btn" : ""} ${
+                  routingMode === "rule" ? "sketch-mode-btn-active" : ""
                 }`}
               >
-                <Zap className="w-3 h-3 shrink-0 hidden xl:inline" aria-hidden="true" />
-                <span>{t("dashboard.systemProxy")}</span>
+                <SkinIcon
+                  asset={MOONLIT_ASSETS.buttons.modeRule}
+                  fallback={
+                    <ArrowLeftRight className="hidden h-4 w-4 sm:block" aria-hidden="true" />
+                  }
+                  className="h-5 w-5"
+                />
+                <span>{t("dashboard.modeRule")}</span>
               </button>
-
               <button
                 type="button"
-                onClick={() => void handleTrafficModeChange("tun")}
-                aria-pressed={currentTrafficMode === "tun"}
-                className={`sketch-mode-btn ${
-                  currentTrafficMode === "tun" ? "sketch-mode-btn-active" : ""
+                onClick={() => handleRoutingModeChange("direct")}
+                aria-pressed={routingMode === "direct"}
+                className={`sketch-mode-btn ${isMoonlit ? "moonlit-capsule-btn" : ""} ${
+                  routingMode === "direct" ? "sketch-mode-btn-active" : ""
                 }`}
               >
-                <Shield className="w-3 h-3 shrink-0 hidden xl:inline" aria-hidden="true" />
-                <span>{t("dashboard.tunVirtualNic")}</span>
+                <SkinIcon
+                  asset={MOONLIT_ASSETS.buttons.modeDirect}
+                  fallback={<Zap className="hidden h-4 w-4 sm:block" aria-hidden="true" />}
+                  className="h-5 w-5"
+                />
+                <span>{t("dashboard.modeDirect")}</span>
               </button>
             </div>
-          </div>
-        )}
-      </div>
+          </section>
 
-      {/* Core Runtime Status Pill & Component Health Pill */}
-      {(status || health) && (
-        <div className="sketch-card-flat px-4 py-2.5 md:px-5 flex flex-wrap items-center justify-between gap-2 md:gap-3 text-xs text-muted-foreground font-mono tabular-nums">
-          {status ? (
-            <div className="flex flex-wrap items-center gap-1.5 md:gap-2 min-w-0">
-              <Cpu className="w-3.5 h-3.5 md:w-4 md:h-4 text-primary shrink-0" aria-hidden="true" />
-              <span className="whitespace-nowrap">
-                {t("dashboard.activeCore")}:{" "}
-                <strong className="text-foreground capitalize font-semibold">
-                  {status.active_core ?? appSettings?.preferred_core ?? "sing-box"}
-                </strong>
-              </span>
-              {status.pid && (
-                <span className="hidden sm:inline font-mono text-[11px] text-muted-foreground">
-                  (PID: {status.pid})
-                </span>
-              )}
-              {status.upstream_core && (
-                <span className="sketch-badge sketch-badge-blue text-[10px] md:text-[11px]">
-                  +{status.upstream_core}
-                </span>
-              )}
-            </div>
-          ) : (
-            <div />
+          {/* Desktop OS traffic interception (Android keeps its VPN flow above). */}
+          {!isAndroid && (
+            <section className="sketch-card min-w-0 p-3.5 lg:px-4">
+              <div className="mb-3 flex items-center justify-between gap-2 whitespace-nowrap">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Network className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                  <h3 className="truncate text-[13px] font-semibold text-foreground">
+                    {t("dashboard.trafficModeTitle")}
+                  </h3>
+                </div>
+                {!isElevated ? (
+                  <button
+                    type="button"
+                    onClick={() => void activateTunMode(false)}
+                    title={t("dashboard.relaunchAdminHint")}
+                    className="sketch-badge sketch-badge-amber shrink-0 text-[10px] transition-opacity hover:opacity-80"
+                  >
+                    {isLinux ? "setcap" : "UAC"}
+                  </button>
+                ) : (
+                  <span className="sketch-section-kicker shrink-0">INTAKE / 02</span>
+                )}
+              </div>
+              <div
+                className="sketch-mode-switch w-full"
+                role="group"
+                aria-label={t("dashboard.trafficModeTitle")}
+              >
+                <button
+                  type="button"
+                  onClick={() => void handleTrafficModeChange("direct")}
+                  aria-pressed={currentTrafficMode === "direct"}
+                  className={`sketch-mode-btn ${isMoonlit ? "moonlit-capsule-btn" : ""} ${
+                    currentTrafficMode === "direct" ? "sketch-mode-btn-active" : ""
+                  }`}
+                >
+                  <span>{t("dashboard.trafficDirectOnly")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleTrafficModeChange("sysproxy")}
+                  aria-pressed={currentTrafficMode === "sysproxy"}
+                  className={`sketch-mode-btn ${isMoonlit ? "moonlit-capsule-btn" : ""} ${
+                    currentTrafficMode === "sysproxy" ? "sketch-mode-btn-active" : ""
+                  }`}
+                >
+                  <SkinIcon
+                    asset={MOONLIT_ASSETS.buttons.takeoverSysproxy}
+                    fallback={<Zap className="hidden h-3 w-3 xl:block" aria-hidden="true" />}
+                    className="h-5 w-5"
+                  />
+                  <span>{t("dashboard.systemProxy")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleTrafficModeChange("tun")}
+                  aria-pressed={currentTrafficMode === "tun"}
+                  data-capsule={isMoonlit && !isElevated ? "warning" : undefined}
+                  className={`sketch-mode-btn ${isMoonlit ? "moonlit-capsule-btn" : ""} ${
+                    currentTrafficMode === "tun" ? "sketch-mode-btn-active" : ""
+                  }`}
+                >
+                  <SkinIcon
+                    asset={MOONLIT_ASSETS.buttons.takeoverTun}
+                    fallback={<Shield className="hidden h-3 w-3 xl:block" aria-hidden="true" />}
+                    className="h-5 w-5"
+                  />
+                  <span>{t("dashboard.tunVirtualNic")}</span>
+                </button>
+              </div>
+            </section>
           )}
 
-          <div className="flex flex-wrap items-center gap-2 md:gap-3 font-mono text-[11px]">
-            {status && (
-              <>
-                <span className="whitespace-nowrap">:{activePort}</span>
-                {status.actual_clash_api_port && (
-                  <span className="hidden sm:inline whitespace-nowrap">
-                    API: {status.actual_clash_api_port}
-                  </span>
-                )}
-                {status.port_reassigned && (
-                  <span className="text-[color:var(--sketch-amber-ink)] font-sans font-medium">
-                    {t("dashboard.portReassigned")}
-                  </span>
-                )}
-              </>
-            )}
-
-            {health && (
-              <button
-                type="button"
-                onClick={() => setCurrentTab("settings")}
-                className={`sketch-badge font-sans text-[10px] md:text-[11px] transition-colors ${
-                  health.missing_components.length > 0
-                    ? "sketch-badge-amber hover:opacity-80"
-                    : appUpdateInfo?.has_update
-                    ? "sketch-badge-blue hover:opacity-80"
-                    : "sketch-badge-green hover:opacity-80"
-                }`}
-              >
-                {health.missing_components.length > 0 ? (
-                  <>
-                    <AlertTriangle className="w-3 h-3" aria-hidden="true" />
-                    <span>
-                      {t("dashboard.healthMissingPill", {
-                        count: health.missing_components.length,
-                      })}
+          {/* Core runtime + component health */}
+          {(status || health) && (
+            <div>
+              {isMoonlit && <SkinDivider variant="diamond" className="mb-1" />}
+              <div className="sketch-card-flat flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 font-mono text-xs tabular-nums text-muted-foreground md:gap-3 md:px-5">
+                {status ? (
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5 md:gap-2">
+                    <Cpu className="h-3.5 w-3.5 shrink-0 text-primary md:h-4 md:w-4" aria-hidden="true" />
+                    <span className="whitespace-nowrap">
+                      {t("dashboard.activeCore")}:{" "}
+                      <strong className="font-semibold capitalize text-foreground">
+                        {status.active_core ?? appSettings?.preferred_core ?? "sing-box"}
+                      </strong>
                     </span>
-                  </>
-                ) : appUpdateInfo?.has_update ? (
-                  <>
-                    <Sparkles className="w-3 h-3" aria-hidden="true" />
-                    <span>{t("dashboard.checkUpdatesPill")}</span>
-                  </>
+                    {status.pid && (
+                      <span className="hidden font-mono text-[11px] text-muted-foreground sm:inline">
+                        (PID: {status.pid})
+                      </span>
+                    )}
+                    {status.upstream_core && (
+                      <span className="sketch-badge sketch-badge-blue text-[10px] md:text-[11px]">
+                        +{status.upstream_core}
+                      </span>
+                    )}
+                  </div>
                 ) : (
-                  <>
-                    <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
-                    <span>{t("dashboard.healthReadyPill")}</span>
-                  </>
+                  <div />
                 )}
-              </button>
-            )}
-          </div>
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] md:gap-3">
+                  {status && (
+                    <>
+                      <span className="whitespace-nowrap">:{activePort}</span>
+                      {status.actual_clash_api_port && (
+                        <span className="hidden whitespace-nowrap sm:inline">
+                          API: {status.actual_clash_api_port}
+                        </span>
+                      )}
+                      {status.port_reassigned && (
+                        <span className="font-sans font-medium text-[color:var(--sketch-amber-ink)]">
+                          {t("dashboard.portReassigned")}
+                        </span>
+                      )}
+                    </>
+                  )}
+                  {health && (
+                    <button
+                      type="button"
+                      onClick={() => setCurrentTab("settings")}
+                      className={`sketch-badge font-sans text-[10px] transition-colors md:text-[11px] ${
+                        health.missing_components.length > 0
+                          ? "sketch-badge-amber hover:opacity-80"
+                          : appUpdateInfo?.has_update
+                          ? "sketch-badge-blue hover:opacity-80"
+                          : "sketch-badge-green hover:opacity-80"
+                      }`}
+                    >
+                      {health.missing_components.length > 0 ? (
+                        <>
+                          <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                          <span>
+                            {t("dashboard.healthMissingPill", {
+                              count: health.missing_components.length,
+                            })}
+                          </span>
+                        </>
+                      ) : appUpdateInfo?.has_update ? (
+                        <>
+                          <Sparkles className="h-3 w-3" aria-hidden="true" />
+                          <span>{t("dashboard.checkUpdatesPill")}</span>
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                          <span>{t("dashboard.healthReadyPill")}</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
-      )}
+      </div>
 
       {/* Quick Node Switcher Sheet */}
       <QuickNodeSheet

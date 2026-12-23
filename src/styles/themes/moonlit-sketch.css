@@ -1,0 +1,594 @@
+/* Theme Skin: Moonlit Sketch
+ * Cool-white pencil illustration, mist-blue structure and rose-grey connected accents.
+ * D07 is a purpose-made dark hero and never receives the ink-asset inversion filter.
+ */
+
+:root[data-ui-theme="moonlit-sketch"] {
+  --canvas: #FAFAFB;
+  --paper: #FFFFFF;
+  --paper-muted: #F4F5F8;
+  --sidebar: #F7F8FA;
+  --ink-6b: #232329;
+  --ink-4b: #303039;
+  --ink-2b: #484954;
+  --ink-hb: #656672;
+  --ink-2h: #C9CBD3;
+  --line: rgba(38, 40, 48, 0.2);
+  --line-soft: rgba(38, 40, 48, 0.1);
+  --key-line: rgba(38, 40, 48, 0.13);
+  --control-line: rgba(38, 40, 48, 0.24);
+  --active-wash: rgba(94, 120, 142, 0.075);
+  --graphite-shadow: rgba(35, 35, 41, 0.075);
+  --accent-blue: #5E788E;
+  --accent-blue-wash: rgba(94, 120, 142, 0.1);
+  --status: #9E7682;
+  --status-edge: rgba(158, 118, 130, 0.55);
+  --down: #5E788E;
+  --up: #9E7682;
+  --latency-good: #738B91;
+  --latency-mid: #A2835F;
+  --latency-bad: #A76870;
+  --hatch-opacity: 0.065;
+  --serif: "Iowan Old Style", "Palatino Linotype", "Songti SC", "Noto Serif SC", Georgia, serif;
+
+  --background: 240 20% 98%;
+  --foreground: 240 8% 15%;
+  --card: 0 0% 100%;
+  --card-foreground: 240 8% 15%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 240 8% 15%;
+  --primary: 208 20% 46%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 225 14% 96%;
+  --secondary-foreground: 240 7% 26%;
+  --muted: 225 14% 96%;
+  --muted-foreground: 240 6% 42%;
+  --accent: 208 20% 46%;
+  --accent-foreground: 0 0% 100%;
+  --destructive: 355 25% 53%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 240 8% 72%;
+  --input: 240 8% 72%;
+  --ring: 208 20% 46%;
+
+  --ink: #303039;
+  --ink-hsl: 240 8% 15%;
+  --ink-rgb: 48 48 57;
+  --paper-hsl: 0 0% 100%;
+  --sketch-blue: #5E788E;
+  --sketch-blue-hsl: 208 20% 46%;
+  --sketch-green: #9E7682;
+  --sketch-green-hsl: 344 18% 54%;
+  --sketch-success: var(--sketch-green);
+  --sketch-amber: #A2835F;
+  --sketch-amber-hsl: 32 25% 50%;
+  --sketch-warning: var(--sketch-amber);
+  --sketch-red: #A76870;
+  --sketch-red-hsl: 355 25% 53%;
+  --sketch-blue-soft: rgba(94, 120, 142, 0.09);
+  --sketch-green-soft: rgba(158, 118, 130, 0.1);
+  --sketch-success-soft: var(--sketch-green-soft);
+  --sketch-amber-soft: rgba(162, 131, 95, 0.1);
+  --sketch-warning-soft: var(--sketch-amber-soft);
+  --sketch-red-soft: rgba(167, 104, 112, 0.09);
+  --sketch-danger-soft: var(--sketch-red-soft);
+  --sketch-blue-ink: #4F6A80;
+  --sketch-green-ink: #89626E;
+  --sketch-amber-ink: #846744;
+  --sketch-red-ink: #91565F;
+  --sketch-grid: #A8ABB5;
+  --sketch-charcoal: #303039;
+  --sketch-backdrop: rgba(28, 29, 35, 0.38);
+  --sketch-hatch-line: rgba(38, 40, 48, 0.1);
+  --sketch-hatch-line-soft: rgba(38, 40, 48, 0.075);
+  --sketch-organic-radius: 10px;
+  --sketch-control-radius: 8px;
+  --paper-texture: url("/themes/moonlit-sketch/misc/D06.webp");
+  --paper-texture-size: 320px 320px;
+  --radius: 10px;
+
+  background-color: var(--canvas);
+  background-image: url("/themes/moonlit-sketch/misc/D06.webp");
+  background-size: 320px 320px;
+  background-repeat: repeat;
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] {
+  --canvas: #111215;
+  --paper: #17191E;
+  --paper-muted: #1D2026;
+  --sidebar: #14161A;
+  --ink-6b: #EAEBF0;
+  --ink-4b: #DDDEE5;
+  --ink-2b: #C2C5CE;
+  --ink-hb: #989CA8;
+  --ink-2h: #454954;
+  --line: rgba(224, 228, 240, 0.18);
+  --line-soft: rgba(224, 228, 240, 0.09);
+  --key-line: rgba(224, 228, 240, 0.12);
+  --control-line: rgba(224, 228, 240, 0.22);
+  --active-wash: rgba(137, 168, 196, 0.09);
+  --graphite-shadow: rgba(0, 0, 0, 0.34);
+  --accent-blue: #89A8C4;
+  --accent-blue-wash: rgba(137, 168, 196, 0.13);
+  --status: #C49AA6;
+  --status-edge: rgba(196, 154, 166, 0.58);
+  --down: #89A8C4;
+  --up: #C49AA6;
+  --latency-good: #9DBAB9;
+  --latency-mid: #C6AA83;
+  --latency-bad: #D4989F;
+  --hatch-opacity: 0.085;
+
+  --background: 225 8% 7%;
+  --foreground: 225 17% 93%;
+  --card: 222 13% 10%;
+  --card-foreground: 225 17% 93%;
+  --popover: 222 13% 10%;
+  --popover-foreground: 225 17% 93%;
+  --primary: 212 33% 65%;
+  --primary-foreground: 225 8% 7%;
+  --secondary: 222 12% 14%;
+  --secondary-foreground: 225 12% 80%;
+  --muted: 222 12% 14%;
+  --muted-foreground: 222 8% 63%;
+  --accent: 212 33% 65%;
+  --accent-foreground: 225 8% 7%;
+  --destructive: 355 36% 65%;
+  --destructive-foreground: 225 8% 7%;
+  --border: 225 10% 68%;
+  --input: 225 10% 68%;
+  --ring: 212 33% 65%;
+
+  --ink: #DDDEE5;
+  --ink-hsl: 225 17% 93%;
+  --ink-rgb: 221 222 229;
+  --paper-hsl: 222 13% 10%;
+  --sketch-blue: #89A8C4;
+  --sketch-blue-hsl: 212 33% 65%;
+  --sketch-green: #C49AA6;
+  --sketch-green-hsl: 341 26% 69%;
+  --sketch-amber: #C6AA83;
+  --sketch-amber-hsl: 35 35% 65%;
+  --sketch-red: #D4989F;
+  --sketch-red-hsl: 351 39% 71%;
+  --sketch-blue-soft: rgba(137, 168, 196, 0.13);
+  --sketch-green-soft: rgba(196, 154, 166, 0.14);
+  --sketch-amber-soft: rgba(198, 170, 131, 0.13);
+  --sketch-red-soft: rgba(212, 152, 159, 0.13);
+  --sketch-blue-ink: #A7C1D8;
+  --sketch-green-ink: #D5B0BA;
+  --sketch-amber-ink: #D8C09E;
+  --sketch-red-ink: #E0AEB5;
+  --sketch-grid: #555A66;
+  --sketch-charcoal: #DDDEE5;
+  --sketch-backdrop: rgba(0, 0, 0, 0.68);
+  --sketch-hatch-line: rgba(224, 228, 240, 0.13);
+  --sketch-hatch-line-soft: rgba(224, 228, 240, 0.09);
+  --paper-texture: none;
+
+  background-color: var(--canvas);
+  background-image: none;
+}
+
+:root[data-ui-theme="moonlit-sketch"] body {
+  background-color: var(--canvas);
+  background-image: url("/themes/moonlit-sketch/misc/D06.webp");
+  background-size: 320px 320px;
+  background-repeat: repeat;
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] body {
+  background-color: var(--canvas);
+  background-image: none;
+}
+
+:root[data-ui-theme="moonlit-sketch"] .draft-registration {
+  display: none;
+}
+
+:root[data-ui-theme="moonlit-sketch"] .draft-card,
+:root[data-ui-theme="moonlit-sketch"] .sketch-card,
+:root[data-ui-theme="moonlit-sketch"] .sketch-modal-panel,
+:root[data-ui-theme="moonlit-sketch"] .sketch-node-card {
+  border-radius: 10px;
+  border-color: rgba(38, 40, 48, 0.13);
+  box-shadow:
+    0 1px 2px rgba(35, 35, 41, 0.025),
+    0 9px 28px rgba(35, 35, 41, 0.055);
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] .draft-card,
+:root.dark[data-ui-theme="moonlit-sketch"] .sketch-card,
+:root.dark[data-ui-theme="moonlit-sketch"] .sketch-modal-panel,
+:root.dark[data-ui-theme="moonlit-sketch"] .sketch-node-card {
+  border-color: rgba(224, 228, 240, 0.12);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.18),
+    0 12px 34px rgba(0, 0, 0, 0.25);
+}
+
+:root[data-ui-theme="moonlit-sketch"] .sketch-card-flat {
+  border-radius: 9px;
+  border-color: var(--key-line);
+  background: color-mix(in srgb, var(--paper) 82%, var(--canvas));
+}
+
+:root[data-ui-theme="moonlit-sketch"] .sketch-btn,
+:root[data-ui-theme="moonlit-sketch"] .sketch-input,
+:root[data-ui-theme="moonlit-sketch"] .sketch-hero-btn,
+:root[data-ui-theme="moonlit-sketch"] .sketch-badge,
+:root[data-ui-theme="moonlit-sketch"] .sketch-pill,
+:root[data-ui-theme="moonlit-sketch"] .sketch-banner-warn,
+:root[data-ui-theme="moonlit-sketch"] .sketch-banner-danger,
+:root[data-ui-theme="moonlit-sketch"] .sketch-banner-info {
+  border-radius: 8px;
+}
+
+:root[data-ui-theme="moonlit-sketch"] .sketch-segment,
+:root[data-ui-theme="moonlit-sketch"] .sketch-mode-switch {
+  border-radius: 10px;
+  border-color: var(--key-line);
+  background: var(--paper-muted);
+}
+
+:root[data-ui-theme="moonlit-sketch"] .sketch-segment-item,
+:root[data-ui-theme="moonlit-sketch"] .sketch-mode-btn {
+  border-radius: 8px;
+}
+
+:root[data-ui-theme="moonlit-sketch"] .sketch-nav-item {
+  border-radius: 8px;
+}
+
+:root[data-ui-theme="moonlit-sketch"] .sketch-nav-item::before,
+:root[data-ui-theme="moonlit-sketch"] .sketch-nav-active::before {
+  display: none;
+}
+
+:root[data-ui-theme="moonlit-sketch"] .sketch-nav-active {
+  background: var(--accent-blue-wash);
+  color: var(--accent-blue);
+}
+
+:root[data-ui-theme="moonlit-sketch"] .sketch-metric-cell {
+  border: 1px solid var(--key-line);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--paper) 90%, var(--paper-muted));
+}
+
+:root[data-ui-theme="moonlit-sketch"] .sketch-metric-cell::before,
+:root[data-ui-theme="moonlit-sketch"] .sketch-metric-cell::after {
+  display: none;
+}
+
+.moonlit-ink-asset {
+  filter: none;
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] .moonlit-ink-asset {
+  filter: invert(0.92) brightness(1.06) contrast(1.05);
+}
+
+.moonlit-power-connected {
+  filter: none;
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] .moonlit-power-connected {
+  filter: grayscale(1) invert(0.92) sepia(0.24) hue-rotate(308deg) saturate(1.45) brightness(1.08);
+}
+
+.moonlit-dark-hero {
+  filter: none !important;
+}
+
+/* Ink assets placed on filled buttons (sketch-btn-primary / success / danger):
+ * draw them in the button foreground instead of plain ink. */
+:root[data-ui-theme="moonlit-sketch"] .moonlit-ink-asset.moonlit-ink-on-accent,
+:root[data-ui-theme="moonlit-sketch"] .sketch-btn-primary .moonlit-ink-asset {
+  filter: brightness(0) invert(1) contrast(1.35) drop-shadow(0 0 0.5px rgba(255, 255, 255, 0.75));
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] .moonlit-ink-asset.moonlit-ink-on-accent,
+:root.dark[data-ui-theme="moonlit-sketch"] .sketch-btn-primary .moonlit-ink-asset {
+  filter: brightness(0) contrast(1.2);
+}
+
+/* Override the legacy brand filter once; D08 receives only the standard ink filter above. */
+:root.dark[data-ui-theme="moonlit-sketch"] .sidebar-brand-icon.moonlit-ink-asset {
+  filter: invert(0.92) brightness(1.06) contrast(1.05);
+}
+
+.moonlit-stage {
+  background: var(--canvas);
+  isolation: isolate;
+}
+
+.moonlit-fusion-card {
+  position: relative;
+  min-width: 0;
+  border: 1px solid rgba(255, 255, 255, 0.62);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 10px 30px rgba(35, 35, 41, 0.1);
+  -webkit-backdrop-filter: blur(18px) saturate(1.08);
+  backdrop-filter: blur(18px) saturate(1.08);
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] .moonlit-fusion-card {
+  border-color: rgba(224, 228, 240, 0.14);
+  background: rgba(23, 25, 30, 0.9);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+}
+
+.moonlit-stage-badge {
+  background: rgba(255, 255, 255, 0.85);
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] .moonlit-stage-badge {
+  background: rgba(23, 25, 30, 0.86);
+}
+
+.moonlit-corners-lace img:nth-child(n + 3),
+.moonlit-corners-ribbon img:nth-child(-n + 2) {
+  display: none;
+}
+
+.moonlit-hero-art {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 8%, #000 77%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 8%, #000 77%, transparent 100%);
+}
+
+.moonlit-mobile-hero {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 72%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 72%, transparent 100%);
+}
+
+.moonlit-stage-fade {
+  background: linear-gradient(to bottom, transparent, var(--paper) 94%);
+}
+
+.moonlit-mobile-fade {
+  background: linear-gradient(to bottom, transparent, var(--canvas) 95%);
+}
+
+.moonlit-dock {
+  border: 1px solid rgba(255, 255, 255, 0.58);
+  background: rgba(255, 255, 255, 0.76);
+  box-shadow: 0 10px 30px rgba(35, 35, 41, 0.12);
+  -webkit-backdrop-filter: blur(16px) saturate(1.08);
+  backdrop-filter: blur(16px) saturate(1.08);
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] .moonlit-dock {
+  border-color: rgba(224, 228, 240, 0.14);
+  background: rgba(23, 25, 30, 0.8);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.38);
+}
+
+.moonlit-power-button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+  transition: transform 180ms ease, filter 180ms ease;
+}
+
+.moonlit-power-button:hover:not(:disabled) {
+  transform: translateY(-1px) scale(1.025);
+  filter: drop-shadow(0 5px 8px rgba(94, 120, 142, 0.2));
+}
+
+.moonlit-power-button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.moonlit-power-button:disabled {
+  cursor: wait;
+  opacity: 0.72;
+}
+
+.moonlit-protocol-badge {
+  position: relative;
+  z-index: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(94, 120, 142, 0.18);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.82);
+  color: #435C72;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.moonlit-protocol-badge::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -5px -8px;
+  background-image: url("/themes/moonlit-sketch/sprites/C04/frame_stamp.webp");
+  background-position: center;
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  opacity: 0.2;
+  pointer-events: none;
+}
+
+.moonlit-protocol-badge[data-frame="ticket"]::before {
+  background-image: url("/themes/moonlit-sketch/sprites/C04/frame_ticket.webp");
+}
+
+.moonlit-protocol-badge[data-frame="ribbon"]::before {
+  background-image: url("/themes/moonlit-sketch/sprites/C04/frame_ribbon_tag.webp");
+}
+
+.moonlit-protocol-badge[data-frame="oval"]::before {
+  background-image: url("/themes/moonlit-sketch/sprites/C04/frame_oval_bow.webp");
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] .moonlit-protocol-badge {
+  border-color: rgba(137, 168, 196, 0.22);
+  background: rgba(23, 25, 30, 0.9);
+  color: #B5CBDD;
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] .moonlit-protocol-badge::before {
+  filter: invert(0.92) brightness(1.06) contrast(1.05);
+  opacity: 0.17;
+}
+
+/* C05 hand-drawn capsules: keep text zones crisp and legible with a soft
+ * double-line pill treatment; subtle capsule texture sits lightly beneath
+ * without a centered ribbon bow colliding with labels. */
+.moonlit-capsule-btn {
+  position: relative;
+  margin: 2px 3px;
+  border: 1px solid rgba(38, 40, 48, 0.16);
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.72);
+  color: var(--ink-2b);
+  box-shadow: 0 1px 2px rgba(35, 35, 41, 0.03);
+  transition: color 160ms ease, background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.moonlit-capsule-btn::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  background-image: url("/themes/moonlit-sketch/sprites/C05/capsule_default.webp");
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+  opacity: 0.12;
+  pointer-events: none;
+}
+
+.moonlit-capsule-btn:hover {
+  border-color: rgba(94, 120, 142, 0.42);
+  background-color: rgba(255, 255, 255, 0.94);
+  color: var(--ink-6b);
+}
+
+.moonlit-capsule-btn:hover::before {
+  background-image: url("/themes/moonlit-sketch/sprites/C05/capsule_hover.webp");
+  opacity: 0.16;
+}
+
+.moonlit-capsule-btn-active,
+.moonlit-capsule-btn[aria-pressed="true"] {
+  border-color: rgba(158, 118, 130, 0.68);
+  background-color: rgba(158, 118, 130, 0.12);
+  color: #6B4450;
+  font-weight: 600;
+  box-shadow:
+    inset 0 0 0 1px rgba(158, 118, 130, 0.22),
+    0 2px 8px rgba(158, 118, 130, 0.12);
+}
+
+.moonlit-capsule-btn-active::before,
+.moonlit-capsule-btn[aria-pressed="true"]::before {
+  background-image: url("/themes/moonlit-sketch/sprites/C05/capsule_active.webp");
+  opacity: 0.08;
+}
+
+.moonlit-capsule-btn[data-capsule="warning"] {
+  border-color: rgba(162, 131, 95, 0.55);
+  background-color: rgba(162, 131, 95, 0.1);
+}
+
+.moonlit-capsule-btn[data-capsule="warning"]::before {
+  background-image: url("/themes/moonlit-sketch/sprites/C05/capsule_warning.webp");
+  opacity: 0.16;
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] .moonlit-capsule-btn {
+  border-color: rgba(224, 228, 240, 0.16);
+  background-color: rgba(23, 25, 30, 0.72);
+  color: #C2C5CE;
+  box-shadow: none;
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] .moonlit-capsule-btn::before {
+  filter: invert(0.92) brightness(1.06);
+  opacity: 0.1;
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] .moonlit-capsule-btn:hover {
+  border-color: rgba(137, 168, 196, 0.45);
+  background-color: rgba(137, 168, 196, 0.12);
+  color: #EAEBF0;
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] .moonlit-capsule-btn-active,
+:root.dark[data-ui-theme="moonlit-sketch"] .moonlit-capsule-btn[aria-pressed="true"] {
+  border-color: rgba(196, 154, 166, 0.72);
+  background-color: rgba(196, 154, 166, 0.16);
+  color: #EBD2DA;
+  box-shadow:
+    inset 0 0 0 1px rgba(196, 154, 166, 0.25),
+    0 2px 10px rgba(196, 154, 166, 0.14);
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] .moonlit-capsule-btn-active::before,
+:root.dark[data-ui-theme="moonlit-sketch"] .moonlit-capsule-btn[aria-pressed="true"]::before {
+  opacity: 0.06;
+}
+
+.moonlit-empty-illustration {
+  -webkit-mask-image: radial-gradient(ellipse at center, #000 54%, transparent 100%);
+  mask-image: radial-gradient(ellipse at center, #000 54%, transparent 100%);
+}
+
+.moonlit-page-banner {
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 52%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 52%);
+  opacity: 0.36;
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] .moonlit-page-banner {
+  opacity: 0.28;
+}
+
+.moonlit-float {
+  animation: moonlit-float 5.5s ease-in-out infinite;
+}
+
+.moonlit-spin-slow {
+  animation: moonlit-spin-slow 7s linear infinite;
+  transform-origin: center;
+}
+
+@keyframes moonlit-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes moonlit-spin-slow {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .moonlit-float,
+  .moonlit-spin-slow {
+    animation: none !important;
+  }
+
+  .moonlit-power-button,
+  .moonlit-capsule-btn {
+    transition: none;
+  }
+}

@@ -16,6 +16,8 @@ import {
 import { useAppStore, NavTab } from "../stores/appStore";
 import { getAppVersion } from "../lib/ipc";
 import { pushOverlayBackHandler } from "../lib/mobileBackStack";
+import { SkinDivider, SkinIcon, useIsMoonlitSketch } from "./SkinDecor";
+import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
 export const Sidebar: React.FC = () => {
   const { t } = useTranslation();
@@ -30,8 +32,9 @@ export const Sidebar: React.FC = () => {
     theme,
     setTheme,
   } = useAppStore();
-  const [appVersion, setAppVersion] = useState<string>("0.0.21");
+  const [appVersion, setAppVersion] = useState<string>("0.0.22");
   const [drawerExpanded, setDrawerExpanded] = useState<boolean>(false);
+  const isMoonlit = useIsMoonlitSketch();
 
   const drawerRef = useRef<HTMLDialogElement | null>(null);
   const sheetRef = useRef<HTMLElement | null>(null);
@@ -163,37 +166,79 @@ export const Sidebar: React.FC = () => {
     {
       id: "dashboard",
       label: t("nav.dashboard"),
-      icon: <LayoutDashboard className="w-4 h-4 shrink-0" />,
+      icon: (
+        <SkinIcon
+          asset={MOONLIT_ASSETS.nav.dashboard}
+          fallback={<LayoutDashboard className="w-4 h-4 shrink-0" />}
+          className="h-[18px] w-[18px]"
+        />
+      ),
     },
     {
       id: "proxies",
       label: t("nav.proxies"),
-      icon: <Server className="w-4 h-4 shrink-0" />,
+      icon: (
+        <SkinIcon
+          asset={MOONLIT_ASSETS.nav.proxies}
+          fallback={<Server className="w-4 h-4 shrink-0" />}
+          className="h-[18px] w-[18px]"
+        />
+      ),
     },
     {
       id: "subscriptions",
       label: t("nav.subscriptions"),
-      icon: <Rss className="w-4 h-4 shrink-0" />,
+      icon: (
+        <SkinIcon
+          asset={MOONLIT_ASSETS.nav.subscriptions}
+          fallback={<Rss className="w-4 h-4 shrink-0" />}
+          className="h-[18px] w-[18px]"
+        />
+      ),
     },
     {
       id: "rules",
       label: t("nav.rules"),
-      icon: <Split className="w-4 h-4 shrink-0" />,
+      icon: (
+        <SkinIcon
+          asset={MOONLIT_ASSETS.nav.rules}
+          fallback={<Split className="w-4 h-4 shrink-0" />}
+          className="h-[18px] w-[18px]"
+        />
+      ),
     },
     {
       id: "connections",
       label: t("nav.connections"),
-      icon: <Activity className="w-4 h-4 shrink-0" />,
+      icon: (
+        <SkinIcon
+          asset={MOONLIT_ASSETS.nav.connections}
+          fallback={<Activity className="w-4 h-4 shrink-0" />}
+          className="h-[18px] w-[18px]"
+        />
+      ),
     },
     {
       id: "logs",
       label: t("nav.logs"),
-      icon: <Terminal className="w-4 h-4 shrink-0" />,
+      icon: (
+        <SkinIcon
+          asset={MOONLIT_ASSETS.nav.logs}
+          fallback={<Terminal className="w-4 h-4 shrink-0" />}
+          className="h-[18px] w-[18px]"
+        />
+      ),
     },
     {
       id: "settings",
       label: t("nav.settings"),
-      icon: <SettingsIcon className="w-4 h-4 shrink-0" />,
+      icon: (
+        <SkinIcon
+          asset={MOONLIT_ASSETS.nav.settings}
+          fallback={<SettingsIcon className="w-4 h-4 shrink-0" />}
+          className="h-[18px] w-[18px]"
+        />
+      ),
     },
   ];
 
@@ -205,10 +250,16 @@ export const Sidebar: React.FC = () => {
       <aside className="hidden md:flex w-56 bg-[color:var(--sidebar)] border-r border-ink/60 flex-col justify-between p-3 select-none shrink-0">
         <div>
           <div className="flex items-center gap-2.5 px-3 py-4 mb-2 border-b border-ink/30">
-            <img
-              src="/app-icon.png"
-              alt="NovaProxy"
-              className="w-9 h-9 shrink-0 object-contain rounded-[4px] sidebar-brand-icon"
+            <SkinIcon
+              asset={MOONLIT_ASSETS.misc.brandLogo}
+              fallback={
+                <img
+                  src="/app-icon.png"
+                  alt="NovaProxy"
+                  className="w-9 h-9 shrink-0 object-contain rounded-[4px] sidebar-brand-icon"
+                />
+              }
+              className="h-9 w-9"
             />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
@@ -229,18 +280,18 @@ export const Sidebar: React.FC = () => {
 
           <nav className="space-y-1">
             {navItems.map((item, navIdx) => {
-               const active = currentTab === item.id;
-               const navIndex = String(navIdx + 1).padStart(2, "0");
-               return (
-                 <button
-                   key={item.id}
-                   type="button"
-                   aria-current={active ? "page" : undefined}
-                   onClick={() => setCurrentTab(item.id)}
-                   className={`sketch-nav-item w-full text-left text-xs ${
-                     active ? "sketch-nav-active" : ""
-                   }`}
-                 >
+              const active = currentTab === item.id;
+              const navIndex = String(navIdx + 1).padStart(2, "0");
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => setCurrentTab(item.id)}
+                  className={`sketch-nav-item w-full text-left text-xs ${
+                    active ? "sketch-nav-active" : ""
+                  }`}
+                >
                   {item.icon}
                   <span className="flex-1 min-w-0 truncate">{item.label}</span>
                   <span
@@ -255,6 +306,32 @@ export const Sidebar: React.FC = () => {
           </nav>
         </div>
 
+        {isMoonlit && (
+          <div
+            className="relative mt-auto hidden [@media(min-height:700px)]:flex flex-col"
+            aria-hidden="true"
+          >
+            <img
+              src={MOONLIT_ASSETS.heroes.sidebarPeek}
+              alt=""
+              aria-hidden="true"
+              decoding="async"
+              draggable={false}
+              loading="lazy"
+              className="h-[84px] mx-auto object-contain moonlit-ink-asset pointer-events-none opacity-90"
+            />
+            <img
+              src={MOONLIT_ASSETS.ornaments.swirlBreezeVertical}
+              alt=""
+              aria-hidden="true"
+              decoding="async"
+              draggable={false}
+              loading="lazy"
+              className="moonlit-ink-asset pointer-events-none absolute right-7 top-0 h-9 w-6 -scale-x-100 object-contain opacity-60"
+            />
+            <SkinDivider variant="bow" className="my-1" />
+          </div>
+        )}
         <div className="space-y-2 border-t border-ink/40 pt-3">
           <div className="flex items-center gap-2 px-3 text-[11px] whitespace-nowrap">
             <span
@@ -283,9 +360,17 @@ export const Sidebar: React.FC = () => {
             className="sketch-btn w-full text-xs"
           >
             {theme === "dark" ? (
-              <Sun className="w-4 h-4 text-sketch-amber" aria-hidden="true" />
+              <SkinIcon
+                asset={MOONLIT_ASSETS.utils.themeLight}
+                fallback={<Sun className="w-4 h-4 text-sketch-amber" aria-hidden="true" />}
+                className="h-4 w-4"
+              />
             ) : (
-              <Moon className="w-4 h-4 text-sketch-blue" aria-hidden="true" />
+              <SkinIcon
+                asset={MOONLIT_ASSETS.utils.themeDark}
+                fallback={<Moon className="w-4 h-4 text-sketch-blue" aria-hidden="true" />}
+                className="h-4 w-4"
+              />
             )}
             <span>{theme === "dark" ? t("settings.lightTheme") : t("settings.darkTheme")}</span>
           </button>
@@ -384,10 +469,16 @@ export const Sidebar: React.FC = () => {
             <div className="flex flex-col min-h-0">
               <div className="flex items-center justify-between gap-2 px-1.5 pt-1 pb-3.5 mb-2 border-b border-ink/40">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <img
-                    src="/app-icon.png"
-                    alt="NovaProxy"
-                    className="w-9 h-9 shrink-0 object-contain rounded-[4px] sidebar-brand-icon"
+                  <SkinIcon
+                    asset={MOONLIT_ASSETS.misc.brandLogo}
+                    fallback={
+                      <img
+                        src="/app-icon.png"
+                        alt="NovaProxy"
+                        className="w-9 h-9 shrink-0 object-contain rounded-[4px] sidebar-brand-icon"
+                      />
+                    }
+                    className="h-9 w-9"
                   />
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
@@ -471,9 +562,17 @@ export const Sidebar: React.FC = () => {
                   className="touch-target sketch-btn w-10 h-10 px-0 shrink-0"
                 >
                   {theme === "dark" ? (
-                    <Sun className="w-4 h-4 text-sketch-amber" aria-hidden="true" />
+                    <SkinIcon
+                      asset={MOONLIT_ASSETS.utils.themeLight}
+                      fallback={<Sun className="w-4 h-4 text-sketch-amber" aria-hidden="true" />}
+                      className="h-4 w-4"
+                    />
                   ) : (
-                    <Moon className="w-4 h-4 text-sketch-blue" aria-hidden="true" />
+                    <SkinIcon
+                      asset={MOONLIT_ASSETS.utils.themeDark}
+                      fallback={<Moon className="w-4 h-4 text-sketch-blue" aria-hidden="true" />}
+                      className="h-4 w-4"
+                    />
                   )}
                 </button>
               </div>

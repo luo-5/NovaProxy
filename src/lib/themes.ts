@@ -9,13 +9,15 @@
  * 3. Add matching `settings.uiThemes.<camelCase>.{name,desc,badge}` strings in
  *    `src/i18n/locales/zh-CN.json` and `src/i18n/locales/en-US.json`.
  */
+import { MOONLIT_ASSETS } from "./skinAssets";
 
 export type UiThemeId =
   | "architectural-sketch"
   | "soft-sketch"
-  | "classic-modern";
+  | "classic-modern"
+  | "moonlit-sketch";
 
-export type UiThemePreviewShape = "architectural" | "soft" | "modern";
+export type UiThemePreviewShape = "architectural" | "soft" | "modern" | "moonlit";
 
 export interface UiThemeSwatches {
   canvas: string;
@@ -30,6 +32,7 @@ export interface UiThemeDefinition {
   descKey: string;
   badgeKey: string;
   previewShape: UiThemePreviewShape;
+  coverImage?: string;
   swatches: {
     light: UiThemeSwatches;
     dark: UiThemeSwatches;
@@ -99,6 +102,28 @@ export const UI_THEMES: readonly UiThemeDefinition[] = [
         paper: "#0B1221",
         primary: "#3B82F6",
         status: "#34D399",
+      },
+    },
+  },
+  {
+    id: "moonlit-sketch",
+    nameKey: "settings.uiThemes.moonlitSketch.name",
+    descKey: "settings.uiThemes.moonlitSketch.desc",
+    badgeKey: "settings.uiThemes.moonlitSketch.badge",
+    previewShape: "moonlit",
+    coverImage: MOONLIT_ASSETS.heroes.cover,
+    swatches: {
+      light: {
+        canvas: "#FAFAFB",
+        paper: "#FFFFFF",
+        primary: "#5E788E",
+        status: "#9E7682",
+      },
+      dark: {
+        canvas: "#111215",
+        paper: "#17191E",
+        primary: "#89A8C4",
+        status: "#C49AA6",
       },
     },
   },

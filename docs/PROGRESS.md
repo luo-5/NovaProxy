@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P25 全部完成 + **`v0.0.21`（建筑素描全应用 UI、立体「N」全平台新图标与可扩展三套主题切换系统）** 已完成
+- **当前阶段**：P0 ~ P26 全部完成 + **`v0.0.22`（方案 4 画册立绘沉浸首页 + 第 4 套「月光素描」全手绘主题皮肤）** 已完成
 - **当前执行模型**：Antigravity
-- **下一动作**：推送 `master` 与 Tag `v0.0.21` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（内置源码裁剪 `sing-box v1.14.10`）全平台正式版与 `SHA256SUMS.txt`**
-- **版本产物**：NovaProxy v0.0.21（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
+- **下一动作**：推送 `master` 与 Tag `v0.0.22` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（内置源码裁剪 `sing-box v1.14.10`）全平台正式版与 `SHA256SUMS.txt`**
+- **版本产物**：NovaProxy v0.0.22（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
@@ -257,3 +257,10 @@
   - **方案 A（建筑彩铅点睛）全应用重构**：由香橙派 3B 三组模型（Kimi K3.1 Pro → GLM-5.3 → Gemini Helium XHigh）接力重塑全部 7 页面、侧栏、弹窗/抽屉、65 枚几何制图线稿图标（全面移除 `lucide-react`）、独立 Y 轴实时速率折线图与统一建筑尖角下拉箭头，默认启用浅色素描纸面并完整支持深色炭黑银尖纸面。
   - **可扩展「风格 × 明暗」双维度正交主题系统**：新增 `AppSettings.ui_theme`（默认 `architectural-sketch`、向后兼容反序列化、切换不触发代理核心重启）及声明式主题注册表 `src/lib/themes.ts` + 模块化 CSS `src/styles/themes/`，首批内置 **建筑彩铅素描 / 柔和静物素描 / 经典现代风（原版 v0.0.20）** 三套风格并与明暗开关自由组合，设置页桌面端与移动端均可一键实时预览切换。
   - **验证与门禁**：前端 `tsc --noEmit` / `eslint --max-warnings 0` / `vitest run`（11 文件 · 46 用例）/ `vite build` 全部通过；Rust `cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` / 全量 `cargo test`（185 项通过、1 项忽略）全部通过；浏览器真实运行态多端多主题实拍 0 console error、0 横向溢出。
+
+### 阶段 P26：方案 4 画册立绘沉浸首页与「月光素描」全手绘皮肤（`v0.0.22`）- 【已完成】
+- **2026-12-23 `v0.0.22` 沉浸式首页重构与第 4 套插画皮肤**：
+  - **方案 4（画册立绘沉浸台）正式上线**：桌面端改为左 `~42%` 画册立绘舞台 + 右 `~58%` 清晰监控主控列；手机端重构为全宽通栏大画幅立绘舞台（底部柔和羽化融入纸面 + 悬浮电源/节点融合控制卡），原有 3 套主题同步适配几何素描/指南针画册舞台。方案 1（Bento 极简指挥台）归档记录至 `docs/DASHBOARD_LAYOUT_ARCHIVE.md` 留作备用。
+  - **第 4 套主题 `moonlit-sketch`（月光素描 · 铅笔少女）**：新增 71 个经水印清除、保色白底透明提取、精灵图精准切分与轻量化 WebP 压缩的手绘资产（`public/themes/moonlit-sketch/`，总计 **1.53 MB**），覆盖率 **71/71（100%）**，且仅在选中该皮肤时按需加载，不影响其他主题。
+  - **全站精致元素落位**：桌面待机/微风星芒/深色月光炭纸立绘（`A01`/`A02`/`D07`）、手机竖版通栏立绘（`A03`）、侧栏折纸 N 徽标/7 枚导航图标/探头少女装饰（`D08`/`C01`/`A04`）、三态电源徽章/切换双纸飞机/测速怀表/路由与接管图标（`B01`–`B10`）、节点列表 9 枚操作按键与协议票签（`C02`/`C04`）、胶囊分段微纹理（`C05`）、角花/蝴蝶结分割线与星芒羽毛散件（`C06`）、订阅/规则页头横幅（`D04`/`D03`）、空状态插画（`A07`/`D01`/`D02`）、设置页 4 主题卡片封面与系统图标（`A08`/`C03`）、无缝冷压纸纹（`D06`）与更新礼物信封（`D05`）。
+  - **验证与门禁**：前端 `tsc --noEmit` / `eslint --max-warnings 0` / `vitest run`（11 文件 · 47 用例）/ `vite build` 全部通过；Rust `cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` 全部通过；真实 React 前端 + 本地 Mock 浏览器验收 0 console error、0 图片 404、手机端 0 横向溢出。

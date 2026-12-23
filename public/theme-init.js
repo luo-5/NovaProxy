@@ -10,6 +10,7 @@
       "architectural-sketch": true,
       "soft-sketch": true,
       "classic-modern": true,
+      "moonlit-sketch": true,
     };
     document.documentElement.dataset.uiTheme =
       savedUiTheme && validUiThemes[savedUiTheme]

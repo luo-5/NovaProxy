@@ -78,6 +78,9 @@
     "multiCoreRelay": "Multi-Core Relay",
     "listeningOnPort": "Listening on port :{{port}}",
     "readyToConnect": "Ready to connect",
+    "stageCaption": "Moonlit Album · Pencil Girl",
+    "testingBadge": "Testing",
+    "errorBadge": "Connection issue",
     "modeRule": "Rule",
     "modeGlobal": "Global",
     "modeDirect": "Direct",
@@ -439,6 +442,11 @@
         "name": "Classic Modern",
         "desc": "Original v0.0.20 crisp sans-serif surfaces & electric-blue / emerald palette",
         "badge": "Classic"
+      },
+      "moonlitSketch": {
+        "name": "Moonlit Sketch",
+        "desc": "Cool-white anime pencil character, bespoke hand-drawn buttons & dark charcoal paper",
+        "badge": "Art Skin"
       }
     },
     "language": "Language",

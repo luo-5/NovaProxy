@@ -48,6 +48,13 @@ import { ALL_PROTOCOLS, countNodesByProtocol } from "../lib/protocols";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet, MobileSheet } from "../components/MobileSheet";
 import { LazyModalBoundary } from "../components/LazyModalBoundary";
+import {
+  SkinEmptyIllustration,
+  SkinIcon,
+  getProtocolFrameVariant,
+  useIsMoonlitSketch,
+} from "../components/SkinDecor";
+import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
 const AddNodeModal = lazy(() =>
   import("../components/AddNodeModal").then((m) => ({ default: m.AddNodeModal }))
@@ -65,6 +72,7 @@ const SORT_CYCLE: SortOrderMode[] = ["order", "latency", "name"];
 export const Proxies: React.FC = () => {
   const { t } = useTranslation();
   const { activeNode, setActiveNode, isConnected, platformInfo } = useAppStore();
+  const isMoonlit = useIsMoonlitSketch();
 
   const [nodes, setNodes] = useState<ProxyNode[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
@@ -675,7 +683,11 @@ export const Proxies: React.FC = () => {
             title={t("proxies.testAll")}
             className="icon-hit-expand inline-flex items-center justify-center w-8 h-8 rounded-sketch-control text-sketch-amber hover:bg-secondary/80 disabled:opacity-40 transition-colors"
             >
-              <Zap className={`w-4 h-4 ${testingAll ? "animate-spin" : ""}`} />
+              <SkinIcon
+                asset={MOONLIT_ASSETS.actions.speedTest}
+                fallback={<Zap className={`w-4 h-4 ${testingAll ? "animate-spin" : ""}`} />}
+                className="h-4 w-4"
+              />
             </button>
             <button
               type="button"
@@ -684,7 +696,12 @@ export const Proxies: React.FC = () => {
             title={t("proxies.addNode")}
             className="sketch-btn sketch-btn-primary icon-hit-expand w-8 h-8 min-h-0 p-0"
             >
-              <Plus className="w-4 h-4" />
+              <SkinIcon
+                asset={MOONLIT_ASSETS.actions.add}
+                fallback={<Plus className="w-4 h-4" />}
+                className="h-4 w-4"
+                imgClassName="moonlit-ink-on-accent"
+              />
             </button>
           </>
         )}
@@ -730,7 +747,31 @@ export const Proxies: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className={`flex flex-wrap items-center gap-2 ${isMoonlit ? "relative" : ""}`}>
+          {/* Moonlit Sketch only: the stopwatch companion peeks above the toolbar while a batch test runs. */}
+          {isMoonlit && testingAll && (
+            <div
+              className="pointer-events-none absolute bottom-[calc(100%+4px)] left-0 flex items-end gap-0.5"
+              aria-hidden="true"
+            >
+              <img
+                src={MOONLIT_ASSETS.heroes.testing}
+                alt=""
+                aria-hidden="true"
+                decoding="async"
+                draggable={false}
+                className="moonlit-ink-asset moonlit-float h-14 w-14 object-contain"
+              />
+              <img
+                src={MOONLIT_ASSETS.ornaments.swirlBreezeSmall}
+                alt=""
+                aria-hidden="true"
+                decoding="async"
+                draggable={false}
+                className="moonlit-ink-asset mb-2 h-5 w-7 object-contain opacity-60"
+              />
+            </div>
+          )}
           {/* Latency Test Mode Toggle: TCP Ping vs Real Proxy URL Delay */}
           <div className="sketch-segment">
             <button
@@ -761,7 +802,11 @@ export const Proxies: React.FC = () => {
             onClick={handleTestAll}
             className="sketch-btn px-3 py-1.5 text-xs"
           >
-            <Zap className={`w-3.5 h-3.5 text-sketch-amber ${testingAll ? "animate-spin" : ""}`} />
+            <SkinIcon
+              asset={MOONLIT_ASSETS.actions.speedTest}
+              fallback={<Zap className={`w-3.5 h-3.5 text-sketch-amber ${testingAll ? "animate-spin" : ""}`} />}
+              className="h-3.5 w-3.5"
+            />
             <span>{testingAll ? t("proxies.testing") : t("proxies.testAll")}</span>
           </button>
 
@@ -780,7 +825,11 @@ export const Proxies: React.FC = () => {
               onClick={() => setIsQuickImportOpen(true)}
               className="sketch-btn px-3 py-1.5 text-xs"
             >
-              <QrCode className="w-3.5 h-3.5 text-sketch-blue" />
+              <SkinIcon
+                asset={MOONLIT_ASSETS.actions.scanQr}
+                fallback={<QrCode className="w-3.5 h-3.5 text-sketch-blue" />}
+                className="h-3.5 w-3.5"
+              />
               <span>{t("proxies.scanQrImport")}</span>
             </button>
           )}
@@ -790,7 +839,12 @@ export const Proxies: React.FC = () => {
             onClick={() => setIsAddOpen(true)}
             className="sketch-btn sketch-btn-primary px-3.5 py-1.5 text-xs"
           >
-            <Plus className="w-4 h-4" />
+            <SkinIcon
+              asset={MOONLIT_ASSETS.actions.add}
+              fallback={<Plus className="w-4 h-4" />}
+              className="h-4 w-4"
+              imgClassName="moonlit-ink-on-accent"
+            />
             <span>{t("proxies.addNode")}</span>
           </button>
         </div>
@@ -1106,13 +1160,39 @@ export const Proxies: React.FC = () => {
               onClick={() => setBatchDeleteOpen(true)}
               className="sketch-btn min-h-[36px] px-3 py-1 text-xs bg-[color:var(--sketch-red-soft)] text-[color:var(--sketch-red-ink)] border-[color:var(--sketch-red)] disabled:opacity-40"
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <SkinIcon
+                asset={MOONLIT_ASSETS.actions.delete}
+                fallback={<Trash2 className="w-3.5 h-3.5" />}
+                className="h-3.5 w-3.5"
+              />
               <span>{t("proxies.deleteBatch")}</span>
             </button>
           </div>
         </div>
       )}
 
+      {/* Moonlit Sketch only: testing companion strip while a batch latency test runs. */}
+      {isMoonlit && testingAll && (
+        <div className="flex items-center gap-2.5 px-1 py-1.5 md:hidden">
+          <img
+            src={MOONLIT_ASSETS.heroes.testing}
+            alt=""
+            aria-hidden="true"
+            decoding="async"
+            draggable={false}
+            className="moonlit-ink-asset moonlit-float h-10 w-10 shrink-0 object-contain"
+          />
+          <span className="text-[11px] font-medium text-muted-foreground">{t("proxies.testing")}</span>
+          <img
+            src={MOONLIT_ASSETS.ornaments.swirlBreezeSmall}
+            alt=""
+            aria-hidden="true"
+            decoding="async"
+            draggable={false}
+            className="moonlit-ink-asset ml-auto h-4 w-6 object-contain opacity-60"
+          />
+        </div>
+      )}
       {/* Nodes Grid / List */}
       {loading ? (
         <div className="p-12 text-center text-xs text-muted-foreground">
@@ -1120,7 +1200,11 @@ export const Proxies: React.FC = () => {
         </div>
       ) : filteredNodes.length === 0 ? (
         <div className="sketch-card sketch-hatch-soft p-10 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
-          <Server className="w-10 h-10 md:w-12 md:h-12 mb-3 text-muted-foreground" />
+          {isMoonlit ? (
+            <SkinEmptyIllustration src={MOONLIT_ASSETS.heroes.empty} className="mb-4 max-w-[260px]" />
+          ) : (
+            <Server className="w-10 h-10 md:w-12 md:h-12 mb-3 text-muted-foreground" />
+          )}
           <p className="text-sm font-medium text-foreground">{t("proxies.noNodes")}</p>
           <p className="text-xs text-muted-foreground mt-1 max-w-sm">
             {t("proxies.noNodesHint")}
@@ -1197,15 +1281,22 @@ export const Proxies: React.FC = () => {
                     <div className="flex items-center justify-between gap-1.5">
                       <div className="flex items-center gap-1.5 min-w-0 flex-1">
                         {isActive && (
-                          <span
-                            className={`inline-flex items-center justify-center w-3.5 h-3.5 rounded-full shrink-0 ${
-                              isConnected
-                                ? "bg-[color:var(--status)] text-primary-foreground"
-                                : "bg-primary text-primary-foreground"
-                            }`}
-                          >
-                            <Check className="w-2.5 h-2.5" />
-                          </span>
+                          <SkinIcon
+                            asset={MOONLIT_ASSETS.actions.favorite}
+                            fallback={
+                              <span
+                                className={`inline-flex items-center justify-center w-3.5 h-3.5 rounded-full shrink-0 ${
+                                  isConnected
+                                    ? "bg-[color:var(--status)] text-primary-foreground"
+                                    : "bg-primary text-primary-foreground"
+                                }`}
+                              >
+                                <Check className="w-2.5 h-2.5" />
+                              </span>
+                            }
+                            className="h-4 w-4 shrink-0"
+                            imgClassName="opacity-90"
+                          />
                         )}
                         <span className="font-medium text-xs text-foreground truncate">
                           {node.name}
@@ -1214,7 +1305,10 @@ export const Proxies: React.FC = () => {
 
                       <div className="flex items-center gap-1 shrink-0">
                         <span
-                          className={`text-[10px] px-1.5 py-0.5 rounded-[1px] font-medium leading-none whitespace-nowrap ${badge.bg} ${badge.text}`}
+                          data-frame={isMoonlit ? getProtocolFrameVariant(node.protocol) : undefined}
+                          className={`text-[10px] px-1.5 py-0.5 rounded-[1px] font-medium leading-none whitespace-nowrap ${
+                            isMoonlit ? "moonlit-protocol-badge" : `${badge.bg} ${badge.text}`
+                          }`}
                         >
                           {badge.label}
                         </span>
@@ -1224,10 +1318,11 @@ export const Proxies: React.FC = () => {
                           aria-label={t("proxies.latency")}
                           className={`min-h-[26px] px-1.5 py-0.5 rounded-[1px] border font-mono tabular-nums text-[11px] leading-none inline-flex items-center gap-1 whitespace-nowrap ${lat.badgeClass}`}
                         >
-                          <RefreshCw
-                            className={`w-2.5 h-2.5 ${
-                              isTesting ? "animate-spin text-primary" : "opacity-60"
-                            }`}
+                          <SkinIcon
+                            asset={MOONLIT_ASSETS.actions.speedTest}
+                            fallback={<RefreshCw className={`w-2.5 h-2.5 ${isTesting ? "animate-spin text-primary" : "opacity-60"}`} />}
+                            className="h-3.5 w-3.5"
+                            imgClassName={isTesting ? "moonlit-spin-slow" : "opacity-60"}
                           />
                           <span>{lat.text}</span>
                         </button>
@@ -1338,18 +1433,28 @@ export const Proxies: React.FC = () => {
 
                           <div className="flex items-center gap-1.5 min-w-0">
                             {isActive && (
-                              <span
-                                title="Active"
-                                className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[color:var(--status)] text-primary-foreground shrink-0"
-                              >
-                                <Check className="w-2.5 h-2.5" />
-                              </span>
+                              <SkinIcon
+                                asset={MOONLIT_ASSETS.actions.favorite}
+                                fallback={
+                                  <span
+                                    title="Active"
+                                    className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[color:var(--status)] text-primary-foreground shrink-0"
+                                  >
+                                    <Check className="w-2.5 h-2.5" />
+                                  </span>
+                                }
+                                className="h-4 w-4 shrink-0"
+                                imgClassName="opacity-90"
+                              />
                             )}
                             <span className="font-medium text-xs truncate" title={node.name}>
                               {node.name}
                             </span>
                             <span
-                              className={`text-[10px] px-2 py-0.5 rounded-[1px] font-medium shrink-0 whitespace-nowrap ${badge.bg} ${badge.text}`}
+                              data-frame={isMoonlit ? getProtocolFrameVariant(node.protocol) : undefined}
+                              className={`text-[10px] px-2 py-0.5 rounded-[1px] font-medium shrink-0 whitespace-nowrap ${
+                                isMoonlit ? "moonlit-protocol-badge" : `${badge.bg} ${badge.text}`
+                              }`}
                             >
                               {badge.label}
                             </span>
@@ -1363,8 +1468,11 @@ export const Proxies: React.FC = () => {
                             onClick={(e) => handleTestLatency(e, node.id)}
                             className={`text-[11px] px-2 py-0.5 rounded-[1px] border font-mono tabular-nums transition-colors flex items-center gap-1 whitespace-nowrap ${lat.badgeClass}`}
                           >
-                            <RefreshCw
-                              className={`w-2.5 h-2.5 ${isTesting ? "animate-spin text-primary" : "opacity-60"}`}
+                            <SkinIcon
+                              asset={MOONLIT_ASSETS.actions.speedTest}
+                              fallback={<RefreshCw className={`w-2.5 h-2.5 ${isTesting ? "animate-spin text-primary" : "opacity-60"}`} />}
+                              className="h-3.5 w-3.5"
+                              imgClassName={isTesting ? "moonlit-spin-slow" : "opacity-60"}
                             />
                             <span>{lat.text}</span>
                           </button>
@@ -1401,7 +1509,11 @@ export const Proxies: React.FC = () => {
                               aria-label={t("proxies.editNode")}
                               className="p-1 rounded-sketch-control text-muted-foreground hover:text-foreground hover:bg-secondary"
                             >
-                              <Pencil className="w-3.5 h-3.5" />
+                              <SkinIcon
+                                asset={MOONLIT_ASSETS.actions.edit}
+                                fallback={<Pencil className="w-3.5 h-3.5" />}
+                                className="h-3.5 w-3.5"
+                              />
                             </button>
                             <button
                               type="button"
@@ -1413,7 +1525,11 @@ export const Proxies: React.FC = () => {
                               aria-label={t("proxies.showQr")}
                               className="p-1 rounded-sketch-control text-muted-foreground hover:text-foreground hover:bg-secondary"
                             >
-                              <QrCode className="w-3.5 h-3.5" />
+                              <SkinIcon
+                                asset={MOONLIT_ASSETS.actions.showQr}
+                                fallback={<QrCode className="w-3.5 h-3.5" />}
+                                className="h-3.5 w-3.5"
+                              />
                             </button>
                             <button
                               type="button"
@@ -1422,7 +1538,11 @@ export const Proxies: React.FC = () => {
                               aria-label={t("proxies.copyLink")}
                               className="p-1 rounded-sketch-control text-muted-foreground hover:text-foreground hover:bg-secondary"
                             >
-                              <Copy className="w-3.5 h-3.5" />
+                              <SkinIcon
+                                asset={MOONLIT_ASSETS.actions.copy}
+                                fallback={<Copy className="w-3.5 h-3.5" />}
+                                className="h-3.5 w-3.5"
+                              />
                             </button>
                             <button
                               type="button"
@@ -1434,7 +1554,11 @@ export const Proxies: React.FC = () => {
                               aria-label={t("proxies.deleteNode")}
                               className="p-1 rounded-sketch-control text-muted-foreground hover:text-destructive hover:bg-destructive/10"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <SkinIcon
+                                asset={MOONLIT_ASSETS.actions.delete}
+                                fallback={<Trash2 className="w-3.5 h-3.5" />}
+                                className="h-3.5 w-3.5"
+                              />
                             </button>
                           </div>
                         </div>
@@ -1463,7 +1587,11 @@ export const Proxies: React.FC = () => {
             className="w-full min-h-[52px] px-3.5 py-2.5 rounded-sketch-control flex items-center gap-3 text-left hover:bg-secondary/70 active:bg-secondary transition-colors"
           >
             <span className="w-9 h-9 rounded-sketch-control border border-ink/30 bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] flex items-center justify-center shrink-0">
-              <Clipboard className="w-4 h-4" />
+              <SkinIcon
+                asset={MOONLIT_ASSETS.actions.clipboardImport}
+                fallback={<Clipboard className="w-4 h-4" />}
+                className="h-4 w-4"
+              />
             </span>
             <span className="min-w-0 flex-1">
               <span className="block text-xs font-semibold text-foreground">
@@ -1481,7 +1609,11 @@ export const Proxies: React.FC = () => {
             className="w-full min-h-[52px] px-3.5 py-2.5 rounded-sketch-control flex items-center gap-3 text-left hover:bg-secondary/70 active:bg-secondary transition-colors"
           >
             <span className="w-9 h-9 rounded-sketch-control border border-ink/30 bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] flex items-center justify-center shrink-0">
-              <QrCode className="w-4 h-4" />
+              <SkinIcon
+                asset={MOONLIT_ASSETS.actions.scanQr}
+                fallback={<QrCode className="w-4 h-4" />}
+                className="h-4 w-4"
+              />
             </span>
             <span className="min-w-0 flex-1">
               <span className="block text-xs font-semibold text-foreground">
@@ -1520,7 +1652,11 @@ export const Proxies: React.FC = () => {
             className="w-full min-h-[52px] px-3.5 py-2.5 rounded-sketch-control flex items-center gap-3 text-left hover:bg-secondary/70 active:bg-secondary transition-colors"
           >
             <span className="w-9 h-9 rounded-sketch-control border border-ink/30 bg-[color:var(--sketch-green-soft)] text-[color:var(--sketch-green-ink)] flex items-center justify-center shrink-0">
-              <Plus className="w-4 h-4" />
+                          <SkinIcon
+              asset={MOONLIT_ASSETS.actions.add}
+              fallback={<Plus className="w-4 h-4" />}
+              className="h-4 w-4"
+            />
             </span>
             <span className="min-w-0 flex-1">
               <span className="block text-xs font-semibold text-foreground">
@@ -1575,7 +1711,11 @@ export const Proxies: React.FC = () => {
               }}
               className="w-full min-h-[46px] px-3.5 rounded-sketch-control flex items-center gap-3 text-xs font-medium text-foreground hover:bg-secondary/70 active:bg-secondary transition-colors"
             >
-              <Pencil className="w-4 h-4 text-muted-foreground" />
+              <SkinIcon
+                asset={MOONLIT_ASSETS.actions.edit}
+                fallback={<Pencil className="w-4 h-4 text-muted-foreground" />}
+                className="h-4 w-4"
+              />
               <span>{t("proxies.editNode")}</span>
             </button>
 
@@ -1588,7 +1728,11 @@ export const Proxies: React.FC = () => {
               }}
               className="w-full min-h-[46px] px-3.5 rounded-sketch-control flex items-center gap-3 text-xs font-medium text-foreground hover:bg-secondary/70 active:bg-secondary transition-colors"
             >
-              <QrCode className="w-4 h-4 text-muted-foreground" />
+              <SkinIcon
+                asset={MOONLIT_ASSETS.actions.showQr}
+                fallback={<QrCode className="w-4 h-4 text-muted-foreground" />}
+                className="h-4 w-4"
+              />
               <span>{t("proxies.showQr")}</span>
             </button>
 
@@ -1601,7 +1745,11 @@ export const Proxies: React.FC = () => {
               }}
               className="w-full min-h-[46px] px-3.5 rounded-sketch-control flex items-center gap-3 text-xs font-medium text-foreground hover:bg-secondary/70 active:bg-secondary transition-colors"
             >
-              <Copy className="w-4 h-4 text-muted-foreground" />
+              <SkinIcon
+                asset={MOONLIT_ASSETS.actions.copy}
+                fallback={<Copy className="w-4 h-4 text-muted-foreground" />}
+                className="h-4 w-4"
+              />
               <span>{t("proxies.copyLink")}</span>
             </button>
 
@@ -1630,7 +1778,11 @@ export const Proxies: React.FC = () => {
               }}
               className="w-full min-h-[46px] px-3.5 rounded-sketch-control flex items-center gap-3 text-xs font-medium text-destructive hover:bg-destructive/10 active:bg-destructive/15 transition-colors"
             >
-              <Trash2 className="w-4 h-4" />
+              <SkinIcon
+                asset={MOONLIT_ASSETS.actions.delete}
+                fallback={<Trash2 className="w-4 h-4" />}
+                className="h-4 w-4"
+              />
               <span>{t("proxies.deleteNode")}</span>
             </button>
           </div>

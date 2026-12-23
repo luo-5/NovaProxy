@@ -25,7 +25,13 @@ import {
   deriveVerboseDiagnosticsUiSummary,
   normalizeVersionDisplay,
 } from "../lib/appUpdater";
-import { UI_THEMES, type UiThemeId } from "../lib/themes";
+import {
+  UI_THEMES,
+  type UiThemeId,
+  type UiThemePreviewShape,
+} from "../lib/themes";
+import { SkinIcon, useIsMoonlitSketch } from "../components/SkinDecor";
+import { MOONLIT_ASSETS } from "../lib/skinAssets";
 import {
   getAppVersion,
   getAppSettings,
@@ -72,8 +78,9 @@ export const Settings: React.FC = () => {
     appUpdateInfo,
     setAppUpdateInfo,
   } = useAppStore();
+  const isMoonlit = useIsMoonlitSketch();
 
-  const [version, setVersion] = useState<string>("0.0.21");
+  const [version, setVersion] = useState<string>("0.0.22");
   const [autostart, setAutostart] = useState<boolean>(false);
   const [isElevated, setIsElevated] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -127,7 +134,9 @@ export const Settings: React.FC = () => {
       getServiceStatus(),
       getUrlSchemeStatus(),
     ]);
-    if (coresRes.status === "fulfilled") setCoreStatuses(coresRes.value);
+    if (coresRes.status === "fulfilled" && Array.isArray(coresRes.value)) {
+      setCoreStatuses(coresRes.value);
+    }
     if (wintunRes.status === "fulfilled") setWintunStatus(wintunRes.value);
     if (svcRes.status === "fulfilled") setServiceState(svcRes.value);
     if (schemeRes.status === "fulfilled") setUrlSchemeStatus(schemeRes.value);
@@ -137,7 +146,7 @@ export const Settings: React.FC = () => {
     const mobile = Boolean(useAppStore.getState().platformInfo?.is_mobile);
     getAppVersion()
       .then((ver) => setVersion(ver))
-      .catch(() => setVersion("0.0.21"));
+      .catch(() => setVersion("0.0.22"));
 
     if (!mobile) {
       getAutostartStatus()
@@ -348,9 +357,26 @@ export const Settings: React.FC = () => {
     }
   };
 
-  const renderUiThemePreview = (shape: "architectural" | "soft" | "modern", swatches: { canvas: string; paper: string; primary: string; status: string }) => {
-    const cardRadius = shape === "architectural" ? "1px" : shape === "soft" ? "6px" : "8px";
-    const chipRadius = shape === "architectural" ? "1px" : shape === "soft" ? "4px" : "999px";
+  const renderUiThemePreview = (
+    shape: UiThemePreviewShape,
+    swatches: { canvas: string; paper: string; primary: string; status: string }
+  ) => {
+    const cardRadius =
+      shape === "architectural"
+        ? "1px"
+        : shape === "soft"
+        ? "6px"
+        : shape === "moonlit"
+        ? "10px"
+        : "8px";
+    const chipRadius =
+      shape === "architectural"
+        ? "1px"
+        : shape === "soft"
+        ? "4px"
+        : shape === "moonlit"
+        ? "6px"
+        : "999px";
     return (
       <div
         aria-hidden="true"
@@ -386,7 +412,23 @@ export const Settings: React.FC = () => {
     );
   };
 
-  const handleVerifyDb = async () => {
+// Moonlit Sketch only: a theme that ships a cover illustration shows it instead of the swatch strip
+  // (cold-white backing in light mode, charcoal in dark mode, where the ink filter turns it pale).
+    const renderUiThemeCover = (coverImage: string, className: string) => (
+      <div className={`overflow-hidden bg-[#FAFAFB] dark:bg-[#111215] ${className}`} aria-hidden="true">
+        <img
+          src={coverImage}
+          alt=""
+          aria-hidden="true"
+          decoding="async"
+          draggable={false}
+          loading="lazy"
+          className="moonlit-ink-asset h-full w-full object-cover object-[58%_25%]"
+        />
+      </div>
+    );
+
+    const handleVerifyDb = async () => {
     try {
       const ok = await checkDatabaseIntegrity();
       if (ok) {
@@ -820,13 +862,17 @@ export const Settings: React.FC = () => {
                       aria-pressed={selected}
                       onClick={() => void handleUiThemeChange(item.id)}
                       className={`sketch-card-flat w-full text-left p-2.5 flex items-center gap-3 transition-colors ${
+                        isMoonlit ? "relative" : ""
+                      } ${
                         selected
                           ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)]"
                           : "hover:border-[color:var(--ink-hb)]"
                       }`}
                     >
                       <div className="w-20 shrink-0">
-                        {renderUiThemePreview(item.previewShape, swatches)}
+                        {isMoonlit && item.coverImage
+                          ? renderUiThemeCover(item.coverImage, "h-20 w-20 rounded-md")
+                          : renderUiThemePreview(item.previewShape, swatches)}
                       </div>
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex items-center gap-1.5 min-w-0">
@@ -842,6 +888,17 @@ export const Settings: React.FC = () => {
                         </p>
                       </div>
                       {selected && <Check className="w-4 h-4 shrink-0 text-[color:var(--accent-blue)]" aria-hidden="true" />}
+                      {/* Moonlit Sketch only: a ribbon bow marks the active theme. */}
+                      {isMoonlit && selected && (
+                        <img
+                          src={MOONLIT_ASSETS.ornaments.ornamentRibbonBow}
+                          alt=""
+                          aria-hidden="true"
+                          decoding="async"
+                          draggable={false}
+                          className="moonlit-ink-asset pointer-events-none absolute -left-2.5 -top-2.5 h-8 w-8 object-contain"
+                        />
+                      )}
                     </button>
                   );
                 })}
@@ -858,7 +915,11 @@ export const Settings: React.FC = () => {
                     theme === "dark" ? "sketch-segment-active" : ""
                   }`}
                 >
-                  <Moon className="w-3.5 h-3.5" />
+                  <SkinIcon
+                    asset={MOONLIT_ASSETS.utils.themeDark}
+                    fallback={<Moon className="w-3.5 h-3.5" />}
+                    className="h-3.5 w-3.5"
+                  />
                   <span>{t("settings.darkTheme")}</span>
                 </button>
                 <button
@@ -868,7 +929,11 @@ export const Settings: React.FC = () => {
                     theme === "light" ? "sketch-segment-active" : ""
                   }`}
                 >
-                  <Sun className="w-3.5 h-3.5" />
+                  <SkinIcon
+                    asset={MOONLIT_ASSETS.utils.themeLight}
+                    fallback={<Sun className="w-3.5 h-3.5" />}
+                    className="h-3.5 w-3.5"
+                  />
                   <span>{t("settings.lightTheme")}</span>
                 </button>
               </div>
@@ -966,7 +1031,11 @@ export const Settings: React.FC = () => {
               className="w-full px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3 text-xs font-medium text-foreground hover:bg-secondary/50 transition-colors text-left"
             >
               <span className="flex items-center gap-2.5">
-                <Copy className="w-4 h-4 text-primary shrink-0" />
+                <SkinIcon
+                  asset={MOONLIT_ASSETS.utils.diagnostics}
+                  fallback={<Copy className="w-4 h-4 text-primary shrink-0" />}
+                  className="h-4 w-4"
+                />
                 <span>{t("settings.exportDiagnostics", "Copy Diagnostics Report")}</span>
               </span>
             </button>
@@ -976,7 +1045,11 @@ export const Settings: React.FC = () => {
               className="w-full px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3 text-xs font-medium text-foreground hover:bg-secondary/50 transition-colors text-left"
             >
               <span className="flex items-center gap-2.5">
-                <Download className="w-4 h-4 text-primary shrink-0" />
+                <SkinIcon
+                  asset={MOONLIT_ASSETS.utils.backup}
+                  fallback={<Download className="w-4 h-4 text-primary shrink-0" />}
+                  className="h-4 w-4"
+                />
                 <span>{t("logs.exportBundle", "Export Diagnostic .zip")}</span>
               </span>
             </button>
@@ -1020,7 +1093,12 @@ export const Settings: React.FC = () => {
                   onClick={() => void handleCheckAppUpdate()}
                   className="sketch-btn gap-1.5 px-3 py-1.5 min-h-[36px] text-xs disabled:opacity-50"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${checkingAppUpdate ? "animate-spin" : ""}`} />
+                  <SkinIcon
+                    asset={MOONLIT_ASSETS.utils.cloudUpdate}
+                    fallback={<RefreshCw className={`w-3.5 h-3.5 ${checkingAppUpdate ? "animate-spin" : ""}`} />}
+                    className="h-3.5 w-3.5"
+                    imgClassName={checkingAppUpdate ? "moonlit-spin-slow" : ""}
+                  />
                   <span>
                     {checkingAppUpdate
                       ? t("settings.checkingAppUpdate")
@@ -1400,7 +1478,11 @@ export const Settings: React.FC = () => {
       <div className="sketch-card p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
-            <HardDrive className="w-4 h-4 text-primary" />
+            <SkinIcon
+              asset={MOONLIT_ASSETS.utils.cloudUpdate}
+              fallback={<HardDrive className="w-4 h-4 text-primary" />}
+              className="h-4 w-4"
+            />
             <span>{t("settings.coreUpdaterTitle")}</span>
           </h3>
 
@@ -1421,7 +1503,12 @@ export const Settings: React.FC = () => {
                 onClick={handleCheckAllCores}
                 className="sketch-btn gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${checkingAllCores ? "animate-spin" : ""}`} />
+                <SkinIcon
+                  asset={MOONLIT_ASSETS.utils.cloudUpdate}
+                  fallback={<RefreshCw className={`w-3.5 h-3.5 ${checkingAllCores ? "animate-spin" : ""}`} />}
+                  className="h-3.5 w-3.5"
+                  imgClassName={checkingAllCores ? "moonlit-spin-slow" : ""}
+                />
                 <span>{t("settings.checkAllUpdates")}</span>
               </button>
             </div>
@@ -1538,7 +1625,11 @@ export const Settings: React.FC = () => {
       {/* 3. Appearance & Language */}
       <div className="sketch-card p-6 space-y-4">
         <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
-          <Globe className="w-4 h-4 text-primary" />
+          <SkinIcon
+            asset={theme === "dark" ? MOONLIT_ASSETS.utils.themeDark : MOONLIT_ASSETS.utils.themeLight}
+            fallback={<Globe className="w-4 h-4 text-primary" />}
+            className="h-4 w-4"
+          />
           <span>{t("settings.appearance")}</span>
         </h3>
 
@@ -1547,7 +1638,7 @@ export const Settings: React.FC = () => {
             <span className="text-xs font-semibold text-foreground">{t("settings.uiTheme")}</span>
             <span className="text-[11px] text-muted-foreground">{t("settings.uiThemeDesc")}</span>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {UI_THEMES.map((item) => {
               const selected = uiTheme === item.id;
               const swatches = theme === "dark" ? item.swatches.dark : item.swatches.light;
@@ -1558,12 +1649,16 @@ export const Settings: React.FC = () => {
                   aria-pressed={selected}
                   onClick={() => void handleUiThemeChange(item.id)}
                   className={`sketch-card-flat w-full text-left p-3 space-y-2.5 transition-colors flex flex-col ${
+                    isMoonlit ? "relative" : ""
+                  } ${
                     selected
                       ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)]"
                       : "hover:border-[color:var(--ink-hb)]"
                   }`}
                 >
-                  {renderUiThemePreview(item.previewShape, swatches)}
+                  {isMoonlit && item.coverImage
+                    ? renderUiThemeCover(item.coverImage, "aspect-[16/9] w-full rounded-md")
+                    : renderUiThemePreview(item.previewShape, swatches)}
                   <div className="space-y-1 flex-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-foreground truncate">
@@ -1577,6 +1672,17 @@ export const Settings: React.FC = () => {
                       {t(item.descKey)}
                     </p>
                   </div>
+                  {/* Moonlit Sketch only: a ribbon bow marks the active theme. */}
+                  {isMoonlit && selected && (
+                    <img
+                      src={MOONLIT_ASSETS.ornaments.ornamentRibbonBow}
+                      alt=""
+                      aria-hidden="true"
+                      decoding="async"
+                      draggable={false}
+                      className="moonlit-ink-asset pointer-events-none absolute -right-2.5 -top-2.5 h-9 w-9 object-contain"
+                    />
+                  )}
                 </button>
               );
             })}
@@ -1584,39 +1690,55 @@ export const Settings: React.FC = () => {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="sketch-card-flat p-4 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
+          <div className="sketch-card-flat p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 shrink-0">
               {theme === "dark" ? (
-                <Moon className="w-5 h-5 text-sketch-blue" />
+                <SkinIcon
+                  asset={MOONLIT_ASSETS.utils.themeDark}
+                  fallback={<Moon className="w-5 h-5 text-sketch-blue" />}
+                  className="h-5 w-5"
+                />
               ) : (
-                <Sun className="w-5 h-5 text-sketch-amber" />
+                <SkinIcon
+                  asset={MOONLIT_ASSETS.utils.themeLight}
+                  fallback={<Sun className="w-5 h-5 text-sketch-amber" />}
+                  className="h-5 w-5"
+                />
               )}
-              <div>
+              <div className="whitespace-nowrap">
                 <span className="text-xs font-semibold block">{t("settings.theme")}</span>
                 <span className="text-[11px] text-muted-foreground">
                   {theme === "dark" ? t("settings.darkTheme") : t("settings.lightTheme")}
                 </span>
               </div>
             </div>
-            <div className="sketch-segment">
+            <div className="sketch-segment shrink-0">
               <button
                 type="button"
                 onClick={() => void handleThemeChange("dark")}
-                className={`sketch-segment-item gap-1.5 px-2.5 py-1 text-xs ${
+                className={`sketch-segment-item gap-1.5 px-2.5 py-1 text-xs whitespace-nowrap ${
                   theme === "dark" ? "sketch-segment-active" : ""
                 }`}
               >
-                <Moon className="w-3.5 h-3.5" />
+                <SkinIcon
+                  asset={MOONLIT_ASSETS.utils.themeDark}
+                  fallback={<Moon className="w-3.5 h-3.5" />}
+                  className="h-3.5 w-3.5"
+                />
                 <span>{t("settings.darkTheme")}</span>
               </button>
               <button
                 type="button"
                 onClick={() => void handleThemeChange("light")}
-                className={`sketch-segment-item gap-1.5 px-2.5 py-1 text-xs ${
+                className={`sketch-segment-item gap-1.5 px-2.5 py-1 text-xs whitespace-nowrap ${
                   theme === "light" ? "sketch-segment-active" : ""
                 }`}
               >
-                <Sun className="w-3.5 h-3.5" />
+                <SkinIcon
+                  asset={MOONLIT_ASSETS.utils.themeLight}
+                  fallback={<Sun className="w-3.5 h-3.5" />}
+                  className="h-3.5 w-3.5"
+                />
                 <span>{t("settings.lightTheme")}</span>
               </button>
             </div>
@@ -1624,7 +1746,11 @@ export const Settings: React.FC = () => {
 
           <div className="sketch-card-flat p-4 flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <Globe className="w-5 h-5 text-primary" />
+              <SkinIcon
+                asset={MOONLIT_ASSETS.utils.language}
+                fallback={<Globe className="w-5 h-5 text-primary" />}
+                className="h-5 w-5"
+              />
               <div>
                 <span className="text-xs font-semibold block">{t("settings.language")}</span>
                 <span className="text-[11px] text-muted-foreground">
@@ -1657,7 +1783,11 @@ export const Settings: React.FC = () => {
       {/* 4. Diagnostics & Disaster Recovery */}
       <div className="sketch-card p-6 space-y-4">
         <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
-          <ShieldAlert className="w-4 h-4 text-primary" />
+          <SkinIcon
+            asset={MOONLIT_ASSETS.utils.diagnostics}
+            fallback={<ShieldAlert className="w-4 h-4 text-primary" />}
+            className="h-4 w-4"
+          />
           <span>{t("settings.diagnosticsTitle", "Diagnostics & Disaster Recovery")}</span>
         </h3>
 
@@ -1725,7 +1855,11 @@ export const Settings: React.FC = () => {
             onClick={handleCopyDiagnostics}
             className="sketch-btn justify-center gap-2 px-4 py-2.5 text-xs"
           >
-            <Copy className="w-4 h-4 text-primary" />
+            <SkinIcon
+              asset={MOONLIT_ASSETS.utils.diagnostics}
+              fallback={<Copy className="w-4 h-4 text-primary" />}
+              className="h-4 w-4"
+            />
             <span>{t("settings.exportDiagnostics", "Copy Diagnostics Report")}</span>
           </button>
 
@@ -1734,7 +1868,11 @@ export const Settings: React.FC = () => {
             onClick={handleExportBundle}
             className="sketch-btn justify-center gap-2 px-4 py-2.5 text-xs"
           >
-            <Download className="w-4 h-4 text-primary" />
+            <SkinIcon
+              asset={MOONLIT_ASSETS.utils.backup}
+              fallback={<Download className="w-4 h-4 text-primary" />}
+              className="h-4 w-4"
+            />
             <span>{t("logs.exportBundle", "Export Diagnostic .zip")}</span>
           </button>
         </div>
@@ -1764,7 +1902,12 @@ export const Settings: React.FC = () => {
               onClick={() => void handleCheckAppUpdate()}
               className="sketch-btn gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${checkingAppUpdate ? "animate-spin" : ""}`} />
+              <SkinIcon
+                asset={MOONLIT_ASSETS.utils.cloudUpdate}
+                fallback={<RefreshCw className={`w-3.5 h-3.5 ${checkingAppUpdate ? "animate-spin" : ""}`} />}
+                className="h-3.5 w-3.5"
+                imgClassName={checkingAppUpdate ? "moonlit-spin-slow" : ""}
+              />
               <span>
                 {checkingAppUpdate
                   ? t("settings.checkingAppUpdate")

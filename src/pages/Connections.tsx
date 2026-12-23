@@ -19,6 +19,8 @@ import { formatBytes } from "../lib/utils";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet } from "../components/MobileSheet";
 import { usePageVisibility } from "../hooks/usePageVisibility";
+import { SkinEmptyIllustration, useIsMoonlitSketch } from "../components/SkinDecor";
+import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
 function formatConnDuration(startIso?: string): string {
   if (!startIso) return "";
@@ -39,6 +41,7 @@ export const Connections: React.FC = () => {
   const { isConnected, coreStatus } = useAppStore();
   const isPageVisible = usePageVisibility();
   const isStandaloneXray = isConnected && coreStatus?.active_core === "xray";
+  const isMoonlit = useIsMoonlitSketch();
 
   const [connections, setConnections] = useState<ConnectionItem[]>([]);
   const [downloadTotal, setDownloadTotal] = useState<number>(0);
@@ -286,7 +289,11 @@ export const Connections: React.FC = () => {
       {/* Connections List / Table */}
       {!isConnected ? (
         <div className="sketch-hatch-soft border border-ink/30 rounded-sketch p-8 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
-          <Radio className="w-10 h-10 md:w-12 md:h-12 stroke-[1.5] mb-3 text-muted-foreground" />
+          {isMoonlit ? (
+            <SkinEmptyIllustration src={MOONLIT_ASSETS.misc.emptyConnections} className="mb-4 max-w-[260px]" />
+          ) : (
+            <Radio className="w-10 h-10 md:w-12 md:h-12 stroke-[1.5] mb-3 text-muted-foreground" />
+          )}
           <p className="text-sm font-medium text-foreground">{t("connections.notConnectedTitle")}</p>
           <p className="text-xs text-muted-foreground mt-1">
             {t("connections.notConnectedDesc")}
@@ -302,7 +309,11 @@ export const Connections: React.FC = () => {
         </div>
       ) : filtered.length === 0 ? (
         <div className="sketch-hatch-soft border border-ink/30 rounded-sketch p-8 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
-          <Activity className="w-10 h-10 md:w-12 md:h-12 stroke-[1.5] mb-3 text-muted-foreground" />
+          {isMoonlit ? (
+            <SkinEmptyIllustration src={MOONLIT_ASSETS.misc.emptyConnections} className="mb-4 max-w-[260px]" />
+          ) : (
+            <Activity className="w-10 h-10 md:w-12 md:h-12 stroke-[1.5] mb-3 text-muted-foreground" />
+          )}
           <p className="text-sm font-medium text-foreground">{t("connections.noActiveTitle")}</p>
           <p className="text-xs text-muted-foreground mt-1">
             {t("connections.noActiveDesc")}

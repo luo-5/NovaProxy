@@ -28,6 +28,8 @@ import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet } from "../components/MobileSheet";
 import { LazyModalBoundary } from "../components/LazyModalBoundary";
 import { useAppStore } from "../stores/appStore";
+import { SkinDivider, SkinIcon, SkinPageBanner, useIsMoonlitSketch } from "../components/SkinDecor";
+import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
 const AddRuleModal = lazy(() =>
   import("../components/AddRuleModal").then((m) => ({ default: m.AddRuleModal }))
@@ -36,6 +38,7 @@ const AddRuleModal = lazy(() =>
 export const Rules: React.FC = () => {
   const { t } = useTranslation();
   const { isConnected } = useAppStore();
+  const isMoonlit = useIsMoonlitSketch();
 
   const [routingSettings, setRoutingSettings] = useState<RoutingSettings | null>(null);
   const [dnsSettings, setDnsSettings] = useState<DnsSettings | null>(null);
@@ -252,7 +255,12 @@ export const Rules: React.FC = () => {
           }}
           className="icon-hit-expand sketch-btn sketch-btn-primary px-2.5 text-xs"
         >
-          <Plus className="w-3.5 h-3.5" />
+          <SkinIcon
+            asset={MOONLIT_ASSETS.actions.add}
+            fallback={<Plus className="w-3.5 h-3.5" />}
+            className="h-3.5 w-3.5"
+            imgClassName="moonlit-ink-on-accent"
+          />
           <span>{t("rules.addRule")}</span>
         </button>
       </MobileHeaderActions>
@@ -285,7 +293,13 @@ export const Rules: React.FC = () => {
       )}
 
       {/* Header & Tabs */}
-      <div className="flex flex-col md:flex-row md:flex-wrap md:items-end md:justify-between gap-3 md:gap-4">
+      <div
+        className={`flex flex-col md:flex-row md:flex-wrap md:items-end md:justify-between gap-3 md:gap-4 ${
+          isMoonlit ? "relative md:min-h-[120px]" : ""
+        }`}
+      >
+        {/* Moonlit Sketch only: paper-plane banner drifts above the tabs, fading into the page. */}
+        <SkinPageBanner src={MOONLIT_ASSETS.misc.headerRules} className="bottom-10 hidden md:block" />
         <div className="hidden md:block min-w-0">
           <p className="sketch-section-kicker mb-1.5">FIG. 04 / FLOW CHART</p>
           <h2 className="text-2xl">{t("rules.title")}</h2>
@@ -324,6 +338,9 @@ export const Rules: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Moonlit Sketch only: ribbon-bow divider under the page header. */}
+      {isMoonlit && <SkinDivider variant="bow" className="my-2" />}
 
       {activeTab === "routing" ? (
         <div className="space-y-4 md:space-y-6">
@@ -459,6 +476,8 @@ export const Rules: React.FC = () => {
             </div>
           )}
 
+          {/* Moonlit Sketch only: ribbon-bow divider between the two rule sections. */}
+          {isMoonlit && <SkinDivider variant="bow" className="my-2" />}
           {/* Custom Rules List */}
           <div className="sketch-card p-4 md:p-6 space-y-3 md:space-y-4">
             <div className="flex items-center justify-between gap-3">
@@ -472,7 +491,12 @@ export const Rules: React.FC = () => {
                 onClick={() => setIsAddOpen(true)}
                 className="sketch-btn sketch-btn-primary hidden md:flex px-3 py-1.5 text-xs"
               >
-                <Plus className="w-4 h-4" />
+                <SkinIcon
+                  asset={MOONLIT_ASSETS.actions.add}
+                  fallback={<Plus className="w-4 h-4" />}
+                  className="h-4 w-4"
+                  imgClassName="moonlit-ink-on-accent"
+                />
                 <span>{t("rules.addRule")}</span>
               </button>
             </div>
@@ -602,7 +626,11 @@ export const Rules: React.FC = () => {
                             aria-label={t("common.delete")}
                             className="touch-target min-w-[44px] min-h-[44px] md:min-w-0 md:min-h-0 flex items-center justify-center md:p-1 rounded-sketch-control text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <SkinIcon
+                              asset={MOONLIT_ASSETS.actions.delete}
+                              fallback={<Trash2 className="w-3.5 h-3.5" />}
+                              className="h-3.5 w-3.5"
+                            />
                           </button>
                         </div>
                       </div>

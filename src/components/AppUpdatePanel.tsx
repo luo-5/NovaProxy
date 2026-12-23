@@ -19,6 +19,8 @@ import {
   type AppUpdateStage,
 } from "../lib/appUpdater";
 import type { AppReleaseCheckResult } from "../lib/ipc";
+import { SkinIcon } from "./SkinDecor";
+import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
 interface AppUpdatePanelProps {
   release: AppReleaseCheckResult;
@@ -106,7 +108,12 @@ export const AppUpdatePanel: React.FC<AppUpdatePanelProps> = ({
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-start gap-2.5 min-w-0">
-          <Sparkles className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+          {/* Moonlit Sketch only: the girl presenting the ribboned gift stands in the banner's leading slot. */}
+          <SkinIcon
+            asset={MOONLIT_ASSETS.misc.updateGift}
+            fallback={<Sparkles className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />}
+            className="-ml-1 h-16 w-16 shrink-0 sm:h-20 sm:w-20 md:-my-4"
+          />
           <div className="min-w-0">
             <span className="font-semibold block">
               {t("dashboard.appUpdateTitle", { version: latestLabel })}

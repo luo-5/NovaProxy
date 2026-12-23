@@ -56,6 +56,8 @@ import { writeClipboardText } from "../lib/clipboard";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { MobileSheet } from "../components/MobileSheet";
 import { usePageVisibility } from "../hooks/usePageVisibility";
+import { SkinEmptyIllustration, SkinIcon, useIsMoonlitSketch } from "../components/SkinDecor";
+import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
 const DEFAULT_MINIMAL_SINGBOX_CONFIG = JSON.stringify(
   {
@@ -589,6 +591,7 @@ export const Logs: React.FC = () => {
   const lifecycleState = status?.lifecycle.state ?? "stopped";
   const isRunning = lifecycleState === "running";
   const isZh = i18n.language.startsWith("zh");
+  const isMoonlit = useIsMoonlitSketch();
 
   const levelBadgeClass = (level: string) => {
     switch (level) {
@@ -619,7 +622,11 @@ export const Logs: React.FC = () => {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Activity className="w-4 h-4 text-primary" />
+          <SkinIcon
+            asset={MOONLIT_ASSETS.utils.diagnostics}
+            fallback={<Activity className="w-4 h-4 text-primary" />}
+            className="h-4 w-4"
+          />
           <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground">
             {t("logs.telemetryTitle")}
           </h3>
@@ -915,7 +922,12 @@ export const Logs: React.FC = () => {
           title={t("logs.exportBundle")}
           className="icon-hit-expand sketch-btn sketch-btn-primary h-8 min-h-0 px-2.5 text-xs disabled:opacity-50"
         >
-          <Download className={`w-3.5 h-3.5 shrink-0 ${exportingBundle ? "animate-bounce" : ""}`} />
+          <SkinIcon
+            asset={MOONLIT_ASSETS.utils.backup}
+            fallback={<Download className={`w-3.5 h-3.5 shrink-0 ${exportingBundle ? "animate-bounce" : ""}`} />}
+            className={`h-3.5 w-3.5 shrink-0 ${exportingBundle ? "animate-bounce" : ""}`}
+            imgClassName="moonlit-ink-on-accent"
+          />
           <span>.zip</span>
         </button>
         <button
@@ -993,7 +1005,12 @@ export const Logs: React.FC = () => {
             onClick={handleExportBundle}
             className="sketch-btn sketch-btn-primary text-xs disabled:opacity-50"
           >
-            <Download className={`w-3.5 h-3.5 ${exportingBundle ? "animate-bounce" : ""}`} />
+            <SkinIcon
+              asset={MOONLIT_ASSETS.utils.backup}
+              fallback={<Download className={`w-3.5 h-3.5 ${exportingBundle ? "animate-bounce" : ""}`} />}
+              className={`h-3.5 w-3.5 ${exportingBundle ? "animate-bounce" : ""}`}
+              imgClassName="moonlit-ink-on-accent"
+            />
             <span>{t("logs.exportBundle")}</span>
           </button>
         </div>
@@ -1014,7 +1031,11 @@ export const Logs: React.FC = () => {
       <details className="md:hidden group sketch-card">
         <summary className="list-none cursor-pointer min-h-[44px] px-3.5 py-2.5 flex items-center justify-between gap-2 select-none">
           <div className="flex items-center gap-2 min-w-0">
-            <Activity className="w-4 h-4 text-primary shrink-0" />
+            <SkinIcon
+              asset={MOONLIT_ASSETS.utils.diagnostics}
+              fallback={<Activity className="w-4 h-4 text-primary shrink-0" />}
+              className="h-4 w-4"
+            />
             <span className="text-xs font-semibold text-foreground truncate">
               {t("logs.telemetryCollapseTitle")}
             </span>
@@ -1336,9 +1357,18 @@ export const Logs: React.FC = () => {
           )}
 
           {filteredLogs.length === 0 ? (
+            isMoonlit ? (
+              <div className="flex h-[calc(100%-3rem)] flex-col items-center justify-center gap-3 py-4 font-sans">
+                <SkinEmptyIllustration src={MOONLIT_ASSETS.misc.emptyLogs} className="max-w-[240px]" />
+                <p className="max-w-sm text-center text-[11px] leading-relaxed text-muted-foreground">
+                  [System] Console ready. Core stdout/stderr, Rust subsystem traces, and UI errors stream here in real time.
+                </p>
+              </div>
+            ) : (
             <p className="text-muted-foreground">
               [System] Console ready. Core stdout/stderr, Rust subsystem traces, and UI errors stream here in real time.
             </p>
+            )
           ) : (
             displayedLogs.map((entry) => {
               const sourceTag = entry.source ?? entry.core ?? entry.stream;

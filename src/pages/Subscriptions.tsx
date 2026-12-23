@@ -33,6 +33,8 @@ import { formatBytes, formatRelativeTime } from "../lib/utils";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet } from "../components/MobileSheet";
 import { LazyModalBoundary } from "../components/LazyModalBoundary";
+import { SkinEmptyIllustration, SkinIcon, SkinPageBanner, useIsMoonlitSketch } from "../components/SkinDecor";
+import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
 const AddSubscriptionModal = lazy(() =>
   import("../components/AddSubscriptionModal").then((m) => ({
@@ -43,6 +45,7 @@ const AddSubscriptionModal = lazy(() =>
 export const Subscriptions: React.FC = () => {
   const { t } = useTranslation();
   const { activeNode, setActiveNode, setAppSettings, platformInfo } = useAppStore();
+  const isMoonlit = useIsMoonlitSketch();
 
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -332,7 +335,12 @@ export const Subscriptions: React.FC = () => {
           aria-label={updatingAll ? t("subscriptions.updating") : t("subscriptions.updateAll")}
           className="sketch-btn icon-hit-expand w-9 px-0"
         >
-          <RefreshCw className={`w-4 h-4 text-primary ${updatingAll ? "animate-spin" : ""}`} />
+          <SkinIcon
+            asset={MOONLIT_ASSETS.utils.cloudUpdate}
+            fallback={<RefreshCw className={`w-4 h-4 text-primary ${updatingAll ? "animate-spin" : ""}`} />}
+            className="h-4 w-4"
+            imgClassName={updatingAll ? "moonlit-spin-slow" : ""}
+          />
         </button>
         <button
           type="button"
@@ -340,7 +348,12 @@ export const Subscriptions: React.FC = () => {
           aria-label={t("subscriptions.addSub")}
           className="sketch-btn sketch-btn-primary icon-hit-expand text-xs"
         >
-          <Plus className="w-3.5 h-3.5" />
+          <SkinIcon
+            asset={MOONLIT_ASSETS.actions.add}
+            fallback={<Plus className="w-3.5 h-3.5" />}
+            className="h-3.5 w-3.5"
+            imgClassName={"moonlit-ink-on-accent"}
+          />
           <span>{t("common.add")}</span>
         </button>
       </MobileHeaderActions>
@@ -388,7 +401,11 @@ export const Subscriptions: React.FC = () => {
           onClick={handleImportClipboard}
           className="sketch-btn min-h-[44px] text-xs"
         >
-          <Clipboard className="w-4 h-4 text-primary shrink-0" />
+          <SkinIcon
+            asset={MOONLIT_ASSETS.actions.clipboardImport}
+            fallback={<Clipboard className="w-4 h-4 text-primary shrink-0" />}
+            className="h-4 w-4"
+          />
           <span className="truncate">{t("subscriptions.importClipboard")}</span>
         </button>
         <button
@@ -396,7 +413,11 @@ export const Subscriptions: React.FC = () => {
           onClick={handleScanMobileQr}
           className="sketch-btn min-h-[44px] text-xs"
         >
-          <QrCode className="w-4 h-4 text-sketch-blue shrink-0" />
+          <SkinIcon
+            asset={MOONLIT_ASSETS.actions.scanQr}
+            fallback={<QrCode className="w-4 h-4 text-sketch-blue shrink-0" />}
+            className="h-4 w-4"
+          />
           <span className="truncate">{t("subscriptions.scanQrCamera")}</span>
         </button>
         <button
@@ -418,7 +439,9 @@ export const Subscriptions: React.FC = () => {
       </div>
 
       {/* Header */}
-      <div className="hidden md:flex flex-wrap items-end justify-between gap-4">
+      <div className={`hidden md:flex flex-wrap items-end justify-between gap-4 ${isMoonlit ? "relative min-h-[120px]" : ""}`}>
+        {/* Moonlit Sketch only: ribboned letter banner floats above the toolbar, fading into the page. */}
+        <SkinPageBanner src={MOONLIT_ASSETS.misc.headerSubs} className="bottom-8" />
         <div className="min-w-0">
           <p className="sketch-section-kicker mb-1.5">FIG. 03 / FEED REGISTRY</p>
           <h2 className="text-2xl">{t("subscriptions.title")}</h2>
@@ -442,7 +465,11 @@ export const Subscriptions: React.FC = () => {
             onClick={handleImportClipboard}
             className="sketch-btn text-xs"
           >
-            <Clipboard className="w-3.5 h-3.5" />
+            <SkinIcon
+              asset={MOONLIT_ASSETS.actions.clipboardImport}
+              fallback={<Clipboard className="w-3.5 h-3.5" />}
+              className="h-3.5 w-3.5"
+            />
             <span>{t("subscriptions.importClipboard")}</span>
           </button>
 
@@ -452,7 +479,11 @@ export const Subscriptions: React.FC = () => {
               onClick={handleScanScreenQr}
               className="sketch-btn text-xs"
             >
-              <QrCode className="w-3.5 h-3.5" />
+              <SkinIcon
+                asset={MOONLIT_ASSETS.actions.scanQr}
+                fallback={<QrCode className="w-3.5 h-3.5" />}
+                className="h-3.5 w-3.5"
+              />
               <span>{t("subscriptions.scanQr")}</span>
             </button>
           )}
@@ -464,7 +495,11 @@ export const Subscriptions: React.FC = () => {
                 onClick={handleScanMobileQr}
                 className="sketch-btn text-xs"
               >
-                <QrCode className="w-3.5 h-3.5 text-sketch-blue" />
+                <SkinIcon
+                  asset={MOONLIT_ASSETS.actions.scanQr}
+                  fallback={<QrCode className="w-3.5 h-3.5 text-sketch-blue" />}
+                  className="h-3.5 w-3.5"
+                />
                 <span>{t("subscriptions.scanQrCamera")}</span>
               </button>
               <button
@@ -483,7 +518,12 @@ export const Subscriptions: React.FC = () => {
             onClick={handleUpdateAll}
             className="sketch-btn text-xs"
           >
-            <RefreshCw className={`w-3.5 h-3.5 text-primary ${updatingAll ? "animate-spin" : ""}`} />
+            <SkinIcon
+              asset={MOONLIT_ASSETS.utils.cloudUpdate}
+              fallback={<RefreshCw className={`w-3.5 h-3.5 text-primary ${updatingAll ? "animate-spin" : ""}`} />}
+              className="h-3.5 w-3.5"
+              imgClassName={updatingAll ? "moonlit-spin-slow" : ""}
+            />
             <span>{updatingAll ? t("subscriptions.updating") : t("subscriptions.updateAll")}</span>
           </button>
 
@@ -491,7 +531,12 @@ export const Subscriptions: React.FC = () => {
             onClick={() => setIsAddOpen(true)}
             className="sketch-btn sketch-btn-primary text-xs"
           >
-            <Plus className="w-4 h-4" />
+            <SkinIcon
+              asset={MOONLIT_ASSETS.actions.add}
+              fallback={<Plus className="w-4 h-4" />}
+              className="h-4 w-4"
+              imgClassName={"moonlit-ink-on-accent"}
+            />
             <span>{t("subscriptions.addSub")}</span>
           </button>
         </div>
@@ -504,7 +549,11 @@ export const Subscriptions: React.FC = () => {
         </div>
       ) : subscriptions.length === 0 ? (
         <div className="sketch-card sketch-hatch-soft p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
-          <Rss className="w-12 h-12 stroke-[1.5] mb-3 text-muted-foreground" />
+          {isMoonlit ? (
+            <SkinEmptyIllustration src={MOONLIT_ASSETS.heroes.empty} className="mb-4 max-w-[260px]" />
+          ) : (
+            <Rss className="w-12 h-12 stroke-[1.5] mb-3 text-muted-foreground" />
+          )}
           <p className="text-sm font-medium">{t("subscriptions.noSubs")}</p>
           <p className="text-xs text-muted-foreground mt-1 max-w-sm">
             {t("subscriptions.noSubsHint")}
@@ -649,7 +698,12 @@ export const Subscriptions: React.FC = () => {
                       aria-label={isLocalFile ? t("subscriptions.importLocalFile") : t("common.update")}
                       className="sketch-btn touch-target min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 p-1.5 text-muted-foreground hover:text-foreground"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${isUpdating ? "animate-spin text-primary" : ""}`} />
+                      <SkinIcon
+                        asset={MOONLIT_ASSETS.utils.cloudUpdate}
+                        fallback={<RefreshCw className={`w-3.5 h-3.5 ${isUpdating ? "animate-spin text-primary" : ""}`} />}
+                        className="h-3.5 w-3.5"
+                        imgClassName={isUpdating ? "moonlit-spin-slow" : ""}
+                      />
                     </button>
 
                     {!isLocalFile && (
@@ -674,7 +728,11 @@ export const Subscriptions: React.FC = () => {
                       aria-label={t("common.delete")}
                       className="sketch-btn touch-target min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 p-1.5 text-destructive"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <SkinIcon
+                        asset={MOONLIT_ASSETS.actions.delete}
+                        fallback={<Trash2 className="w-3.5 h-3.5" />}
+                        className="h-3.5 w-3.5"
+                      />
                     </button>
                   </div>
                 </div>

@@ -27,6 +27,7 @@ describe("UI theme registry", () => {
       "architectural-sketch",
       "soft-sketch",
       "classic-modern",
+      "moonlit-sketch",
     ]);
   });
 
@@ -34,17 +35,52 @@ describe("UI theme registry", () => {
     expect(isValidUiTheme("architectural-sketch")).toBe(true);
     expect(isValidUiTheme("soft-sketch")).toBe(true);
     expect(isValidUiTheme("classic-modern")).toBe(true);
+    expect(isValidUiTheme("moonlit-sketch")).toBe(true);
     expect(isValidUiTheme("unknown-theme")).toBe(false);
     expect(isValidUiTheme("")).toBe(false);
     expect(isValidUiTheme(null)).toBe(false);
 
+    expect(normalizeUiTheme("architectural-sketch")).toBe("architectural-sketch");
     expect(normalizeUiTheme("soft-sketch")).toBe("soft-sketch");
     expect(normalizeUiTheme("classic-modern")).toBe("classic-modern");
+    expect(normalizeUiTheme("moonlit-sketch")).toBe("moonlit-sketch");
     expect(normalizeUiTheme("non-existent")).toBe(DEFAULT_UI_THEME);
     expect(normalizeUiTheme(undefined)).toBe(DEFAULT_UI_THEME);
 
+    expect(getUiThemeById("architectural-sketch").previewShape).toBe("architectural");
+    expect(getUiThemeById("soft-sketch").previewShape).toBe("soft");
     expect(getUiThemeById("classic-modern").previewShape).toBe("modern");
+    expect(getUiThemeById("moonlit-sketch").previewShape).toBe("moonlit");
     expect(getUiThemeById("missing").id).toBe(DEFAULT_UI_THEME);
+  });
+
+  it("defines Moonlit Sketch metadata, swatches, and optional cover images", () => {
+    expect(getUiThemeById("moonlit-sketch")).toEqual({
+      id: "moonlit-sketch",
+      nameKey: "settings.uiThemes.moonlitSketch.name",
+      descKey: "settings.uiThemes.moonlitSketch.desc",
+      badgeKey: "settings.uiThemes.moonlitSketch.badge",
+      previewShape: "moonlit",
+      coverImage: "/themes/moonlit-sketch/heroes/A08.webp",
+      swatches: {
+        light: {
+          canvas: "#FAFAFB",
+          paper: "#FFFFFF",
+          primary: "#5E788E",
+          status: "#9E7682",
+        },
+        dark: {
+          canvas: "#111215",
+          paper: "#17191E",
+          primary: "#89A8C4",
+          status: "#C49AA6",
+        },
+      },
+    });
+
+    expect(getUiThemeById("architectural-sketch").coverImage).toBeUndefined();
+    expect(getUiThemeById("soft-sketch").coverImage).toBeUndefined();
+    expect(getUiThemeById("classic-modern").coverImage).toBeUndefined();
   });
 
   it("has non-empty zh-CN and en-US i18n labels for every registered theme", () => {

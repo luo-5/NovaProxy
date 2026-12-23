@@ -78,6 +78,9 @@
     "multiCoreRelay": "协同中继",
     "listeningOnPort": "本地监听端口 :{{port}}",
     "readyToConnect": "就绪，等待连接",
+    "stageCaption": "月光画册 · 铅笔少女",
+    "testingBadge": "测速中",
+    "errorBadge": "连接异常",
     "modeRule": "规则分流",
     "modeGlobal": "全局代理",
     "modeDirect": "全局直连",
@@ -439,6 +442,11 @@
         "name": "经典现代风",
         "desc": "原版 v0.0.20 无衬线净透界面与科技蓝 / 翠绿配色",
         "badge": "经典"
+      },
+      "moonlitSketch": {
+        "name": "月光素描",
+        "desc": "冷白铅笔少女插画、全套手绘按钮与深色月光炭纸",
+        "badge": "插画皮肤"
       }
     },
     "language": "语言",
