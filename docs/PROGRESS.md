@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P23 全部完成 + **`v0.0.19`（测速端口就绪竞态根治与双栈 Fake-IP SSRF 加固）** 已完成
+- **当前阶段**：P0 ~ P24 全部完成 + **`v0.0.20`（远程规则集直连 HTTP 客户端与启动早退真实 `FATAL` 报错透出）** 已完成
 - **当前执行模型**：Antigravity
-- **下一动作**：推送 `master` 与 Tag `v0.0.19` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（内置源码裁剪 `sing-box v1.14.10`）全平台正式版与 `SHA256SUMS.txt`**
-- **版本产物**：NovaProxy v0.0.19（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
+- **下一动作**：推送 `master` 与 Tag `v0.0.20` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（内置源码裁剪 `sing-box v1.14.10`）全平台正式版与 `SHA256SUMS.txt`**
+- **版本产物**：NovaProxy v0.0.20（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
@@ -245,3 +245,8 @@
 - **2026-12-22 `v0.0.19` 竞态与安全边界收口**：
   - **根治临时测速核心“抢端口”竞态**：`spawn_ephemeral_probe_core` 就绪轮询不再调用执行 `TcpListener::bind` 的 `is_port_available`，改为纯非绑定 `TcpStream::connect` 与 Clash API `/version` HTTP 探测，彻底消除 Windows/Android 弱网下偶发单点测速秒败（及 `v0.0.18` Windows CI 红灯）。
   - **加固双栈/混合 Fake-IP 订阅判定与 SSRF 防护**：抽取 `evaluate_resolved_subscription_ips`，只要解析结果中存在任意 Fake-IP（且无私网/回环/云元数据地址），有本地代理即自动走本地代理、无本地代理即严格拒绝，避免双栈混合响应绕过保护。
+
+### 阶段 P24：远程规则集直连 HTTP 客户端与启动早退 `FATAL` 报错透出（`v0.0.20`）- 【已完成】
+- **2026-12-23 `v0.0.20` 规则集启动稳定性与诊断体验收口**：
+  - **远程规则集显式绑定直连 `http_clients`**：`sing-box` 规则分流模式下自动声明无 `detour` 的顶层直连 HTTP 客户端 `rule-set-direct` 并设置 `route.default_http_client`，不再隐式回落到 `outbounds[0]`（当前代理节点），既避免单节点故障（如手机时钟偏差引发 `reality verification failed`）导致规则集初始化失败而炸掉整个核心，也消除 `sing-box 1.14` 废弃警告；全局/直连模式自动省略。
+  - **启动早退透出真实 `FATAL` 报错原因**：主核或上游中继核在就绪前早退时，短暂等待管道日志读取任务刷完（最多 250 ms），按 `FATAL` → `ERROR` → 最后一行 stdout/stderr 的优先级提取已脱敏关键行并安全截断拼入错误提示，不再只显示 `exit code: Some(1)`。
