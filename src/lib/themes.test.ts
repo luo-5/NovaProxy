@@ -28,6 +28,7 @@ describe("UI theme registry", () => {
       "soft-sketch",
       "classic-modern",
       "moonlit-sketch",
+      "v10-clean",
     ]);
   });
 
@@ -36,6 +37,7 @@ describe("UI theme registry", () => {
     expect(isValidUiTheme("soft-sketch")).toBe(true);
     expect(isValidUiTheme("classic-modern")).toBe(true);
     expect(isValidUiTheme("moonlit-sketch")).toBe(true);
+    expect(isValidUiTheme("v10-clean")).toBe(true);
     expect(isValidUiTheme("unknown-theme")).toBe(false);
     expect(isValidUiTheme("")).toBe(false);
     expect(isValidUiTheme(null)).toBe(false);
@@ -44,6 +46,7 @@ describe("UI theme registry", () => {
     expect(normalizeUiTheme("soft-sketch")).toBe("soft-sketch");
     expect(normalizeUiTheme("classic-modern")).toBe("classic-modern");
     expect(normalizeUiTheme("moonlit-sketch")).toBe("moonlit-sketch");
+    expect(normalizeUiTheme("v10-clean")).toBe("v10-clean");
     expect(normalizeUiTheme("non-existent")).toBe(DEFAULT_UI_THEME);
     expect(normalizeUiTheme(undefined)).toBe(DEFAULT_UI_THEME);
 
@@ -51,6 +54,7 @@ describe("UI theme registry", () => {
     expect(getUiThemeById("soft-sketch").previewShape).toBe("soft");
     expect(getUiThemeById("classic-modern").previewShape).toBe("modern");
     expect(getUiThemeById("moonlit-sketch").previewShape).toBe("moonlit");
+    expect(getUiThemeById("v10-clean").previewShape).toBe("clean");
     expect(getUiThemeById("missing").id).toBe(DEFAULT_UI_THEME);
   });
 
@@ -81,6 +85,31 @@ describe("UI theme registry", () => {
     expect(getUiThemeById("architectural-sketch").coverImage).toBeUndefined();
     expect(getUiThemeById("soft-sketch").coverImage).toBeUndefined();
     expect(getUiThemeById("classic-modern").coverImage).toBeUndefined();
+    expect(getUiThemeById("v10-clean").coverImage).toBeUndefined();
+  });
+
+  it("defines v10 Clean metadata and ink-notebook swatches", () => {
+    expect(getUiThemeById("v10-clean")).toEqual({
+      id: "v10-clean",
+      nameKey: "settings.uiThemes.v10Clean.name",
+      descKey: "settings.uiThemes.v10Clean.desc",
+      badgeKey: "settings.uiThemes.v10Clean.badge",
+      previewShape: "clean",
+      swatches: {
+        light: {
+          canvas: "#E7D3AE",
+          paper: "#FBF3E0",
+          primary: "#C4453A",
+          status: "#2F6A45",
+        },
+        dark: {
+          canvas: "#1A140F",
+          paper: "#241C15",
+          primary: "#E07A6C",
+          status: "#86C49A",
+        },
+      },
+    });
   });
 
   it("has non-empty zh-CN and en-US i18n labels for every registered theme", () => {

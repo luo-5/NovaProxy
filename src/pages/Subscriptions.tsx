@@ -40,7 +40,9 @@ import {
   SkinEmptyIllustration,
   SkinIcon,
   SkinPageBanner,
+  useDraftingKicker,
   useIsMoonlitSketch,
+  useIsV10Clean,
 } from "../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
@@ -54,6 +56,8 @@ export const Subscriptions: React.FC = () => {
   const { t } = useTranslation();
   const { activeNode, setActiveNode, setAppSettings, platformInfo } = useAppStore();
   const isMoonlit = useIsMoonlitSketch();
+  const isV10Clean = useIsV10Clean();
+  const pageKicker = useDraftingKicker("FIG. 03 / FEED REGISTRY", "PLATE — 03 · SUBSCRIPTIONS");
 
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -464,7 +468,7 @@ export const Subscriptions: React.FC = () => {
         {/* Moonlit Sketch only: ribboned letter banner floats above the toolbar, fading into the page. */}
         <SkinPageBanner src={MOONLIT_ASSETS.misc.headerSubs} className="bottom-8" />
         <div className="relative z-10 min-w-0">
-          <p className="sketch-section-kicker mb-1.5">FIG. 03 / FEED REGISTRY</p>
+          <p className="sketch-section-kicker mb-1.5">{pageKicker}</p>
           <h2 className="text-2xl">{t("subscriptions.title")}</h2>
           <p className="text-xs text-muted-foreground font-mono mt-1">
             {t("subscriptions.subtitle")}
@@ -655,27 +659,44 @@ export const Subscriptions: React.FC = () => {
                         <span>{t("subscriptions.trafficUsage")}</span>
                       </span>
                       <span className="font-mono tabular-nums font-medium truncate">
-                        {formatBytes(used)} / {formatBytes(total)} ({percent}%)
+                        {formatBytes(used)} / {formatBytes(total)}
+                        {isV10Clean
+                          ? ` · ${percent}% · ${t("subscriptions.monthlyQuota")}`
+                          : ` (${percent}%)`}
                       </span>
                     </div>
 
                     <div
-                      className="w-full h-1.5 md:h-2 border border-ink/25 bg-secondary/70 overflow-hidden"
+                      className={
+                        isV10Clean
+                          ? "np-quota-track"
+                          : "w-full h-1.5 md:h-2 border border-ink/25 bg-secondary/70 overflow-hidden"
+                      }
                       role="progressbar"
                       aria-valuenow={percent}
                       aria-valuemin={0}
                       aria-valuemax={100}
                     >
                       <div
-                        className={`h-full transition-[width] duration-500 ${
-                          percent > 90
-                            ? "bg-sketch-red"
-                            : percent > 75
-                            ? "bg-sketch-amber"
-                            : isMoonlit
-                            ? "moonlit-traffic-progress"
-                            : "bg-sketch-green"
-                        }`}
+                        className={
+                          isV10Clean
+                            ? `np-quota-fill ${
+                                percent > 90
+                                  ? "np-quota-fill--danger"
+                                  : percent > 75
+                                  ? "np-quota-fill--warn"
+                                  : ""
+                              }`
+                            : `h-full transition-[width] duration-500 ${
+                                percent > 90
+                                  ? "bg-sketch-red"
+                                  : percent > 75
+                                  ? "bg-sketch-amber"
+                                  : isMoonlit
+                                  ? "moonlit-traffic-progress"
+                                  : "bg-sketch-green"
+                              }`
+                        }
                         style={{ width: `${percent}%` }}
                       />
                     </div>

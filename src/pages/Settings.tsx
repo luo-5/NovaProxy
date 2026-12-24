@@ -36,6 +36,7 @@ import {
   SkinDivider,
   SkinIcon,
   SkinOrnament,
+  useDraftingKicker,
   useIsMoonlitSketch,
 } from "../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
@@ -84,6 +85,7 @@ export const Settings: React.FC = () => {
     setAppUpdateInfo,
   } = useAppStore();
   const isMoonlit = useIsMoonlitSketch();
+  const pageKicker = useDraftingKicker("FIG. 07 / TITLE BLOCK", "PLATE — 07 · SYSTEM SETTINGS");
 
   const [version, setVersion] = useState<string>("0.1.26");
   const [autostart, setAutostart] = useState<boolean>(false);
@@ -815,7 +817,7 @@ export const Settings: React.FC = () => {
       )}
 
       <div className="hidden md:flex flex-col">
-        <p className="sketch-section-kicker mb-1.5">FIG. 07 / TITLE BLOCK</p>
+        <p className="sketch-section-kicker mb-1.5">{pageKicker}</p>
         <h2 className="text-2xl">{t("settings.title")}</h2>
         <p className="text-xs text-muted-foreground font-mono mt-1">{t("settings.subtitle")}</p>
       </div>
@@ -1306,7 +1308,7 @@ export const Settings: React.FC = () => {
       </div>
 
       {/* Desktop Layout (100% intact) */}
-      <div className="hidden md:block space-y-6">
+      <div className="settings-page-grid hidden md:block space-y-6">
 
       {/* 1. Core & Network Configuration */}
       <div className="sketch-card relative isolate p-6 space-y-5">

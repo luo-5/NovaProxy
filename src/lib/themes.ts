@@ -15,9 +15,15 @@ export type UiThemeId =
   | "architectural-sketch"
   | "soft-sketch"
   | "classic-modern"
-  | "moonlit-sketch";
+  | "moonlit-sketch"
+  | "v10-clean";
 
-export type UiThemePreviewShape = "architectural" | "soft" | "modern" | "moonlit";
+export type UiThemePreviewShape =
+  | "architectural"
+  | "soft"
+  | "modern"
+  | "moonlit"
+  | "clean";
 
 export interface UiThemeSwatches {
   canvas: string;
@@ -124,6 +130,27 @@ export const UI_THEMES: readonly UiThemeDefinition[] = [
         paper: "#17191E",
         primary: "#89A8C4",
         status: "#C49AA6",
+      },
+    },
+  },
+  {
+    id: "v10-clean",
+    nameKey: "settings.uiThemes.v10Clean.name",
+    descKey: "settings.uiThemes.v10Clean.desc",
+    badgeKey: "settings.uiThemes.v10Clean.badge",
+    previewShape: "clean",
+    swatches: {
+      light: {
+        canvas: "#E7D3AE",
+        paper: "#FBF3E0",
+        primary: "#C4453A",
+        status: "#2F6A45",
+      },
+      dark: {
+        canvas: "#1A140F",
+        paper: "#241C15",
+        primary: "#E07A6C",
+        status: "#86C49A",
       },
     },
   },

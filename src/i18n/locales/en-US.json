@@ -266,6 +266,7 @@
     "deleteSubTitle": "Delete Subscription",
     "subAdded": "Subscription added",
     "trafficUsage": "Traffic Usage",
+    "monthlyQuota": "Monthly Quota",
     "importSuccess": "Successfully imported {{count}} nodes!",
     "subImportedCount": "Imported subscription {{name}} ({{count}} nodes)",
     "subUpdatedCount": "Updated! {{count}} nodes parsed.",
@@ -495,6 +496,11 @@
         "name": "Moonlit Sketch",
         "desc": "Cool-white anime pencil character, bespoke hand-drawn buttons & dark charcoal paper",
         "badge": "Art Skin"
+      },
+      "v10Clean": {
+        "name": "v10 Ink",
+        "desc": "Warm notebook paper, vermillion margin, heavy ink lines, and drawn controls",
+        "badge": "Ink"
       }
     },
     "language": "Language",

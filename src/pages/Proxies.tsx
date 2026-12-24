@@ -57,6 +57,7 @@ import {
   SkinIcon,
   SkinOrnament,
   getProtocolFrameVariant,
+  useDraftingKicker,
   useIsMoonlitSketch,
 } from "../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
@@ -79,6 +80,7 @@ export const Proxies: React.FC = () => {
   const { activeNode, setActiveNode, isConnected, coreStatus, platformInfo } = useAppStore();
   const isNoClashApi = isConnected && coreStatus !== null && !coreStatus.supports_clash_api;
   const isMoonlit = useIsMoonlitSketch();
+  const pageKicker = useDraftingKicker("FIG. 02 / NODE STUDIES", "PLATE — 02 · PROXY NODES");
 
   const [nodes, setNodes] = useState<ProxyNode[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
@@ -774,7 +776,7 @@ export const Proxies: React.FC = () => {
           className="absolute right-1 top-0 h-10 w-10 opacity-[0.24]"
         />
         <div className="min-w-0 relative z-10">
-          <p className="sketch-section-kicker mb-1.5">FIG. 02 / NODE STUDIES</p>
+          <p className="sketch-section-kicker mb-1.5">{pageKicker}</p>
           <h2 className="text-2xl">{t("proxies.title")}</h2>
           <p className="text-xs text-muted-foreground font-mono mt-1">
             {t("proxies.subtitle")}

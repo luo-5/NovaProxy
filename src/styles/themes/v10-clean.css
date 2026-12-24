@@ -1,0 +1,718 @@
+/* Theme Skin: v10 Clean
+ * Ink notebook: warm laid paper, vermillion margin, heavy pencil linework,
+ * and a stacked sketch-plate dashboard. Other skins stay unchanged.
+ */
+
+:root[data-ui-theme="v10-clean"] {
+  color-scheme: light;
+
+  --canvas: #E7D3AE;
+  --paper: #FBF3E0;
+  --paper-elev: #FFF8EA;
+  --paper-muted: #F3E6CC;
+  --track-bg: #E8D7B6;
+  --sidebar: #DCC49A;
+  --spine: #C9AE7E;
+
+  --line: #8A7354;
+  --line-strong: #3D2F22;
+  --line-soft: rgba(61, 47, 34, 0.28);
+  --key-line: #3D2F22;
+  --control-line: #3D2F22;
+
+  --ink-6b: #241910;
+  --ink-4b: #2F2418;
+  --ink-2b: #4A3B2A;
+  --ink-hb: #6D5A43;
+  --ink-2h: #B59A78;
+
+  --down: #2A4A78;
+  --up: #2F6A45;
+  --amber: #A15A12;
+  --red: #B4332C;
+  --accent-blue: #2A4A78;
+  --accent-blue-wash: rgba(42, 74, 120, 0.1);
+  --status: #2F6A45;
+  --status-edge: rgba(47, 106, 69, 0.78);
+  --latency-good: #2F6A45;
+  --latency-mid: #A15A12;
+  --latency-bad: #B4332C;
+  --margin-red: #C4453A;
+  --hatch-opacity: 0.16;
+  --active-wash: rgba(196, 69, 58, 0.1);
+  --graphite-shadow: rgba(36, 25, 16, 0.16);
+  --ambient-sm: 2.5px 2.5px 0 rgba(36, 25, 16, 0.18);
+  --ambient-md: 3.5px 3.5px 0 rgba(36, 25, 16, 0.2);
+
+  --background: 38 52% 79%;
+  --foreground: 28 38% 10%;
+  --card: 40 68% 93%;
+  --card-foreground: 28 38% 10%;
+  --popover: 40 70% 96%;
+  --popover-foreground: 28 38% 10%;
+  --primary: 4 62% 47%;
+  --primary-foreground: 40 68% 93%;
+  --secondary: 38 42% 86%;
+  --secondary-foreground: 28 28% 22%;
+  --muted: 38 42% 86%;
+  --muted-foreground: 32 22% 34%;
+  --accent: 4 62% 47%;
+  --accent-foreground: 40 68% 93%;
+  --destructive: 4 62% 44%;
+  --destructive-foreground: 40 68% 93%;
+  --border: 32 28% 38%;
+  --input: 30 26% 32%;
+  --ring: 4 62% 47%;
+
+  --ink: #2F2418;
+  --ink-hsl: 28 38% 10%;
+  --ink-rgb: 47 36 24;
+  --paper-hsl: 40 68% 93%;
+  --sketch-blue: #2A4A78;
+  --sketch-blue-hsl: 216 48% 32%;
+  --sketch-green: #2F6A45;
+  --sketch-green-hsl: 142 38% 30%;
+  --sketch-amber: #A15A12;
+  --sketch-amber-hsl: 30 80% 35%;
+  --sketch-red: #B4332C;
+  --sketch-red-hsl: 4 62% 44%;
+  --sketch-blue-soft: rgba(42, 74, 120, 0.1);
+  --sketch-green-soft: rgba(47, 106, 69, 0.1);
+  --sketch-amber-soft: rgba(161, 90, 18, 0.1);
+  --sketch-red-soft: rgba(180, 51, 44, 0.1);
+  --sketch-blue-ink: #2A4A78;
+  --sketch-green-ink: #245838;
+  --sketch-amber-ink: #8A4C0E;
+  --sketch-red-ink: #9A2C26;
+  --sketch-grid: #6D5A43;
+  --sketch-charcoal: #2F2418;
+  --sketch-backdrop: rgba(36, 25, 16, 0.48);
+  --sketch-hatch-line: rgba(61, 47, 34, 0.18);
+  --sketch-hatch-line-soft: rgba(61, 47, 34, 0.12);
+  --sketch-organic-radius: 18px 8px 16px 10px / 10px 16px 8px 18px;
+  --sketch-control-radius: 12px 6px 11px 7px / 7px 11px 6px 12px;
+  --drawn-radius: 18px 8px 16px 10px / 10px 16px 8px 18px;
+  --drawn-control-radius: 12px 6px 11px 7px / 7px 11px 6px 12px;
+  --drawn-pill-radius: 18px 14px 17px 15px / 14px 17px 13px 18px;
+  --paper-fiber: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.78' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.2'/%3E%3C/svg%3E");
+  --paper-texture:
+    var(--paper-fiber),
+    repeating-linear-gradient(0deg, transparent 0 31px, rgba(90, 68, 42, 0.07) 32px),
+    radial-gradient(rgba(90, 68, 42, 0.07) 0.7px, transparent 0.9px);
+  --paper-texture-size: 180px 180px, auto, 7px 7px;
+  --radius: 10px;
+  --radius-arch: 10px;
+  --radius-pill: 9999px;
+  --serif: Georgia, "Songti SC", "Noto Serif SC", "STSong", serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+
+:root.dark[data-ui-theme="v10-clean"] {
+  color-scheme: dark;
+
+  --canvas: #1A140F;
+  --paper: #241C15;
+  --paper-elev: #2E241B;
+  --paper-muted: #2A2119;
+  --track-bg: #2C231B;
+  --sidebar: #16110D;
+  --spine: #3A2C20;
+
+  --line: #6A5640;
+  --line-strong: #E4D3B4;
+  --line-soft: rgba(228, 211, 180, 0.22);
+  --key-line: #E4D3B4;
+  --control-line: #D8C4A2;
+
+  --ink-6b: #F3E6D0;
+  --ink-4b: #E8D8BE;
+  --ink-2b: #D2C0A4;
+  --ink-hb: #B39A78;
+  --ink-2h: #6A5640;
+
+  --down: #8FB4E0;
+  --up: #86C49A;
+  --amber: #E0B15A;
+  --red: #E07A6C;
+  --accent-blue: #8FB4E0;
+  --accent-blue-wash: rgba(143, 180, 224, 0.14);
+  --status: #86C49A;
+  --status-edge: rgba(134, 196, 154, 0.8);
+  --latency-good: #86C49A;
+  --latency-mid: #E0B15A;
+  --latency-bad: #E07A6C;
+  --margin-red: #E07A6C;
+  --active-wash: rgba(224, 122, 108, 0.14);
+  --graphite-shadow: rgba(0, 0, 0, 0.35);
+  --ambient-sm: 2.5px 2.5px 0 rgba(243, 230, 208, 0.1);
+  --ambient-md: 3.5px 3.5px 0 rgba(243, 230, 208, 0.12);
+
+  --background: 24 27% 8%;
+  --foreground: 38 48% 88%;
+  --card: 28 26% 11%;
+  --card-foreground: 38 48% 88%;
+  --popover: 28 24% 14%;
+  --popover-foreground: 38 48% 88%;
+  --primary: 6 68% 65%;
+  --primary-foreground: 24 27% 8%;
+  --secondary: 28 22% 14%;
+  --secondary-foreground: 36 28% 74%;
+  --muted: 28 22% 14%;
+  --muted-foreground: 34 24% 62%;
+  --accent: 6 68% 65%;
+  --accent-foreground: 24 27% 8%;
+  --destructive: 6 68% 65%;
+  --destructive-foreground: 24 27% 8%;
+  --border: 32 22% 32%;
+  --input: 32 20% 42%;
+  --ring: 6 68% 65%;
+
+  --ink: #E8D8BE;
+  --ink-hsl: 38 48% 88%;
+  --ink-rgb: 232 216 190;
+  --paper-hsl: 28 26% 11%;
+  --sketch-blue: #8FB4E0;
+  --sketch-blue-hsl: 211 55% 72%;
+  --sketch-green: #86C49A;
+  --sketch-green-hsl: 140 36% 65%;
+  --sketch-amber: #E0B15A;
+  --sketch-amber-hsl: 38 68% 62%;
+  --sketch-red: #E07A6C;
+  --sketch-red-hsl: 6 68% 65%;
+  --sketch-blue-soft: rgba(143, 180, 224, 0.14);
+  --sketch-green-soft: rgba(134, 196, 154, 0.14);
+  --sketch-amber-soft: rgba(224, 177, 90, 0.13);
+  --sketch-red-soft: rgba(224, 122, 108, 0.13);
+  --sketch-blue-ink: #8FB4E0;
+  --sketch-green-ink: #86C49A;
+  --sketch-amber-ink: #E0B15A;
+  --sketch-red-ink: #E07A6C;
+  --sketch-grid: #B39A78;
+  --sketch-charcoal: #E8D8BE;
+  --sketch-backdrop: rgba(0, 0, 0, 0.7);
+  --sketch-hatch-line: rgba(232, 216, 190, 0.12);
+  --sketch-hatch-line-soft: rgba(232, 216, 190, 0.08);
+  --paper-fiber: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.78' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.22'/%3E%3C/svg%3E");
+  --paper-texture:
+    var(--paper-fiber),
+    repeating-linear-gradient(0deg, transparent 0 31px, rgba(232, 216, 190, 0.05) 32px),
+    radial-gradient(rgba(232, 216, 190, 0.06) 0.7px, transparent 0.9px);
+}
+
+/* Laid notebook sheet with a vermillion margin rule */
+:root[data-ui-theme="v10-clean"] body,
+:root[data-ui-theme="v10-clean"] .sketch-paper {
+  background-color: var(--canvas);
+  background-image: var(--paper-texture);
+  background-repeat: repeat;
+  background-size: var(--paper-texture-size);
+}
+
+:root[data-ui-theme="v10-clean"] main {
+  background-color: var(--canvas);
+  background-image:
+    linear-gradient(
+      90deg,
+      transparent 0 26px,
+      var(--margin-red) 26px,
+      var(--margin-red) 28px,
+      transparent 28px
+    ),
+    var(--paper-texture);
+  background-repeat: no-repeat, repeat, repeat, repeat;
+  background-size: auto, var(--paper-texture-size);
+  background-attachment: local, scroll, scroll, scroll;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-hatch,
+:root[data-ui-theme="v10-clean"] .sketch-hatch-soft {
+  background-color: var(--paper-muted);
+  background-image:
+    var(--paper-fiber),
+    repeating-linear-gradient(
+      -22deg,
+      transparent 0 6px,
+      var(--sketch-hatch-line) 6px 7.5px
+    );
+  background-size: 180px 180px, auto;
+}
+
+/* Bound notebook spine with punched holes */
+:root[data-ui-theme="v10-clean"] aside.bg-\[color\:var\(--sidebar\)\],
+:root[data-ui-theme="v10-clean"] header.bg-\[color\:var\(--sidebar\)\] {
+  position: relative;
+  border-color: var(--line-strong);
+  border-right-width: 3px;
+  background-color: var(--sidebar);
+  background-image:
+    radial-gradient(circle at 11px 50%, var(--canvas) 4.5px, transparent 5px),
+    linear-gradient(90deg, var(--spine) 0 18px, transparent 18px),
+    var(--paper-fiber);
+  background-size: 22px 46px, auto, 180px 180px;
+  background-repeat: repeat-y, no-repeat, repeat;
+}
+
+:root[data-ui-theme="v10-clean"] aside.bg-\[color\:var\(--sidebar\)\] {
+  padding-left: 1.35rem;
+}
+
+/* Ink-outlined plates */
+:root[data-ui-theme="v10-clean"] .draft-card,
+:root[data-ui-theme="v10-clean"] .lg\:draft-card,
+:root[data-ui-theme="v10-clean"] .sketch-card,
+:root[data-ui-theme="v10-clean"] .sketch-card-flat,
+:root[data-ui-theme="v10-clean"] .sketch-modal-panel,
+:root[data-ui-theme="v10-clean"] .sketch-node-card,
+:root[data-ui-theme="v10-clean"] .editorial-dock,
+:root[data-ui-theme="v10-clean"] .editorial-fusion-card,
+:root[data-ui-theme="v10-clean"] .sketch-hatch-soft {
+  background-color: var(--paper);
+  background-image: var(--paper-fiber);
+  background-size: 180px 180px;
+  border: 2.5px solid var(--line-strong);
+  border-radius: var(--drawn-radius);
+  box-shadow:
+    3px 3px 0 rgb(var(--ink-rgb) / 0.18),
+    -1.5px 1px 0 rgb(var(--ink-rgb) / 0.08);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+:root[data-ui-theme="v10-clean"] .draft-card::before,
+:root[data-ui-theme="v10-clean"] .lg\:draft-card::before,
+:root[data-ui-theme="v10-clean"] .sketch-card::before,
+:root[data-ui-theme="v10-clean"] .editorial-dock::before {
+  content: "";
+  display: block;
+  position: absolute;
+  inset: -4px -2px -2px -4px;
+  border: 1.5px solid rgb(var(--ink-rgb) / 0.28);
+  border-radius: 14px 12px 18px 7px / 8px 16px 9px 15px;
+  pointer-events: none;
+  transform: rotate(-0.35deg);
+}
+
+:root[data-ui-theme="v10-clean"] .draft-card::after,
+:root[data-ui-theme="v10-clean"] .lg\:draft-card::after,
+:root[data-ui-theme="v10-clean"] .sketch-card::after,
+:root[data-ui-theme="v10-clean"] .editorial-dock::after {
+  display: none;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-card-flat {
+  box-shadow: 2px 2px 0 rgb(var(--ink-rgb) / 0.12);
+}
+
+:root[data-ui-theme="v10-clean"] .draft-registration {
+  display: none;
+}
+
+:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration {
+  display: block;
+  opacity: 0.7;
+}
+
+:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration i {
+  width: 14px;
+  height: 14px;
+  color: var(--margin-red);
+  background:
+    linear-gradient(currentColor, currentColor) 0 0 / 12px 1.75px no-repeat,
+    linear-gradient(currentColor, currentColor) 0 0 / 1.75px 12px no-repeat;
+}
+
+:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration .tl { top: 6px; left: 6px; }
+:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration .tr { top: 6px; right: 6px; }
+:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration .br { right: 6px; bottom: 6px; }
+:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration .bl { bottom: 6px; left: 6px; }
+
+/* Notebook index tabs instead of architectural nav chips */
+:root[data-ui-theme="v10-clean"] .sketch-nav-item {
+  border: 2px solid transparent;
+  border-radius: 999px 10px 10px 999px;
+  color: var(--ink-hb);
+  padding-left: 0.7rem;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-nav-item::before {
+  display: none;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-nav-item:hover {
+  background: rgb(var(--ink-rgb) / 0.06);
+  color: var(--ink-4b);
+  border-color: rgb(var(--ink-rgb) / 0.2);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-nav-active,
+:root[data-ui-theme="v10-clean"] .sketch-nav-item[aria-current="page"] {
+  color: var(--paper);
+  font-weight: 600;
+  background: var(--ink-6b);
+  border-color: var(--ink-6b);
+  box-shadow: 2px 2px 0 rgb(var(--ink-rgb) / 0.18);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-nav-active::before,
+:root[data-ui-theme="v10-clean"] .sketch-nav-item[aria-current="page"]::before {
+  display: none;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-nav-item span.font-mono {
+  display: inline-flex;
+  min-width: 1.35rem;
+  height: 1.35rem;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid currentColor;
+  border-radius: 999px;
+  color: inherit;
+  opacity: 0.8;
+}
+
+/* Drawn ink controls */
+:root[data-ui-theme="v10-clean"] .sketch-btn,
+:root[data-ui-theme="v10-clean"] .sketch-hero-btn,
+:root[data-ui-theme="v10-clean"] .sketch-input,
+:root[data-ui-theme="v10-clean"] .sketch-banner-warn,
+:root[data-ui-theme="v10-clean"] .sketch-banner-danger,
+:root[data-ui-theme="v10-clean"] .sketch-banner-info {
+  border-radius: var(--drawn-control-radius);
+  border-width: 2px;
+  border-color: var(--control-line);
+  box-shadow: 2px 2px 0 rgb(var(--ink-rgb) / 0.16);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-btn {
+  background: var(--paper-elev);
+  color: var(--ink-4b);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-btn:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--paper-muted);
+  border-color: var(--ink-6b);
+  box-shadow: 2.5px 2.5px 0 rgb(var(--ink-rgb) / 0.18);
+  transform: none;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-btn:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: translate(1px, 1px);
+  box-shadow: none;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-btn-primary {
+  color: var(--paper-elev);
+  background: var(--margin-red);
+  border-color: var(--ink-6b);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-input:focus {
+  border-color: var(--margin-red);
+  box-shadow: 2px 2px 0 rgb(var(--ink-rgb) / 0.12), 0 0 0 3px rgba(196, 69, 58, 0.16);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-badge,
+:root[data-ui-theme="v10-clean"] .sketch-pill,
+:root[data-ui-theme="v10-clean"] .rounded-sketch-control {
+  border-radius: var(--drawn-control-radius);
+  border-width: 2px;
+  border-color: var(--line-strong);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-mode-switch,
+:root[data-ui-theme="v10-clean"] .sketch-segment {
+  background: var(--track-bg);
+  border: 2.5px solid var(--line-strong);
+  border-radius: var(--drawn-control-radius);
+  padding: 3px;
+  gap: 3px;
+  box-shadow: 2px 2px 0 rgb(var(--ink-rgb) / 0.14);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-mode-btn,
+:root[data-ui-theme="v10-clean"] .sketch-segment-item {
+  border: 2px solid transparent;
+  border-radius: 9px 5px 8px 6px / 6px 8px 5px 9px;
+  color: var(--ink-hb);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-mode-btn + .sketch-mode-btn,
+:root[data-ui-theme="v10-clean"] .sketch-segment-item + .sketch-segment-item {
+  border-left-color: transparent;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-mode-btn-active,
+:root[data-ui-theme="v10-clean"] .sketch-mode-btn[aria-pressed="true"],
+:root[data-ui-theme="v10-clean"] .sketch-segment-active,
+:root[data-ui-theme="v10-clean"] .sketch-segment-item[aria-pressed="true"] {
+  color: var(--paper);
+  background: var(--ink-6b);
+  border-color: var(--ink-6b);
+  box-shadow: none;
+  font-weight: 600;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-metric-cell {
+  min-height: 84px;
+  border: 2.5px solid var(--line-strong);
+  border-top: 5px solid var(--down);
+  border-radius: var(--drawn-control-radius);
+  background: var(--paper-muted);
+  box-shadow: 2px 2px 0 rgb(var(--ink-rgb) / 0.12);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-metric-cell[data-direction="up"],
+:root[data-ui-theme="v10-clean"] .sketch-metric-cell[data-metric="up"] {
+  border-top-color: var(--up);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-metric-cell::before,
+:root[data-ui-theme="v10-clean"] .sketch-metric-cell::after {
+  display: none;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-metric-value,
+:root[data-ui-theme="v10-clean"] .sketch-metric-cell > strong {
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-node-card {
+  padding: 14px 16px;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-node-card:hover {
+  border-color: var(--ink-6b);
+  background: var(--paper-elev);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-node-card[role="button"]:hover {
+  transform: none;
+  box-shadow: 3px 3px 0 rgb(var(--ink-rgb) / 0.18);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-node-card-selected,
+:root[data-ui-theme="v10-clean"] .sketch-node-card[aria-pressed="true"],
+:root[data-ui-theme="v10-clean"] .sketch-node-card-selected:hover,
+:root[data-ui-theme="v10-clean"] .sketch-node-card[aria-pressed="true"]:hover {
+  border-color: var(--margin-red);
+  background: var(--paper-elev);
+  box-shadow: 0 0 0 1.5px var(--margin-red), 3px 3px 0 rgb(var(--ink-rgb) / 0.16);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-node-card-selected::before,
+:root[data-ui-theme="v10-clean"] .sketch-node-card[aria-pressed="true"]::before,
+:root[data-ui-theme="v10-clean"] .sketch-node-card-selected::after,
+:root[data-ui-theme="v10-clean"] .sketch-node-card[aria-pressed="true"]::after {
+  display: none;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-toggle {
+  width: 36px;
+  height: 20px;
+  border-radius: var(--drawn-pill-radius);
+  border-width: 2px;
+  border-color: var(--line-strong);
+  background: var(--track-bg);
+  box-shadow: 1.5px 1.5px 0 rgb(var(--ink-rgb) / 0.14);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-toggle::after {
+  top: 1.5px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border: 1.5px solid rgb(var(--ink-rgb) / 0.28);
+  border-radius: 8px 6px 9px 5px / 6px 8px 5px 9px;
+  background: var(--paper-elev);
+  box-shadow: 1px 1px 0 rgb(var(--ink-rgb) / 0.16);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-toggle[aria-checked="true"],
+:root[data-ui-theme="v10-clean"] .sketch-toggle[data-state="checked"] {
+  background: var(--margin-red);
+  border-color: var(--ink-6b);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-toggle[aria-checked="true"]::after,
+:root[data-ui-theme="v10-clean"] .sketch-toggle[data-state="checked"]::after {
+  transform: translateX(16px);
+  border-color: transparent;
+}
+
+:root[data-ui-theme="v10-clean"] .np-quota-track {
+  width: 100%;
+  height: 9px;
+  background: var(--track-bg);
+  border: 2px solid var(--line-strong);
+  border-radius: 8px 5px 7px 4px / 5px 7px 4px 8px;
+  overflow: hidden;
+}
+
+:root[data-ui-theme="v10-clean"] .np-quota-fill {
+  height: 100%;
+  background: var(--up);
+  transition: width 220ms ease;
+}
+
+:root[data-ui-theme="v10-clean"] .np-quota-fill--warn {
+  background: var(--amber);
+}
+
+:root[data-ui-theme="v10-clean"] .np-quota-fill--danger {
+  background: var(--red);
+}
+
+:root[data-ui-theme="v10-clean"] .np-ledger {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+:root[data-ui-theme="v10-clean"] .np-ledger th {
+  padding: 8px 12px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-hb);
+  text-align: left;
+  border-bottom: 2.5px solid var(--line-strong);
+  background: var(--paper);
+}
+
+:root[data-ui-theme="v10-clean"] .np-ledger td {
+  padding: 10px 12px;
+  font-size: 12.5px;
+  color: var(--ink-2b);
+  border-bottom: 1.5px dashed var(--line);
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-ui-theme="v10-clean"] .np-ledger tbody tr:hover td,
+:root[data-ui-theme="v10-clean"] table tbody tr:hover {
+  background: var(--paper-muted);
+  box-shadow: none;
+}
+
+:root[data-ui-theme="v10-clean"] .np-log-stream {
+  background-color: var(--paper);
+  background-image:
+    var(--paper-fiber),
+    repeating-linear-gradient(0deg, transparent 0 27px, rgba(90, 68, 42, 0.08) 28px);
+  background-size: 180px 180px, auto;
+  border: 2.5px solid var(--line-strong);
+  border-radius: var(--drawn-radius);
+  box-shadow: 3px 3px 0 rgb(var(--ink-rgb) / 0.16);
+}
+
+:root[data-ui-theme="v10-clean"] .hero-stage {
+  overflow: hidden;
+}
+
+:root[data-ui-theme="v10-clean"] .hero-stage.draft-card::before,
+:root[data-ui-theme="v10-clean"] .hero-stage.lg\:draft-card::before {
+  inset: 5px 6px 6px 5px;
+}
+
+:root[data-ui-theme="v10-clean"] .settings-page-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+:root[data-ui-theme="v10-clean"] .settings-page-grid > * {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+:root[data-ui-theme="v10-clean"] dialog.nova-modal-dialog > div,
+:root[data-ui-theme="v10-clean"] .nova-drawer-sheet {
+  border-width: 2.5px;
+  border-color: var(--line-strong);
+  border-radius: var(--drawn-radius);
+  box-shadow: 4px 4px 0 rgb(var(--ink-rgb) / 0.18);
+  background-image: var(--paper-fiber);
+  background-size: 180px 180px;
+}
+
+:root[data-ui-theme="v10-clean"] .editorial-power-ring,
+:root[data-ui-theme="v10-clean"] .sketch-dial-frame {
+  border-style: solid;
+  border-width: 2.5px;
+  border-color: var(--line-strong);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-dial-frame::after {
+  border-style: solid;
+  border-color: var(--margin-red);
+  opacity: 0.55;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-section-kicker {
+  letter-spacing: 0.14em;
+  font-variant-numeric: tabular-nums;
+  color: var(--margin-red);
+}
+
+:root[data-ui-theme="v10-clean"] h1,
+:root[data-ui-theme="v10-clean"] h2,
+:root[data-ui-theme="v10-clean"] .sketch-heading {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-thickness: 1.5px;
+  text-decoration-color: rgb(var(--ink-rgb) / 0.28);
+  text-underline-offset: 0.2em;
+}
+
+/* Stack the dashboard as a sketch plate over the notes, not a 42/58 drafting split */
+@media (min-width: 1024px) {
+  :root[data-ui-theme="v10-clean"] .lg\:grid-cols-\[minmax\(320px\,42\%\)_minmax\(0\,1fr\)\] {
+    display: flex !important;
+    flex-direction: column;
+    align-items: stretch !important;
+    gap: 18px;
+  }
+
+  :root[data-ui-theme="v10-clean"] .hero-stage {
+    position: relative !important;
+    top: auto !important;
+    min-height: 420px !important;
+    max-height: 460px !important;
+    width: 100%;
+  }
+
+  :root[data-ui-theme="v10-clean"] .dashboard-fg-layer {
+    width: 100%;
+  }
+
+  :root[data-ui-theme="v10-clean"] main .max-w-5xl {
+    max-width: 68rem;
+    padding-left: 3rem;
+  }
+}
+
+@media (max-width: 767px) {
+  :root[data-ui-theme="v10-clean"] .settings-page-grid {
+    grid-template-columns: 1fr;
+  }
+
+  :root[data-ui-theme="v10-clean"] main {
+    background-image: var(--paper-texture);
+    background-size: var(--paper-texture-size);
+  }
+}
+
+@media (forced-colors: active) {
+  :root[data-ui-theme="v10-clean"] {
+    --paper-texture: none;
+    --paper-fiber: none;
+  }
+
+  :root[data-ui-theme="v10-clean"] .draft-card::before,
+  :root[data-ui-theme="v10-clean"] .lg\:draft-card::before,
+  :root[data-ui-theme="v10-clean"] .sketch-card::before,
+  :root[data-ui-theme="v10-clean"] .editorial-dock::before {
+    display: none;
+  }
+}
