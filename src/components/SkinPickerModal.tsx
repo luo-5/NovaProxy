@@ -30,7 +30,7 @@ const renderUiThemePreview = (
     shape === "architectural"
       ? "1px"
       : shape === "clean"
-      ? "2px"
+      ? "8px 4px 7px 5px"
       : shape === "soft"
       ? "6px"
       : shape === "moonlit"

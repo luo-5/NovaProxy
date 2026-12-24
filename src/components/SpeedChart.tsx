@@ -287,7 +287,7 @@ export const SpeedChart: React.FC<SpeedChartProps> = ({
             stroke={LINE_COLOR}
             strokeWidth="0.65"
             strokeOpacity="0.52"
-            strokeDasharray={isV10Clean ? undefined : "4 4"}
+            strokeDasharray={isV10Clean ? "5 3.5" : "4 4"}
             vectorEffect="non-scaling-stroke"
           />
           <path
@@ -309,8 +309,8 @@ export const SpeedChart: React.FC<SpeedChartProps> = ({
             d={upLine}
             fill="none"
             stroke={UP_COLOR}
-            strokeWidth="1.5"
-            strokeLinecap="square"
+            strokeWidth={isV10Clean ? "1.85" : "1.5"}
+            strokeLinecap={isV10Clean ? "round" : "square"}
             strokeLinejoin="round"
             vectorEffect="non-scaling-stroke"
           />
@@ -318,8 +318,8 @@ export const SpeedChart: React.FC<SpeedChartProps> = ({
             d={downLine}
             fill="none"
             stroke={DOWN_COLOR}
-            strokeWidth="1.8"
-            strokeLinecap="square"
+            strokeWidth={isV10Clean ? "2.15" : "1.8"}
+            strokeLinecap={isV10Clean ? "round" : "square"}
             strokeLinejoin="round"
             vectorEffect="non-scaling-stroke"
           />
