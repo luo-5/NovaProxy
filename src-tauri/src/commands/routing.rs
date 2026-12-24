@@ -200,6 +200,12 @@ pub async fn get_effective_runtime_config(state: State<'_, AppState>) -> Result<
         )
         .map_err(|e| e.to_string())?;
     let raw = planned.config_json.unwrap_or_default();
+    let core = planned.core_type.unwrap_or(CoreType::SingBox);
+    let work_dir = state.core_manager.work_dir().to_path_buf();
+    let cache_dir = work_dir.join("rulesets");
+    let rewritten =
+        crate::core::rulesets::verify_and_rewrite_core_rulesets(core, &raw, &cache_dir, &work_dir)
+            .await?;
     // Same structured (JSON / YAML) redaction as the diagnostic bundle export.
-    Ok(sanitize_config_text(&raw))
+    Ok(sanitize_config_text(&rewritten))
 }

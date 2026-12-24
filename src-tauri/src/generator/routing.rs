@@ -155,9 +155,10 @@ fn push_singbox_rule_set(
 ) -> Result<(), String> {
     // When verified local paths are supplied, default locked tags MUST reference local files
     // and never fall back to remote URLs (fail closed if a required key is missing).
-    if let (Some(lock_key), Some(paths)) = (singbox_lock_key_for_tag(tag), verified_rulesets) {
-        let verified_path = paths.get(lock_key).ok_or_else(|| {
-            format!("Missing verified local ruleset '{lock_key}' required for tag '{tag}'")
+    if let Some(paths) = verified_rulesets {
+        let lookup_key = singbox_lock_key_for_tag(tag).unwrap_or(tag);
+        let verified_path = paths.get(lookup_key).ok_or_else(|| {
+            format!("Missing verified local ruleset '{lookup_key}' required for tag '{tag}'")
         })?;
         rule_sets.push(json!({
             "type": "local",
@@ -562,13 +563,11 @@ fn push_mihomo_provider(
     out.push_str(&format!("  {provider_name}:\n"));
     // When verified local paths are supplied, default locked providers MUST use `type: file`
     // and never fall back to `type: http` (fail closed if a required key is missing).
-    if let (Some(lock_key), Some(paths)) = (
-        mihomo_lock_key_for_provider(provider_name),
-        verified_rulesets,
-    ) {
-        let verified_path = paths.get(lock_key).ok_or_else(|| {
+    if let Some(paths) = verified_rulesets {
+        let lookup_key = mihomo_lock_key_for_provider(provider_name).unwrap_or(provider_name);
+        let verified_path = paths.get(lookup_key).ok_or_else(|| {
             format!(
-                "Missing verified local ruleset '{lock_key}' required for provider '{provider_name}'"
+                "Missing verified local ruleset '{lookup_key}' required for provider '{provider_name}'"
             )
         })?;
         let path_str = verified_path.to_string_lossy();
@@ -764,7 +763,14 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
             );
             let rel_path = format!("./ruleset/{tag}.yaml");
             push_mihomo_provider(
-                &mut out, tag, "domain", "yaml", &url, &rel_path, false, None,
+                &mut out,
+                tag,
+                "domain",
+                "yaml",
+                &url,
+                &rel_path,
+                false,
+                verified_rulesets,
             )?;
         }
         for tag in &extra_geoip_tags {
@@ -781,7 +787,14 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
             );
             let rel_path = format!("./ruleset/{tag}.yaml");
             push_mihomo_provider(
-                &mut out, tag, "ipcidr", "yaml", &url, &rel_path, false, None,
+                &mut out,
+                tag,
+                "ipcidr",
+                "yaml",
+                &url,
+                &rel_path,
+                false,
+                verified_rulesets,
             )?;
         }
     }
@@ -1490,7 +1503,7 @@ mod tests {
             json!("/var/lib/novaproxy/rulesets/sing-geosite-ads.srs")
         );
 
-        // sing-box: non-locked custom geosite keeps remote URL while locked tag stays local
+        // sing-box: custom geosite uses a verified local path when the map is supplied
         let mut custom_routing = RoutingSettings {
             ads_block: false,
             cn_direct: false,
@@ -1514,6 +1527,10 @@ mod tests {
             description: None,
             sort_order: 1,
         });
+        verified.insert(
+            "geosite-google".to_string(),
+            PathBuf::from("/var/lib/novaproxy/rulesets/custom-geosite-google.srs"),
+        );
         let sb_mixed = generate_singbox_route_with_verified_rulesets(
             &custom_routing,
             "proxy",
@@ -1523,10 +1540,7 @@ mod tests {
             Some(&verified),
         )
         .expect("sing-box mixed route");
-        assert_eq!(
-            sb_mixed["default_http_client"],
-            json!(SINGBOX_DIRECT_HTTP_CLIENT_TAG)
-        );
+        assert!(sb_mixed.get("default_http_client").is_none());
         let mixed_sets = sb_mixed["rule_set"].as_array().expect("rule_set array");
         let ads_entry = mixed_sets
             .iter()
@@ -1537,7 +1551,11 @@ mod tests {
             .find(|rs| rs["tag"] == "geosite-google")
             .unwrap();
         assert_eq!(ads_entry["type"], json!("local"));
-        assert_eq!(google_entry["type"], json!("remote"));
+        assert_eq!(google_entry["type"], json!("local"));
+        assert_eq!(
+            google_entry["path"],
+            json!("/var/lib/novaproxy/rulesets/custom-geosite-google.srs")
+        );
 
         // Missing verified key fails closed for both cores
         let partial = BTreeMap::new();

@@ -375,20 +375,22 @@ fn load_or_create_keyring_key(
                         } else {
                             tracing::warn!(
                                 target: "novaproxy::storage",
-                                "Ignoring legacy key file at {} because {} already holds a different master key",
+                                "Deleting leftover legacy key file at {} because {} already holds a different master key",
                                 legacy_path.display(),
                                 backend_name
                             );
+                            remove_legacy_key_file(&legacy_path);
                         }
                     }
                     Err(err) => {
                         tracing::warn!(
                             target: "novaproxy::storage",
                             error = %err,
-                            "Ignoring unreadable legacy key file at {} because {} already holds a master key",
+                            "Deleting unreadable leftover legacy key file at {} because {} already holds a master key",
                             legacy_path.display(),
                             backend_name
                         );
+                        remove_legacy_key_file(&legacy_path);
                     }
                 }
             }
@@ -1039,14 +1041,14 @@ mod tests {
         );
         assert!(!master_key_path.exists());
 
-        // Mismatched leftover master.key is ignored with warning and not silently deleted
+        // Mismatched leftover master.key is deleted; keyring remains authoritative
         let other_hex = hex::encode([0x77u8; KEY_LEN]);
         std::fs::write(&master_key_path, &other_hex).unwrap();
         let loaded_mismatch = load_or_create_keyring_key(&dir, &keyring, "Mock Keyring", false)
             .expect("keyring key remains authoritative");
         let ct3 = loaded_mismatch.encrypt_secret("keyring-wins").unwrap();
         assert_eq!(expected.decrypt_secret(&ct3).unwrap(), "keyring-wins");
-        assert!(master_key_path.exists());
+        assert!(!master_key_path.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

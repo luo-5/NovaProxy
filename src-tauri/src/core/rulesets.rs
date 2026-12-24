@@ -10,6 +10,11 @@
 //!   fails closed with an error without writing unverified bytes to disk.
 //! - On cache hit, `resolve_verified_ruleset_cache_path` re-verifies size and SHA-256 against
 //!   the lockfile before returning a path, deleting any tampered or corrupted cached file.
+//! - Custom GeoSite / GeoIP tags that are not in `rulesets.lock.json` are still downloaded by
+//!   the client from commit-pinned URLs, rewritten to local files, and cache-checked with a
+//!   SHA-256 sidecar so cores never fetch those rulesets themselves.
+//! - Ruleset downloads reuse the subscription path's private-IP / DNS guards and pin resolved
+//!   public addresses. Verified cache files are written owner-only.
 
 use crate::model::CoreType;
 use serde::{Deserialize, Serialize};
@@ -205,8 +210,9 @@ fn save_verified_ruleset_for_entry(
 ) -> Result<PathBuf, String> {
     verify_ruleset_bytes_for_entry(key, entry, bytes)?;
     let path = cache_path_for_entry(cache_dir, key, entry)?;
-    crate::storage::atomic_write_file(&path, bytes)
+    crate::storage::atomic::atomic_write_private_file(&path, bytes)
         .map_err(|e| format!("Failed to write verified ruleset '{key}': {e}"))?;
+    crate::storage::atomic::set_owner_only_file_perms(&path);
     Ok(path)
 }
 
@@ -256,7 +262,7 @@ fn validate_ruleset_download_url(raw: &str, allow_http_loopback: bool) -> Result
         return Err("Ruleset download URL is missing host".to_string());
     }
     match parsed.scheme() {
-        "https" => Ok(parsed),
+        "https" => {}
         "http" if allow_http_loopback => {
             let is_loopback = parsed.host_str().is_some_and(|host| {
                 let bare = host.trim_start_matches('[').trim_end_matches(']');
@@ -265,52 +271,106 @@ fn validate_ruleset_download_url(raw: &str, allow_http_loopback: bool) -> Result
                         .parse::<std::net::IpAddr>()
                         .is_ok_and(|ip| ip.is_loopback())
             });
-            if is_loopback {
-                Ok(parsed)
-            } else {
-                Err("Ruleset download URL must use HTTPS".to_string())
+            if !is_loopback {
+                return Err("Ruleset download URL must use HTTPS".to_string());
             }
         }
-        scheme => Err(format!(
-            "Ruleset download URL must use HTTPS (got '{scheme}')"
-        )),
+        scheme => {
+            return Err(format!(
+                "Ruleset download URL must use HTTPS (got '{scheme}')"
+            ));
+        }
     }
+
+    // Production downloads reuse the subscription SSRF host checks. Test loopback mocks skip
+    // private-host rejection so local HTTP fixtures remain usable.
+    if !allow_http_loopback {
+        crate::parser::validate_public_http_url_with_options(parsed.as_str(), false, false)
+            .map_err(|e| format!("Ruleset download URL blocked by SSRF guard: {e}"))?;
+    }
+    Ok(parsed)
+}
+
+async fn resolve_and_pin_ruleset_host(
+    url: &url::Url,
+    allow_http_loopback: bool,
+) -> Result<Option<(String, Vec<std::net::SocketAddr>)>, String> {
+    if allow_http_loopback {
+        return Ok(None);
+    }
+    match url.host() {
+        Some(url::Host::Ipv4(_)) | Some(url::Host::Ipv6(_)) => Ok(None),
+        Some(url::Host::Domain(domain)) => {
+            let port = url.port_or_known_default().unwrap_or(443);
+            let addrs_iter = tokio::net::lookup_host((domain, port)).await.map_err(|e| {
+                format!("Failed to resolve ruleset host '{domain}' (SSRF guard fail-closed): {e}")
+            })?;
+            let mut addrs: Vec<std::net::SocketAddr> = Vec::new();
+            for addr in addrs_iter {
+                if !addrs.contains(&addr) {
+                    addrs.push(addr);
+                }
+            }
+            if addrs.is_empty() {
+                return Err(format!(
+                    "Ruleset host '{domain}' resolved to no addresses (SSRF guard fail-closed)"
+                ));
+            }
+            for addr in &addrs {
+                let ip = addr.ip();
+                if crate::parser::is_private_or_local_ip(ip)
+                    || crate::parser::subscription::is_fake_ip_addr(ip)
+                {
+                    return Err(format!(
+                        "Ruleset host '{domain}' resolved to private/loopback/Fake-IP address '{ip}' (blocked by SSRF guard)"
+                    ));
+                }
+            }
+            Ok(Some((domain.to_string(), addrs)))
+        }
+        None => Err("Ruleset download URL is missing host".to_string()),
+    }
+}
+
+fn build_ruleset_http_client_for_hop(
+    pinned: Option<&(String, Vec<std::net::SocketAddr>)>,
+) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .user_agent(concat!("NovaProxy-Rulesets/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(RULESET_CONNECT_TIMEOUT)
+        .read_timeout(RULESET_READ_TIMEOUT)
+        .timeout(RULESET_TOTAL_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy();
+    if let Some((domain, addrs)) = pinned {
+        builder = builder.resolve_to_addrs(domain, addrs);
+    }
+    builder
+        .build()
+        .map_err(|e| format!("Failed to build ruleset HTTP client: {e}"))
 }
 
 fn is_redirect_status(status: reqwest::StatusCode) -> bool {
     matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
 }
 
-fn build_ruleset_http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .user_agent(concat!("NovaProxy-Rulesets/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(RULESET_CONNECT_TIMEOUT)
-        .read_timeout(RULESET_READ_TIMEOUT)
-        .timeout(RULESET_TOTAL_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .build()
-        .map_err(|e| format!("Failed to build ruleset HTTP client: {e}"))
-}
-
-async fn download_ruleset_bytes_for_entry(
+async fn download_ruleset_bytes_with_limit(
     key: &str,
-    entry: &RulesetEntry,
     url: &str,
+    max_bytes: u64,
     allow_http_loopback: bool,
 ) -> Result<Vec<u8>, String> {
-    if entry.size > MAX_RULESET_DOWNLOAD_BYTES {
+    if max_bytes > MAX_RULESET_DOWNLOAD_BYTES {
         return Err(format!(
-            "Ruleset '{key}' locked size ({} bytes) exceeds maximum allowed ceiling ({MAX_RULESET_DOWNLOAD_BYTES} bytes)",
-            entry.size
+            "Ruleset '{key}' size limit ({max_bytes} bytes) exceeds maximum allowed ceiling ({MAX_RULESET_DOWNLOAD_BYTES} bytes)"
         ));
     }
-    let max_bytes = entry.size;
     let mut current_url = validate_ruleset_download_url(url, allow_http_loopback)?;
-    let client = build_ruleset_http_client()?;
     let mut hop_count = 0usize;
 
     let mut resp = loop {
+        let pinned = resolve_and_pin_ruleset_host(&current_url, allow_http_loopback).await?;
+        let client = build_ruleset_http_client_for_hop(pinned.as_ref())?;
         match client.get(current_url.clone()).send().await {
             Ok(resp) if is_redirect_status(resp.status()) => {
                 if hop_count >= MAX_RULESET_REDIRECTS {
@@ -382,6 +442,21 @@ async fn download_ruleset_bytes_for_entry(
     Ok(bytes)
 }
 
+async fn download_ruleset_bytes_for_entry(
+    key: &str,
+    entry: &RulesetEntry,
+    url: &str,
+    allow_http_loopback: bool,
+) -> Result<Vec<u8>, String> {
+    if entry.size > MAX_RULESET_DOWNLOAD_BYTES {
+        return Err(format!(
+            "Ruleset '{key}' locked size ({} bytes) exceeds maximum allowed ceiling ({MAX_RULESET_DOWNLOAD_BYTES} bytes)",
+            entry.size
+        ));
+    }
+    download_ruleset_bytes_with_limit(key, url, entry.size, allow_http_loopback).await
+}
+
 async fn ensure_verified_ruleset_with_lock(
     cache_dir: &Path,
     key: &str,
@@ -451,6 +526,7 @@ fn stage_verified_file(cached_path: &Path, dest_path: &Path) -> Result<(), Strin
         let _ = std::fs::remove_file(dest_path);
     }
     if std::fs::hard_link(cached_path, dest_path).is_ok() {
+        crate::storage::atomic::set_owner_only_file_perms(dest_path);
         return Ok(());
     }
     let temp_name = format!(
@@ -479,7 +555,183 @@ fn stage_verified_file(cached_path: &Path, dest_path: &Path) -> Result<(), Strin
             dest_path.display()
         ));
     }
+    crate::storage::atomic::set_owner_only_file_perms(dest_path);
     Ok(())
+}
+
+fn sanitize_custom_ruleset_key(tag: &str) -> Result<String, String> {
+    let trimmed = tag.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(format!("Invalid custom ruleset tag '{tag}'"));
+    }
+    Ok(format!("custom-{trimmed}"))
+}
+
+fn custom_cache_paths(
+    cache_dir: &Path,
+    key: &str,
+    url: &str,
+) -> Result<(PathBuf, PathBuf), String> {
+    let ext = url
+        .rsplit('.')
+        .next()
+        .filter(|e| {
+            !e.is_empty()
+                && e.len() <= 8
+                && e.bytes().all(|b| b.is_ascii_alphanumeric())
+                && !e.contains('/')
+        })
+        .unwrap_or("bin");
+    let data_path = cache_dir.join(format!("{key}.{ext}"));
+    let sidecar_path = cache_dir.join(format!("{key}.sha256"));
+    Ok((data_path, sidecar_path))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn resolve_custom_ruleset_cache_path(cache_dir: &Path, key: &str, url: &str) -> Option<PathBuf> {
+    let (data_path, sidecar_path) = custom_cache_paths(cache_dir, key, url).ok()?;
+    if !data_path.is_file() || !sidecar_path.is_file() {
+        return None;
+    }
+    let bytes = match std::fs::read(&data_path) {
+        Ok(b) => b,
+        Err(_) => {
+            let _ = std::fs::remove_file(&data_path);
+            let _ = std::fs::remove_file(&sidecar_path);
+            return None;
+        }
+    };
+    let expected = match std::fs::read_to_string(&sidecar_path) {
+        Ok(s) => s.trim().to_ascii_lowercase(),
+        Err(_) => {
+            let _ = std::fs::remove_file(&data_path);
+            let _ = std::fs::remove_file(&sidecar_path);
+            return None;
+        }
+    };
+    if expected.len() != 64 || sha256_hex(&bytes) != expected {
+        tracing::warn!(
+            target: "novaproxy::rulesets",
+            key = key,
+            "Cached custom ruleset failed SHA-256 sidecar verification; deleting tampered file"
+        );
+        let _ = std::fs::remove_file(&data_path);
+        let _ = std::fs::remove_file(&sidecar_path);
+        return None;
+    }
+    crate::storage::atomic::set_owner_only_file_perms(&data_path);
+    crate::storage::atomic::set_owner_only_file_perms(&sidecar_path);
+    Some(data_path)
+}
+
+fn save_custom_ruleset(
+    cache_dir: &Path,
+    key: &str,
+    url: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, String> {
+    if bytes.is_empty() {
+        return Err(format!("Custom ruleset '{key}' download was empty"));
+    }
+    if bytes.len() as u64 > MAX_RULESET_DOWNLOAD_BYTES {
+        return Err(format!(
+            "Custom ruleset '{key}' exceeds maximum allowed ceiling ({MAX_RULESET_DOWNLOAD_BYTES} bytes)"
+        ));
+    }
+    let (data_path, sidecar_path) = custom_cache_paths(cache_dir, key, url)?;
+    crate::storage::atomic::atomic_write_private_file(&data_path, bytes)
+        .map_err(|e| format!("Failed to write custom ruleset '{key}': {e}"))?;
+    let digest = sha256_hex(bytes);
+    crate::storage::atomic::atomic_write_private_file(&sidecar_path, digest.as_bytes())
+        .map_err(|e| format!("Failed to write custom ruleset hash sidecar '{key}': {e}"))?;
+    crate::storage::atomic::set_owner_only_file_perms(&data_path);
+    crate::storage::atomic::set_owner_only_file_perms(&sidecar_path);
+    Ok(data_path)
+}
+
+fn expected_custom_singbox_url(tag: &str) -> Option<String> {
+    if let Some(name) = tag.strip_prefix("geosite-") {
+        return Some(format!(
+            "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@{META_RULES_SING_COMMIT}/geo/geosite/{name}.srs"
+        ));
+    }
+    if let Some(name) = tag.strip_prefix("geoip-") {
+        return Some(format!(
+            "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@{META_RULES_SING_COMMIT}/geo/geoip/{name}.srs"
+        ));
+    }
+    None
+}
+
+fn expected_custom_mihomo_url(tag: &str) -> Option<String> {
+    if let Some(name) = tag.strip_prefix("geosite-") {
+        let file_name = if tag == "geosite-ads" {
+            "category-ads-all"
+        } else {
+            name
+        };
+        return Some(format!(
+            "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@{META_RULES_META_COMMIT}/geo/geosite/{file_name}.yaml"
+        ));
+    }
+    if let Some(name) = tag.strip_prefix("geoip-") {
+        return Some(format!(
+            "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@{META_RULES_META_COMMIT}/geo/geoip/{name}.yaml"
+        ));
+    }
+    None
+}
+
+fn validate_custom_ruleset_url(
+    tag: &str,
+    url: &str,
+    expected: Option<String>,
+    allow_http_loopback: bool,
+) -> Result<(), String> {
+    validate_ruleset_download_url(url, allow_http_loopback)?;
+    if allow_http_loopback {
+        return Ok(());
+    }
+    let Some(expected_url) = expected else {
+        return Err(format!(
+            "Custom ruleset tag '{tag}' is not a GeoSite/GeoIP tag"
+        ));
+    };
+    if url.trim() != expected_url {
+        return Err(format!(
+            "Custom ruleset '{tag}' URL is not the commit-pinned source (fail-closed)"
+        ));
+    }
+    Ok(())
+}
+
+async fn ensure_custom_ruleset(
+    cache_dir: &Path,
+    tag: &str,
+    url: &str,
+    expected_url: Option<String>,
+    allow_http_loopback: bool,
+) -> Result<PathBuf, String> {
+    validate_custom_ruleset_url(tag, url, expected_url, allow_http_loopback)?;
+    let key = sanitize_custom_ruleset_key(tag)?;
+    if let Some(cached) = resolve_custom_ruleset_cache_path(cache_dir, &key, url) {
+        return Ok(cached);
+    }
+    let bytes = download_ruleset_bytes_with_limit(
+        &key,
+        url,
+        MAX_RULESET_DOWNLOAD_BYTES,
+        allow_http_loopback,
+    )
+    .await?;
+    save_custom_ruleset(cache_dir, &key, url, &bytes)
 }
 
 async fn ensure_staged_geox_file(
@@ -562,7 +814,7 @@ async fn verify_and_rewrite_singbox_json(
     }
 
     let mut targets: Vec<(usize, &'static str, String, Option<String>)> = Vec::new();
-    let mut has_remote_rule_set = false;
+    let mut custom_targets: Vec<(usize, String, String)> = Vec::new();
     if let Some(rule_sets) = root
         .get("route")
         .and_then(|r| r.get("rule_set"))
@@ -585,22 +837,41 @@ async fn verify_and_rewrite_singbox_json(
                 };
                 targets.push((idx, lock_key, tag.to_string(), override_url));
             } else if rs.get("type").and_then(serde_json::Value::as_str) == Some("remote") {
-                has_remote_rule_set = true;
+                let url = rs
+                    .get("url")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| {
+                        format!("Custom remote ruleset '{tag}' is missing a download URL")
+                    })?
+                    .to_string();
+                custom_targets.push((idx, tag.to_string(), url));
             }
         }
     }
 
-    if targets.is_empty() {
+    if targets.is_empty() && custom_targets.is_empty() {
         return Ok(config_content.to_string());
     }
 
-    let mut verified: Vec<(usize, String, PathBuf)> = Vec::with_capacity(targets.len());
+    let mut verified: Vec<(usize, String, PathBuf)> =
+        Vec::with_capacity(targets.len() + custom_targets.len());
     for (idx, lock_key, tag, override_url) in targets {
         let verified_path = ensure_verified_ruleset_with_lock(
             cache_dir,
             lock_key,
             override_url.as_deref(),
             lock,
+            allow_http_loopback,
+        )
+        .await?;
+        verified.push((idx, tag, verified_path));
+    }
+    for (idx, tag, url) in custom_targets {
+        let verified_path = ensure_custom_ruleset(
+            cache_dir,
+            &tag,
+            &url,
+            expected_custom_singbox_url(&tag),
             allow_http_loopback,
         )
         .await?;
@@ -624,7 +895,15 @@ async fn verify_and_rewrite_singbox_json(
         }
     }
 
-    if !has_remote_rule_set {
+    let still_has_remote = root
+        .get("route")
+        .and_then(|r| r.get("rule_set"))
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter()
+                .any(|rs| rs.get("type").and_then(serde_json::Value::as_str) == Some("remote"))
+        });
+    if !still_has_remote {
         let direct_tag = crate::generator::routing::SINGBOX_DIRECT_HTTP_CLIENT_TAG;
         if let Some(route_obj) = root
             .get_mut("route")
@@ -674,12 +953,47 @@ async fn verify_and_rewrite_mihomo_yaml(
     let rp_key = yaml_str("rule-providers");
     let mut locked_providers: Vec<(serde_yaml::Value, &'static str, String, Option<String>)> =
         Vec::new();
+    let mut custom_providers: Vec<(serde_yaml::Value, String, String, String)> = Vec::new();
     if let Some(serde_yaml::Value::Mapping(providers)) = map.get(&rp_key) {
         for (name_val, entry_val) in providers {
             let Some(name) = name_val.as_str() else {
                 continue;
             };
             let Some(lock_key) = mihomo_lock_key_for_provider(name) else {
+                if name.starts_with("geosite-") || name.starts_with("geoip-") {
+                    if let Some(entry_map) = entry_val.as_mapping() {
+                        let is_http = entry_map
+                            .get(yaml_str("type"))
+                            .and_then(serde_yaml::Value::as_str)
+                            == Some("http");
+                        if is_http {
+                            let url = entry_map
+                                .get(yaml_str("url"))
+                                .and_then(serde_yaml::Value::as_str)
+                                .ok_or_else(|| {
+                                    format!(
+                                        "Custom Mihomo ruleset '{name}' is missing a download URL"
+                                    )
+                                })?
+                                .to_string();
+                            let behavior = entry_map
+                                .get(yaml_str("behavior"))
+                                .and_then(serde_yaml::Value::as_str)
+                                .unwrap_or(if name.starts_with("geoip-") {
+                                    "ipcidr"
+                                } else {
+                                    "domain"
+                                })
+                                .to_string();
+                            custom_providers.push((
+                                name_val.clone(),
+                                name.to_string(),
+                                behavior,
+                                url,
+                            ));
+                        }
+                    }
+                }
                 continue;
             };
             let default_behavior = if name == "cn-ip" { "ipcidr" } else { "domain" };
@@ -735,6 +1049,17 @@ async fn verify_and_rewrite_mihomo_yaml(
             lock_key,
             override_url.as_deref(),
             lock,
+            allow_http_loopback,
+        )
+        .await?;
+        verified_providers.push((name_val, behavior, verified_path));
+    }
+    for (name_val, name, behavior, url) in custom_providers {
+        let verified_path = ensure_custom_ruleset(
+            cache_dir,
+            &name,
+            &url,
+            expected_custom_mihomo_url(&name),
             allow_http_loopback,
         )
         .await?;
@@ -813,8 +1138,9 @@ async fn verify_and_rewrite_core_rulesets_with_lock(
     }
 }
 
-/// Verifies every default locked ruleset required by `config_content` against
-/// `rulesets.lock.json` (downloading missing/tampered entries client-side) and rewrites
+/// Verifies every locked ruleset required by `config_content` against
+/// `rulesets.lock.json` (downloading missing/tampered entries client-side), downloads
+/// custom GeoSite/GeoIP rulesets with SHA-256 sidecar cache checks, and rewrites
 /// the config to reference verified local files (`type: "local"` for sing-box, `type: file`
 /// plus staged `geoip.dat`/`geosite.dat`/`country.mmdb` and `geo-auto-update: false` for Mihomo).
 pub async fn verify_and_rewrite_core_rulesets(
@@ -925,6 +1251,12 @@ mod tests {
             resolve_verified_ruleset_cache_path_for_entry(&dir, "sing-geosite-ads", &entry),
             Some(saved.clone())
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&saved).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "verified ruleset cache must be owner-only");
+        }
 
         // Mutating the cached file invalidates it and removes it from disk
         std::fs::write(&saved, b"synthetic-tampered-srs-bytes").unwrap();
@@ -1090,6 +1422,10 @@ mod tests {
         )
         .await
         .is_err());
+        assert!(validate_ruleset_download_url("https://127.0.0.1/a.srs", false).is_err());
+        assert!(validate_ruleset_download_url("https://192.168.1.8/a.srs", false).is_err());
+        assert!(validate_ruleset_download_url("https://localhost/a.srs", false).is_err());
+        assert!(validate_ruleset_download_url("https://10.0.0.4/a.srs", false).is_err());
 
         // 4. Matching pinned payload downloads, verifies, saves, and resolves locally
         let path = ensure_verified_ruleset_with_lock(&dir, "sing-geosite-ads", None, &lock, true)
@@ -1158,6 +1494,11 @@ mod tests {
         routes.insert(
             "/mirror/geosite-cn.mrs".to_string(),
             ("200 OK", b"unpinned-mrs-bytes".to_vec(), None),
+        );
+        let google_srs = b"google-srs-ok".to_vec();
+        routes.insert(
+            "/google.srs".to_string(),
+            ("200 OK", google_srs.clone(), None),
         );
 
         let (base, server) = spawn_mock_ruleset_server(routes).await;
@@ -1244,7 +1585,7 @@ mod tests {
             ads_srs
         );
 
-        // 2. sing-box: preserves http_clients when a non-locked custom remote rule-set exists
+        // 2. sing-box: custom GeoSite tags are client-downloaded, hash-cached, and rewritten local
         let sb_mixed_input = serde_json::json!({
             "http_clients": [{ "tag": crate::generator::routing::SINGBOX_DIRECT_HTTP_CLIENT_TAG }],
             "route": {
@@ -1260,7 +1601,7 @@ mod tests {
                         "type": "remote",
                         "tag": "geosite-google",
                         "format": "binary",
-                        "url": "https://example.invalid/google.srs"
+                        "url": format!("{base}/google.srs")
                     }
                 ]
             }
@@ -1277,13 +1618,24 @@ mod tests {
         .await
         .expect("rewrite mixed sing-box config");
         let sb_mixed_val: serde_json::Value = serde_json::from_str(&sb_mixed_out).unwrap();
-        assert!(sb_mixed_val.get("http_clients").is_some());
-        assert_eq!(
-            sb_mixed_val["route"]["default_http_client"],
-            crate::generator::routing::SINGBOX_DIRECT_HTTP_CLIENT_TAG
-        );
+        assert!(sb_mixed_val.get("http_clients").is_none());
+        assert!(sb_mixed_val["route"].get("default_http_client").is_none());
         assert_eq!(sb_mixed_val["route"]["rule_set"][0]["type"], "local");
-        assert_eq!(sb_mixed_val["route"]["rule_set"][1]["type"], "remote");
+        assert_eq!(sb_mixed_val["route"]["rule_set"][1]["type"], "local");
+        assert!(sb_mixed_val["route"]["rule_set"][1].get("url").is_none());
+        let custom_path = cache_dir.join("custom-geosite-google.srs");
+        assert_eq!(std::fs::read(&custom_path).unwrap(), google_srs);
+        assert!(cache_dir.join("custom-geosite-google.sha256").is_file());
+
+        // Tampered custom cache fails sidecar hash check and is deleted
+        std::fs::write(&custom_path, b"tampered-google").unwrap();
+        assert!(resolve_custom_ruleset_cache_path(
+            &cache_dir,
+            "custom-geosite-google",
+            &format!("{base}/google.srs")
+        )
+        .is_none());
+        assert!(!custom_path.exists());
 
         // 3. mihomo: custom mirror mismatch (.mrs) fails closed before caching
         let fresh_cache = root_dir.join("fresh_rulesets");

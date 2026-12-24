@@ -109,8 +109,22 @@ jobs:
       - name: Run Backend Unit & Integration Tests
         working-directory: src-tauri
         env:
+          # Test/debug builds may opt into the file-key fallback so headless Linux CI can run.
+          # Production/release builds compile this fallback out and remain Fail-Closed.
           NOVAPROXY_ALLOW_INSECURE_FILE_KEY: ${{ runner.os == 'Linux' && '1' || '' }}
         run: cargo test --verbose -- --test-threads=4
+
+      - name: Assert Release Builds Keep Keyring Fail-Closed
+        if: matrix.os == 'ubuntu-22.04'
+        working-directory: src-tauri
+        run: |
+          set -euo pipefail
+          cargo rustc --release --lib -- --print cfg > /tmp/novaproxy-release-cfg.txt
+          if grep -qx 'debug_assertions' /tmp/novaproxy-release-cfg.txt; then
+            echo "::error::Release lib still enables debug_assertions; insecure file-key fallback would be compiled in"
+            exit 1
+          fi
+          echo "Release profile compiles without debug_assertions; production keyring Fail-Closed remains in force."
 
       - name: Cross-Arch Cargo Check (x86_64-apple-darwin)
         if: matrix.os == 'macos-latest'
@@ -281,6 +295,16 @@ jobs:
           # `grep -q` exits on the first match, so `echo ... | grep -q` can close the pipe before the
           # writer finishes and fail under `pipefail` (SIGPIPE/EPIPE). Here-strings have no pipe.
           grep -Fq "'arm64-v8a'" <<< "$native_line"
+          manifest_tree=$("$AAPT2" dump xmltree "$arm64_apk" --file AndroidManifest.xml)
+          if ! grep -Eq 'allowBackup.*=(false|\(type 0x12\)0x0)\b' <<< "$manifest_tree"; then
+            echo "::error::arm64 debug APK AndroidManifest.xml must set android:allowBackup=false"
+            printf '%s\n' "$manifest_tree" | grep -i allowBackup || true
+            exit 1
+          fi
+          if grep -Eq 'allowBackup.*=(true|\(type 0x12\)0xffffffff)\b' <<< "$manifest_tree"; then
+            echo "::error::arm64 debug APK AndroidManifest.xml must not set android:allowBackup=true"
+            exit 1
+          fi
           abi_count=$(echo "$native_line" | grep -o "'[^']*'" | wc -l)
           if [ "$abi_count" -ne 1 ]; then
             echo "Expected strictly 1 ABI (arm64-v8a) in ${arm64_apk}, got: ${native_line}" >&2
@@ -336,3 +360,11 @@ jobs:
             exit 1
           fi
           ls -lh src-tauri/gen/android/app/build/outputs/apk/*/debug/*.apk
+          while IFS= read -r debug_apk; do
+            [ -n "$debug_apk" ] || continue
+            debug_manifest=$("$AAPT2" dump xmltree "$debug_apk" --file AndroidManifest.xml)
+            if ! grep -Eq 'allowBackup.*=(false|\(type 0x12\)0x0)\b' <<< "$debug_manifest"; then
+              echo "::error::${debug_apk} AndroidManifest.xml must set android:allowBackup=false"
+              exit 1
+            fi
+          done < <(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" -type f)

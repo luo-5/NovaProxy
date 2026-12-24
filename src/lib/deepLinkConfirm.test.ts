@@ -74,10 +74,12 @@ describe("deepLinkConfirm (WP-02 / WP-05)", () => {
 
   it("confirms by ticketId only and refreshes only after persistence succeeds", async () => {
     const calls: string[] = [];
-    const confirmSubscription = vi.fn(async (ticketId: string) => {
-      calls.push(`confirm:${ticketId}`);
-      return { id: `id-${ticketId}`, name: `name-${ticketId}` };
-    });
+    const confirmSubscription = vi.fn(
+      async (ticketId: string, allowInsecureHttp: boolean) => {
+        calls.push(`confirm:${ticketId}:${allowInsecureHttp}`);
+        return { id: `id-${ticketId}`, name: `name-${ticketId}` };
+      }
+    );
     const refresh = vi.fn((id: string) => {
       calls.push(`refresh:${id}`);
     });
@@ -98,9 +100,9 @@ describe("deepLinkConfirm (WP-02 / WP-05)", () => {
       subscription: { id: "id-dlt-http-1", name: "name-dlt-http-1" },
     });
     expect(calls).toEqual([
-      "confirm:dlt-https-1",
+      "confirm:dlt-https-1:false",
       "refresh:id-dlt-https-1",
-      "confirm:dlt-http-1",
+      "confirm:dlt-http-1:true",
       "refresh:id-dlt-http-1",
     ]);
   });
