@@ -149,12 +149,7 @@ fn cache_path_for_entry(
     {
         return Err(format!("Invalid ruleset cache key '{key}'"));
     }
-    let ext = entry
-        .url
-        .rsplit('.')
-        .next()
-        .filter(|e| !e.is_empty() && e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .unwrap_or("bin");
+    let ext = ruleset_url_extension(&entry.url);
     Ok(cache_dir.join(format!("{key}.{ext}")))
 }
 
@@ -571,23 +566,29 @@ fn sanitize_custom_ruleset_key(tag: &str) -> Result<String, String> {
     Ok(format!("custom-{trimmed}"))
 }
 
+fn ruleset_url_extension(url: &str) -> String {
+    let path = url::Url::parse(url)
+        .ok()
+        .map(|parsed| parsed.path().to_string())
+        .unwrap_or_else(|| url.split(['?', '#']).next().unwrap_or(url).to_string());
+    path.rsplit('/')
+        .next()
+        .and_then(|name| name.rsplit_once('.').map(|(_, ext)| ext))
+        .filter(|e| !e.is_empty() && e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .unwrap_or("bin")
+        .to_string()
+}
+
 fn custom_cache_paths(
     cache_dir: &Path,
     key: &str,
     url: &str,
 ) -> Result<(PathBuf, PathBuf), String> {
-    let ext = url
-        .rsplit('.')
-        .next()
-        .filter(|e| {
-            !e.is_empty()
-                && e.len() <= 8
-                && e.bytes().all(|b| b.is_ascii_alphanumeric())
-                && !e.contains('/')
-        })
-        .unwrap_or("bin");
+    let ext = ruleset_url_extension(url);
     let data_path = cache_dir.join(format!("{key}.{ext}"));
-    let sidecar_path = cache_dir.join(format!("{key}.sha256"));
+    // Include the data extension so sing-box `.srs` and Mihomo `.yaml` caches for the
+    // same tag cannot share or clobber one sidecar.
+    let sidecar_path = cache_dir.join(format!("{key}.{ext}.sha256"));
     Ok((data_path, sidecar_path))
 }
 
@@ -631,6 +632,15 @@ fn resolve_custom_ruleset_cache_path(cache_dir: &Path, key: &str, url: &str) -> 
     Some(data_path)
 }
 
+fn looks_like_html_error_page(bytes: &[u8]) -> bool {
+    let preview = String::from_utf8_lossy(&bytes[..bytes.len().min(256)]).to_ascii_lowercase();
+    let trimmed = preview.trim_start();
+    trimmed.starts_with("<!doctype html")
+        || trimmed.starts_with("<html")
+        || trimmed.starts_with("<head")
+        || trimmed.contains("<html")
+}
+
 fn save_custom_ruleset(
     cache_dir: &Path,
     key: &str,
@@ -639,6 +649,11 @@ fn save_custom_ruleset(
 ) -> Result<PathBuf, String> {
     if bytes.is_empty() {
         return Err(format!("Custom ruleset '{key}' download was empty"));
+    }
+    if looks_like_html_error_page(bytes) {
+        return Err(format!(
+            "Custom ruleset '{key}' download looked like an HTML error page (fail-closed)"
+        ));
     }
     if bytes.len() as u64 > MAX_RULESET_DOWNLOAD_BYTES {
         return Err(format!(
@@ -653,7 +668,14 @@ fn save_custom_ruleset(
         .map_err(|e| format!("Failed to write custom ruleset hash sidecar '{key}': {e}"))?;
     crate::storage::atomic::set_owner_only_file_perms(&data_path);
     crate::storage::atomic::set_owner_only_file_perms(&sidecar_path);
-    Ok(data_path)
+
+    // Recheck the written cache against its sidecar before treating the download as valid.
+    match resolve_custom_ruleset_cache_path(cache_dir, key, url) {
+        Some(path) => Ok(path),
+        None => Err(format!(
+            "Custom ruleset '{key}' failed SHA-256 sidecar recheck after download"
+        )),
+    }
 }
 
 fn expected_custom_singbox_url(tag: &str) -> Option<String> {
@@ -799,6 +821,7 @@ async fn verify_and_rewrite_singbox_json(
     cache_dir: &Path,
     lock: &RulesetLock,
     allow_http_loopback: bool,
+    allow_download: bool,
 ) -> Result<String, String> {
     let mut root: serde_json::Value = serde_json::from_str(config_content).map_err(|e| {
         format!("Failed to parse sing-box config JSON for ruleset verification: {e}")
@@ -856,25 +879,42 @@ async fn verify_and_rewrite_singbox_json(
     let mut verified: Vec<(usize, String, PathBuf)> =
         Vec::with_capacity(targets.len() + custom_targets.len());
     for (idx, lock_key, tag, override_url) in targets {
-        let verified_path = ensure_verified_ruleset_with_lock(
-            cache_dir,
-            lock_key,
-            override_url.as_deref(),
-            lock,
-            allow_http_loopback,
-        )
-        .await?;
+        let verified_path = if allow_download {
+            ensure_verified_ruleset_with_lock(
+                cache_dir,
+                lock_key,
+                override_url.as_deref(),
+                lock,
+                allow_http_loopback,
+            )
+            .await?
+        } else if let Some(entry) = lock.rulesets.get(lock_key) {
+            match resolve_verified_ruleset_cache_path_for_entry(cache_dir, lock_key, entry) {
+                Some(path) => path,
+                None => continue,
+            }
+        } else {
+            continue;
+        };
         verified.push((idx, tag, verified_path));
     }
     for (idx, tag, url) in custom_targets {
-        let verified_path = ensure_custom_ruleset(
-            cache_dir,
-            &tag,
-            &url,
-            expected_custom_singbox_url(&tag),
-            allow_http_loopback,
-        )
-        .await?;
+        let verified_path = if allow_download {
+            ensure_custom_ruleset(
+                cache_dir,
+                &tag,
+                &url,
+                expected_custom_singbox_url(&tag),
+                allow_http_loopback,
+            )
+            .await?
+        } else {
+            let key = sanitize_custom_ruleset_key(&tag)?;
+            match resolve_custom_ruleset_cache_path(cache_dir, &key, &url) {
+                Some(path) => path,
+                None => continue,
+            }
+        };
         verified.push((idx, tag, verified_path));
     }
 
@@ -942,6 +982,7 @@ async fn verify_and_rewrite_mihomo_yaml(
     work_dir: &Path,
     lock: &RulesetLock,
     allow_http_loopback: bool,
+    allow_download: bool,
 ) -> Result<String, String> {
     let mut doc: serde_yaml::Value = serde_yaml::from_str(config_content)
         .map_err(|e| format!("Failed to parse Mihomo config YAML for ruleset verification: {e}"))?;
@@ -1044,25 +1085,42 @@ async fn verify_and_rewrite_mihomo_yaml(
     let mut verified_providers: Vec<(serde_yaml::Value, String, PathBuf)> =
         Vec::with_capacity(locked_providers.len());
     for (name_val, lock_key, behavior, override_url) in locked_providers {
-        let verified_path = ensure_verified_ruleset_with_lock(
-            cache_dir,
-            lock_key,
-            override_url.as_deref(),
-            lock,
-            allow_http_loopback,
-        )
-        .await?;
+        let verified_path = if allow_download {
+            ensure_verified_ruleset_with_lock(
+                cache_dir,
+                lock_key,
+                override_url.as_deref(),
+                lock,
+                allow_http_loopback,
+            )
+            .await?
+        } else if let Some(entry) = lock.rulesets.get(lock_key) {
+            match resolve_verified_ruleset_cache_path_for_entry(cache_dir, lock_key, entry) {
+                Some(path) => path,
+                None => continue,
+            }
+        } else {
+            continue;
+        };
         verified_providers.push((name_val, behavior, verified_path));
     }
     for (name_val, name, behavior, url) in custom_providers {
-        let verified_path = ensure_custom_ruleset(
-            cache_dir,
-            &name,
-            &url,
-            expected_custom_mihomo_url(&name),
-            allow_http_loopback,
-        )
-        .await?;
+        let verified_path = if allow_download {
+            ensure_custom_ruleset(
+                cache_dir,
+                &name,
+                &url,
+                expected_custom_mihomo_url(&name),
+                allow_http_loopback,
+            )
+            .await?
+        } else {
+            let key = sanitize_custom_ruleset_key(&name)?;
+            match resolve_custom_ruleset_cache_path(cache_dir, &key, &url) {
+                Some(path) => path,
+                None => continue,
+            }
+        };
         verified_providers.push((name_val, behavior, verified_path));
     }
 
@@ -1081,20 +1139,44 @@ async fn verify_and_rewrite_mihomo_yaml(
     }
 
     if let Some(targets) = geox_targets {
-        for (lock_key, dest_name, override_url) in targets {
-            ensure_staged_geox_file(
-                cache_dir,
-                work_dir,
-                lock_key,
-                dest_name,
-                override_url.as_deref(),
-                lock,
-                allow_http_loopback,
-            )
-            .await?;
+        if allow_download {
+            for (lock_key, dest_name, override_url) in targets {
+                ensure_staged_geox_file(
+                    cache_dir,
+                    work_dir,
+                    lock_key,
+                    dest_name,
+                    override_url.as_deref(),
+                    lock,
+                    allow_http_loopback,
+                )
+                .await?;
+            }
+            map.remove(&geox_key);
+            modified = true;
+        } else {
+            let mut all_staged = true;
+            for (lock_key, dest_name, _) in &targets {
+                let dest_path = work_dir.join(dest_name);
+                let Some(entry) = lock.rulesets.get(*lock_key) else {
+                    all_staged = false;
+                    break;
+                };
+                if !dest_path.is_file() {
+                    all_staged = false;
+                    break;
+                }
+                let bytes = std::fs::read(&dest_path).unwrap_or_default();
+                if verify_ruleset_bytes_for_entry(lock_key, entry, &bytes).is_err() {
+                    all_staged = false;
+                    break;
+                }
+            }
+            if all_staged {
+                map.remove(&geox_key);
+                modified = true;
+            }
         }
-        map.remove(&geox_key);
-        modified = true;
     }
 
     let geo_auto_key = yaml_str("geo-auto-update");
@@ -1118,11 +1200,18 @@ async fn verify_and_rewrite_core_rulesets_with_lock(
     work_dir: &Path,
     lock: &RulesetLock,
     allow_http_loopback: bool,
+    allow_download: bool,
 ) -> Result<String, String> {
     match core {
         CoreType::SingBox => {
-            verify_and_rewrite_singbox_json(config_content, cache_dir, lock, allow_http_loopback)
-                .await
+            verify_and_rewrite_singbox_json(
+                config_content,
+                cache_dir,
+                lock,
+                allow_http_loopback,
+                allow_download,
+            )
+            .await
         }
         CoreType::Mihomo => {
             verify_and_rewrite_mihomo_yaml(
@@ -1131,6 +1220,7 @@ async fn verify_and_rewrite_core_rulesets_with_lock(
                 work_dir,
                 lock,
                 allow_http_loopback,
+                allow_download,
             )
             .await
         }
@@ -1155,6 +1245,27 @@ pub async fn verify_and_rewrite_core_rulesets(
         cache_dir,
         work_dir,
         cached_lock()?,
+        false,
+        true,
+    )
+    .await
+}
+
+/// Rewrites `config_content` using already verified local cache files only.
+/// Never downloads rulesets or writes new cache entries; cache misses keep the original remote entries.
+pub async fn rewrite_core_rulesets_from_cache(
+    core: CoreType,
+    config_content: &str,
+    cache_dir: &Path,
+    work_dir: &Path,
+) -> Result<String, String> {
+    verify_and_rewrite_core_rulesets_with_lock(
+        core,
+        config_content,
+        cache_dir,
+        work_dir,
+        cached_lock()?,
+        false,
         false,
     )
     .await
@@ -1565,6 +1676,7 @@ mod tests {
             &root_dir,
             &lock,
             true,
+            true,
         )
         .await
         .expect("rewrite sing-box config");
@@ -1614,6 +1726,7 @@ mod tests {
             &root_dir,
             &lock,
             true,
+            true,
         )
         .await
         .expect("rewrite mixed sing-box config");
@@ -1625,7 +1738,7 @@ mod tests {
         assert!(sb_mixed_val["route"]["rule_set"][1].get("url").is_none());
         let custom_path = cache_dir.join("custom-geosite-google.srs");
         assert_eq!(std::fs::read(&custom_path).unwrap(), google_srs);
-        assert!(cache_dir.join("custom-geosite-google.sha256").is_file());
+        assert!(cache_dir.join("custom-geosite-google.srs.sha256").is_file());
 
         // Tampered custom cache fails sidecar hash check and is deleted
         std::fs::write(&custom_path, b"tampered-google").unwrap();
@@ -1659,6 +1772,7 @@ mod tests {
             &fresh_cache,
             &root_dir,
             &lock,
+            true,
             true,
         )
         .await
@@ -1705,6 +1819,7 @@ mod tests {
             &root_dir,
             &lock,
             true,
+            true,
         )
         .await
         .expect("rewrite mihomo config");
@@ -1739,6 +1854,98 @@ mod tests {
         );
 
         server.abort();
+        let _ = std::fs::remove_dir_all(&root_dir);
+    }
+
+    #[test]
+    fn test_custom_cache_paths_use_url_path_and_distinct_sidecars() {
+        let dir = PathBuf::from("/tmp/novaproxy-ruleset-paths");
+        let (srs_data, srs_sidecar) = custom_cache_paths(
+            &dir,
+            "custom-geosite-google",
+            "https://cdn.example/geo/google.srs?v=2.0",
+        )
+        .unwrap();
+        let (yaml_data, yaml_sidecar) = custom_cache_paths(
+            &dir,
+            "custom-geosite-google",
+            "https://cdn.example/geo/google.yaml?token=abc",
+        )
+        .unwrap();
+        assert_eq!(srs_data, dir.join("custom-geosite-google.srs"));
+        assert_eq!(yaml_data, dir.join("custom-geosite-google.yaml"));
+        assert_eq!(srs_sidecar, dir.join("custom-geosite-google.srs.sha256"));
+        assert_eq!(yaml_sidecar, dir.join("custom-geosite-google.yaml.sha256"));
+        assert_ne!(srs_sidecar, yaml_sidecar);
+    }
+
+    #[test]
+    fn test_custom_sidecar_mismatch_is_not_treated_as_valid() {
+        let dir =
+            std::env::temp_dir().join(format!("novaproxy_custom_sidecar_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = "https://cdn.example/google.srs";
+        let saved = save_custom_ruleset(&dir, "custom-geosite-google", url, b"google-bytes")
+            .expect("save custom ruleset");
+        assert_eq!(
+            resolve_custom_ruleset_cache_path(&dir, "custom-geosite-google", url),
+            Some(saved.clone())
+        );
+        std::fs::write(
+            dir.join("custom-geosite-google.srs.sha256"),
+            b"0".repeat(64),
+        )
+        .unwrap();
+        assert!(resolve_custom_ruleset_cache_path(&dir, "custom-geosite-google", url).is_none());
+        assert!(!saved.exists());
+        assert!(save_custom_ruleset(
+            &dir,
+            "custom-geosite-google",
+            url,
+            b"<!DOCTYPE html><html>error</html>"
+        )
+        .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_cache_only_rewrite_does_not_download_missing_rulesets() {
+        let root_dir = std::env::temp_dir().join(format!(
+            "novaproxy_ruleset_preview_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let cache_dir = root_dir.join("rulesets");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let input = serde_json::json!({
+            "route": {
+                "rule_set": [{
+                    "type": "remote",
+                    "tag": "geosite-google",
+                    "format": "binary",
+                    "url": "https://example.invalid/google.srs"
+                }]
+            }
+        })
+        .to_string();
+        let lock = RulesetLock {
+            version: 1,
+            commits: BTreeMap::new(),
+            rulesets: BTreeMap::new(),
+        };
+        let out = verify_and_rewrite_core_rulesets_with_lock(
+            CoreType::SingBox,
+            &input,
+            &cache_dir,
+            &root_dir,
+            &lock,
+            false,
+            false,
+        )
+        .await
+        .expect("cache-only rewrite");
+        let val: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(val["route"]["rule_set"][0]["type"], "remote");
+        assert!(!cache_dir.join("custom-geosite-google.srs").exists());
         let _ = std::fs::remove_dir_all(&root_dir);
     }
 }

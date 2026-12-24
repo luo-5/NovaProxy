@@ -414,7 +414,7 @@ mod wave2_tests {
         assert!(saved_http.allow_insecure_http);
         assert_eq!(db.list_subscriptions().unwrap().len(), 2);
 
-        // Private HTTP ticket is still rejected by SSRF checks and consumed atomically
+        // Private HTTP ticket is rejected by SSRF checks without burning the ticket
         let ssrf_pending = preview_deep_link_subscription(
             &db,
             &tickets,
@@ -426,10 +426,11 @@ mod wave2_tests {
             confirm_deep_link_ticket_with_http(&db, &tickets, &ssrf_pending.ticket_id, true)
                 .is_err()
         );
-        let replay_err =
+        assert!(
             confirm_deep_link_ticket_with_http(&db, &tickets, &ssrf_pending.ticket_id, true)
-                .expect_err("ssrf ticket must be consumed on first attempt");
-        assert!(replay_err.contains("expired, or already used"));
+                .is_err()
+        );
+        assert!(tickets.discard(&ssrf_pending.ticket_id));
         assert_eq!(db.list_subscriptions().unwrap().len(), 2);
     }
 }

@@ -320,9 +320,9 @@ impl DeepLinkTicketStore {
         ticket_id
     }
 
-    /// Consumes a ticket only after HTTP confirmation is satisfied. Missing HTTP
-    /// acknowledgement leaves the ticket in the store so the user can confirm again.
-    pub(crate) fn consume_with_http_confirmation(
+    /// Reads a ticket without consuming it. Missing HTTP acknowledgement and later
+    /// validation failures must leave the ticket available for retry.
+    pub(crate) fn peek_with_http_confirmation(
         &self,
         ticket_id: &str,
         allow_insecure_http: bool,
@@ -345,16 +345,29 @@ impl DeepLinkTicketStore {
                     .to_string(),
             );
         }
-        let Some(ticket) = map.remove(trimmed) else {
+        Ok(DeepLinkTicketPayload {
+            url: ticket.url.clone(),
+            name: ticket.name.clone(),
+            allow_http: ticket.allow_http,
+        })
+    }
+
+    /// Consumes a ticket only after HTTP confirmation is satisfied. Missing HTTP
+    /// acknowledgement leaves the ticket in the store so the user can confirm again.
+    pub(crate) fn consume_with_http_confirmation(
+        &self,
+        ticket_id: &str,
+        allow_insecure_http: bool,
+    ) -> Result<DeepLinkTicketPayload, String> {
+        let payload = self.peek_with_http_confirmation(ticket_id, allow_insecure_http)?;
+        let trimmed = ticket_id.trim();
+        let mut map = self.inner.lock();
+        if map.remove(trimmed).is_none() {
             return Err(
                 "Deep-link confirmation ticket is invalid, expired, or already used".to_string(),
             );
-        };
-        Ok(DeepLinkTicketPayload {
-            url: ticket.url,
-            name: ticket.name,
-            allow_http: ticket.allow_http,
-        })
+        }
+        Ok(payload)
     }
 
     /// Drops a pending ticket when the user cancels confirmation or when deduplicating.
@@ -470,13 +483,15 @@ pub(crate) fn confirm_deep_link_ticket_with_http(
     ticket_id: &str,
     allow_insecure_http: bool,
 ) -> Result<Subscription, String> {
-    let ticket = tickets.consume_with_http_confirmation(ticket_id, allow_insecure_http)?;
-    save_confirmed_deep_link_subscription(
+    let ticket = tickets.peek_with_http_confirmation(ticket_id, allow_insecure_http)?;
+    let saved = save_confirmed_deep_link_subscription(
         db,
         &ticket.url,
         ticket.name.as_deref(),
         ticket.allow_http && allow_insecure_http,
-    )
+    )?;
+    tickets.consume_with_http_confirmation(ticket_id, allow_insecure_http)?;
+    Ok(saved)
 }
 
 #[tauri::command]
