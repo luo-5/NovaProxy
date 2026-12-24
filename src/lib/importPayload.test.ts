@@ -19,36 +19,48 @@ describe("importSmartPayload", () => {
     await expect(importSmartPayload("   \n\t ")).rejects.toThrow("empty");
   });
 
-  it("imports novaproxy:// or clash:// deep links via handleDeepLinkUrl + refreshSubscription", async () => {
-    vi.mocked(ipc.handleDeepLinkUrl).mockResolvedValue({
-      id: "sub-dl-1",
+  it("queues novaproxy:// or clash:// deep links for confirmation without refreshing", async () => {
+    const pending = {
+      url: "https://example.com/sub?token=secret",
+      display_url: "https://example.com/sub?token=***",
       name: "Deep Sub",
-      url: "https://example.com/sub",
-      enabled: true,
-      user_agent: null,
-      update_interval_mins: 720,
-      use_proxy: false,
-      updated_at: null,
-      upload: null,
-      download: null,
-      total: null,
-      expire: null,
-      home_url: null,
-      sort_order: 0,
-    });
-    vi.mocked(ipc.refreshSubscription).mockResolvedValue({
-      format: "clash_yaml",
-      nodes: [{ id: "n1" } as never, { id: "n2" } as never],
-      groups: [],
-      warnings: [],
-    });
+      is_http: false,
+      existing_subscription_name: null,
+    };
+    vi.mocked(ipc.handleDeepLinkUrl).mockResolvedValue(pending);
 
-    const res = await importSmartPayload("clash://install-config?url=https%3A%2F%2Fexample.com%2Fsub");
+    const res = await importSmartPayload("clash://install-config?url=https%3A%2F%2Fexample.com%2Fsub%3Ftoken%3Dsecret");
     expect(ipc.handleDeepLinkUrl).toHaveBeenCalledWith(
-      "clash://install-config?url=https%3A%2F%2Fexample.com%2Fsub"
+      "clash://install-config?url=https%3A%2F%2Fexample.com%2Fsub%3Ftoken%3Dsecret"
     );
-    expect(ipc.refreshSubscription).toHaveBeenCalledWith("sub-dl-1");
-    expect(res).toEqual({ kind: "subscription", count: 2, subscriptionName: "Deep Sub" });
+    expect(ipc.refreshSubscription).not.toHaveBeenCalled();
+    expect(ipc.upsertSubscription).not.toHaveBeenCalled();
+    expect(res).toEqual({
+      kind: "pending_deep_link",
+      count: 0,
+      subscriptionName: "Deep Sub",
+      pending,
+    });
+  });
+
+  it("queues new plaintext http:// subscription URLs for confirmation with masked query params", async () => {
+    vi.mocked(ipc.listSubscriptions).mockResolvedValue([]);
+
+    const res = await importSmartPayload("http://sub.example.org/api?token=secret123&flag=clash");
+    expect(ipc.upsertSubscription).not.toHaveBeenCalled();
+    expect(ipc.refreshSubscription).not.toHaveBeenCalled();
+    expect(res).toEqual({
+      kind: "pending_deep_link",
+      count: 0,
+      subscriptionName: "sub.example.org",
+      pending: {
+        url: "http://sub.example.org/api?token=secret123&flag=clash",
+        display_url: "http://sub.example.org/api?token=***&flag=clash",
+        name: "sub.example.org",
+        is_http: true,
+        existing_subscription_name: null,
+      },
+    });
   });
 
   it("creates and refreshes a subscription when given a single-line https:// URL", async () => {
@@ -68,6 +80,7 @@ describe("importSmartPayload", () => {
         name: "sub.example.org",
         url: "https://sub.example.org/api/v1/client/subscribe?token=abc",
         update_interval_mins: 0,
+        allow_insecure_http: false,
       })
     );
     expect(res).toEqual({

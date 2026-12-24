@@ -643,16 +643,43 @@ pub fn redact_url_query(raw: &str) -> String {
     }
 }
 
-/// Validates that `raw` is an `http://` or `https://` URL and, unless `allow_private` is true,
-/// blocks loopback, RFC1918 private, link-local/cloud metadata, and internal hostnames (NP-P0-06).
+/// Validates that `raw` is an `https://` URL (blocking plaintext `http://` by default) and,
+/// unless `allow_private` is true, blocks loopback, RFC1918 private, link-local/cloud metadata,
+/// and internal hostnames (NP-P0-06, WP-08).
 pub fn validate_public_http_url(raw: &str, allow_private: bool) -> Result<reqwest::Url, String> {
+    validate_public_http_url_with_options(raw, allow_private, false)
+}
+
+/// Validates a subscription URL against HTTPS-by-default rules (`allow_insecure_http`) while
+/// always enforcing SSRF, loopback, private-IP, link-local, and metadata host blocking (WP-08).
+pub fn validate_subscription_url_with_options(
+    raw: &str,
+    allow_insecure_http: bool,
+) -> Result<reqwest::Url, String> {
+    validate_public_http_url_with_options(raw, false, allow_insecure_http)
+}
+
+/// Full URL validator allowing callers (e.g., opted-in HTTP subscriptions or local mock-server
+/// tests) to control `allow_private` and `allow_insecure_http` independently.
+pub fn validate_public_http_url_with_options(
+    raw: &str,
+    allow_private: bool,
+    allow_insecure_http: bool,
+) -> Result<reqwest::Url, String> {
     let trimmed = raw.trim();
     let parsed = reqwest::Url::parse(trimmed).map_err(|e| format!("Invalid URL: {e}"))?;
     match parsed.scheme() {
-        "http" | "https" => {}
+        "https" => {}
+        "http" if allow_insecure_http => {}
+        "http" => {
+            return Err(
+                "Plaintext http:// URLs are blocked by default; use https:// or explicitly allow insecure HTTP."
+                    .to_string(),
+            )
+        }
         other => {
             return Err(format!(
-                "Unsupported URL scheme '{other}' (only http/https allowed)"
+                "Unsupported URL scheme '{other}' (only https, or explicitly allowed http, is permitted)"
             ))
         }
     }
@@ -702,10 +729,12 @@ enum ResolvedHopTarget {
 async fn resolve_and_guard_subscription_hop(
     url: &reqwest::Url,
     allow_private_hosts: bool,
+    allow_insecure_http: bool,
     force_proxy: bool,
     local_proxy_port: Option<u16>,
 ) -> ParseResult<ResolvedHopTarget> {
-    validate_public_http_url(url.as_str(), allow_private_hosts).map_err(ParseError::Network)?;
+    validate_public_http_url_with_options(url.as_str(), allow_private_hosts, allow_insecure_http)
+        .map_err(ParseError::Network)?;
 
     if force_proxy {
         let Some(port) = local_proxy_port else {
@@ -769,11 +798,12 @@ fn resolve_redirect_target(
     current: &reqwest::Url,
     location: &str,
     allow_private_hosts: bool,
+    allow_insecure_http: bool,
 ) -> Result<reqwest::Url, String> {
     let next = current
         .join(location.trim())
         .map_err(|e| format!("Invalid redirect Location URL: {e}"))?;
-    validate_public_http_url(next.as_str(), allow_private_hosts)?;
+    validate_public_http_url_with_options(next.as_str(), allow_private_hosts, allow_insecure_http)?;
     Ok(next)
 }
 
@@ -839,6 +869,8 @@ pub async fn fetch_and_parse_subscription(
 }
 
 /// Configurable subscription fetcher allowing unit tests to permit local loopback mock servers.
+/// Enforces `sub.allow_insecure_http` for both the initial request and every redirect hop so
+/// HTTPS subscriptions cannot be downgraded to plaintext HTTP.
 pub async fn fetch_and_parse_subscription_with_options(
     sub: &Subscription,
     local_proxy_port: Option<u16>,
@@ -850,8 +882,12 @@ pub async fn fetch_and_parse_subscription_with_options(
     const MAX_SUBSCRIPTION_NODES: usize = 10_000;
     const MAX_SUBSCRIPTION_REDIRECTS: usize = 5;
 
-    let validated_url =
-        validate_public_http_url(&sub.url, allow_private_hosts).map_err(ParseError::Network)?;
+    let validated_url = validate_public_http_url_with_options(
+        &sub.url,
+        allow_private_hosts,
+        sub.allow_insecure_http,
+    )
+    .map_err(ParseError::Network)?;
     let safe_url_display = redact_url_query(validated_url.as_str());
 
     let ua = sub
@@ -873,6 +909,7 @@ pub async fn fetch_and_parse_subscription_with_options(
             let hop_target = resolve_and_guard_subscription_hop(
                 &current_url,
                 allow_private_hosts,
+                sub.allow_insecure_http,
                 sub.use_proxy,
                 local_proxy_port,
             )
@@ -899,9 +936,13 @@ pub async fn fetch_and_parse_subscription_with_options(
                             "Redirect Location header contains invalid UTF-8".to_string(),
                         )
                     })?;
-                    let next_url =
-                        resolve_redirect_target(&current_url, location_str, allow_private_hosts)
-                            .map_err(ParseError::Network)?;
+                    let next_url = resolve_redirect_target(
+                        &current_url,
+                        location_str,
+                        allow_private_hosts,
+                        sub.allow_insecure_http,
+                    )
+                    .map_err(ParseError::Network)?;
                     current_url = next_url;
                     hop_count += 1;
                 }
@@ -1112,6 +1153,7 @@ pub fn import_local_config_into_db(
                 expire: None,
                 home_url: None,
                 sort_order: 0,
+                allow_insecure_http: false,
             },
             false,
         ),
@@ -1674,6 +1716,7 @@ proxies:
             updated_at: None,
             home_url: None,
             sort_order: 0,
+            allow_insecure_http: true,
         };
 
         let loop_err =
@@ -1694,6 +1737,33 @@ proxies:
         assert_eq!(info.total, Some(100));
 
         server.abort();
+    }
+
+    #[test]
+    fn test_validate_subscription_url_https_default_and_ssrf_guard() {
+        // Default rejects plaintext HTTP even for public hosts
+        assert!(validate_public_http_url("http://example.com/sub", false).is_err());
+        assert!(validate_subscription_url_with_options("http://example.com/sub", false).is_err());
+
+        // HTTPS succeeds by default
+        assert!(validate_public_http_url("https://example.com/sub?token=abc", false).is_ok());
+        assert!(
+            validate_subscription_url_with_options("https://example.com/sub?token=abc", false)
+                .is_ok()
+        );
+
+        // Opt-in allows public HTTP while still rejecting loopback, RFC1918 private, and metadata IPs
+        assert!(validate_subscription_url_with_options("http://example.com/sub", true).is_ok());
+        assert!(validate_subscription_url_with_options("http://127.0.0.1/sub", true).is_err());
+        assert!(validate_subscription_url_with_options("http://192.168.1.1/sub", true).is_err());
+        assert!(
+            validate_subscription_url_with_options("http://169.254.169.254/latest/meta-data/", true)
+                .is_err()
+        );
+
+        // Non-HTTP(S) schemes remain rejected even with opt-in
+        assert!(validate_subscription_url_with_options("file:///etc/passwd", true).is_err());
+        assert!(validate_subscription_url_with_options("ftp://example.com/sub", true).is_err());
     }
 
     #[test]

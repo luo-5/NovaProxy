@@ -64,7 +64,7 @@ export type ProtocolConfig = { "kind": "shadowsocks" } & ShadowsocksConfig | { "
 
 export type ProxyNode = { id: string, name: string, server: string, port: number, protocol: ProtocolType, tls: TlsConfig | null, transport: TransportConfig | null, settings: ProtocolConfig, subscription_id: string | null, group_id: string | null, latency: number | null, dialer_proxy: string | null, preferred_core: CoreType | null, sort_order: number, multiplex: MultiplexConfig | null, ipv4_only_egress: boolean | null, };
 
-export type Subscription = { id: string, name: string, url: string, enabled: boolean, user_agent: string | null, update_interval_mins: number | null, use_proxy: boolean, updated_at: number | null, upload: number | null, download: number | null, total: number | null, expire: number | null, home_url: string | null, sort_order: number, };
+export type Subscription = { id: string, name: string, url: string, enabled: boolean, user_agent: string | null, update_interval_mins: number | null, use_proxy: boolean, updated_at: number | null, upload: number | null, download: number | null, total: number | null, expire: number | null, home_url: string | null, sort_order: number, allow_insecure_http: boolean, };
 
 export type GroupType = "selector" | "urltest" | "fallback" | "loadbalance";
 
@@ -167,6 +167,8 @@ export type ServiceState = "not_installed" | "stopped" | "running" | "paused";
 export type WintunStatus = { elevated: boolean, wintun_present: boolean, wintun_path: string | null, service_state: ServiceState, ready: boolean, message: string, forwarding_interfaces: Array<string>, };
 
 export type UrlSchemeStatus = { novaproxy_registered: boolean, clash_registered_to_us: boolean, };
+
+export type PendingDeepLink = { url: string, display_url: string, name: string | null, is_http: boolean, existing_subscription_name: string | null, };
 
 export type TunSettings = { enabled: boolean, interface_name: string, address: string, auto_route: boolean, strict_route: boolean, stack: string, mtu: number, };
 

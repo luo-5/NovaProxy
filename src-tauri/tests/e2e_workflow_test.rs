@@ -101,6 +101,7 @@ proxy-groups:
         expire: None,
         home_url: None,
         sort_order: 0,
+        allow_insecure_http: false,
     };
     db.upsert_subscription(&sub).expect("save sub");
 

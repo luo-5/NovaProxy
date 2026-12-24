@@ -230,6 +230,10 @@ export const Proxies: React.FC = () => {
         return;
       }
       const outcome = await importSmartPayload(text);
+      if (outcome.kind === "pending_deep_link") {
+        showToast(t("deepLink.pendingConfirmation"));
+        return;
+      }
       window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
       window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       await fetchAll();
@@ -254,6 +258,10 @@ export const Proxies: React.FC = () => {
         return;
       }
       const outcome = await importSmartPayload(res.content);
+      if (outcome.kind === "pending_deep_link") {
+        showToast(t("deepLink.pendingConfirmation"));
+        return;
+      }
       window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
       window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       await fetchAll();
@@ -278,6 +286,10 @@ export const Proxies: React.FC = () => {
         return;
       }
       const outcome = await importSmartPayload(res.content);
+      if (outcome.kind === "pending_deep_link") {
+        showToast(t("deepLink.pendingConfirmation"));
+        return;
+      }
       window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
       window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       await fetchAll();

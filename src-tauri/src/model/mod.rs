@@ -30,7 +30,8 @@ use crate::parser::{
 };
 #[cfg(test)]
 use crate::system::{
-    PlatformInfo, ServiceState, SysProxySnapshot, TunSettings, UrlSchemeStatus, WintunStatus,
+    PendingDeepLink, PlatformInfo, ServiceState, SysProxySnapshot, TunSettings, UrlSchemeStatus,
+    WintunStatus,
 };
 #[cfg(test)]
 use ts_rs::TS;
@@ -123,6 +124,7 @@ pub fn generate_typescript_bindings() -> String {
         ServiceState::decl(),
         WintunStatus::decl(),
         UrlSchemeStatus::decl(),
+        PendingDeepLink::decl(),
         TunSettings::decl(),
     ];
 
@@ -147,6 +149,7 @@ mod tests {
         let content = generate_typescript_bindings();
         assert!(content.contains("export type ProxyNode ="));
         assert!(content.contains("export type Subscription ="));
+        assert!(content.contains("export type PendingDeepLink ="));
         assert!(content.contains("export type AppSettings ="));
         assert!(content.contains("export type RoutingMode ="));
         assert!(content.contains("export type CoreLifecycleState ="));

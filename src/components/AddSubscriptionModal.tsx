@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Rss, AlertCircle } from "./icons/SketchIcons";
+import { Rss, AlertCircle, AlertTriangle } from "./icons/SketchIcons";
 import { upsertSubscription, type Subscription } from "../lib/ipc";
 import { MobileSheet } from "./MobileSheet";
 
@@ -15,6 +15,10 @@ type RefreshMode = "manual" | "startup" | "interval";
 
 const DEFAULT_PERIODIC_MINS = 1440;
 const MIN_PERIODIC_MINS = 10;
+
+function isHttpUrl(raw: string): boolean {
+  return /^http:\/\//i.test(raw.trim());
+}
 
 function parseRefreshPolicy(raw: number | null | undefined): {
   mode: RefreshMode;
@@ -47,8 +51,11 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
   const [refreshMode, setRefreshMode] = useState<RefreshMode>("manual");
   const [updateIntervalMins, setUpdateIntervalMins] = useState<number>(DEFAULT_PERIODIC_MINS);
   const [useProxy, setUseProxy] = useState<boolean>(false);
+  const [allowInsecureHttp, setAllowInsecureHttp] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const isInsecureHttp = isHttpUrl(url);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -60,6 +67,9 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
       setRefreshMode(policy.mode);
       setUpdateIntervalMins(policy.intervalMins);
       setUseProxy(Boolean(initialSub.use_proxy));
+      setAllowInsecureHttp(
+        isHttpUrl(initialSub.url) && Boolean(initialSub.allow_insecure_http)
+      );
     } else {
       setName("");
       setUrl("");
@@ -67,14 +77,26 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
       setRefreshMode("manual");
       setUpdateIntervalMins(DEFAULT_PERIODIC_MINS);
       setUseProxy(false);
+      setAllowInsecureHttp(false);
     }
     setErrorMsg(null);
   }, [isOpen, initialSub]);
+
+  const handleUrlChange = (nextUrl: string) => {
+    setUrl(nextUrl);
+    if (!isHttpUrl(nextUrl)) {
+      setAllowInsecureHttp(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!url.trim()) {
       setErrorMsg(t("subscriptions.urlRequired"));
+      return;
+    }
+    if (isInsecureHttp && !allowInsecureHttp) {
+      setErrorMsg(t("subscriptions.insecureHttpRequired"));
       return;
     }
 
@@ -101,6 +123,7 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
             user_agent: userAgent.trim() ? userAgent.trim() : null,
             update_interval_mins: resolvedInterval,
             use_proxy: useProxy,
+            allow_insecure_http: isInsecureHttp ? allowInsecureHttp : false,
           }
         : {
             id: `sub-${Date.now()}`,
@@ -117,6 +140,7 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
             expire: null,
             home_url: null,
             sort_order: 0,
+            allow_insecure_http: isInsecureHttp ? allowInsecureHttp : false,
           };
 
       const saved = await upsertSubscription(sub);
@@ -148,7 +172,7 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
           <button
             type="submit"
             form={formId}
-            disabled={loading}
+            disabled={loading || (isInsecureHttp && !allowInsecureHttp)}
             className="sketch-btn sketch-btn-primary min-h-[44px] md:min-h-[36px] text-xs"
           >
             {loading ? t("common.loading") : isEditing ? t("common.save") : t("common.add")}
@@ -185,11 +209,31 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
             type="url"
             required
             value={url}
-            onChange={(e) => setUrl(e.target.value)}
+            onChange={(e) => handleUrlChange(e.target.value)}
             placeholder="https://example.com/api/v1/client/subscribe?token=..."
             className="sketch-input w-full min-h-[44px] md:min-h-[38px] text-xs font-mono"
           />
         </div>
+
+        {isInsecureHttp && (
+          <div className="space-y-2.5">
+            <div className="sketch-banner-danger p-3 text-xs" role="alert">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{t("subscriptions.insecureHttpWarning")}</span>
+            </div>
+            <label className="flex items-start gap-2.5 rounded-sketch-control border border-destructive/45 bg-secondary/30 px-3 py-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allowInsecureHttp}
+                onChange={(e) => setAllowInsecureHttp(e.target.checked)}
+                className="h-4 w-4 mt-0.5 accent-destructive shrink-0"
+              />
+              <span className="text-xs text-foreground leading-snug">
+                {t("subscriptions.allowInsecureHttp")}
+              </span>
+            </label>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-3">
           <div>

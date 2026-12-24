@@ -42,6 +42,8 @@ pub struct Subscription {
     pub home_url: Option<String>,
     #[serde(default)]
     pub sort_order: i32,
+    #[serde(default)]
+    pub allow_insecure_http: bool,
 }
 
 fn default_enabled() -> bool {

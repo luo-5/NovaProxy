@@ -24,6 +24,7 @@ pub use subscription::{
     fetch_and_parse_subscription_with_options, import_local_config_into_db, is_private_or_local_ip,
     merge_subscription_nodes, parse_multiline_links, parse_subscription_content,
     parse_subscription_userinfo, redact_url_query, validate_public_http_url,
+    validate_public_http_url_with_options, validate_subscription_url_with_options,
     LocalConfigImportResult, SubscriptionFormat, SubscriptionParseReport, SubscriptionUserInfo,
     LOCAL_CONFIG_URL_PREFIX,
 };

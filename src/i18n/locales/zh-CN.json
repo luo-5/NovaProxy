@@ -269,7 +269,20 @@
     "importFailed": "导入失败: {{err}}",
     "noQrDetected": "屏幕中未识别到二维码",
     "scanComplete": "屏幕识码完成，已导入 {{count}} 个节点。",
-    "scanFailed": "识码失败: {{err}}"
+    "scanFailed": "识码失败: {{err}}",
+    "insecureHttpWarning": "明文 HTTP 订阅会在网络中暴露 Token 与节点列表，存在被窃听或篡改的风险。建议使用 HTTPS。",
+    "allowInsecureHttp": "允许不安全的 HTTP 订阅",
+    "insecureHttpRequired": "请先勾选“允许不安全的 HTTP 订阅”以确认风险，或改用 https:// 地址。"
+  },
+  "deepLink": {
+    "confirmTitle": "确认导入订阅",
+    "confirmSubtitle": "请核对来源信息后再写入本地订阅列表",
+    "nameLabel": "订阅名称",
+    "urlLabel": "订阅地址",
+    "maskedHint": "敏感查询参数已脱敏隐藏，确认后才会使用完整链接导入。",
+    "willUpdateExisting": "检测到已有相同订阅，确认后将更新「{{name}}」。",
+    "confirmImport": "确认导入",
+    "pendingConfirmation": "请在弹窗中确认是否导入该订阅"
   },
   "rules": {
     "title": "分流规则",

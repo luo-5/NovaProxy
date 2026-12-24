@@ -33,6 +33,85 @@ pub struct DeepLinkAction {
     pub name: Option<String>,
 }
 
+/// Pending deep-link subscription awaiting explicit user confirmation before DB write (WP-02).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct PendingDeepLink {
+    pub url: String,
+    pub display_url: String,
+    pub name: Option<String>,
+    pub is_http: bool,
+    pub existing_subscription_name: Option<String>,
+}
+
+const SENSITIVE_QUERY_KEYS: &[&str] = &[
+    "token",
+    "key",
+    "secret",
+    "auth",
+    "password",
+    "passwd",
+    "pwd",
+    "sig",
+    "signature",
+    "code",
+    "access_token",
+    "refresh_token",
+    "api_key",
+    "apikey",
+];
+
+fn is_sensitive_query_key(key: &str) -> bool {
+    let lower = key.trim().to_ascii_lowercase();
+    SENSITIVE_QUERY_KEYS.contains(&lower.as_str())
+}
+
+/// Masks sensitive query parameters (e.g. `token`, `key`, `secret`, `auth`, `password`,
+/// `sig`, `signature`, `code`, `access_token`) and URL userinfo as `***` while preserving
+/// scheme, host, path, and non-secret parameters for confirmation UI display.
+pub fn mask_url_sensitive_params(raw: &str) -> String {
+    let Ok(mut parsed) = Url::parse(raw.trim()) else {
+        return "<invalid-url>".to_string();
+    };
+    if !parsed.username().is_empty() {
+        let _ = parsed.set_username("***");
+    }
+    if parsed.password().is_some() {
+        let _ = parsed.set_password(Some("***"));
+    }
+    let masked_query = parsed.query().map(|q| {
+        q.split('&')
+            .map(|pair| {
+                if pair.is_empty() {
+                    return String::new();
+                }
+                let Some((raw_key, _raw_val)) = pair.split_once('=') else {
+                    return pair.to_string();
+                };
+                let decoded_key = urlencoding::decode(raw_key)
+                    .map(|c| c.into_owned())
+                    .unwrap_or_else(|_| raw_key.to_string());
+                if is_sensitive_query_key(&decoded_key) {
+                    format!("{raw_key}=***")
+                } else {
+                    pair.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("&")
+    });
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    let mut out = parsed.to_string();
+    if let Some(q) = masked_query {
+        if !q.is_empty() {
+            out.push('?');
+            out.push_str(&q);
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(TS))]
 pub struct UrlSchemeStatus {
@@ -964,6 +1043,46 @@ mod tests {
         assert!(b.name.is_none());
 
         assert!(parse_deep_link("https://example.com").is_none());
+        assert!(parse_deep_link("novaproxy://install-config?url=file:///etc/passwd").is_none());
+        assert!(
+            parse_deep_link("novaproxy://install-config?url=javascript:alert(1)").is_none()
+        );
+        assert!(
+            parse_deep_link("novaproxy://install-config?url=ftp://example.com/sub").is_none()
+        );
+        let http_link =
+            parse_deep_link("novaproxy://install-config?url=http%3A%2F%2Fexample.com%2Fsub&name=HttpSub")
+                .expect("parse http deep link for confirmation modal");
+        assert_eq!(http_link.subscription_url, "http://example.com/sub");
+        assert_eq!(http_link.name.as_deref(), Some("HttpSub"));
+    }
+
+    #[test]
+    fn test_mask_url_sensitive_params() {
+        let masked = mask_url_sensitive_params(
+            "https://user:pw@example.com:8443/api/sub?token=sec123&flag=clash&access_token=tok9&sig=abcd&region=jp#frag",
+        );
+        assert_eq!(
+            masked,
+            "https://***:***@example.com:8443/api/sub?token=***&flag=clash&access_token=***&sig=***&region=jp"
+        );
+        assert!(!masked.contains("sec123"));
+        assert!(!masked.contains("tok9"));
+        assert!(!masked.contains("abcd"));
+        assert!(!masked.contains("frag"));
+
+        let masked_more = mask_url_sensitive_params(
+            "http://example.com/sub?KEY=k1&Secret=s2&auth=a3&password=p4&signature=sg5&code=c6&name=ok",
+        );
+        assert_eq!(
+            masked_more,
+            "http://example.com/sub?KEY=***&Secret=***&auth=***&password=***&signature=***&code=***&name=ok"
+        );
+        assert_eq!(
+            mask_url_sensitive_params("https://example.com/plain"),
+            "https://example.com/plain"
+        );
+        assert_eq!(mask_url_sensitive_params("not a url"), "<invalid-url>");
     }
 
     #[test]

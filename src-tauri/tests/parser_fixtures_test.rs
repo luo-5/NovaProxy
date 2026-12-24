@@ -449,6 +449,7 @@ fn test_subscription_userinfo_and_incremental_sync_preserves_custom_name_and_ord
         expire: None,
         home_url: None,
         sort_order: 0,
+        allow_insecure_http: false,
     };
     db.upsert_subscription(&sub).unwrap();
 
@@ -575,6 +576,9 @@ async fn test_fetch_and_parse_subscription_http_headers_and_retry() {
         expire: None,
         home_url: None,
         sort_order: 0,
+        // Local loopback mock server in test uses plaintext HTTP; SSRF test below still rejects it
+        // because allow_private_hosts defaults to false.
+        allow_insecure_http: true,
     };
 
     // NP-P0-06: Production subscription fetcher must reject loopback/private/metadata SSRF targets
@@ -587,6 +591,7 @@ async fn test_fetch_and_parse_subscription_http_headers_and_retry() {
     assert!(validate_public_http_url("http://169.254.169.254/latest/meta-data/", false).is_err());
     assert!(validate_public_http_url("http://10.0.0.1/sub", false).is_err());
     assert!(validate_public_http_url("http://[::ffff:127.0.0.1]/sub", false).is_err());
+    assert!(validate_public_http_url("http://example.com/sub", false).is_err());
     assert!(validate_public_http_url("https://example.com/sub?token=secret", false).is_ok());
     assert!(!redact_url_query("https://example.com/sub?token=secret123").contains("secret123"));
 

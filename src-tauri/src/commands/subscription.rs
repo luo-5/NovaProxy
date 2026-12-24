@@ -2,10 +2,10 @@ use crate::core::{CoreLifecycleState, CoreManager};
 use crate::model::Subscription;
 use crate::parser::{
     apply_userinfo_to_subscription, fetch_and_parse_subscription, parse_subscription_content,
-    SubscriptionParseReport,
+    validate_subscription_url_with_options, SubscriptionParseReport,
 };
 use crate::storage::Database;
-use crate::system::parse_deep_link;
+use crate::system::{mask_url_sensitive_params, parse_deep_link, PendingDeepLink};
 use std::sync::Arc;
 use tauri::{AppHandle, State};
 #[cfg(target_os = "android")]
@@ -25,13 +25,50 @@ pub async fn list_subscriptions(state: State<'_, AppState>) -> Result<Vec<Subscr
     run_blocking(move || db.list_subscriptions().map_err(|e| e.to_string())).await
 }
 
+pub(super) fn normalize_subscription_for_save(sub: &mut Subscription) -> Result<(), String> {
+    let trimmed_url = sub.url.trim().to_string();
+    if trimmed_url.is_empty() {
+        return Err("Subscription URL is required".to_string());
+    }
+    sub.url = trimmed_url;
+    if sub
+        .url
+        .get(..crate::parser::LOCAL_CONFIG_URL_PREFIX.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(crate::parser::LOCAL_CONFIG_URL_PREFIX))
+    {
+        sub.allow_insecure_http = false;
+        return Ok(());
+    }
+    let parsed =
+        reqwest::Url::parse(&sub.url).map_err(|e| format!("Invalid subscription URL: {e}"))?;
+    match parsed.scheme() {
+        "https" => {
+            sub.allow_insecure_http = false;
+            Ok(())
+        }
+        "http" => {
+            if !sub.allow_insecure_http {
+                return Err(
+                    "Plaintext http:// subscription URLs require explicit opt-in ('Allow insecure HTTP subscription')."
+                        .to_string(),
+                );
+            }
+            Ok(())
+        }
+        other => Err(format!(
+            "Unsupported subscription URL scheme '{other}' (only https://, or explicitly allowed http://, is supported)"
+        )),
+    }
+}
+
 #[tauri::command]
 pub async fn upsert_subscription(
     state: State<'_, AppState>,
-    subscription: Subscription,
+    mut subscription: Subscription,
 ) -> Result<Subscription, String> {
     let state = state.inner().clone();
     run_blocking(move || {
+        normalize_subscription_for_save(&mut subscription)?;
         state
             .db
             .upsert_subscription(&subscription)
@@ -220,40 +257,78 @@ pub async fn refresh_subscription(
     refresh_subscription_by_id(&state.db, &state.core_manager, &id).await
 }
 
-/// Helper used by both IPC command and background deep-link wakeup to store a subscription URL.
-/// NP-P1-06: Deduplicates by normalized subscription URL so repeated deep-link deliveries never
-/// create duplicate subscription rows.
-pub fn enqueue_deep_link_subscription(
+/// Parses a deep-link URI into a confirmation payload without writing to SQLite or refreshing (WP-02).
+pub fn preview_deep_link_subscription(
     db: &Database,
     uri: &str,
-) -> Result<Option<Subscription>, String> {
+) -> Result<Option<PendingDeepLink>, String> {
     let Some(action) = parse_deep_link(uri) else {
         return Ok(None);
     };
 
     let normalized_url = action.subscription_url.trim();
+    let parsed = reqwest::Url::parse(normalized_url)
+        .map_err(|e| format!("Invalid subscription URL in deep link: {e}"))?;
+    let is_http = match parsed.scheme() {
+        "http" => true,
+        "https" => false,
+        other => {
+            return Err(format!(
+                "Unsupported URL scheme '{other}' in deep link"
+            ))
+        }
+    };
+
+    let existing_subscription_name = db.list_subscriptions().ok().and_then(|list| {
+        list.into_iter()
+            .find(|s| s.url.trim().eq_ignore_ascii_case(normalized_url))
+            .map(|s| s.name)
+    });
+
+    Ok(Some(PendingDeepLink {
+        url: normalized_url.to_string(),
+        display_url: mask_url_sensitive_params(normalized_url),
+        name: action
+            .name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty()),
+        is_http,
+        existing_subscription_name,
+    }))
+}
+
+/// Validates and persists a user-confirmed deep-link subscription.
+/// Enforces HTTPS-by-default (unless `allow_insecure_http` is true) and full SSRF checks (WP-02, WP-08).
+pub fn save_confirmed_deep_link_subscription(
+    db: &Database,
+    url: &str,
+    name: Option<&str>,
+    allow_insecure_http: bool,
+) -> Result<Subscription, String> {
+    let normalized_url = url.trim();
+    let validated = validate_subscription_url_with_options(normalized_url, allow_insecure_http)?;
+    let effective_allow_http = validated.scheme() == "http" && allow_insecure_http;
+    let cleaned_name = name.map(str::trim).filter(|n| !n.is_empty());
+
     if let Ok(existing_list) = db.list_subscriptions() {
         if let Some(mut existing) = existing_list
             .into_iter()
             .find(|s| s.url.trim().eq_ignore_ascii_case(normalized_url))
         {
-            if let Some(ref new_name) = action.name {
-                if !new_name.trim().is_empty() {
-                    existing.name = new_name.trim().to_string();
-                }
+            if let Some(new_name) = cleaned_name {
+                existing.name = new_name.to_string();
             }
             existing.enabled = true;
+            existing.allow_insecure_http = effective_allow_http;
             db.upsert_subscription(&existing)
                 .map_err(|e| e.to_string())?;
-            return Ok(Some(existing));
+            return Ok(existing);
         }
     }
 
     let sub = Subscription {
         id: format!("sub-{}", uuid::Uuid::new_v4()),
-        name: action
-            .name
-            .unwrap_or_else(|| "Imported Subscription".to_string()),
+        name: cleaned_name.unwrap_or("Imported Subscription").to_string(),
         url: normalized_url.to_string(),
         enabled: true,
         user_agent: Some("clash.meta".to_string()),
@@ -266,17 +341,39 @@ pub fn enqueue_deep_link_subscription(
         expire: None,
         home_url: None,
         sort_order: 0,
+        allow_insecure_http: effective_allow_http,
     };
 
     db.upsert_subscription(&sub).map_err(|e| e.to_string())?;
-    Ok(Some(sub))
+    Ok(sub)
+}
+
+#[tauri::command]
+pub async fn confirm_deep_link_subscription(
+    state: State<'_, AppState>,
+    url: String,
+    name: Option<String>,
+    allow_insecure_http: bool,
+) -> Result<Subscription, String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let sub = save_confirmed_deep_link_subscription(
+            &state.db,
+            &url,
+            name.as_deref(),
+            allow_insecure_http,
+        )?;
+        state.core_manager.mark_config_dirty();
+        Ok(sub)
+    })
+    .await
 }
 
 #[tauri::command]
 pub fn take_pending_deep_links(
     app: AppHandle,
     state: State<'_, AppState>,
-) -> Result<Vec<Subscription>, String> {
+) -> Result<Vec<PendingDeepLink>, String> {
     #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
     let mut raw_uris = crate::drain_pending_deep_links();
     #[cfg(target_os = "android")]
@@ -291,19 +388,30 @@ pub fn take_pending_deep_links(
     }
     #[cfg(not(target_os = "android"))]
     let _ = app;
-    let mut imported = Vec::new();
+    let mut pending = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for uri in raw_uris {
-        if let Ok(Some(sub)) = enqueue_deep_link_subscription(&state.db, &uri) {
-            imported.push(sub);
+        match preview_deep_link_subscription(&state.db, &uri) {
+            Ok(Some(item)) => {
+                let key = item.url.to_ascii_lowercase();
+                if seen.insert(key) {
+                    pending.push(item);
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!("Ignored invalid queued deep-link URI: {}", err);
+            }
         }
     }
-    Ok(imported)
+    Ok(pending)
 }
 
 #[tauri::command]
 pub async fn handle_deep_link_url(
     state: State<'_, AppState>,
     uri: String,
-) -> Result<Option<Subscription>, String> {
-    enqueue_deep_link_subscription(&state.db, &uri)
+) -> Result<Option<PendingDeepLink>, String> {
+    let db = state.db.clone();
+    run_blocking(move || preview_deep_link_subscription(&db, &uri)).await
 }

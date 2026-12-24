@@ -8,7 +8,7 @@ pub mod storage;
 pub mod system;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use commands::enqueue_deep_link_subscription;
+use commands::preview_deep_link_subscription;
 use commands::AppState;
 use core::{CoreEventSink, CoreManager, CoreStatusInfo};
 use monitor::{
@@ -205,15 +205,18 @@ fn handle_incoming_deep_link(app: &AppHandle, uri: Option<String>) {
             queue_pending_deep_link(raw_uri);
             return;
         };
-        match enqueue_deep_link_subscription(&state.db, &raw_uri) {
-            Ok(Some(sub)) => {
-                let _ = app.emit("app://deep-link", &sub);
+        match preview_deep_link_subscription(&state.db, &raw_uri) {
+            Ok(Some(pending)) => {
+                let _ = app.emit("app://deep-link", &pending);
             }
             Ok(None) => {
-                tracing::warn!("Ignored unrecognized deep-link URI: {}", raw_uri);
+                tracing::warn!(
+                    "Ignored unrecognized deep-link URI: {}",
+                    parser::redact_url_query(&raw_uri)
+                );
             }
             Err(err) => {
-                tracing::error!("Failed to import deep-link subscription: {}", err);
+                tracing::error!("Failed to parse deep-link subscription: {}", err);
             }
         }
     }
@@ -779,6 +782,7 @@ pub fn run() {
             commands::set_autostart_status,
             commands::handle_deep_link_url,
             commands::take_pending_deep_links,
+            commands::confirm_deep_link_subscription,
             commands::get_app_settings,
             commands::save_app_settings,
             commands::patch_app_settings,
@@ -890,6 +894,7 @@ mod tests {
             expire: None,
             home_url: None,
             sort_order: 0,
+            allow_insecure_http: false,
         }
     }
 

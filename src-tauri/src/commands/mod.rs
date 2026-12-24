@@ -173,3 +173,152 @@ mod wave1_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod wave2_tests {
+    use super::subscription::{
+        normalize_subscription_for_save, preview_deep_link_subscription,
+        save_confirmed_deep_link_subscription,
+    };
+    use crate::model::Subscription;
+    use crate::storage::Database;
+
+    #[test]
+    fn test_deep_link_preview_does_not_insert_and_masks_url() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+        let uri = "novaproxy://install-config?url=https%3A%2F%2Fexample.com%2Fsub%3Ftoken%3Dsecret123%26flag%3Dclash&name=MySub";
+        let pending = preview_deep_link_subscription(&db, uri)
+            .expect("preview should succeed")
+            .expect("pending deep link");
+
+        assert_eq!(pending.url, "https://example.com/sub?token=secret123&flag=clash");
+        assert_eq!(
+            pending.display_url,
+            "https://example.com/sub?token=***&flag=clash"
+        );
+        assert_eq!(pending.name.as_deref(), Some("MySub"));
+        assert!(!pending.is_http);
+        assert!(pending.existing_subscription_name.is_none());
+        assert!(db.list_subscriptions().unwrap().is_empty());
+
+        // Non-HTTP(S) schemes are ignored
+        assert!(preview_deep_link_subscription(
+            &db,
+            "novaproxy://install-config?url=file:///etc/passwd"
+        )
+        .unwrap()
+        .is_none());
+
+        // HTTP deep link is surfaced for confirmation warning with is_http = true
+        let http_pending = preview_deep_link_subscription(
+            &db,
+            "clash://install-config?url=http://example.com/sub?key=k1&name=PlainHttp",
+        )
+        .expect("http preview")
+        .expect("pending http deep link");
+        assert!(http_pending.is_http);
+        assert_eq!(http_pending.display_url, "http://example.com/sub?key=***");
+        assert!(db.list_subscriptions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_confirm_deep_link_and_upsert_https_default_rules() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+
+        // HTTP rejected without explicit opt-in
+        assert!(save_confirmed_deep_link_subscription(
+            &db,
+            "http://example.com/sub?token=t1",
+            Some("HttpSub"),
+            false
+        )
+        .is_err());
+        assert!(db.list_subscriptions().unwrap().is_empty());
+
+        // Private/loopback HTTP rejected even with explicit opt-in
+        assert!(save_confirmed_deep_link_subscription(
+            &db,
+            "http://127.0.0.1/sub",
+            Some("Loopback"),
+            true
+        )
+        .is_err());
+        assert!(save_confirmed_deep_link_subscription(
+            &db,
+            "http://192.168.1.1/sub",
+            Some("Lan"),
+            true
+        )
+        .is_err());
+
+        // Public HTTP allowed with opt-in and persists allow_insecure_http = true
+        let saved_http = save_confirmed_deep_link_subscription(
+            &db,
+            "http://example.com/sub?token=t1",
+            Some("HttpSub"),
+            true,
+        )
+        .expect("opt-in public http should succeed");
+        assert!(saved_http.allow_insecure_http);
+        let reloaded = db
+            .get_subscription(&saved_http.id)
+            .unwrap()
+            .expect("saved subscription");
+        assert!(reloaded.allow_insecure_http);
+
+        // Preview of the same URL reports existing_subscription_name
+        let dup_preview = preview_deep_link_subscription(
+            &db,
+            "novaproxy://install-config?url=http%3A%2F%2Fexample.com%2Fsub%3Ftoken%3Dt1",
+        )
+        .unwrap()
+        .expect("duplicate preview");
+        assert_eq!(
+            dup_preview.existing_subscription_name.as_deref(),
+            Some("HttpSub")
+        );
+
+        // HTTPS forces allow_insecure_http = false even if caller passed true
+        let saved_https = save_confirmed_deep_link_subscription(
+            &db,
+            "https://example.com/sub?token=t2",
+            Some("HttpsSub"),
+            true,
+        )
+        .expect("https should succeed");
+        assert!(!saved_https.allow_insecure_http);
+
+        // normalize_subscription_for_save enforces same rules for manual add/edit
+        let mut manual = Subscription {
+            id: "sub-m1".to_string(),
+            name: "Manual".to_string(),
+            url: "http://example.com/feed".to_string(),
+            enabled: true,
+            user_agent: None,
+            update_interval_mins: None,
+            use_proxy: false,
+            updated_at: None,
+            upload: None,
+            download: None,
+            total: None,
+            expire: None,
+            home_url: None,
+            sort_order: 0,
+            allow_insecure_http: false,
+        };
+        assert!(normalize_subscription_for_save(&mut manual).is_err());
+
+        manual.allow_insecure_http = true;
+        assert!(normalize_subscription_for_save(&mut manual).is_ok());
+        assert!(manual.allow_insecure_http);
+
+        manual.url = "https://example.com/feed".to_string();
+        assert!(normalize_subscription_for_save(&mut manual).is_ok());
+        assert!(!manual.allow_insecure_http);
+
+        manual.url = "local://config.yaml".to_string();
+        manual.allow_insecure_http = true;
+        assert!(normalize_subscription_for_save(&mut manual).is_ok());
+        assert!(!manual.allow_insecure_http);
+    }
+}

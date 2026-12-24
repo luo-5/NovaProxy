@@ -60,5 +60,41 @@ pub(super) fn run_migrations(conn: &mut Connection) -> StorageResult<()> {
         "CREATE INDEX IF NOT EXISTS idx_nodes_sort_created ON nodes(sort_order ASC, created_at ASC);",
     )?;
 
+    // WP-08: Idempotent column addition so existing DBs gain explicit HTTP opt-in tracking
+    // without consuming migration version 3 (reserved for WP-05 encryption).
+    ensure_column(
+        conn,
+        "subscriptions",
+        "allow_insecure_http",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+
+    Ok(())
+}
+
+fn ensure_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> StorageResult<()> {
+    let has_column = {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let mut rows = stmt.query([])?;
+        let mut found = false;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            if name.eq_ignore_ascii_case(column) {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+    if !has_column {
+        conn.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {definition};"
+        ))?;
+    }
     Ok(())
 }

@@ -255,6 +255,7 @@ async fn test_wave3_db_ports_deeplink_telemetry_health_and_hot_switch() {
         expire: None,
         home_url: None,
         sort_order: 0,
+        allow_insecure_http: false,
     };
     let sub_b = Subscription {
         id: "subXa".to_string(),
@@ -271,6 +272,7 @@ async fn test_wave3_db_ports_deeplink_telemetry_health_and_hot_switch() {
         expire: None,
         home_url: None,
         sort_order: 1,
+        allow_insecure_http: false,
     };
     db.upsert_subscription(&sub_a).unwrap();
     db.upsert_subscription(&sub_b).unwrap();

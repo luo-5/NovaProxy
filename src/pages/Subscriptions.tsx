@@ -207,6 +207,10 @@ export const Subscriptions: React.FC = () => {
         return;
       }
       const outcome = await importSmartPayload(text);
+      if (outcome.kind === "pending_deep_link") {
+        showToast(t("deepLink.pendingConfirmation"));
+        return;
+      }
       await fetchSubs();
       window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
       window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
@@ -231,6 +235,10 @@ export const Subscriptions: React.FC = () => {
         return;
       }
       const outcome = await importSmartPayload(res.content);
+      if (outcome.kind === "pending_deep_link") {
+        showToast(t("deepLink.pendingConfirmation"));
+        return;
+      }
       await fetchSubs();
       window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
       window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
@@ -255,6 +263,10 @@ export const Subscriptions: React.FC = () => {
         return;
       }
       const outcome = await importSmartPayload(res.content);
+      if (outcome.kind === "pending_deep_link") {
+        showToast(t("deepLink.pendingConfirmation"));
+        return;
+      }
       await fetchSubs();
       window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
       window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
@@ -280,16 +292,23 @@ export const Subscriptions: React.FC = () => {
         return;
       }
       let count = 0;
+      let pendingCount = 0;
       for (const text of found) {
         const outcome = await importSmartPayload(text).catch(() => null);
-        if (outcome) count += outcome.count;
+        if (!outcome) continue;
+        if (outcome.kind === "pending_deep_link") pendingCount += 1;
+        else count += outcome.count;
       }
       if (count > 0) {
         await fetchSubs();
         window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
         window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       }
-      showToast(t("subscriptions.scanComplete", { count }));
+      if (count > 0 || pendingCount === 0) {
+        showToast(t("subscriptions.scanComplete", { count }));
+      } else {
+        showToast(t("deepLink.pendingConfirmation"));
+      }
     } catch (err) {
       showToast(t("subscriptions.scanFailed", { err: String(err) }));
     }

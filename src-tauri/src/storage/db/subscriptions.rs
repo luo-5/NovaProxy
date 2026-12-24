@@ -12,8 +12,8 @@ impl Database {
             "INSERT INTO subscriptions (
                 id, name, url, enabled, user_agent, update_interval_mins,
                 use_proxy, updated_at, upload_bytes, download_bytes, total_bytes,
-                expire_at, home_url, sort_order
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                expire_at, home_url, sort_order, allow_insecure_http
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 url = excluded.url,
@@ -27,7 +27,8 @@ impl Database {
                 total_bytes = excluded.total_bytes,
                 expire_at = excluded.expire_at,
                 home_url = excluded.home_url,
-                sort_order = excluded.sort_order",
+                sort_order = excluded.sort_order,
+                allow_insecure_http = excluded.allow_insecure_http",
             params![
                 sub.id,
                 sub.name,
@@ -43,6 +44,7 @@ impl Database {
                 sub.expire,
                 sub.home_url,
                 sub.sort_order,
+                sub.allow_insecure_http as i32,
             ],
         )?;
         Ok(())
@@ -53,7 +55,7 @@ impl Database {
         conn.query_row(
             "SELECT id, name, url, enabled, user_agent, update_interval_mins,
                     use_proxy, updated_at, upload_bytes, download_bytes, total_bytes,
-                    expire_at, home_url, sort_order
+                    expire_at, home_url, sort_order, allow_insecure_http
              FROM subscriptions WHERE id = ?1",
             params![id],
             Self::map_subscription_row,
@@ -67,7 +69,7 @@ impl Database {
         let mut stmt = conn.prepare(
             "SELECT id, name, url, enabled, user_agent, update_interval_mins,
                     use_proxy, updated_at, upload_bytes, download_bytes, total_bytes,
-                    expire_at, home_url, sort_order
+                    expire_at, home_url, sort_order, allow_insecure_http
              FROM subscriptions ORDER BY sort_order ASC, created_at ASC",
         )?;
         let rows = stmt.query_map([], Self::map_subscription_row)?;
@@ -97,6 +99,7 @@ impl Database {
         let upload_i64: Option<i64> = row.get(8)?;
         let download_i64: Option<i64> = row.get(9)?;
         let total_i64: Option<i64> = row.get(10)?;
+        let allow_insecure_http_int: i32 = row.get(14)?;
 
         Ok(Subscription {
             id: row.get(0)?,
@@ -113,6 +116,7 @@ impl Database {
             expire: row.get(11)?,
             home_url: row.get(12)?,
             sort_order: row.get(13)?,
+            allow_insecure_http: allow_insecure_http_int != 0,
         })
     }
 }

@@ -22,6 +22,7 @@ import type {
   LogFileInfo,
   LogLevel,
   NodeGroup,
+  PendingDeepLink,
   PlatformInfo,
   ProxyNode,
   RoutingSettings,
@@ -77,6 +78,7 @@ export type {
   NaiveConfig,
   NodeGroup,
   OptimizationInsight,
+  PendingDeepLink,
   PlatformInfo,
   ProtocolConfig,
   ProtocolLatencyStats,
@@ -530,12 +532,24 @@ export async function setAutostartStatus(enabled: boolean): Promise<boolean> {
 
 export async function handleDeepLinkUrl(
   uri: string
-): Promise<Subscription | null> {
-  return await trackedInvoke<Subscription | null>("handle_deep_link_url", { uri });
+): Promise<PendingDeepLink | null> {
+  return await trackedInvoke<PendingDeepLink | null>("handle_deep_link_url", { uri });
 }
 
-export async function takePendingDeepLinks(): Promise<Subscription[]> {
-  return await trackedInvoke<Subscription[]>("take_pending_deep_links");
+export async function takePendingDeepLinks(): Promise<PendingDeepLink[]> {
+  return await trackedInvoke<PendingDeepLink[]>("take_pending_deep_links");
+}
+
+export async function confirmDeepLinkSubscription(
+  url: string,
+  name: string | null,
+  allowInsecureHttp: boolean
+): Promise<Subscription> {
+  return await trackedInvoke<Subscription>("confirm_deep_link_subscription", {
+    url,
+    name,
+    allowInsecureHttp,
+  });
 }
 
 // ==================== Phase P5: App Settings, Latency & Traffic ====================
@@ -811,9 +825,9 @@ export async function getEffectiveRuntimeConfig(): Promise<string> {
 }
 
 export function onDeepLinkImport(
-  handler: (sub: Subscription) => void
+  handler: (pending: PendingDeepLink) => void
 ): Promise<UnlistenFn> {
-  return listen<Subscription>("app://deep-link", (event) => {
+  return listen<PendingDeepLink>("app://deep-link", (event) => {
     handler(event.payload);
   });
 }

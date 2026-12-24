@@ -19,6 +19,7 @@ const Settings = lazy(() => import("./pages/Settings").then((m) => ({ default: m
 import { useAppStore } from "./stores/appStore";
 import { normalizeUiTheme } from "./lib/themes";
 import {
+  confirmDeepLinkSubscription,
   coreStatus,
   coreStop,
   getAppSettings,
@@ -36,8 +37,9 @@ import {
   onDeepLinkImport,
   refreshSubscription,
   takePendingDeepLinks,
-  type Subscription,
+  type PendingDeepLink,
 } from "./lib/ipc";
+import { DeepLinkConfirmModal } from "./components/DeepLinkConfirmModal";
 import { syncTabBackHistory } from "./lib/mobileBackStack";
 
 const SUPPORTED_CONFIG_EXTS = [".yaml", ".yml", ".json", ".conf", ".txt"];
@@ -74,6 +76,8 @@ export const App: React.FC = () => {
     applyAppUpdateProgress,
   } = useAppStore();
   const [deepLinkNotice, setDeepLinkNotice] = useState<string | null>(null);
+  const [pendingDeepLinks, setPendingDeepLinks] = useState<PendingDeepLink[]>([]);
+  const deepLinkNoticeTimerRef = useRef<number | null>(null);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [dropToast, setDropToast] = useState<DropToastState | null>(null);
   const dropToastTimerRef = useRef<number | null>(null);
@@ -416,13 +420,25 @@ export const App: React.FC = () => {
   const tRef = useRef(t);
   tRef.current = t;
 
-  useEffect(() => {
-    let disposed = false;
-    const unlisteners: Array<() => void> = [];
-    let dismissTimer: number | undefined;
+  const enqueuePendingDeepLink = useCallback((item: PendingDeepLink | null | undefined) => {
+    if (!item || !item.url?.trim()) return;
+    const normalized = item.url.trim().toLowerCase();
+    setPendingDeepLinks((prev) => {
+      if (prev.some((existing) => existing.url.trim().toLowerCase() === normalized)) {
+        return prev;
+      }
+      return [...prev, item];
+    });
+  }, []);
 
-    const processImportedSub = (sub: Subscription) => {
-      if (disposed || !sub) return;
+  const handleConfirmDeepLink = useCallback(
+    async (pending: PendingDeepLink, allowInsecureHttp: boolean) => {
+      const sub = await confirmDeepLinkSubscription(
+        pending.url,
+        pending.name,
+        allowInsecureHttp
+      );
+      setPendingDeepLinks((prev) => prev.filter((item) => item.url !== pending.url));
       setDeepLinkNotice(
         tRef.current("common.deepLinkImported", {
           name: sub.name,
@@ -439,27 +455,52 @@ export const App: React.FC = () => {
           window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
         });
       window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
-      if (dismissTimer) window.clearTimeout(dismissTimer);
-      dismissTimer = window.setTimeout(() => setDeepLinkNotice(null), 5000);
-    };
+      if (deepLinkNoticeTimerRef.current !== null) {
+        window.clearTimeout(deepLinkNoticeTimerRef.current);
+      }
+      deepLinkNoticeTimerRef.current = window.setTimeout(() => {
+        setDeepLinkNotice(null);
+        deepLinkNoticeTimerRef.current = null;
+      }, 5000);
+    },
+    [setCurrentTab]
+  );
 
-    onDeepLinkImport(processImportedSub)
+  const handleCancelDeepLink = useCallback(() => {
+    setPendingDeepLinks((prev) => prev.slice(1));
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+
+    const onPendingEvent = (event: Event) => {
+      const detail = (event as CustomEvent<PendingDeepLink>).detail;
+      if (!disposed && detail) {
+        enqueuePendingDeepLink(detail);
+      }
+    };
+    window.addEventListener("novaproxy:pending-deep-link", onPendingEvent);
+
+    onDeepLinkImport((pending) => {
+      if (!disposed) enqueuePendingDeepLink(pending);
+    })
       .then((fn) => {
         if (disposed) fn();
         else unlisteners.push(fn);
       })
       .catch(() => undefined);
 
-    // C-05: Connect Android plugin warm deep-link events to unified handleDeepLinkUrl pipeline
+    // C-05 + WP-02: Connect Android plugin warm deep-link events to unified confirmation queue
     onAndroidVpnPluginEvent<{ url?: string }>("deep-link", (payload) => {
       const url = payload?.url?.trim();
       if (disposed || !url) return;
       void handleDeepLinkUrl(url)
-        .then((sub) => {
-          if (sub) processImportedSub(sub);
+        .then((pending) => {
+          if (!disposed && pending) enqueuePendingDeepLink(pending);
         })
         .catch((err) => {
-          void logFrontendEvent("warn", "deep-link", `Android deep-link import failed: ${String(err)}`);
+          void logFrontendEvent("warn", "deep-link", `Android deep-link parse failed: ${String(err)}`);
         });
     })
       .then((fn) => {
@@ -468,22 +509,26 @@ export const App: React.FC = () => {
       })
       .catch(() => undefined);
 
-    // B-08 + C-05: Drain cold-start / startup-window queued deep links once listeners are mounted
+    // B-08 + C-05 + WP-02: Drain cold-start / startup-window queued deep links into confirmation queue
     takePendingDeepLinks()
-      .then((subs) => {
+      .then((items) => {
         if (disposed) return;
-        for (const sub of subs) {
-          processImportedSub(sub);
+        for (const pending of items) {
+          enqueuePendingDeepLink(pending);
         }
       })
       .catch(() => undefined);
 
     return () => {
       disposed = true;
+      window.removeEventListener("novaproxy:pending-deep-link", onPendingEvent);
       for (const fn of unlisteners) fn();
-      if (dismissTimer) window.clearTimeout(dismissTimer);
+      if (deepLinkNoticeTimerRef.current !== null) {
+        window.clearTimeout(deepLinkNoticeTimerRef.current);
+        deepLinkNoticeTimerRef.current = null;
+      }
     };
-  }, [setCurrentTab]);
+  }, [enqueuePendingDeepLink]);
 
   return (
     <ErrorBoundary>
@@ -578,6 +623,11 @@ export const App: React.FC = () => {
             </div>
           </div>
         )}
+        <DeepLinkConfirmModal
+          pending={pendingDeepLinks[0] ?? null}
+          onConfirm={handleConfirmDeepLink}
+          onCancel={handleCancelDeepLink}
+        />
       </div>
     </ErrorBoundary>
   );

@@ -269,7 +269,20 @@
     "importFailed": "Import failed: {{err}}",
     "noQrDetected": "No QR code detected on screen",
     "scanComplete": "Screen scan complete! {{count}} nodes imported.",
-    "scanFailed": "Scan failed: {{err}}"
+    "scanFailed": "Scan failed: {{err}}",
+    "insecureHttpWarning": "HTTP subscriptions expose tokens and node lists in plaintext and may be intercepted or tampered with. HTTPS is strongly recommended.",
+    "allowInsecureHttp": "Allow insecure HTTP subscription",
+    "insecureHttpRequired": "Check 'Allow insecure HTTP subscription' to acknowledge the risk, or switch to https://."
+  },
+  "deepLink": {
+    "confirmTitle": "Confirm Subscription Import",
+    "confirmSubtitle": "Review the subscription details before saving locally",
+    "nameLabel": "Subscription Name",
+    "urlLabel": "Subscription URL",
+    "maskedHint": "Sensitive query parameters are masked. The full URL is only used after you confirm.",
+    "willUpdateExisting": "An existing subscription matches this URL. Confirming will update '{{name}}'.",
+    "confirmImport": "Confirm Import",
+    "pendingConfirmation": "Please confirm the subscription import in the dialog"
   },
   "rules": {
     "title": "Routing Rules",

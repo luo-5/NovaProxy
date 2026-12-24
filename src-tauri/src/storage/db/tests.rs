@@ -140,6 +140,7 @@ fn test_subscriptions_nodes_groups_and_latency_cascade() {
         expire: Some(1800000000),
         home_url: None,
         sort_order: 0,
+        allow_insecure_http: false,
     };
     db.upsert_subscription(&sub).unwrap();
     assert_eq!(db.list_subscriptions().unwrap().len(), 1);
@@ -212,6 +213,7 @@ fn test_sync_groups_remaps_dedup_ids_and_cleans_stale_subscription_groups() {
         expire: None,
         home_url: None,
         sort_order: 0,
+        allow_insecure_http: false,
     };
     db.upsert_subscription(&sub).unwrap();
 
@@ -377,4 +379,60 @@ fn test_atomic_settings_modify_corrupt_quarantine_and_case_sensitive_groups() {
     db.sync_groups(Some("abc"), &[], &[], vec![]).unwrap();
     assert!(db.get_group("sub:abc:g1").unwrap().is_none());
     assert!(db.get_group("sub:ABC:g1").unwrap().is_some());
+}
+
+#[test]
+fn test_subscription_allow_insecure_http_roundtrip_and_idempotent_upgrade() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    // Simulate a legacy DB created before WP-08 (no allow_insecure_http column)
+    conn.execute_batch(
+        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, name TEXT NOT NULL, applied_at INTEGER NOT NULL);
+         INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, '001_initial', 1), (2, '002_routing', 2);
+         CREATE TABLE subscriptions (
+             id TEXT PRIMARY KEY NOT NULL,
+             name TEXT NOT NULL,
+             url TEXT NOT NULL,
+             enabled INTEGER NOT NULL DEFAULT 1,
+             user_agent TEXT,
+             update_interval_mins INTEGER,
+             use_proxy INTEGER NOT NULL DEFAULT 0,
+             updated_at INTEGER,
+             upload_bytes INTEGER,
+             download_bytes INTEGER,
+             total_bytes INTEGER,
+             expire_at INTEGER,
+             home_url TEXT,
+             sort_order INTEGER NOT NULL DEFAULT 0,
+             created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+         );
+         CREATE TABLE nodes (
+             id TEXT PRIMARY KEY NOT NULL,
+             sort_order INTEGER NOT NULL DEFAULT 0,
+             created_at INTEGER NOT NULL DEFAULT 0
+         );
+         INSERT INTO subscriptions (id, name, url) VALUES ('legacy-1', 'Legacy', 'https://example.com/sub');",
+    )
+    .unwrap();
+
+    // Running migrations twice must succeed idempotently and default legacy row to false (0)
+    migrations::run_migrations(&mut conn).unwrap();
+    migrations::run_migrations(&mut conn).unwrap();
+    let db = Database {
+        conn: Arc::new(Mutex::new(conn)),
+        db_path: None,
+    };
+    let legacy = db.get_subscription("legacy-1").unwrap().expect("legacy row");
+    assert!(!legacy.allow_insecure_http);
+
+    let mut opted_in = legacy.clone();
+    opted_in.id = "http-1".to_string();
+    opted_in.url = "http://example.com/sub".to_string();
+    opted_in.allow_insecure_http = true;
+    db.upsert_subscription(&opted_in).unwrap();
+    assert!(
+        db.get_subscription("http-1")
+            .unwrap()
+            .expect("http row")
+            .allow_insecure_http
+    );
 }

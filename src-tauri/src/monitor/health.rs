@@ -1015,6 +1015,7 @@ mod tests {
             expire: None,
             home_url: None,
             sort_order: 0,
+            allow_insecure_http: false,
         })
         .unwrap();
     }
