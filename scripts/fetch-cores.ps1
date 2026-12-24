@@ -40,13 +40,61 @@ if (-not (Test-Path -Path $TargetDir)) {
 $TempDir = Join-Path $env:TEMP "novaproxy_cores_$(Get-Random)"
 New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
 
-$lockData = @{}
-if (($Platform -eq "windows") -and ($Arch -eq "amd64") -and (Test-Path -Path $LockFile)) {
-    try {
-        $lockData = Get-Content -Path $LockFile -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
-    } catch {
-        $lockData = @{}
+function ConvertTo-HashtableCompat {
+    param([Parameter(ValueFromPipeline = $true)]$InputObject)
+    if ($null -eq $InputObject) { return $null }
+    if ($InputObject -is [System.Collections.IDictionary]) {
+        $ht = @{}
+        foreach ($key in $InputObject.Keys) {
+            $ht[[string]$key] = ConvertTo-HashtableCompat -InputObject $InputObject[$key]
+        }
+        return $ht
     }
+    if ($InputObject -is [System.Management.Automation.PSCustomObject]) {
+        $ht = @{}
+        foreach ($prop in $InputObject.PSObject.Properties) {
+            $ht[$prop.Name] = ConvertTo-HashtableCompat -InputObject $prop.Value
+        }
+        return $ht
+    }
+    if (($InputObject -is [System.Collections.IEnumerable]) -and -not ($InputObject -is [string])) {
+        $arr = @()
+        foreach ($item in $InputObject) {
+            $arr += ,(ConvertTo-HashtableCompat -InputObject $item)
+        }
+        return $arr
+    }
+    return $InputObject
+}
+
+function Assert-SafeAssetFilename {
+    param([Parameter(Mandatory = $true)][string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Name)) {
+        throw "Unsafe GitHub Release asset name: empty value"
+    }
+    if ($Name.Contains("/") -or $Name.Contains("\") -or $Name.Contains(":") -or $Name.Contains("..")) {
+        throw "Unsafe GitHub Release asset name rejected: $Name"
+    }
+    if ($Name -match '[\x00-\x1F\x7F]') {
+        throw "Unsafe GitHub Release asset name containing control characters rejected: $Name"
+    }
+    if ((Split-Path -Leaf $Name) -ne $Name) {
+        throw "Unsafe GitHub Release asset name rejected (path traversal check): $Name"
+    }
+    return $Name
+}
+
+if (-not (Test-Path -Path $LockFile)) {
+    throw "Required core lockfile not found at $LockFile (fail-closed)"
+}
+try {
+    $rawLockObj = Get-Content -Path $LockFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    $lockData = ConvertTo-HashtableCompat -InputObject $rawLockObj
+    if (-not ($lockData -is [System.Collections.IDictionary])) {
+        throw "Lockfile root must be a JSON object"
+    }
+} catch {
+    throw "Failed to parse core lockfile at $LockFile (fail-closed): $($_.Exception.Message)"
 }
 
 function Get-GitHubRelease {
@@ -94,7 +142,8 @@ function Verify-ReleaseAssetSha256 {
         }
         throw "Official SHA-256 checksum asset and API digest missing for $AssetName (fail-closed)"
     }
-    $csPath = Join-Path $TempDir "$AssetName.checksum.txt"
+    $safeAssetName = Assert-SafeAssetFilename -Name $AssetName
+    $csPath = Join-Path $TempDir "$safeAssetName.checksum.txt"
     Invoke-WebRequest -Uri $csAsset.browser_download_url -OutFile $csPath
     $expected = $null
     foreach ($rawLine in (Get-Content -Path $csPath)) {
@@ -173,7 +222,8 @@ $sbAsset = $singboxRelease.assets | Where-Object { $_.name -match $sbPattern } |
 if (-not $sbAsset) {
     throw "No sing-box asset matched $sbPattern"
 }
-$sbArchive = Join-Path $TempDir $sbAsset.name
+$safeSbName = Assert-SafeAssetFilename -Name $sbAsset.name
+$sbArchive = Join-Path $TempDir $safeSbName
 Write-Host "Downloading $($sbAsset.name)..."
 Invoke-WebRequest -Uri $sbAsset.browser_download_url -OutFile $sbArchive
 Verify-ReleaseAssetSha256 -Release $singboxRelease -AssetName $sbAsset.name -ArchivePath $sbArchive
@@ -224,7 +274,8 @@ foreach ($pat in $miPatterns) {
 if (-not $miAsset) {
     throw "No mihomo asset matched $Platform/$Arch"
 }
-$miArchive = Join-Path $TempDir $miAsset.name
+$safeMiName = Assert-SafeAssetFilename -Name $miAsset.name
+$miArchive = Join-Path $TempDir $safeMiName
 Write-Host "Downloading $($miAsset.name)..."
 Invoke-WebRequest -Uri $miAsset.browser_download_url -OutFile $miArchive
 Verify-ReleaseAssetSha256 -Release $mihomoRelease -AssetName $miAsset.name -ArchivePath $miArchive
@@ -275,7 +326,8 @@ if (-not $xrAsset) {
         throw "No Xray asset matched $xrExact"
     }
 } else {
-    $xrArchive = Join-Path $TempDir $xrAsset.name
+    $safeXrName = Assert-SafeAssetFilename -Name $xrAsset.name
+    $xrArchive = Join-Path $TempDir $safeXrName
     Write-Host "Downloading $($xrAsset.name)..."
     Invoke-WebRequest -Uri $xrAsset.browser_download_url -OutFile $xrArchive
     Verify-ReleaseAssetSha256 -Release $xrayRelease -AssetName $xrAsset.name -ArchivePath $xrArchive
@@ -308,6 +360,12 @@ if ($Platform -eq "windows") {
     $wintunArchive = Join-Path $TempDir "wintun-0.14.1.zip"
     Write-Host "Downloading wintun-0.14.1.zip..."
     Invoke-WebRequest -Uri $wintunUrl -OutFile $wintunArchive
+    $wintunExpectedSha256 = "07C256185D6EE3652E09FA55C0B673E2624B565E02C4B9091C79CA7D2F24EF51"
+    $wintunActualSha256 = (Get-FileHash -Path $wintunArchive -Algorithm SHA256).Hash.ToUpperInvariant()
+    if ($wintunActualSha256 -ne $wintunExpectedSha256) {
+        throw "SHA-256 mismatch for wintun-0.14.1.zip: expected $wintunExpectedSha256, got $wintunActualSha256"
+    }
+    Write-Host "  -> Verified SHA-256 (wintun-0.14.1.zip): $wintunActualSha256" -ForegroundColor DarkGreen
     $wintunExtract = Join-Path $TempDir "wintun_extract"
     New-Item -ItemType Directory -Path $wintunExtract -Force | Out-Null
     Expand-Archive -Path $wintunArchive -DestinationPath $wintunExtract -Force

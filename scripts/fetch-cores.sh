@@ -141,10 +141,29 @@ sys.exit(1)
 PYEOF
 }
 
+assert_safe_asset_name() {
+  local name="$1"
+  if [[ -z "${name}" ]]; then
+    echo "ERROR: Unsafe GitHub Release asset name: empty value" >&2
+    exit 1
+  fi
+  case "${name}" in
+    */*|*\\*|*..*|*$'\r'*|*$'\n'*|*$'\t'*|*" "*)
+      echo "ERROR: Unsafe GitHub Release asset name rejected: ${name}" >&2
+      exit 1
+      ;;
+  esac
+  if [[ "${name}" =~ [[:cntrl:]] ]]; then
+    echo "ERROR: Unsafe GitHub Release asset name containing control characters rejected: ${name}" >&2
+    exit 1
+  fi
+}
+
 verify_archive_sha256() {
   local json_file="$1"
   local asset_name="$2"
   local archive_path="$3"
+  assert_safe_asset_name "${asset_name}"
   local cs_url=""
   local expected_override=""
   if cs_url="$(pick_checksum_url "${json_file}" "${asset_name}")"; then
@@ -265,6 +284,7 @@ SB_JSON_FILE="${TMP_DIR}/singbox_release.json"
 fetch_release_json "SagerNet/sing-box" "${SB_JSON_FILE}" "${SB_PIN}"
 SB_RAW="$(pick_asset_info "${SB_JSON_FILE}" "${SB_PAT}")"
 SB_NAME="$(printf '%s\n' "${SB_RAW}" | sed -n '1p')"
+assert_safe_asset_name "${SB_NAME}"
 SB_URL="$(printf '%s\n' "${SB_RAW}" | sed -n '2p')"
 echo "[1/3] Downloading sing-box: ${SB_URL}"
 download_file "${SB_URL}" "${TMP_DIR}/singbox.tar.gz"
@@ -297,6 +317,7 @@ MI_JSON_FILE="${TMP_DIR}/mihomo_release.json"
 fetch_release_json "MetaCubeX/mihomo" "${MI_JSON_FILE}" "${MI_PIN}"
 MI_RAW="$(pick_asset_info "${MI_JSON_FILE}" "${MI_PATS[@]}")"
 MI_NAME="$(printf '%s\n' "${MI_RAW}" | sed -n '1p')"
+assert_safe_asset_name "${MI_NAME}"
 MI_URL="$(printf '%s\n' "${MI_RAW}" | sed -n '2p')"
 echo "[2/3] Downloading mihomo: ${MI_URL}"
 download_file "${MI_URL}" "${TMP_DIR}/mihomo.gz"
@@ -326,6 +347,7 @@ XR_JSON_FILE="${TMP_DIR}/xray_release.json"
 fetch_release_json "XTLS/Xray-core" "${XR_JSON_FILE}" "${XR_PIN}"
 if XR_RAW="$(pick_asset_info "${XR_JSON_FILE}" "${XR_PAT}")"; then
   XR_NAME="$(printf '%s\n' "${XR_RAW}" | sed -n '1p')"
+  assert_safe_asset_name "${XR_NAME}"
   XR_URL="$(printf '%s\n' "${XR_RAW}" | sed -n '2p')"
   echo "[3/3] Downloading Xray-core: ${XR_URL}"
   download_file "${XR_URL}" "${TMP_DIR}/xray.zip"

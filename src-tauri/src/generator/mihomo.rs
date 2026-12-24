@@ -379,7 +379,7 @@ pub fn generate_mihomo_config_with_resolved_ips(
                 raw_url,
                 crate::monitor::latency::DEFAULT_LATENCY_TEST_URL,
             );
-            out.push_str(&format!("    url: {}\n", effective_url));
+            out.push_str(&format!("    url: \"{}\"\n", escape_yaml(effective_url)));
             out.push_str(&format!(
                 "    interval: {}\n",
                 g.interval_secs.unwrap_or(300).max(10)
@@ -541,14 +541,23 @@ fn compile_mihomo_proxy_yaml(
                 if !mihomo_plugin.is_empty() {
                     s.push_str(&format!("    plugin: \"{}\"\n", escape_yaml(mihomo_plugin)));
                     if let Some(opts) = &ss.plugin_opts {
-                        let parsed_opts = parse_ss_plugin_opts_map(mihomo_plugin, opts);
-                        if !parsed_opts.is_empty() {
+                        let safe_opts: Vec<(String, String)> =
+                            parse_ss_plugin_opts_map(mihomo_plugin, opts)
+                                .into_iter()
+                                .filter(|(k, _)| is_safe_http_header_key(k))
+                                .map(|(k, v)| (k.trim().to_string(), v))
+                                .collect();
+                        if !safe_opts.is_empty() {
                             s.push_str("    plugin-opts:\n");
-                            for (k, v) in parsed_opts {
+                            for (k, v) in safe_opts {
+                                let safe_k = escape_yaml(&k);
                                 if v == "true" || v == "false" {
-                                    s.push_str(&format!("      {k}: {v}\n"));
+                                    s.push_str(&format!("      {safe_k}: {v}\n"));
                                 } else {
-                                    s.push_str(&format!("      {k}: \"{}\"\n", escape_yaml(&v)));
+                                    s.push_str(&format!(
+                                        "      {safe_k}: \"{}\"\n",
+                                        escape_yaml(&v)
+                                    ));
                                 }
                             }
                         }
@@ -1731,6 +1740,150 @@ mod tests {
         assert!(
             !cfg.contains("evil-key: injected"),
             "malicious ruleset_mirror_base with newline must be rejected"
+        );
+        let parsed: serde_yaml::Value =
+            serde_yaml::from_str(&cfg).expect("generated Mihomo YAML must parse cleanly");
+        assert!(parsed.is_mapping());
+    }
+
+    #[test]
+    fn test_mihomo_sanitizes_ss_plugin_opts_key_injection() {
+        let make_ss_node = |id: &str, name: &str, plugin_opts: &str| ProxyNode {
+            id: id.to_string(),
+            name: name.to_string(),
+            server: "example.invalid".to_string(),
+            port: 8388,
+            protocol: crate::model::node::ProtocolType::Shadowsocks,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::Shadowsocks(ShadowsocksConfig {
+                method: "aes-256-gcm".to_string(),
+                password: "password123".to_string(),
+                plugin: Some("obfs-local".to_string()),
+                plugin_opts: Some(plugin_opts.to_string()),
+                uot: None,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+
+        let mixed = make_ss_node(
+            "ss-mixed",
+            "SS-Mixed-Injection",
+            "obfs=http;obfs-host=cdn.example.com;evil:\n  external-controller: 0.0.0.0:9090\n  x=1",
+        );
+        let all_bad = make_ss_node(
+            "ss-all-bad",
+            "SS-All-Bad-Opts",
+            "evil:\n  secret: pwned\n  y=1;bad key=2",
+        );
+
+        let cfg = generate_mihomo_config(
+            &[mixed, all_bad],
+            &[],
+            &AppSettings::default(),
+            &DnsSettings::default(),
+            &RoutingSettings::default(),
+            Some("ss-mixed"),
+        )
+        .unwrap();
+
+        assert!(
+            !cfg.contains("external-controller: 0.0.0.0:9090"),
+            "malicious ss plugin-opts key must not inject top-level YAML"
+        );
+        assert!(
+            !cfg.contains("secret: pwned"),
+            "malicious ss plugin-opts key must not inject secret"
+        );
+        assert!(
+            cfg.contains("      mode: \"http\""),
+            "safe obfs mode opt should be preserved"
+        );
+        assert!(
+            cfg.contains("      host: \"cdn.example.com\""),
+            "safe obfs host opt should be preserved"
+        );
+
+        let all_bad_section = cfg
+            .split("  - name: \"SS-All-Bad-Opts\"\n")
+            .nth(1)
+            .and_then(|s| s.split("proxy-groups:").next())
+            .expect("all-bad node section");
+        assert!(
+            !all_bad_section.contains("plugin-opts:"),
+            "empty plugin-opts block must not be emitted when all keys are rejected"
+        );
+
+        let parsed: serde_yaml::Value =
+            serde_yaml::from_str(&cfg).expect("generated Mihomo YAML must parse cleanly");
+        assert!(parsed.is_mapping());
+    }
+
+    #[test]
+    fn test_mihomo_quotes_custom_group_test_url() {
+        let node = ProxyNode {
+            id: "grp-node-1".to_string(),
+            name: "GroupNode".to_string(),
+            server: "103.226.153.1".to_string(),
+            port: 443,
+            protocol: crate::model::node::ProtocolType::Shadowsocks,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::Shadowsocks(ShadowsocksConfig {
+                method: "aes-256-gcm".to_string(),
+                password: "password123".to_string(),
+                plugin: None,
+                plugin_opts: None,
+                uot: None,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+
+        let group = NodeGroup {
+            id: "custom-urltest".to_string(),
+            name: "CustomUrlTest".to_string(),
+            group_type: GroupType::UrlTest,
+            node_ids: vec!["grp-node-1".to_string()],
+            test_url: Some(
+                "https://www.gstatic.com/generate_204\n  evil-key: injected".to_string(),
+            ),
+            interval_secs: Some(120),
+            sort_order: 0,
+        };
+
+        let cfg = generate_mihomo_config(
+            &[node],
+            &[group],
+            &AppSettings::default(),
+            &DnsSettings::default(),
+            &RoutingSettings::default(),
+            Some("grp-node-1"),
+        )
+        .unwrap();
+
+        assert!(
+            !cfg.contains("\n  evil-key: injected"),
+            "custom group test_url must not inject YAML lines"
+        );
+        assert!(
+            cfg.contains(
+                "    url: \"https://www.gstatic.com/generate_204\\n  evil-key: injected\""
+            ),
+            "custom group test_url must be quoted and escaped"
         );
         let parsed: serde_yaml::Value =
             serde_yaml::from_str(&cfg).expect("generated Mihomo YAML must parse cleanly");

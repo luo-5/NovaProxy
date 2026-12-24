@@ -671,6 +671,133 @@ pub fn validate_public_http_url(raw: &str, allow_private: bool) -> Result<reqwes
     Ok(parsed)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ResolvedHopTarget {
+    DirectPinned {
+        domain: String,
+        addrs: Vec<std::net::SocketAddr>,
+    },
+    DirectLiteral,
+    ViaProxy(u16),
+}
+
+async fn resolve_and_guard_subscription_hop(
+    url: &reqwest::Url,
+    allow_private_hosts: bool,
+    force_proxy: bool,
+    local_proxy_port: Option<u16>,
+) -> ParseResult<ResolvedHopTarget> {
+    validate_public_http_url(url.as_str(), allow_private_hosts).map_err(ParseError::Network)?;
+
+    if force_proxy {
+        let Some(port) = local_proxy_port else {
+            return Err(ParseError::Network(
+                "Subscription is configured to update via proxy, but the proxy core is not running"
+                    .to_string(),
+            ));
+        };
+        return Ok(ResolvedHopTarget::ViaProxy(port));
+    }
+
+    if allow_private_hosts {
+        return Ok(ResolvedHopTarget::DirectLiteral);
+    }
+
+    match url.host() {
+        Some(url::Host::Ipv4(_)) | Some(url::Host::Ipv6(_)) => Ok(ResolvedHopTarget::DirectLiteral),
+        Some(url::Host::Domain(domain)) => {
+            let port = url.port_or_known_default().unwrap_or(443);
+            let addrs_iter = tokio::net::lookup_host((domain, port)).await.map_err(|e| {
+                ParseError::Network(format!(
+                    "Failed to resolve subscription host '{}' (SSRF guard fail-closed): {}",
+                    domain, e
+                ))
+            })?;
+            let mut addrs: Vec<std::net::SocketAddr> = Vec::new();
+            for addr in addrs_iter {
+                if !addrs.contains(&addr) {
+                    addrs.push(addr);
+                }
+            }
+            if addrs.is_empty() {
+                return Err(ParseError::Network(format!(
+                    "Subscription host '{}' resolved to no addresses (SSRF guard fail-closed)",
+                    domain
+                )));
+            }
+            let resolved_ips: Vec<std::net::IpAddr> = addrs.iter().map(|a| a.ip()).collect();
+            match evaluate_resolved_subscription_ips(domain, &resolved_ips, local_proxy_port) {
+                HostDnsGuardAction::Direct => Ok(ResolvedHopTarget::DirectPinned {
+                    domain: domain.to_string(),
+                    addrs,
+                }),
+                HostDnsGuardAction::RouteViaProxy(port) => {
+                    tracing::info!(
+                        target: "novaproxy::subscription",
+                        host = %domain,
+                        proxy_port = port,
+                        "Subscription host resolved to Fake-IP under TUN; routing refresh via local proxy"
+                    );
+                    Ok(ResolvedHopTarget::ViaProxy(port))
+                }
+                HostDnsGuardAction::Reject(msg) => Err(ParseError::Network(msg)),
+            }
+        }
+        None => Err(ParseError::Network("URL is missing a host".to_string())),
+    }
+}
+
+fn resolve_redirect_target(
+    current: &reqwest::Url,
+    location: &str,
+    allow_private_hosts: bool,
+) -> Result<reqwest::Url, String> {
+    let next = current
+        .join(location.trim())
+        .map_err(|e| format!("Invalid redirect Location URL: {e}"))?;
+    validate_public_http_url(next.as_str(), allow_private_hosts)?;
+    Ok(next)
+}
+
+fn build_hop_http_client(
+    target: &ResolvedHopTarget,
+    timeout_secs: u64,
+    user_agent: &str,
+) -> ParseResult<reqwest::Client> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Ok(val) = reqwest::header::HeaderValue::from_str(user_agent) {
+        headers.insert(USER_AGENT, val);
+    }
+
+    let mut builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_secs.max(3)))
+        .redirect(reqwest::redirect::Policy::none())
+        .default_headers(headers);
+
+    match target {
+        ResolvedHopTarget::ViaProxy(port) => {
+            let proxy_url = format!("http://127.0.0.1:{port}");
+            let proxy = reqwest::Proxy::all(&proxy_url)
+                .map_err(|e| ParseError::Network(format!("invalid proxy '{proxy_url}': {e}")))?;
+            builder = builder.proxy(proxy);
+        }
+        ResolvedHopTarget::DirectLiteral => {
+            builder = builder.no_proxy();
+        }
+        ResolvedHopTarget::DirectPinned { domain, addrs } => {
+            builder = builder.no_proxy().resolve_to_addrs(domain, addrs);
+        }
+    }
+
+    builder
+        .build()
+        .map_err(|e| ParseError::Network(e.to_string()))
+}
+
+fn is_redirect_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
+}
+
 /// Downloads a subscription URL with custom User-Agent, timeout, retry, SSRF/redirect guards,
 /// bounded response size (10 MiB), and optional local proxy, returning the parsed report
 /// and extracted `SubscriptionUserInfo`.
@@ -703,35 +830,11 @@ pub async fn fetch_and_parse_subscription_with_options(
 ) -> ParseResult<(SubscriptionParseReport, SubscriptionUserInfo)> {
     const MAX_SUBSCRIPTION_BYTES: usize = 10 * 1024 * 1024;
     const MAX_SUBSCRIPTION_NODES: usize = 10_000;
+    const MAX_SUBSCRIPTION_REDIRECTS: usize = 5;
 
     let validated_url =
         validate_public_http_url(&sub.url, allow_private_hosts).map_err(ParseError::Network)?;
     let safe_url_display = redact_url_query(validated_url.as_str());
-
-    let mut effective_use_proxy = sub.use_proxy;
-    if !allow_private_hosts && !effective_use_proxy {
-        if let Some(host) = validated_url.host_str() {
-            let port = validated_url.port_or_known_default().unwrap_or(443);
-            if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
-                let resolved: Vec<std::net::IpAddr> = addrs.map(|a| a.ip()).collect();
-                match evaluate_resolved_subscription_ips(host, &resolved, local_proxy_port) {
-                    HostDnsGuardAction::Direct => {}
-                    HostDnsGuardAction::RouteViaProxy(port) => {
-                        tracing::info!(
-                            target: "novaproxy::subscription",
-                            host = %host,
-                            proxy_port = port,
-                            "Subscription host resolved to Fake-IP under TUN; routing refresh via local proxy"
-                        );
-                        effective_use_proxy = true;
-                    }
-                    HostDnsGuardAction::Reject(msg) => {
-                        return Err(ParseError::Network(msg));
-                    }
-                }
-            }
-        }
-    }
 
     let ua = sub
         .user_agent
@@ -742,51 +845,54 @@ pub async fn fetch_and_parse_subscription_with_options(
             env!("CARGO_PKG_VERSION")
         ));
 
-    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
-        if attempt.previous().len() >= 5 {
-            return attempt.error("Too many redirects (max 5)");
-        }
-        if let Err(reason) = validate_public_http_url(attempt.url().as_str(), allow_private_hosts) {
-            return attempt.error(reason);
-        }
-        attempt.follow()
-    });
-
-    let mut builder = reqwest::Client::builder()
-        .timeout(Duration::from_secs(timeout_secs.max(3)))
-        .redirect(redirect_policy)
-        .default_headers({
-            let mut h = reqwest::header::HeaderMap::new();
-            if let Ok(val) = reqwest::header::HeaderValue::from_str(ua) {
-                h.insert(USER_AGENT, val);
-            }
-            h
-        });
-
-    if effective_use_proxy {
-        let Some(port) = local_proxy_port else {
-            return Err(ParseError::Network(
-                "Subscription is configured to update via proxy, but the proxy core is not running"
-                    .to_string(),
-            ));
-        };
-        let proxy_url = format!("http://127.0.0.1:{port}");
-        let proxy = reqwest::Proxy::all(&proxy_url)
-            .map_err(|e| ParseError::Network(format!("invalid proxy '{proxy_url}': {e}")))?;
-        builder = builder.proxy(proxy);
-    } else {
-        builder = builder.no_proxy();
-    }
-
-    let client = builder
-        .build()
-        .map_err(|e| ParseError::Network(e.to_string()))?;
-
     let attempts = max_retries.max(1);
     let mut last_err = None;
 
     for attempt in 1..=attempts {
-        match client.get(validated_url.clone()).send().await {
+        let mut current_url = validated_url.clone();
+        let mut hop_count = 0usize;
+        let final_resp = loop {
+            let hop_target = resolve_and_guard_subscription_hop(
+                &current_url,
+                allow_private_hosts,
+                sub.use_proxy,
+                local_proxy_port,
+            )
+            .await?;
+
+            let client = build_hop_http_client(&hop_target, timeout_secs, ua)?;
+
+            match client.get(current_url.clone()).send().await {
+                Ok(resp) if is_redirect_status(resp.status()) => {
+                    if hop_count >= MAX_SUBSCRIPTION_REDIRECTS {
+                        return Err(ParseError::Network(format!(
+                            "Too many redirects (max {MAX_SUBSCRIPTION_REDIRECTS})"
+                        )));
+                    }
+                    let Some(location_hdr) = resp.headers().get(reqwest::header::LOCATION) else {
+                        return Err(ParseError::Network(format!(
+                            "Redirect response {} from {} is missing Location header",
+                            resp.status(),
+                            redact_url_query(current_url.as_str())
+                        )));
+                    };
+                    let location_str = location_hdr.to_str().map_err(|_| {
+                        ParseError::Network(
+                            "Redirect Location header contains invalid UTF-8".to_string(),
+                        )
+                    })?;
+                    let next_url =
+                        resolve_redirect_target(&current_url, location_str, allow_private_hosts)
+                            .map_err(ParseError::Network)?;
+                    current_url = next_url;
+                    hop_count += 1;
+                }
+                Ok(resp) => break Ok(resp),
+                Err(e) => break Err(e),
+            }
+        };
+
+        match final_resp {
             Ok(mut resp) => {
                 if !resp.status().is_success() {
                     last_err = Some(ParseError::Network(format!(
@@ -1436,5 +1542,135 @@ proxies:
             ),
             HostDnsGuardAction::Reject(msg) if msg.contains("private/loopback")
         ));
+    }
+
+    #[test]
+    fn test_resolve_redirect_target_blocks_ssrf_and_handles_relative_urls() {
+        let base = reqwest::Url::parse("https://sub.example.com/api/v1/client?token=abc").unwrap();
+
+        for blocked in [
+            "http://127.0.0.1:8080/sub",
+            "http://localhost/admin",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://metadata.google.internal/",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                resolve_redirect_target(&base, blocked, false).is_err(),
+                "redirect target {blocked} must be blocked"
+            );
+        }
+
+        let rel = resolve_redirect_target(&base, "/next?a=1", false)
+            .expect("relative redirect should resolve cleanly");
+        assert_eq!(rel.as_str(), "https://sub.example.com/next?a=1");
+    }
+
+    #[tokio::test]
+    async fn test_resolve_and_guard_subscription_hop_fail_closed_on_dns_error() {
+        let nxdomain =
+            reqwest::Url::parse("https://nonexistent.novaproxy-test.invalid/sub").unwrap();
+        let err = resolve_and_guard_subscription_hop(&nxdomain, false, false, None)
+            .await
+            .expect_err("DNS lookup failure must fail-closed");
+        assert!(
+            err.to_string().contains("fail-closed"),
+            "unexpected error message: {err}"
+        );
+
+        let loopback = reqwest::Url::parse("http://127.0.0.1:8080/sub").unwrap();
+        assert!(
+            resolve_and_guard_subscription_hop(&loopback, false, false, None)
+                .await
+                .is_err(),
+            "loopback URL must be rejected when allow_private_hosts=false"
+        );
+        assert!(
+            resolve_and_guard_subscription_hop(&loopback, false, true, Some(7890))
+                .await
+                .is_err(),
+            "loopback URL must also be rejected even when force_proxy=true"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_fetch_subscription_manual_redirect_enforces_hop_limit_and_ssrf_guard() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for _ in 0..20 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+
+                let resp = if let Some(step) = path.strip_prefix("/loop/") {
+                    let next = step.parse::<usize>().unwrap_or(0) + 1;
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: /loop/{next}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else if path == "/ok-redirect" {
+                    "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                } else if path == "/final" {
+                    let body = "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ=@203.0.113.10:8388#Redirected-SS";
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSubscription-Userinfo: upload=1; download=2; total=100\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let make_sub = |path: &str| Subscription {
+            id: "sub-test".to_string(),
+            name: "Test".to_string(),
+            url: format!("http://127.0.0.1:{port}{path}"),
+            enabled: true,
+            use_proxy: false,
+            user_agent: None,
+            update_interval_mins: None,
+            upload: None,
+            download: None,
+            total: None,
+            expire: None,
+            updated_at: None,
+            home_url: None,
+            sort_order: 0,
+        };
+
+        let loop_err =
+            fetch_and_parse_subscription_with_options(&make_sub("/loop/0"), None, 5, 1, true)
+                .await
+                .expect_err("6+ redirect hops must fail");
+        assert!(
+            loop_err.to_string().contains("Too many redirects (max 5)"),
+            "unexpected redirect loop error: {loop_err}"
+        );
+
+        let (report, info) =
+            fetch_and_parse_subscription_with_options(&make_sub("/ok-redirect"), None, 5, 1, true)
+                .await
+                .expect("single valid redirect should succeed");
+        assert_eq!(report.nodes.len(), 1);
+        assert_eq!(report.nodes[0].name, "Redirected-SS");
+        assert_eq!(info.total, Some(100));
+
+        server.abort();
     }
 }

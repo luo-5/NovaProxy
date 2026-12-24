@@ -295,6 +295,8 @@ jobs:
           )
       - name: Package & Verify Signed Release Android APKs
         shell: bash
+        env:
+          ANDROID_EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_EXPECTED_CERT_SHA256 }}
         run: |
           set -euo pipefail
           ver="${GITHUB_REF_NAME#v}"
@@ -309,7 +311,15 @@ jobs:
             fi
           done
           EXPECTED_VC=""
-          EXPECTED_CERT_SHA256="${ANDROID_EXPECTED_CERT_SHA256:-}"
+          EXPECTED_CERT_SHA256=$(printf '%s' "${ANDROID_EXPECTED_CERT_SHA256:-}" | tr -d ':\r\n[:space:]' | tr '[:upper:]' '[:lower:]')
+          if [ -n "$EXPECTED_CERT_SHA256" ]; then
+            if [[ ! "$EXPECTED_CERT_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::ANDROID_EXPECTED_CERT_SHA256 must be a valid 64-hex SHA-256 fingerprint (colons allowed)"
+              exit 1
+            fi
+          else
+            echo "::warning::ANDROID_EXPECTED_CERT_SHA256 secret is not configured; certificate pinning check is inactive"
+          fi
           FIRST_CERT_SHA256=""
 
           verify_elf_16k_alignment() {
@@ -452,7 +462,7 @@ jobs:
               echo "::error::Signing certificate mismatch across APKs (${out_name}: ${cert_sha} != ${FIRST_CERT_SHA256})"
               exit 1
             fi
-            if [ -n "$EXPECTED_CERT_SHA256" ] && [ "$cert_sha" != "${EXPECTED_CERT_SHA256,,}" ]; then
+            if [ -n "$EXPECTED_CERT_SHA256" ] && [ "$cert_sha" != "$EXPECTED_CERT_SHA256" ]; then
               echo "::error::Signing certificate ${cert_sha} does not match expected ANDROID_EXPECTED_CERT_SHA256"
               exit 1
             fi
