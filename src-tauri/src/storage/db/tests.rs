@@ -498,9 +498,13 @@ fn test_secrets_encryption_at_rest_migration_wrong_key_and_backup() {
         .unwrap();
     }
 
-    // 2. Open with SecretBox: migrates plaintext rows atomically and creates pre-encrypt backup
+    // 2. Open with SecretBox: migrates plaintext rows atomically and deletes pre-encrypt backup
+    //    once commit and readability verification succeed.
     let db = Database::open_with_secrets(&db_path, key.clone()).expect("open & migrate");
-    assert!(dir.join("novaproxy.pre-encrypt.backup.db").exists());
+    assert!(
+        !dir.join("novaproxy.pre-encrypt.backup.db").exists(),
+        "plaintext pre-encrypt backup must be removed after verified migration"
+    );
     let loaded_node = db.get_node("legacy-node").unwrap().expect("migrated node");
     assert_eq!(loaded_node.settings, node.settings);
     let loaded_sub = db
@@ -579,6 +583,70 @@ fn test_secrets_encryption_at_rest_migration_wrong_key_and_backup() {
     }
     assert!(mem.get_node("raw-json").is_err());
     assert!(mem.list_nodes().is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_pre_encrypt_backup_removed_on_migration_and_reopen() {
+    let dir = std::env::temp_dir().join(format!("novaproxy_wp01_cleanup_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("novaproxy.db");
+    let pre_encrypt_backup = dir.join("novaproxy.pre-encrypt.backup.db");
+    let key = Arc::new(SecretBox::from_bytes([0x55u8; 32]));
+
+    let node = sample_node("wp01-node", Some("wp01-sub"));
+    let sub_url = "https://example.invalid/sub?token=wp01-marker";
+    {
+        let mut conn = Connection::open(&db_path).unwrap();
+        migrations::run_migrations(&mut conn).unwrap();
+        conn.execute(
+            "INSERT INTO subscriptions (id, name, url) VALUES ('wp01-sub', 'WP01 Sub', ?1)",
+            params![sub_url],
+        )
+        .unwrap();
+        let raw_node_json = serde_json::to_string(&node).unwrap();
+        conn.execute(
+            "INSERT INTO nodes (id, subscription_id, name, protocol, server, port, fingerprint, node_json, sort_order)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
+            params![
+                node.id,
+                node.subscription_id,
+                node.name,
+                node.protocol.as_str(),
+                node.server,
+                node.port,
+                node.compute_fingerprint(),
+                raw_node_json
+            ],
+        )
+        .unwrap();
+    }
+
+    // (a) Plaintext DB migrates, removes snapshot, and keeps nodes/subscriptions readable
+    let db = Database::open_with_secrets(&db_path, key.clone()).expect("open & migrate");
+    assert!(!pre_encrypt_backup.exists());
+    assert_eq!(db.get_node("wp01-node").unwrap().unwrap().id, "wp01-node");
+    assert_eq!(
+        db.get_subscription("wp01-sub").unwrap().unwrap().url,
+        sub_url
+    );
+    drop(db);
+
+    // (b) Already-encrypted DB with a leftover snapshot deletes it on reopen
+    std::fs::write(&pre_encrypt_backup, b"stale plaintext snapshot").unwrap();
+    assert!(pre_encrypt_backup.exists());
+
+    let reopened = Database::open_with_secrets(&db_path, key).expect("reopen encrypted db");
+    assert!(!pre_encrypt_backup.exists());
+    assert_eq!(
+        reopened.get_node("wp01-node").unwrap().unwrap().id,
+        "wp01-node"
+    );
+    assert_eq!(
+        reopened.get_subscription("wp01-sub").unwrap().unwrap().url,
+        sub_url
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

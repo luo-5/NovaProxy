@@ -31,6 +31,8 @@ pub enum StorageError {
 
 pub type StorageResult<T> = Result<T, StorageError>;
 
+const PRE_ENCRYPT_BACKUP_FILENAME: &str = "novaproxy.pre-encrypt.backup.db";
+
 struct TempFileCleanupGuard(Option<PathBuf>);
 impl TempFileCleanupGuard {
     fn disarm(&mut self) {
@@ -177,9 +179,84 @@ impl Database {
         self.migrate_encrypt_plaintext_secrets_locked(&mut conn)
     }
 
+    fn pre_encrypt_backup_path(&self) -> Option<PathBuf> {
+        let db_path = self.db_path.as_ref()?;
+        let backup_dir = db_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        Some(backup_dir.join(PRE_ENCRYPT_BACKUP_FILENAME))
+    }
+
+    fn cleanup_pre_encrypt_backup(&self) {
+        let Some(backup_path) = self.pre_encrypt_backup_path() else {
+            return;
+        };
+        match std::fs::remove_file(&backup_path) {
+            Ok(()) => {
+                tracing::info!(
+                    target: "novaproxy::storage",
+                    "Removed plaintext pre-encryption backup at {}",
+                    backup_path.display()
+                );
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                tracing::warn!(
+                    target: "novaproxy::storage",
+                    error = %err,
+                    "Failed to remove plaintext pre-encryption backup at {}",
+                    backup_path.display()
+                );
+            }
+        }
+    }
+
+    fn verify_secrets_readable_locked(&self, conn: &Connection) -> StorageResult<()> {
+        {
+            let mut stmt = conn.prepare("SELECT id, node_json FROM nodes")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (id, stored) = row?;
+                if !is_encrypted(&stored) {
+                    return Err(StorageError::Crypto(format!(
+                        "Node '{id}' remained unencrypted after migration"
+                    )));
+                }
+                self.secrets.decrypt_secret(&stored).map_err(|err| {
+                    StorageError::Crypto(format!(
+                        "Failed to verify migrated node '{id}' readability: {err}"
+                    ))
+                })?;
+            }
+        }
+        {
+            let mut stmt = conn.prepare("SELECT id, url FROM subscriptions")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (id, stored) = row?;
+                if !is_encrypted(&stored) {
+                    return Err(StorageError::Crypto(format!(
+                        "Subscription '{id}' remained unencrypted after migration"
+                    )));
+                }
+                self.secrets.decrypt_secret(&stored).map_err(|err| {
+                    StorageError::Crypto(format!(
+                        "Failed to verify migrated subscription '{id}' readability: {err}"
+                    ))
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     /// Encrypts any legacy plaintext `nodes.node_json` and `subscriptions.url` rows inside a
     /// single `BEGIN IMMEDIATE` transaction. When persistent and plaintext rows exist, writes a
-    /// private `novaproxy.pre-encrypt.backup.db` snapshot before modifying the live database.
+    /// private `novaproxy.pre-encrypt.backup.db` snapshot before modifying the live database,
+    /// then removes the snapshot once commit and readability verification succeed. Any leftover
+    /// snapshot found when all secrets are already encrypted is also removed.
     fn migrate_encrypt_plaintext_secrets_locked(&self, conn: &mut Connection) -> StorageResult<()> {
         let plain_nodes: Vec<(String, String)> = {
             let mut stmt = conn.prepare("SELECT id, node_json FROM nodes")?;
@@ -210,27 +287,25 @@ impl Database {
         };
 
         if plain_nodes.is_empty() && plain_subs.is_empty() {
+            self.cleanup_pre_encrypt_backup();
             return Ok(());
         }
 
         if let Some(ref db_path) = self.db_path {
             if db_path.exists() {
-                let backup_dir = db_path
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .unwrap_or_else(|| Path::new("."));
-                let backup_path = backup_dir.join("novaproxy.pre-encrypt.backup.db");
-                let backup_str = backup_path.to_str().ok_or_else(|| {
-                    StorageError::Io(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "Pre-encryption backup path must be valid UTF-8",
-                    ))
-                })?;
-                if backup_path.exists() {
-                    let _ = std::fs::remove_file(&backup_path);
+                if let Some(backup_path) = self.pre_encrypt_backup_path() {
+                    let backup_str = backup_path.to_str().ok_or_else(|| {
+                        StorageError::Io(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "Pre-encryption backup path must be valid UTF-8",
+                        ))
+                    })?;
+                    if backup_path.exists() {
+                        let _ = std::fs::remove_file(&backup_path);
+                    }
+                    conn.execute("VACUUM INTO ?1", params![backup_str])?;
+                    crate::storage::atomic::set_owner_only_file_perms(&backup_path);
                 }
-                conn.execute("VACUUM INTO ?1", params![backup_str])?;
-                crate::storage::atomic::set_owner_only_file_perms(&backup_path);
             }
         }
 
@@ -250,6 +325,8 @@ impl Database {
             )?;
         }
         tx.commit()?;
+        self.verify_secrets_readable_locked(conn)?;
+        self.cleanup_pre_encrypt_backup();
         tracing::info!(
             target: "novaproxy::storage",
             "Migrated legacy plaintext SQLite secrets to AES-256-GCM encryption"
