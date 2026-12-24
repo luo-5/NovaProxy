@@ -1044,15 +1044,12 @@ mod tests {
 
         assert!(parse_deep_link("https://example.com").is_none());
         assert!(parse_deep_link("novaproxy://install-config?url=file:///etc/passwd").is_none());
-        assert!(
-            parse_deep_link("novaproxy://install-config?url=javascript:alert(1)").is_none()
-        );
-        assert!(
-            parse_deep_link("novaproxy://install-config?url=ftp://example.com/sub").is_none()
-        );
-        let http_link =
-            parse_deep_link("novaproxy://install-config?url=http%3A%2F%2Fexample.com%2Fsub&name=HttpSub")
-                .expect("parse http deep link for confirmation modal");
+        assert!(parse_deep_link("novaproxy://install-config?url=javascript:alert(1)").is_none());
+        assert!(parse_deep_link("novaproxy://install-config?url=ftp://example.com/sub").is_none());
+        let http_link = parse_deep_link(
+            "novaproxy://install-config?url=http%3A%2F%2Fexample.com%2Fsub&name=HttpSub",
+        )
+        .expect("parse http deep link for confirmation modal");
         assert_eq!(http_link.subscription_url, "http://example.com/sub");
         assert_eq!(http_link.name.as_deref(), Some("HttpSub"));
     }

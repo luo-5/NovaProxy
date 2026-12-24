@@ -264,7 +264,9 @@ pub fn redact_yaml_value(value: &mut serde_yaml::Value) {
                     .is_some_and(is_credential_container_key_normalized);
                 if is_container {
                     redact_yaml_credentials(val);
-                } else if norm.as_deref().is_some_and(is_sensitive_yaml_key_normalized)
+                } else if norm
+                    .as_deref()
+                    .is_some_and(is_sensitive_yaml_key_normalized)
                     && !is_empty_yaml_value(val)
                 {
                     *val = redacted_yaml_value();

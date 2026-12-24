@@ -143,10 +143,7 @@ pub fn install_platform_key(key: [u8; KEY_LEN]) -> Arc<SecretBox> {
     let candidate = Arc::new(SecretBox::from_bytes(owned));
     zeroize_bytes(&mut owned);
     let _ = PLATFORM_MASTER_KEY.set(candidate.clone());
-    PLATFORM_MASTER_KEY
-        .get()
-        .cloned()
-        .unwrap_or(candidate)
+    PLATFORM_MASTER_KEY.get().cloned().unwrap_or(candidate)
 }
 
 /// Decodes a Base64-encoded 32-byte master key and installs it via [`install_platform_key`].

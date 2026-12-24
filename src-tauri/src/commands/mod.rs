@@ -191,7 +191,10 @@ mod wave2_tests {
             .expect("preview should succeed")
             .expect("pending deep link");
 
-        assert_eq!(pending.url, "https://example.com/sub?token=secret123&flag=clash");
+        assert_eq!(
+            pending.url,
+            "https://example.com/sub?token=secret123&flag=clash"
+        );
         assert_eq!(
             pending.display_url,
             "https://example.com/sub?token=***&flag=clash"

@@ -98,9 +98,7 @@ fn cache_path_for_key(cache_dir: &Path, key: &str) -> Result<PathBuf, String> {
         .url
         .rsplit('.')
         .next()
-        .filter(|e| {
-            !e.is_empty() && e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric())
-        })
+        .filter(|e| !e.is_empty() && e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
         .unwrap_or("bin");
     Ok(cache_dir.join(format!("{key}.{ext}")))
 }
@@ -199,7 +197,8 @@ mod tests {
 
     #[test]
     fn test_verify_save_and_resolve_reject_tampered_bytes() {
-        let dir = std::env::temp_dir().join(format!("novaproxy_ruleset_test_{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("novaproxy_ruleset_test_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
 
         // Unknown key and tampered bytes are rejected before touching disk

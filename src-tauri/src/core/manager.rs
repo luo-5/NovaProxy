@@ -151,9 +151,7 @@ pub struct CoreStatusInfo {
 impl CoreStatusInfo {
     /// Re-derives `supports_clash_api` from `active_core` (Xray exposes no Clash API).
     fn sync_supports_clash_api(&mut self) {
-        self.supports_clash_api = self
-            .active_core
-            .is_some_and(|core| core != CoreType::Xray);
+        self.supports_clash_api = self.active_core.is_some_and(|core| core != CoreType::Xray);
     }
 }
 
@@ -840,7 +838,8 @@ impl CoreManager {
         let dns = &effective_dns;
 
         let req_port = Some(mixed_port.unwrap_or(settings.mixed_port));
-        let req_lan = Some(allow_lan.unwrap_or(settings.allow_lan));
+        let req_lan_val = allow_lan.unwrap_or(settings.allow_lan);
+        let req_lan = Some(req_lan_val);
         let req_fallback = Some(auto_port_fallback.unwrap_or(settings.auto_port_fallback));
 
         let available = self.available_cores();
@@ -850,7 +849,7 @@ impl CoreManager {
         // On Android, VpnService captures system TUN traffic via hev-socks5-tunnel into our local
         // mixed inbound, so child core configs never spawn a privileged kernel TUN inbound.
         let mut effective_settings = settings.clone();
-        effective_settings.allow_lan = req_lan.unwrap_or(false);
+        effective_settings.allow_lan = req_lan_val;
         crate::model::settings::validate_allow_lan_settings(&effective_settings)
             .map_err(ManagerError::InvalidConfig)?;
         let cached_lan_username = Some(effective_settings.allow_lan_username.clone());
@@ -3180,10 +3179,8 @@ INFO trailing shutdown line\n",
 
     #[tokio::test]
     async fn test_manager_rejects_allow_lan_without_credentials() {
-        let test_root = std::env::temp_dir().join(format!(
-            "novaproxy_lan_auth_mgr_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let test_root =
+            std::env::temp_dir().join(format!("novaproxy_lan_auth_mgr_{}", uuid::Uuid::new_v4()));
         let mgr = CoreManager::new(test_root.join("cores"), test_root.join("work"));
         let settings = AppSettings {
             allow_lan: true,
@@ -3214,7 +3211,10 @@ INFO trailing shutdown line\n",
             .await
             .expect_err("start must reject allow_lan without creds");
         assert!(matches!(start_err, ManagerError::InvalidConfig(_)));
-        assert!(matches!(mgr.status().lifecycle, CoreLifecycleState::Stopped));
+        assert!(matches!(
+            mgr.status().lifecycle,
+            CoreLifecycleState::Stopped
+        ));
 
         let ok_settings = AppSettings {
             allow_lan: true,

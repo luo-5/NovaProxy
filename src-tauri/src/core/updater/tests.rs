@@ -960,10 +960,7 @@ async fn test_minisign_fail_closed_public_key_and_missing_signature_rejection() 
     );
 
     // 3. Corrupt, empty, or mismatched signatures must be rejected before parsing hashes
-    let sums = format!(
-        "{}  NovaProxy_0.1.24_x64-setup.exe\n",
-        "a".repeat(64)
-    );
+    let sums = format!("{}  NovaProxy_0.1.24_x64-setup.exe\n", "a".repeat(64));
     for bad_sig in [
         "",
         "not-a-minisig",

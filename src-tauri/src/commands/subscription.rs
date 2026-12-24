@@ -272,11 +272,7 @@ pub fn preview_deep_link_subscription(
     let is_http = match parsed.scheme() {
         "http" => true,
         "https" => false,
-        other => {
-            return Err(format!(
-                "Unsupported URL scheme '{other}' in deep link"
-            ))
-        }
+        other => return Err(format!("Unsupported URL scheme '{other}' in deep link")),
     };
 
     let existing_subscription_name = db.list_subscriptions().ok().and_then(|list| {

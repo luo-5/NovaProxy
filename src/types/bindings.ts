@@ -106,7 +106,13 @@ export type TelemetrySummary = { os: string, arch: string, log_dir: string, tota
 
 export type CoreLifecycleState = { "state": "stopped" } | { "state": "starting" } | { "state": "running" } | { "state": "stopping" } | { "state": "crashed", exit_code: number | null, reason: string, };
 
-export type CoreStatusInfo = { lifecycle: CoreLifecycleState, active_core: CoreType | null, supports_clash_api: boolean, pid: number | null, started_at: number | null, requested_port: number | null, actual_mixed_port: number | null, local_sysproxy_port: number | null, port_reassigned: boolean, config_path: string | null, upstream_core: CoreType | null, upstream_pid: number | null, relay_port: number | null, actual_clash_api_port: number | null, tun_routing_warning: string | null, preferred_node_id: string | null, runtime_active_node_id: string | null, is_failover_active: boolean, failover_reason: string | null, ipv6_egress_warning: string | null, };
+export type CoreStatusInfo = { lifecycle: CoreLifecycleState, active_core: CoreType | null, 
+/**
+ * Whether the active primary core exposes a Clash API. Xray does not, so live traffic /
+ * connection monitoring and hot node switching are unavailable under it (`false`);
+ * sing-box and mihomo report `true`. Re-derived whenever `active_core` is assigned.
+ */
+supports_clash_api: boolean, pid: number | null, started_at: number | null, requested_port: number | null, actual_mixed_port: number | null, local_sysproxy_port: number | null, port_reassigned: boolean, config_path: string | null, upstream_core: CoreType | null, upstream_pid: number | null, relay_port: number | null, actual_clash_api_port: number | null, tun_routing_warning: string | null, preferred_node_id: string | null, runtime_active_node_id: string | null, is_failover_active: boolean, failover_reason: string | null, ipv6_egress_warning: string | null, };
 
 export type CoreStartRequest = { core_type: CoreType | null, config_json: string | null, mixed_port: number | null, allow_lan: boolean | null, auto_port_fallback: boolean | null, upstream_core_type: CoreType | null, upstream_config_json: string | null, relay_port: number | null, };
 

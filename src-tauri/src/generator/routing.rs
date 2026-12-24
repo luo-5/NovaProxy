@@ -1,8 +1,6 @@
 //! Routing rules configuration generators for sing-box, mihomo, and Xray-core
 
-use crate::core::rulesets::{
-    pinned_url, META_RULES_META_COMMIT, META_RULES_SING_COMMIT,
-};
+use crate::core::rulesets::{pinned_url, META_RULES_META_COMMIT, META_RULES_SING_COMMIT};
 use crate::model::routing::{RoutingSettings, RuleAction, RuleItem, RuleType};
 use crate::model::settings::RoutingMode;
 use serde_json::{json, Value};

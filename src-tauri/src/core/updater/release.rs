@@ -86,13 +86,12 @@ pub(super) async fn fetch_release_asset_sha256_from_clients(
 ) -> Result<String, UpdaterError> {
     let api_digest = parse_github_asset_sha256_digest(asset.digest.as_deref());
 
-    let checksum_asset =
-        select_checksum_asset(&release.assets, &asset.name).ok_or_else(|| {
-            UpdaterError::ChecksumUnavailable(format!(
-                "Release '{}' does not publish SHA256SUMS.txt for '{}'",
-                release.tag_name, asset.name
-            ))
-        })?;
+    let checksum_asset = select_checksum_asset(&release.assets, &asset.name).ok_or_else(|| {
+        UpdaterError::ChecksumUnavailable(format!(
+            "Release '{}' does not publish SHA256SUMS.txt for '{}'",
+            release.tag_name, asset.name
+        ))
+    })?;
     let signature_asset = select_checksum_signature_asset(&release.assets).ok_or_else(|| {
         UpdaterError::ChecksumUnavailable(format!(
             "Release '{}' does not publish SHA256SUMS.txt.minisig for '{}'",

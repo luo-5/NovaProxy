@@ -1209,10 +1209,9 @@ mod tests {
             system_proxy: true,
             ..Default::default()
         };
-        let on_cfg: Value = serde_json::from_str(
-            &generate_xray_config(&[], &on_settings, &routing, None).unwrap(),
-        )
-        .unwrap();
+        let on_cfg: Value =
+            serde_json::from_str(&generate_xray_config(&[], &on_settings, &routing, None).unwrap())
+                .unwrap();
         let inbounds = on_cfg["inbounds"].as_array().unwrap();
         let expected_accounts = json!([{ "user": "xrayuser", "pass": "xray-secret" }]);
 

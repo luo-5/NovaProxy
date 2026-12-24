@@ -408,6 +408,7 @@ fn test_subscription_allow_insecure_http_roundtrip_and_idempotent_upgrade() {
          );
          CREATE TABLE nodes (
              id TEXT PRIMARY KEY NOT NULL,
+             node_json TEXT NOT NULL DEFAULT '{}',
              sort_order INTEGER NOT NULL DEFAULT 0,
              created_at INTEGER NOT NULL DEFAULT 0
          );
@@ -429,7 +430,10 @@ fn test_subscription_allow_insecure_http_roundtrip_and_idempotent_upgrade() {
         db.migrate_encrypt_plaintext_secrets_locked(&mut guard)
             .unwrap();
     }
-    let legacy = db.get_subscription("legacy-1").unwrap().expect("legacy row");
+    let legacy = db
+        .get_subscription("legacy-1")
+        .unwrap()
+        .expect("legacy row");
     assert!(!legacy.allow_insecure_http);
 
     let mut opted_in = legacy.clone();
@@ -554,8 +558,8 @@ fn test_secrets_encryption_at_rest_migration_wrong_key_and_backup() {
     drop(db);
 
     // 5. Wrong key must fail closed on reads
-    let wrong_db =
-        Database::open_with_secrets(&db_path, wrong_key).expect("open skips already-encrypted rows");
+    let wrong_db = Database::open_with_secrets(&db_path, wrong_key)
+        .expect("open skips already-encrypted rows");
     assert!(wrong_db.get_node("legacy-node").is_err());
     assert!(wrong_db.list_nodes().is_err());
     assert!(wrong_db.get_subscription("legacy-sub").is_err());

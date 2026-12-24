@@ -180,15 +180,11 @@ impl Database {
     /// Encrypts any legacy plaintext `nodes.node_json` and `subscriptions.url` rows inside a
     /// single `BEGIN IMMEDIATE` transaction. When persistent and plaintext rows exist, writes a
     /// private `novaproxy.pre-encrypt.backup.db` snapshot before modifying the live database.
-    fn migrate_encrypt_plaintext_secrets_locked(
-        &self,
-        conn: &mut Connection,
-    ) -> StorageResult<()> {
+    fn migrate_encrypt_plaintext_secrets_locked(&self, conn: &mut Connection) -> StorageResult<()> {
         let plain_nodes: Vec<(String, String)> = {
             let mut stmt = conn.prepare("SELECT id, node_json FROM nodes")?;
-            let rows = stmt.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             let mut pending = Vec::new();
             for row in rows {
                 let (id, raw) = row?;
@@ -201,9 +197,8 @@ impl Database {
 
         let plain_subs: Vec<(String, String)> = {
             let mut stmt = conn.prepare("SELECT id, url FROM subscriptions")?;
-            let rows = stmt.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             let mut pending = Vec::new();
             for row in rows {
                 let (id, raw) = row?;

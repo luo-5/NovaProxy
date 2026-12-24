@@ -1620,12 +1620,12 @@ proxies:
             "file:///etc/passwd",
         ] {
             assert!(
-                resolve_redirect_target(&base, blocked, false).is_err(),
+                resolve_redirect_target(&base, blocked, false, false).is_err(),
                 "redirect target {blocked} must be blocked"
             );
         }
 
-        let rel = resolve_redirect_target(&base, "/next?a=1", false)
+        let rel = resolve_redirect_target(&base, "/next?a=1", false, false)
             .expect("relative redirect should resolve cleanly");
         assert_eq!(rel.as_str(), "https://sub.example.com/next?a=1");
     }
@@ -1634,7 +1634,7 @@ proxies:
     async fn test_resolve_and_guard_subscription_hop_fail_closed_on_dns_error() {
         let nxdomain =
             reqwest::Url::parse("https://nonexistent.novaproxy-test.invalid/sub").unwrap();
-        let err = resolve_and_guard_subscription_hop(&nxdomain, false, false, None)
+        let err = resolve_and_guard_subscription_hop(&nxdomain, false, false, false, None)
             .await
             .expect_err("DNS lookup failure must fail-closed");
         assert!(
@@ -1644,13 +1644,13 @@ proxies:
 
         let loopback = reqwest::Url::parse("http://127.0.0.1:8080/sub").unwrap();
         assert!(
-            resolve_and_guard_subscription_hop(&loopback, false, false, None)
+            resolve_and_guard_subscription_hop(&loopback, false, true, false, None)
                 .await
                 .is_err(),
             "loopback URL must be rejected when allow_private_hosts=false"
         );
         assert!(
-            resolve_and_guard_subscription_hop(&loopback, false, true, Some(7890))
+            resolve_and_guard_subscription_hop(&loopback, false, true, true, Some(7890))
                 .await
                 .is_err(),
             "loopback URL must also be rejected even when force_proxy=true"
@@ -1756,10 +1756,11 @@ proxies:
         assert!(validate_subscription_url_with_options("http://example.com/sub", true).is_ok());
         assert!(validate_subscription_url_with_options("http://127.0.0.1/sub", true).is_err());
         assert!(validate_subscription_url_with_options("http://192.168.1.1/sub", true).is_err());
-        assert!(
-            validate_subscription_url_with_options("http://169.254.169.254/latest/meta-data/", true)
-                .is_err()
-        );
+        assert!(validate_subscription_url_with_options(
+            "http://169.254.169.254/latest/meta-data/",
+            true
+        )
+        .is_err());
 
         // Non-HTTP(S) schemes remain rejected even with opt-in
         assert!(validate_subscription_url_with_options("file:///etc/passwd", true).is_err());

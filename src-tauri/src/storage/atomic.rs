@@ -364,8 +364,8 @@ mod windows_acl {
         let Some(sid) = current_user_sid_string() else {
             return Err(std::io::Error::other("failed to resolve current user SID"));
         };
-        let inherit = if container { "OICI;" } else { "" };
-        let sddl = format!("D:P(A;{inherit}FA;;;{sid})(A;{inherit}FA;;;SY)");
+        let inherit = if container { "OICI" } else { "" };
+        let sddl = format!("D:P(A;{inherit};FA;;;{sid})(A;{inherit};FA;;;SY)");
         let sddl_wide = wide_null_terminated(&sddl);
         let path_wide: Vec<u16> = path
             .as_os_str()

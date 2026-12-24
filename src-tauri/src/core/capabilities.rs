@@ -789,11 +789,7 @@ mod tests {
     /// capability notes can never drift from the tags actually compiled into the shipped core.
     const TRIMMED_CORES_SCRIPT: &str = include_str!("../../../scripts/build-trimmed-cores.sh");
 
-    fn make_protocol_node(
-        id: &str,
-        protocol: ProtocolType,
-        settings: ProtocolConfig,
-    ) -> ProxyNode {
+    fn make_protocol_node(id: &str, protocol: ProtocolType, settings: ProtocolConfig) -> ProxyNode {
         ProxyNode {
             id: id.to_string(),
             name: format!("{id}-node"),
@@ -860,11 +856,7 @@ mod tests {
             .trim_matches('"')
             .split(',')
             .collect();
-        for stripped in [
-            "with_naive_outbound",
-            "with_tailscale",
-            "with_embedded_tor",
-        ] {
+        for stripped in ["with_naive_outbound", "with_tailscale", "with_embedded_tor"] {
             assert!(
                 !tags.contains(&stripped),
                 "Android trimmed sing-box must not be built with {stripped}"
@@ -957,10 +949,7 @@ mod tests {
             .find_rule(ProtocolType::Tailscale, TransportKind::Tcp)
             .expect("tailscale rule");
         assert_eq!(tailscale_rule.supported_cores, vec![CoreType::SingBox]);
-        let tailscale_note = tailscale_rule
-            .notes
-            .as_deref()
-            .expect("tailscale notes");
+        let tailscale_note = tailscale_rule.notes.as_deref().expect("tailscale notes");
         assert!(tailscale_note.contains("with_tailscale"));
         assert!(tailscale_note.contains("strips Tailscale"));
         assert!(tailscale_note.contains("Android"));

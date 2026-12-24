@@ -612,7 +612,10 @@ fn test_sanitize_config_text_redacts_json_secrets() {
     let parsed: serde_json::Value =
         serde_json::from_str(&clean).expect("sanitized JSON config should remain valid JSON");
     assert_eq!(parsed["allow_lan_password"], "***REDACTED***");
-    assert_eq!(parsed["experimental"]["clash_api"]["secret"], "***REDACTED***");
+    assert_eq!(
+        parsed["experimental"]["clash_api"]["secret"],
+        "***REDACTED***"
+    );
     assert_eq!(parsed["outbounds"][0]["password"], "***REDACTED***");
     assert_eq!(parsed["outbounds"][0]["uuid"], "***REDACTED***");
     assert_eq!(parsed["outbounds"][0]["server"], "vpn.example.invalid");
@@ -648,12 +651,24 @@ proxies:
     let parsed: serde_yaml::Value =
         serde_yaml::from_str(&clean).expect("sanitized YAML config should remain valid YAML");
     assert_eq!(parsed["secret"].as_str(), Some("***REDACTED***"));
-    assert_eq!(parsed["allow_lan_password"].as_str(), Some("***REDACTED***"));
+    assert_eq!(
+        parsed["allow_lan_password"].as_str(),
+        Some("***REDACTED***")
+    );
     assert_eq!(parsed["authentication"][0].as_str(), Some("***REDACTED***"));
     assert_eq!(parsed["proxies"][0]["name"].as_str(), Some("Edge"));
-    assert_eq!(parsed["proxies"][0]["password"].as_str(), Some("***REDACTED***"));
-    assert_eq!(parsed["proxies"][0]["uuid"].as_str(), Some("***REDACTED***"));
-    assert_eq!(parsed["proxies"][0]["private-key"].as_str(), Some("***REDACTED***"));
+    assert_eq!(
+        parsed["proxies"][0]["password"].as_str(),
+        Some("***REDACTED***")
+    );
+    assert_eq!(
+        parsed["proxies"][0]["uuid"].as_str(),
+        Some("***REDACTED***")
+    );
+    assert_eq!(
+        parsed["proxies"][0]["private-key"].as_str(),
+        Some("***REDACTED***")
+    );
 }
 
 #[test]
