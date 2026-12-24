@@ -108,7 +108,16 @@ jobs:
 
       - name: Run Backend Unit & Integration Tests
         working-directory: src-tauri
+        env:
+          NOVAPROXY_ALLOW_INSECURE_FILE_KEY: ${{ runner.os == 'Linux' && '1' || '' }}
         run: cargo test --verbose -- --test-threads=4
+
+      - name: Cross-Arch Cargo Check (x86_64-apple-darwin)
+        if: matrix.os == 'macos-latest'
+        working-directory: src-tauri
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo check --target x86_64-apple-darwin
 
   rust-windows-arm64-check:
     name: Desktop Backend Cross-Arch Check (Windows ARM64)
@@ -137,34 +146,6 @@ jobs:
       - name: Cross-Arch Cargo Check (aarch64-pc-windows-msvc)
         working-directory: src-tauri
         run: cargo check --target aarch64-pc-windows-msvc
-
-  rust-macos-intel-check:
-    name: Desktop Backend Cross-Arch Check (macOS Intel x86_64)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: pnpm/action-setup@v6
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: "pnpm"
-
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-apple-darwin
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-
-      - name: Cross-Arch Cargo Check (x86_64-apple-darwin)
-        working-directory: src-tauri
-        run: cargo check --target x86_64-apple-darwin
 
   android-build:
     name: Android NDK & APK Build
