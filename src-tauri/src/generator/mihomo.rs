@@ -5,14 +5,15 @@ use crate::generator::dns::{
     is_domestic_or_lan_node, resolve_effective_ipv4_only_dns, resolve_latency_probe_url,
     resolve_target_node,
 };
-use crate::generator::routing::generate_mihomo_rules_yaml_with_egress;
+use crate::generator::routing::generate_mihomo_rules_yaml_with_verified_rulesets;
 use crate::model::node::{
     MultiplexConfig, ProtocolConfig, ProxyNode, RealityConfig, TlsConfig, TransportConfig,
 };
 use crate::model::routing::{DnsSettings, RoutingSettings};
 use crate::model::settings::{AppSettings, RoutingMode};
 use crate::model::subscription::{GroupType, NodeGroup};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -80,6 +81,32 @@ pub fn generate_mihomo_config_with_resolved_ips(
     active_node_id: Option<&str>,
     resolved_node_ips: &[std::net::IpAddr],
 ) -> Result<String, MihomoGeneratorError> {
+    generate_mihomo_config_with_verified_rulesets(
+        nodes,
+        groups,
+        settings,
+        dns,
+        routing,
+        active_node_id,
+        resolved_node_ips,
+        None,
+    )
+}
+
+/// Generates a Mihomo YAML configuration. When `verified_rulesets` is `Some`, default locked
+/// rule-providers emit `type: file` referencing verified local paths, `geox-url` is omitted, and
+/// `geo-auto-update: false` is set so Mihomo cannot download unverified rulesets on its own.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_mihomo_config_with_verified_rulesets(
+    nodes: &[ProxyNode],
+    groups: &[NodeGroup],
+    settings: &AppSettings,
+    dns: &DnsSettings,
+    routing: &RoutingSettings,
+    active_node_id: Option<&str>,
+    resolved_node_ips: &[std::net::IpAddr],
+    verified_rulesets: Option<&BTreeMap<String, PathBuf>>,
+) -> Result<String, MihomoGeneratorError> {
     let mut out = String::new();
     let active_node = resolve_target_node(nodes, active_node_id);
     let active_region = active_node
@@ -140,25 +167,31 @@ pub fn generate_mihomo_config_with_resolved_ips(
     out.push_str("profile:\n");
     out.push_str("  store-selected: false\n");
     out.push_str("  store-fake-ip: true\n");
-    out.push_str("geox-url:\n");
-    out.push_str(&format!(
-        "  geoip: \"{}\"\n",
-        crate::core::rulesets::pinned_url("mihomo-geoip-dat").unwrap_or(
-            "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@c901718ee805682b71574efb09e8114cfe955801/geoip.dat"
-        )
-    ));
-    out.push_str(&format!(
-        "  geosite: \"{}\"\n",
-        crate::core::rulesets::pinned_url("mihomo-geosite-dat").unwrap_or(
-            "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@c901718ee805682b71574efb09e8114cfe955801/geosite.dat"
-        )
-    ));
-    out.push_str(&format!(
-        "  mmdb: \"{}\"\n",
-        crate::core::rulesets::pinned_url("mihomo-country-mmdb").unwrap_or(
-            "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@c901718ee805682b71574efb09e8114cfe955801/country.mmdb"
-        )
-    ));
+    if verified_rulesets.is_some() {
+        // Default locked rulesets and Geo databases are verified locally before startup;
+        // disable Mihomo auto-downloads and omit remote geox-url entries.
+        out.push_str("geo-auto-update: false\n");
+    } else {
+        out.push_str("geox-url:\n");
+        out.push_str(&format!(
+            "  geoip: \"{}\"\n",
+            crate::core::rulesets::pinned_url("mihomo-geoip-dat").unwrap_or(
+                "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@c901718ee805682b71574efb09e8114cfe955801/geoip.dat"
+            )
+        ));
+        out.push_str(&format!(
+            "  geosite: \"{}\"\n",
+            crate::core::rulesets::pinned_url("mihomo-geosite-dat").unwrap_or(
+                "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@c901718ee805682b71574efb09e8114cfe955801/geosite.dat"
+            )
+        ));
+        out.push_str(&format!(
+            "  mmdb: \"{}\"\n",
+            crate::core::rulesets::pinned_url("mihomo-country-mmdb").unwrap_or(
+                "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@c901718ee805682b71574efb09e8114cfe955801/country.mmdb"
+            )
+        ));
+    }
 
     if settings.tun_mode {
         out.push_str("tun:\n");
@@ -460,14 +493,17 @@ pub fn generate_mihomo_config_with_resolved_ips(
         valid_rule_targets.insert(g_name.clone());
         valid_id_to_name.insert(grp.id.clone(), g_name.clone());
     }
-    out.push_str(&generate_mihomo_rules_yaml_with_egress(
+    let rules_yaml = generate_mihomo_rules_yaml_with_verified_rulesets(
         routing,
         "PROXY",
         settings.tun_mode,
         Some(&valid_id_to_name),
         Some(&valid_rule_targets),
         ipv4_only_egress,
-    ));
+        verified_rulesets,
+    )
+    .map_err(|msg| MihomoGeneratorError::InvalidNodeConfig("rule-providers".to_string(), msg))?;
+    out.push_str(&rules_yaml);
 
     Ok(out)
 }
@@ -1959,5 +1995,65 @@ mod tests {
         let parsed: serde_yaml::Value =
             serde_yaml::from_str(&cfg).expect("generated Mihomo YAML must parse cleanly");
         assert!(parsed.is_mapping());
+    }
+
+    #[test]
+    fn test_mihomo_config_with_verified_rulesets_omits_geox_url_and_uses_local_files() {
+        let mut verified = BTreeMap::new();
+        verified.insert(
+            "clash-reject-txt".to_string(),
+            PathBuf::from("/var/lib/novaproxy/rulesets/clash-reject-txt.txt"),
+        );
+        verified.insert(
+            "clash-direct-txt".to_string(),
+            PathBuf::from("/var/lib/novaproxy/rulesets/clash-direct-txt.txt"),
+        );
+        verified.insert(
+            "clash-cncidr-txt".to_string(),
+            PathBuf::from("/var/lib/novaproxy/rulesets/clash-cncidr-txt.txt"),
+        );
+
+        let cfg = generate_mihomo_config_with_verified_rulesets(
+            &[],
+            &[],
+            &AppSettings::default(),
+            &DnsSettings::default(),
+            &RoutingSettings::default(),
+            None,
+            &[],
+            Some(&verified),
+        )
+        .expect("mihomo config with verified rulesets");
+        assert!(cfg.contains("external-controller: 127.0.0.1:"));
+        assert!(cfg.contains("geo-auto-update: false\n"));
+        assert!(!cfg.contains("geox-url:"));
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&cfg).expect("valid mihomo YAML");
+        for (provider, key) in [
+            ("ads-domain", "clash-reject-txt"),
+            ("cn-domain", "clash-direct-txt"),
+            ("cn-ip", "clash-cncidr-txt"),
+        ] {
+            let entry = &parsed["rule-providers"][provider];
+            assert_eq!(entry["type"].as_str(), Some("file"));
+            assert!(entry["url"].is_null());
+            assert_eq!(
+                entry["path"].as_str(),
+                Some(verified[key].to_string_lossy().as_ref())
+            );
+        }
+
+        // Missing verified key must fail closed
+        let empty = BTreeMap::new();
+        assert!(generate_mihomo_config_with_verified_rulesets(
+            &[],
+            &[],
+            &AppSettings::default(),
+            &DnsSettings::default(),
+            &RoutingSettings::default(),
+            None,
+            &[],
+            Some(&empty),
+        )
+        .is_err());
     }
 }

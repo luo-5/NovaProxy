@@ -1376,7 +1376,7 @@ impl CoreManager {
                 .filter(|s| !s.trim().is_empty()),
         ) {
             let req_relay = req.relay_port.unwrap_or(18889);
-            let up_port_res = match resolve_and_patch_core_ports(
+            let mut up_port_res = match resolve_and_patch_core_ports(
                 up_core,
                 up_raw,
                 req_relay,
@@ -1412,6 +1412,25 @@ impl CoreManager {
                     up_port_res.actual_port,
                 );
             }
+            // WP-06: Verify default locked rulesets against rulesets.lock.json SHA-256
+            // before writing the upstream runtime config or invoking the core.
+            let rulesets_cache_dir = self.work_dir.join("rulesets");
+            up_port_res.config_content =
+                match crate::core::rulesets::verify_and_rewrite_core_rulesets(
+                    up_core,
+                    &up_port_res.config_content,
+                    &rulesets_cache_dir,
+                    &self.work_dir,
+                )
+                .await
+                {
+                    Ok(verified_cfg) => verified_cfg,
+                    Err(msg) => {
+                        self.mark_crashed(Some(up_core), None, &msg);
+                        record_start_err(0, 0, false, &msg);
+                        return Err(ManagerError::InvalidConfig(msg));
+                    }
+                };
             let up_ext = if up_core == CoreType::Mihomo {
                 "yaml"
             } else {
@@ -1508,6 +1527,25 @@ impl CoreManager {
                 ),
             );
         }
+
+        // WP-06: Verify default locked rulesets against rulesets.lock.json SHA-256
+        // and rewrite the runtime config to reference verified local files before check/spawn.
+        let rulesets_cache_dir = self.work_dir.join("rulesets");
+        port_res.config_content = match crate::core::rulesets::verify_and_rewrite_core_rulesets(
+            core,
+            &port_res.config_content,
+            &rulesets_cache_dir,
+            &self.work_dir,
+        )
+        .await
+        {
+            Ok(verified_cfg) => verified_cfg,
+            Err(msg) => {
+                self.mark_crashed(Some(core), None, &msg);
+                record_start_err(port_resolve_ms, 0, port_res.reassigned, &msg);
+                return Err(ManagerError::InvalidConfig(msg));
+            }
+        };
 
         // 2. Write runtime configuration file into work_dir (UTF-8 without BOM)
         let ext = if core == CoreType::Mihomo {

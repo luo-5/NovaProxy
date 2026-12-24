@@ -1,11 +1,15 @@
 //! Routing rules configuration generators for sing-box, mihomo, and Xray-core
 
-use crate::core::rulesets::{pinned_url, META_RULES_META_COMMIT, META_RULES_SING_COMMIT};
+use crate::core::rulesets::{
+    mihomo_lock_key_for_provider, pinned_url, singbox_lock_key_for_tag, META_RULES_META_COMMIT,
+    META_RULES_SING_COMMIT,
+};
 use crate::model::routing::{RoutingSettings, RuleAction, RuleItem, RuleType};
 use crate::model::settings::RoutingMode;
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
+use std::path::PathBuf;
 
 pub const SINGBOX_DIRECT_HTTP_CLIENT_TAG: &str = "rule-set-direct";
 
@@ -142,8 +146,44 @@ pub fn generate_singbox_route_with_targets(
     generate_singbox_route_with_egress(routing, proxy_tag, tun_mode, valid_tags, false)
 }
 
+fn push_singbox_rule_set(
+    rule_sets: &mut Vec<Value>,
+    has_remote_rule_set: &mut bool,
+    tag: &str,
+    remote_url: String,
+    verified_rulesets: Option<&BTreeMap<String, PathBuf>>,
+) -> Result<(), String> {
+    // When verified local paths are supplied, default locked tags MUST reference local files
+    // and never fall back to remote URLs (fail closed if a required key is missing).
+    if let (Some(lock_key), Some(paths)) = (singbox_lock_key_for_tag(tag), verified_rulesets) {
+        let verified_path = paths.get(lock_key).ok_or_else(|| {
+            format!("Missing verified local ruleset '{lock_key}' required for tag '{tag}'")
+        })?;
+        rule_sets.push(json!({
+            "type": "local",
+            "tag": tag,
+            "format": "binary",
+            "path": verified_path.to_string_lossy().as_ref()
+        }));
+    } else {
+        *has_remote_rule_set = true;
+        rule_sets.push(json!({
+            "type": "remote",
+            "tag": tag,
+            "format": "binary",
+            "url": remote_url,
+            "update_interval": "24h"
+        }));
+    }
+    Ok(())
+}
+
 /// Generates sing-box 1.14 route configuration block with optional TUN bypass, valid outbound tag
 /// validation, and IPv4-only egress IPv6 rejection.
+///
+/// Calling without a verified ruleset map produces commit-pinned remote URLs only as an
+/// intermediate plan; `CoreManager::start` verifies every locked ruleset against
+/// `rulesets.lock.json` and rewrites it to `type: "local"` before writing or starting sing-box.
 pub fn generate_singbox_route_with_egress(
     routing: &RoutingSettings,
     proxy_tag: &str,
@@ -151,6 +191,28 @@ pub fn generate_singbox_route_with_egress(
     valid_tags: Option<&HashSet<String>>,
     ipv4_only_egress: bool,
 ) -> Value {
+    generate_singbox_route_with_verified_rulesets(
+        routing,
+        proxy_tag,
+        tun_mode,
+        valid_tags,
+        ipv4_only_egress,
+        None,
+    )
+    .expect("sing-box route planning without verified map is infallible")
+}
+
+/// Generates sing-box 1.14 route configuration block using verified local file paths for default
+/// locked rulesets when `verified_rulesets` is `Some`. Fails closed if any required locked key
+/// is absent from `verified_rulesets`.
+pub fn generate_singbox_route_with_verified_rulesets(
+    routing: &RoutingSettings,
+    proxy_tag: &str,
+    tun_mode: bool,
+    valid_tags: Option<&HashSet<String>>,
+    ipv4_only_egress: bool,
+    verified_rulesets: Option<&BTreeMap<String, PathBuf>>,
+) -> Result<Value, String> {
     let mut rules = Vec::new();
 
     // 1. Sniff and hijack DNS
@@ -168,6 +230,7 @@ pub fn generate_singbox_route_with_egress(
     }
 
     let mut rule_sets = Vec::new();
+    let mut has_remote_rule_set = false;
     let mut registered_tags = BTreeSet::new();
     let mut extra_geosite_tags = BTreeSet::new();
     let mut extra_geoip_tags = BTreeSet::new();
@@ -222,16 +285,22 @@ pub fn generate_singbox_route_with_egress(
                     "action": "reject"
                 }));
                 registered_tags.insert("geosite-ads".to_string());
-                rule_sets.push(json!({
-                    "type": "remote",
-                    "tag": "geosite-ads",
-                    "format": "binary",
-                    "url": pinned_url("sing-geosite-ads").unwrap_or("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@ad7082396dd63ecd61c7c2c33e2372a34b3589cc/geo/geosite/category-ads-all.srs"),
-                    "update_interval": "24h"
-                }));
+                let ads_url = pinned_url("sing-geosite-ads")
+                    .unwrap_or("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@ad7082396dd63ecd61c7c2c33e2372a34b3589cc/geo/geosite/category-ads-all.srs")
+                    .to_string();
+                push_singbox_rule_set(
+                    &mut rule_sets,
+                    &mut has_remote_rule_set,
+                    "geosite-ads",
+                    ads_url,
+                    verified_rulesets,
+                )?;
             }
 
             // Preset: CN Direct (Domains + IPs)
+            // Fail-closed policy (WP-06 / WP-09 docs): custom `ruleset_mirror_base` URLs are
+            // still SHA-256 verified against `rulesets.lock.json` by `CoreManager::start` before
+            // being rewritten to `type: "local"`; mismatches reject startup.
             let custom_mirror =
                 normalize_ruleset_mirror_base(routing.ruleset_mirror_base.as_deref());
             if routing.cn_direct {
@@ -256,55 +325,60 @@ pub fn generate_singbox_route_with_egress(
                             .to_string()
                     });
                 registered_tags.insert("geosite-cn".to_string());
-                rule_sets.push(json!({
-                    "type": "remote",
-                    "tag": "geosite-cn",
-                    "format": "binary",
-                    "url": geosite_cn_url,
-                    "update_interval": "24h"
-                }));
+                push_singbox_rule_set(
+                    &mut rule_sets,
+                    &mut has_remote_rule_set,
+                    "geosite-cn",
+                    geosite_cn_url,
+                    verified_rulesets,
+                )?;
                 registered_tags.insert("geoip-cn".to_string());
-                rule_sets.push(json!({
-                    "type": "remote",
-                    "tag": "geoip-cn",
-                    "format": "binary",
-                    "url": geoip_cn_url,
-                    "update_interval": "24h"
-                }));
+                push_singbox_rule_set(
+                    &mut rule_sets,
+                    &mut has_remote_rule_set,
+                    "geoip-cn",
+                    geoip_cn_url,
+                    verified_rulesets,
+                )?;
             }
 
             for tag in extra_geosite_tags {
                 if !registered_tags.insert(tag.clone()) {
                     continue;
                 }
-                let url = if tag == "geosite-ads" {
-                    pinned_url("sing-geosite-ads")
-                        .unwrap_or("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@ad7082396dd63ecd61c7c2c33e2372a34b3589cc/geo/geosite/category-ads-all.srs")
-                        .to_string()
-                } else {
-                    let name = tag.strip_prefix("geosite-").unwrap_or(&tag);
-                    format!("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@{META_RULES_SING_COMMIT}/geo/geosite/{name}.srs")
-                };
-                rule_sets.push(json!({
-                    "type": "remote",
-                    "tag": tag,
-                    "format": "binary",
-                    "url": url,
-                    "update_interval": "24h"
-                }));
+                let url = singbox_lock_key_for_tag(&tag)
+                    .and_then(pinned_url)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        let name = tag.strip_prefix("geosite-").unwrap_or(&tag);
+                        format!("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@{META_RULES_SING_COMMIT}/geo/geosite/{name}.srs")
+                    });
+                push_singbox_rule_set(
+                    &mut rule_sets,
+                    &mut has_remote_rule_set,
+                    &tag,
+                    url,
+                    verified_rulesets,
+                )?;
             }
             for tag in extra_geoip_tags {
                 if !registered_tags.insert(tag.clone()) {
                     continue;
                 }
-                let name = tag.strip_prefix("geoip-").unwrap_or(&tag);
-                rule_sets.push(json!({
-                    "type": "remote",
-                    "tag": tag,
-                    "format": "binary",
-                    "url": format!("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@{META_RULES_SING_COMMIT}/geo/geoip/{name}.srs"),
-                    "update_interval": "24h"
-                }));
+                let url = singbox_lock_key_for_tag(&tag)
+                    .and_then(pinned_url)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        let name = tag.strip_prefix("geoip-").unwrap_or(&tag);
+                        format!("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@{META_RULES_SING_COMMIT}/geo/geoip/{name}.srs")
+                    });
+                push_singbox_rule_set(
+                    &mut rule_sets,
+                    &mut has_remote_rule_set,
+                    &tag,
+                    url,
+                    verified_rulesets,
+                )?;
             }
 
             // Reject remaining IPv6 traffic destined for the proxy when IPv4-only egress is active
@@ -329,10 +403,12 @@ pub fn generate_singbox_route_with_egress(
 
     if !rule_sets.is_empty() {
         route_obj["rule_set"] = Value::Array(rule_sets);
+    }
+    if has_remote_rule_set {
         route_obj["default_http_client"] = json!(SINGBOX_DIRECT_HTTP_CLIENT_TAG);
     }
 
-    route_obj
+    Ok(route_obj)
 }
 
 fn compile_singbox_rule_item(
@@ -472,8 +548,61 @@ pub fn generate_mihomo_rules_yaml_with_targets(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+fn push_mihomo_provider(
+    out: &mut String,
+    provider_name: &str,
+    behavior: &str,
+    format: &str,
+    remote_url: &str,
+    relative_path: &str,
+    quote_url: bool,
+    verified_rulesets: Option<&BTreeMap<String, PathBuf>>,
+) -> Result<(), String> {
+    out.push_str(&format!("  {provider_name}:\n"));
+    // When verified local paths are supplied, default locked providers MUST use `type: file`
+    // and never fall back to `type: http` (fail closed if a required key is missing).
+    if let (Some(lock_key), Some(paths)) = (
+        mihomo_lock_key_for_provider(provider_name),
+        verified_rulesets,
+    ) {
+        let verified_path = paths.get(lock_key).ok_or_else(|| {
+            format!(
+                "Missing verified local ruleset '{lock_key}' required for provider '{provider_name}'"
+            )
+        })?;
+        let path_str = verified_path.to_string_lossy();
+        out.push_str("    type: file\n");
+        out.push_str(&format!("    behavior: {behavior}\n"));
+        out.push_str("    format: yaml\n");
+        out.push_str(&format!(
+            "    path: \"{}\"\n",
+            escape_yaml_rule_scalar(&path_str)
+        ));
+    } else {
+        out.push_str("    type: http\n");
+        out.push_str(&format!("    behavior: {behavior}\n"));
+        out.push_str(&format!("    format: {format}\n"));
+        if quote_url {
+            out.push_str(&format!(
+                "    url: \"{}\"\n",
+                escape_yaml_rule_scalar(remote_url)
+            ));
+        } else {
+            out.push_str(&format!("    url: {remote_url}\n"));
+        }
+        out.push_str(&format!("    path: {relative_path}\n"));
+        out.push_str("    interval: 86400\n");
+    }
+    Ok(())
+}
+
 /// Generates Mihomo (Clash.Meta) YAML rule-providers and rules with TUN scoping, valid target
 /// mapping, and optional IPv4-only egress IPv6 rejection.
+///
+/// Calling without a verified ruleset map produces commit-pinned HTTP URLs only as an
+/// intermediate plan; `CoreManager::start` verifies every locked ruleset against
+/// `rulesets.lock.json` and rewrites it to `type: file` before writing or starting mihomo.
 pub fn generate_mihomo_rules_yaml_with_egress(
     routing: &RoutingSettings,
     proxy_tag: &str,
@@ -482,6 +611,30 @@ pub fn generate_mihomo_rules_yaml_with_egress(
     valid_targets: Option<&HashSet<String>>,
     ipv4_only_egress: bool,
 ) -> String {
+    generate_mihomo_rules_yaml_with_verified_rulesets(
+        routing,
+        proxy_tag,
+        tun_mode,
+        id_to_yaml_name,
+        valid_targets,
+        ipv4_only_egress,
+        None,
+    )
+    .expect("mihomo rules planning without verified map is infallible")
+}
+
+/// Generates Mihomo (Clash.Meta) YAML rule-providers and rules using verified local file paths
+/// for default locked providers when `verified_rulesets` is `Some`. Fails closed if any required
+/// locked key is absent from `verified_rulesets`.
+pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
+    routing: &RoutingSettings,
+    proxy_tag: &str,
+    tun_mode: bool,
+    id_to_yaml_name: Option<&HashMap<String, String>>,
+    valid_targets: Option<&HashSet<String>>,
+    ipv4_only_egress: bool,
+    verified_rulesets: Option<&BTreeMap<String, PathBuf>>,
+) -> Result<String, String> {
     let mut out = String::new();
 
     let mut extra_geosite_tags = BTreeSet::new();
@@ -515,66 +668,82 @@ pub fn generate_mihomo_rules_yaml_with_egress(
         let mut emitted_providers = BTreeSet::new();
         if routing.ads_block {
             emitted_providers.insert("ads-domain".to_string());
-            out.push_str("  ads-domain:\n");
-            out.push_str("    type: http\n");
-            out.push_str("    behavior: domain\n");
-            out.push_str("    format: yaml\n");
-            out.push_str(&format!(
-                "    url: {}\n",
-                pinned_url("clash-reject-txt").unwrap_or(
-                    "https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@30fbf8585645132258e97196428d88d73ec7d87e/reject.txt"
-                )
-            ));
-            out.push_str("    path: ./ruleset/ads-domain.yaml\n");
-            out.push_str("    interval: 86400\n");
+            let ads_url = pinned_url("clash-reject-txt").unwrap_or(
+                "https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@30fbf8585645132258e97196428d88d73ec7d87e/reject.txt",
+            );
+            push_mihomo_provider(
+                &mut out,
+                "ads-domain",
+                "domain",
+                "yaml",
+                ads_url,
+                "./ruleset/ads-domain.yaml",
+                false,
+                verified_rulesets,
+            )?;
         }
         if routing.cn_direct {
+            // Fail-closed policy (WP-06 / WP-09 docs): custom `ruleset_mirror_base` URLs are
+            // still SHA-256 verified against `rulesets.lock.json` by `CoreManager::start` before
+            // being rewritten to `type: file`; mismatches (including unpinned `.mrs`) reject startup.
             let custom_mirror =
                 normalize_ruleset_mirror_base(routing.ruleset_mirror_base.as_deref());
             emitted_providers.insert("cn-domain".to_string());
-            out.push_str("  cn-domain:\n");
-            out.push_str("    type: http\n");
-            out.push_str("    behavior: domain\n");
             if let Some(ref base) = custom_mirror {
-                out.push_str("    format: mrs\n");
-                out.push_str(&format!(
-                    "    url: \"{}/geosite-cn.mrs\"\n",
-                    escape_yaml_rule_scalar(base)
-                ));
-                out.push_str("    path: ./ruleset/cn-domain.mrs\n");
+                let mirror_url = format!("{base}/geosite-cn.mrs");
+                push_mihomo_provider(
+                    &mut out,
+                    "cn-domain",
+                    "domain",
+                    "mrs",
+                    &mirror_url,
+                    "./ruleset/cn-domain.mrs",
+                    true,
+                    verified_rulesets,
+                )?;
             } else {
-                out.push_str("    format: yaml\n");
-                out.push_str(&format!(
-                    "    url: {}\n",
-                    pinned_url("clash-direct-txt").unwrap_or(
-                        "https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@30fbf8585645132258e97196428d88d73ec7d87e/direct.txt"
-                    )
-                ));
-                out.push_str("    path: ./ruleset/cn-domain.yaml\n");
+                let cn_domain_url = pinned_url("clash-direct-txt").unwrap_or(
+                    "https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@30fbf8585645132258e97196428d88d73ec7d87e/direct.txt",
+                );
+                push_mihomo_provider(
+                    &mut out,
+                    "cn-domain",
+                    "domain",
+                    "yaml",
+                    cn_domain_url,
+                    "./ruleset/cn-domain.yaml",
+                    false,
+                    verified_rulesets,
+                )?;
             }
-            out.push_str("    interval: 86400\n");
             emitted_providers.insert("cn-ip".to_string());
-            out.push_str("  cn-ip:\n");
-            out.push_str("    type: http\n");
-            out.push_str("    behavior: ipcidr\n");
             if let Some(ref base) = custom_mirror {
-                out.push_str("    format: mrs\n");
-                out.push_str(&format!(
-                    "    url: \"{}/geoip-cn.mrs\"\n",
-                    escape_yaml_rule_scalar(base)
-                ));
-                out.push_str("    path: ./ruleset/cn-ip.mrs\n");
+                let mirror_url = format!("{base}/geoip-cn.mrs");
+                push_mihomo_provider(
+                    &mut out,
+                    "cn-ip",
+                    "ipcidr",
+                    "mrs",
+                    &mirror_url,
+                    "./ruleset/cn-ip.mrs",
+                    true,
+                    verified_rulesets,
+                )?;
             } else {
-                out.push_str("    format: yaml\n");
-                out.push_str(&format!(
-                    "    url: {}\n",
-                    pinned_url("clash-cncidr-txt").unwrap_or(
-                        "https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@30fbf8585645132258e97196428d88d73ec7d87e/cncidr.txt"
-                    )
-                ));
-                out.push_str("    path: ./ruleset/cn-ip.yaml\n");
+                let cn_ip_url = pinned_url("clash-cncidr-txt").unwrap_or(
+                    "https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@30fbf8585645132258e97196428d88d73ec7d87e/cncidr.txt",
+                );
+                push_mihomo_provider(
+                    &mut out,
+                    "cn-ip",
+                    "ipcidr",
+                    "yaml",
+                    cn_ip_url,
+                    "./ruleset/cn-ip.yaml",
+                    false,
+                    verified_rulesets,
+                )?;
             }
-            out.push_str("    interval: 86400\n");
         }
         for tag in &extra_geosite_tags {
             let valid_tag = !tag.is_empty()
@@ -590,15 +759,11 @@ pub fn generate_mihomo_rules_yaml_with_egress(
             } else {
                 name
             };
-            out.push_str(&format!("  {tag}:\n"));
-            out.push_str("    type: http\n");
-            out.push_str("    behavior: domain\n");
-            out.push_str("    format: yaml\n");
-            out.push_str(&format!(
-                "    url: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@{META_RULES_META_COMMIT}/geo/geosite/{file_name}.yaml\n"
-            ));
-            out.push_str(&format!("    path: ./ruleset/{tag}.yaml\n"));
-            out.push_str("    interval: 86400\n");
+            let url = format!(
+                "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@{META_RULES_META_COMMIT}/geo/geosite/{file_name}.yaml"
+            );
+            let rel_path = format!("./ruleset/{tag}.yaml");
+            push_mihomo_provider(&mut out, tag, "domain", "yaml", &url, &rel_path, false, None)?;
         }
         for tag in &extra_geoip_tags {
             let valid_tag = !tag.is_empty()
@@ -609,15 +774,11 @@ pub fn generate_mihomo_rules_yaml_with_egress(
                 continue;
             }
             let name = tag.strip_prefix("geoip-").unwrap_or(tag);
-            out.push_str(&format!("  {tag}:\n"));
-            out.push_str("    type: http\n");
-            out.push_str("    behavior: ipcidr\n");
-            out.push_str("    format: yaml\n");
-            out.push_str(&format!(
-                "    url: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@{META_RULES_META_COMMIT}/geo/geoip/{name}.yaml\n"
-            ));
-            out.push_str(&format!("    path: ./ruleset/{tag}.yaml\n"));
-            out.push_str("    interval: 86400\n");
+            let url = format!(
+                "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@{META_RULES_META_COMMIT}/geo/geoip/{name}.yaml"
+            );
+            let rel_path = format!("./ruleset/{tag}.yaml");
+            push_mihomo_provider(&mut out, tag, "ipcidr", "yaml", &url, &rel_path, false, None)?;
         }
     }
 
@@ -831,7 +992,7 @@ pub fn generate_mihomo_rules_yaml_with_egress(
         }
     }
 
-    out
+    Ok(out)
 }
 
 /// Generates Xray-core routing configuration block
@@ -1266,5 +1427,163 @@ mod tests {
         assert!(!mh.contains("@release/"));
         assert!(mh.contains(crate::core::rulesets::CLASH_RULES_RELEASE_COMMIT));
         assert!(mh.contains(META_RULES_META_COMMIT));
+    }
+
+    #[test]
+    fn test_generators_emit_local_verified_rulesets_without_remote_downloads() {
+        let mut verified = BTreeMap::new();
+        verified.insert(
+            "sing-geosite-ads".to_string(),
+            PathBuf::from("/var/lib/novaproxy/rulesets/sing-geosite-ads.srs"),
+        );
+        verified.insert(
+            "sing-geosite-cn".to_string(),
+            PathBuf::from("/var/lib/novaproxy/rulesets/sing-geosite-cn.srs"),
+        );
+        verified.insert(
+            "sing-geoip-cn".to_string(),
+            PathBuf::from("/var/lib/novaproxy/rulesets/sing-geoip-cn.srs"),
+        );
+        verified.insert(
+            "clash-reject-txt".to_string(),
+            PathBuf::from(r"C:\NovaProxy\rulesets\clash-reject-txt.txt"),
+        );
+        verified.insert(
+            "clash-direct-txt".to_string(),
+            PathBuf::from(r"C:\NovaProxy\rulesets\clash-direct-txt.txt"),
+        );
+        verified.insert(
+            "clash-cncidr-txt".to_string(),
+            PathBuf::from(r"C:\NovaProxy\rulesets\clash-cncidr-txt.txt"),
+        );
+
+        let routing = RoutingSettings {
+            ruleset_mirror_base: Some("https://mirror.example.invalid/rs".to_string()),
+            ..Default::default()
+        };
+
+        // sing-box: default locked rulesets emit type=local and omit remote http client
+        let sb = generate_singbox_route_with_verified_rulesets(
+            &routing,
+            "proxy",
+            false,
+            None,
+            false,
+            Some(&verified),
+        )
+        .expect("sing-box route with verified paths");
+        assert!(sb.get("default_http_client").is_none());
+        let sb_sets = sb["rule_set"].as_array().expect("rule_set array");
+        assert_eq!(sb_sets.len(), 3);
+        for rs in sb_sets {
+            assert_eq!(rs["type"], json!("local"));
+            assert_eq!(rs["format"], json!("binary"));
+            assert!(rs.get("url").is_none());
+            assert!(rs.get("update_interval").is_none());
+        }
+        assert_eq!(
+            sb_sets[0]["path"],
+            json!("/var/lib/novaproxy/rulesets/sing-geosite-ads.srs")
+        );
+
+        // sing-box: non-locked custom geosite keeps remote URL while locked tag stays local
+        let mut custom_routing = RoutingSettings {
+            ads_block: false,
+            cn_direct: false,
+            ..Default::default()
+        };
+        custom_routing.custom_rules.push(RuleItem {
+            id: "ads-custom".to_string(),
+            enabled: true,
+            rule_type: RuleType::GeoSite,
+            pattern: "ads".to_string(),
+            action: RuleAction::Block,
+            description: None,
+            sort_order: 0,
+        });
+        custom_routing.custom_rules.push(RuleItem {
+            id: "google-custom".to_string(),
+            enabled: true,
+            rule_type: RuleType::GeoSite,
+            pattern: "google".to_string(),
+            action: RuleAction::Proxy,
+            description: None,
+            sort_order: 1,
+        });
+        let sb_mixed = generate_singbox_route_with_verified_rulesets(
+            &custom_routing,
+            "proxy",
+            false,
+            None,
+            false,
+            Some(&verified),
+        )
+        .expect("sing-box mixed route");
+        assert_eq!(
+            sb_mixed["default_http_client"],
+            json!(SINGBOX_DIRECT_HTTP_CLIENT_TAG)
+        );
+        let mixed_sets = sb_mixed["rule_set"].as_array().expect("rule_set array");
+        let ads_entry = mixed_sets
+            .iter()
+            .find(|rs| rs["tag"] == "geosite-ads")
+            .unwrap();
+        let google_entry = mixed_sets
+            .iter()
+            .find(|rs| rs["tag"] == "geosite-google")
+            .unwrap();
+        assert_eq!(ads_entry["type"], json!("local"));
+        assert_eq!(google_entry["type"], json!("remote"));
+
+        // Missing verified key fails closed for both cores
+        let partial = BTreeMap::new();
+        assert!(generate_singbox_route_with_verified_rulesets(
+            &routing,
+            "proxy",
+            false,
+            None,
+            false,
+            Some(&partial),
+        )
+        .is_err());
+        assert!(generate_mihomo_rules_yaml_with_verified_rulesets(
+            &routing,
+            "PROXY",
+            false,
+            None,
+            None,
+            false,
+            Some(&partial),
+        )
+        .is_err());
+
+        // mihomo: default locked providers emit type=file, escape Windows paths, and omit URLs
+        let mh = generate_mihomo_rules_yaml_with_verified_rulesets(
+            &routing,
+            "PROXY",
+            false,
+            None,
+            None,
+            false,
+            Some(&verified),
+        )
+        .expect("mihomo rules with verified paths");
+        assert!(!mh.contains("mirror.example.invalid"));
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&mh).expect("valid mihomo YAML");
+        for (provider, key) in [
+            ("ads-domain", "clash-reject-txt"),
+            ("cn-domain", "clash-direct-txt"),
+            ("cn-ip", "clash-cncidr-txt"),
+        ] {
+            let entry = &parsed["rule-providers"][provider];
+            assert_eq!(entry["type"].as_str(), Some("file"));
+            assert_eq!(entry["format"].as_str(), Some("yaml"));
+            assert!(entry["url"].is_null());
+            assert!(entry["interval"].is_null());
+            assert_eq!(
+                entry["path"].as_str(),
+                Some(verified[key].to_string_lossy().as_ref())
+            );
+        }
     }
 }
