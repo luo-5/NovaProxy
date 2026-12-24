@@ -27,9 +27,12 @@ Use this checklist before tagging and publishing a formal release (e.g., `v0.1.2
 ## 3. Secrets & Signing Configuration
 
 - [ ] Android Release keystore secrets configured (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) and `ANDROID_EXPECTED_CERT_SHA256` matches the production certificate.
-- [ ] `MINISIGN_SECRET_KEY` (classic Minisign `0.12` Ed25519 `-W` format) configured in GitHub Secrets and matches embedded public key `RWQDL6pvZZUxLxuPVqO5zNg/0OdFs1hHN1Pyw2Pdq+2C0yzHnEYlI1Mr` (Key ID `2F3195656FAA2F03`).
-- [ ] **[Manual / Owner]** When desktop code signing is ready: configure `WINDOWS_SIGN_CERT_BASE64` / `WINDOWS_SIGN_CERT_PASSWORD` and Apple Developer ID / notarization secrets (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`), then set repo variable `REQUIRE_DESKTOP_SIGNING=true` so unsigned desktop releases fail closed.
-- [ ] **[Manual / Owner]** After configuring signing secrets, verify a tagged build produces signed Windows binaries (`signtool verify /pa`) and notarized macOS `.app`/`.dmg` (`spctl -a -t exec -vv`).
+- [ ] `MINISIGN_SECRET_KEY` (classic Minisign `0.12` Ed25519 `-W` format) configured in GitHub Secrets and matches embedded public key `RWQDL6pvZZUxLxuPVqO5zNg/0OdFs1hHN1Pyw2Pdq+2C0yzHnEYlI1Mr` (Key ID `2F3195656FAA2F03`). Release workflow also pins the official `minisign-0.12-linux.tar.gz` SHA-256 (`9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73`) before extracting or reading `MINISIGN_SECRET_KEY`.
+- [ ] **[Manual / Owner — Pending Owner Configuration]** Required desktop signing secrets and repository variable `REQUIRE_DESKTOP_SIGNING=true` are **pending owner configuration** before publishing signed desktop builds (never fabricate signing results; both Windows Authenticode and macOS signing/notarization steps fail closed when `REQUIRE_DESKTOP_SIGNING=true` and secrets are missing):
+  - Windows Authenticode (RFC 3161 HTTPS timestamp `https://timestamp.digicert.com`): `WINDOWS_SIGN_CERT_BASE64`, `WINDOWS_SIGN_CERT_PASSWORD`
+  - macOS Developer ID & notarization: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`
+  - GitHub Actions repository variable: `REQUIRE_DESKTOP_SIGNING=true`
+- [ ] **[Manual / Owner]** After configuring signing secrets, verify a tagged release run produces signed Windows binaries (`signtool verify /pa`) and notarized macOS `.app`/`.dmg` (`spctl -a -t exec -vv`, `spctl -a -t open --context context:primary-signature -vv`, `xcrun stapler validate`).
 
 ## 4. Security & Behavioral Smoke Tests **[Manual / Owner]**
 
@@ -42,6 +45,13 @@ Use this checklist before tagging and publishing a formal release (e.g., `v0.1.2
 
 ## 5. Real-Device Platform Validation **[Manual / Owner]**
 
+- [ ] **macOS Keychain (follow-up WP-03)**: On a real macOS device, confirm master key storage/lookup uses Keychain via `security -i` stdin (no secret in process `argv`), legacy `master_key` migrates and is deleted, and unavailable/locked Keychain fails closed in release builds without creating a plaintext key file.
+- [ ] **Linux Secret Service (follow-up WP-03)**: On a real Linux desktop with `DBUS_SESSION_BUS_ADDRESS` and `secret-tool`, confirm master key storage/lookup succeeds via Secret Service, legacy `master_key` migrates and is deleted, and unavailable Secret Service fails closed in release builds without creating a plaintext key file.
+- [ ] **LAN inbound auth handshake**: Enable `allow_lan=true` with valid credentials from another LAN host; confirm unauthenticated HTTP/SOCKS requests are rejected (`407`/auth failure), authenticated requests succeed, and Clash API remains unreachable outside `127.0.0.1`.
+- [ ] **Windows `icacls` ACL check (follow-up WP-01 / WP-04)**: Inspect NovaProxy app data directory, SQLite database, and active runtime config via `icacls <path>`; confirm access is restricted to the current user (no broad `Users`/`Everyone` grants) and no plaintext pre-encrypt backup remains after migration.
+- [ ] **Windows `signtool verify /pa` (follow-up WP-08)**: Once owner configures Windows signing secrets and `REQUIRE_DESKTOP_SIGNING=true`, verify downloaded `novaproxy.exe` and NSIS installer with `signtool verify /pa /v <file>` (including RFC 3161 HTTPS timestamp via `https://timestamp.digicert.com`).
+- [ ] **macOS `spctl` / notary ticket (follow-up WP-08)**: Once owner configures Apple signing/notarization secrets and `REQUIRE_DESKTOP_SIGNING=true`, verify `spctl -a -t exec -vv NovaProxy.app`, `spctl -a -t open --context context:primary-signature -vv NovaProxy-*.dmg`, and `xcrun stapler validate NovaProxy.app NovaProxy-*.dmg`.
+- [ ] **Android `android:allowBackup="false"` APK manifest inspection (follow-up WP-10)**: Run `aapt2 dump xmltree <release.apk> --file AndroidManifest.xml` (or `apkanalyzer manifest print`) and confirm `android:allowBackup` is explicitly `false`.
 - [ ] **Windows (x64 / ARM64)**: Install NSIS package, enable System Proxy, relaunch elevated for TUN (`wintun.dll`), toggle Airplane/Wi-Fi (`NotifyIpInterfaceChange`), test in-app upgrade preserving `/D=<dir>`, and confirm exit restores proxy baseline.
 - [ ] **macOS (arm64 / x64)**: Open `.dmg`, verify `networksetup` System Proxy, test elevated full-app TUN (`utun`), verify `Info.plist` deep links, and confirm clean exit restores proxy.
 - [ ] **Linux (Ubuntu/Debian `.deb`, Fedora/EL10 `.rpm`, Rocky 9 `.AppImage`)**: Verify GNOME/KDE proxy sync, `pkexec setcap` passwordless `CAP_NET_ADMIN` TUN mode, XDG deep links, and clean shutdown.

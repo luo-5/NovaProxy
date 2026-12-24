@@ -78,7 +78,7 @@ jobs:
             $targets += $nsisExes
             foreach ($file in $targets) {
               Write-Host "Signing $file..."
-              & $signtool sign /f $pfxPath /p $env:WINDOWS_SIGN_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $file
+              & $signtool sign /f $pfxPath /p $env:WINDOWS_SIGN_CERT_PASSWORD /fd SHA256 /tr https://timestamp.digicert.com /td SHA256 $file
               if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $file" }
               & $signtool verify /pa /v $file
               if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for $file" }
