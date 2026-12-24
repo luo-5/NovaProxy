@@ -1,5 +1,24 @@
 import type { ProxyNode } from "../types/bindings";
 
+/**
+ * Resolves the node the UI should treat as selected.
+ * An unset or stale stored id falls back to the first listed node, matching auto-planned start.
+ */
+export function resolveActiveNode(
+  nodes: ProxyNode[],
+  activeNodeId: string | null | undefined
+): ProxyNode | null {
+  if (nodes.length === 0) return null;
+  const trimmed = activeNodeId?.trim() || "";
+  if (!trimmed) return nodes[0] ?? null;
+  return (
+    nodes.find((n) => n.id === trimmed) ??
+    nodes.find((n) => n.name.trim() === trimmed) ??
+    nodes[0] ??
+    null
+  );
+}
+
 export interface VirtualGridWindow {
   startIndex: number;
   endIndex: number;

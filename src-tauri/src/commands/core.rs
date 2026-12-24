@@ -167,20 +167,65 @@ pub(super) fn clear_stale_active_node(state: &AppState, deleted_node_id: Option<
     }
 }
 
-/// Keeps SQLite `active_node_id` in sync with a smart fallback node when `active_node_id`
-/// was previously unset or stale (never blindly defaulting to `sort_order=0` domestic node
-/// when overseas subscription nodes exist).
-fn ensure_active_node_persisted_when_unset(state: &AppState) {
+fn stored_active_node_is_valid(nodes: &[ProxyNode], stored: Option<&str>) -> bool {
+    stored
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .is_some_and(|id| nodes.iter().any(|n| n.id == id || n.name.trim() == id))
+}
+
+/// Chooses the `active_node_id` to persist after an auto-planned start.
+/// A still-valid stored selection is kept. Otherwise the node the core actually
+/// started with is stored so the UI cannot drift onto a different fallback.
+pub(super) fn resolve_persisted_active_node_id(
+    nodes: &[ProxyNode],
+    stored: Option<&str>,
+    runtime_active_node_id: Option<&str>,
+) -> Option<String> {
+    if stored_active_node_is_valid(nodes, stored) {
+        return stored.map(|id| id.trim().to_string());
+    }
+    if let Some(runtime_id) = runtime_active_node_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        if let Some(node) = nodes.iter().find(|n| n.id == runtime_id) {
+            return Some(node.id.clone());
+        }
+    }
+    pick_fallback_node(nodes, None, None).map(|n| n.id.clone())
+}
+
+/// Clears a stored `active_node_id` that matches neither a node id nor a node name.
+/// Name matches stay selected, unlike `clear_stale_active_node(None)` which only looks up by id.
+fn clear_unresolvable_active_node(state: &AppState) {
     if let (Ok(mut settings), Ok(nodes)) = (state.db.get_app_settings(), state.db.list_nodes()) {
-        let valid_active = settings
+        let has_stored = settings
             .active_node_id
             .as_deref()
-            .is_some_and(|id| nodes.iter().any(|n| n.id == id));
-        if !valid_active {
-            if let Some(chosen) = pick_fallback_node(&nodes, None, None) {
-                settings.active_node_id = Some(chosen.id.clone());
-                let _ = state.db.save_app_settings(&settings);
-            }
+            .map(str::trim)
+            .is_some_and(|id| !id.is_empty());
+        if has_stored && !stored_active_node_is_valid(&nodes, settings.active_node_id.as_deref()) {
+            settings.active_node_id = None;
+            let _ = state.db.save_app_settings(&settings);
+        }
+    }
+}
+
+/// Keeps SQLite `active_node_id` aligned with the node that actually started when the
+/// stored selection was unset or stale.
+fn persist_started_active_node(state: &AppState, runtime_active_node_id: Option<&str>) {
+    if let (Ok(mut settings), Ok(nodes)) = (state.db.get_app_settings(), state.db.list_nodes()) {
+        if stored_active_node_is_valid(&nodes, settings.active_node_id.as_deref()) {
+            return;
+        }
+        if let Some(chosen) = resolve_persisted_active_node_id(
+            &nodes,
+            settings.active_node_id.as_deref(),
+            runtime_active_node_id,
+        ) {
+            settings.active_node_id = Some(chosen);
+            let _ = state.db.save_app_settings(&settings);
         }
     }
 }
@@ -451,6 +496,9 @@ pub async fn core_start(
     let mut req = request.unwrap_or_default();
     let auto_planned = req.config_json.is_none();
     if auto_planned {
+        // A stored id that no longer exists would fail closed in plan_start. Clear it so
+        // connect can fall back the same way an unset selection does.
+        clear_unresolvable_active_node(&state);
         req = plan_core_request_with_auto_download(
             &state,
             req.core_type,
@@ -470,7 +518,7 @@ pub async fn core_start(
         }
     };
     if auto_planned {
-        ensure_active_node_persisted_when_unset(&state);
+        persist_started_active_node(&state, status.runtime_active_node_id.as_deref());
     }
     sync_sysproxy_after_start(&state, &status);
     if let Err(err) = sync_android_vpn_after_start(&app, &state, &status) {
@@ -510,6 +558,7 @@ pub async fn core_restart(
     let mut req = request.unwrap_or_default();
     let auto_planned = req.config_json.is_none();
     if auto_planned {
+        clear_unresolvable_active_node(&state);
         req = plan_core_request_with_auto_download(
             &state,
             req.core_type,
@@ -532,7 +581,7 @@ pub async fn core_restart(
         }
     };
     if auto_planned {
-        ensure_active_node_persisted_when_unset(&state);
+        persist_started_active_node(&state, status.runtime_active_node_id.as_deref());
     }
     sync_sysproxy_after_start(&state, &status);
     if let Err(err) = sync_android_vpn_after_start(&app, &state, &status) {

@@ -49,6 +49,7 @@ import {
   type ProxyNode,
 } from "../lib/ipc";
 import { formatBytes, formatLatency, getProtocolBadge } from "../lib/utils";
+import { resolveActiveNode } from "../lib/listHelpers";
 import { SpeedChart } from "../components/SpeedChart";
 import { QuickNodeSheet } from "../components/QuickNodeSheet";
 import { MobileSheet } from "../components/MobileSheet";
@@ -198,16 +199,7 @@ export const Dashboard: React.FC = () => {
               running && currentStatus?.is_failover_active && currentStatus.runtime_active_node_id
                 ? currentStatus.runtime_active_node_id
                 : loadedSettings?.active_node_id;
-            const trimmedActive = activeId?.trim() || "";
-            if (trimmedActive) {
-              const found =
-                nodes.find((n) => n.id === trimmedActive) ??
-                nodes.find((n) => n.name.trim() === trimmedActive) ??
-                null;
-              setActiveNode(found);
-            } else {
-              setActiveNode(nodes[0]);
-            }
+            setActiveNode(resolveActiveNode(nodes, activeId));
           }
         }
       } catch {
@@ -356,6 +348,10 @@ export const Dashboard: React.FC = () => {
       if (running) {
         const snap = await getSysproxyStatus().catch(() => null);
         if (snap && !isAndroid) setSystemProxy(snap.enabled);
+        const latestSettings = await getAppSettings().catch(() => null);
+        if (latestSettings) {
+          setAppSettings(latestSettings);
+        }
       }
     } catch (err) {
       setErrorMsg(String(err));

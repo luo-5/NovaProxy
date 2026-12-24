@@ -84,6 +84,8 @@ export const App: React.FC = () => {
   const [dropToast, setDropToast] = useState<DropToastState | null>(null);
   const dropToastTimerRef = useRef<number | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
+  const tRef = useRef(t);
+  tRef.current = t;
 
   useEffect(() => {
     if (mainRef.current) {
@@ -294,11 +296,11 @@ export const App: React.FC = () => {
       showDropToast({
         kind: ev.is_failback ? "success" : "warn",
         message: ev.is_failback
-          ? t("dashboard.failbackToast", {
+          ? tRef.current("dashboard.failbackToast", {
               from: ev.previous_node_name,
               to: ev.new_node_name,
             })
-          : t("dashboard.failoverToast", {
+          : tRef.current("dashboard.failoverToast", {
               from: ev.previous_node_name,
               to: ev.new_node_name,
               preferred: ev.preferred_node_name,
@@ -315,7 +317,7 @@ export const App: React.FC = () => {
       if (disposed) return;
       showDropToast({
         kind: "warn",
-        message: t("dashboard.healthAlertToast", {
+        message: tRef.current("dashboard.healthAlertToast", {
           node: alert.node_name,
           count: alert.failure_count,
         }),
@@ -418,9 +420,6 @@ export const App: React.FC = () => {
       }
     };
   }, [handleImportFiles, handleImportPaths]);
-
-  const tRef = useRef(t);
-  tRef.current = t;
 
   const enqueuePendingDeepLink = useCallback((item: PendingDeepLink | null | undefined) => {
     if (!item || !item.ticket_id?.trim() || !item.url?.trim()) return;

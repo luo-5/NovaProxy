@@ -69,7 +69,7 @@ pub fn core_default_config(mixed_port: Option<u16>) -> String {
 
 #[cfg(test)]
 mod wave1_tests {
-    use super::core::{find_target_node, select_android_vpn_dns};
+    use super::core::{find_target_node, resolve_persisted_active_node_id, select_android_vpn_dns};
     use super::*;
     use crate::model::{AppSettings, DnsSettings, ProxyNode};
 
@@ -171,6 +171,48 @@ mod wave1_tests {
         assert_eq!(
             find_target_node(&nodes, &empty_settings, None).map(|n| n.id.as_str()),
             Some("id-jp")
+        );
+    }
+
+    #[test]
+    fn test_persist_started_node_keeps_runtime_selection() {
+        let make_node = |id: &str, name: &str, latency: Option<i64>| ProxyNode {
+            id: id.to_string(),
+            name: name.to_string(),
+            server: "198.51.100.1".to_string(),
+            port: 443,
+            protocol: crate::model::ProtocolType::Trojan,
+            tls: None,
+            transport: None,
+            settings: crate::model::ProtocolConfig::Trojan(crate::model::TrojanConfig {
+                password: "pw".to_string(),
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+        let nodes = vec![
+            make_node("id-first", "First", None),
+            make_node("id-fast", "Fast", Some(20_i64)),
+        ];
+
+        assert_eq!(
+            resolve_persisted_active_node_id(&nodes, Some("id-fast"), Some("id-first")).as_deref(),
+            Some("id-fast")
+        );
+        assert_eq!(
+            resolve_persisted_active_node_id(&nodes, None, Some("id-first")).as_deref(),
+            Some("id-first")
+        );
+        assert_eq!(
+            resolve_persisted_active_node_id(&nodes, Some("missing-id"), Some("id-first"))
+                .as_deref(),
+            Some("id-first")
         );
     }
 }

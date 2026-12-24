@@ -30,6 +30,7 @@ import { readClipboardText } from "../lib/clipboard";
 import { importSmartPayload } from "../lib/importPayload";
 import { useAppStore } from "../stores/appStore";
 import { formatBytes, formatRelativeTime } from "../lib/utils";
+import { resolveActiveNode } from "../lib/listHelpers";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet } from "../components/MobileSheet";
 import { LazyModalBoundary } from "../components/LazyModalBoundary";
@@ -111,13 +112,7 @@ export const Subscriptions: React.FC = () => {
       ]);
       if (freshSettings) setAppSettings(freshSettings);
       if (allNodes) {
-        const targetId = freshSettings?.active_node_id?.trim() || "";
-        const matched = targetId
-          ? allNodes.find((n) => n.id === targetId) ??
-            allNodes.find((n) => n.name.trim() === targetId) ??
-            null
-          : allNodes[0] ?? null;
-        setActiveNode(matched);
+        setActiveNode(resolveActiveNode(allNodes, freshSettings?.active_node_id));
       }
     } catch {
       // ignore transient store sync failure
