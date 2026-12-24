@@ -438,7 +438,8 @@ export const App: React.FC = () => {
   const deepLinkConfirmController = useMemo(
     () =>
       createDeepLinkConfirmController({
-        confirmSubscription: (ticketId) => confirmDeepLinkSubscription(ticketId),
+        confirmSubscription: (ticketId, allowInsecureHttp) =>
+          confirmDeepLinkSubscription(ticketId, allowInsecureHttp),
         cancelSubscription: (ticketId) => cancelDeepLinkSubscription(ticketId),
         refresh: (subscriptionId) => {
           refreshSubscription(subscriptionId)

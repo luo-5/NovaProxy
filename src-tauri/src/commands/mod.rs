@@ -178,8 +178,8 @@ mod wave1_tests {
 #[cfg(test)]
 mod wave2_tests {
     use super::subscription::{
-        confirm_deep_link_ticket, normalize_subscription_for_save, preview_deep_link_subscription,
-        save_confirmed_deep_link_subscription, DeepLinkTicketStore,
+        confirm_deep_link_ticket_with_http, normalize_subscription_for_save,
+        preview_deep_link_subscription, save_confirmed_deep_link_subscription, DeepLinkTicketStore,
     };
     use crate::model::Subscription;
     use crate::storage::Database;
@@ -340,7 +340,7 @@ mod wave2_tests {
 
         // Unknown / missing tickets fail cleanly and leave subscriptions untouched
         for bad_id in ["", "   ", "dlt-unknown"] {
-            assert!(confirm_deep_link_ticket(&db, &tickets, bad_id).is_err());
+            assert!(confirm_deep_link_ticket_with_http(&db, &tickets, bad_id, false).is_err());
         }
         assert!(db.list_subscriptions().unwrap().is_empty());
 
@@ -352,14 +352,18 @@ mod wave2_tests {
         )
         .expect("preview")
         .expect("pending");
-        let saved = confirm_deep_link_ticket(&db, &tickets, &https_pending.ticket_id)
-            .expect("first confirm should succeed");
+        let saved =
+            confirm_deep_link_ticket_with_http(&db, &tickets, &https_pending.ticket_id, false)
+                .expect("first confirm should succeed");
         assert_eq!(saved.name, "OnceSub");
         assert!(!saved.allow_insecure_http);
         assert_eq!(db.list_subscriptions().unwrap().len(), 1);
 
         // Reusing the same ticket must fail
-        assert!(confirm_deep_link_ticket(&db, &tickets, &https_pending.ticket_id).is_err());
+        assert!(
+            confirm_deep_link_ticket_with_http(&db, &tickets, &https_pending.ticket_id, false)
+                .is_err()
+        );
         assert_eq!(db.list_subscriptions().unwrap().len(), 1);
 
         // Expired ticket fails and leaves subscriptions unchanged
@@ -370,7 +374,7 @@ mod wave2_tests {
             Duration::ZERO,
         );
         std::thread::sleep(Duration::from_millis(5));
-        assert!(confirm_deep_link_ticket(&db, &tickets, &expired_id).is_err());
+        assert!(confirm_deep_link_ticket_with_http(&db, &tickets, &expired_id, false).is_err());
         assert_eq!(db.list_subscriptions().unwrap().len(), 1);
 
         // Cancel drops ticket so later confirm fails
@@ -383,7 +387,13 @@ mod wave2_tests {
         .expect("cancel pending");
         assert!(tickets.discard(&cancel_pending.ticket_id));
         assert!(!tickets.discard(&cancel_pending.ticket_id));
-        assert!(confirm_deep_link_ticket(&db, &tickets, &cancel_pending.ticket_id).is_err());
+        assert!(confirm_deep_link_ticket_with_http(
+            &db,
+            &tickets,
+            &cancel_pending.ticket_id,
+            false
+        )
+        .is_err());
         assert_eq!(db.list_subscriptions().unwrap().len(), 1);
 
         // Valid public HTTP ticket preserves allow_http=true from preview
@@ -394,12 +404,17 @@ mod wave2_tests {
         )
         .expect("http preview")
         .expect("http pending");
-        let saved_http = confirm_deep_link_ticket(&db, &tickets, &http_pending.ticket_id)
-            .expect("http ticket confirm should succeed");
+        assert!(
+            confirm_deep_link_ticket_with_http(&db, &tickets, &http_pending.ticket_id, false)
+                .is_err()
+        );
+        let saved_http =
+            confirm_deep_link_ticket_with_http(&db, &tickets, &http_pending.ticket_id, true)
+                .expect("http ticket confirm should succeed");
         assert!(saved_http.allow_insecure_http);
         assert_eq!(db.list_subscriptions().unwrap().len(), 2);
 
-        // Private HTTP ticket is still rejected by SSRF checks and consumed atomically
+        // Private HTTP ticket is rejected by SSRF checks without burning the ticket
         let ssrf_pending = preview_deep_link_subscription(
             &db,
             &tickets,
@@ -407,10 +422,15 @@ mod wave2_tests {
         )
         .expect("ssrf preview")
         .expect("ssrf pending");
-        assert!(confirm_deep_link_ticket(&db, &tickets, &ssrf_pending.ticket_id).is_err());
-        let replay_err = confirm_deep_link_ticket(&db, &tickets, &ssrf_pending.ticket_id)
-            .expect_err("ssrf ticket must be consumed on first attempt");
-        assert!(replay_err.contains("expired, or already used"));
+        assert!(
+            confirm_deep_link_ticket_with_http(&db, &tickets, &ssrf_pending.ticket_id, true)
+                .is_err()
+        );
+        assert!(
+            confirm_deep_link_ticket_with_http(&db, &tickets, &ssrf_pending.ticket_id, true)
+                .is_err()
+        );
+        assert!(tickets.discard(&ssrf_pending.ticket_id));
         assert_eq!(db.list_subscriptions().unwrap().len(), 2);
     }
 }
