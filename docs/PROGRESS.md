@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P31 已完成（**`v0.1.26` 发布就绪**，含 `v0.1.25` 后续审计修复 WP-01 ~ WP-11，Windows 本机全量 Rust / 前端门禁全绿）
+- **当前阶段**：P0 ~ P32 已完成（**`v0.1.27` 发布就绪**，含 `v0.1.26` 复审残留修复、节点选择对齐与 v10 墨稿皮肤）
 - **当前执行模型**：Antigravity (`gemini-helium-xhigh`) + 香橙派 3B 协同
-- **下一动作**：`v0.1.26` 已发布；继续处理复审残留项（自定义规则集客户端校验、规则集下载 SSRF 防护、遗留主密钥清理等）。桌面 Authenticode / 公证仍待项目所有者提供证书后配置
-- **已发布版本**：`v0.1.26`（当前发布，前序 `v0.1.25` @ `6662b48`）
+- **下一动作**：推送 `master` 与 `v0.1.27` 标签触发全平台 GitHub CI 与 Release 打包；桌面端代码签名 Secrets 与真机验收项待项目所有者配置与签收
+- **已发布版本**：`v0.1.27`（当前发布，前序 `v0.1.26` @ `1e4f31a`）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md) | 内核源码要约：[CORE_SOURCE_OFFER.md](./CORE_SOURCE_OFFER.md) | 发布检查清单：[RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md)
 
 ---
@@ -305,3 +305,8 @@
   - [x] **WP-09**（`81ba37a`）：对齐 `USER_MANUAL.md`、`PROGRESS.md`、`PLAN.md` 与当前实现（核查 `README.md` 无矛盾） — 已完成。
   - [x] **WP-10**（`f07c6f0`）：对齐订阅 UA、私网订阅环境变量限定测试、TLS `insecure` 警告与 Android `android:allowBackup="false"` — Windows `cargo` 与前端门禁已通过；**正式 APK 清单待拆包检查**。
   - [x] **WP-11**（`7cbb8dc`）：核对 WP-01 ~ WP-06 单元测试、CI 新增非默认桌面架构 `cargo check`（`rust-macos-intel-check`: `x86_64-apple-darwin`）；本机前端门禁（`pnpm lint` / `tsc --noEmit` / `vitest` 15 文件 67 用例 / `vite build`）与 Rust 门禁（`cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test -- --test-threads=4` 248 passed, 0 failed, 1 ignored）全部通过 — **待推送后 GitHub CI 实跑**。
+
+### 阶段 P32：`v0.1.26` 复审残留、节点选择对齐与 v10 墨稿皮肤（随 `v0.1.27` 发布）- 【已完成】
+- 合并 PR #3：自定义 GeoSite/GeoIP 规则集由客户端下载并按 SHA-256 sidecar 校验；规则集下载复用订阅路径的私网 / DNS 防护；遗留不匹配 `master.key` 在密钥库已有主密钥时删除；运行时配置预览改为只读缓存；HTTP 深链确认由后端强制执行。
+- 合并 PR #5：自动规划启动后把实际节点写回 `active_node_id`；无法解析的陈旧选择按未设置回退；Dashboard / Proxies / Subscriptions 同步该回退；连接中修改首选内核或端口回退时提示需要重启；日志页有效运行时配置优先读取正在运行内核的落盘文件。
+- 合并 PR #4：新增 `v10-clean`（v10 墨稿）皮肤，其他既有皮肤保持可用。
