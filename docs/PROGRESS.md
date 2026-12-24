@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P30 已完成（**`v0.1.25` 已发布**，`6662b48`）；当前分支 `fix/v0125-followup` 已完成 P31（`v0.1.25` 后续审计修复 WP-01 ~ WP-11）并通过 Windows 本机全部 Rust / 前端门禁
+- **当前阶段**：P0 ~ P31 已完成（**`v0.1.26` 发布就绪**，含 `v0.1.25` 后续审计修复 WP-01 ~ WP-11，Windows 本机全量 Rust / 前端门禁全绿）
 - **当前执行模型**：Antigravity (`gemini-helium-xhigh`) + 香橙派 3B 协同
-- **下一动作**：待项目所有者决定是否推送 `fix/v0125-followup` / 开 PR 并跑通全平台 GitHub CI；桌面端代码签名与真机验收项待项目所有者配置 Secrets 与实机签收
-- **已发布版本**：`v0.1.25`（已发布，base `6662b48`）
+- **下一动作**：推送 `master` 与 `v0.1.26` 标签触发全平台 GitHub CI 与 Release 打包；桌面端代码签名 Secrets 与真机验收项待项目所有者配置与签收
+- **已发布版本**：`v0.1.26`（当前发布，前序 `v0.1.25` @ `6662b48`）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md) | 内核源码要约：[CORE_SOURCE_OFFER.md](./CORE_SOURCE_OFFER.md) | 发布检查清单：[RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md)
 
 ---
@@ -292,7 +292,7 @@
 - **Wave 4**：补齐设置页桌面/移动局域网认证 UI、告警横幅与双向 i18n（WP-03 UI）；校正 NaiveProxy / Tailscale / Tor 能力表与文档口径并增加校验单测（WP-07）；补齐 `CoreStatusInfo.supports_clash_api` 及 Dashboard / Connections / Proxies 的独立 Xray 提示（WP-11）；清理未使用的 `lucide-react` 并同步手册、规划、许可证与 README（WP-13）；补齐 `deepLinkConfirm.test.ts` / `lanAuth.test.ts`、`windows-latest` ARM64 `cargo check` CI 任务与 `RELEASE_CHECKLIST.md`（WP-14）；新增 `CORE_SOURCE_OFFER.md` 并随 Release 产物发布及哈希签名（WP-15）；正式记录桌面 TUN 整应用提权架构限制（WP-16）。
 - **正式已知架构限制（WP-16）**：Windows 与 macOS 暂未内置独立最小权限 TUN Helper 服务，启用 TUN 模式会以管理员/root 权限重启完整主程序；如需普通用户运行，请使用系统代理模式。
 
-### 阶段 P31：`v0.1.25` 后续安全加固（分支 `fix/v0125-followup`，WP-01 ~ WP-11）- 【本地门禁全绿，待推送 CI 与所有者签收】
+### 阶段 P31：`v0.1.25` 后续安全加固（随 `v0.1.26` 发布，WP-01 ~ WP-11）- 【已完成】
 - `v0.1.25` 正式版（`6662b48`）已发布；以下为针对发布后复审意见的独立工作包状态（与 P30 历史编号相互独立）：
   - [x] **WP-01**（`029e6c0`）：迁移完成后删除明文预加密备份 — Windows `cargo` 门禁已通过。
   - [x] **WP-02**（`3cd0052`）：加密设置表 `allow_lan_password` 与 `clash_api_secret` — Windows `cargo` 门禁已通过。
