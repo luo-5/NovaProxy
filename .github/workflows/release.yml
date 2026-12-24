@@ -318,7 +318,8 @@ jobs:
               exit 1
             fi
           else
-            echo "::warning::ANDROID_EXPECTED_CERT_SHA256 secret is not configured; certificate pinning check is inactive"
+            echo "::error::ANDROID_EXPECTED_CERT_SHA256 secret is required for signed Android release verification (fail-closed)"
+            exit 1
           fi
           FIRST_CERT_SHA256=""
 
@@ -462,7 +463,7 @@ jobs:
               echo "::error::Signing certificate mismatch across APKs (${out_name}: ${cert_sha} != ${FIRST_CERT_SHA256})"
               exit 1
             fi
-            if [ -n "$EXPECTED_CERT_SHA256" ] && [ "$cert_sha" != "$EXPECTED_CERT_SHA256" ]; then
+            if [ "$cert_sha" != "$EXPECTED_CERT_SHA256" ]; then
               echo "::error::Signing certificate ${cert_sha} does not match expected ANDROID_EXPECTED_CERT_SHA256"
               exit 1
             fi

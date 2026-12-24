@@ -450,10 +450,29 @@ fn compile_xray_outbound(
                 tls_settings["alpn"] = json!(["h3"]);
             }
 
-            let mut hy_settings = json!({
+            let hy_settings = json!({
                 "version": 2,
                 "auth": hy2.password
             });
+
+            let mut stream = json!({
+                "network": "hysteria",
+                "security": "tls",
+                "tlsSettings": tls_settings,
+                "hysteriaSettings": hy_settings
+            });
+            // Emit Xray 26.x `finalmask` for Hysteria2 Salamander obfuscation, udphop port hopping,
+            // and brutal bandwidth limits.
+            let mut finalmask_obj = Map::new();
+            let mut udp_masks: Vec<Value> = Vec::new();
+            if let (Some(ot), Some(op)) = (&hy2.obfs_type, &hy2.obfs_password) {
+                if ot.eq_ignore_ascii_case("salamander") && !op.is_empty() {
+                    udp_masks.push(json!({
+                        "type": "salamander",
+                        "settings": { "password": op }
+                    }));
+                }
+            }
             if let Some(ports_raw) = &hy2.ports {
                 let normalized = ports_raw
                     .split(',')
@@ -463,34 +482,24 @@ fn compile_xray_outbound(
                     .collect::<Vec<_>>()
                     .join(",");
                 if !normalized.is_empty() {
-                    let mut hop = json!({ "port": normalized });
+                    let mut hop_settings = json!({
+                        "mode": "intervalremote",
+                        "remotePorts": normalized,
+                    });
                     if let Some(interval) = hy2.hop_interval {
                         if interval > 0 {
-                            hop["interval"] = json!(interval);
+                            // Xray v26.11.9 UDPHop.Build() rejects non-zero interval < 5s
+                            hop_settings["interval"] = json!(interval.max(5));
                         }
                     }
-                    hy_settings["udphop"] = hop;
+                    udp_masks.push(json!({
+                        "type": "udphop",
+                        "settings": hop_settings,
+                    }));
                 }
             }
-
-            let mut stream = json!({
-                "network": "hysteria",
-                "security": "tls",
-                "tlsSettings": tls_settings,
-                "hysteriaSettings": hy_settings
-            });
-            // Emit Xray 26.x `finalmask` for Hysteria2 Salamander obfuscation and brutal bandwidth limits
-            let mut finalmask_obj = Map::new();
-            if let (Some(ot), Some(op)) = (&hy2.obfs_type, &hy2.obfs_password) {
-                if ot.eq_ignore_ascii_case("salamander") && !op.is_empty() {
-                    finalmask_obj.insert(
-                        "udp".to_string(),
-                        json!([{
-                            "type": "salamander",
-                            "settings": { "password": op }
-                        }]),
-                    );
-                }
+            if !udp_masks.is_empty() {
+                finalmask_obj.insert("udp".to_string(), Value::Array(udp_masks));
             }
             if hy2.up_mbps.is_some() || hy2.down_mbps.is_some() {
                 let mut qp = Map::new();
@@ -1035,6 +1044,84 @@ mod tests {
             vless_ob["streamSettings"]["realitySettings"]["fingerprint"],
             json!("chrome"),
             "blank REALITY fingerprint must fall back to chrome"
+        );
+    }
+
+    #[test]
+    fn test_xray_hysteria2_udphop_emitted_under_finalmask_udp() {
+        let hy2_node = ProxyNode {
+            id: "node-hy2-hop".to_string(),
+            name: "Hy2Hop".to_string(),
+            server: "example.invalid".to_string(),
+            port: 443,
+            protocol: crate::model::ProtocolType::Hysteria2,
+            tls: Some(TlsConfig {
+                enabled: true,
+                server_name: Some("example.invalid".to_string()),
+                insecure: false,
+                alpn: vec!["h3".to_string()],
+                fingerprint: None,
+                reality: None,
+                ech_config: None,
+                fragment: None,
+            }),
+            transport: None,
+            settings: ProtocolConfig::Hysteria2(crate::model::Hysteria2Config {
+                password: "pw".to_string(),
+                up_mbps: Some(50),
+                down_mbps: Some(100),
+                obfs_type: Some("salamander".to_string()),
+                obfs_password: Some("obfs-pw".to_string()),
+                ports: Some("20000:20099, 30000-30050".to_string()),
+                hop_interval: Some(3),
+                disable_mtu_discovery: None,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+
+        let cfg_str = generate_xray_config(
+            &[hy2_node],
+            &AppSettings::default(),
+            &RoutingSettings::default(),
+            Some("node-hy2-hop"),
+        )
+        .unwrap();
+        let cfg: Value = serde_json::from_str(&cfg_str).unwrap();
+        let ob = cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["protocol"] == "hysteria")
+            .expect("hysteria outbound");
+        assert!(
+            ob["streamSettings"]["hysteriaSettings"]
+                .get("udphop")
+                .is_none(),
+            "legacy hysteriaSettings.udphop must not be emitted for Xray 26.x"
+        );
+        let udp_masks = ob["streamSettings"]["finalmask"]["udp"]
+            .as_array()
+            .expect("finalmask.udp array");
+        assert_eq!(udp_masks.len(), 2);
+        assert_eq!(udp_masks[0]["type"], json!("salamander"));
+        assert_eq!(udp_masks[0]["settings"]["password"], json!("obfs-pw"));
+        assert_eq!(udp_masks[1]["type"], json!("udphop"));
+        assert_eq!(udp_masks[1]["settings"]["mode"], json!("intervalremote"));
+        assert_eq!(
+            udp_masks[1]["settings"]["remotePorts"],
+            json!("20000-20099,30000-30050")
+        );
+        assert_eq!(
+            udp_masks[1]["settings"]["interval"],
+            json!(5),
+            "non-zero hop interval must be clamped to >= 5s for Xray v26.11.9"
         );
     }
 }

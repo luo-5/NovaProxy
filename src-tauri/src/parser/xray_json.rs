@@ -441,16 +441,38 @@ fn parse_xray_inner(
             let mut obfs_password = None;
             let mut up_mbps = parse_mbps(j_string(hy, "up"));
             let mut down_mbps = parse_mbps(j_string(hy, "down"));
+            let mut ports: Option<String> = None;
+            let mut hop_interval: Option<u32> = None;
             if let Some(fm) = finalmask {
                 if let Some(udp_list) = fm.get("udp").and_then(Value::as_array) {
                     for item in udp_list {
                         if let Some(m) = item.as_object() {
-                            if j_string(m, "type")
+                            let mask_type = j_string(m, "type");
+                            if mask_type
+                                .as_deref()
                                 .is_some_and(|t| t.eq_ignore_ascii_case("salamander"))
                             {
                                 obfs_type = Some("salamander".to_string());
                                 obfs_password =
                                     obj_at(m, "settings").and_then(|s| j_string(s, "password"));
+                            } else if mask_type
+                                .as_deref()
+                                .is_some_and(|t| t.eq_ignore_ascii_case("udphop"))
+                            {
+                                if let Some(s) = obj_at(m, "settings") {
+                                    if ports.is_none() {
+                                        ports = j_string(s, "remotePorts")
+                                            .or_else(|| j_string(s, "ports"))
+                                            .or_else(|| j_string(s, "port"));
+                                    }
+                                    if hop_interval.is_none() {
+                                        hop_interval = j_string(s, "interval").and_then(|raw| {
+                                            raw.split('-')
+                                                .next()
+                                                .and_then(|n| n.trim().parse::<u32>().ok())
+                                        });
+                                    }
+                                }
                             }
                         }
                     }
@@ -464,17 +486,18 @@ fn parse_xray_inner(
                     }
                 }
             }
-            let (ports, hop_interval) = match obj_at(hy, "udphop") {
-                Some(hop) => (
-                    j_string(hop, "port"),
-                    j_string(hop, "interval").and_then(|s| {
+            if ports.is_none() && hop_interval.is_none() {
+                if let Some(hop) = obj_at(hy, "udphop") {
+                    ports = j_string(hop, "remotePorts")
+                        .or_else(|| j_string(hop, "ports"))
+                        .or_else(|| j_string(hop, "port"));
+                    hop_interval = j_string(hop, "interval").and_then(|s| {
                         s.split('-')
                             .next()
                             .and_then(|n| n.trim().parse::<u32>().ok())
-                    }),
-                ),
-                None => (None, None),
-            };
+                    });
+                }
+            }
             (
                 server,
                 port,
@@ -598,6 +621,42 @@ mod tests {
                 );
             }
             other => panic!("expected http outbound, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_xray_json_parses_finalmask_salamander_and_udphop() {
+        let json = r#"{
+          "outbounds": [{
+            "tag": "hy2-fm",
+            "protocol": "hysteria",
+            "settings": { "version": 2, "address": "203.0.113.5", "port": 443 },
+            "streamSettings": {
+              "network": "hysteria",
+              "security": "tls",
+              "hysteriaSettings": { "version": 2, "auth": "secret-auth" },
+              "finalmask": {
+                "udp": [
+                  { "type": "salamander", "settings": { "password": "sal-pw" } },
+                  { "type": "udphop", "settings": { "mode": "intervalremote", "interval": "20-40", "remotePorts": "20000-20099" } }
+                ]
+              }
+            }
+          }]
+        }"#;
+        let root: Value = serde_json::from_str(json).expect("valid json");
+        let (nodes, warnings) =
+            parse_xray_config(root.as_object().unwrap()).expect("parse xray hy2 finalmask");
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(nodes.len(), 1);
+        match &nodes[0].settings {
+            ProtocolConfig::Hysteria2(h2) => {
+                assert_eq!(h2.obfs_type.as_deref(), Some("salamander"));
+                assert_eq!(h2.obfs_password.as_deref(), Some("sal-pw"));
+                assert_eq!(h2.ports.as_deref(), Some("20000-20099"));
+                assert_eq!(h2.hop_interval, Some(20));
+            }
+            other => panic!("expected hysteria2, got {other:?}"),
         }
     }
 }
