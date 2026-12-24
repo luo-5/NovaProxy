@@ -33,7 +33,10 @@ pub async fn set_sysproxy(
         // without owning the active snapshot, NEVER clear an unrelated third-party/corporate proxy.
         let snap = if enabled {
             if is_running {
-                let active_port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
+                let active_port = status
+                    .local_sysproxy_port
+                    .or(status.actual_mixed_port)
+                    .unwrap_or(settings.mixed_port);
                 let srv = format!("127.0.0.1:{}", active_port);
                 state
                     .sysproxy_manager
@@ -56,7 +59,13 @@ pub async fn set_sysproxy(
                 && cur.server.as_deref().is_some_and(|srv| {
                     let s = srv.trim().to_ascii_lowercase();
                     let expected_port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
-                    s == format!("127.0.0.1:{expected_port}")
+                    let local_sp_match = status.local_sysproxy_port.is_some_and(|lp| {
+                        s == format!("127.0.0.1:{lp}")
+                            || s == format!("localhost:{lp}")
+                            || s == format!("[::1]:{lp}")
+                    });
+                    local_sp_match
+                        || s == format!("127.0.0.1:{expected_port}")
                         || s == format!("localhost:{expected_port}")
                         || s == format!("[::1]:{expected_port}")
                         || s == format!("127.0.0.1:{}", settings.mixed_port)

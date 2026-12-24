@@ -90,8 +90,23 @@ pub fn generate_mihomo_config_with_resolved_ips(
     let dns = &effective_dns;
 
     // 1. Basic configuration header
+    crate::model::settings::validate_allow_lan_settings(settings)
+        .map_err(|msg| MihomoGeneratorError::InvalidNodeConfig("inbounds".to_string(), msg))?;
     out.push_str(&format!("mixed-port: {}\n", settings.mixed_port));
     out.push_str(&format!("allow-lan: {}\n", settings.allow_lan));
+    if settings.allow_lan {
+        let user_pass = format!(
+            "{}:{}",
+            settings.allow_lan_username.trim(),
+            settings.allow_lan_password
+        );
+        out.push_str("bind-address: \"*\"\n");
+        out.push_str("authentication:\n");
+        out.push_str(&format!("  - \"{}\"\n", escape_yaml(&user_pass)));
+        out.push_str("skip-auth-prefixes:\n");
+        out.push_str("  - \"127.0.0.1/8\"\n");
+        out.push_str("  - \"::1/128\"\n");
+    }
     out.push_str(&format!(
         "mode: {}\n",
         match routing.mode {
@@ -126,9 +141,24 @@ pub fn generate_mihomo_config_with_resolved_ips(
     out.push_str("  store-selected: false\n");
     out.push_str("  store-fake-ip: true\n");
     out.push_str("geox-url:\n");
-    out.push_str("  geoip: \"https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat\"\n");
-    out.push_str("  geosite: \"https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat\"\n");
-    out.push_str("  mmdb: \"https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb\"\n");
+    out.push_str(&format!(
+        "  geoip: \"{}\"\n",
+        crate::core::rulesets::pinned_url("mihomo-geoip-dat").unwrap_or(
+            "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@c901718ee805682b71574efb09e8114cfe955801/geoip.dat"
+        )
+    ));
+    out.push_str(&format!(
+        "  geosite: \"{}\"\n",
+        crate::core::rulesets::pinned_url("mihomo-geosite-dat").unwrap_or(
+            "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@c901718ee805682b71574efb09e8114cfe955801/geosite.dat"
+        )
+    ));
+    out.push_str(&format!(
+        "  mmdb: \"{}\"\n",
+        crate::core::rulesets::pinned_url("mihomo-country-mmdb").unwrap_or(
+            "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@c901718ee805682b71574efb09e8114cfe955801/country.mmdb"
+        )
+    ));
 
     if settings.tun_mode {
         out.push_str("tun:\n");
@@ -1649,6 +1679,45 @@ mod tests {
             .expect("AUTO proxy group section");
         assert!(auto_section.contains("US-Node-01"));
         assert!(!auto_section.contains("GZ-CN-01"));
+    }
+
+    #[test]
+    fn test_mihomo_allow_lan_mandatory_auth_and_loopback_controller() {
+        let dns = DnsSettings::default();
+        let routing = RoutingSettings::default();
+
+        let off_cfg =
+            generate_mihomo_config(&[], &[], &AppSettings::default(), &dns, &routing, None)
+                .unwrap();
+        assert!(off_cfg.contains("allow-lan: false\n"));
+        assert!(!off_cfg.contains("authentication:\n"));
+        assert!(off_cfg.contains("external-controller: 127.0.0.1:"));
+
+        let missing_creds = AppSettings {
+            allow_lan: true,
+            ..Default::default()
+        };
+        assert!(generate_mihomo_config(&[], &[], &missing_creds, &dns, &routing, None).is_err());
+
+        let on_settings = AppSettings {
+            allow_lan: true,
+            allow_lan_username: "lanuser".to_string(),
+            allow_lan_password: "p\"w\\secret".to_string(),
+            ..Default::default()
+        };
+        let on_cfg = generate_mihomo_config(&[], &[], &on_settings, &dns, &routing, None).unwrap();
+        assert!(on_cfg.contains("allow-lan: true\n"));
+        assert!(on_cfg.contains("bind-address: \"*\"\n"));
+        assert!(on_cfg.contains("authentication:\n"));
+        assert!(on_cfg.contains("skip-auth-prefixes:\n  - \"127.0.0.1/8\"\n  - \"::1/128\"\n"));
+        assert!(on_cfg.contains("external-controller: 127.0.0.1:"));
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&on_cfg).expect("valid mihomo YAML");
+        assert_eq!(
+            parsed["authentication"][0].as_str(),
+            Some("lanuser:p\"w\\secret")
+        );
+        assert!(on_cfg.contains(crate::core::rulesets::META_RULES_RELEASE_COMMIT));
+        assert!(!on_cfg.contains("@release/"));
     }
 
     #[test]

@@ -1,9 +1,15 @@
-use super::asset::{is_newer_version_tag, select_app_release_asset_for, select_checksum_asset};
+use super::asset::{
+    is_newer_version_tag, select_app_release_asset_for, select_checksum_asset,
+    select_checksum_signature_asset,
+};
 use super::core_update::is_allowed_windows_core_exe;
 use super::download::{
     download_verified_installer_from_candidates, stream_download_to_part, DownloadCandidate,
 };
-use super::release::build_app_release_check_result;
+use super::release::{
+    build_app_release_check_result, fetch_release_asset_sha256_from_clients,
+    verify_signed_checksums_for_asset, UPDATER_MINISIGN_PUBLIC_KEY,
+};
 use super::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -921,4 +927,87 @@ async fn test_download_206_bad_range_restarts_clean_and_size_limit_aborts() {
 
     server.abort();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn test_minisign_fail_closed_public_key_and_missing_signature_rejection() {
+    // 1. Embedded classic Minisign 0.12 public key must parse cleanly
+    assert!(minisign_verify::PublicKey::from_base64(UPDATER_MINISIGN_PUBLIC_KEY).is_ok());
+
+    // 2. Signature selector picks SHA256SUMS.txt.minisig and checksum selector excludes .minisig
+    let mk = |name: &str, digest: Option<String>| GithubAsset {
+        name: name.to_string(),
+        browser_download_url: format!("https://example.invalid/{name}"),
+        size: Some(1024),
+        digest,
+    };
+    let assets_with_sig = vec![
+        mk(
+            "NovaProxy_0.1.24_x64-setup.exe",
+            Some(format!("sha256:{}", "a".repeat(64))),
+        ),
+        mk("SHA256SUMS.txt", None),
+        mk("SHA256SUMS.txt.minisig", None),
+    ];
+    assert_eq!(
+        select_checksum_asset(&assets_with_sig, "NovaProxy_0.1.24_x64-setup.exe")
+            .map(|a| a.name.as_str()),
+        Some("SHA256SUMS.txt")
+    );
+    assert_eq!(
+        select_checksum_signature_asset(&assets_with_sig).map(|a| a.name.as_str()),
+        Some("SHA256SUMS.txt.minisig")
+    );
+
+    // 3. Corrupt, empty, or mismatched signatures must be rejected before parsing hashes
+    let sums = format!(
+        "{}  NovaProxy_0.1.24_x64-setup.exe\n",
+        "a".repeat(64)
+    );
+    for bad_sig in [
+        "",
+        "not-a-minisig",
+        "untrusted comment: fake\nAAAA\ntrusted comment: fake\nBBBB\n",
+    ] {
+        assert!(verify_signed_checksums_for_asset(
+            sums.as_bytes(),
+            bad_sig,
+            UPDATER_MINISIGN_PUBLIC_KEY,
+            "NovaProxy_0.1.24_x64-setup.exe",
+        )
+        .is_err());
+    }
+    // Wrong public key format / value rejected
+    assert!(verify_signed_checksums_for_asset(
+        sums.as_bytes(),
+        "untrusted comment: fake\nAAAA\ntrusted comment: fake\nBBBB\n",
+        "RWQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "NovaProxy_0.1.24_x64-setup.exe",
+    )
+    .is_err());
+
+    // 4. Unsigned GitHub API digest fallback is removed: missing SHA256SUMS.txt.minisig fails closed
+    let release_without_sig = GithubRelease {
+        tag_name: "v0.1.24".to_string(),
+        html_url: None,
+        published_at: None,
+        body: None,
+        assets: vec![
+            mk(
+                "NovaProxy_0.1.24_x64-setup.exe",
+                Some(format!("sha256:{}", "a".repeat(64))),
+            ),
+            mk("SHA256SUMS.txt", None),
+        ],
+    };
+    let client = build_http_client(None).unwrap();
+    let err = fetch_release_asset_sha256_from_clients(
+        &client,
+        None,
+        &release_without_sig,
+        &release_without_sig.assets[0],
+    )
+    .await
+    .expect_err("release without SHA256SUMS.txt.minisig must fail closed");
+    assert!(matches!(err, UpdaterError::ChecksumUnavailable(_)));
 }

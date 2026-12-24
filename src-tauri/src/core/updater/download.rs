@@ -541,7 +541,7 @@ where
         tag: release.tag_name.clone(),
     })?;
 
-    // Fail-Closed: official SHA-256 from SHA256SUMS.txt and/or authoritative GitHub API digest
+    // Fail-Closed: official SHA-256 from Minisign-verified SHA256SUMS.txt + SHA256SUMS.txt.minisig
     // is strictly mandatory before any installer can be launched.
     let expected_sha256 = fetch_release_asset_sha256_from_clients(
         &primary_client,

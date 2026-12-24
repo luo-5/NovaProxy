@@ -100,10 +100,20 @@ pub fn generate_singbox_config_with_resolved_ips(
     );
 
     // 4. Inbounds section
+    crate::model::settings::validate_allow_lan_settings(settings)
+        .map_err(|msg| SingBoxGeneratorError::InvalidNodeConfig("inbounds".to_string(), msg))?;
     let listen_host = if settings.allow_lan {
         "0.0.0.0"
     } else {
         "127.0.0.1"
+    };
+    let lan_users = if settings.allow_lan {
+        Some(json!([{
+            "username": settings.allow_lan_username.trim(),
+            "password": settings.allow_lan_password
+        }]))
+    } else {
+        None
     };
 
     let mut inbounds = Vec::new();
@@ -130,33 +140,54 @@ pub fn generate_singbox_config_with_resolved_ips(
         inbounds.push(tun_inbound);
     }
 
-    inbounds.push(json!({
+    let mut mixed_inbound = json!({
         "type": "mixed",
         "tag": "mixed-in",
         "listen": listen_host,
         "listen_port": settings.mixed_port
-    }));
+    });
+    if let Some(ref users) = lan_users {
+        mixed_inbound["users"] = users.clone();
+    }
+    inbounds.push(mixed_inbound);
 
     if let Some(sp) = settings.socks_port {
         if sp > 0 && sp != settings.mixed_port {
-            inbounds.push(json!({
+            let mut socks_inbound = json!({
                 "type": "socks",
                 "tag": "socks-in",
                 "listen": listen_host,
                 "listen_port": sp
-            }));
+            });
+            if let Some(ref users) = lan_users {
+                socks_inbound["users"] = users.clone();
+            }
+            inbounds.push(socks_inbound);
         }
     }
 
     if let Some(hp) = settings.http_port {
         if hp > 0 && hp != settings.mixed_port {
-            inbounds.push(json!({
+            let mut http_inbound = json!({
                 "type": "http",
                 "tag": "http-in",
                 "listen": listen_host,
                 "listen_port": hp
-            }));
+            });
+            if let Some(ref users) = lan_users {
+                http_inbound["users"] = users.clone();
+            }
+            inbounds.push(http_inbound);
         }
+    }
+
+    if let Some(local_port) = crate::generator::resolve_local_sysproxy_port(settings) {
+        inbounds.push(json!({
+            "type": "mixed",
+            "tag": crate::generator::LOCAL_SYSPROXY_INBOUND_TAG,
+            "listen": "127.0.0.1",
+            "listen_port": local_port
+        }));
     }
     root.insert("inbounds".to_string(), Value::Array(inbounds));
 
@@ -1834,6 +1865,80 @@ mod tests {
                 json!(true),
                 "{tag} must preserve insecure flag"
             );
+        }
+    }
+
+    #[test]
+    fn test_singbox_allow_lan_mandatory_auth_and_loopback_sysproxy() {
+        let dns = DnsSettings::default();
+        let routing = RoutingSettings::default();
+
+        let off_settings = AppSettings {
+            allow_lan: false,
+            system_proxy: true,
+            ..Default::default()
+        };
+        let off_cfg: Value = serde_json::from_str(
+            &generate_singbox_config(&[], &[], &off_settings, &dns, &routing, None).unwrap(),
+        )
+        .unwrap();
+        let off_mixed = off_cfg["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["tag"] == "mixed-in")
+            .unwrap();
+        assert_eq!(off_mixed["listen"], "127.0.0.1");
+        assert!(off_mixed.get("users").is_none());
+        assert!(off_cfg["experimental"]["clash_api"]["external_controller"]
+            .as_str()
+            .unwrap()
+            .starts_with("127.0.0.1:"));
+
+        let missing_creds = AppSettings {
+            allow_lan: true,
+            ..Default::default()
+        };
+        assert!(generate_singbox_config(&[], &[], &missing_creds, &dns, &routing, None).is_err());
+
+        let on_settings = AppSettings {
+            allow_lan: true,
+            allow_lan_username: "lanadmin".to_string(),
+            allow_lan_password: "secret-password".to_string(),
+            socks_port: Some(7891),
+            http_port: Some(7892),
+            system_proxy: true,
+            ..Default::default()
+        };
+        let on_cfg: Value = serde_json::from_str(
+            &generate_singbox_config(&[], &[], &on_settings, &dns, &routing, None).unwrap(),
+        )
+        .unwrap();
+        let inbounds = on_cfg["inbounds"].as_array().unwrap();
+        for tag in ["mixed-in", "socks-in", "http-in"] {
+            let inb = inbounds.iter().find(|i| i["tag"] == tag).unwrap();
+            assert_eq!(inb["listen"], "0.0.0.0");
+            assert_eq!(
+                inb["users"],
+                json!([{ "username": "lanadmin", "password": "secret-password" }])
+            );
+        }
+        assert!(on_cfg["experimental"]["clash_api"]["external_controller"]
+            .as_str()
+            .unwrap()
+            .starts_with("127.0.0.1:"));
+        let local_sp = inbounds
+            .iter()
+            .find(|i| i["tag"] == crate::generator::LOCAL_SYSPROXY_INBOUND_TAG);
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
+            let local_sp = local_sp.expect("desktop loopback sysproxy inbound");
+            assert_eq!(local_sp["listen"], "127.0.0.1");
+            assert!(local_sp.get("users").is_none());
+            assert_ne!(local_sp["listen_port"], 7890);
+            assert_ne!(local_sp["listen_port"], 7891);
+            assert_ne!(local_sp["listen_port"], 7892);
+        } else {
+            assert!(local_sp.is_none());
         }
     }
 }

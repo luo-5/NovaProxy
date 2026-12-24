@@ -3,6 +3,7 @@
 
 pub mod atomic;
 pub mod db;
+pub mod secrets;
 
 pub use atomic::atomic_write_file;
 pub use db::{Database, StorageError, StorageResult};

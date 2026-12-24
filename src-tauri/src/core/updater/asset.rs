@@ -3,6 +3,13 @@ use std::path::Path;
 
 use super::{ComponentsHealth, CoreBinaryStatus, GithubAsset, UpdaterError};
 
+/// Selects the detached Minisign signature asset (`SHA256SUMS.txt.minisig`) for release verification.
+pub(super) fn select_checksum_signature_asset(assets: &[GithubAsset]) -> Option<&GithubAsset> {
+    assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt.minisig"))
+}
+
 /// Selects the most specific official SHA-256 checksum asset for `target_asset_name`,
 /// strictly excluding detached signatures (`.sig`, `.asc`, `.minisig`, etc.) and
 /// architecture-specific checksums belonging to other archives.

@@ -69,7 +69,10 @@ pub(crate) fn sync_sysproxy_after_start(state: &AppState, status: &CoreStatusInf
     }
     if let Ok(settings) = state.db.get_app_settings() {
         if settings.system_proxy {
-            let port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
+            let port = status
+                .local_sysproxy_port
+                .or(status.actual_mixed_port)
+                .unwrap_or(settings.mixed_port);
             let srv = format!("127.0.0.1:{}", port);
             if let Err(e) = state.sysproxy_manager.set_proxy(&srv, None) {
                 tracing::warn!("Failed to apply system proxy after core start: {}", e);

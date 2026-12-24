@@ -75,7 +75,10 @@ impl CoreEventSink for TauriEventSink {
                 core::CoreLifecycleState::Running => {
                     if let Ok(settings) = state.db.get_app_settings() {
                         if settings.system_proxy && !settings.tun_mode {
-                            let port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
+                            let port = status
+                                .local_sysproxy_port
+                                .or(status.actual_mixed_port)
+                                .unwrap_or(settings.mixed_port);
                             let srv = format!("127.0.0.1:{}", port);
                             if let Err(err) = state.sysproxy_manager.set_proxy(&srv, None) {
                                 tracing::warn!(
@@ -383,6 +386,23 @@ pub fn run() {
             };
             std::fs::create_dir_all(&app_data_dir)?;
             storage::atomic::set_owner_only_dir_perms(&app_data_dir);
+
+            #[cfg(target_os = "android")]
+            {
+                let key_b64 = app
+                    .android_vpn()
+                    .get_or_create_master_key()
+                    .map_err(|e| {
+                        std::io::Error::other(format!(
+                            "Failed to load AndroidKeyStore master key: {e}"
+                        ))
+                    })?;
+                storage::secrets::install_platform_key_base64(&key_b64).map_err(|e| {
+                    std::io::Error::other(format!(
+                        "Failed to install AndroidKeyStore master key: {e}"
+                    ))
+                })?;
+            }
 
             let db_path = app_data_dir.join("novaproxy.db");
             let db = Database::open(&db_path)

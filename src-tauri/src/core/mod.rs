@@ -5,6 +5,7 @@ pub mod capabilities;
 pub mod hot_reload;
 pub mod manager;
 pub mod process;
+pub mod rulesets;
 pub mod updater;
 
 pub use capabilities::{
@@ -24,6 +25,11 @@ pub use process::{
     find_available_port_excluding, is_port_available, patch_relay_outbound_port,
     resolve_and_patch_config_port, resolve_and_patch_core_ports,
     resolve_and_patch_core_ports_with_reserved, JobObject, PortResolution, ProcessError,
+};
+pub use rulesets::{
+    load_ruleset_lock, pinned_url, resolve_verified_ruleset_cache_path, save_verified_ruleset,
+    verify_ruleset_bytes, RulesetEntry, RulesetLock, CLASH_RULES_RELEASE_COMMIT,
+    META_RULES_META_COMMIT, META_RULES_RELEASE_COMMIT, META_RULES_SING_COMMIT,
 };
 #[cfg(target_os = "windows")]
 pub use updater::launch_windows_nsis_installer;

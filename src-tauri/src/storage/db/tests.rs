@@ -281,15 +281,16 @@ fn test_app_settings_partial_json_and_list_nodes_skips_corrupt_rows() {
     assert_eq!(partial.clash_api_port, 9090);
     assert_eq!(partial.system_proxy, !cfg!(target_os = "android"));
 
-    // Insert 1 good node + 1 corrupted node JSON row directly; list_nodes must still succeed
+    // Insert 1 good node + 1 encrypted corrupted JSON node row; list_nodes must still succeed
     let good = sample_node("good-1", None);
     db.upsert_node(&good).unwrap();
+    let bad_encrypted = db.encrypt_secret("{not-valid-json").unwrap();
     {
         let conn = db.conn.lock();
         conn.execute(
             "INSERT INTO nodes (id, subscription_id, name, protocol, server, port, fingerprint, node_json, sort_order)
-             VALUES ('bad-1', NULL, 'Bad', 'vless', '2.2.2.2', 443, 'fp-bad', '{not-valid-json', 1)",
-            [],
+             VALUES ('bad-1', NULL, 'Bad', 'vless', '2.2.2.2', 443, 'fp-bad', ?1, 1)",
+            params![bad_encrypted],
         )
         .unwrap();
     }
@@ -417,10 +418,17 @@ fn test_subscription_allow_insecure_http_roundtrip_and_idempotent_upgrade() {
     // Running migrations twice must succeed idempotently and default legacy row to false (0)
     migrations::run_migrations(&mut conn).unwrap();
     migrations::run_migrations(&mut conn).unwrap();
+    let secrets = Arc::new(SecretBox::generate().unwrap());
     let db = Database {
         conn: Arc::new(Mutex::new(conn)),
         db_path: None,
+        secrets,
     };
+    {
+        let mut guard = db.conn.lock();
+        db.migrate_encrypt_plaintext_secrets_locked(&mut guard)
+            .unwrap();
+    }
     let legacy = db.get_subscription("legacy-1").unwrap().expect("legacy row");
     assert!(!legacy.allow_insecure_http);
 
@@ -435,4 +443,138 @@ fn test_subscription_allow_insecure_http_roundtrip_and_idempotent_upgrade() {
             .expect("http row")
             .allow_insecure_http
     );
+}
+
+#[test]
+fn test_secrets_encryption_at_rest_migration_wrong_key_and_backup() {
+    let dir = std::env::temp_dir().join(format!("novaproxy_secrets_db_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("novaproxy.db");
+    let backup_path = dir.join("backup.db");
+    let key = Arc::new(SecretBox::from_bytes([0x42u8; 32]));
+    let wrong_key = Arc::new(SecretBox::from_bytes([0x99u8; 32]));
+
+    // 1. Create a legacy DB containing plaintext node_json and subscription url
+    let node = {
+        let mut n = sample_node("legacy-node", Some("legacy-sub"));
+        n.protocol = ProtocolType::Shadowsocks;
+        n.settings = ProtocolConfig::Shadowsocks(ShadowsocksConfig {
+            method: "aes-256-gcm".to_string(),
+            password: "plain-node-password-marker".to_string(),
+            plugin: None,
+            plugin_opts: None,
+            uot: None,
+        });
+        n
+    };
+    let sub_url = "https://example.invalid/sub?token=plain-sub-token-marker";
+    {
+        let mut conn = Connection::open(&db_path).unwrap();
+        migrations::run_migrations(&mut conn).unwrap();
+        conn.execute(
+            "INSERT INTO subscriptions (id, name, url) VALUES ('legacy-sub', 'Legacy Sub', ?1)",
+            params![sub_url],
+        )
+        .unwrap();
+        let raw_node_json = serde_json::to_string(&node).unwrap();
+        conn.execute(
+            "INSERT INTO nodes (id, subscription_id, name, protocol, server, port, fingerprint, node_json, sort_order)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
+            params![
+                node.id,
+                node.subscription_id,
+                node.name,
+                node.protocol.as_str(),
+                node.server,
+                node.port,
+                node.compute_fingerprint(),
+                raw_node_json
+            ],
+        )
+        .unwrap();
+    }
+
+    // 2. Open with SecretBox: migrates plaintext rows atomically and creates pre-encrypt backup
+    let db = Database::open_with_secrets(&db_path, key.clone()).expect("open & migrate");
+    assert!(dir.join("novaproxy.pre-encrypt.backup.db").exists());
+    let loaded_node = db.get_node("legacy-node").unwrap().expect("migrated node");
+    assert_eq!(loaded_node.settings, node.settings);
+    let loaded_sub = db
+        .get_subscription("legacy-sub")
+        .unwrap()
+        .expect("migrated sub");
+    assert_eq!(loaded_sub.url, sub_url);
+
+    // 3. Raw SQL must only see enc:v1: ciphertext with no plaintext markers
+    {
+        let conn = db.conn.lock();
+        let raw_node: String = conn
+            .query_row(
+                "SELECT node_json FROM nodes WHERE id = 'legacy-node'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let raw_url: String = conn
+            .query_row(
+                "SELECT url FROM subscriptions WHERE id = 'legacy-sub'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(is_encrypted(&raw_node));
+        assert!(is_encrypted(&raw_url));
+        assert!(!raw_node.contains("plain-node-password-marker"));
+        assert!(!raw_url.contains("plain-sub-token-marker"));
+    }
+
+    // 4. Backup via VACUUM INTO contains encrypted rows only
+    db.backup_database(&backup_path).unwrap();
+    {
+        let bconn = Connection::open(&backup_path).unwrap();
+        let b_node: String = bconn
+            .query_row(
+                "SELECT node_json FROM nodes WHERE id = 'legacy-node'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let b_url: String = bconn
+            .query_row(
+                "SELECT url FROM subscriptions WHERE id = 'legacy-sub'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(is_encrypted(&b_node));
+        assert!(is_encrypted(&b_url));
+        assert!(!b_node.contains("plain-node-password-marker"));
+        assert!(!b_url.contains("plain-sub-token-marker"));
+    }
+    drop(db);
+
+    // 5. Wrong key must fail closed on reads
+    let wrong_db =
+        Database::open_with_secrets(&db_path, wrong_key).expect("open skips already-encrypted rows");
+    assert!(wrong_db.get_node("legacy-node").is_err());
+    assert!(wrong_db.list_nodes().is_err());
+    assert!(wrong_db.get_subscription("legacy-sub").is_err());
+    assert!(wrong_db.list_subscriptions().is_err());
+    drop(wrong_db);
+
+    // 6. Corrupted ciphertext must fail closed and never be parsed as JSON
+    let mem = Database::open_in_memory_with_secrets(key).unwrap();
+    {
+        let conn = mem.conn.lock();
+        conn.execute(
+            "INSERT INTO nodes (id, subscription_id, name, protocol, server, port, fingerprint, node_json, sort_order)
+             VALUES ('raw-json', NULL, 'Raw', 'vless', '1.1.1.1', 443, 'fp', '{\"fake\":true}', 0)",
+            [],
+        )
+        .unwrap();
+    }
+    assert!(mem.get_node("raw-json").is_err());
+    assert!(mem.list_nodes().is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

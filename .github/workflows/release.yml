@@ -43,6 +43,49 @@ jobs:
         run: ./scripts/fetch-cores.ps1 -Platform windows -Arch ${{ matrix.core_arch }}
       - name: Build Release NSIS & Binary
         run: pnpm tauri build --target ${{ matrix.rust_target }} --bundles nsis
+      - name: Authenticode Sign Windows Binaries & Installer (Conditional)
+        shell: pwsh
+        env:
+          WINDOWS_SIGN_CERT_BASE64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 }}
+          WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
+          REQUIRE_DESKTOP_SIGNING: ${{ vars.REQUIRE_DESKTOP_SIGNING }}
+        run: |
+          $hasCert = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_CERT_BASE64)
+          $hasPass = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_CERT_PASSWORD)
+          if (-not ($hasCert -and $hasPass)) {
+            if ($env:REQUIRE_DESKTOP_SIGNING -eq "true") {
+              Write-Error "REQUIRE_DESKTOP_SIGNING=true but WINDOWS_SIGN_CERT_BASE64 / WINDOWS_SIGN_CERT_PASSWORD secrets are missing."
+              exit 1
+            }
+            Write-Warning "Windows Authenticode signing secrets are not configured; continuing with unsigned desktop artifacts."
+            exit 0
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP "novaproxy-codesign.pfx"
+          try {
+            $certBytes = [Convert]::FromBase64String($env:WINDOWS_SIGN_CERT_BASE64)
+            [IO.File]::WriteAllBytes($pfxPath, $certBytes)
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            if (-not $signtool) {
+              $cmd = Get-Command signtool.exe -ErrorAction SilentlyContinue
+              if ($cmd) { $signtool = $cmd.Source }
+            }
+            if (-not $signtool) {
+              throw "signtool.exe not found on runner."
+            }
+            $targets = @("src-tauri\target\${{ matrix.rust_target }}\release\novaproxy.exe")
+            $nsisExes = Get-ChildItem "src-tauri\target\${{ matrix.rust_target }}\release\bundle\nsis\*.exe" | ForEach-Object { $_.FullName }
+            $targets += $nsisExes
+            foreach ($file in $targets) {
+              Write-Host "Signing $file..."
+              & $signtool sign /f $pfxPath /p $env:WINDOWS_SIGN_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $file
+              if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $file" }
+              & $signtool verify /pa /v $file
+              if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for $file" }
+            }
+          } finally {
+            if (Test-Path $pfxPath) { Remove-Item -Force $pfxPath }
+          }
       - name: Package Release Artifacts
         shell: pwsh
         run: |
@@ -96,6 +139,65 @@ jobs:
           ./scripts/fetch-cores.sh --platform macos --arch ${{ matrix.core_arch }}
       - name: Build Release App & DMG
         run: pnpm tauri build --target ${{ matrix.rust_target }} --bundles dmg,app
+      - name: Developer ID Sign & Notarize macOS App & DMG (Conditional)
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          REQUIRE_DESKTOP_SIGNING: ${{ vars.REQUIRE_DESKTOP_SIGNING }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APPLE_CERTIFICATE:-}" ] || [ -z "${APPLE_CERTIFICATE_PASSWORD:-}" ] || \
+             [ -z "${APPLE_SIGNING_IDENTITY:-}" ] || [ -z "${APPLE_ID:-}" ] || \
+             [ -z "${APPLE_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
+            if [ "${REQUIRE_DESKTOP_SIGNING:-}" = "true" ]; then
+              echo "::error::REQUIRE_DESKTOP_SIGNING=true but Apple Developer ID signing/notarization secrets are incomplete."
+              exit 1
+            fi
+            echo "::warning::Apple Developer ID signing/notarization secrets are not configured; continuing with unsigned macOS artifacts."
+            exit 0
+          fi
+          APP_PATH="src-tauri/target/${{ matrix.rust_target }}/release/bundle/macos/NovaProxy.app"
+          DMG_PATH=$(find "src-tauri/target/${{ matrix.rust_target }}/release/bundle/dmg" -maxdepth 1 -name "*.dmg" | head -n1)
+          if [ ! -d "$APP_PATH" ] || [ -z "$DMG_PATH" ]; then
+            echo "::error::Expected macOS app bundle or DMG not found."
+            exit 1
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/novaproxy-signing.keychain-db"
+          KEYCHAIN_PASS=$(openssl rand -hex 24)
+          CERT_PATH="$RUNNER_TEMP/novaproxy-devid.p12"
+          NOTARY_ZIP="$RUNNER_TEMP/NovaProxy-notary.zip"
+          cleanup_macos_signing() {
+            security delete-keychain "$KEYCHAIN_PATH" >/dev/null 2>&1 || true
+            rm -f "$CERT_PATH" "$NOTARY_ZIP"
+          }
+          trap cleanup_macos_signing EXIT
+
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_PATH"
+          chmod 600 "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+          ditto -c -k --keepParent "$APP_PATH" "$NOTARY_ZIP"
+          xcrun notarytool submit "$NOTARY_ZIP" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+          xcrun stapler staple "$APP_PATH"
+          spctl -a -t exec -vv "$APP_PATH"
+
+          hdiutil create -volname "NovaProxy" -srcfolder "$APP_PATH" -ov -format UDZO "$DMG_PATH"
+          codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DMG_PATH"
+          xcrun notarytool submit "$DMG_PATH" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+          xcrun stapler staple "$DMG_PATH"
+          spctl -a -t open --context context:primary-signature -vv "$DMG_PATH"
       - name: Package Release Artifacts
         run: |
           ver="${GITHUB_REF_NAME#v}"
@@ -526,12 +628,56 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rm -f SHA256SUMS.txt
+          rm -f SHA256SUMS.txt SHA256SUMS.txt.minisig
           tmp_sums=$(mktemp)
           sha256sum -- * > "$tmp_sums"
           mv "$tmp_sums" SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
           cat SHA256SUMS.txt
+      - name: Sign SHA256SUMS.txt with Minisign 0.12
+        working-directory: release-assets
+        shell: bash
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
+            echo "::error::MINISIGN_SECRET_KEY secret is required to sign SHA256SUMS.txt (fail-closed)."
+            exit 1
+          fi
+          work_dir=$(mktemp -d)
+          key_file=$(mktemp)
+          chmod 600 "$key_file"
+          {
+            echo "MINISIGN_WORK_DIR=$work_dir"
+            echo "MINISIGN_KEY_FILE=$key_file"
+          } >> "$GITHUB_ENV"
+
+          curl -fsSL "https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz" -o "$work_dir/minisign.tar.gz"
+          tar -xzf "$work_dir/minisign.tar.gz" -C "$work_dir"
+          arch=$(uname -m)
+          minisign_bin="$work_dir/minisign-linux/${arch}/minisign"
+          if [ ! -x "$minisign_bin" ]; then
+            minisign_bin=$(find "$work_dir" -type f -name minisign | head -n1 || true)
+          fi
+          if [ -z "$minisign_bin" ] || [ ! -x "$minisign_bin" ]; then
+            echo "::error::Failed to locate extracted minisign 0.12 binary."
+            exit 1
+          fi
+
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key_file"
+          "$minisign_bin" -S -s "$key_file" -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig
+          "$minisign_bin" -V -P "RWQDL6pvZZUxLxuPVqO5zNg/0OdFs1hHN1Pyw2Pdq+2C0yzHnEYlI1Mr" -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig
+      - name: Cleanup Temporary Minisign Secret Key
+        if: always()
+        shell: bash
+        run: |
+          if [ -n "${MINISIGN_KEY_FILE:-}" ]; then
+            rm -f "$MINISIGN_KEY_FILE"
+          fi
+          if [ -n "${MINISIGN_WORK_DIR:-}" ]; then
+            rm -rf "$MINISIGN_WORK_DIR"
+          fi
       - uses: softprops/action-gh-release@v3
         with:
           files: release-assets/*

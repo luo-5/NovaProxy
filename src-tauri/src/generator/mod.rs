@@ -27,6 +27,40 @@ pub enum GeneratorError {
     Relay(String),
 }
 
+/// Shared tag for the unauthenticated loopback-only inbound emitted on desktop when
+/// `allow_lan` and `system_proxy` are both enabled (for sing-box and Xray).
+pub(crate) const LOCAL_SYSPROXY_INBOUND_TAG: &str = "local-sysproxy-in";
+
+/// Chooses a collision-free loopback port for desktop system proxy when `allow_lan` requires
+/// authentication on all `0.0.0.0` inbounds (sing-box and Xray).
+/// Returns `None` on mobile, when `allow_lan` is false, or when `system_proxy` is false.
+pub(crate) fn resolve_local_sysproxy_port(settings: &AppSettings) -> Option<u16> {
+    if !settings.allow_lan
+        || !settings.system_proxy
+        || cfg!(any(target_os = "android", target_os = "ios"))
+    {
+        return None;
+    }
+    let used = [
+        Some(settings.mixed_port),
+        settings.socks_port,
+        settings.http_port,
+        Some(settings.clash_api_port),
+    ];
+    let base = settings
+        .mixed_port
+        .checked_add(100)
+        .unwrap_or(17890)
+        .max(1024);
+    for offset in 0u16..100 {
+        let candidate = base.wrapping_add(offset);
+        if candidate >= 1024 && !used.contains(&Some(candidate)) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 /// Detects whether following `dialer_proxy`/`detour` edges from `target` loops back to `start`
 /// or enters any cycle, preventing infinite outbound chains across all three core generators.
 pub(crate) fn has_dialer_cycle(
@@ -245,6 +279,8 @@ pub fn generate_multi_core_relay_with_resolved_ips(
     let mut upstream_settings = settings.clone();
     upstream_settings.mixed_port = relay_port;
     upstream_settings.allow_lan = false;
+    upstream_settings.allow_lan_username.clear();
+    upstream_settings.allow_lan_password.clear();
     upstream_settings.tun_mode = false;
     upstream_settings.system_proxy = false;
     upstream_settings.socks_port = None;

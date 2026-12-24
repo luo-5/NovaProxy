@@ -1,3 +1,4 @@
+use crate::model::settings::validate_allow_lan_settings;
 use crate::model::{AppSettings, LogLevel};
 use crate::monitor::{format_verbose_env_banner, set_verbose_logging, LogStream};
 use tauri::State;
@@ -40,6 +41,7 @@ pub async fn save_app_settings(
 ) -> Result<AppSettings, String> {
     let state = state.inner().clone();
     run_blocking(move || {
+        validate_allow_lan_settings(&settings)?;
         let prev_verbose = state
             .db
             .get_app_settings()
@@ -108,6 +110,7 @@ pub fn merge_app_settings_patch(
     if updated.ui_theme.trim().is_empty() {
         updated.ui_theme = "architectural-sketch".to_string();
     }
+    validate_allow_lan_settings(&updated)?;
     // Enforce mutual exclusion when explicitly enabling TUN or System Proxy in patch
     if patch_map.get("tun_mode").and_then(|v| v.as_bool()) == Some(true)
         && patch_map.get("system_proxy").is_none()
@@ -189,5 +192,42 @@ mod tests {
                 .expect("patch android_root_mode");
         assert!(affects_core);
         assert!(updated.android_root_mode);
+    }
+
+    #[test]
+    fn test_patch_allow_lan_requires_credentials() {
+        let base = AppSettings::default();
+        assert!(
+            merge_app_settings_patch(&base, &serde_json::json!({ "allow_lan": true })).is_err()
+        );
+        let (updated, affects_core) = merge_app_settings_patch(
+            &base,
+            &serde_json::json!({
+                "allow_lan": true,
+                "allow_lan_username": "lan-user",
+                "allow_lan_password": "lan-secret-value"
+            }),
+        )
+        .expect("patch allow_lan with credentials");
+        assert!(affects_core);
+        assert!(updated.allow_lan);
+        assert_eq!(updated.allow_lan_username, "lan-user");
+        assert_eq!(updated.allow_lan_password, "lan-secret-value");
+
+        assert!(merge_app_settings_patch(
+            &updated,
+            &serde_json::json!({ "allow_lan_password": "" })
+        )
+        .is_err());
+        assert!(merge_app_settings_patch(
+            &base,
+            &serde_json::json!({ "allow_lan_username": "bad:colon" })
+        )
+        .is_err());
+        assert!(merge_app_settings_patch(
+            &base,
+            &serde_json::json!({ "allow_lan_password": "line1\nline2" })
+        )
+        .is_err());
     }
 }

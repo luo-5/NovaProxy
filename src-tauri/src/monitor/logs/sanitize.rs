@@ -739,6 +739,8 @@ fn mask_yaml_keys(text: &str) -> String {
     // When a sensitive YAML key begins a block scalar (`|` or `>`), track its indent
     // so all subsequent indented block body lines are redacted.
     let mut block_scalar_indent: Option<usize> = None;
+    // When a credential list key (`authentication:`) begins a YAML sequence, redact list entries.
+    let mut cred_list_indent: Option<usize> = None;
 
     for chunk in text.split_inclusive('\n') {
         let (line, ending) = if let Some(stripped) = chunk.strip_suffix("\r\n") {
@@ -766,6 +768,32 @@ fn mask_yaml_keys(text: &str) -> String {
             block_scalar_indent = None;
         }
 
+        if let Some(parent_indent) = cred_list_indent {
+            if trimmed_start.is_empty() {
+                out.push_str(chunk);
+                continue;
+            }
+            if indent >= parent_indent && trimmed_start.starts_with('-') {
+                let after_dash = trimmed_start[1..].trim_start();
+                if !after_dash.is_empty()
+                    && !matches!(after_dash, "\"***REDACTED***\"" | "***REDACTED***")
+                    && !after_dash.starts_with('#')
+                {
+                    out.push_str(&line[..indent]);
+                    out.push_str("- \"***REDACTED***\"");
+                    out.push_str(ending);
+                    continue;
+                }
+                out.push_str(chunk);
+                continue;
+            }
+            if indent > parent_indent {
+                out.push_str(chunk);
+                continue;
+            }
+            cred_list_indent = None;
+        }
+
         if trimmed_start.starts_with('#') {
             out.push_str(chunk);
             continue;
@@ -784,31 +812,49 @@ fn mask_yaml_keys(text: &str) -> String {
                     || after_colon.starts_with(' ')
                     || after_colon.starts_with('\t');
                 let key_is_simple = !raw_key.contains(' ') && !raw_key.contains('\t');
-                if is_mapping_colon && key_is_simple && is_sensitive_key_name(raw_key) {
+                if is_mapping_colon && key_is_simple {
+                    let norm_key =
+                        normalize_key_name(raw_key.trim().trim_matches('"').trim_matches('\''));
                     let val_trimmed = after_colon.trim();
-                    if val_trimmed.starts_with('|') || val_trimmed.starts_with('>') {
-                        // Enter block-scalar redaction mode for following indented lines
-                        block_scalar_indent = Some(indent);
-                        out.push_str(chunk);
-                        handled_standalone = true;
-                    } else {
-                        let is_empty_or_container = val_trimmed.is_empty()
-                            || val_trimmed.starts_with('{')
-                            || val_trimmed.starts_with('[')
-                            || matches!(
-                                val_trimmed,
-                                "null"
-                                    | "~"
-                                    | "\"\""
-                                    | "''"
-                                    | "\"***REDACTED***\""
-                                    | "***REDACTED***"
-                            );
-                        if !is_empty_or_container {
+                    if norm_key == "authentication" {
+                        if val_trimmed.is_empty() {
+                            cred_list_indent = Some(indent);
+                            out.push_str(chunk);
+                            handled_standalone = true;
+                        } else if !matches!(
+                            val_trimmed,
+                            "[]" | "null" | "~" | "\"***REDACTED***\"" | "***REDACTED***"
+                        ) {
                             out.push_str(&line[..prefix_len + colon_rel + 1]);
                             out.push_str(" \"***REDACTED***\"");
                             out.push_str(ending);
                             handled_standalone = true;
+                        }
+                    } else if is_sensitive_key_normalized(&norm_key) {
+                        if val_trimmed.starts_with('|') || val_trimmed.starts_with('>') {
+                            // Enter block-scalar redaction mode for following indented lines
+                            block_scalar_indent = Some(indent);
+                            out.push_str(chunk);
+                            handled_standalone = true;
+                        } else {
+                            let is_empty_or_container = val_trimmed.is_empty()
+                                || val_trimmed.starts_with('{')
+                                || val_trimmed.starts_with('[')
+                                || matches!(
+                                    val_trimmed,
+                                    "null"
+                                        | "~"
+                                        | "\"\""
+                                        | "''"
+                                        | "\"***REDACTED***\""
+                                        | "***REDACTED***"
+                                );
+                            if !is_empty_or_container {
+                                out.push_str(&line[..prefix_len + colon_rel + 1]);
+                                out.push_str(" \"***REDACTED***\"");
+                                out.push_str(ending);
+                                handled_standalone = true;
+                            }
                         }
                     }
                 }

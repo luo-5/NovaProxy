@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "commits": {
+    "meta-rules-dat-sing": "ad7082396dd63ecd61c7c2c33e2372a34b3589cc",
+    "meta-rules-dat-meta": "7ba6e2385fa809f4405b7ac8d3dbd5948d799f79",
+    "meta-rules-dat-release": "c901718ee805682b71574efb09e8114cfe955801",
+    "clash-rules-release": "30fbf8585645132258e97196428d88d73ec7d87e"
+  },
+  "rulesets": {
+    "sing-geosite-ads": {
+      "url": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@ad7082396dd63ecd61c7c2c33e2372a34b3589cc/geo/geosite/category-ads-all.srs",
+      "size": 7494,
+      "sha256": "0426293a58527a01213147ec5978abad9a942d1cf77e95c1c79f3b41dbe383f0"
+    },
+    "sing-geosite-cn": {
+      "url": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@ad7082396dd63ecd61c7c2c33e2372a34b3589cc/geo/geosite/cn.srs",
+      "size": 440027,
+      "sha256": "0e8a3bf62266fedd8b4dd7c11bb0bfb16ae34e86728b747179411e0dfbdcf1cb"
+    },
+    "sing-geoip-cn": {
+      "url": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@ad7082396dd63ecd61c7c2c33e2372a34b3589cc/geo/geoip/cn.srs",
+      "size": 20088,
+      "sha256": "f9e5e9a56ec340d6385985be8cccebd19bf9c2d6e1463feaedddbb64e5a47657"
+    },
+    "mihomo-geoip-dat": {
+      "url": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@c901718ee805682b71574efb09e8114cfe955801/geoip.dat",
+      "size": 16857557,
+      "sha256": "ee2eef2e340ee28729eb2a81929e20fc4662a98151f893f1a04bf4b275606ffc"
+    },
+    "mihomo-geosite-dat": {
+      "url": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@c901718ee805682b71574efb09e8114cfe955801/geosite.dat",
+      "size": 4378243,
+      "sha256": "a0340dbd1c875b0fe646a20acbe6d39d480e2dfa875456dcd07a78f9d490b920"
+    },
+    "mihomo-country-mmdb": {
+      "url": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@c901718ee805682b71574efb09e8114cfe955801/country.mmdb",
+      "size": 7663924,
+      "sha256": "fded1433834a974a398e7c8f2841246df152badbbb69264e4c14b24b98a63a66"
+    },
+    "clash-reject-txt": {
+      "url": "https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@30fbf8585645132258e97196428d88d73ec7d87e/reject.txt",
+      "size": 6320968,
+      "sha256": "2555ef747899cbc81d59a46139a0222a0693b697f42b2b7e2b2838c957e31c61"
+    },
+    "clash-direct-txt": {
+      "url": "https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@30fbf8585645132258e97196428d88d73ec7d87e/direct.txt",
+      "size": 2225345,
+      "sha256": "da8def7d58c393ac80795cc6ec00086c7022a40b90ac6c03e2b3dd3ad9fbf976"
+    },
+    "clash-cncidr-txt": {
+      "url": "https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@30fbf8585645132258e97196428d88d73ec7d87e/cncidr.txt",
+      "size": 119762,
+      "sha256": "f13cb031d35ecdc00ee5306e1631ed60b213053cc28646e4f229362c99e075a7"
+    }
+  }
+}

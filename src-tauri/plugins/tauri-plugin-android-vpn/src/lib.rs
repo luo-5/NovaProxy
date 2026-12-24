@@ -100,6 +100,13 @@ struct PendingDeepLinksResponse {
     urls: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+struct MasterKeyResponse {
+    key_base64: String,
+}
+
 pub struct AndroidVpn<R: Runtime> {
     #[allow(dead_code)]
     app: AppHandle<R>,
@@ -213,6 +220,21 @@ impl<R: Runtime> AndroidVpn<R> {
         #[cfg(not(target_os = "android"))]
         {
             Ok(None)
+        }
+    }
+
+    pub fn get_or_create_master_key(&self) -> Result<String, String> {
+        #[cfg(target_os = "android")]
+        {
+            let res: MasterKeyResponse = self
+                .handle
+                .run_mobile_plugin("getOrCreateMasterKey", serde_json::json!({}))
+                .map_err(|e| e.to_string())?;
+            Ok(res.key_base64)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Err("AndroidKeyStore master key is only available on Android".to_string())
         }
     }
 

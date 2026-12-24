@@ -72,10 +72,20 @@ pub fn generate_xray_config_with_dns(
     }
 
     // 2. Inbounds section
+    crate::model::settings::validate_allow_lan_settings(settings)
+        .map_err(|msg| XrayGeneratorError::InvalidNodeConfig("inbounds".to_string(), msg))?;
     let listen_host = if settings.allow_lan {
         "0.0.0.0"
     } else {
         "127.0.0.1"
+    };
+    let lan_accounts = if settings.allow_lan {
+        Some(json!([{
+            "user": settings.allow_lan_username.trim(),
+            "pass": settings.allow_lan_password
+        }]))
+    } else {
+        None
     };
 
     // Standalone desktop Xray with System Proxy enabled needs an HTTP inbound on `mixed_port`
@@ -83,29 +93,42 @@ pub fn generate_xray_config_with_dns(
     let primary_is_http =
         !cfg!(target_os = "android") && settings.system_proxy && settings.http_port.is_none();
     let mut inbounds = if primary_is_http {
+        let mut http_settings = json!({
+            "allowTransparent": false
+        });
+        if let Some(ref accounts) = lan_accounts {
+            http_settings["accounts"] = accounts.clone();
+        }
         vec![json!({
             "tag": "mixed-in",
             "port": settings.mixed_port,
             "listen": listen_host,
             "protocol": "http",
-            "settings": {
-                "allowTransparent": false
-            },
+            "settings": http_settings,
             "sniffing": {
                 "enabled": true,
                 "destOverride": ["http", "tls", "quic"]
             }
         })]
     } else {
+        let socks_settings = if let Some(ref accounts) = lan_accounts {
+            json!({
+                "auth": "password",
+                "accounts": accounts,
+                "udp": true
+            })
+        } else {
+            json!({
+                "auth": "noauth",
+                "udp": true
+            })
+        };
         vec![json!({
             "tag": "mixed-in",
             "port": settings.mixed_port,
             "listen": listen_host,
             "protocol": "socks",
-            "settings": {
-                "auth": "noauth",
-                "udp": true
-            },
+            "settings": socks_settings,
             "sniffing": {
                 "enabled": true,
                 "destOverride": ["http", "tls", "quic"]
@@ -115,15 +138,24 @@ pub fn generate_xray_config_with_dns(
 
     if let Some(sp) = settings.socks_port {
         if sp > 0 && sp != settings.mixed_port {
+            let socks_settings = if let Some(ref accounts) = lan_accounts {
+                json!({
+                    "auth": "password",
+                    "accounts": accounts,
+                    "udp": true
+                })
+            } else {
+                json!({
+                    "auth": "noauth",
+                    "udp": true
+                })
+            };
             inbounds.push(json!({
                 "tag": "socks-in",
                 "port": sp,
                 "listen": listen_host,
                 "protocol": "socks",
-                "settings": {
-                    "auth": "noauth",
-                    "udp": true
-                },
+                "settings": socks_settings,
                 "sniffing": {
                     "enabled": true,
                     "destOverride": ["http", "tls", "quic"]
@@ -134,20 +166,40 @@ pub fn generate_xray_config_with_dns(
 
     if let Some(hp) = settings.http_port {
         if hp > 0 && hp != settings.mixed_port {
+            let mut http_settings = json!({
+                "allowTransparent": false
+            });
+            if let Some(ref accounts) = lan_accounts {
+                http_settings["accounts"] = accounts.clone();
+            }
             inbounds.push(json!({
                 "tag": "http-in",
                 "port": hp,
                 "listen": listen_host,
                 "protocol": "http",
-                "settings": {
-                    "allowTransparent": false
-                },
+                "settings": http_settings,
                 "sniffing": {
                     "enabled": true,
                     "destOverride": ["http", "tls", "quic"]
                 }
             }));
         }
+    }
+
+    if let Some(local_port) = crate::generator::resolve_local_sysproxy_port(settings) {
+        inbounds.push(json!({
+            "tag": crate::generator::LOCAL_SYSPROXY_INBOUND_TAG,
+            "port": local_port,
+            "listen": "127.0.0.1",
+            "protocol": "http",
+            "settings": {
+                "allowTransparent": false
+            },
+            "sniffing": {
+                "enabled": true,
+                "destOverride": ["http", "tls", "quic"]
+            }
+        }));
     }
     root.insert("inbounds".to_string(), Value::Array(inbounds));
 
@@ -1123,5 +1175,71 @@ mod tests {
             json!(5),
             "non-zero hop interval must be clamped to >= 5s for Xray v26.11.9"
         );
+    }
+
+    #[test]
+    fn test_xray_allow_lan_mandatory_auth_and_loopback_sysproxy() {
+        let routing = RoutingSettings::default();
+
+        let off_cfg: Value = serde_json::from_str(
+            &generate_xray_config(&[], &AppSettings::default(), &routing, None).unwrap(),
+        )
+        .unwrap();
+        let off_mixed = off_cfg["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["tag"] == "mixed-in")
+            .unwrap();
+        assert_eq!(off_mixed["listen"], "127.0.0.1");
+        assert!(off_mixed["settings"].get("accounts").is_none());
+
+        let missing_creds = AppSettings {
+            allow_lan: true,
+            ..Default::default()
+        };
+        assert!(generate_xray_config(&[], &missing_creds, &routing, None).is_err());
+
+        let on_settings = AppSettings {
+            allow_lan: true,
+            allow_lan_username: "xrayuser".to_string(),
+            allow_lan_password: "xray-secret".to_string(),
+            socks_port: Some(7891),
+            http_port: Some(7892),
+            system_proxy: true,
+            ..Default::default()
+        };
+        let on_cfg: Value = serde_json::from_str(
+            &generate_xray_config(&[], &on_settings, &routing, None).unwrap(),
+        )
+        .unwrap();
+        let inbounds = on_cfg["inbounds"].as_array().unwrap();
+        let expected_accounts = json!([{ "user": "xrayuser", "pass": "xray-secret" }]);
+
+        let mixed_in = inbounds.iter().find(|i| i["tag"] == "mixed-in").unwrap();
+        assert_eq!(mixed_in["listen"], "0.0.0.0");
+        assert_eq!(mixed_in["settings"]["auth"], "password");
+        assert_eq!(mixed_in["settings"]["accounts"], expected_accounts);
+
+        let socks_in = inbounds.iter().find(|i| i["tag"] == "socks-in").unwrap();
+        assert_eq!(socks_in["listen"], "0.0.0.0");
+        assert_eq!(socks_in["settings"]["auth"], "password");
+        assert_eq!(socks_in["settings"]["accounts"], expected_accounts);
+
+        let http_in = inbounds.iter().find(|i| i["tag"] == "http-in").unwrap();
+        assert_eq!(http_in["listen"], "0.0.0.0");
+        assert_eq!(http_in["settings"]["accounts"], expected_accounts);
+
+        let local_sp = inbounds
+            .iter()
+            .find(|i| i["tag"] == crate::generator::LOCAL_SYSPROXY_INBOUND_TAG);
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
+            let local_sp = local_sp.expect("desktop loopback sysproxy inbound");
+            assert_eq!(local_sp["listen"], "127.0.0.1");
+            assert_eq!(local_sp["protocol"], "http");
+            assert!(local_sp["settings"].get("accounts").is_none());
+        } else {
+            assert!(local_sp.is_none());
+        }
     }
 }

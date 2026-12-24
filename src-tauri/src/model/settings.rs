@@ -53,6 +53,10 @@ pub struct AppSettings {
     #[serde(default)]
     pub clash_api_secret: Option<String>,
     pub allow_lan: bool,
+    #[serde(default)]
+    pub allow_lan_username: String,
+    #[serde(default)]
+    pub allow_lan_password: String,
     pub ipv6: bool,
     pub log_level: LogLevel,
     pub routing_mode: RoutingMode,
@@ -96,6 +100,8 @@ impl Default for AppSettings {
             clash_api_port: 9090,
             clash_api_secret: None,
             allow_lan: false,
+            allow_lan_username: String::new(),
+            allow_lan_password: String::new(),
             ipv6: true,
             log_level: LogLevel::Info,
             routing_mode: RoutingMode::Rule,
@@ -135,6 +141,33 @@ impl AppSettings {
     pub fn should_enable_verbose_logging(&self) -> bool {
         self.verbose_diagnostics || matches!(self.log_level, LogLevel::Debug | LogLevel::Trace)
     }
+}
+
+/// Validates LAN sharing inbound authentication settings.
+/// Rejects control characters/newlines unconditionally, rejects `:` in usernames (required by
+/// Mihomo `user:pass` syntax), and requires non-empty username & password whenever `allow_lan` is true.
+pub fn validate_allow_lan_settings(settings: &AppSettings) -> Result<(), String> {
+    if settings.allow_lan_username.chars().any(char::is_control)
+        || settings.allow_lan_password.chars().any(char::is_control)
+    {
+        return Err(
+            "LAN authentication username and password must not contain newlines or control characters"
+                .to_string(),
+        );
+    }
+    if settings.allow_lan_username.contains(':') {
+        return Err("LAN authentication username must not contain ':'".to_string());
+    }
+    if settings.allow_lan
+        && (settings.allow_lan_username.trim().is_empty()
+            || settings.allow_lan_password.trim().is_empty())
+    {
+        return Err(
+            "LAN sharing requires both allow_lan_username and allow_lan_password to be configured"
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 /// Backward-compatible alias for `AppSettings`
@@ -181,5 +214,36 @@ mod tests {
         assert_eq!(parsed.failover_failure_threshold, 4);
         assert!(!parsed.android_root_mode);
         assert_eq!(parsed.ui_theme, "architectural-sketch");
+        assert_eq!(parsed.allow_lan_username, "");
+        assert_eq!(parsed.allow_lan_password, "");
+    }
+
+    #[test]
+    fn test_validate_allow_lan_settings() {
+        let mut settings = AppSettings::default();
+        assert!(validate_allow_lan_settings(&settings).is_ok());
+
+        settings.allow_lan = true;
+        assert!(validate_allow_lan_settings(&settings).is_err());
+
+        settings.allow_lan_username = "lanuser".to_string();
+        settings.allow_lan_password = "   ".to_string();
+        assert!(validate_allow_lan_settings(&settings).is_err());
+
+        settings.allow_lan_password = "strong-password".to_string();
+        assert!(validate_allow_lan_settings(&settings).is_ok());
+
+        settings.allow_lan_username = "bad:user".to_string();
+        assert!(validate_allow_lan_settings(&settings).is_err());
+
+        settings.allow_lan_username = "bad\nuser".to_string();
+        assert!(validate_allow_lan_settings(&settings).is_err());
+
+        settings.allow_lan_username = "lanuser".to_string();
+        settings.allow_lan_password = "bad\r\npass".to_string();
+        assert!(validate_allow_lan_settings(&settings).is_err());
+
+        settings.allow_lan = false;
+        assert!(validate_allow_lan_settings(&settings).is_err());
     }
 }

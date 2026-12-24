@@ -9,7 +9,8 @@ impl Database {
 
     pub fn upsert_node(&self, node: &ProxyNode) -> StorageResult<()> {
         let fingerprint = node.compute_fingerprint();
-        let node_json = serde_json::to_string(node)?;
+        let plain_json = serde_json::to_string(node)?;
+        let node_json = self.encrypt_secret(&plain_json)?;
         let now = Utc::now().timestamp();
         let conn = self.conn.lock();
         conn.execute(
@@ -58,7 +59,8 @@ impl Database {
             .optional()?;
 
         match row {
-            Some((json_str, latency_ms, sort_order)) => {
+            Some((stored_json, latency_ms, sort_order)) => {
+                let json_str = self.decrypt_secret(&stored_json)?;
                 let mut node: ProxyNode = serde_json::from_str(&json_str)?;
                 node.latency = latency_ms;
                 node.sort_order = sort_order;
@@ -84,7 +86,8 @@ impl Database {
         })?;
         let mut nodes = Vec::new();
         for row in rows {
-            let (row_id, json_str, latency_ms, sort_order) = row?;
+            let (row_id, stored_json, latency_ms, sort_order) = row?;
+            let json_str = self.decrypt_secret(&stored_json)?;
             match serde_json::from_str::<ProxyNode>(&json_str) {
                 Ok(mut node) => {
                     node.latency = latency_ms;
@@ -122,7 +125,8 @@ impl Database {
         })?;
         let mut nodes = Vec::new();
         for row in rows {
-            let (row_id, json_str, latency_ms, sort_order) = row?;
+            let (row_id, stored_json, latency_ms, sort_order) = row?;
+            let json_str = self.decrypt_secret(&stored_json)?;
             match serde_json::from_str::<ProxyNode>(&json_str) {
                 Ok(mut node) => {
                     node.latency = latency_ms;
@@ -162,7 +166,10 @@ impl Database {
                 ))
             })?;
             for row in dep_rows.flatten() {
-                let (dep_id, dep_name, node_json) = row;
+                let (dep_id, dep_name, stored_json) = row;
+                let Ok(node_json) = self.decrypt_secret(&stored_json) else {
+                    continue;
+                };
                 if let Ok(parsed) = serde_json::from_str::<ProxyNode>(&node_json) {
                     if let Some(dp) = parsed
                         .dialer_proxy
@@ -239,7 +246,8 @@ impl Database {
             })?;
             let mut list = Vec::new();
             for row in rows {
-                let (json_str, latency_ms, sort_order) = row?;
+                let (stored_json, latency_ms, sort_order) = row?;
+                let json_str = self.decrypt_secret(&stored_json)?;
                 if let Ok(mut node) = serde_json::from_str::<ProxyNode>(&json_str) {
                     node.latency = latency_ms;
                     node.sort_order = sort_order;
@@ -282,7 +290,8 @@ impl Database {
 
         for node in &merged {
             let fingerprint = node.compute_fingerprint();
-            let node_json = serde_json::to_string(node)?;
+            let plain_json = serde_json::to_string(node)?;
+            let node_json = self.encrypt_secret(&plain_json)?;
             tx.execute(
                 "INSERT INTO nodes (
                     id, name, server, port, protocol, subscription_id, group_id,
@@ -345,7 +354,8 @@ impl Database {
             })?;
             let mut list = Vec::new();
             for row in rows {
-                let (json_str, latency_ms, sort_order) = row?;
+                let (stored_json, latency_ms, sort_order) = row?;
+                let json_str = self.decrypt_secret(&stored_json)?;
                 if let Ok(mut node) = serde_json::from_str::<ProxyNode>(&json_str) {
                     node.latency = latency_ms;
                     node.sort_order = sort_order;
@@ -382,7 +392,8 @@ impl Database {
                 max_sort_order += 1;
                 node.sort_order = max_sort_order;
             }
-            let node_json = serde_json::to_string(&node)?;
+            let plain_json = serde_json::to_string(&node)?;
+            let node_json = self.encrypt_secret(&plain_json)?;
             tx.execute(
                 "INSERT INTO nodes (
                     id, name, server, port, protocol, subscription_id, group_id,

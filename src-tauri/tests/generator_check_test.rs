@@ -1793,7 +1793,9 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
     assert!(sb_cfg.contains("\"fragment\": true"));
     assert!(sb_cfg.contains("\"cache_file\""));
     assert!(!sb_cfg.contains("download_detour"));
-    assert!(sb_cfg.contains("testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing"));
+    assert!(sb_cfg.contains(
+        "testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@ad7082396dd63ecd61c7c2c33e2372a34b3589cc"
+    ));
 
     // Active tailscale / tor nodes ARE emitted when explicitly selected
     let sb_ts_active = generate_core_config(

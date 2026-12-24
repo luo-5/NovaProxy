@@ -137,6 +137,8 @@ describe("appStore verbose_diagnostics & appUpdate integration", () => {
     clash_api_port: 9090,
     clash_api_secret: null,
     allow_lan: false,
+    allow_lan_username: "",
+    allow_lan_password: "",
     ipv6: true,
     log_level: "info",
     routing_mode: "rule",

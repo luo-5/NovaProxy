@@ -224,11 +224,15 @@ fn resolve_and_patch_config_port_with_reserved(
                     .and_then(|v| v.as_u64())
                     .and_then(|p| u16::try_from(p).ok())
                 {
+                    let inb_allow_lan = inb
+                        .get("listen")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|h| h != "127.0.0.1" && h != "::1");
                     let mut chosen = p;
-                    if used_ports.contains(&p) || !is_port_available(p, allow_lan) {
+                    if used_ports.contains(&p) || !is_port_available(p, inb_allow_lan) {
                         let start = p.max(actual_port).saturating_add(1);
                         if let Ok(free) =
-                            find_available_port_excluding(start, allow_lan, &used_ports)
+                            find_available_port_excluding(start, inb_allow_lan, &used_ports)
                         {
                             chosen = free;
                             inb[key] = Value::from(free);
@@ -417,6 +421,25 @@ pub fn extract_clash_api_port(core: CoreType, config_raw: &str) -> Option<u16> {
         }
         CoreType::Xray => None,
     }
+}
+
+/// Extracts the loopback-only unauthenticated system-proxy inbound port (if emitted)
+/// from a generated sing-box or Xray JSON config.
+pub fn extract_local_sysproxy_port(core: CoreType, config_raw: &str) -> Option<u16> {
+    if core == CoreType::Mihomo {
+        return None;
+    }
+    let clean = config_raw.trim_start_matches('\u{feff}');
+    let v: Value = serde_json::from_str(clean).ok()?;
+    let inbounds = v.get("inbounds")?.as_array()?;
+    let inb = inbounds.iter().find(|item| {
+        item.get("tag").and_then(|t| t.as_str())
+            == Some(crate::generator::LOCAL_SYSPROXY_INBOUND_TAG)
+    })?;
+    inb.get("listen_port")
+        .or_else(|| inb.get("port"))
+        .and_then(|p| p.as_u64())
+        .and_then(|p| u16::try_from(p).ok())
 }
 
 /// Patches a primary core configuration's upstream relay outbound port if the upstream relay's

@@ -33,6 +33,9 @@ chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1.11", features = ["v4", "serde"] }
 sha2 = "0.10"
 hex = "0.4"
+aes-gcm = "0.10"
+getrandom = "0.2"
+minisign-verify = "0.2"
 semver = { version = "1.0", features = ["serde"] }
 parking_lot = "0.12"
 dirs = "7.0"

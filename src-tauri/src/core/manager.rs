@@ -43,6 +43,8 @@ pub enum ManagerError {
     Capability(#[from] CapabilityError),
     #[error("Config generation error: {0}")]
     Generator(#[from] GeneratorError),
+    #[error("Invalid configuration: {0}")]
+    InvalidConfig(String),
     #[error("Selected active node '{0}' was not found; please select a valid node")]
     MissingActiveNode(String),
     #[error("I/O error: {0}")]
@@ -115,6 +117,8 @@ pub struct CoreStatusInfo {
     pub started_at: Option<i64>,
     pub requested_port: Option<u16>,
     pub actual_mixed_port: Option<u16>,
+    #[serde(default)]
+    pub local_sysproxy_port: Option<u16>,
     pub port_reassigned: bool,
     pub config_path: Option<String>,
     #[serde(default)]
@@ -171,6 +175,12 @@ pub struct CoreStartRequest {
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
     pub clash_api_secret: Option<String>,
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub allow_lan_username: Option<String>,
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub allow_lan_password: Option<String>,
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
     pub routing_mode: Option<crate::model::RoutingMode>,
@@ -826,6 +836,11 @@ impl CoreManager {
         // On Android, VpnService captures system TUN traffic via hev-socks5-tunnel into our local
         // mixed inbound, so child core configs never spawn a privileged kernel TUN inbound.
         let mut effective_settings = settings.clone();
+        effective_settings.allow_lan = req_lan.unwrap_or(false);
+        crate::model::settings::validate_allow_lan_settings(&effective_settings)
+            .map_err(ManagerError::InvalidConfig)?;
+        let cached_lan_username = Some(effective_settings.allow_lan_username.clone());
+        let cached_lan_password = Some(effective_settings.allow_lan_password.clone());
         effective_settings.clash_api_secret = Some(effective_clash_secret);
         #[cfg(target_os = "android")]
         {
@@ -884,6 +899,8 @@ impl CoreManager {
                 effective_ipv6: Some(effective_ipv6),
                 tun_mode: Some(requested_tun_mode),
                 clash_api_secret: cached_clash_secret,
+                allow_lan_username: cached_lan_username,
+                allow_lan_password: cached_lan_password,
                 routing_mode: cached_routing_mode,
                 tun_excluded_ips: cached_tun_ips,
                 config_gen_ms: plan_timer.elapsed().as_millis() as u64,
@@ -960,6 +977,8 @@ impl CoreManager {
                 effective_ipv6: Some(effective_ipv6),
                 tun_mode: Some(requested_tun_mode),
                 clash_api_secret: cached_clash_secret,
+                allow_lan_username: cached_lan_username,
+                allow_lan_password: cached_lan_password,
                 routing_mode: cached_routing_mode,
                 tun_excluded_ips: cached_tun_ips,
                 config_gen_ms: plan_timer.elapsed().as_millis() as u64,
@@ -1009,6 +1028,8 @@ impl CoreManager {
             effective_ipv6: Some(effective_ipv6),
             tun_mode: Some(requested_tun_mode),
             clash_api_secret: cached_clash_secret,
+            allow_lan_username: cached_lan_username,
+            allow_lan_password: cached_lan_password,
             routing_mode: cached_routing_mode,
             tun_excluded_ips: cached_tun_ips,
             config_gen_ms: plan_timer.elapsed().as_millis() as u64,
@@ -1226,6 +1247,16 @@ impl CoreManager {
         let core = req.core_type.unwrap_or(CoreType::SingBox);
         let preferred_port = req.mixed_port.unwrap_or(7890);
         let allow_lan = req.allow_lan.unwrap_or(false);
+        if allow_lan {
+            let check = AppSettings {
+                allow_lan: true,
+                allow_lan_username: req.allow_lan_username.clone().unwrap_or_default(),
+                allow_lan_password: req.allow_lan_password.clone().unwrap_or_default(),
+                ..Default::default()
+            };
+            crate::model::settings::validate_allow_lan_settings(&check)
+                .map_err(ManagerError::InvalidConfig)?;
+        }
         let auto_fallback = req.auto_port_fallback.unwrap_or(true);
         let preflight_tun_warning = if req.tun_mode == Some(true) {
             crate::system::format_windows_ipv4_forwarding_warning()
@@ -1245,6 +1276,7 @@ impl CoreManager {
             guard.status.started_at = None;
             guard.status.requested_port = Some(preferred_port);
             guard.status.actual_mixed_port = None;
+            guard.status.local_sysproxy_port = None;
             guard.status.port_reassigned = false;
             guard.status.upstream_core = req.upstream_core_type;
             guard.status.upstream_pid = None;
@@ -1423,6 +1455,8 @@ impl CoreManager {
         };
         let port_resolve_ms = port_timer.elapsed().as_millis() as u64;
         let actual_clash_api_port = extract_clash_api_port(core, &port_res.config_content);
+        let local_sysproxy_port =
+            crate::core::process::extract_local_sysproxy_port(core, &port_res.config_content);
 
         // Determine expected startup selector targets (for pre-start cache isolation and post-start verification)
         let expected_proxy_tags: Vec<String> = if !req.expected_proxy_tags.is_empty() {
@@ -1875,6 +1909,7 @@ impl CoreManager {
                     guard.status.pid = Some(pid);
                     guard.status.started_at = Some(Utc::now().timestamp_millis());
                     guard.status.actual_mixed_port = Some(port_res.actual_port);
+                    guard.status.local_sysproxy_port = local_sysproxy_port;
                     guard.status.port_reassigned = port_res.reassigned;
                     guard.status.config_path = Some(config_path.display().to_string());
                     guard.status.upstream_core = upstream_core_out;
@@ -3096,6 +3131,70 @@ INFO trailing shutdown line\n",
             truncated.chars().count(),
             STARTUP_FAILURE_DETAIL_MAX_CHARS + 3
         );
+        let _ = std::fs::remove_dir_all(&test_root);
+    }
+
+    #[tokio::test]
+    async fn test_manager_rejects_allow_lan_without_credentials() {
+        let test_root = std::env::temp_dir().join(format!(
+            "novaproxy_lan_auth_mgr_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let mgr = CoreManager::new(test_root.join("cores"), test_root.join("work"));
+        let settings = AppSettings {
+            allow_lan: true,
+            ..Default::default()
+        };
+        let err = mgr
+            .plan_start_request(
+                Some(CoreType::SingBox),
+                Some(17890),
+                Some(true),
+                Some(true),
+                &[],
+                &[],
+                &settings,
+                &DnsSettings::default(),
+                &RoutingSettings::default(),
+                None,
+            )
+            .expect_err("plan_start_request must reject allow_lan without creds");
+        assert!(matches!(err, ManagerError::InvalidConfig(_)));
+
+        let start_err = mgr
+            .start(CoreStartRequest {
+                core_type: Some(CoreType::SingBox),
+                allow_lan: Some(true),
+                ..Default::default()
+            })
+            .await
+            .expect_err("start must reject allow_lan without creds");
+        assert!(matches!(start_err, ManagerError::InvalidConfig(_)));
+        assert!(matches!(mgr.status().lifecycle, CoreLifecycleState::Stopped));
+
+        let ok_settings = AppSettings {
+            allow_lan: true,
+            allow_lan_username: "lanuser".to_string(),
+            allow_lan_password: "lanpassword".to_string(),
+            ..Default::default()
+        };
+        let req = mgr
+            .plan_start_request(
+                Some(CoreType::SingBox),
+                Some(17890),
+                Some(true),
+                Some(true),
+                &[],
+                &[],
+                &ok_settings,
+                &DnsSettings::default(),
+                &RoutingSettings::default(),
+                None,
+            )
+            .expect("plan_start_request should succeed with valid LAN creds");
+        assert_eq!(req.allow_lan, Some(true));
+        assert_eq!(req.allow_lan_username.as_deref(), Some("lanuser"));
+        assert_eq!(req.allow_lan_password.as_deref(), Some("lanpassword"));
         let _ = std::fs::remove_dir_all(&test_root);
     }
 }

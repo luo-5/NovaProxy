@@ -8,8 +8,9 @@ mod subscriptions;
 #[cfg(test)]
 mod tests;
 
+use crate::storage::secrets::{init_or_load_master_key, is_encrypted, SecretBox};
 use parking_lot::Mutex;
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use thiserror::Error;
@@ -22,6 +23,8 @@ pub enum StorageError {
     Json(#[from] serde_json::Error),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("Secret encryption error: {0}")]
+    Crypto(String),
     #[error("Entity not found: {0}")]
     NotFound(String),
 }
@@ -78,11 +81,29 @@ fn run_integrity_check_on_conn(conn: &Connection) -> StorageResult<bool> {
 pub struct Database {
     pub(super) conn: Arc<Mutex<Connection>>,
     db_path: Option<PathBuf>,
+    secrets: Arc<SecretBox>,
 }
 
 impl Database {
-    /// Opens or creates the SQLite database at the given file path and applies pending migrations
+    /// Opens or creates the SQLite database at the given file path, loads/creates the OS-backed
+    /// master key, applies pending migrations, and encrypts any legacy plaintext secrets.
     pub fn open(path: impl AsRef<Path>) -> StorageResult<Self> {
+        let path_ref = path.as_ref();
+        let key_dir = path_ref
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(key_dir)?;
+        crate::storage::atomic::set_owner_only_dir_perms(key_dir);
+        let secrets = init_or_load_master_key(key_dir)?;
+        Self::open_with_secrets(path_ref, secrets)
+    }
+
+    /// Opens or creates the SQLite database using an explicitly supplied [`SecretBox`].
+    pub fn open_with_secrets(
+        path: impl AsRef<Path>,
+        secrets: Arc<SecretBox>,
+    ) -> StorageResult<Self> {
         let path_ref = path.as_ref();
         if let Some(parent) = path_ref.parent() {
             if !parent.as_os_str().is_empty() {
@@ -94,6 +115,7 @@ impl Database {
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
             db_path: Some(path_ref.to_path_buf()),
+            secrets,
         };
         db.initialize(true)?;
         crate::storage::atomic::set_owner_only_file_perms(path_ref);
@@ -106,15 +128,30 @@ impl Database {
         Ok(db)
     }
 
-    /// Opens an in-memory SQLite database (useful for testing)
+    /// Opens an in-memory SQLite database with a fresh ephemeral encryption key (useful for testing).
     pub fn open_in_memory() -> StorageResult<Self> {
+        let secrets = Arc::new(SecretBox::generate()?);
+        Self::open_in_memory_with_secrets(secrets)
+    }
+
+    /// Opens an in-memory SQLite database with an explicitly supplied [`SecretBox`].
+    pub fn open_in_memory_with_secrets(secrets: Arc<SecretBox>) -> StorageResult<Self> {
         let conn = Connection::open_in_memory()?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
             db_path: None,
+            secrets,
         };
         db.initialize(false)?;
         Ok(db)
+    }
+
+    pub(super) fn encrypt_secret(&self, plaintext: &str) -> StorageResult<String> {
+        self.secrets.encrypt_secret(plaintext)
+    }
+
+    pub(super) fn decrypt_secret(&self, stored: &str) -> StorageResult<String> {
+        self.secrets.decrypt_secret(stored)
     }
 
     fn initialize(&self, persistent: bool) -> StorageResult<()> {
@@ -136,7 +173,93 @@ impl Database {
             )?;
         }
 
-        migrations::run_migrations(&mut conn)
+        migrations::run_migrations(&mut conn)?;
+        self.migrate_encrypt_plaintext_secrets_locked(&mut conn)
+    }
+
+    /// Encrypts any legacy plaintext `nodes.node_json` and `subscriptions.url` rows inside a
+    /// single `BEGIN IMMEDIATE` transaction. When persistent and plaintext rows exist, writes a
+    /// private `novaproxy.pre-encrypt.backup.db` snapshot before modifying the live database.
+    fn migrate_encrypt_plaintext_secrets_locked(
+        &self,
+        conn: &mut Connection,
+    ) -> StorageResult<()> {
+        let plain_nodes: Vec<(String, String)> = {
+            let mut stmt = conn.prepare("SELECT id, node_json FROM nodes")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            let mut pending = Vec::new();
+            for row in rows {
+                let (id, raw) = row?;
+                if !is_encrypted(&raw) {
+                    pending.push((id, raw));
+                }
+            }
+            pending
+        };
+
+        let plain_subs: Vec<(String, String)> = {
+            let mut stmt = conn.prepare("SELECT id, url FROM subscriptions")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            let mut pending = Vec::new();
+            for row in rows {
+                let (id, raw) = row?;
+                if !is_encrypted(&raw) {
+                    pending.push((id, raw));
+                }
+            }
+            pending
+        };
+
+        if plain_nodes.is_empty() && plain_subs.is_empty() {
+            return Ok(());
+        }
+
+        if let Some(ref db_path) = self.db_path {
+            if db_path.exists() {
+                let backup_dir = db_path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                let backup_path = backup_dir.join("novaproxy.pre-encrypt.backup.db");
+                let backup_str = backup_path.to_str().ok_or_else(|| {
+                    StorageError::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "Pre-encryption backup path must be valid UTF-8",
+                    ))
+                })?;
+                if backup_path.exists() {
+                    let _ = std::fs::remove_file(&backup_path);
+                }
+                conn.execute("VACUUM INTO ?1", params![backup_str])?;
+                crate::storage::atomic::set_owner_only_file_perms(&backup_path);
+            }
+        }
+
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (id, raw_json) in plain_nodes {
+            let encrypted = self.secrets.encrypt_secret(&raw_json)?;
+            tx.execute(
+                "UPDATE nodes SET node_json = ?1 WHERE id = ?2",
+                params![encrypted, id],
+            )?;
+        }
+        for (id, raw_url) in plain_subs {
+            let encrypted = self.secrets.encrypt_secret(&raw_url)?;
+            tx.execute(
+                "UPDATE subscriptions SET url = ?1 WHERE id = ?2",
+                params![encrypted, id],
+            )?;
+        }
+        tx.commit()?;
+        tracing::info!(
+            target: "novaproxy::storage",
+            "Migrated legacy plaintext SQLite secrets to AES-256-GCM encryption"
+        );
+        Ok(())
     }
 
     fn open_readonly_connection(&self) -> Option<Connection> {

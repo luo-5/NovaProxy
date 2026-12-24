@@ -1,5 +1,8 @@
 //! Routing rules configuration generators for sing-box, mihomo, and Xray-core
 
+use crate::core::rulesets::{
+    pinned_url, META_RULES_META_COMMIT, META_RULES_SING_COMMIT,
+};
 use crate::model::routing::{RoutingSettings, RuleAction, RuleItem, RuleType};
 use crate::model::settings::RoutingMode;
 use serde_json::{json, Value};
@@ -225,7 +228,7 @@ pub fn generate_singbox_route_with_egress(
                     "type": "remote",
                     "tag": "geosite-ads",
                     "format": "binary",
-                    "url": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/category-ads-all.srs",
+                    "url": pinned_url("sing-geosite-ads").unwrap_or("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@ad7082396dd63ecd61c7c2c33e2372a34b3589cc/geo/geosite/category-ads-all.srs"),
                     "update_interval": "24h"
                 }));
             }
@@ -242,14 +245,16 @@ pub fn generate_singbox_route_with_egress(
                     .as_deref()
                     .map(|base| format!("{base}/geosite-cn.srs"))
                     .unwrap_or_else(|| {
-                        "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/cn.srs"
+                        pinned_url("sing-geosite-cn")
+                            .unwrap_or("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@ad7082396dd63ecd61c7c2c33e2372a34b3589cc/geo/geosite/cn.srs")
                             .to_string()
                     });
                 let geoip_cn_url = custom_mirror
                     .as_deref()
                     .map(|base| format!("{base}/geoip-cn.srs"))
                     .unwrap_or_else(|| {
-                        "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geoip/cn.srs"
+                        pinned_url("sing-geoip-cn")
+                            .unwrap_or("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@ad7082396dd63ecd61c7c2c33e2372a34b3589cc/geo/geoip/cn.srs")
                             .to_string()
                     });
                 registered_tags.insert("geosite-cn".to_string());
@@ -275,10 +280,12 @@ pub fn generate_singbox_route_with_egress(
                     continue;
                 }
                 let url = if tag == "geosite-ads" {
-                    "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/category-ads-all.srs".to_string()
+                    pinned_url("sing-geosite-ads")
+                        .unwrap_or("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@ad7082396dd63ecd61c7c2c33e2372a34b3589cc/geo/geosite/category-ads-all.srs")
+                        .to_string()
                 } else {
                     let name = tag.strip_prefix("geosite-").unwrap_or(&tag);
-                    format!("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/{name}.srs")
+                    format!("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@{META_RULES_SING_COMMIT}/geo/geosite/{name}.srs")
                 };
                 rule_sets.push(json!({
                     "type": "remote",
@@ -297,7 +304,7 @@ pub fn generate_singbox_route_with_egress(
                     "type": "remote",
                     "tag": tag,
                     "format": "binary",
-                    "url": format!("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geoip/{name}.srs"),
+                    "url": format!("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@{META_RULES_SING_COMMIT}/geo/geoip/{name}.srs"),
                     "update_interval": "24h"
                 }));
             }
@@ -514,7 +521,12 @@ pub fn generate_mihomo_rules_yaml_with_egress(
             out.push_str("    type: http\n");
             out.push_str("    behavior: domain\n");
             out.push_str("    format: yaml\n");
-            out.push_str("    url: https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/reject.txt\n");
+            out.push_str(&format!(
+                "    url: {}\n",
+                pinned_url("clash-reject-txt").unwrap_or(
+                    "https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@30fbf8585645132258e97196428d88d73ec7d87e/reject.txt"
+                )
+            ));
             out.push_str("    path: ./ruleset/ads-domain.yaml\n");
             out.push_str("    interval: 86400\n");
         }
@@ -534,7 +546,12 @@ pub fn generate_mihomo_rules_yaml_with_egress(
                 out.push_str("    path: ./ruleset/cn-domain.mrs\n");
             } else {
                 out.push_str("    format: yaml\n");
-                out.push_str("    url: https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/direct.txt\n");
+                out.push_str(&format!(
+                    "    url: {}\n",
+                    pinned_url("clash-direct-txt").unwrap_or(
+                        "https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@30fbf8585645132258e97196428d88d73ec7d87e/direct.txt"
+                    )
+                ));
                 out.push_str("    path: ./ruleset/cn-domain.yaml\n");
             }
             out.push_str("    interval: 86400\n");
@@ -551,7 +568,12 @@ pub fn generate_mihomo_rules_yaml_with_egress(
                 out.push_str("    path: ./ruleset/cn-ip.mrs\n");
             } else {
                 out.push_str("    format: yaml\n");
-                out.push_str("    url: https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/cncidr.txt\n");
+                out.push_str(&format!(
+                    "    url: {}\n",
+                    pinned_url("clash-cncidr-txt").unwrap_or(
+                        "https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@30fbf8585645132258e97196428d88d73ec7d87e/cncidr.txt"
+                    )
+                ));
                 out.push_str("    path: ./ruleset/cn-ip.yaml\n");
             }
             out.push_str("    interval: 86400\n");
@@ -575,7 +597,7 @@ pub fn generate_mihomo_rules_yaml_with_egress(
             out.push_str("    behavior: domain\n");
             out.push_str("    format: yaml\n");
             out.push_str(&format!(
-                "    url: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/{file_name}.yaml\n"
+                "    url: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@{META_RULES_META_COMMIT}/geo/geosite/{file_name}.yaml\n"
             ));
             out.push_str(&format!("    path: ./ruleset/{tag}.yaml\n"));
             out.push_str("    interval: 86400\n");
@@ -594,7 +616,7 @@ pub fn generate_mihomo_rules_yaml_with_egress(
             out.push_str("    behavior: ipcidr\n");
             out.push_str("    format: yaml\n");
             out.push_str(&format!(
-                "    url: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/{name}.yaml\n"
+                "    url: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@{META_RULES_META_COMMIT}/geo/geoip/{name}.yaml\n"
             ));
             out.push_str(&format!("    path: ./ruleset/{tag}.yaml\n"));
             out.push_str("    interval: 86400\n");
@@ -1210,5 +1232,41 @@ mod tests {
             "comma-injected ProcessName rule must be dropped"
         );
         assert!(mh.contains("PROCESS-NAME,curl.exe,PROXY"));
+    }
+
+    #[test]
+    fn test_default_ruleset_urls_are_commit_pinned() {
+        let mut routing = RoutingSettings::default();
+        routing.custom_rules.push(RuleItem {
+            id: "gs-google".to_string(),
+            enabled: true,
+            rule_type: RuleType::GeoSite,
+            pattern: "google".to_string(),
+            action: RuleAction::Proxy,
+            description: None,
+            sort_order: 0,
+        });
+        routing.custom_rules.push(RuleItem {
+            id: "gi-us".to_string(),
+            enabled: true,
+            rule_type: RuleType::GeoIp,
+            pattern: "us".to_string(),
+            action: RuleAction::Proxy,
+            description: None,
+            sort_order: 1,
+        });
+
+        let sb = generate_singbox_route(&routing, "proxy").to_string();
+        assert!(!sb.contains("@sing/"));
+        assert!(!sb.contains("@meta/"));
+        assert!(!sb.contains("@release/"));
+        assert!(sb.contains(META_RULES_SING_COMMIT));
+
+        let mh = generate_mihomo_rules_yaml(&routing, "PROXY");
+        assert!(!mh.contains("@sing/"));
+        assert!(!mh.contains("@meta/"));
+        assert!(!mh.contains("@release/"));
+        assert!(mh.contains(crate::core::rulesets::CLASH_RULES_RELEASE_COMMIT));
+        assert!(mh.contains(META_RULES_META_COMMIT));
     }
 }

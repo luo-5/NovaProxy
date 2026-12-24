@@ -7,6 +7,7 @@ impl Database {
     // ==================== Subscriptions CRUD ====================
 
     pub fn upsert_subscription(&self, sub: &Subscription) -> StorageResult<()> {
+        let encrypted_url = self.encrypt_secret(&sub.url)?;
         let conn = self.conn.lock();
         conn.execute(
             "INSERT INTO subscriptions (
@@ -32,7 +33,7 @@ impl Database {
             params![
                 sub.id,
                 sub.name,
-                sub.url,
+                encrypted_url,
                 sub.enabled as i32,
                 sub.user_agent,
                 sub.update_interval_mins,
@@ -51,33 +52,50 @@ impl Database {
     }
 
     pub fn get_subscription(&self, id: &str) -> StorageResult<Option<Subscription>> {
-        let conn = self.conn.lock();
-        conn.query_row(
-            "SELECT id, name, url, enabled, user_agent, update_interval_mins,
-                    use_proxy, updated_at, upload_bytes, download_bytes, total_bytes,
-                    expire_at, home_url, sort_order, allow_insecure_http
-             FROM subscriptions WHERE id = ?1",
-            params![id],
-            Self::map_subscription_row,
-        )
-        .optional()
-        .map_err(StorageError::from)
+        let raw_opt = {
+            let conn = self.conn.lock();
+            conn.query_row(
+                "SELECT id, name, url, enabled, user_agent, update_interval_mins,
+                        use_proxy, updated_at, upload_bytes, download_bytes, total_bytes,
+                        expire_at, home_url, sort_order, allow_insecure_http
+                 FROM subscriptions WHERE id = ?1",
+                params![id],
+                Self::map_subscription_row,
+            )
+            .optional()
+            .map_err(StorageError::from)?
+        };
+        match raw_opt {
+            Some(mut sub) => {
+                sub.url = self.decrypt_secret(&sub.url)?;
+                Ok(Some(sub))
+            }
+            None => Ok(None),
+        }
     }
 
     pub fn list_subscriptions(&self) -> StorageResult<Vec<Subscription>> {
-        let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
-            "SELECT id, name, url, enabled, user_agent, update_interval_mins,
-                    use_proxy, updated_at, upload_bytes, download_bytes, total_bytes,
-                    expire_at, home_url, sort_order, allow_insecure_http
-             FROM subscriptions ORDER BY sort_order ASC, created_at ASC",
-        )?;
-        let rows = stmt.query_map([], Self::map_subscription_row)?;
-        let mut list = Vec::new();
-        for row in rows {
-            list.push(row?);
+        let raw_list = {
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare(
+                "SELECT id, name, url, enabled, user_agent, update_interval_mins,
+                        use_proxy, updated_at, upload_bytes, download_bytes, total_bytes,
+                        expire_at, home_url, sort_order, allow_insecure_http
+                 FROM subscriptions ORDER BY sort_order ASC, created_at ASC",
+            )?;
+            let rows = stmt.query_map([], Self::map_subscription_row)?;
+            let mut list = Vec::new();
+            for row in rows {
+                list.push(row?);
+            }
+            list
+        };
+        let mut decrypted = Vec::with_capacity(raw_list.len());
+        for mut sub in raw_list {
+            sub.url = self.decrypt_secret(&sub.url)?;
+            decrypted.push(sub);
         }
-        Ok(list)
+        Ok(decrypted)
     }
 
     pub fn delete_subscription(&self, id: &str) -> StorageResult<bool> {

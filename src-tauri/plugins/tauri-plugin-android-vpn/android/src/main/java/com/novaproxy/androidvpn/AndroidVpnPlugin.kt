@@ -13,6 +13,9 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.provider.Settings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import androidx.core.content.ContextCompat
@@ -37,8 +40,14 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanIntentResult
 import com.journeyapps.barcodescanner.ScanOptions
 import java.io.File
+import java.security.KeyStore
+import java.security.SecureRandom
 import java.util.EnumMap
 import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 @InvokeArg
 class StartVpnArgs {
@@ -75,6 +84,89 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
 
     private val pendingLinksLock = Any()
     private val pendingDeepLinks = mutableListOf<String>()
+    private val masterKeyLock = Any()
+
+    companion object {
+        private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+        private const val MASTER_KEY_ALIAS = "novaproxy_db_master_key_v1"
+        private const val CRYPTO_PREFS_NAME = "novaproxy_crypto_prefs"
+        private const val PREF_WRAPPED_KEY = "wrapped_key_b64"
+        private const val PREF_WRAPPED_IV = "wrapped_iv_b64"
+        private const val MASTER_KEY_LEN_BYTES = 32
+        private const val GCM_TAG_LEN_BITS = 128
+    }
+
+    private fun getOrCreateKeystoreWrappingKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        val existing = keyStore.getKey(MASTER_KEY_ALIAS, null) as? SecretKey
+        if (existing != null) {
+            return existing
+        }
+        val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+        val spec = KeyGenParameterSpec.Builder(
+            MASTER_KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        keyGen.init(spec)
+        return keyGen.generateKey()
+    }
+
+    @Command
+    fun getOrCreateMasterKey(invoke: Invoke) {
+        synchronized(masterKeyLock) {
+            var rawKey: ByteArray? = null
+            try {
+                val prefs = activity.getSharedPreferences(CRYPTO_PREFS_NAME, Context.MODE_PRIVATE)
+                val wrappedB64 = prefs.getString(PREF_WRAPPED_KEY, null)
+                val ivB64 = prefs.getString(PREF_WRAPPED_IV, null)
+                val wrappingKey = getOrCreateKeystoreWrappingKey()
+
+                val keyBytes: ByteArray = if (wrappedB64 != null && ivB64 != null) {
+                    val wrapped = Base64.decode(wrappedB64, Base64.NO_WRAP)
+                    val iv = Base64.decode(ivB64, Base64.NO_WRAP)
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.DECRYPT_MODE, wrappingKey, GCMParameterSpec(GCM_TAG_LEN_BITS, iv))
+                    val decrypted = cipher.doFinal(wrapped)
+                    if (decrypted.size != MASTER_KEY_LEN_BYTES) {
+                        decrypted.fill(0)
+                        invoke.reject("Unwrapped AndroidKeyStore master key has invalid length")
+                        return
+                    }
+                    decrypted
+                } else if (wrappedB64 == null && ivB64 == null) {
+                    val generated = ByteArray(MASTER_KEY_LEN_BYTES)
+                    SecureRandom().nextBytes(generated)
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.ENCRYPT_MODE, wrappingKey)
+                    val wrapped = cipher.doFinal(generated)
+                    val iv = cipher.iv
+                    val committed = prefs.edit()
+                        .putString(PREF_WRAPPED_KEY, Base64.encodeToString(wrapped, Base64.NO_WRAP))
+                        .putString(PREF_WRAPPED_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
+                        .commit()
+                    if (!committed) {
+                        generated.fill(0)
+                        invoke.reject("Failed to persist AndroidKeyStore-wrapped master key")
+                        return
+                    }
+                    generated
+                } else {
+                    invoke.reject("Corrupted AndroidKeyStore master key preferences state")
+                    return
+                }
+                rawKey = keyBytes
+                invoke.resolve(JSObject().put("keyBase64", Base64.encodeToString(keyBytes, Base64.NO_WRAP)))
+            } catch (ex: Exception) {
+                invoke.reject("Failed to access AndroidKeyStore master key: ${ex.message}")
+            } finally {
+                rawKey?.fill(0)
+            }
+        }
+    }
 
     private fun isSupportedDeepLink(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
