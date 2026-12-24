@@ -344,6 +344,22 @@ fn record_singbox_selector_state(work_dir: &Path, selected_tag: Option<String>, 
     save_singbox_cache_state(work_dir, &state);
 }
 
+/// Extensions used by runtime core configs written into `work_dir`.
+const RUNTIME_CONFIG_EXTENSIONS: [&str; 3] = [".json", ".yaml", ".yml"];
+
+/// Returns `true` for the runtime config files `runtime_<core>.<ext>` and `runtime_upstream_*`
+/// (plus any `.tmp.<uuid>` file an interrupted atomic write left behind). They embed node
+/// credentials and must not outlive the core process that reads them.
+fn is_runtime_config_file_name(name: &str) -> bool {
+    if !name.starts_with("runtime_") {
+        return false;
+    }
+    name.starts_with("runtime_upstream_")
+        || RUNTIME_CONFIG_EXTENSIONS
+            .iter()
+            .any(|ext| name.ends_with(ext) || name.contains(&format!("{ext}.tmp.")))
+}
+
 /// Event callback sink for broadcasting logs and status transitions to Tauri frontend
 pub trait CoreEventSink: Send + Sync {
     fn on_log(&self, entry: &CoreLogEntry);
@@ -418,6 +434,7 @@ impl CoreManager {
         let cores_dir = cores_dir.into();
         let work_dir = work_dir.into();
         let _ = std::fs::create_dir_all(&work_dir);
+        crate::storage::atomic::set_owner_only_dir_perms(&work_dir);
 
         let telemetry = TelemetryTracker::new();
         telemetry.attach_storage_file(work_dir.join("telemetry.json"));
@@ -598,6 +615,46 @@ impl CoreManager {
 
     pub fn work_dir(&self) -> &Path {
         &self.work_dir
+    }
+
+    /// Overwrites and removes the runtime core configs (`runtime_<core>.<ext>` and
+    /// `runtime_upstream_*`) left in the work dir. They embed node credentials and must not stay
+    /// on disk once no core process is using them. Non-secret state such as `cache.db` and
+    /// `singbox_selector_state.json` is left untouched.
+    fn cleanup_runtime_configs(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.work_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if !entry
+                .file_name()
+                .to_str()
+                .is_some_and(is_runtime_config_file_name)
+            {
+                continue;
+            }
+            let path = entry.path();
+            // Overwrite before unlinking so a file that cannot be removed (for example one still
+            // held open on Windows) at least no longer carries its secret content.
+            if let Err(e) = std::fs::write(&path, b"{}").or_else(|_| std::fs::write(&path, b"")) {
+                tracing::warn!(
+                    target: "novaproxy::core",
+                    "Failed to overwrite runtime config {}: {}",
+                    path.display(),
+                    e
+                );
+            }
+            if let Err(e) = std::fs::remove_file(&path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(
+                        target: "novaproxy::core",
+                        "Failed to remove runtime config {}: {}",
+                        path.display(),
+                        e
+                    );
+                }
+            }
+        }
     }
 
     fn inject_cores_env(&self, cmd: &mut tokio::process::Command) {
@@ -1139,6 +1196,19 @@ impl CoreManager {
     }
 
     async fn start_locked(&self, req: CoreStartRequest) -> Result<CoreStatusInfo, ManagerError> {
+        let result = self.start_locked_impl(req).await;
+        if result.is_err() {
+            // The start attempt failed: scrub every runtime config written during it so node
+            // credentials never linger on disk while no core is running.
+            self.cleanup_runtime_configs();
+        }
+        result
+    }
+
+    async fn start_locked_impl(
+        &self,
+        req: CoreStartRequest,
+    ) -> Result<CoreStatusInfo, ManagerError> {
         let start_total_timer = Instant::now();
         let target_generation = self.state.lock().config_generation;
 
@@ -1301,7 +1371,7 @@ impl CoreManager {
             let up_cfg_path =
                 self.work_dir
                     .join(format!("runtime_upstream_{}.{}", up_core.as_str(), up_ext));
-            if let Err(e) = crate::storage::atomic_write_file(
+            if let Err(e) = crate::storage::atomic::atomic_write_private_file(
                 &up_cfg_path,
                 up_port_res.config_content.as_bytes(),
             ) {
@@ -1397,9 +1467,10 @@ impl CoreManager {
         let config_path = self
             .work_dir
             .join(format!("runtime_{}.{}", core.as_str(), ext));
-        if let Err(e) =
-            crate::storage::atomic_write_file(&config_path, port_res.config_content.as_bytes())
-        {
+        if let Err(e) = crate::storage::atomic::atomic_write_private_file(
+            &config_path,
+            port_res.config_content.as_bytes(),
+        ) {
             let msg = format!("Failed to write runtime config: {e}");
             self.mark_crashed(Some(core), None, &msg);
             record_start_err(port_resolve_ms, 0, port_res.reassigned, &msg);
@@ -2098,6 +2169,8 @@ impl CoreManager {
                     guard.status.upstream_pid = None;
                     let snap = guard.status.clone();
                     drop(guard);
+                    // The crashed core process has already exited; drop its leftover config.
+                    self.cleanup_runtime_configs();
                     self.emit_status(&snap);
                     return Ok(snap);
                 }
@@ -2156,6 +2229,9 @@ impl CoreManager {
             }
             running._job.terminate();
         }
+
+        // Both core processes have exited: remove the runtime configs that embed node credentials.
+        self.cleanup_runtime_configs();
 
         let stopped_status = {
             let mut guard = self.state.lock();
@@ -2302,6 +2378,48 @@ mod tests {
             .unwrap();
         state.transition_to(CoreLifecycleState::Starting).unwrap();
         state.transition_to(CoreLifecycleState::Running).unwrap();
+    }
+
+    #[test]
+    fn test_cleanup_runtime_configs_removes_only_runtime_configs() {
+        let root = std::env::temp_dir().join(format!(
+            "novaproxy_test_cleanup_runtime_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let cores_dir = root.join("cores");
+        let work_dir = root.join("work");
+        std::fs::create_dir_all(&cores_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let runtime_configs = [
+            "runtime_sing-box.json",
+            "runtime_mihomo.yaml",
+            "runtime_xray.json",
+            "runtime_upstream_xray.json",
+            "runtime_upstream_mihomo.yaml.tmp.orphaned",
+        ];
+        for name in runtime_configs {
+            std::fs::write(work_dir.join(name), b"{\"password\":\"secret\"}").unwrap();
+        }
+        for name in ["cache.db", "singbox_selector_state.json", "telemetry.json"] {
+            std::fs::write(work_dir.join(name), b"non-secret-state").unwrap();
+        }
+
+        CoreManager::new(cores_dir, work_dir.clone()).cleanup_runtime_configs();
+
+        for name in runtime_configs {
+            assert!(
+                !work_dir.join(name).exists(),
+                "{name} should have been removed"
+            );
+        }
+        for name in ["cache.db", "singbox_selector_state.json", "telemetry.json"] {
+            assert_eq!(
+                std::fs::read(work_dir.join(name)).unwrap(),
+                b"non-secret-state"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

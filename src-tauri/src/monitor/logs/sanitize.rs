@@ -193,6 +193,121 @@ pub fn redact_json_value(value: &mut serde_json::Value) {
     }
 }
 
+/// YAML key names that always carry credentials in core configs but are not covered by the
+/// shared JSON predicate (Mihomo `pass`, `pwd`, `cookie`).
+fn is_sensitive_yaml_key_normalized(norm: &str) -> bool {
+    is_sensitive_key_normalized(norm) || matches!(norm, "pass" | "pwd" | "cookie")
+}
+
+/// YAML keys whose whole value is a credential rather than a single named field: Mihomo
+/// `authentication: ["user:pass"]`, sing-box `users: [{username, password}]`, Xray `accounts`.
+fn is_credential_container_key_normalized(norm: &str) -> bool {
+    matches!(norm, "authentication" | "users" | "accounts")
+}
+
+fn is_empty_yaml_value(value: &serde_yaml::Value) -> bool {
+    match value {
+        serde_yaml::Value::Null => true,
+        serde_yaml::Value::String(s) => s.is_empty() || s == "***REDACTED***",
+        serde_yaml::Value::Sequence(seq) => seq.is_empty(),
+        serde_yaml::Value::Mapping(map) => map.is_empty(),
+        _ => false,
+    }
+}
+
+fn redacted_yaml_value() -> serde_yaml::Value {
+    serde_yaml::Value::String("***REDACTED***".to_string())
+}
+
+/// Redacts a credential container value: plain scalar entries such as Mihomo `"user:pass"` are
+/// replaced whole, mappings are walked by `redact_yaml_value` so named password fields inside
+/// `users` / `accounts` entries are masked while harmless fields (e.g. `username`) survive, and
+/// a `{user: password}` mapping loses every value.
+fn redact_yaml_credentials(value: &mut serde_yaml::Value) {
+    match value {
+        serde_yaml::Value::Sequence(items) => {
+            for item in items.iter_mut() {
+                match item {
+                    serde_yaml::Value::Mapping(_) => redact_yaml_value(item),
+                    serde_yaml::Value::Tagged(tagged) => match &mut tagged.value {
+                        serde_yaml::Value::Mapping(_) => redact_yaml_value(&mut tagged.value),
+                        _ => redact_yaml_credentials(&mut tagged.value),
+                    },
+                    serde_yaml::Value::Null => {}
+                    _ => *item = redacted_yaml_value(),
+                }
+            }
+        }
+        serde_yaml::Value::Mapping(map) => {
+            for (_, val) in map.iter_mut() {
+                if !is_empty_yaml_value(val) {
+                    *val = redacted_yaml_value();
+                }
+            }
+        }
+        serde_yaml::Value::Tagged(tagged) => redact_yaml_credentials(&mut tagged.value),
+        serde_yaml::Value::Null => {}
+        _ => *value = redacted_yaml_value(),
+    }
+}
+
+/// Recursively redacts sensitive keys inside structured YAML documents (Mihomo runtime configs),
+/// mirroring `redact_json_value`: named credential keys are replaced wholesale, credential
+/// containers lose their entries, and remaining string values get the text-level treatment.
+pub fn redact_yaml_value(value: &mut serde_yaml::Value) {
+    match value {
+        serde_yaml::Value::Mapping(map) => {
+            for (key, val) in map.iter_mut() {
+                let norm = key.as_str().map(normalize_key_name);
+                let is_container = norm
+                    .as_deref()
+                    .is_some_and(is_credential_container_key_normalized);
+                if is_container {
+                    redact_yaml_credentials(val);
+                } else if norm.as_deref().is_some_and(is_sensitive_yaml_key_normalized)
+                    && !is_empty_yaml_value(val)
+                {
+                    *val = redacted_yaml_value();
+                } else {
+                    redact_yaml_value(val);
+                }
+            }
+        }
+        serde_yaml::Value::Sequence(items) => {
+            for item in items.iter_mut() {
+                redact_yaml_value(item);
+            }
+        }
+        serde_yaml::Value::Tagged(tagged) => redact_yaml_value(&mut tagged.value),
+        serde_yaml::Value::String(s) if !s.is_empty() => {
+            let clean = sanitize_log_message(s);
+            if clean != *s {
+                *s = clean;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Returned instead of content whenever a redaction pass panics: omitting the text is always
+/// safer than risking raw credentials.
+const REDACTION_ERROR_PLACEHOLDER: &str = "[redaction error: content omitted]";
+
+/// Runs a sanitization pass under `catch_unwind`, turning any panic into the omission
+/// placeholder. The release profile keeps `panic = "unwind"` so this guard (and the
+/// system-proxy-restoring panic hook) stays effective in shipped builds.
+fn sanitize_with_panic_guard(sanitize: impl FnOnce() -> String) -> String {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(sanitize))
+        .unwrap_or_else(|_| REDACTION_ERROR_PLACEHOLDER.to_string())
+}
+
+/// Test-only: drives the production panic guard with a sanitizer that always panics. There is
+/// deliberately no production trigger; it exists to prove the `catch_unwind` fallback contract.
+#[cfg(test)]
+pub(super) fn panic_guard_fallback_for_test() -> String {
+    sanitize_with_panic_guard(|| panic!("injected sanitization panic (test only)"))
+}
+
 /// Redacts common credential patterns (passwords, bearer/basic tokens, URI user:pass, opaque
 /// base64 proxy URIs, PEM private keys, PSKs, JSON secrets, Mihomo YAML secrets) before storing
 /// or exporting logs while preserving host/port/latency troubleshooting metadata.
@@ -200,10 +315,36 @@ pub fn redact_json_value(value: &mut serde_json::Value) {
 /// Guarded with `catch_unwind` so malformed/adversarial inputs can never crash log pipelines
 /// or fall back to plaintext.
 pub fn sanitize_log_message(input: &str) -> String {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        sanitize_log_message_inner(input)
-    }))
-    .unwrap_or_else(|_| "[redaction error: content omitted]".to_string())
+    sanitize_with_panic_guard(|| sanitize_log_message_inner(input))
+}
+
+/// Structured redaction for runtime core configs shown on the Logs page or exported in the
+/// diagnostic bundle. JSON documents go through `redact_json_value` and YAML documents through
+/// `redact_yaml_value`; the result (and any unparseable input) is then passed through
+/// `sanitize_log_message`, so the raw text is never returned unsanitized. A panic inside any of
+/// these passes yields the omission placeholder instead of propagating.
+pub fn sanitize_config_text(raw: &str) -> String {
+    sanitize_with_panic_guard(|| sanitize_config_text_inner(raw))
+}
+
+fn sanitize_config_text_inner(raw: &str) -> String {
+    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(raw) {
+        redact_json_value(&mut val);
+        if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+            return sanitize_log_message(&pretty);
+        }
+    }
+    // YAML is a superset of JSON, so it is only attempted once JSON parsing did not succeed.
+    // Blank input parses as YAML `null`; the guard keeps it from being reported as `"null"`.
+    if !raw.trim_start().is_empty() {
+        if let Ok(mut doc) = serde_yaml::from_str::<serde_yaml::Value>(raw) {
+            redact_yaml_value(&mut doc);
+            if let Ok(yaml) = serde_yaml::to_string(&doc) {
+                return sanitize_log_message(&yaml);
+            }
+        }
+    }
+    sanitize_log_message(raw)
 }
 
 fn sanitize_log_message_inner(input: &str) -> String {

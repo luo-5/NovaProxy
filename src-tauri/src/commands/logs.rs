@@ -1,8 +1,9 @@
 use crate::core::{CoreLifecycleState, CoreStatusInfo};
 use crate::model::{AppSettings, LogLevel, RoutingMode};
 use crate::monitor::{
-    list_log_files, read_log_file_tail, redact_json_value, sanitize_log_message, CoreLogEntry,
-    DiagnosticBundleResult, LogFileInfo, LogStream, TelemetrySummary,
+    list_log_files, read_log_file_tail, redact_json_value, sanitize_config_text,
+    sanitize_log_message, CoreLogEntry, DiagnosticBundleResult, LogFileInfo, LogStream,
+    TelemetrySummary,
 };
 use crate::storage::atomic::set_owner_only_file_perms;
 use crate::system::{detect_platform_info, SystemProxyManager};
@@ -25,16 +26,6 @@ impl Drop for TempFileGuard {
             let _ = std::fs::remove_file(p);
         }
     }
-}
-
-fn sanitize_config_text(raw: &str) -> String {
-    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(raw) {
-        redact_json_value(&mut val);
-        if let Ok(pretty) = serde_json::to_string_pretty(&val) {
-            return sanitize_log_message(&pretty);
-        }
-    }
-    sanitize_log_message(raw)
 }
 
 #[tauri::command]

@@ -23,9 +23,9 @@ jobs:
             core_arch: arm64
             arch_label: arm64
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: "pnpm"
@@ -56,7 +56,7 @@ jobs:
           Copy-Item "src-tauri\target\${{ matrix.rust_target }}\release\novaproxy.exe" "$portableDir\NovaProxy.exe"
           Copy-Item -Recurse "src-tauri\resources\cores" "$portableDir\resources\cores"
           Compress-Archive -Path "$portableDir\*" -DestinationPath "$out\NovaProxy-$ver-windows-${{ matrix.arch_label }}-portable.zip" -Force
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-windows-${{ matrix.arch_label }}
           path: artifacts/*
@@ -75,9 +75,9 @@ jobs:
             core_arch: amd64
             arch_label: x64
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: "pnpm"
@@ -103,7 +103,7 @@ jobs:
           cp src-tauri/target/${{ matrix.rust_target }}/release/bundle/dmg/*.dmg artifacts/
           tar -czf "artifacts/NovaProxy-${ver}-macos-${{ matrix.arch_label }}.app.tar.gz" \
             -C "src-tauri/target/${{ matrix.rust_target }}/release/bundle/macos" "NovaProxy.app"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-macos-${{ matrix.arch_label }}
           path: artifacts/*
@@ -124,13 +124,13 @@ jobs:
             core_arch: arm64
             bundles: "deb,rpm"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Linux Tauri & RPM Dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: "pnpm"
@@ -172,7 +172,7 @@ jobs:
           cp src-tauri/target/release/novaproxy dist-portable/novaproxy
           cp -r src-tauri/resources/cores dist-portable/resources/cores
           tar -czf "artifacts/NovaProxy-${ver}-linux-${{ matrix.arch_label }}-portable.tar.gz" -C dist-portable .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-linux-${{ matrix.arch_label }}
           path: artifacts/*
@@ -181,19 +181,19 @@ jobs:
     name: Build Android APKs (Split ABI + Universal)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
@@ -224,12 +224,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.26.x'
           cache: false
       - name: Cache Go Modules & Build Cache (Trimmed Android sing-box)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/go/pkg/mod
@@ -395,9 +395,11 @@ jobs:
             cp "$apk_file" "artifacts/${out_name}"
             local badging
             badging=$("$AAPT2" dump badging "artifacts/${out_name}")
-            echo "$badging" | grep -q "name='com.novaproxy.app'"
-            echo "$badging" | grep -q "versionName='${ver}'"
-            echo "$badging" | grep -q "REQUEST_INSTALL_PACKAGES"
+            # Here-strings instead of `echo ... | grep -q` pipelines: `grep -q` exits on the first
+            # match and may close the pipe before `echo` finishes, which fails under `pipefail`.
+            grep -Fq "name='com.novaproxy.app'" <<< "$badging"
+            grep -Fq "versionName='${ver}'" <<< "$badging"
+            grep -Fq "REQUEST_INSTALL_PACKAGES" <<< "$badging"
 
             local vc
             vc=$(echo "$badging" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n1)
@@ -418,7 +420,7 @@ jobs:
             local zip_entries
             zip_entries=$(unzip -Z1 "artifacts/${out_name}")
             if [ -n "$expected_abi" ]; then
-              echo "$native_line" | grep -q "'${expected_abi}'"
+              grep -Fq "'${expected_abi}'" <<< "$native_line"
               local abi_count
               abi_count=$(echo "$native_line" | grep -o "'[^']*'" | wc -l)
               if [ "$abi_count" -ne 1 ]; then
@@ -426,23 +428,25 @@ jobs:
                 exit 1
               fi
               for req_lib in libnovaproxy_lib.so libsingbox.so libhev-socks5-tunnel.so; do
-                if ! printf '%s\n' "$zip_entries" | grep -qx "lib/${expected_abi}/${req_lib}"; then
+                if ! grep -Fqx "lib/${expected_abi}/${req_lib}" <<< "$zip_entries"; then
                   echo "::error::Missing required native library lib/${expected_abi}/${req_lib} in ${out_name}"
+                  printf '%s\n' "$zip_entries" | grep "^lib/${expected_abi}/" || true
                   exit 1
                 fi
               done
             else
               for req_abi in arm64-v8a armeabi-v7a x86_64; do
-                echo "$native_line" | grep -q "'${req_abi}'"
+                grep -Fq "'${req_abi}'" <<< "$native_line"
                 for req_lib in libnovaproxy_lib.so libsingbox.so libhev-socks5-tunnel.so; do
-                  if ! printf '%s\n' "$zip_entries" | grep -qx "lib/${req_abi}/${req_lib}"; then
+                  if ! grep -Fqx "lib/${req_abi}/${req_lib}" <<< "$zip_entries"; then
                     echo "::error::Missing required native library lib/${req_abi}/${req_lib} in universal APK ${out_name}"
+                    printf '%s\n' "$zip_entries" | grep "^lib/${req_abi}/" || true
                     exit 1
                   fi
                 done
               done
             fi
-            if echo "$native_line" | grep -q "'x86'" || printf '%s\n' "$zip_entries" | grep -q "^lib/x86/"; then
+            if grep -Fq "'x86'" <<< "$native_line" || grep -q "^lib/x86/" <<< "$zip_entries"; then
               echo "Unexpected orphaned 32-bit x86 ABI found in ${out_name}" >&2
               exit 1
             fi
@@ -501,7 +505,7 @@ jobs:
           if [ -n "${ANDROID_KEYSTORE_PATH:-}" ] && [ -f "$ANDROID_KEYSTORE_PATH" ]; then
             rm -f "$ANDROID_KEYSTORE_PATH"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-android
           path: artifacts/*
@@ -513,7 +517,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
@@ -528,7 +532,7 @@ jobs:
           mv "$tmp_sums" SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
           cat SHA256SUMS.txt
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: release-assets/*
           generate_release_notes: true

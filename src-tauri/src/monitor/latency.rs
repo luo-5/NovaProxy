@@ -11,7 +11,8 @@ use crate::generator::dns::{
 };
 use crate::generator::generate_core_config_with_resolved_ips;
 use crate::model::{AppSettings, CoreType, DnsSettings, ProxyNode, RoutingMode, RoutingSettings};
-use crate::storage::{atomic_write_file, Database};
+use crate::storage::atomic::{atomic_write_private_file, set_owner_only_dir_perms};
+use crate::storage::Database;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -449,6 +450,8 @@ async fn spawn_ephemeral_probe_core(
     let tag = uuid::Uuid::new_v4().to_string();
     let temp_dir = core_manager.work_dir().join(format!("probe-{tag}"));
     std::fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
+    // The probe config embeds the node's credentials: keep the directory owner-only.
+    set_owner_only_dir_perms(&temp_dir);
 
     let ext = if core == CoreType::Mihomo {
         "yaml"
@@ -456,7 +459,7 @@ async fn spawn_ephemeral_probe_core(
         "json"
     };
     let cfg_path = temp_dir.join(format!("probe.{ext}"));
-    atomic_write_file(&cfg_path, config_content.as_bytes()).map_err(|e| {
+    atomic_write_private_file(&cfg_path, config_content.as_bytes()).map_err(|e| {
         remove_dir_with_retry(&temp_dir);
         e.to_string()
     })?;

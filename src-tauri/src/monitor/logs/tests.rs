@@ -578,3 +578,88 @@ fn test_format_verbose_env_banner_contains_metadata_and_no_secrets() {
     assert!(normal_banner.contains("4 MiB x 4"));
     assert!(normal_banner.contains("effective:info"));
 }
+
+#[test]
+fn test_sanitize_config_text_redacts_json_secrets() {
+    let raw = serde_json::json!({
+        "allow_lan_password": "lan-json-secret",
+        "experimental": {
+            "clash_api": {
+                "secret": "api-json-secret"
+            }
+        },
+        "outbounds": [
+            {
+                "type": "vless",
+                "server": "vpn.example.invalid",
+                "password": "node-json-password",
+                "uuid": "11111111-2222-3333-4444-555555555555"
+            }
+        ]
+    })
+    .to_string();
+
+    let clean = sanitize_config_text(&raw);
+    for secret in [
+        "lan-json-secret",
+        "api-json-secret",
+        "node-json-password",
+        "11111111-2222-3333-4444-555555555555",
+    ] {
+        assert!(!clean.contains(secret), "leaked `{secret}` in `{clean}`");
+    }
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(&clean).expect("sanitized JSON config should remain valid JSON");
+    assert_eq!(parsed["allow_lan_password"], "***REDACTED***");
+    assert_eq!(parsed["experimental"]["clash_api"]["secret"], "***REDACTED***");
+    assert_eq!(parsed["outbounds"][0]["password"], "***REDACTED***");
+    assert_eq!(parsed["outbounds"][0]["uuid"], "***REDACTED***");
+    assert_eq!(parsed["outbounds"][0]["server"], "vpn.example.invalid");
+}
+
+#[test]
+fn test_sanitize_config_text_redacts_yaml_secrets() {
+    let raw = "\
+secret: api-yaml-secret
+allow_lan_password: lan-yaml-secret
+authentication:
+  - \"admin:s3cr3t\"
+proxies:
+  - name: Edge
+    password: yaml-proxy-password
+    uuid: 22222222-3333-4444-5555-666666666666
+    private-key: yaml-private-key+abc=
+";
+
+    let clean = sanitize_config_text(raw);
+    for secret in [
+        "api-yaml-secret",
+        "lan-yaml-secret",
+        "admin:s3cr3t",
+        "s3cr3t",
+        "yaml-proxy-password",
+        "22222222-3333-4444-5555-666666666666",
+        "yaml-private-key+abc=",
+    ] {
+        assert!(!clean.contains(secret), "leaked `{secret}` in `{clean}`");
+    }
+
+    let parsed: serde_yaml::Value =
+        serde_yaml::from_str(&clean).expect("sanitized YAML config should remain valid YAML");
+    assert_eq!(parsed["secret"].as_str(), Some("***REDACTED***"));
+    assert_eq!(parsed["allow_lan_password"].as_str(), Some("***REDACTED***"));
+    assert_eq!(parsed["authentication"][0].as_str(), Some("***REDACTED***"));
+    assert_eq!(parsed["proxies"][0]["name"].as_str(), Some("Edge"));
+    assert_eq!(parsed["proxies"][0]["password"].as_str(), Some("***REDACTED***"));
+    assert_eq!(parsed["proxies"][0]["uuid"].as_str(), Some("***REDACTED***"));
+    assert_eq!(parsed["proxies"][0]["private-key"].as_str(), Some("***REDACTED***"));
+}
+
+#[test]
+fn test_sanitize_panic_guard_returns_omitted_placeholder() {
+    assert_eq!(
+        super::sanitize::panic_guard_fallback_for_test(),
+        "[redaction error: content omitted]"
+    );
+}

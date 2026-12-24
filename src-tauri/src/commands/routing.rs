@@ -1,5 +1,5 @@
 use crate::model::{CoreType, DnsSettings, RoutingSettings, RuleItem};
-use crate::monitor::sanitize_log_message;
+use crate::monitor::sanitize_config_text;
 use tauri::State;
 
 use super::core::resolve_target_node_ips;
@@ -200,5 +200,6 @@ pub async fn get_effective_runtime_config(state: State<'_, AppState>) -> Result<
         )
         .map_err(|e| e.to_string())?;
     let raw = planned.config_json.unwrap_or_default();
-    Ok(sanitize_log_message(&raw))
+    // Same structured (JSON / YAML) redaction as the diagnostic bundle export.
+    Ok(sanitize_config_text(&raw))
 }

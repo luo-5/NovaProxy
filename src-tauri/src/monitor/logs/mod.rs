@@ -7,7 +7,8 @@ mod writer;
 
 pub use ring::{LiveLogEmitter, LogRingBuffer};
 pub use sanitize::{
-    infer_log_level, is_sensitive_key_name, redact_json_value, sanitize_log_message,
+    infer_log_level, is_sensitive_key_name, redact_json_value, redact_yaml_value,
+    sanitize_config_text, sanitize_log_message,
 };
 pub use tracing_layer::NovaTracingLayer;
 pub use writer::{compute_log_dir_bytes, list_log_files, read_log_file_tail, PersistentLogWriter};

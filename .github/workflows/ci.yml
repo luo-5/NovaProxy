@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [master, main]
 
+# Least privilege: CI only needs to read the repository it checks out.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -14,11 +18,11 @@ jobs:
     name: Frontend Lint, Typecheck & Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: "pnpm"
@@ -47,7 +51,7 @@ jobs:
             arch: arm64
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Linux Tauri System Dependencies
         if: matrix.os == 'ubuntu-22.04'
@@ -55,9 +59,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: "pnpm"
@@ -110,11 +114,11 @@ jobs:
     name: Android NDK & APK Build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: "pnpm"
@@ -122,12 +126,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
@@ -176,13 +180,13 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.26.x'
           cache: false
 
       - name: Cache Go Modules & Build Cache (Trimmed Android sing-box)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/go/pkg/mod
@@ -237,7 +241,9 @@ jobs:
           badging=$("$AAPT2" dump badging "$arm64_apk")
           native_line=$(echo "$badging" | grep "^native-code:" || true)
           echo "CI arm64 debug APK native-code: ${native_line}"
-          echo "$native_line" | grep -q "'arm64-v8a'"
+          # `grep -q` exits on the first match, so `echo ... | grep -q` can close the pipe before the
+          # writer finishes and fail under `pipefail` (SIGPIPE/EPIPE). Here-strings have no pipe.
+          grep -Fq "'arm64-v8a'" <<< "$native_line"
           abi_count=$(echo "$native_line" | grep -o "'[^']*'" | wc -l)
           if [ "$abi_count" -ne 1 ]; then
             echo "Expected strictly 1 ABI (arm64-v8a) in ${arm64_apk}, got: ${native_line}" >&2
@@ -245,8 +251,9 @@ jobs:
           fi
           zip_entries=$(unzip -Z1 "$arm64_apk")
           for req_lib in libnovaproxy_lib.so libsingbox.so libhev-socks5-tunnel.so; do
-            if ! printf '%s\n' "$zip_entries" | grep -qx "lib/arm64-v8a/${req_lib}"; then
+            if ! grep -Fqx "lib/arm64-v8a/${req_lib}" <<< "$zip_entries"; then
               echo "::error::Missing required native library lib/arm64-v8a/${req_lib} in ${arm64_apk}"
+              printf '%s\n' "$zip_entries" | grep "^lib/arm64-v8a/" || true
               exit 1
             fi
           done

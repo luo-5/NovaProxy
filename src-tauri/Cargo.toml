@@ -63,4 +63,5 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
+# Keep unwind so catch_unwind in log sanitization and the system-proxy-restoring panic hook stay effective in release builds.
+panic = "unwind"
