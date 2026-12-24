@@ -227,7 +227,8 @@
     "deleteNodeTitle": "删除节点",
     "batchDeleteTitle": "批量删除节点",
     "hy2DisableMtuDiscovery": "禁用 MTU 发现 (disable-mtu-discovery)",
-    "realitySupportPq": "后量子 REALITY 握手 (X25519MLKEM768 · Mihomo)"
+    "realitySupportPq": "后量子 REALITY 握手 (X25519MLKEM768 · Mihomo)",
+    "tlsInsecureWarning": "跳过 TLS 证书校验会导致连接面临中间人（MITM）攻击与窃听风险，仅建议在受信任的调试环境下临时开启。"
   },
   "subscriptions": {
     "title": "订阅管理",

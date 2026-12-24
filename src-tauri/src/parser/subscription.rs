@@ -855,9 +855,12 @@ pub async fn fetch_and_parse_subscription(
     timeout_secs: u64,
     max_retries: usize,
 ) -> ParseResult<(SubscriptionParseReport, SubscriptionUserInfo)> {
+    #[cfg(test)]
     let allow_private = std::env::var("NOVAPROXY_ALLOW_PRIVATE_SUBSCRIPTIONS")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
+    #[cfg(not(test))]
+    let allow_private = false;
     fetch_and_parse_subscription_with_options(
         sub,
         local_proxy_port,
@@ -895,7 +898,7 @@ pub async fn fetch_and_parse_subscription_with_options(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(concat!(
-            "clash.meta/v1.19.33 NovaProxy/",
+            "clash.meta/v1.19.35 NovaProxy/",
             env!("CARGO_PKG_VERSION")
         ));
 

@@ -1,6 +1,6 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronRight } from "../../components/icons/SketchIcons";
+import { AlertTriangle, ChevronDown, ChevronRight } from "../../components/icons/SketchIcons";
 import type { ProxyNode, TransportKind } from "../../lib/ipc";
 import { TLS_FORCED_PROTOCOLS, TLS_UNSUPPORTED_PROTOCOLS } from "./constants";
 import type { NodeFormFieldSetter, NodeFormState } from "./types";
@@ -203,6 +203,18 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                     </label>
                   </div>
                 </div>
+                {form.tlsInsecure && (
+                  <div
+                    role="note"
+                    className="sketch-card-flat flex items-start gap-2 px-2.5 py-2 text-[11px] leading-snug border-[color:var(--sketch-amber)] bg-[color:var(--sketch-amber-soft)] text-[color:var(--sketch-amber-ink)]"
+                  >
+                    <AlertTriangle
+                      className="w-3.5 h-3.5 shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                    <span>{t("proxies.tlsInsecureWarning")}</span>
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     type="text"

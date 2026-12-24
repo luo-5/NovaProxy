@@ -41,6 +41,17 @@ if (!manifest.includes("android:extractNativeLibs")) {
     'android:extractNativeLibs="true"'
   );
 }
+if (!manifest.includes("android:allowBackup")) {
+  manifest = manifest.replace(
+    /<application\b/,
+    '<application\n        android:allowBackup="false"'
+  );
+} else {
+  manifest = manifest.replace(
+    /android:allowBackup="(true|false)"/,
+    'android:allowBackup="false"'
+  );
+}
 
 const intentSchemes = ["novaproxy", "clash"];
 for (const scheme of intentSchemes) {

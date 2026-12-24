@@ -227,7 +227,8 @@
     "deleteNodeTitle": "Delete Node",
     "batchDeleteTitle": "Delete Selected Nodes",
     "hy2DisableMtuDiscovery": "Disable MTU Discovery (disable-mtu-discovery)",
-    "realitySupportPq": "Post-Quantum REALITY (X25519MLKEM768 · Mihomo)"
+    "realitySupportPq": "Post-Quantum REALITY (X25519MLKEM768 · Mihomo)",
+    "tlsInsecureWarning": "Skipping TLS certificate verification exposes connections to man-in-the-middle (MITM) attacks and eavesdropping. Enable only for trusted debugging environments."
   },
   "subscriptions": {
     "title": "Subscriptions",
