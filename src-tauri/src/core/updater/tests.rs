@@ -71,6 +71,30 @@ async fn test_checksum_mismatch_aborts_before_touching_target() {
 }
 
 #[test]
+fn test_sanitize_asset_filename_strict() {
+    use super::asset::sanitize_asset_filename;
+    assert_eq!(
+        sanitize_asset_filename("sing-box-1.14.10-windows-amd64.zip").unwrap(),
+        "sing-box-1.14.10-windows-amd64.zip"
+    );
+    for bad in [
+        "",
+        ".",
+        "..",
+        "dir/../evil.zip",
+        "dir/evil.zip",
+        r"dir\evil.zip",
+        "C:evil.zip",
+        "bad\nname.zip",
+    ] {
+        assert!(
+            sanitize_asset_filename(bad).is_err(),
+            "expected sanitize_asset_filename to reject {bad:?}"
+        );
+    }
+}
+
+#[test]
 fn test_proxy_http_client_builder() {
     assert!(build_http_client(None).is_ok());
     assert!(build_http_client(Some("http://127.0.0.1:7890")).is_ok());

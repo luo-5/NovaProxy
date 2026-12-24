@@ -222,26 +222,41 @@ pub async fn backup_database(
             return Err("Backup target path cannot be empty".to_string());
         }
         let raw_path = std::path::Path::new(trimmed);
-        if raw_path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-        {
+        if raw_path.is_absolute() || trimmed.contains('/') || trimmed.contains('\\') {
             return Err(
-                "Backup path must not contain parent directory traversal ('..')".to_string(),
+                "Backup target must be a relative filename inside the app backups directory"
+                    .to_string(),
             );
         }
+        let mut comps = raw_path.components();
+        let safe_name = match (comps.next(), comps.next()) {
+            (Some(std::path::Component::Normal(name)), None) => name
+                .to_str()
+                .filter(|n| !n.is_empty() && !n.chars().any(char::is_control))
+                .ok_or_else(|| "Invalid backup file name".to_string())?,
+            _ => {
+                return Err(
+                    "Backup path must be a single filename without directory traversal".to_string(),
+                );
+            }
+        };
 
         let backups_dir = state.app_data_dir.join("backups");
-        let resolved_target = if raw_path.is_absolute() {
-            raw_path.to_path_buf()
-        } else {
-            let safe_name = raw_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('\\'))
-                .ok_or_else(|| "Invalid backup file name".to_string())?;
-            backups_dir.join(safe_name)
-        };
+        if let Ok(meta) = std::fs::symlink_metadata(&backups_dir) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(
+                    "Refusing to write backup through symlink or non-directory backups path"
+                        .to_string(),
+                );
+            }
+        }
+        std::fs::create_dir_all(&backups_dir).map_err(|e| e.to_string())?;
+        let canonical_backups_dir =
+            std::fs::canonicalize(&backups_dir).map_err(|e| e.to_string())?;
+        let resolved_target = canonical_backups_dir.join(safe_name);
+        if resolved_target.parent() != Some(canonical_backups_dir.as_path()) {
+            return Err("Backup target escaped backups directory".to_string());
+        }
 
         let valid_ext = resolved_target
             .extension()

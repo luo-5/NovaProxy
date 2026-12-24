@@ -511,6 +511,14 @@ fn parse_xray_inner(
                     }),
                 )
             } else {
+                let mut headers = BTreeMap::new();
+                if let Some(hdr_obj) = settings.get("headers").and_then(Value::as_object) {
+                    for (k, v) in hdr_obj {
+                        if let Some(val) = v.as_str() {
+                            headers.insert(k.clone(), val.to_string());
+                        }
+                    }
+                }
                 (
                     server,
                     port,
@@ -518,7 +526,7 @@ fn parse_xray_inner(
                     ProtocolConfig::Http(HttpConfig {
                         username,
                         password,
-                        headers: BTreeMap::new(),
+                        headers,
                     }),
                 )
             }
@@ -555,4 +563,41 @@ fn parse_xray_inner(
         multiplex: None,
         ipv4_only_egress: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_xray_json_parses_http_headers() {
+        let json = r#"{
+          "outbounds": [{
+            "tag": "http-out",
+            "protocol": "http",
+            "settings": {
+              "servers": [{ "address": "198.51.100.1", "port": 8080 }],
+              "headers": { "X-Custom": "hello", "User-Agent": "NovaProxy" }
+            }
+          }]
+        }"#;
+        let root: Value = serde_json::from_str(json).expect("valid json");
+        let (nodes, warnings) =
+            parse_xray_config(root.as_object().unwrap()).expect("parse xray json");
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(nodes.len(), 1);
+        match &nodes[0].settings {
+            ProtocolConfig::Http(http) => {
+                assert_eq!(
+                    http.headers.get("X-Custom").map(String::as_str),
+                    Some("hello")
+                );
+                assert_eq!(
+                    http.headers.get("User-Agent").map(String::as_str),
+                    Some("NovaProxy")
+                );
+            }
+            other => panic!("expected http outbound, got {other:?}"),
+        }
+    }
 }

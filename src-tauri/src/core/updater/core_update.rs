@@ -15,10 +15,14 @@ use super::asset::{
     extract_semver_token, github_repo_for_core, is_newer_version_tag, select_platform_asset,
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use super::asset::{parse_release_checksum_for_asset, select_checksum_asset};
+use super::asset::{
+    parse_release_checksum_for_asset, sanitize_asset_filename, select_checksum_asset,
+};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use super::compute_file_sha256_async;
 use super::{
-    build_http_client, compute_file_sha256_async, CoreBinaryStatus, CoreLockEntry,
-    CoreUpdateCheckResult, CoreUpdateResult, CoresLockMap, GithubRelease, UpdaterError,
+    build_http_client, CoreBinaryStatus, CoreLockEntry, CoreUpdateCheckResult, CoreUpdateResult,
+    CoresLockMap, GithubRelease, UpdaterError,
 };
 
 /// Cached version output keyed by `(canonical_path, file_len, modified_nanos)` to avoid
@@ -107,15 +111,73 @@ pub async fn verify_core_binary_exec(core: CoreType, binary_path: &Path) -> Resu
     Ok(first_line)
 }
 
-/// Atomically installs `candidate_binary` to `target_binary`, verifies execution,
-/// and automatically rolls back to the backup if verification fails.
+/// Atomically installs `candidate_binary` to `target_binary` without TOCTOU between hashing
+/// and execution: copies once into a same-directory staging file while hashing, verifies the
+/// digest and binary execution on the staging file, and only then atomically replaces the target.
 pub async fn apply_binary_update_with_rollback(
     core: CoreType,
     target_binary: &Path,
     candidate_binary: &Path,
     expected_sha256: Option<&str>,
 ) -> Result<String, UpdaterError> {
-    let actual_sha256 = compute_file_sha256_async(candidate_binary.to_path_buf()).await?;
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+
+    if let Some(parent) = target_binary.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let parent_dir = target_binary
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let stem = target_binary
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("core");
+    let ext = if cfg!(target_os = "windows") {
+        ".exe"
+    } else {
+        ""
+    };
+    let staged_path = parent_dir.join(format!(".{stem}.{}.staging{ext}", uuid::Uuid::new_v4()));
+
+    struct StagedCleanupGuard(Option<PathBuf>);
+    impl StagedCleanupGuard {
+        fn disarm(&mut self) {
+            self.0 = None;
+        }
+    }
+    impl Drop for StagedCleanupGuard {
+        fn drop(&mut self) {
+            if let Some(ref p) = self.0 {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+    let mut staged_guard = StagedCleanupGuard(Some(staged_path.clone()));
+
+    let src = candidate_binary.to_path_buf();
+    let dst = staged_path.clone();
+    let actual_sha256 = tokio::task::spawn_blocking(move || -> Result<String, std::io::Error> {
+        let mut reader = std::fs::File::open(&src)?;
+        let mut writer = std::fs::File::create(&dst)?;
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            writer.write_all(&buf[..n])?;
+        }
+        writer.sync_all()?;
+        Ok(hex::encode_upper(hasher.finalize()))
+    })
+    .await
+    .map_err(|e| UpdaterError::Io(std::io::Error::other(e.to_string())))??;
+
     if let Some(expected) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
         if !actual_sha256.eq_ignore_ascii_case(expected) {
             return Err(UpdaterError::ChecksumMismatch {
@@ -125,41 +187,18 @@ pub async fn apply_binary_update_with_rollback(
         }
     }
 
-    if let Some(parent) = target_binary.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    ensure_executable(&staged_path);
 
-    let backup_path = PathBuf::from(format!("{}.bak", target_binary.display()));
-    let had_existing = target_binary.exists();
-
-    if had_existing {
-        if backup_path.exists() {
-            let _ = std::fs::remove_file(&backup_path);
-        }
-        std::fs::rename(target_binary, &backup_path)?;
-    }
-
-    if let Err(copy_err) = std::fs::copy(candidate_binary, target_binary) {
-        if had_existing && backup_path.exists() {
-            let _ = std::fs::rename(&backup_path, target_binary);
-        }
-        return Err(UpdaterError::Io(copy_err));
-    }
-
-    match verify_core_binary_exec(core, target_binary).await {
+    match verify_core_binary_exec(core, &staged_path).await {
         Ok(_version_line) => {
-            if backup_path.exists() {
-                let _ = std::fs::remove_file(&backup_path);
-            }
+            crate::storage::atomic::replace_file_safely(&staged_path, target_binary)?;
+            staged_guard.disarm();
+            invalidate_version_cache(target_binary);
             let _ = std::fs::remove_file(candidate_binary);
             Ok(actual_sha256)
         }
         Err(reason) => {
-            // Rollback!
-            let _ = std::fs::remove_file(target_binary);
-            if had_existing && backup_path.exists() {
-                let _ = std::fs::rename(&backup_path, target_binary);
-            }
+            // Original target_binary was never touched.
             let _ = std::fs::remove_file(candidate_binary);
             Err(UpdaterError::VerificationFailedRolledBack { core, reason })
         }
@@ -406,10 +445,11 @@ impl CoreUpdater {
                     ))
                 })?;
 
+            let safe_asset_name = sanitize_asset_filename(&asset.name)?;
             let temp_dir =
                 std::env::temp_dir().join(format!("novaproxy_updater_{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&temp_dir)?;
-            let archive_path = temp_dir.join(&asset.name);
+            let archive_path = temp_dir.join(&safe_asset_name);
 
             // Download official asset with bounded streaming size; third-party mirror fallback is
             // disabled by default unless explicitly opted in via `NOVAPROXY_ALLOW_MIRROR_FALLBACK=1`.
@@ -683,7 +723,8 @@ fn extract_binary_from_archive(
         if entry.is_dir() {
             continue;
         }
-        let fname = Path::new(entry.name())
+        let normalized_entry = entry.name().replace('\\', "/");
+        let fname = Path::new(&normalized_entry)
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("")

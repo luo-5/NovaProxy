@@ -3,7 +3,7 @@ use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::uri_common::{
     append_multiplex_params, append_v2ray_transport_and_tls_params, encode_query_pairs,
     encode_remarks, extract_remarks, extract_url_host_port, format_host_for_uri,
-    parse_multiplex_params, parse_query_map, parse_v2ray_transport_and_tls,
+    parse_multiplex_params, parse_query_map, parse_v2ray_transport_and_tls, url_secret,
 };
 use url::Url;
 use uuid::Uuid;
@@ -21,12 +21,7 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
     }
 
     let url = Url::parse(trimmed).map_err(|e| ParseError::InvalidUri(e.to_string()))?;
-    let password = urlencoding::decode(url.username())
-        .map(|s| s.into_owned())
-        .unwrap_or_else(|_| url.username().to_string());
-    if password.is_empty() {
-        return Err(ParseError::MissingField("password"));
-    }
+    let password = url_secret(&url).ok_or(ParseError::MissingField("password"))?;
 
     let (server, port) = extract_url_host_port(&url, Some(443))?;
     let params = parse_query_map(&url);
@@ -87,5 +82,19 @@ pub fn to_uri(node: &ProxyNode) -> ParseResult<String> {
             "trojan://{user}@{host}:{}?{query}#{remarks}",
             node.port
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_trojan_preserves_colon_in_password() {
+        let node = parse("trojan://user:pass123@example.com:443#ColonPW").expect("parse trojan");
+        match node.settings {
+            ProtocolConfig::Trojan(cfg) => assert_eq!(cfg.password, "user:pass123"),
+            other => panic!("unexpected protocol config: {other:?}"),
+        }
     }
 }

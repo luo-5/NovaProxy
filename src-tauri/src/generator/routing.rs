@@ -728,6 +728,9 @@ pub fn generate_mihomo_rules_yaml_with_egress(
                         )
                     }
                     RuleType::ProcessName => {
+                        if clean_pat.contains(',') {
+                            continue;
+                        }
                         format!(
                             "  - \"PROCESS-NAME,{},{}\"\n",
                             escape_yaml_rule_scalar(clean_pat),
@@ -1177,5 +1180,35 @@ mod tests {
             .find(|r| r.get("port").is_some())
             .expect("valid ports should remain after filtering invalid tokens");
         assert_eq!(port_rule["port"], json!("443,8000-8080"));
+    }
+
+    #[test]
+    fn test_routing_drops_process_name_with_comma_injection() {
+        let mut routing = RoutingSettings::default();
+        routing.custom_rules.push(RuleItem {
+            id: "proc-comma".to_string(),
+            enabled: true,
+            rule_type: RuleType::ProcessName,
+            pattern: "foo.exe,DIRECT".to_string(),
+            action: RuleAction::Proxy,
+            description: None,
+            sort_order: 0,
+        });
+        routing.custom_rules.push(RuleItem {
+            id: "proc-ok".to_string(),
+            enabled: true,
+            rule_type: RuleType::ProcessName,
+            pattern: "curl.exe".to_string(),
+            action: RuleAction::Proxy,
+            description: None,
+            sort_order: 1,
+        });
+
+        let mh = generate_mihomo_rules_yaml(&routing, "PROXY");
+        assert!(
+            !mh.contains("PROCESS-NAME,foo.exe,DIRECT"),
+            "comma-injected ProcessName rule must be dropped"
+        );
+        assert!(mh.contains("PROCESS-NAME,curl.exe,PROXY"));
     }
 }

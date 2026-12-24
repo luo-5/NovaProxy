@@ -133,11 +133,17 @@ pub fn parse_shadowtls(uri: &str) -> ParseResult<ProxyNode> {
         .or_else(|| params.get("password").filter(|s| !s.is_empty()).cloned())
         .ok_or(ParseError::MissingField("password"))?;
 
-    let version = params
-        .get("version")
-        .or_else(|| params.get("v"))
-        .and_then(|v| v.parse::<u8>().ok())
-        .unwrap_or(3);
+    let version = match params.get("version").or_else(|| params.get("v")) {
+        Some(raw) => match raw.trim().parse::<u8>() {
+            Ok(v @ 1..=3) => v,
+            _ => {
+                return Err(ParseError::InvalidUri(format!(
+                    "Invalid ShadowTLS version '{raw}' (expected 1..=3)"
+                )));
+            }
+        },
+        None => 3,
+    };
 
     let (_, tls) = parse_v2ray_transport_and_tls(&params, true);
 
@@ -292,21 +298,22 @@ pub fn to_uri_naive(node: &ProxyNode) -> ParseResult<String> {
 pub fn parse_snell(uri: &str) -> ParseResult<ProxyNode> {
     let url = Url::parse(uri.trim()).map_err(|e| ParseError::InvalidUri(e.to_string()))?;
     let (server, port) = extract_url_host_port(&url, None)?;
-    let params = parse_query_map(&url);
+    let params = lowercase_keys(&parse_query_map(&url));
     let name = extract_remarks(&url, &server, port);
 
-    let psk = urlencoding::decode(url.username())
-        .map(|s| s.into_owned())
-        .unwrap_or_else(|_| url.username().to_string());
-    if psk.is_empty() {
-        return Err(ParseError::MissingField("psk"));
-    }
+    let psk = url_secret(&url).ok_or(ParseError::MissingField("psk"))?;
 
-    let version = params
-        .get("version")
-        .or_else(|| params.get("v"))
-        .and_then(|v| v.parse::<u8>().ok())
-        .unwrap_or(4);
+    let version = match params.get("version").or_else(|| params.get("v")) {
+        Some(raw) => match raw.trim().parse::<u8>() {
+            Ok(v @ 1..=6) => v,
+            _ => {
+                return Err(ParseError::InvalidUri(format!(
+                    "Invalid Snell version '{raw}' (expected 1..=6)"
+                )));
+            }
+        },
+        None => 4,
+    };
 
     Ok(ProxyNode {
         id: Uuid::new_v4().to_string(),
@@ -1072,5 +1079,28 @@ pub fn to_uri_sudoku(node: &ProxyNode) -> ParseResult<String> {
             "sudoku://{user}@{host}:{}?{query}#{remarks}",
             node.port
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_snell_and_shadowtls_secret_and_version_bounds() {
+        let sn = parse_snell("snell://id:secret@example.com:8443?Version=6#SnellV6")
+            .expect("snell v6 with uppercase Version and colon PSK should succeed");
+        match sn.settings {
+            ProtocolConfig::Snell(cfg) => {
+                assert_eq!(cfg.psk, "id:secret");
+                assert_eq!(cfg.version, 6);
+            }
+            other => panic!("unexpected config: {other:?}"),
+        }
+
+        assert!(parse_snell("snell://psk@example.com:8443?version=7#Bad").is_err());
+        assert!(parse_snell("snell://psk@example.com:8443?version=abc#Bad").is_err());
+        assert!(parse_shadowtls("shadowtls://pw@example.com:443?version=4#Bad").is_err());
+        assert!(parse_shadowtls("shadowtls://pw@example.com:443?version=256#Bad").is_err());
     }
 }

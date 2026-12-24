@@ -562,6 +562,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
           >
             <option value="4">v4</option>
             <option value="5">v5</option>
+            <option value="6">v6</option>
             <option value="3">v3</option>
           </select>
           <input

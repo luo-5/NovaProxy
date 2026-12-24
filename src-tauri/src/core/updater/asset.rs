@@ -488,12 +488,19 @@ pub(super) fn select_app_release_asset_for<'a>(
 }
 
 pub(super) fn sanitize_asset_filename(asset_name: &str) -> Result<String, UpdaterError> {
-    let fname = Path::new(asset_name)
+    let trimmed = asset_name.trim();
+    let fname = Path::new(trimmed)
         .file_name()
         .and_then(|n| n.to_str())
-        .map(str::trim)
         .filter(|s| {
-            !s.is_empty() && !s.contains('/') && !s.contains('\\') && *s != "." && *s != ".."
+            !s.is_empty()
+                && *s == trimmed
+                && !s.contains('/')
+                && !s.contains('\\')
+                && !s.contains(':')
+                && !s.chars().any(char::is_control)
+                && *s != "."
+                && *s != ".."
         })
         .ok_or_else(|| {
             UpdaterError::InvalidInstaller(format!(

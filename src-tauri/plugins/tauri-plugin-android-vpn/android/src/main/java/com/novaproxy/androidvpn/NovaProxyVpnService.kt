@@ -53,6 +53,7 @@ class NovaProxyVpnService : VpnService() {
         @Volatile
         var onVpnStateLost: ((String) -> Unit)? = null
         private val startSeq = java.util.concurrent.atomic.AtomicLong(0L)
+        private val controlEpoch = java.util.concurrent.atomic.AtomicLong(0L)
         private val startSyncLock = Any()
         private val pendingStartLatches = HashMap<Long, CountDownLatch>()
         private val completedStartErrors = HashMap<Long, String?>()
@@ -76,12 +77,16 @@ class NovaProxyVpnService : VpnService() {
             return requestId to latch
         }
 
-        fun consumeStartError(requestId: Long): String? {
+        fun consumeStartResult(requestId: Long): Pair<Boolean, String?> {
             synchronized(startSyncLock) {
                 pendingStartLatches.remove(requestId)
-                return completedStartErrors.remove(requestId)
+                val hasKey = completedStartErrors.containsKey(requestId)
+                val err = completedStartErrors.remove(requestId)
+                return hasKey to err
             }
         }
+
+        fun consumeStartError(requestId: Long): String? = consumeStartResult(requestId).second
 
         private fun signalStartResult(requestId: Long, error: String?) {
             synchronized(startSyncLock) {
@@ -97,6 +102,7 @@ class NovaProxyVpnService : VpnService() {
          * (must be called from a background thread, never the main UI thread).
          */
         fun stopActiveInstanceAndAwait(timeoutMs: Long = 3500L): Boolean {
+            controlEpoch.incrementAndGet()
             val inst = activeInstance ?: return false
             inst.stopRequested = true
             isRunningFlag.set(false)
@@ -145,27 +151,53 @@ class NovaProxyVpnService : VpnService() {
         // Never restart with a null intent after LMK kills the app + libsingbox.so,
         // otherwise a zombie TUN interface blackholes device-wide traffic.
         if (intent == null || intent.action != ACTION_START) {
+            controlEpoch.incrementAndGet()
             stopRequested = true
             isRunningFlag.set(false)
             stopTunnelAsync { stopSelf() }
             return START_NOT_STICKY
         }
 
+        val expectedEpoch = controlEpoch.get()
         val requestId = intent.getLongExtra(EXTRA_START_REQUEST_ID, 0L)
         val mixedPort = intent.getIntExtra(EXTRA_MIXED_PORT, 7890)
         val ipv6 = intent.getBooleanExtra(EXTRA_IPV6, false)
         val mtu = intent.getIntExtra(EXTRA_MTU, 1500)
         val dnsServer = intent.getStringExtra(EXTRA_DNS_SERVER) ?: "1.1.1.1"
-        val logFile = intent.getStringExtra(EXTRA_LOG_FILE)
-            ?: File(filesDir, "logs/hev-tunnel.log").absolutePath
+        val logFile = resolveSafeLogFilePath(intent.getStringExtra(EXTRA_LOG_FILE))
         val logLevel = normalizeLogLevel(intent.getStringExtra(EXTRA_LOG_LEVEL))
 
         // Must promote foreground on main thread promptly (<5s Android 8+ requirement)
         promoteForeground(mixedPort)
         vpnExecutor.execute {
-            startTunnelOnExecutor(requestId, mixedPort, ipv6, mtu, dnsServer, logFile, logLevel)
+            startTunnelOnExecutor(requestId, expectedEpoch, mixedPort, ipv6, mtu, dnsServer, logFile, logLevel)
         }
         return START_NOT_STICKY
+    }
+
+    private fun resolveSafeLogFilePath(rawPath: String?): String {
+        val defaultFile = File(filesDir, "logs/hev-socks5-tunnel.log").canonicalFile
+        val candidate = rawPath?.trim()
+        if (candidate.isNullOrEmpty() || candidate.any { it == '\u0000' || it == '\r' || it == '\n' }) {
+            return defaultFile.absolutePath
+        }
+        return try {
+            val resolved = File(candidate).canonicalFile
+            val allowedRoots = listOf(filesDir.canonicalFile, cacheDir.canonicalFile)
+            val isAllowed = allowedRoots.any { root ->
+                val prefix = root.path.trimEnd(File.separatorChar) + File.separator
+                resolved.path.startsWith(prefix)
+            }
+            if (isAllowed) {
+                resolved.absolutePath
+            } else {
+                Log.w(TAG, "Rejected out-of-sandbox hev log file path; falling back to default")
+                defaultFile.absolutePath
+            }
+        } catch (ex: Exception) {
+            Log.w(TAG, "Invalid hev log file path (${ex.message}); falling back to default")
+            defaultFile.absolutePath
+        }
     }
 
     private fun resolveAppLabel(): String =
@@ -245,6 +277,7 @@ class NovaProxyVpnService : VpnService() {
 
     private fun startTunnelOnExecutor(
         requestId: Long,
+        expectedEpoch: Long,
         mixedPort: Int,
         ipv6: Boolean,
         mtu: Int,
@@ -252,9 +285,24 @@ class NovaProxyVpnService : VpnService() {
         logFilePath: String,
         logLevel: String
     ) {
+        fun isSupersededOrStopped(): Boolean =
+            controlEpoch.get() != expectedEpoch || (requestId > 0L && requestId < startSeq.get())
+
         // Ensure any previous native tunnel and TUN fd are cleanly torn down first.
         stopTunnelInternal()
-        stopRequested = false
+        if (isSupersededOrStopped()) {
+            signalStartResult(requestId, "Android VPN startup was cancelled")
+            stopSelf()
+            return
+        }
+        synchronized(stateLock) {
+            if (isSupersededOrStopped()) {
+                signalStartResult(requestId, "Android VPN startup was cancelled")
+                stopSelf()
+                return
+            }
+            stopRequested = false
+        }
 
         try {
             val appLabel = resolveAppLabel()
@@ -288,6 +336,15 @@ class NovaProxyVpnService : VpnService() {
                 stopSelf()
                 return
             }
+            if (isSupersededOrStopped()) {
+                try {
+                    pfd.close()
+                } catch (_: Throwable) {
+                }
+                signalStartResult(requestId, "Android VPN startup was cancelled")
+                stopSelf()
+                return
+            }
 
             val sessionId: Long
             synchronized(stateLock) {
@@ -296,7 +353,9 @@ class NovaProxyVpnService : VpnService() {
                 sessionId = activeSessionId
             }
 
-            rotateHevLogIfOversized(logFilePath)
+            val safeLogFilePath = resolveSafeLogFilePath(logFilePath)
+            rotateHevLogIfOversized(safeLogFilePath)
+            val yamlLogFile = safeLogFilePath.replace("'", "''")
 
             val tunnelCfg = buildString {
                 appendLine("tunnel:")
@@ -313,7 +372,7 @@ class NovaProxyVpnService : VpnService() {
                 appendLine("  task-stack-size: 81920")
                 appendLine("  connect-timeout: 5000")
                 appendLine("  read-write-timeout: 60000")
-                appendLine("  log-file: '$logFilePath'")
+                appendLine("  log-file: '$yamlLogFile'")
                 appendLine("  log-level: '$logLevel'")
             }
 
@@ -356,7 +415,7 @@ class NovaProxyVpnService : VpnService() {
             }
 
             val stillCurrent = synchronized(stateLock) {
-                !stopRequested && activeSessionId == sessionId
+                !stopRequested && activeSessionId == sessionId && !isSupersededOrStopped()
             }
             if (!stillCurrent) {
                 stopTunnelInternal()

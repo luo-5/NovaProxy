@@ -209,7 +209,7 @@ pub const DEFAULT_CAPABILITIES_JSON: &str = r#"{
       "transports": [],
       "default_core": "mihomo",
       "supported_cores": ["mihomo"],
-      "notes": "Snell v3/v4/v5 supported by mihomo"
+      "notes": "Snell v3/v4/v5/v6 supported by mihomo"
     },
     {
       "id": "mieru-general",

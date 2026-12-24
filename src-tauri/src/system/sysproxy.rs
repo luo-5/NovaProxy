@@ -62,18 +62,45 @@ fn split_host_port(server: &str) -> (String, u16) {
 
 #[cfg_attr(any(target_os = "windows", target_os = "android"), allow(dead_code))]
 fn normalize_bypass_domains(bypass: &str) -> Vec<String> {
-    bypass
+    let tokens: Vec<&str> = bypass
         .split([';', ','])
-        .map(|s| s.trim())
+        .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("<local>"))
-        .map(|s| match s {
-            "127.*" => "127.0.0.0/8".to_string(),
-            "10.*" => "10.0.0.0/8".to_string(),
-            "172.16.*" => "172.16.0.0/12".to_string(),
-            "192.168.*" => "192.168.0.0/16".to_string(),
-            other => other.to_string(),
-        })
-        .collect()
+        .collect();
+    let has_172_slash12 = tokens
+        .iter()
+        .any(|s| *s == "172.16.*" || *s == "172.16.0.0/12");
+
+    let mut out = Vec::with_capacity(tokens.len());
+    for s in tokens {
+        let normalized = match s {
+            "127.*" => Some("127.0.0.0/8".to_string()),
+            "10.*" => Some("10.0.0.0/8".to_string()),
+            "192.168.*" => Some("192.168.0.0/16".to_string()),
+            other => {
+                if let Some(n) = other
+                    .strip_prefix("172.")
+                    .and_then(|r| r.strip_suffix(".*"))
+                    .and_then(|v| v.parse::<u8>().ok())
+                    .filter(|n| (16..=31).contains(n))
+                {
+                    if has_172_slash12 {
+                        (n == 16).then(|| "172.16.0.0/12".to_string())
+                    } else {
+                        Some(format!("172.{n}.0.0/16"))
+                    }
+                } else {
+                    Some(other.to_string())
+                }
+            }
+        };
+        if let Some(item) = normalized {
+            if !out.contains(&item) {
+                out.push(item);
+            }
+        }
+    }
+    out
 }
 
 #[cfg(target_os = "windows")]
@@ -1282,6 +1309,20 @@ mod tests {
         assert!(domains.contains(&"localhost".to_string()));
         assert!(domains.contains(&"127.0.0.0/8".to_string()));
         assert!(!domains.contains(&"<local>".to_string()));
+
+        let default_norm = normalize_bypass_domains(DEFAULT_BYPASS);
+        assert!(default_norm.contains(&"172.16.0.0/12".to_string()));
+        assert!(
+            !default_norm.iter().any(|d| d.starts_with("172.17.")),
+            "DEFAULT_BYPASS must not leak 172.17.* when 172.16.0.0/12 is present: {default_norm:?}"
+        );
+
+        let custom_docker = normalize_bypass_domains("localhost;172.17.*");
+        assert_eq!(
+            custom_docker,
+            vec!["localhost".to_string(), "172.17.0.0/16".to_string()],
+            "custom 172.17.* without 172.16.* must be mapped rather than dropped"
+        );
     }
 
     #[test]

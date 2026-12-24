@@ -178,10 +178,13 @@ pub fn parse_deep_link(uri: &str) -> Option<DeepLinkAction> {
         let mut cursor = raw_q;
         while !cursor.is_empty() {
             if let Some(rest) = cursor.strip_prefix("url=") {
-                let decoded_candidate = urlencoding::decode(rest)
-                    .map(|s| s.into_owned())
-                    .unwrap_or_else(|_| rest.to_string());
-                if rest.starts_with("http://") || rest.starts_with("https://") {
+                if rest
+                    .get(..7)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+                    || rest
+                        .get(..8)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+                {
                     // Unencoded URL: split before `&name=` if present so embedded `&token=` stays intact
                     if let Some(name_pos) = rest.find("&name=") {
                         let url_part = &rest[..name_pos];
@@ -197,8 +200,6 @@ pub fn parse_deep_link(uri: &str) -> Option<DeepLinkAction> {
                         sub_url = Some(rest.trim().to_string());
                     }
                     break;
-                } else {
-                    let _ = decoded_candidate;
                 }
             }
             match cursor.find('&') {
@@ -361,6 +362,9 @@ pub fn forward_to_ipc_endpoint(endpoint_file: &Path, deep_link: Option<&str>) ->
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
     let body = deep_link.unwrap_or(FOCUS_COMMAND);
+    if body.contains(['\r', '\n']) {
+        return false;
+    }
     let msg = format!("{}\t{}\n", info.token, body);
     if stream.write_all(msg.as_bytes()).is_err() {
         return false;
@@ -1049,6 +1053,35 @@ mod tests {
         assert!(matches!(outcome2, SingleInstanceOutcome::Primary(_)));
         drop(outcome2);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_deeplink_uppercase_scheme_and_ipc_crlf_rejected() {
+        let parsed = parse_deep_link(
+            "NOVAPROXY://install-config?url=HTTPS://example.com/sub?a=1&token=2&name=Upper",
+        )
+        .expect("parse uppercase HTTPS deep link");
+        assert_eq!(
+            parsed,
+            DeepLinkAction {
+                subscription_url: "HTTPS://example.com/sub?a=1&token=2".to_string(),
+                name: Some("Upper".to_string()),
+            }
+        );
+
+        let dir = std::env::temp_dir().join(format!("novaproxy_crlf_ipc_{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&dir);
+        let ep_file = dir.join("instance_ipc.json");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(
+            &ep_file,
+            serde_json::json!({ "port": port, "token": "tok" }).to_string(),
+        )
+        .unwrap();
+        assert!(!forward_to_ipc_endpoint(&ep_file, Some("line1\nline2")));
+        assert!(!forward_to_ipc_endpoint(&ep_file, Some("line1\rline2")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

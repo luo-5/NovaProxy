@@ -24,6 +24,14 @@ pub(crate) fn j_string(obj: &Map<String, Value>, key: &str) -> Option<String> {
     }
 }
 
+pub(crate) fn j_u64(obj: &Map<String, Value>, key: &str) -> Option<u64> {
+    match obj.get(key)? {
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) => s.trim().parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
 pub(crate) fn j_u16(obj: &Map<String, Value>, key: &str) -> Option<u16> {
     match obj.get(key)? {
         Value::Number(n) => n.as_u64().and_then(|v| u16::try_from(v).ok()),
@@ -497,7 +505,7 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
                     },
                     reserved: j_reserved(obj).or_else(|| first_peer.and_then(j_reserved)),
                     mtu: j_u16(obj, "mtu"),
-                    workers: j_u16(obj, "workers").map(|v| v as u8),
+                    workers: j_u16(obj, "workers").and_then(|v| u8::try_from(v).ok()),
                     persistent_keepalive: j_u16(obj, "persistent_keepalive")
                         .or_else(|| first_peer.and_then(|p| j_u16(p, "persistent_keepalive")))
                         .filter(|&v| v > 0),
@@ -543,17 +551,31 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
                     min_idle_session: j_u32(obj, "min_idle_session"),
                 }),
             ),
-            "shadowtls" => (
-                ProtocolType::ShadowTls,
-                ProtocolConfig::ShadowTls(ShadowTlsConfig {
-                    version: j_u16(obj, "version").unwrap_or(3) as u8,
-                    password: j_string(obj, "password")
-                        .ok_or(ParseError::MissingField("password"))?,
-                    inner_protocol: None,
-                    inner_method: None,
-                    inner_password: None,
-                }),
-            ),
+            "shadowtls" => {
+                let version = if obj.get("version").is_some_and(|v| !v.is_null()) {
+                    match j_u64(obj, "version") {
+                        Some(v @ 1..=3) => v as u8,
+                        _ => {
+                            return Err(ParseError::InvalidUri(
+                                "Invalid ShadowTLS version (expected 1..=3)".to_string(),
+                            ));
+                        }
+                    }
+                } else {
+                    3
+                };
+                (
+                    ProtocolType::ShadowTls,
+                    ProtocolConfig::ShadowTls(ShadowTlsConfig {
+                        version,
+                        password: j_string(obj, "password")
+                            .ok_or(ParseError::MissingField("password"))?,
+                        inner_protocol: None,
+                        inner_method: None,
+                        inner_password: None,
+                    }),
+                )
+            }
             "naive" => (
                 ProtocolType::Naive,
                 ProtocolConfig::Naive(NaiveConfig {
@@ -561,7 +583,8 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
                         .ok_or(ParseError::MissingField("username"))?,
                     password: j_string(obj, "password").unwrap_or_default(),
                     extra_headers: BTreeMap::new(),
-                    insecure_concurrency: j_u16(obj, "insecure_concurrency").map(|v| v as u8),
+                    insecure_concurrency: j_u16(obj, "insecure_concurrency")
+                        .and_then(|v| u8::try_from(v).ok()),
                     quic: j_bool(obj, "quic").unwrap_or(false),
                 }),
             ),
@@ -585,14 +608,24 @@ fn parse_sb_outbound(obj: &Map<String, Value>, sort_order: i32) -> Option<ParseR
                     udp: true,
                 }),
             ),
-            "http" => (
-                ProtocolType::Http,
-                ProtocolConfig::Http(HttpConfig {
-                    username: j_string(obj, "username"),
-                    password: j_string(obj, "password"),
-                    headers: BTreeMap::new(),
-                }),
-            ),
+            "http" => {
+                let mut headers = BTreeMap::new();
+                if let Some(hdr_obj) = obj.get("headers").and_then(Value::as_object) {
+                    for (k, v) in hdr_obj {
+                        if let Some(val) = j_scalar_to_string(v) {
+                            headers.insert(k.clone(), val);
+                        }
+                    }
+                }
+                (
+                    ProtocolType::Http,
+                    ProtocolConfig::Http(HttpConfig {
+                        username: j_string(obj, "username"),
+                        password: j_string(obj, "password"),
+                        headers,
+                    }),
+                )
+            }
             other => return Err(ParseError::UnsupportedScheme(format!("sing-box:{other}"))),
         };
 
@@ -935,4 +968,82 @@ pub fn parse_sip008_servers(servers: &[Value]) -> ParseResult<(Vec<ProxyNode>, V
     }
 
     Ok((nodes, warnings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_singbox_json_u8_bounds_and_http_headers() {
+        let wg_json = r#"{
+          "outbounds": [{
+            "type": "wireguard",
+            "tag": "wg-big-workers",
+            "server": "198.51.100.1",
+            "server_port": 51820,
+            "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "peer_public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+            "workers": 256
+          }, {
+            "type": "naive",
+            "tag": "naive-big-conc",
+            "server": "198.51.100.2",
+            "server_port": 443,
+            "username": "u",
+            "password": "p",
+            "insecure_concurrency": 300
+          }, {
+            "type": "http",
+            "tag": "http-hdrs",
+            "server": "198.51.100.3",
+            "server_port": 8080,
+            "headers": { "X-Custom": "val", "X-Num": 42 }
+          }]
+        }"#;
+        let (nodes, _groups, warnings) =
+            parse_json_subscription_with_groups(wg_json).expect("parse singbox json");
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(nodes.len(), 3);
+        if let ProtocolConfig::WireGuard(wg) = &nodes[0].settings {
+            assert_eq!(wg.workers, None, "workers=256 must not wrap to 0");
+        } else {
+            panic!("expected wireguard");
+        }
+        if let ProtocolConfig::Naive(nv) = &nodes[1].settings {
+            assert_eq!(
+                nv.insecure_concurrency, None,
+                "insecure_concurrency=300 must not wrap"
+            );
+        } else {
+            panic!("expected naive");
+        }
+        if let ProtocolConfig::Http(http) = &nodes[2].settings {
+            assert_eq!(
+                http.headers.get("X-Custom").map(String::as_str),
+                Some("val")
+            );
+            assert_eq!(http.headers.get("X-Num").map(String::as_str), Some("42"));
+        } else {
+            panic!("expected http");
+        }
+
+        let bad_stls = r#"{
+          "outbounds": [{
+            "type": "shadowtls",
+            "tag": "stls-bad",
+            "server": "198.51.100.4",
+            "server_port": 443,
+            "version": 257,
+            "password": "pw"
+          }]
+        }"#;
+        let (stls_nodes, _groups, stls_warnings) =
+            parse_json_subscription_with_groups(bad_stls).expect("parse invalid shadowtls json");
+        assert!(
+            stls_nodes.is_empty(),
+            "shadowtls version 257 must be rejected"
+        );
+        assert!(!stls_warnings.is_empty());
+    }
 }

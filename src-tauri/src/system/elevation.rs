@@ -265,6 +265,36 @@ pub fn is_elevated() -> bool {
     }
 }
 
+/// Quotes a single argument according to Windows `CommandLineToArgvW` rules.
+#[cfg(any(target_os = "windows", test))]
+fn quote_windows_arg(arg: &str) -> String {
+    if arg.is_empty() {
+        return "\"\"".to_string();
+    }
+    if !arg.chars().any(|c| c == ' ' || c == '\t' || c == '"') {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+            out.push('"');
+            backslashes = 0;
+        } else {
+            out.extend(std::iter::repeat_n('\\', backslashes));
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    out
+}
+
 /// Relaunches the current executable with Administrator / root elevation prompt
 pub fn relaunch_as_admin(args: &[&str]) -> Result<(), SystemError> {
     #[cfg(target_os = "windows")]
@@ -275,7 +305,11 @@ pub fn relaunch_as_admin(args: &[&str]) -> Result<(), SystemError> {
         let exe_wide = to_wide(&current_exe.to_string_lossy());
         let verb_wide = to_wide("runas");
 
-        let args_combined = args.join(" ");
+        let args_combined = args
+            .iter()
+            .map(|a| quote_windows_arg(a))
+            .collect::<Vec<_>>()
+            .join(" ");
         let params_wide = to_wide(&args_combined);
 
         unsafe {
@@ -391,5 +425,20 @@ mod tests {
     fn test_is_elevated_does_not_panic() {
         let elevated = is_elevated();
         println!("Running with TUN/admin privileges: {}", elevated);
+    }
+
+    #[test]
+    fn test_quote_windows_arg_handles_spaces_quotes_and_backslashes() {
+        assert_eq!(quote_windows_arg("--elevated"), "--elevated");
+        assert_eq!(quote_windows_arg(""), "\"\"");
+        assert_eq!(
+            quote_windows_arg(r"C:\Users\John Doe\NovaProxy"),
+            r#""C:\Users\John Doe\NovaProxy""#
+        );
+        assert_eq!(
+            quote_windows_arg(r"C:\Users\John Doe\"),
+            r#""C:\Users\John Doe\\""#
+        );
+        assert_eq!(quote_windows_arg(r#"a\"b c"#), r#""a\\\"b c""#);
     }
 }

@@ -433,7 +433,12 @@ fn compile_xray_outbound(
                 } else {
                     tls_settings["alpn"] = json!(["h3"]);
                 }
-                if let Some(fp) = &tls.fingerprint {
+                if let Some(fp) = tls
+                    .fingerprint
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     tls_settings["fingerprint"] = json!(fp);
                 }
                 if let Some(ech) = &tls.ech_config {
@@ -608,12 +613,24 @@ fn compile_xray_outbound(
                 }
             }
 
+            let mut settings_obj = json!({
+                "servers": [ server_obj ]
+            });
+            let mut safe_headers = Map::new();
+            for (k, v) in &http.headers {
+                let kt = k.trim();
+                if is_safe_http_header_key(kt) && !v.contains(['\r', '\n', '\0']) {
+                    safe_headers.insert(kt.to_string(), json!(v));
+                }
+            }
+            if !safe_headers.is_empty() {
+                settings_obj["headers"] = Value::Object(safe_headers);
+            }
+
             let mut ob = json!({
                 "tag": tag,
                 "protocol": "http",
-                "settings": {
-                    "servers": [ server_obj ]
-                }
+                "settings": settings_obj
             });
             if node.tls.as_ref().is_some_and(|t| t.enabled) {
                 ob["streamSettings"] = compile_xray_stream_settings(node, dialer.as_deref());
@@ -659,7 +676,12 @@ fn compile_xray_stream_settings(node: &ProxyNode, dialer_proxy: Option<&str>) ->
                     "realitySettings".to_string(),
                     json!({
                         "show": false,
-                        "fingerprint": tls.fingerprint.as_deref().unwrap_or("chrome"),
+                        "fingerprint": tls
+                            .fingerprint
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("chrome"),
                         "serverName": sni,
                         "publicKey": public_key,
                         "shortId": short_id,
@@ -676,7 +698,12 @@ fn compile_xray_stream_settings(node: &ProxyNode, dialer_proxy: Option<&str>) ->
                 if !tls.alpn.is_empty() {
                     tls_settings["alpn"] = json!(tls.alpn);
                 }
-                if let Some(fp) = &tls.fingerprint {
+                if let Some(fp) = tls
+                    .fingerprint
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     tls_settings["fingerprint"] = json!(fp);
                 }
                 if let Some(ech) = &tls.ech_config {
@@ -850,6 +877,13 @@ fn compile_xray_stream_settings(node: &ProxyNode, dialer_proxy: Option<&str>) ->
     Value::Object(stream)
 }
 
+fn is_safe_http_header_key(key: &str) -> bool {
+    let t = key.trim();
+    !t.is_empty()
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -910,5 +944,97 @@ mod tests {
         assert!(cfg.contains("\"network\": \"xhttp\""));
         assert!(cfg.contains("\"security\": \"reality\""));
         assert!(cfg.contains("\"xhttpSettings\""));
+    }
+
+    #[test]
+    fn test_xray_http_headers_sanitization_and_empty_fingerprint() {
+        let mut headers = std::collections::BTreeMap::new();
+        headers.insert("X-Safe".to_string(), "ok".to_string());
+        headers.insert("Bad\r\nHeader".to_string(), "evil".to_string());
+        headers.insert("X-Evil-Val".to_string(), "a\r\nb".to_string());
+        let http_node = ProxyNode {
+            id: "node-http".to_string(),
+            name: "HttpHdr".to_string(),
+            server: "example.invalid".to_string(),
+            port: 8080,
+            protocol: crate::model::ProtocolType::Http,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::Http(crate::model::HttpConfig {
+                username: Some("u".to_string()),
+                password: Some("p".to_string()),
+                headers,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+        let reality_blank_fp = ProxyNode {
+            id: "node-reality".to_string(),
+            name: "RealityBlankFp".to_string(),
+            server: "example.invalid".to_string(),
+            port: 443,
+            protocol: crate::model::ProtocolType::Vless,
+            tls: Some(TlsConfig {
+                enabled: true,
+                server_name: Some("example.invalid".to_string()),
+                insecure: false,
+                alpn: vec![],
+                fingerprint: Some("   ".to_string()),
+                reality: Some(RealityConfig {
+                    public_key: "pub".to_string(),
+                    short_id: "sid".to_string(),
+                    spider_x: None,
+                    support_x25519mlkem768: None,
+                }),
+                ech_config: None,
+                fragment: None,
+            }),
+            transport: None,
+            settings: ProtocolConfig::Vless(VlessConfig {
+                uuid: "00000000-0000-0000-0000-000000000002".to_string(),
+                flow: None,
+                encryption: "none".to_string(),
+                packet_encoding: None,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 1,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+
+        let cfg_str = generate_xray_config(
+            &[http_node, reality_blank_fp],
+            &AppSettings::default(),
+            &RoutingSettings::default(),
+            Some("node-http"),
+        )
+        .unwrap();
+        let cfg: Value = serde_json::from_str(&cfg_str).unwrap();
+        let obs = cfg["outbounds"].as_array().unwrap();
+        let http_ob = obs
+            .iter()
+            .find(|o| o["protocol"] == "http")
+            .expect("http outbound");
+        assert_eq!(http_ob["settings"]["headers"], json!({ "X-Safe": "ok" }));
+
+        let vless_ob = obs
+            .iter()
+            .find(|o| o["protocol"] == "vless")
+            .expect("vless outbound");
+        assert_eq!(
+            vless_ob["streamSettings"]["realitySettings"]["fingerprint"],
+            json!("chrome"),
+            "blank REALITY fingerprint must fall back to chrome"
+        );
     }
 }

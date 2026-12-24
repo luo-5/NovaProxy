@@ -39,32 +39,15 @@ fn get_u16(map: &serde_yaml::Mapping, key: &str) -> Option<u16> {
     get_u64(map, key).and_then(|v| u16::try_from(v).ok())
 }
 
+fn get_u32(map: &serde_yaml::Mapping, key: &str) -> Option<u32> {
+    get_u64(map, key).and_then(|v| u32::try_from(v).ok())
+}
+
 fn get_u32_mbps(map: &serde_yaml::Mapping, key: &str) -> Option<u32> {
     let val = map.get(Value::String(key.to_string()))?;
     match val {
         Value::Number(n) => n.as_u64().and_then(|v| u32::try_from(v).ok()),
-        Value::String(s) => {
-            let trimmed = s.trim();
-            let num_end = trimmed
-                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-                .unwrap_or(trimmed.len());
-            let num = trimmed[..num_end].parse::<f64>().ok()?;
-            let unit = trimmed[num_end..].trim().to_ascii_lowercase();
-            let mbps = if unit.starts_with("g") {
-                num * 1000.0
-            } else if unit.starts_with("k") {
-                (num / 1000.0).ceil().max(1.0)
-            } else if unit == "bps" || unit == "b/s" {
-                (num / 1_000_000.0).ceil().max(1.0)
-            } else {
-                num
-            };
-            if mbps.is_finite() && mbps >= 0.0 && mbps <= u32::MAX as f64 {
-                Some(mbps.round() as u32)
-            } else {
-                None
-            }
-        }
+        Value::String(s) => crate::parser::hysteria::parse_bandwidth_mbps(s),
         _ => None,
     }
 }
@@ -823,7 +806,7 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
                         "s",
                     ),
                     idle_session_timeout: get_duration_with_unit(map, "idle-session-timeout", "s"),
-                    min_idle_session: get_u32_mbps(map, "min-idle-session"),
+                    min_idle_session: get_u32(map, "min-idle-session"),
                 }),
                 tls,
                 None,
@@ -832,7 +815,18 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
         "shadow-tls" | "shadowtls" => {
             let password =
                 get_string(map, "password").ok_or(ParseError::MissingField("password"))?;
-            let version = get_u16(map, "version").unwrap_or(3) as u8;
+            let version = if map.contains_key(Value::String("version".to_string())) {
+                match get_u64(map, "version") {
+                    Some(v @ 1..=3) => v as u8,
+                    _ => {
+                        return Err(ParseError::InvalidUri(
+                            "Invalid ShadowTLS version (expected 1..=3)".to_string(),
+                        ));
+                    }
+                }
+            } else {
+                3
+            };
             let tls = parse_clash_tls(map, true);
             (
                 ProtocolType::ShadowTls,
@@ -849,7 +843,18 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
         }
         "snell" => {
             let psk = get_string(map, "psk").ok_or(ParseError::MissingField("psk"))?;
-            let version = get_u16(map, "version").unwrap_or(4) as u8;
+            let version = if map.contains_key(Value::String("version".to_string())) {
+                match get_u64(map, "version") {
+                    Some(v @ 1..=6) => v as u8,
+                    _ => {
+                        return Err(ParseError::InvalidUri(
+                            "Invalid Snell version (expected 1..=6)".to_string(),
+                        ));
+                    }
+                }
+            } else {
+                4
+            };
             let obfs_opts = get_submap(map, "obfs-opts");
             (
                 ProtocolType::Snell,
@@ -914,12 +919,28 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
         }
         "http" => {
             let tls = parse_clash_tls(map, false);
+            let mut headers = BTreeMap::new();
+            if let Some(hdr_map) = get_submap(map, "headers") {
+                for (k, v) in hdr_map {
+                    if let (Some(ks), Some(vs)) = (
+                        k.as_str(),
+                        match v {
+                            Value::String(s) => Some(s.clone()),
+                            Value::Number(n) => Some(n.to_string()),
+                            Value::Bool(b) => Some(b.to_string()),
+                            _ => None,
+                        },
+                    ) {
+                        headers.insert(ks.to_string(), vs);
+                    }
+                }
+            }
             (
                 ProtocolType::Http,
                 ProtocolConfig::Http(HttpConfig {
                     username: get_string(map, "username"),
                     password: get_string(map, "password"),
-                    headers: BTreeMap::new(),
+                    headers,
                 }),
                 tls,
                 None,
@@ -1107,4 +1128,81 @@ fn parse_clash_proxy_groups(mapping: &serde_yaml::Mapping, nodes: &[ProxyNode]) 
 pub fn parse_clash_yaml(yaml_text: &str) -> ParseResult<(Vec<ProxyNode>, Vec<String>)> {
     let (nodes, _groups, warnings) = parse_clash_yaml_with_groups(yaml_text)?;
     Ok((nodes, warnings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_clash_yaml_snell_v6_version_bounds_and_mbps() {
+        let yaml = r#"
+proxies:
+  - name: "Snell-v6-OK"
+    type: snell
+    server: 198.51.100.1
+    port: 8443
+    psk: secret-psk
+    version: 6
+  - name: "Snell-v7-Bad"
+    type: snell
+    server: 198.51.100.2
+    port: 8443
+    psk: secret-psk
+    version: 7
+  - name: "Snell-257-Bad"
+    type: snell
+    server: 198.51.100.3
+    port: 8443
+    psk: secret-psk
+    version: 257
+  - name: "ShadowTLS-v4-Bad"
+    type: shadow-tls
+    server: 198.51.100.4
+    port: 443
+    password: pw
+    version: 4
+  - name: "Hy2-MBps"
+    type: hysteria2
+    server: 198.51.100.5
+    port: 443
+    password: pw
+    up: "10 MBps"
+    down: "100 Mbps"
+  - name: "HTTP-With-Headers"
+    type: http
+    server: 198.51.100.6
+    port: 8080
+    headers:
+      X-Test: "abc"
+"#;
+        let (nodes, warnings) = parse_clash_yaml(yaml).expect("parse clash yaml");
+        assert_eq!(
+            nodes.len(),
+            3,
+            "expected Snell v6, Hy2, and HTTP; got warnings: {warnings:?}"
+        );
+        assert_eq!(
+            warnings.len(),
+            3,
+            "expected 3 rejected invalid versions: {warnings:?}"
+        );
+
+        if let ProtocolConfig::Snell(sn) = &nodes[0].settings {
+            assert_eq!(sn.version, 6);
+        } else {
+            panic!("expected snell v6");
+        }
+        if let ProtocolConfig::Hysteria2(h2) = &nodes[1].settings {
+            assert_eq!(h2.up_mbps, Some(80), "10 MBps must convert to 80 Mbps");
+            assert_eq!(h2.down_mbps, Some(100), "100 Mbps must stay 100 Mbps");
+        } else {
+            panic!("expected hysteria2");
+        }
+        if let ProtocolConfig::Http(http) = &nodes[2].settings {
+            assert_eq!(http.headers.get("X-Test").map(String::as_str), Some("abc"));
+        } else {
+            panic!("expected http");
+        }
+    }
 }

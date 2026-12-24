@@ -157,10 +157,10 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             Thread({
                 try {
                     val completed = latch.await(5, TimeUnit.SECONDS)
-                    val err = NovaProxyVpnService.consumeStartError(requestId)
+                    val (hasResult, err) = NovaProxyVpnService.consumeStartResult(requestId)
                     if (err != null) {
                         invoke.reject(err)
-                    } else if (!completed && !NovaProxyVpnService.isRunningFlag.get()) {
+                    } else if (!completed && !hasResult) {
                         invoke.reject("Timed out waiting for Android VpnService to establish tunnel")
                     } else {
                         invoke.resolve(JSObject().put("started", true))

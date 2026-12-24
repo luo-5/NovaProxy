@@ -67,28 +67,46 @@ pub fn parse_subscription_userinfo(header_val: &str) -> SubscriptionUserInfo {
             let val = v.trim();
             match key.as_str() {
                 "upload" => {
-                    info.upload = val
-                        .parse::<u64>()
-                        .ok()
-                        .or_else(|| val.parse::<f64>().ok().map(|f| f.max(0.0) as u64));
+                    info.upload = val.parse::<u64>().ok().or_else(|| {
+                        val.parse::<f64>()
+                            .ok()
+                            .filter(|f| {
+                                f.is_finite() && *f >= 0.0 && *f < 18_446_744_073_709_551_616.0
+                            })
+                            .map(|f| f as u64)
+                    });
                 }
                 "download" => {
-                    info.download = val
-                        .parse::<u64>()
-                        .ok()
-                        .or_else(|| val.parse::<f64>().ok().map(|f| f.max(0.0) as u64));
+                    info.download = val.parse::<u64>().ok().or_else(|| {
+                        val.parse::<f64>()
+                            .ok()
+                            .filter(|f| {
+                                f.is_finite() && *f >= 0.0 && *f < 18_446_744_073_709_551_616.0
+                            })
+                            .map(|f| f as u64)
+                    });
                 }
                 "total" => {
-                    info.total = val
-                        .parse::<u64>()
-                        .ok()
-                        .or_else(|| val.parse::<f64>().ok().map(|f| f.max(0.0) as u64));
+                    info.total = val.parse::<u64>().ok().or_else(|| {
+                        val.parse::<f64>()
+                            .ok()
+                            .filter(|f| {
+                                f.is_finite() && *f >= 0.0 && *f < 18_446_744_073_709_551_616.0
+                            })
+                            .map(|f| f as u64)
+                    });
                 }
                 "expire" => {
-                    info.expire = val
-                        .parse::<i64>()
-                        .ok()
-                        .or_else(|| val.parse::<f64>().ok().map(|f| f as i64));
+                    info.expire = val.parse::<i64>().ok().or_else(|| {
+                        val.parse::<f64>()
+                            .ok()
+                            .filter(|f| {
+                                f.is_finite()
+                                    && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0)
+                                        .contains(f)
+                            })
+                            .map(|f| f as i64)
+                    });
                 }
                 _ => {}
             }
@@ -929,7 +947,11 @@ pub async fn fetch_and_parse_subscription_with_options(
                         .get("profile-web-page-url")
                         .and_then(|v| v.to_str().ok())
                         .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
+                        .filter(|s| {
+                            !s.is_empty()
+                                && reqwest::Url::parse(s)
+                                    .is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
+                        })
                     {
                         user_info.home_url = Some(web_url);
                     }
@@ -1672,5 +1694,22 @@ proxies:
         assert_eq!(info.total, Some(100));
 
         server.abort();
+    }
+
+    #[test]
+    fn test_parse_subscription_userinfo_rejects_non_finite_and_out_of_range() {
+        let info =
+            parse_subscription_userinfo("upload=NaN; download=inf; total=1e30; expire=-1e30");
+        assert_eq!(info.upload, None);
+        assert_eq!(info.download, None);
+        assert_eq!(info.total, None);
+        assert_eq!(info.expire, None);
+
+        let valid =
+            parse_subscription_userinfo("upload=12.5; download=34; total=100; expire=1700000000");
+        assert_eq!(valid.upload, Some(12));
+        assert_eq!(valid.download, Some(34));
+        assert_eq!(valid.total, Some(100));
+        assert_eq!(valid.expire, Some(1700000000));
     }
 }

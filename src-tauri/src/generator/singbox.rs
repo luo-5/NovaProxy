@@ -711,13 +711,7 @@ fn compile_singbox_outbound(
             if let Some(obfs) = &hy.obfs {
                 ob["obfs"] = json!(obfs);
             }
-            if let Some(tls) = &node.tls {
-                if tls.enabled {
-                    ob["tls"] = compile_singbox_tls_opts(tls, false);
-                }
-            } else {
-                ob["tls"] = json!({ "enabled": true, "server_name": node.server });
-            }
+            ob["tls"] = compile_required_singbox_tls(node, false);
             apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag, dialer_edges);
             list.push(ob);
         }
@@ -764,13 +758,7 @@ fn compile_singbox_outbound(
                     "password": op
                 });
             }
-            if let Some(tls) = &node.tls {
-                if tls.enabled {
-                    ob["tls"] = compile_singbox_tls_opts(tls, false);
-                }
-            } else {
-                ob["tls"] = json!({ "enabled": true, "server_name": node.server });
-            }
+            ob["tls"] = compile_required_singbox_tls(node, false);
             apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag, dialer_edges);
             list.push(ob);
         }
@@ -797,13 +785,7 @@ fn compile_singbox_outbound(
                     ob["heartbeat"] = json!(dur);
                 }
             }
-            if let Some(tls) = &node.tls {
-                if tls.enabled {
-                    ob["tls"] = compile_singbox_tls_opts(tls, false);
-                }
-            } else {
-                ob["tls"] = json!({ "enabled": true, "server_name": node.server });
-            }
+            ob["tls"] = compile_required_singbox_tls(node, false);
             apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag, dialer_edges);
             list.push(ob);
         }
@@ -828,13 +810,7 @@ fn compile_singbox_outbound(
             if let Some(min_idle) = atls.min_idle_session {
                 ob["min_idle_session"] = json!(min_idle);
             }
-            if let Some(tls) = &node.tls {
-                if tls.enabled {
-                    ob["tls"] = compile_singbox_tls(tls);
-                }
-            } else {
-                ob["tls"] = json!({ "enabled": true, "server_name": node.server });
-            }
+            ob["tls"] = compile_required_singbox_tls(node, true);
             apply_detour_if_any(&mut ob, node, runnable_tags, name_to_tag, dialer_edges);
             list.push(ob);
         }
@@ -1098,6 +1074,22 @@ fn apply_detour_if_any(
 
 fn compile_singbox_tls(tls: &TlsConfig) -> Value {
     compile_singbox_tls_opts(tls, true)
+}
+
+fn compile_required_singbox_tls(node: &ProxyNode, allow_utls: bool) -> Value {
+    if let Some(tls) = &node.tls {
+        let mut obj = compile_singbox_tls_opts(tls, allow_utls);
+        if obj
+            .get("server_name")
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            obj["server_name"] = json!(node.server);
+        }
+        obj
+    } else {
+        json!({ "enabled": true, "server_name": node.server })
+    }
 }
 
 fn compile_singbox_tls_opts(tls: &TlsConfig, allow_utls: bool) -> Value {
@@ -1722,6 +1714,125 @@ mod tests {
                 !combined.contains("WARN"),
                 "sing-box check emitted warnings: {}",
                 combined
+            );
+        }
+    }
+
+    #[test]
+    fn test_singbox_forces_tls_and_server_name_fallback_for_tls_required_protocols() {
+        use crate::model::ProtocolType;
+        let disabled_tls = Some(TlsConfig {
+            enabled: false,
+            server_name: Some("   ".to_string()),
+            insecure: true,
+            alpn: vec![],
+            fingerprint: None,
+            reality: None,
+            ech_config: None,
+            fragment: None,
+        });
+        let base_node = |id: &str, proto: ProtocolType, settings: ProtocolConfig| ProxyNode {
+            id: id.to_string(),
+            name: id.to_string(),
+            server: "tls-fallback.example.com".to_string(),
+            port: 443,
+            protocol: proto,
+            tls: disabled_tls.clone(),
+            transport: None,
+            settings,
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+
+        let nodes = vec![
+            base_node(
+                "hy1",
+                ProtocolType::Hysteria,
+                ProtocolConfig::Hysteria(crate::model::HysteriaConfig {
+                    auth_str: Some("a".to_string()),
+                    protocol: None,
+                    up_mbps: 10,
+                    down_mbps: 20,
+                    obfs: None,
+                    recv_window_conn: None,
+                    recv_window: None,
+                    disable_mtu_discovery: None,
+                }),
+            ),
+            base_node(
+                "hy2",
+                ProtocolType::Hysteria2,
+                ProtocolConfig::Hysteria2(crate::model::Hysteria2Config {
+                    password: "pw".to_string(),
+                    up_mbps: None,
+                    down_mbps: None,
+                    obfs_type: None,
+                    obfs_password: None,
+                    ports: None,
+                    hop_interval: None,
+                    disable_mtu_discovery: None,
+                }),
+            ),
+            base_node(
+                "tuic",
+                ProtocolType::Tuic,
+                ProtocolConfig::Tuic(crate::model::TuicConfig {
+                    uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+                    password: "pw".to_string(),
+                    congestion_control: None,
+                    udp_relay_mode: None,
+                    zero_rtt_handshake: None,
+                    heartbeat: None,
+                }),
+            ),
+            base_node(
+                "anytls",
+                ProtocolType::AnyTls,
+                ProtocolConfig::AnyTls(crate::model::AnyTlsConfig {
+                    password: "pw".to_string(),
+                    idle_session_check_interval: None,
+                    idle_session_timeout: None,
+                    min_idle_session: None,
+                }),
+            ),
+        ];
+
+        let cfg_str = generate_singbox_config(
+            &nodes,
+            &[],
+            &AppSettings::default(),
+            &DnsSettings::default(),
+            &RoutingSettings::default(),
+            Some("hy2"),
+        )
+        .expect("generate singbox config");
+        let parsed: Value = serde_json::from_str(&cfg_str).unwrap();
+        let outbounds = parsed["outbounds"].as_array().unwrap();
+        for tag in ["hy1", "hy2", "tuic", "anytls"] {
+            let ob = outbounds
+                .iter()
+                .find(|o| o.get("tag").and_then(Value::as_str) == Some(tag))
+                .unwrap_or_else(|| panic!("missing outbound {tag}"));
+            assert_eq!(
+                ob["tls"]["enabled"],
+                json!(true),
+                "{tag} must force tls.enabled=true"
+            );
+            assert_eq!(
+                ob["tls"]["server_name"],
+                json!("tls-fallback.example.com"),
+                "{tag} must fallback blank server_name to node.server"
+            );
+            assert_eq!(
+                ob["tls"]["insecure"],
+                json!(true),
+                "{tag} must preserve insecure flag"
             );
         }
     }
