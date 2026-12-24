@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P27 全部完成 + **`v0.0.23`（全主题方案 4 统一 + 分层固定背景滚动 + 动态建筑测绘仪 + 月光素描全站深度装饰与三模型互纠打磨）** 已完成
+- **当前阶段**：P0 ~ P28 全部完成 + **`v0.0.24`（外部审计包 v5 全量安全与可靠性加固 + Xray 26.x `udphop` `finalmask` 迁移 + Android 证书指纹强制固定）** 已完成
 - **当前执行模型**：Antigravity
-- **下一动作**：推送 `master` 与 Tag `v0.0.23` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（内置源码裁剪 `sing-box v1.14.10`）全平台正式版与 `SHA256SUMS.txt`**
-- **版本产物**：NovaProxy v0.0.23（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
+- **下一动作**：推送 `master` 与 Tag `v0.0.24` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（内置源码裁剪 `sing-box v1.14.10`）全平台正式版与 `SHA256SUMS.txt`**
+- **版本产物**：NovaProxy v0.0.24（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
@@ -272,3 +272,10 @@
   - **默认主题动态建筑测绘仪**：外刻度环慢转、内虚线环反向微转（精确围绕 `(230, 275)` 居中不偏心）、中央立方体呼吸悬浮，已连接态中心释放双层柔和同心波纹脉冲，完整遵守 `prefers-reduced-motion: reduce`。
   - **「月光素描」全站 6 子页 + 弹窗抽屉深度装饰（有数据态同样精致）**：由香橙派 `Kimi K3.1 Pro (max)` → `GLM-5.3 (max)` → `Gemini Helium (XHigh)` 三轮互纠收口，完善节点、订阅（渐变流量条）、规则（对称飘羽）、实时连接、日志与诊断、设置四列主题卡与 `QuickNodeSheet` / `MobileSheet` 细节装饰，并修强实心主按钮文字对比度。
   - **验证与门禁**：前端 `tsc --noEmit` / `eslint --max-warnings 0` / `vitest run`（13 文件 · 52 用例）/ `vite build` 全部通过；Rust `cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` 全部通过；真实浏览器 9 组有数据态与滚动实拍 0 报错、0 破图、0 横向溢出。
+
+### 阶段 P28：外部审计包 v5 全量安全与可靠性加固（`v0.0.24`）- 【已完成】
+- **2026-12-24 `v0.0.24` 分批全量闭环（Batch 1–3 + Xray `udphop` + Android 证书指纹强校验）**：
+  - **Batch 1 / P0 安全与发布供应链（`687c3b1`）**：修复订阅抓取 DNS Rebinding TOCTOU 与 302 重定向 SSRF 绕过（`NP-01`，手动重定向限 5 跳 + `lookup_host` fail-closed + `resolve_to_addrs` IP 钉扎）；修复 Mihomo `ss.plugin_opts` 键名与自定义代理组 `test_url` YAML 注入（`NP-19`、`NP-07`）；补齐 `fetch-cores.ps1` 的 `wintun-0.14.1.zip` SHA-256 校验、放开 `windows/arm64` 读取锁文件并兼容 PS 5.1、清洗脚本侧资产名（`NP-03`、`NP-04`、`NP-02`）。
+  - **Batch 2 / P1 协议解析、配置生成、更新器、系统集成与 Android VPN（`d1dc5ec`）**：保留 Snell v6（`v1–v6`）并同步 `capabilities.rs` 与 `ProtocolFields.tsx`，修复 Trojan/Snell 含 `:` 密码/PSK 截断、Clash 带宽 `MBps`/`Mbps` 8× 误差、`u16→u8` 回绕与 ShadowTLS 越界（`NP-21`/`NP-22`/`NP-25`/`NP-26`/`NP-28`）；sing-box 对 Hysteria v1/v2、TUIC、AnyTLS 强制开启 TLS 并回退空白 `server_name`（`NP-20`）；Mihomo `ProcessName` 拦截逗号注入（`NP-27`）；Xray HTTP `headers` 过滤非法键/CRLF 并同步三处解析器，修复空白 `fingerprint`（`NP-29`/`NP-30`，明确拒绝误报项 `NP-31`）；加固核心更新流式哈希与先验证再原子替换（`NP-02`/`NP-11`/`NP-10`）、Windows 提权参数引号转义（`NP-08`）、非 Windows `172.17.*` 绕过列表（`NP-23`）、数据库备份限定 `backups/`（`NP-17`）、订阅数值边界与 `http(s)` 主页校验（`NP-15`）、深链大写 scheme 与 IPC CR/LF 拦截（`NP-13`/`NP-14`）；修复 Android VPN 启动超时假成功、`controlEpoch` 竞态与 `logFile` 私有目录白名单（`NP-05`/`NP-06`）。
+  - **Batch 3 / P2 收尾（`dc1fc89`）**：日志脱敏支持 Hysteria v1 `obfs` 密码遮盖且递归保留 Hysteria2 `obfs.type` 与公开模式名（`NP-24`）；清理 `Logs`/`QrCodeModal`/`ErrorBoundary` 未回收 `setTimeout`（`NP-16`）；校验和脚本对齐多文件清单防误匹配保护（`NP-18`）。
+  - **发版前收尾（`52dcc79`）**：将 Xray 26.x Hysteria2 `udphop` 迁移至 `streamSettings.finalmask.udp[]`（`mode: "intervalremote"`、`remotePorts`、`interval >= 5`）并双向兼容解析；配置 `ANDROID_EXPECTED_CERT_SHA256` GitHub Secret 并将 Android 证书指纹校验升级为严格 fail-closed。

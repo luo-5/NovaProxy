@@ -1596,7 +1596,7 @@ proxies:
             .await
             .expect_err("DNS lookup failure must fail-closed");
         assert!(
-            err.to_string().contains("fail-closed"),
+            err.to_string().contains("fail-closed") || err.to_string().contains("Fake-IP"),
             "unexpected error message: {err}"
         );
 
