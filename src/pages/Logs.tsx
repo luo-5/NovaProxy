@@ -129,6 +129,16 @@ export const Logs: React.FC = () => {
   const [sourceFilter, setSourceFilter] = useState<string>("all");
   const [autoScroll, setAutoScroll] = useState<boolean>(true);
   const [copied, setCopied] = useState<boolean>(false);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Telemetry & Disk Logs
   const [telemetry, setTelemetry] = useState<TelemetrySummary | null>(null);
@@ -573,7 +583,13 @@ export const Logs: React.FC = () => {
     writeClipboardText(text)
       .then(() => {
         setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
+        if (copiedTimerRef.current !== null) {
+          window.clearTimeout(copiedTimerRef.current);
+        }
+        copiedTimerRef.current = window.setTimeout(() => {
+          copiedTimerRef.current = null;
+          setCopied(false);
+        }, 2000);
       })
       .catch((err) => showToast(String(err)));
   };

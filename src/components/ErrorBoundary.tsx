@@ -17,6 +17,8 @@ interface State {
 }
 
 export class ErrorBoundary extends Component<Props, State> {
+  private copyTimer: number | null = null;
+
   public state: State = {
     hasError: false,
     error: null,
@@ -43,13 +45,28 @@ export class ErrorBoundary extends Component<Props, State> {
     this.setState({ errorInfo });
   }
 
+  public componentWillUnmount() {
+    this.clearCopyTimer();
+  }
+
+  private clearCopyTimer() {
+    if (this.copyTimer !== null) {
+      window.clearTimeout(this.copyTimer);
+      this.copyTimer = null;
+    }
+  }
+
   private handleCopy = async () => {
     const { error, errorInfo } = this.state;
     const text = `[NovaProxy Error Report]\nError: ${error?.message}\nStack: ${error?.stack}\nComponent Stack: ${errorInfo?.componentStack}`;
     try {
       await writeClipboardText(text);
       this.setState({ copied: true });
-      setTimeout(() => this.setState({ copied: false }), 2000);
+      this.clearCopyTimer();
+      this.copyTimer = window.setTimeout(() => {
+        this.copyTimer = null;
+        this.setState({ copied: false });
+      }, 2000);
     } catch {
       // Fallback
     }
@@ -60,6 +77,7 @@ export class ErrorBoundary extends Component<Props, State> {
   };
 
   private handleReset = () => {
+    this.clearCopyTimer();
     this.setState({
       hasError: false,
       error: null,

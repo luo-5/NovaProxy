@@ -386,3 +386,31 @@ fn test_read_log_file_tail_multi_chunk_preserves_exact_line_order() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_sanitize_obfs_redacts_hy1_secret_and_preserves_hy2_object_type() {
+    let text_json = sanitize_log_message(r#"{"obfs": "hy1_secret_99"}"#);
+    assert!(
+        !text_json.contains("hy1_secret_99"),
+        "expected hy1 obfs secret to be redacted in JSON text: {text_json}"
+    );
+    let text_yaml = sanitize_log_message("obfs: hy1_secret_99\n");
+    assert!(
+        !text_yaml.contains("hy1_secret_99"),
+        "expected hy1 obfs secret to be redacted in YAML text: {text_yaml}"
+    );
+
+    let mut val = serde_json::json!({
+        "hy1": { "obfs": "hy1_secret_99" },
+        "hy2": { "obfs": { "type": "salamander", "password": "hy2_secret_88" } },
+        "ssr": { "obfs": "tls1.2_ticket_auth" }
+    });
+    redact_json_value(&mut val);
+    assert_eq!(val["hy1"]["obfs"], serde_json::json!("***REDACTED***"));
+    assert_eq!(val["hy2"]["obfs"]["type"], serde_json::json!("salamander"));
+    assert_eq!(
+        val["hy2"]["obfs"]["password"],
+        serde_json::json!("***REDACTED***")
+    );
+    assert_eq!(val["ssr"]["obfs"], serde_json::json!("tls1.2_ticket_auth"));
+}

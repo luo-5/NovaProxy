@@ -63,6 +63,22 @@ pub fn is_sensitive_key_name(raw_key: &str) -> bool {
     is_sensitive_key_normalized(&norm)
 }
 
+fn is_public_obfs_mode(val: &str) -> bool {
+    matches!(
+        val.trim().to_ascii_lowercase().as_str(),
+        "salamander"
+            | "http"
+            | "tls"
+            | "plain"
+            | "none"
+            | "http_simple"
+            | "http_post"
+            | "random_head"
+            | "tls1.2_ticket_auth"
+            | "tls1.2_ticket_fastauth"
+    )
+}
+
 fn is_sensitive_key_normalized(norm: &str) -> bool {
     if matches!(
         norm,
@@ -75,6 +91,7 @@ fn is_sensitive_key_normalized(norm: &str) -> bool {
             | "secretkey"
             | "clashapisecret"
             | "clientsecret"
+            | "obfs"
             | "obfspassword"
             | "psk"
             | "key"
@@ -116,6 +133,25 @@ pub fn redact_json_value(value: &mut serde_json::Value) {
         serde_json::Value::Object(map) => {
             for (k, v) in map.iter_mut() {
                 let norm = normalize_key_name(k);
+                if norm == "obfs" {
+                    match v {
+                        serde_json::Value::Object(_) => {
+                            redact_json_value(v);
+                            continue;
+                        }
+                        serde_json::Value::String(s) => {
+                            if !s.is_empty() && s != "***REDACTED***" && !is_public_obfs_mode(s) {
+                                *v = serde_json::Value::String("***REDACTED***".to_string());
+                            }
+                            continue;
+                        }
+                        serde_json::Value::Null => continue,
+                        _ => {
+                            *v = serde_json::Value::String("***REDACTED***".to_string());
+                            continue;
+                        }
+                    }
+                }
                 if is_sensitive_key_normalized(&norm) {
                     let is_empty = match v {
                         serde_json::Value::Null => true,

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Copy, Check, QrCode } from "./icons/SketchIcons";
 import { encodeNodeQr, exportNodeLink, type ProxyNode } from "../lib/ipc";
@@ -22,9 +22,18 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
   const [copied, setCopied] = useState<boolean>(false);
   const [copyError, setCopyError] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const clearCopyTimer = () => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  };
 
   useEffect(() => {
     if (!isOpen || !node) {
+      clearCopyTimer();
       setSvgContent("");
       setShareLink("");
       setCopied(false);
@@ -45,6 +54,7 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
     });
     return () => {
       cancelled = true;
+      clearCopyTimer();
     };
   }, [isOpen, node]);
 
@@ -56,11 +66,19 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
       .then(() => {
         setCopyError(false);
         setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
+        clearCopyTimer();
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopied(false);
+        }, 2000);
       })
       .catch(() => {
         setCopyError(true);
-        setTimeout(() => setCopyError(false), 2500);
+        clearCopyTimer();
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopyError(false);
+        }, 2500);
       });
   };
 

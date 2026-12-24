@@ -146,20 +146,29 @@ function Verify-ReleaseAssetSha256 {
     $csPath = Join-Path $TempDir "$safeAssetName.checksum.txt"
     Invoke-WebRequest -Uri $csAsset.browser_download_url -OutFile $csPath
     $expected = $null
+    $sawFilenameEntry = $false
+    $dgstCandidate = $null
+    $targetNormalized = $targetLower.Replace('\', '/')
     foreach ($rawLine in (Get-Content -Path $csPath)) {
         $line = $rawLine.Trim()
         if (-not $line) { continue }
-        if ($line -match '^(?i)SHA2?-?256\s*=\s*([0-9a-f]{64})$') {
-            $expected = $Matches[1].ToUpperInvariant()
-            break
-        }
         if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
-            $fname = $Matches[2].Trim().ToLowerInvariant()
-            if ($fname -eq $targetLower -or $fname.EndsWith("/$targetLower")) {
-                $expected = $Matches[1].ToUpperInvariant()
-                break
+            $fname = $Matches[2].Trim().Replace('\', '/').ToLowerInvariant()
+            if ($fname) {
+                $sawFilenameEntry = $true
+                if ($fname -eq $targetNormalized -or $fname.EndsWith("/$targetNormalized")) {
+                    $expected = $Matches[1].ToUpperInvariant()
+                    break
+                }
+                continue
             }
         }
+        if (-not $dgstCandidate -and $line -match '^(?i)SHA2?-?256\s*=\s*([0-9a-f]{64})$') {
+            $dgstCandidate = $Matches[1].ToUpperInvariant()
+        }
+    }
+    if (-not $expected -and -not $sawFilenameEntry) {
+        $expected = $dgstCandidate
     }
     if (-not $expected) {
         throw "No valid SHA-256 digest found for $AssetName in $($csAsset.name)"

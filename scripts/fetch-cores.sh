@@ -172,26 +172,32 @@ verify_archive_sha256() {
     python3 - "${cs_file}" "${asset_name}" "${archive_path}" <<'PYEOF'
 import hashlib, sys
 cs_file, asset_name, archive_path = sys.argv[1:4]
-target = asset_name.strip().lower()
+target = asset_name.strip().replace("\\", "/").lower()
 expected = None
+saw_filename_entry = False
+dgst_candidate = None
 with open(cs_file, "r", encoding="utf-8", errors="replace") as f:
     for raw in f:
         line = raw.strip()
         if not line:
             continue
-        if "=" in line:
+        parts = line.split(None, 1)
+        if len(parts) == 2 and len(parts[0]) == 64 and all(c in "0123456789abcdefABCDEF" for c in parts[0]):
+            fname = parts[1].strip().lstrip("*").replace("\\", "/").lower()
+            if fname:
+                saw_filename_entry = True
+                if fname == target or fname.endswith("/" + target):
+                    expected = parts[0].upper()
+                    break
+                continue
+        if dgst_candidate is None and "=" in line:
             lhs, rhs = line.split("=", 1)
             if lhs.strip().upper() in ("SHA2-256", "SHA256"):
                 cand = rhs.strip()
                 if len(cand) == 64 and all(c in "0123456789abcdefABCDEF" for c in cand):
-                    expected = cand.upper()
-                    break
-        parts = line.split()
-        if len(parts) >= 2:
-            h, fname = parts[0], parts[1].lstrip("*").lower()
-            if len(h) == 64 and all(c in "0123456789abcdefABCDEF" for c in h) and (fname == target or fname.endswith("/" + target)):
-                expected = h.upper()
-                break
+                    dgst_candidate = cand.upper()
+if not expected and not saw_filename_entry:
+    expected = dgst_candidate
 if not expected:
     print(f"ERROR: No matching SHA-256 entry for {asset_name} in checksum asset", file=sys.stderr)
     sys.exit(1)
