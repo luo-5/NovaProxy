@@ -13,7 +13,7 @@ Use this checklist before tagging and publishing a formal release (e.g., `v0.1.2
 - [ ] `cargo fmt --check` passes inside `src-tauri/`.
 - [ ] `cargo clippy --all-targets -- -D warnings` passes on Windows, Linux, and macOS.
 - [ ] `cargo test -- --test-threads=4` passes on all desktop CI runners (including `generator_check_test`, updater Minisign tests, LAN auth tests, SQLite encryption migration tests, and `capabilities.rs` truth test).
-- [ ] Cross-arch desktop check (`rust-windows-arm64-check`: `cargo check --target aarch64-pc-windows-msvc`) is green in CI.
+- [ ] Cross-arch desktop checks (`rust-windows-arm64-check`: `cargo check --target aarch64-pc-windows-msvc`; `rust-macos-intel-check`: `cargo check --target x86_64-apple-darwin`) are green in CI.
 - [ ] Android CI (`android-build`) passes Clippy/Check, split-ABI isolation, and 16 KB ELF page alignment checks.
 - [ ] YAML syntax validation passes for `.github/workflows/ci.yml` and `.github/workflows/release.yml`.
 

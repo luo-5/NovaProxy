@@ -304,4 +304,4 @@
   - [x] **WP-08**（`75406d4`）：Windows 签名时间戳切换 HTTPS（`https://timestamp.digicert.com`）并更新 `RELEASE_CHECKLIST.md` — 已提交；**桌面签名 Secrets 与 `REQUIRE_DESKTOP_SIGNING=true` 待所有者配置，真机验收项待签收**。
   - [x] **WP-09**：对齐 `USER_MANUAL.md`、`PROGRESS.md`、`PLAN.md` 与当前实现（核查 `README.md` 无矛盾） — 本提交完成。
   - [x] **WP-10**（`f07c6f0`）：对齐订阅 UA、私网订阅环境变量限定测试、TLS `insecure` 警告与 Android `android:allowBackup="false"` — 已提交，**待 Windows `cargo` 门禁与 APK 清单检查**。
-  - [ ] **WP-11**：核对 WP-01 ~ WP-06 单元测试、CI 新增非默认桌面架构 `cargo check`（`rust-macos-intel-check`: `x86_64-apple-darwin`）与香橙派前端全量门禁 — **即将提交并验证前端门禁，待 GitHub CI 与 Windows `cargo` 门禁完成**。
+  - [x] **WP-11**：核对 WP-01 ~ WP-06 单元测试、CI 新增非默认桌面架构 `cargo check`（`rust-macos-intel-check`: `x86_64-apple-darwin`）与香橙派前端全量门禁（`pnpm lint` / `tsc --noEmit` / `vitest` 15 文件 67 用例 / `vite build` 及 YAML 校验全部通过） — 已提交，**待 GitHub CI 与 Windows `cargo` 门禁完成**。

@@ -138,6 +138,34 @@ jobs:
         working-directory: src-tauri
         run: cargo check --target aarch64-pc-windows-msvc
 
+  rust-macos-intel-check:
+    name: Desktop Backend Cross-Arch Check (macOS Intel x86_64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: "pnpm"
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Cross-Arch Cargo Check (x86_64-apple-darwin)
+        working-directory: src-tauri
+        run: cargo check --target x86_64-apple-darwin
+
   android-build:
     name: Android NDK & APK Build
     runs-on: ubuntu-latest
