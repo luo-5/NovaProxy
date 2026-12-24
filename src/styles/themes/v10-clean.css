@@ -322,10 +322,10 @@
     linear-gradient(currentColor, currentColor) 0 0 / 1.75px 12px no-repeat;
 }
 
-:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration .tl { top: -3px; left: -3px; }
-:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration .tr { top: -3px; right: -2px; }
-:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration .br { right: -2px; bottom: -2px; }
-:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration .bl { bottom: -2px; left: -3px; }
+:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration .tl { top: 6px; left: 6px; }
+:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration .tr { top: 6px; right: 6px; }
+:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration .br { right: 6px; bottom: 6px; }
+:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration .bl { bottom: 6px; left: 6px; }
 
 /* Notebook index tabs instead of architectural nav chips */
 :root[data-ui-theme="v10-clean"] .sketch-nav-item {
@@ -607,7 +607,12 @@
 }
 
 :root[data-ui-theme="v10-clean"] .hero-stage {
-  overflow: visible;
+  overflow: hidden;
+}
+
+:root[data-ui-theme="v10-clean"] .hero-stage.draft-card::before,
+:root[data-ui-theme="v10-clean"] .hero-stage.lg\:draft-card::before {
+  inset: 5px 6px 6px 5px;
 }
 
 :root[data-ui-theme="v10-clean"] .settings-page-grid {

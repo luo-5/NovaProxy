@@ -1302,7 +1302,7 @@ export const Settings: React.FC = () => {
       </div>
 
       {/* Desktop Layout (100% intact) */}
-      <div className="settings-page-grid hidden md:grid md:grid-cols-1 space-y-6">
+      <div className="settings-page-grid hidden md:block space-y-6">
 
       {/* 1. Core & Network Configuration */}
       <div className="sketch-card relative isolate p-6 space-y-5">

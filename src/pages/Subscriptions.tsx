@@ -661,14 +661,13 @@ export const Subscriptions: React.FC = () => {
                     <div className="flex items-center justify-between gap-2 text-[11px]">
                       <span className="text-muted-foreground flex items-center gap-1.5 shrink-0">
                         <HardDrive className="w-3.5 h-3.5" />
-                        <span>
-                          {isV10Clean
-                            ? t("subscriptions.monthlyQuota")
-                            : t("subscriptions.trafficUsage")}
-                        </span>
+                        <span>{t("subscriptions.trafficUsage")}</span>
                       </span>
                       <span className="font-mono tabular-nums font-medium truncate">
-                        {formatBytes(used)} / {formatBytes(total)} ({percent}%)
+                        {formatBytes(used)} / {formatBytes(total)}
+                        {isV10Clean
+                          ? ` · ${percent}% · ${t("subscriptions.monthlyQuota")}`
+                          : ` (${percent}%)`}
                       </span>
                     </div>
 

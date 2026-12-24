@@ -266,7 +266,7 @@
     "deleteSubTitle": "Delete Subscription",
     "subAdded": "Subscription added",
     "trafficUsage": "Traffic Usage",
-    "monthlyQuota": "monthly quota",
+    "monthlyQuota": "Monthly Quota",
     "importSuccess": "Successfully imported {{count}} nodes!",
     "subImportedCount": "Imported subscription {{name}} ({{count}} nodes)",
     "subUpdatedCount": "Updated! {{count}} nodes parsed.",
