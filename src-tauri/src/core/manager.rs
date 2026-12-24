@@ -461,7 +461,7 @@ impl CoreManager {
         let telemetry = TelemetryTracker::new();
         telemetry.attach_storage_file(work_dir.join("telemetry.json"));
 
-        Self {
+        let manager = Self {
             cores_dir: Arc::new(RwLock::new(cores_dir)),
             override_cores_dir: Arc::new(RwLock::new(None)),
             work_dir,
@@ -490,7 +490,10 @@ impl CoreManager {
             telemetry,
             capabilities: CoreCapabilitiesRegistry::new(),
             event_sink: Arc::new(Mutex::new(Arc::new(NoopEventSink))),
-        }
+        };
+        // Scrub any credential-bearing runtime configs orphaned by a previous abrupt exit.
+        manager.cleanup_runtime_configs();
+        manager
     }
 
     pub fn set_auto_heal(&self, enabled: bool) {
@@ -2029,7 +2032,7 @@ impl CoreManager {
                         break;
                     }
 
-                    let (should_retry, retry_req, backoff_ms, attempt) = if guard
+                    let (should_retry, retry_req, backoff_ms, attempt, cleanup_on_abort) = if guard
                         .stopping_intentionally
                         || matches!(
                             guard.status.lifecycle,
@@ -2044,7 +2047,7 @@ impl CoreManager {
                         let snap = guard.status.clone();
                         drop(guard);
                         self.emit_status(&snap);
-                        (false, None, 0, 0)
+                        (false, None, 0, 0, false)
                     } else {
                         let now = Utc::now().timestamp_millis();
                         if let Some(last) = guard.last_crash_at {
@@ -2089,7 +2092,7 @@ impl CoreManager {
                                 2 => 2000,
                                 _ => 4000,
                             };
-                            (true, req, backoff, count)
+                            (true, req, backoff, count, false)
                         } else {
                             if count > 3 {
                                 self.emit_log(
@@ -2102,7 +2105,7 @@ impl CoreManager {
                                     ),
                                 );
                             }
-                            (false, None, 0, count)
+                            (false, None, 0, count, true)
                         }
                     };
 
@@ -2162,10 +2165,39 @@ impl CoreManager {
                                                     cur_attempt, e
                                                 ),
                                             );
+                                            if cur_attempt == 3 {
+                                                let should_cleanup = {
+                                                    let g = mgr.state.lock();
+                                                    g.status.pid.is_none()
+                                                        && g.status.upstream_pid.is_none()
+                                                        && matches!(
+                                                            g.status.lifecycle,
+                                                            CoreLifecycleState::Crashed { .. }
+                                                                | CoreLifecycleState::Stopped
+                                                        )
+                                                };
+                                                if should_cleanup {
+                                                    mgr.cleanup_runtime_configs();
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             });
+                        }
+                    } else if cleanup_on_abort {
+                        let _lifecycle = self.lifecycle_lock.lock().await;
+                        let should_cleanup = {
+                            let g = self.state.lock();
+                            g.active_instance_id == watched_instance_id
+                                && matches!(
+                                    g.status.lifecycle,
+                                    CoreLifecycleState::Crashed { .. }
+                                        | CoreLifecycleState::Stopped
+                                )
+                        };
+                        if should_cleanup {
+                            self.cleanup_runtime_configs();
                         }
                     }
                     break;
@@ -2495,6 +2527,44 @@ mod tests {
                 std::fs::read(work_dir.join(name)).unwrap(),
                 b"non-secret-state"
             );
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_core_manager_new_cleans_stale_runtime_configs() {
+        let root = std::env::temp_dir().join(format!(
+            "novaproxy_test_new_cleanup_runtime_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let cores_dir = root.join("cores");
+        let work_dir = root.join("work");
+        std::fs::create_dir_all(&cores_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let runtime_configs = [
+            "runtime_sing-box.json",
+            "runtime_mihomo.yaml",
+            "runtime_xray.json",
+            "runtime_upstream_xray.json",
+        ];
+        for name in runtime_configs {
+            std::fs::write(work_dir.join(name), b"{\"password\":\"secret\"}").unwrap();
+        }
+        for name in ["cache.db", "singbox_selector_state.json"] {
+            std::fs::write(work_dir.join(name), b"keep-state").unwrap();
+        }
+
+        let _mgr = CoreManager::new(cores_dir, work_dir.clone());
+
+        for name in runtime_configs {
+            assert!(
+                !work_dir.join(name).exists(),
+                "{name} should have been removed on CoreManager::new"
+            );
+        }
+        for name in ["cache.db", "singbox_selector_state.json"] {
+            assert_eq!(std::fs::read(work_dir.join(name)).unwrap(), b"keep-state");
         }
 
         let _ = std::fs::remove_dir_all(&root);
