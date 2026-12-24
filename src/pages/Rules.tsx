@@ -28,7 +28,14 @@ import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet } from "../components/MobileSheet";
 import { LazyModalBoundary } from "../components/LazyModalBoundary";
 import { useAppStore } from "../stores/appStore";
-import { SkinDivider, SkinIcon, SkinPageBanner, useIsMoonlitSketch } from "../components/SkinDecor";
+import {
+  SkinCornerOrnaments,
+  SkinDivider,
+  SkinIcon,
+  SkinOrnament,
+  SkinPageBanner,
+  useIsMoonlitSketch,
+} from "../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
 const AddRuleModal = lazy(() =>
@@ -295,12 +302,20 @@ export const Rules: React.FC = () => {
       {/* Header & Tabs */}
       <div
         className={`flex flex-col md:flex-row md:flex-wrap md:items-end md:justify-between gap-3 md:gap-4 ${
-          isMoonlit ? "relative md:min-h-[120px]" : ""
+          isMoonlit ? "relative overflow-x-clip md:min-h-[120px]" : ""
         }`}
       >
         {/* Moonlit Sketch only: paper-plane banner drifts above the tabs, fading into the page. */}
         <SkinPageBanner src={MOONLIT_ASSETS.misc.headerRules} className="bottom-10 hidden md:block" />
-        <div className="hidden md:block min-w-0">
+        <SkinOrnament
+          src={MOONLIT_ASSETS.ornaments.featherLeft}
+          className="absolute right-[21%] top-0 hidden h-20 w-16 opacity-[0.2] md:block"
+        />
+        <SkinOrnament
+          src={MOONLIT_ASSETS.ornaments.featherRight}
+          className="absolute right-[2%] top-1 hidden h-20 w-16 opacity-[0.2] md:block"
+        />
+        <div className="hidden md:block min-w-0 relative z-10">
           <p className="sketch-section-kicker mb-1.5">FIG. 04 / FLOW CHART</p>
           <h2 className="text-2xl">{t("rules.title")}</h2>
           <p className="text-xs text-muted-foreground font-mono mt-1">
@@ -312,7 +327,7 @@ export const Rules: React.FC = () => {
         <div
           role="tablist"
           aria-label={t("rules.title")}
-          className="sketch-segment grid grid-cols-2 w-full md:inline-flex md:w-auto"
+          className="sketch-segment relative z-10 grid grid-cols-2 w-full md:inline-flex md:w-auto"
         >
           <button
             type="button"
@@ -340,13 +355,14 @@ export const Rules: React.FC = () => {
       </div>
 
       {/* Moonlit Sketch only: ribbon-bow divider under the page header. */}
-      {isMoonlit && <SkinDivider variant="bow" className="my-2" />}
+      {isMoonlit && <SkinDivider variant="bow" className="h-5 md:-my-1" />}
 
       {activeTab === "routing" ? (
         <div className="space-y-4 md:space-y-6">
           {/* Built-in Presets Card */}
           {routingSettings && (
-            <div className="sketch-card p-4 md:p-6 space-y-3 md:space-y-4">
+            <div className="sketch-card relative isolate p-4 md:p-6 space-y-3 md:space-y-4">
+              <SkinCornerOrnaments variant="lace" positions="diagonal" />
               <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
                 <Sliders className="w-4 h-4 text-primary" />
                 <span>{t("rules.systemRules")}</span>
@@ -477,9 +493,10 @@ export const Rules: React.FC = () => {
           )}
 
           {/* Moonlit Sketch only: ribbon-bow divider between the two rule sections. */}
-          {isMoonlit && <SkinDivider variant="bow" className="my-2" />}
+          {isMoonlit && <SkinDivider variant="bow" className="h-5 -my-1 md:-my-2" />}
           {/* Custom Rules List */}
-          <div className="sketch-card p-4 md:p-6 space-y-3 md:space-y-4">
+          <div className="sketch-card relative isolate p-4 md:p-6 space-y-3 md:space-y-4">
+            <SkinCornerOrnaments variant="lace" positions="diagonal" />
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h3 className="font-semibold text-sm">{t("rules.customRules")}</h3>

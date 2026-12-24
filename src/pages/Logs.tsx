@@ -56,7 +56,14 @@ import { writeClipboardText } from "../lib/clipboard";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { MobileSheet } from "../components/MobileSheet";
 import { usePageVisibility } from "../hooks/usePageVisibility";
-import { SkinEmptyIllustration, SkinIcon, useIsMoonlitSketch } from "../components/SkinDecor";
+import {
+  SkinCornerOrnaments,
+  SkinDivider,
+  SkinEmptyIllustration,
+  SkinIcon,
+  SkinOrnament,
+  useIsMoonlitSketch,
+} from "../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
 const DEFAULT_MINIMAL_SINGBOX_CONFIG = JSON.stringify(
@@ -952,8 +959,12 @@ export const Logs: React.FC = () => {
       )}
 
       {/* Header (Desktop) */}
-      <div className="hidden md:flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-0">
+      <div className={`hidden md:flex flex-wrap items-end justify-between gap-4 ${isMoonlit ? "relative isolate overflow-x-clip" : ""}`}>
+        <SkinOrnament
+          src={MOONLIT_ASSETS.ornaments.featherRight}
+          className="absolute -right-1 -top-2 h-20 w-16 opacity-[0.22]"
+        />
+        <div className="min-w-0 relative z-10">
           <p className="sketch-section-kicker mb-1.5">FIG. 06 / FIELD NOTES</p>
           <div className="flex items-center gap-2">
             <h2 className="text-2xl">{t("logs.title")}</h2>
@@ -966,7 +977,7 @@ export const Logs: React.FC = () => {
           <p className="text-xs text-muted-foreground font-mono mt-1">{t("logs.subtitle")}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="relative z-10 flex flex-wrap items-center gap-2">
           <span
             className={`sketch-badge text-xs font-semibold uppercase tracking-wide ${
               isRunning
@@ -1024,44 +1035,56 @@ export const Logs: React.FC = () => {
       )}
 
       {/* Telemetry & Optimization Insights Panel (Desktop expanded, Mobile collapsible) */}
-      <div className="hidden md:block sketch-card p-5">
+      <div className="hidden md:block sketch-card relative isolate p-5">
+        <SkinCornerOrnaments variant="leaf" positions="diagonal" />
+        <SkinOrnament
+          src={MOONLIT_ASSETS.ornaments.sparkleSingle}
+          className="absolute -top-2 right-6 h-4 w-4 opacity-[0.3]"
+        />
         {telemetryBody}
       </div>
 
-      <details className="md:hidden group sketch-card">
-        <summary className="list-none cursor-pointer min-h-[44px] px-3.5 py-2.5 flex items-center justify-between gap-2 select-none">
-          <div className="flex items-center gap-2 min-w-0">
-            <SkinIcon
-              asset={MOONLIT_ASSETS.utils.diagnostics}
-              fallback={<Activity className="w-4 h-4 text-primary shrink-0" />}
-              className="h-4 w-4"
-            />
-            <span className="text-xs font-semibold text-foreground truncate">
-              {t("logs.telemetryCollapseTitle")}
-            </span>
+      <div className="md:hidden sketch-card relative isolate">
+        <SkinCornerOrnaments variant="leaf" positions="diagonal" />
+        <SkinOrnament
+          src={MOONLIT_ASSETS.ornaments.sparkleSingle}
+          className="absolute -top-2 right-6 h-4 w-4 opacity-[0.24]"
+        />
+        <details className="group">
+          <summary className="list-none cursor-pointer min-h-[44px] px-3.5 py-2.5 flex items-center justify-between gap-2 select-none">
+            <div className="flex items-center gap-2 min-w-0">
+              <SkinIcon
+                asset={MOONLIT_ASSETS.utils.diagnostics}
+                fallback={<Activity className="w-4 h-4 text-primary shrink-0" />}
+                className="h-4 w-4"
+              />
+              <span className="text-xs font-semibold text-foreground truncate">
+                {t("logs.telemetryCollapseTitle")}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {telemetry && (
+                <>
+                  <span className="sketch-badge text-[10px] font-mono text-muted-foreground">
+                    {telemetry.avg_core_start_ms}ms
+                  </span>
+                  <span
+                    className={`sketch-badge text-[10px] font-mono ${
+                      telemetry.crash_count > 0 ? "sketch-badge-red" : "text-muted-foreground"
+                    }`}
+                  >
+                    {telemetry.crash_count} err
+                  </span>
+                </>
+              )}
+              <ChevronDown className="w-4 h-4 text-muted-foreground transition-transform group-open:rotate-180" />
+            </div>
+          </summary>
+          <div className="px-3.5 pb-3.5 pt-2 border-t border-border/60">
+            {telemetryBody}
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            {telemetry && (
-              <>
-                <span className="sketch-badge text-[10px] font-mono text-muted-foreground">
-                  {telemetry.avg_core_start_ms}ms
-                </span>
-                <span
-                  className={`sketch-badge text-[10px] font-mono ${
-                    telemetry.crash_count > 0 ? "sketch-badge-red" : "text-muted-foreground"
-                  }`}
-                >
-                  {telemetry.crash_count} err
-                </span>
-              </>
-            )}
-            <ChevronDown className="w-4 h-4 text-muted-foreground transition-transform group-open:rotate-180" />
-          </div>
-        </summary>
-        <div className="px-3.5 pb-3.5 pt-2 border-t border-border/60">
-          {telemetryBody}
-        </div>
-      </details>
+        </details>
+      </div>
 
       {/* Control Bar (Desktop expanded, Mobile collapsible) */}
       <div className="hidden md:block sketch-card p-4">
@@ -1309,6 +1332,8 @@ export const Logs: React.FC = () => {
         </div>
       </div>
 
+      <SkinDivider variant="bow" className="h-5 md:-my-1" />
+
       {/* Console Display */}
       {viewMode === "live" ? (
         <div
@@ -1358,7 +1383,7 @@ export const Logs: React.FC = () => {
 
           {filteredLogs.length === 0 ? (
             isMoonlit ? (
-              <div className="flex h-[calc(100%-3rem)] flex-col items-center justify-center gap-3 py-4 font-sans">
+              <div className="flex min-h-[220px] flex-col items-center justify-center gap-3 py-4 font-sans">
                 <SkinEmptyIllustration src={MOONLIT_ASSETS.misc.emptyLogs} className="max-w-[240px]" />
                 <p className="max-w-sm text-center text-[11px] leading-relaxed text-muted-foreground">
                   [System] Console ready. Core stdout/stderr, Rust subsystem traces, and UI errors stream here in real time.

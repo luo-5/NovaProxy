@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P26 全部完成 + **`v0.0.22`（方案 4 画册立绘沉浸首页 + 第 4 套「月光素描」全手绘主题皮肤）** 已完成
+- **当前阶段**：P0 ~ P27 全部完成 + **`v0.0.23`（全主题方案 4 统一 + 分层固定背景滚动 + 动态建筑测绘仪 + 月光素描全站深度装饰与三模型互纠打磨）** 已完成
 - **当前执行模型**：Antigravity
-- **下一动作**：推送 `master` 与 Tag `v0.0.22` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（内置源码裁剪 `sing-box v1.14.10`）全平台正式版与 `SHA256SUMS.txt`**
-- **版本产物**：NovaProxy v0.0.22（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
+- **下一动作**：推送 `master` 与 Tag `v0.0.23` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（内置源码裁剪 `sing-box v1.14.10`）全平台正式版与 `SHA256SUMS.txt`**
+- **版本产物**：NovaProxy v0.0.23（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
@@ -264,3 +264,11 @@
   - **第 4 套主题 `moonlit-sketch`（月光素描 · 铅笔少女）**：新增 71 个经水印清除、保色白底透明提取、精灵图精准切分与轻量化 WebP 压缩的手绘资产（`public/themes/moonlit-sketch/`，总计 **1.53 MB**），覆盖率 **71/71（100%）**，且仅在选中该皮肤时按需加载，不影响其他主题。
   - **全站精致元素落位**：桌面待机/微风星芒/深色月光炭纸立绘（`A01`/`A02`/`D07`）、手机竖版通栏立绘（`A03`）、侧栏折纸 N 徽标/7 枚导航图标/探头少女装饰（`D08`/`C01`/`A04`）、三态电源徽章/切换双纸飞机/测速怀表/路由与接管图标（`B01`–`B10`）、节点列表 9 枚操作按键与协议票签（`C02`/`C04`）、胶囊分段微纹理（`C05`）、角花/蝴蝶结分割线与星芒羽毛散件（`C06`）、订阅/规则页头横幅（`D04`/`D03`）、空状态插画（`A07`/`D01`/`D02`）、设置页 4 主题卡片封面与系统图标（`A08`/`C03`）、无缝冷压纸纹（`D06`）与更新礼物信封（`D05`）。
   - **验证与门禁**：前端 `tsc --noEmit` / `eslint --max-warnings 0` / `vitest run`（11 文件 · 47 用例）/ `vite build` 全部通过；Rust `cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` 全部通过；真实 React 前端 + 本地 Mock 浏览器验收 0 console error、0 图片 404、手机端 0 横向溢出。
+
+### 阶段 P27：全主题方案 4 统一、分层固定背景滚动、动态测绘仪与「月光素描」全站深度装饰（`v0.0.23`）- 【已完成】
+- **2026-12-24 `v0.0.23` 全面打磨与三模型最高思考强度互纠**：
+  - **全 4 套主题统一方案 4 首页**：新增 `src/components/StructuralStudyArt.tsx`，移除非月光主题遗留的旧版巨型球形转盘，使 `architectural-sketch` / `soft-sketch` / `classic-modern` 在桌面与手机端均 1:1 采用 `PLATE — 04` 等轴指南针舞台与悬浮「电源 + 节点」融合胶囊。
+  - **真分层固定背景滚动**：首页改用 `overflow-x-clip` + `block lg:grid lg:items-start`，手机端与桌面矮视口下背景舞台 `sticky` 固定不动，前景磨砂纸卡（`backdrop-filter: blur(14px)`）丝滑分层滑过。
+  - **默认主题动态建筑测绘仪**：外刻度环慢转、内虚线环反向微转（精确围绕 `(230, 275)` 居中不偏心）、中央立方体呼吸悬浮，已连接态中心释放双层柔和同心波纹脉冲，完整遵守 `prefers-reduced-motion: reduce`。
+  - **「月光素描」全站 6 子页 + 弹窗抽屉深度装饰（有数据态同样精致）**：由香橙派 `Kimi K3.1 Pro (max)` → `GLM-5.3 (max)` → `Gemini Helium (XHigh)` 三轮互纠收口，完善节点、订阅（渐变流量条）、规则（对称飘羽）、实时连接、日志与诊断、设置四列主题卡与 `QuickNodeSheet` / `MobileSheet` 细节装饰，并修强实心主按钮文字对比度。
+  - **验证与门禁**：前端 `tsc --noEmit` / `eslint --max-warnings 0` / `vitest run`（13 文件 · 52 用例）/ `vite build` 全部通过；Rust `cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` 全部通过；真实浏览器 9 组有数据态与滚动实拍 0 报错、0 破图、0 横向溢出。

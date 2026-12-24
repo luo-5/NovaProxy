@@ -1,10 +1,11 @@
-import React, { useEffect, useState, useMemo, useRef, useId } from "react";
+import React, { useEffect, useState, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowUp,
   ArrowDown,
   ArrowLeftRight,
   Globe,
+  Power,
   Shield,
   Zap,
   Server,
@@ -52,6 +53,7 @@ import { SpeedChart } from "../components/SpeedChart";
 import { QuickNodeSheet } from "../components/QuickNodeSheet";
 import { MobileSheet } from "../components/MobileSheet";
 import { AppUpdatePanel } from "../components/AppUpdatePanel";
+import { StructuralStudyArt } from "../components/StructuralStudyArt";
 import {
   SkinCornerOrnaments,
   SkinDivider,
@@ -696,9 +698,6 @@ export const Dashboard: React.FC = () => {
 
   const activePort = status?.actual_mixed_port ?? appSettings?.mixed_port ?? 7890;
 
-  // Scheme A drafting-sheet dial hatch pattern (unique id for safe SVG refs)
-  const dialHatchId = `power-hatch-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
-
   // Split formatted speeds into big serif value + small mono unit for the metric cells.
   const downSpeedParts = formatBytes(currentSpeed.down, 1).split(" ");
   const upSpeedParts = formatBytes(currentSpeed.up, 1).split(" ");
@@ -717,16 +716,12 @@ export const Dashboard: React.FC = () => {
   const isTesting = testingAllNodes || testingNodeIds.size > 0;
 
   return (
-    <div
-      className={`px-3.5 py-3.5 md:p-8 max-w-5xl mx-auto space-y-3 md:space-y-6 ${
-        isMoonlit ? "overflow-x-hidden" : ""
-      }`}
-    >
+    <div className="px-3.5 pt-0 pb-5 md:p-8 max-w-5xl mx-auto space-y-3 md:space-y-6 overflow-x-clip">
       {/* Top Alert if error exists */}
       {errorMsg && (
         <div
           role="alert"
-          className="sketch-banner-danger p-3 md:p-4 text-xs items-center justify-between gap-2"
+          className="sketch-banner-danger relative z-20 first:mt-3.5 md:first:mt-0 p-3 md:p-4 text-xs items-center justify-between gap-2"
         >
           <div className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -745,7 +740,7 @@ export const Dashboard: React.FC = () => {
       {(status?.tun_routing_warning ||
         (isWindows && tunMode && (health?.wintun.forwarding_interfaces?.length ?? 0) > 0)) &&
         !isAndroid && (
-        <div className="sketch-banner-warn p-3.5 md:p-4 text-xs flex flex-wrap items-center justify-between gap-3">
+        <div className="sketch-banner-warn relative z-20 first:mt-3.5 md:first:mt-0 p-3.5 md:p-4 text-xs flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
@@ -777,7 +772,7 @@ export const Dashboard: React.FC = () => {
         const runtimeNode = allNodes.find((n) => n.id === status.runtime_active_node_id);
         const preferredNode = allNodes.find((n) => n.id === status.preferred_node_id);
         return (
-          <div className="sketch-banner-warn p-3.5 md:p-4 text-xs flex flex-wrap items-center justify-between gap-3">
+          <div className="sketch-banner-warn relative z-20 first:mt-3.5 md:first:mt-0 p-3.5 md:p-4 text-xs flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
               <div className="min-w-0">
@@ -809,7 +804,7 @@ export const Dashboard: React.FC = () => {
 
       {/* Single-Stack IPv4-Only Egress Warning Banner */}
       {isConnected && status?.ipv6_egress_warning && (
-        <div className="sketch-banner-warn p-3.5 md:p-4 text-xs flex flex-wrap items-center justify-between gap-3">
+        <div className="sketch-banner-warn relative z-20 first:mt-3.5 md:first:mt-0 p-3.5 md:p-4 text-xs flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
@@ -839,7 +834,7 @@ export const Dashboard: React.FC = () => {
 
       {/* Missing Components Banner or App Update Banner */}
       {health && health.missing_components.length > 0 ? (
-        <div className="sketch-banner-warn p-3.5 md:p-4 text-xs flex flex-wrap items-center justify-between gap-3">
+        <div className="sketch-banner-warn relative z-20 first:mt-3.5 md:first:mt-0 p-3.5 md:p-4 text-xs flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
             <div>
@@ -876,14 +871,14 @@ export const Dashboard: React.FC = () => {
         />
       ) : null}
 
-      {/* Scheme 4 · Album stage + desktop control column / mobile immersive canvas */}
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(320px,42%)_minmax(0,1fr)] gap-4 lg:gap-5 items-stretch">
+      {/* Scheme 4 · Layered fixed background stage + scrolling foreground cards (all 4 themes) */}
+      <div className="block lg:grid lg:grid-cols-[minmax(320px,42%)_minmax(0,1fr)] lg:gap-5 lg:items-start">
         <section
           aria-label={t("dashboard.coreInfo")}
           className={
             isMoonlit
-              ? "moonlit-stage -mx-3.5 first:-mt-3.5 relative h-[clamp(360px,58vh,480px)] w-[calc(100%+1.75rem)] overflow-hidden sm:h-[min(480px,70vh)] md:-mx-8 md:first:-mt-8 md:w-[calc(100%+4rem)] lg:m-0 lg:first:mt-0 lg:flex lg:h-auto lg:min-h-[480px] lg:w-auto lg:flex-col lg:justify-between lg:rounded-[10px] lg:border lg:border-[color:var(--key-line)]"
-              : "draft-card relative flex flex-col items-center justify-between overflow-hidden px-4 py-4 lg:min-h-[480px] lg:px-5 lg:py-5"
+              ? "moonlit-stage sticky top-0 z-0 pointer-events-none -mx-3.5 h-[clamp(350px,54vh,460px)] w-[calc(100%+1.75rem)] overflow-hidden sm:h-[min(460px,64vh)] md:-mx-8 md:w-[calc(100%+4rem)] lg:sticky lg:top-5 lg:pointer-events-auto lg:m-0 lg:flex lg:h-auto lg:min-h-[min(480px,calc(100dvh-3.5rem))] lg:max-h-[calc(100dvh-3.5rem)] lg:w-auto lg:flex-col lg:justify-between lg:rounded-[10px] lg:border lg:border-[color:var(--key-line)]"
+              : "sticky top-0 z-0 pointer-events-none overflow-hidden -mx-1 px-1 pt-3 pb-8 lg:sticky lg:top-5 lg:pointer-events-auto lg:draft-card lg:m-0 lg:flex lg:min-h-[min(480px,calc(100dvh-3.5rem))] lg:max-h-[calc(100dvh-3.5rem)] lg:flex-col lg:justify-between lg:p-0"
           }
         >
           {isMoonlit ? (
@@ -935,10 +930,12 @@ export const Dashboard: React.FC = () => {
 
               <SkinCornerOrnaments
                 variant="lace"
+                layer="front"
                 className="moonlit-corners-lace hidden lg:block"
               />
               <SkinCornerOrnaments
                 variant="ribbon"
+                layer="front"
                 className="moonlit-corners-ribbon hidden lg:block opacity-50"
               />
 
@@ -1105,112 +1102,45 @@ export const Dashboard: React.FC = () => {
             </>
           ) : (
             <>
-              <div className="draft-registration" aria-hidden="true">
+              <div className="draft-registration hidden lg:block" aria-hidden="true">
                 <i className="tl" />
                 <i className="tr" />
                 <i className="br" />
                 <i className="bl" />
               </div>
-              <svg
-                className="pointer-events-none absolute inset-0 h-full w-full text-[color:var(--ink-hb)] opacity-30"
-                viewBox="0 0 400 480"
-                preserveAspectRatio="none"
-                aria-hidden="true"
-              >
-                <path
-                  d="M20 72H128M272 72H380M20 408H128M272 408H380M64 24V120M336 24V120M64 360V456M336 360V456"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="0.7"
-                  strokeDasharray="2 5"
-                  vectorEffect="non-scaling-stroke"
-                />
-                <path
-                  d="M200 20V42M200 438V460M18 240H42M358 240H382"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="0.8"
-                  vectorEffect="non-scaling-stroke"
-                />
-                <circle
-                  cx="200"
-                  cy="240"
-                  r="142"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="0.55"
-                  strokeDasharray="1 8"
-                  vectorEffect="non-scaling-stroke"
-                />
-              </svg>
-              <div className="relative z-10 flex w-full items-center justify-between whitespace-nowrap font-mono text-[8px] tracking-[1.2px] text-muted-foreground">
-                <span>CORE / 01</span>
-                <span aria-hidden="true">Ø 138</span>
+
+              {/* Editorial header strip (desktop + mobile) */}
+              <div className="relative z-10 flex w-full items-start justify-between gap-3 px-1 pt-0.5 lg:px-5 lg:pt-5">
+                <div className="min-w-0">
+                  <span className="block font-mono text-[9px] tracking-[1.2px] text-muted-foreground">
+                    NOVAPROXY / SKETCHBOOK
+                  </span>
+                  <h2 className="mt-0.5 font-serif text-[16px] font-semibold leading-tight text-foreground lg:text-[18px]">
+                    Structural study
+                  </h2>
+                </div>
+                <span className="shrink-0 whitespace-nowrap font-mono text-[9px] tracking-[1px] text-muted-foreground">
+                  PLATE — 04
+                </span>
               </div>
-              <div className="relative z-10 -my-3 scale-[0.82] lg:my-1 lg:scale-100">
-                <div className="sketch-connection-dial">
-                  <svg
-                    className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
-                    viewBox="0 0 220 220"
-                    aria-hidden="true"
-                  >
-                    <defs>
-                      <pattern
-                        id={dialHatchId}
-                        width="4"
-                        height="4"
-                        patternUnits="userSpaceOnUse"
-                        patternTransform="rotate(45)"
-                      >
-                        <line
-                          x1="0"
-                          y1="0"
-                          x2="0"
-                          y2="4"
-                          stroke="var(--ink-4b)"
-                          strokeWidth="1"
-                          opacity="0.14"
-                        />
-                      </pattern>
-                    </defs>
-                    {isConnected && (
-                      <g>
-                        <path
-                          d="M44 166 A90 90 0 0 1 24 116"
-                          fill="none"
-                          stroke={`url(#${dialHatchId})`}
-                          strokeWidth="14"
-                          opacity="0.88"
-                        />
-                        <path
-                          d="M176 166 A90 90 0 0 0 196 116"
-                          fill="none"
-                          stroke={`url(#${dialHatchId})`}
-                          strokeWidth="14"
-                          opacity="0.88"
-                        />
-                      </g>
-                    )}
-                    <circle
-                      cx="110"
-                      cy="110"
-                      r="96"
-                      fill="none"
-                      stroke="var(--ink-hb)"
-                      strokeWidth="1"
-                      strokeDasharray="0.8 5.1"
-                      pathLength="380"
-                      opacity="0.48"
-                    />
-                    <path
-                      d="M110 2v8M110 210v8M2 110h8M210 110h8"
-                      fill="none"
-                      stroke="var(--line)"
-                      strokeWidth="0.7"
-                      opacity="0.62"
-                    />
-                  </svg>
-                  <span className="sketch-dial-frame" aria-hidden="true" />
+
+              {/* Isometric compass sketch centerpiece */}
+              <div className="relative z-0 flex min-h-0 flex-1 items-center justify-center -mt-3 -mb-4 lg:my-0 lg:px-4">
+                <StructuralStudyArt
+                  connected={isConnected}
+                  className="h-[225px] w-auto max-w-full sm:h-[260px] lg:h-auto lg:max-h-[calc(100dvh-13rem)] lg:w-full lg:max-w-[390px]"
+                />
+              </div>
+
+              {/* Mobile bottom gradient fade into canvas */}
+              <div
+                className="editorial-mobile-fade pointer-events-none absolute inset-x-0 bottom-0 h-16 lg:hidden"
+                aria-hidden="true"
+              />
+
+              {/* Desktop bottom floating power dock (Scheme 4) */}
+              <div className="editorial-dock relative z-20 mx-auto mb-5 hidden w-[calc(100%-2.5rem)] max-w-[380px] items-center justify-between gap-3 px-3.5 py-2.5 lg:flex">
+                <div className="flex min-w-0 items-center gap-3">
                   <button
                     type="button"
                     disabled={busy}
@@ -1221,52 +1151,113 @@ export const Dashboard: React.FC = () => {
                         ? t("dashboard.clickToDisconnect")
                         : t("dashboard.clickToConnect")
                     }
-                    className="sketch-power-dial"
+                    className="editorial-power-ring h-12 w-12"
                   >
-                    <span className="font-mono text-[7px] leading-none tracking-[1.5px] opacity-70">
-                      CORE SWITCH
-                    </span>
-                    <strong className="text-[12.5px] font-semibold leading-none tracking-[0.4px]">
-                      {connectionLabel}
-                    </strong>
-                    <span className="border-t border-current pt-[5px] font-mono text-[7px] leading-none tracking-[1.25px] opacity-60">
-                      {busy ? "···" : isConnected ? "CLICK TO STOP" : "CLICK TO START"}
-                    </span>
+                    <Power className="h-4 w-4" aria-hidden="true" />
                   </button>
+                  <div className="min-w-0">
+                    <div
+                      className={`truncate text-[13px] font-semibold leading-tight ${
+                        isConnected ? "text-[color:var(--status)]" : "text-foreground"
+                      }`}
+                    >
+                      {busy
+                        ? connectionLabel
+                        : isConnected
+                        ? t("dashboard.clickToDisconnect")
+                        : t("dashboard.clickToConnect")}
+                    </div>
+                    <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">
+                      {connectionLabel}
+                    </span>
+                  </div>
                 </div>
-              </div>
-              <div className="relative z-10 flex min-w-0 max-w-full items-center justify-center gap-2 whitespace-nowrap font-mono text-[9px] tabular-nums tracking-[0.3px] text-muted-foreground">
-                <span className="truncate">
-                  {isConnected
-                    ? t("dashboard.listeningOnPort", { port: activePort })
-                    : t("dashboard.readyToConnect")}
-                </span>
-                {isAndroid && androidVpnStatus && (
-                  <span
-                    className={`sketch-badge shrink-0 text-[9px] ${
-                      androidVpnStatus.prepared
-                        ? "sketch-badge-green"
-                        : "sketch-badge-amber"
-                    }`}
-                  >
-                    {androidVpnStatus.prepared
-                      ? t("dashboard.androidVpnShort")
-                      : t("dashboard.grantVpnConsent")}
+
+                <div className="shrink-0 text-right font-mono text-[9px] leading-snug tabular-nums text-muted-foreground">
+                  <span className="block tracking-[0.8px]">
+                    {isConnected ? "LISTENING" : "STANDBY"}
                   </span>
-                )}
+                  <span className="block text-[10px] text-foreground/80">
+                    127.0.0.1:{activePort}
+                  </span>
+                </div>
               </div>
             </>
           )}
         </section>
 
-        <div className="flex min-w-0 flex-col gap-4">
-          {/* Active node + mobile floating power control */}
+        <div className="dashboard-fg-layer relative z-10 flex min-w-0 flex-col gap-3.5 lg:gap-4">
+          {/* Mobile floating Power + Active Node fusion capsule (all 4 themes) */}
+          {!isMoonlit && (
+            <section
+              aria-label={t("dashboard.currentProxy")}
+              className="editorial-fusion-card relative z-10 -mt-12 flex items-center gap-3 px-3.5 py-3 lg:hidden"
+            >
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleToggleConnect}
+                aria-pressed={isConnected}
+                aria-label={
+                  isConnected
+                    ? t("dashboard.clickToDisconnect")
+                    : t("dashboard.clickToConnect")
+                }
+                className="editorial-power-ring h-14 w-14 shrink-0"
+              >
+                <Power className="h-5 w-5" aria-hidden="true" />
+              </button>
+
+              <div className="min-w-0 shrink-0">
+                <div
+                  className={`text-[13px] font-semibold leading-tight ${
+                    isConnected ? "text-[color:var(--status)]" : "text-foreground"
+                  }`}
+                >
+                  {busy
+                    ? connectionLabel
+                    : isConnected
+                    ? t("dashboard.clickToDisconnect")
+                    : t("dashboard.clickToConnect")}
+                </div>
+                <span className="mt-0.5 block text-[10px] text-muted-foreground">
+                  {connectionLabel}
+                </span>
+              </div>
+
+              <span
+                className="h-9 w-px shrink-0 bg-[color:var(--line-soft,var(--line))]"
+                aria-hidden="true"
+              />
+
+              <button
+                type="button"
+                onClick={() => setNodeSheetOpen(true)}
+                className="flex min-w-0 flex-1 flex-col items-start justify-center rounded-lg text-left transition-opacity active:opacity-70"
+                aria-label={t("dashboard.selectProxy")}
+              >
+                <span className="w-full truncate font-serif text-[13.5px] font-semibold leading-tight text-foreground">
+                  {activeNode?.name ?? t("dashboard.noProxySelected")}
+                </span>
+                <span className="mt-1 flex w-full min-w-0 items-center gap-1.5 text-[10px] font-medium text-[color:var(--accent-blue,var(--primary))]">
+                  <span className="whitespace-nowrap">{t("dashboard.switchNode")} →</span>
+                  {latencyBadge && (
+                    <span className="truncate font-mono text-[9.5px] tabular-nums text-muted-foreground">
+                      {latencyBadge.text}
+                    </span>
+                  )}
+                </span>
+              </button>
+            </section>
+          )}
+
+          {/* Active node card (desktop for all themes; mobile fusion card for Moonlit Sketch) */}
           <section
             aria-label={t("dashboard.currentProxy")}
             className={`relative z-10 min-w-0 p-3 lg:p-4 ${
               isMoonlit
                 ? "moonlit-fusion-card -mt-10 lg:mt-0"
-                : "draft-card"
+                : "draft-card hidden lg:block"
             }`}
           >
             <div className="flex min-w-0 items-center gap-2.5 lg:gap-3">
@@ -1405,7 +1396,7 @@ export const Dashboard: React.FC = () => {
           </section>
 
           {/* Live telemetry */}
-          <section className="draft-card min-w-0 p-3.5 md:p-4" aria-label={t("dashboard.coreInfo")}>
+          <section className="draft-card dashboard-fg-card min-w-0 p-3.5 md:p-4" aria-label={t("dashboard.coreInfo")}>
             <div className="mb-3 grid grid-cols-2 gap-3">
               <article className="sketch-metric-cell" aria-label={t("dashboard.downloadSpeed")}>
                 <div className="sketch-metric-head">
@@ -1452,7 +1443,7 @@ export const Dashboard: React.FC = () => {
           </section>
 
           {/* Routing mode */}
-          <section className="sketch-card min-w-0 p-3.5 lg:px-4">
+          <section className="sketch-card dashboard-fg-card min-w-0 p-3.5 lg:px-4">
             <div className="mb-3 flex items-center justify-between gap-2 whitespace-nowrap">
               <div className="flex min-w-0 items-center gap-2">
                 <Globe className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
@@ -1519,7 +1510,7 @@ export const Dashboard: React.FC = () => {
 
           {/* Desktop OS traffic interception (Android keeps its VPN flow above). */}
           {!isAndroid && (
-            <section className="sketch-card min-w-0 p-3.5 lg:px-4">
+            <section className="sketch-card dashboard-fg-card min-w-0 p-3.5 lg:px-4">
               <div className="mb-3 flex items-center justify-between gap-2 whitespace-nowrap">
                 <div className="flex min-w-0 items-center gap-2">
                   <Network className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
@@ -1594,7 +1585,7 @@ export const Dashboard: React.FC = () => {
           {(status || health) && (
             <div>
               {isMoonlit && <SkinDivider variant="diamond" className="mb-1" />}
-              <div className="sketch-card-flat flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 font-mono text-xs tabular-nums text-muted-foreground md:gap-3 md:px-5">
+              <div className="sketch-card-flat dashboard-fg-card flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 font-mono text-xs tabular-nums text-muted-foreground md:gap-3 md:px-5">
                 {status ? (
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5 md:gap-2">
                     <Cpu className="h-3.5 w-3.5 shrink-0 text-primary md:h-4 md:w-4" aria-hidden="true" />

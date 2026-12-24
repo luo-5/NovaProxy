@@ -33,7 +33,14 @@ import { formatBytes, formatRelativeTime } from "../lib/utils";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet } from "../components/MobileSheet";
 import { LazyModalBoundary } from "../components/LazyModalBoundary";
-import { SkinEmptyIllustration, SkinIcon, SkinPageBanner, useIsMoonlitSketch } from "../components/SkinDecor";
+import {
+  SkinCornerOrnaments,
+  SkinDivider,
+  SkinEmptyIllustration,
+  SkinIcon,
+  SkinPageBanner,
+  useIsMoonlitSketch,
+} from "../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
 const AddSubscriptionModal = lazy(() =>
@@ -439,10 +446,10 @@ export const Subscriptions: React.FC = () => {
       </div>
 
       {/* Header */}
-      <div className={`hidden md:flex flex-wrap items-end justify-between gap-4 ${isMoonlit ? "relative min-h-[120px]" : ""}`}>
+      <div className={`hidden md:flex flex-wrap items-end justify-between gap-4 ${isMoonlit ? "relative min-h-[120px] overflow-x-clip" : ""}`}>
         {/* Moonlit Sketch only: ribboned letter banner floats above the toolbar, fading into the page. */}
         <SkinPageBanner src={MOONLIT_ASSETS.misc.headerSubs} className="bottom-8" />
-        <div className="min-w-0">
+        <div className="relative z-10 min-w-0">
           <p className="sketch-section-kicker mb-1.5">FIG. 03 / FEED REGISTRY</p>
           <h2 className="text-2xl">{t("subscriptions.title")}</h2>
           <p className="text-xs text-muted-foreground font-mono mt-1">
@@ -451,7 +458,7 @@ export const Subscriptions: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="relative z-10 flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
@@ -542,6 +549,8 @@ export const Subscriptions: React.FC = () => {
         </div>
       </div>
 
+      <SkinDivider variant="bow" className="h-5 md:-my-1" />
+
       {/* Subscription Cards */}
       {loading ? (
         <div className="p-12 text-center text-xs text-muted-foreground">
@@ -561,7 +570,7 @@ export const Subscriptions: React.FC = () => {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4">
-          {subscriptions.map((sub) => {
+          {subscriptions.map((sub, index) => {
             const isUpdating = updatingIds.has(sub.id);
             const upload = sub.upload ?? 0;
             const download = sub.download ?? 0;
@@ -578,8 +587,12 @@ export const Subscriptions: React.FC = () => {
             return (
               <div
                 key={sub.id}
-                className="sketch-card p-3.5 md:p-5 space-y-2.5 md:space-y-4 hover:border-primary/40 transition-all"
+                className="sketch-card relative isolate p-3.5 md:p-5 space-y-2.5 md:space-y-4 hover:border-primary/40"
               >
+                <SkinCornerOrnaments
+                  variant={index % 2 === 0 ? "leaf" : "ribbon"}
+                  positions="diagonal"
+                />
                 <div className="flex items-start justify-between gap-2.5 md:gap-3">
                   <div className="flex items-center gap-2.5 md:gap-3 min-w-0 flex-1">
                     <div className="w-9 h-9 md:w-10 md:h-10 shrink-0 rounded-sketch-control border border-ink/30 bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] flex items-center justify-center">
@@ -640,11 +653,13 @@ export const Subscriptions: React.FC = () => {
                       aria-valuemax={100}
                     >
                       <div
-                        className={`h-full transition-all duration-500 ${
+                        className={`h-full transition-[width] duration-500 ${
                           percent > 90
                             ? "bg-sketch-red"
                             : percent > 75
                             ? "bg-sketch-amber"
+                            : isMoonlit
+                            ? "moonlit-traffic-progress"
                             : "bg-sketch-green"
                         }`}
                         style={{ width: `${percent}%` }}

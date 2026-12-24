@@ -30,7 +30,13 @@ import {
   type UiThemeId,
   type UiThemePreviewShape,
 } from "../lib/themes";
-import { SkinIcon, useIsMoonlitSketch } from "../components/SkinDecor";
+import {
+  SkinCornerOrnaments,
+  SkinDivider,
+  SkinIcon,
+  SkinOrnament,
+  useIsMoonlitSketch,
+} from "../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
 import {
   getAppVersion,
@@ -80,7 +86,7 @@ export const Settings: React.FC = () => {
   } = useAppStore();
   const isMoonlit = useIsMoonlitSketch();
 
-  const [version, setVersion] = useState<string>("0.0.22");
+  const [version, setVersion] = useState<string>("0.0.23");
   const [autostart, setAutostart] = useState<boolean>(false);
   const [isElevated, setIsElevated] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -146,7 +152,7 @@ export const Settings: React.FC = () => {
     const mobile = Boolean(useAppStore.getState().platformInfo?.is_mobile);
     getAppVersion()
       .then((ver) => setVersion(ver))
-      .catch(() => setVersion("0.0.22"));
+      .catch(() => setVersion("0.0.23"));
 
     if (!mobile) {
       getAutostartStatus()
@@ -610,7 +616,7 @@ export const Settings: React.FC = () => {
   };
 
   return (
-    <div className="p-3.5 md:p-8 max-w-5xl mx-auto space-y-4 md:space-y-6">
+    <div className="p-3.5 md:p-8 max-w-5xl mx-auto space-y-4 md:space-y-6 overflow-x-clip">
       {/* Toast Notification */}
       {toastMsg && (
         <div className="fixed bottom-16 md:bottom-6 left-4 right-4 sm:left-auto md:right-6 z-50 max-w-md sketch-card px-4 py-2.5 text-xs font-medium break-words">
@@ -631,7 +637,8 @@ export const Settings: React.FC = () => {
           <h3 className="sketch-section-kicker px-1 mb-1.5">
             {t("settings.coreSettings")}
           </h3>
-          <div className="sketch-card divide-y divide-border/60">
+          <div className="sketch-card relative isolate divide-y divide-border/60">
+            <SkinCornerOrnaments variant="lace" positions="diagonal" />
             <div className="px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3">
               <label className="text-xs font-medium text-foreground shrink-0">
                 {t("settings.preferredCore")}
@@ -785,13 +792,16 @@ export const Settings: React.FC = () => {
           </div>
         </div>
 
+        <SkinDivider variant="diamond" className="h-5 -my-1" />
+
         {/* 2. Platform Status (Android merged card vs narrow desktop) */}
         {platformInfo?.is_mobile ? (
           <div>
             <h3 className="sketch-section-kicker px-1 mb-1.5">
               {t("settings.mobilePlatformCardTitle")}
             </h3>
-            <div className="sketch-card divide-y divide-border/60">
+            <div className="sketch-card relative isolate divide-y divide-border/60">
+              <SkinCornerOrnaments variant="ribbon" positions="diagonal" />
               <div className="px-3.5 py-3 min-h-[48px] flex items-start gap-2.5">
                 <Shield className="w-4 h-4 text-primary shrink-0 mt-0.5" />
                 <div className="space-y-1 min-w-0">
@@ -810,7 +820,8 @@ export const Settings: React.FC = () => {
             <h3 className="sketch-section-kicker px-1 mb-1.5">
               {t("settings.systemSettings")}
             </h3>
-            <div className="sketch-card divide-y divide-border/60">
+            <div className="sketch-card relative isolate divide-y divide-border/60">
+              <SkinCornerOrnaments variant="ribbon" positions="diagonal" />
               {(platformInfo?.supports_autostart ?? true) && (
                 <div className="px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3">
                   <span className="text-xs font-medium text-foreground">{t("settings.autostart")}</span>
@@ -840,18 +851,21 @@ export const Settings: React.FC = () => {
           </div>
         )}
 
+        <SkinDivider variant="bow" className="h-5 -my-1" />
+
         {/* 3. Appearance & Language */}
         <div>
           <h3 className="sketch-section-kicker px-1 mb-1.5">
             {t("settings.appearance")}
           </h3>
-          <div className="sketch-card divide-y divide-border/60">
+          <div className="sketch-card relative isolate divide-y divide-border/60">
+            <SkinCornerOrnaments variant="leaf" positions="diagonal" />
             <div className="px-3.5 py-3 space-y-2.5">
               <div className="space-y-0.5">
                 <span className="text-xs font-medium text-foreground block">{t("settings.uiTheme")}</span>
                 <span className="text-[11px] text-muted-foreground block">{t("settings.uiThemeDesc")}</span>
               </div>
-              <div className="grid grid-cols-1 gap-2">
+              <div className="grid grid-cols-1 gap-2.5">
                 {UI_THEMES.map((item) => {
                   const selected = uiTheme === item.id;
                   const swatches = theme === "dark" ? item.swatches.dark : item.swatches.light;
@@ -861,7 +875,7 @@ export const Settings: React.FC = () => {
                       type="button"
                       aria-pressed={selected}
                       onClick={() => void handleUiThemeChange(item.id)}
-                      className={`sketch-card-flat w-full text-left p-2.5 flex items-center gap-3 transition-colors ${
+                      className={`sketch-card-flat w-full text-left p-3 flex items-center gap-3 transition-colors ${
                         isMoonlit ? "relative" : ""
                       } ${
                         selected
@@ -890,13 +904,9 @@ export const Settings: React.FC = () => {
                       {selected && <Check className="w-4 h-4 shrink-0 text-[color:var(--accent-blue)]" aria-hidden="true" />}
                       {/* Moonlit Sketch only: a ribbon bow marks the active theme. */}
                       {isMoonlit && selected && (
-                        <img
+                        <SkinOrnament
                           src={MOONLIT_ASSETS.ornaments.ornamentRibbonBow}
-                          alt=""
-                          aria-hidden="true"
-                          decoding="async"
-                          draggable={false}
-                          className="moonlit-ink-asset pointer-events-none absolute -left-2.5 -top-2.5 h-8 w-8 object-contain"
+                          className="absolute left-1 top-1 h-8 w-8 opacity-[0.38]"
                         />
                       )}
                     </button>
@@ -965,12 +975,15 @@ export const Settings: React.FC = () => {
           </div>
         </div>
 
+        <SkinDivider variant="diamond" className="h-5 -my-1" />
+
         {/* 4. Diagnostics */}
         <div>
           <h3 className="sketch-section-kicker px-1 mb-1.5">
             {t("settings.diagnosticsTitle", "Diagnostics & Disaster Recovery")}
           </h3>
-          <div className="sketch-card divide-y divide-border/60">
+          <div className="sketch-card relative isolate divide-y divide-border/60">
+            <SkinCornerOrnaments variant="dotted" positions="diagonal" />
             <div className="px-3.5 py-3 space-y-2">
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0 space-y-0.5">
@@ -1056,23 +1069,39 @@ export const Settings: React.FC = () => {
           </div>
         </div>
 
+        <SkinDivider variant="bow" className="h-5 -my-1" />
+
         {/* 5. About & App Updates */}
         <div>
           <h3 className="sketch-section-kicker px-1 mb-1.5">
             {t("settings.aboutAndUpdates")}
           </h3>
-          <div className="sketch-card divide-y divide-border/60">
+          <div className="sketch-card relative isolate divide-y divide-border/60">
+            <SkinCornerOrnaments variant="lace" positions="diagonal" />
             <div className="px-3.5 py-3 min-h-[48px] flex items-center justify-between gap-3 text-xs">
-              <div className="min-w-0">
-                <p className="font-semibold text-foreground truncate">
-                  {t("settings.platformSummary", {
-                    os: platformInfo?.os ?? "desktop",
-                    arch: platformInfo?.arch ?? "x86_64",
-                  })}
-                </p>
-                <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                  sing-box 1.14 · mihomo 1.19 · Xray 26.10
-                </p>
+              <div className="flex min-w-0 flex-1 items-center gap-3">
+                {isMoonlit && (
+                  <div
+                    aria-hidden="true"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] border border-border/50 bg-secondary/30 shadow-sm"
+                  >
+                    <SkinOrnament
+                      src={MOONLIT_ASSETS.misc.updateGift}
+                      className="h-9 w-9 opacity-[0.34]"
+                    />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <p className="font-semibold text-foreground truncate">
+                    {t("settings.platformSummary", {
+                      os: platformInfo?.os ?? "desktop",
+                      arch: platformInfo?.arch ?? "x86_64",
+                    })}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
+                    sing-box 1.14 · mihomo 1.19 · Xray 26.10
+                  </p>
+                </div>
               </div>
               <span className="sketch-badge font-mono text-xs shrink-0">
                 v{version}
@@ -1123,7 +1152,8 @@ export const Settings: React.FC = () => {
       <div className="hidden md:block space-y-6">
 
       {/* 1. Core & Network Configuration */}
-      <div className="sketch-card p-6 space-y-5">
+      <div className="sketch-card relative isolate p-6 space-y-5">
+        <SkinCornerOrnaments variant="lace" positions="diagonal" />
         <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
           <Cpu className="w-4 h-4 text-primary" />
           <span>{t("settings.coreSettings")}</span>
@@ -1281,8 +1311,11 @@ export const Settings: React.FC = () => {
         </div>
       </div>
 
+      <SkinDivider variant="diamond" className="h-5 md:-my-1" />
+
       {/* 2. System & Autostart */}
-      <div className="sketch-card p-6 space-y-4">
+      <div className="sketch-card relative isolate p-6 space-y-4">
+        <SkinCornerOrnaments variant="ribbon" positions="diagonal" />
         <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
           <Shield className="w-4 h-4 text-primary" />
           <span>{t("settings.systemSettings")}</span>
@@ -1474,8 +1507,11 @@ export const Settings: React.FC = () => {
         )}
       </div>
 
+      <SkinDivider variant="bow" className="h-5 md:-my-1" />
+
       {/* 2B. Core Binaries & Online Updater */}
-      <div className="sketch-card p-6 space-y-4">
+      <div className="sketch-card relative isolate p-6 space-y-4">
+        <SkinCornerOrnaments variant="leaf" positions="diagonal" />
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
             <SkinIcon
@@ -1622,8 +1658,11 @@ export const Settings: React.FC = () => {
         )}
       </div>
 
+      <SkinDivider variant="diamond" className="h-5 md:-my-1" />
+
       {/* 3. Appearance & Language */}
-      <div className="sketch-card p-6 space-y-4">
+      <div className="sketch-card relative isolate p-6 space-y-4">
+        <SkinCornerOrnaments variant="dotted" positions="diagonal" />
         <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
           <SkinIcon
             asset={theme === "dark" ? MOONLIT_ASSETS.utils.themeDark : MOONLIT_ASSETS.utils.themeLight}
@@ -1638,7 +1677,7 @@ export const Settings: React.FC = () => {
             <span className="text-xs font-semibold text-foreground">{t("settings.uiTheme")}</span>
             <span className="text-[11px] text-muted-foreground">{t("settings.uiThemeDesc")}</span>
           </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
             {UI_THEMES.map((item) => {
               const selected = uiTheme === item.id;
               const swatches = theme === "dark" ? item.swatches.dark : item.swatches.light;
@@ -1648,7 +1687,7 @@ export const Settings: React.FC = () => {
                   type="button"
                   aria-pressed={selected}
                   onClick={() => void handleUiThemeChange(item.id)}
-                  className={`sketch-card-flat w-full text-left p-3 space-y-2.5 transition-colors flex flex-col ${
+                  className={`sketch-card-flat w-full text-left p-3.5 space-y-3 transition-colors flex flex-col ${
                     isMoonlit ? "relative" : ""
                   } ${
                     selected
@@ -1674,13 +1713,9 @@ export const Settings: React.FC = () => {
                   </div>
                   {/* Moonlit Sketch only: a ribbon bow marks the active theme. */}
                   {isMoonlit && selected && (
-                    <img
+                    <SkinOrnament
                       src={MOONLIT_ASSETS.ornaments.ornamentRibbonBow}
-                      alt=""
-                      aria-hidden="true"
-                      decoding="async"
-                      draggable={false}
-                      className="moonlit-ink-asset pointer-events-none absolute -right-2.5 -top-2.5 h-9 w-9 object-contain"
+                      className="absolute right-1 top-1 h-9 w-9 opacity-[0.38]"
                     />
                   )}
                 </button>
@@ -1780,8 +1815,11 @@ export const Settings: React.FC = () => {
         </div>
       </div>
 
+      <SkinDivider variant="bow" className="h-5 md:-my-1" />
+
       {/* 4. Diagnostics & Disaster Recovery */}
-      <div className="sketch-card p-6 space-y-4">
+      <div className="sketch-card relative isolate p-6 space-y-4">
+        <SkinCornerOrnaments variant="lace" positions="diagonal" />
         <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
           <SkinIcon
             asset={MOONLIT_ASSETS.utils.diagnostics}
@@ -1878,8 +1916,11 @@ export const Settings: React.FC = () => {
         </div>
       </div>
 
+      <SkinDivider variant="diamond" className="h-5 md:-my-1" />
+
       {/* 5. About & App Updates */}
-      <div className="sketch-card p-6 space-y-4">
+      <div className="sketch-card relative isolate p-6 space-y-4">
+        <SkinCornerOrnaments variant="ribbon" positions="diagonal" />
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
             <Info className="w-4 h-4 text-primary" />
@@ -1918,16 +1959,29 @@ export const Settings: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div>
-            <p className="font-semibold text-foreground">
-              {t("settings.platformSummary", {
-                os: platformInfo?.os ?? "desktop",
-                arch: platformInfo?.arch ?? "x86_64",
-              })}
-            </p>
-            <p className="text-[11px] text-muted-foreground mt-0.5">
-              Powered by sing-box (v1.14), mihomo (v1.19), and Xray-core (v26.10)
-            </p>
+          <div className="flex min-w-0 items-center gap-3.5">
+            {isMoonlit && (
+              <div
+                aria-hidden="true"
+                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[10px] border border-border/50 bg-secondary/30 shadow-sm"
+              >
+                <SkinOrnament
+                  src={MOONLIT_ASSETS.misc.updateGift}
+                  className="h-10 w-10 opacity-[0.35]"
+                />
+              </div>
+            )}
+            <div className="min-w-0">
+              <p className="font-semibold text-foreground">
+                {t("settings.platformSummary", {
+                  os: platformInfo?.os ?? "desktop",
+                  arch: platformInfo?.arch ?? "x86_64",
+                })}
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                Powered by sing-box (v1.14), mihomo (v1.19), and Xray-core (v26.10)
+              </p>
+            </div>
           </div>
           <span className="sketch-badge font-mono text-xs">
             v{version}

@@ -13,6 +13,12 @@ import {
 import type { ProxyNode } from "../lib/ipc";
 import { formatLatency, getProtocolBadge } from "../lib/utils";
 import { MobileSheet } from "./MobileSheet";
+import {
+  SkinIcon,
+  getProtocolFrameVariant,
+  useIsMoonlitSketch,
+} from "./SkinDecor";
+import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
 export interface QuickNodeSheetProps {
   isOpen: boolean;
@@ -42,6 +48,7 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
   onOpenAllProxies,
 }) => {
   const { t } = useTranslation();
+  const isMoonlit = useIsMoonlitSketch();
   const [searchQuery, setSearchQuery] = useState("");
 
   useEffect(() => {
@@ -79,11 +86,18 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
           disabled={testingAll || nodes.length === 0}
           className="sketch-btn text-xs disabled:pointer-events-none"
         >
-          {testingAll ? (
-            <RefreshCw className="w-3.5 h-3.5 animate-spin text-primary" aria-hidden="true" />
-          ) : (
-            <Zap className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
-          )}
+          <SkinIcon
+            asset={MOONLIT_ASSETS.actions.speedTest}
+            fallback={
+              testingAll ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin text-primary" aria-hidden="true" />
+              ) : (
+                <Zap className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+              )
+            }
+            className="h-3.5 w-3.5"
+            imgClassName={testingAll ? "moonlit-spin-slow" : ""}
+          />
           <span>
             {testingAll ? t("proxies.testing") : t("proxies.testAll")}
           </span>
@@ -191,13 +205,25 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
                   {isNodeSwitching ? (
                     <Loader2 className="w-3.5 h-3.5 text-primary animate-spin shrink-0" aria-hidden="true" />
                   ) : isActive ? (
-                    <Check className="w-3.5 h-3.5 text-[color:var(--status)] shrink-0" aria-hidden="true" />
+                    <SkinIcon
+                      asset={MOONLIT_ASSETS.actions.favorite}
+                      fallback={
+                        <Check className="w-3.5 h-3.5 text-[color:var(--status)] shrink-0" aria-hidden="true" />
+                      }
+                      className="h-3.5 w-3.5 shrink-0"
+                      imgClassName="opacity-90"
+                    />
                   ) : null}
                   <span className="font-semibold text-xs text-foreground truncate">
                     {node.name}
                   </span>
                   <span
-                    className={`shrink-0 px-1.5 py-0.5 rounded-[1px] text-[10px] font-medium whitespace-nowrap ${protocolBadge.bg} ${protocolBadge.text}`}
+                    data-frame={isMoonlit ? getProtocolFrameVariant(node.protocol) : undefined}
+                    className={`shrink-0 px-1.5 py-0.5 rounded-[1px] text-[10px] font-medium whitespace-nowrap ${
+                      isMoonlit
+                        ? "moonlit-protocol-badge"
+                        : `${protocolBadge.bg} ${protocolBadge.text}`
+                    }`}
                   >
                     {protocolBadge.label}
                   </span>

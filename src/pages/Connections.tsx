@@ -19,7 +19,13 @@ import { formatBytes } from "../lib/utils";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet } from "../components/MobileSheet";
 import { usePageVisibility } from "../hooks/usePageVisibility";
-import { SkinEmptyIllustration, useIsMoonlitSketch } from "../components/SkinDecor";
+import {
+  SkinCornerOrnaments,
+  SkinDivider,
+  SkinEmptyIllustration,
+  SkinOrnament,
+  useIsMoonlitSketch,
+} from "../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
 function formatConnDuration(startIso?: string): string {
@@ -190,8 +196,16 @@ export const Connections: React.FC = () => {
       )}
 
       {/* Header (Desktop) */}
-      <div className="hidden md:flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-0">
+      <div className={`hidden md:flex flex-wrap items-end justify-between gap-4 ${isMoonlit ? "relative isolate overflow-x-clip" : ""}`}>
+        <SkinOrnament
+          src={MOONLIT_ASSETS.ornaments.sparkleClusterLeft}
+          className="absolute bottom-0 right-[36%] h-10 w-10 opacity-[0.22]"
+        />
+        <SkinOrnament
+          src={MOONLIT_ASSETS.ornaments.swirlBreezeSmall}
+          className="absolute right-1 top-0 h-10 w-12 opacity-[0.24]"
+        />
+        <div className="min-w-0 relative z-10">
           <p className="sketch-section-kicker mb-1.5">FIG. 05 / LINE SURVEY</p>
           <h2 className="text-2xl">{t("connections.title")}</h2>
           <p className="text-xs text-muted-foreground font-mono mt-1">
@@ -200,7 +214,7 @@ export const Connections: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="relative z-10 flex items-center gap-3">
           <div className="flex items-center gap-4 text-xs font-mono tabular-nums bg-secondary/50 px-4 py-1.5 rounded-sketch-control border border-ink/30">
             <span className="flex items-center gap-1 text-[color:var(--sketch-blue-ink)]">
               <ArrowDown className="w-3.5 h-3.5" />
@@ -286,6 +300,8 @@ export const Connections: React.FC = () => {
         </div>
       </div>
 
+      <SkinDivider variant="diamond" className="h-5 md:-my-1" />
+
       {/* Connections List / Table */}
       {!isConnected ? (
         <div className="sketch-hatch-soft border border-ink/30 rounded-sketch p-8 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
@@ -322,7 +338,8 @@ export const Connections: React.FC = () => {
       ) : (
         <>
           {/* Mobile high-density 2-line card list */}
-          <div className="md:hidden sketch-card divide-y divide-border/60">
+          <div className="md:hidden sketch-card relative isolate divide-y divide-border/60">
+            <SkinCornerOrnaments variant="dotted" positions="diagonal" />
             {filtered.map((c) => {
               const targetHost = c.metadata.host || c.metadata.destinationIP || "unknown";
               const targetPort = c.metadata.destinationPort || "";
@@ -380,7 +397,8 @@ export const Connections: React.FC = () => {
           </div>
 
           {/* Desktop Table */}
-          <div className="hidden md:block sketch-card">
+          <div className="hidden md:block sketch-card relative isolate">
+            <SkinCornerOrnaments variant="dotted" positions="diagonal" />
             <div
               role="region"
               tabIndex={0}
@@ -408,7 +426,7 @@ export const Connections: React.FC = () => {
                     return (
                       <tr
                         key={c.id}
-                        className="hover:bg-secondary/20 transition-colors group"
+                        className="hover:bg-secondary/20 group"
                       >
                         <td className="py-3 px-4 font-mono font-medium max-w-[260px] truncate" title={targetHost}>
                           <span>{targetHost}</span>

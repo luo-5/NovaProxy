@@ -2,6 +2,8 @@ import React, { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2, X } from "./icons/SketchIcons";
 import { pushOverlayBackHandler } from "../lib/mobileBackStack";
+import { SkinOrnament } from "./SkinDecor";
+import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
 export interface MobileSheetProps {
   isOpen: boolean;
@@ -131,8 +133,12 @@ const MobileSheetContent: React.FC<MobileSheetContentProps> = ({
           <div className="w-8 h-[3px] bg-ink/45" />
         </div>
 
-        <div className="px-4 py-3 border-b border-ink/35 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+        <div className="relative flex shrink-0 items-center justify-between gap-3 border-b border-ink/35 px-4 py-3">
+          <SkinOrnament
+            src={MOONLIT_ASSETS.ornaments.sparkleSingle}
+            className="absolute -top-1 left-1.5 h-3 w-3 opacity-[0.24] md:left-1 md:top-1 md:h-2.5 md:w-2.5"
+          />
+          <div className="relative z-10 flex min-w-0 flex-1 items-center gap-2.5">
             {icon && <span className="shrink-0 flex items-center">{icon}</span>}
             <div className="min-w-0 flex-1">
               <h2
@@ -149,7 +155,7 @@ const MobileSheetContent: React.FC<MobileSheetContentProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="relative z-10 flex shrink-0 items-center gap-2">
             {headerActions}
             <button
               type="button"

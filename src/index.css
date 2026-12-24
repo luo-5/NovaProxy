@@ -291,17 +291,29 @@
   .draft-card,
   .sketch-card,
   .sketch-modal-panel {
-    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.42), 0 6px 20px var(--graphite-shadow);
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.46),
+      0 3px 8px var(--graphite-shadow),
+      0 12px 28px var(--graphite-shadow);
   }
 
   :root.dark .draft-card,
   :root.dark .sketch-card,
   :root.dark .sketch-modal-panel {
-    box-shadow: 0 1px 0 rgba(232, 227, 217, 0.025), 0 6px 20px var(--graphite-shadow);
+    box-shadow:
+      0 1px 0 rgba(232, 227, 217, 0.025),
+      0 4px 10px var(--graphite-shadow),
+      0 14px 30px var(--graphite-shadow);
   }
 
   .sketch-card-flat {
     box-shadow: none;
+  }
+
+  .draft-card,
+  .sketch-card,
+  .sketch-card-flat {
+    transition: border-color 180ms ease, background-color 180ms ease, box-shadow 220ms ease;
   }
 
   .draft-registration {
@@ -557,7 +569,7 @@
     padding: 15px 16px 13px 18px;
     color: var(--ink-2b);
     box-shadow: 0 5px 16px var(--graphite-shadow);
-    transition: border-color 140ms ease, background-color 140ms ease;
+    transition: border-color 160ms ease, background-color 160ms ease, box-shadow 200ms ease, transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
 
   .sketch-node-card:is(button, a) {
@@ -577,6 +589,15 @@
 
   .sketch-node-card:hover {
     border-color: var(--ink-hb);
+  }
+
+  .sketch-node-card[role="button"]:hover {
+    box-shadow: 0 8px 22px var(--graphite-shadow);
+    transform: translateY(-1px);
+  }
+
+  .sketch-node-card[role="button"]:active {
+    transform: translateY(0) scale(0.995);
   }
 
   .sketch-node-card-selected,
@@ -681,17 +702,22 @@
     font-weight: 500;
     line-height: 1.2;
     text-decoration: none;
-    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 180ms ease, transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
 
   .sketch-btn:hover:not(:disabled):not([aria-disabled="true"]) {
     border-color: var(--ink-4b);
     background: var(--paper-muted);
+    box-shadow: 0 3px 9px var(--graphite-shadow);
     color: var(--ink-6b);
+    transform: translateY(-1px);
   }
 
   .sketch-btn:active:not(:disabled):not([aria-disabled="true"]) {
     background: var(--active-wash);
+    box-shadow: 0 1px 2px var(--graphite-shadow);
+    transform: translateY(0) scale(0.97);
+    transition-duration: 80ms;
   }
 
   .sketch-btn:disabled,
@@ -710,7 +736,13 @@
     border-color: var(--accent-blue);
     background: var(--accent-blue);
     color: hsl(var(--primary-foreground));
-    box-shadow: inset 0 0 0 1px hsl(var(--primary-foreground) / 0.24);
+    box-shadow: 0 3px 9px var(--graphite-shadow), inset 0 0 0 1px hsl(var(--primary-foreground) / 0.24);
+  }
+
+  .sketch-btn-primary:active:not(:disabled):not([aria-disabled="true"]) {
+    background: var(--accent-blue);
+    color: hsl(var(--primary-foreground));
+    box-shadow: inset 0 2px 4px var(--graphite-shadow);
   }
 
   .sketch-btn-success {
@@ -734,6 +766,11 @@
     color: #151514;
   }
 
+  .sketch-btn-success:active:not(:disabled):not([aria-disabled="true"]) {
+    background: var(--status);
+    box-shadow: inset 0 2px 4px var(--graphite-shadow);
+  }
+
   .sketch-btn-danger {
     border-color: var(--latency-bad);
     background: var(--latency-bad);
@@ -753,6 +790,11 @@
 
   :root.dark .sketch-btn-danger:hover:not(:disabled):not([aria-disabled="true"]) {
     color: #151514;
+  }
+
+  .sketch-btn-danger:active:not(:disabled):not([aria-disabled="true"]) {
+    background: var(--latency-bad);
+    box-shadow: inset 0 2px 4px var(--graphite-shadow);
   }
 
   .sketch-btn-ghost {
@@ -777,7 +819,7 @@
     box-shadow: none;
     color: var(--ink-4b);
     caret-color: var(--accent-blue);
-    transition: border-color 140ms ease, box-shadow 140ms ease;
+    transition: border-color 160ms ease, background-color 160ms ease, box-shadow 200ms ease;
   }
 
   .sketch-input::placeholder {
@@ -787,7 +829,10 @@
 
   .sketch-input:focus {
     border-color: var(--accent-blue);
-    box-shadow: 0 0 0 2px var(--accent-blue-wash);
+    background: var(--paper);
+    box-shadow:
+      0 0 0 3px var(--accent-blue-wash),
+      0 3px 10px var(--graphite-shadow);
   }
 
   .sketch-input:disabled {
@@ -908,12 +953,19 @@
     box-shadow: 0 6px 20px var(--graphite-shadow);
     color: var(--ink-4b);
     font-weight: 500;
-    transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+    transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease, transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
 
   .sketch-hero-btn:hover:not(:disabled) {
     border-color: var(--ink-4b);
     background: var(--paper-muted);
+    box-shadow: 0 9px 24px var(--graphite-shadow);
+    transform: translateY(-1px);
+  }
+
+  .sketch-hero-btn:active:not(:disabled) {
+    transform: translateY(0) scale(0.98);
+    transition-duration: 80ms;
   }
 
   .sketch-hero-btn-active,
@@ -1113,6 +1165,124 @@
   }
 }
 
+/* Scheme 4 · Living architectural survey instrument. Every keyframe below
+ * touches only compositor-friendly transform and opacity properties.
+ * transform-origin lives next to transform-box on purpose: SVG elements
+ * default to origin 0 0, so both declarations must travel together to keep
+ * every rotation mathematically pinned to the survey point (230, 275). */
+.structural-compass-outer,
+.structural-compass-inner,
+.structural-ripple {
+  transform-box: view-box;
+  transform-origin: 230px 275px;
+}
+
+.structural-compass-outer {
+  animation: structural-compass-clockwise 60s linear infinite;
+  will-change: transform;
+}
+
+.structural-compass-inner {
+  animation: structural-compass-counterwise 40s linear infinite reverse;
+  will-change: transform;
+}
+
+.structural-cube {
+  animation: structural-cube-float 6s ease-in-out infinite;
+  will-change: transform;
+}
+
+.structural-ripple {
+  opacity: 0;
+  transform: scale(0.65);
+  animation: structural-anchor-ripple 4.8s ease-out infinite;
+  will-change: transform, opacity;
+}
+
+.structural-ripple-secondary {
+  animation-delay: -2.4s;
+}
+
+.structural-direction-arrows {
+  opacity: 0.65;
+}
+
+.structural-direction-arrows-connected {
+  animation: structural-arrow-breathe 3.8s ease-in-out infinite;
+  will-change: opacity;
+}
+
+.structural-hatch-connected {
+  opacity: 0.45;
+  animation: structural-hatch-connected 5.6s ease-in-out infinite;
+  will-change: opacity;
+}
+
+.structural-hatch-idle {
+  opacity: 0.32;
+  animation: structural-hatch-idle 10.5s ease-in-out infinite;
+  will-change: opacity;
+}
+
+.structural-anchor-connected {
+  opacity: 0.96;
+}
+
+.structural-anchor-idle {
+  animation: structural-anchor-idle 10.5s ease-in-out infinite;
+  will-change: opacity;
+}
+
+/* Absolute ornament layers are not content items: do not let Tailwind's
+ * space-y / divide-y sibling selectors add a first-row margin or border. */
+.skin-corner-ornaments + :not([hidden]) {
+  margin-top: 0;
+  margin-bottom: 0;
+  border-top-width: 0;
+}
+
+@keyframes structural-compass-clockwise {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes structural-compass-counterwise {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes structural-cube-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+
+@keyframes structural-anchor-ripple {
+  0% { opacity: 0; transform: scale(0.65); }
+  14% { opacity: 0.28; }
+  72% { opacity: 0.08; }
+  100% { opacity: 0; transform: scale(6.5); }
+}
+
+@keyframes structural-arrow-breathe {
+  0%, 100% { opacity: 0.48; }
+  50% { opacity: 0.96; }
+}
+
+@keyframes structural-hatch-connected {
+  0%, 100% { opacity: 0.32; }
+  50% { opacity: 0.58; }
+}
+
+@keyframes structural-hatch-idle {
+  0%, 100% { opacity: 0.28; }
+  50% { opacity: 0.4; }
+}
+
+@keyframes structural-anchor-idle {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 0.82; }
+}
+
 .sidebar-brand-icon {
   transition: filter 160ms ease;
 }
@@ -1237,40 +1407,81 @@ dialog.nova-drawer::backdrop {
   display: none;
 }
 
-@supports not (scrollbar-color: auto) {
-  *::-webkit-scrollbar {
-    width: 9px;
-    height: 9px;
-  }
+/* Slim, quiet scrollbars share the same ink/paper language in every theme. */
+* {
+  scrollbar-color: hsl(var(--muted-foreground) / 0.48) transparent;
+  scrollbar-width: thin;
+}
 
-  *::-webkit-scrollbar-track {
-    background: var(--paper-muted);
-  }
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
 
-  *::-webkit-scrollbar-thumb {
-    min-height: 32px;
-    border: 2px solid var(--paper-muted);
-    border-radius: 1px;
-    background: var(--ink-hb);
-  }
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
 
-  *::-webkit-scrollbar-thumb:hover {
-    background: var(--ink-2b);
-  }
+*::-webkit-scrollbar-thumb {
+  min-height: 32px;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: hsl(var(--muted-foreground) / 0.48);
+  background-clip: padding-box;
+}
 
-  *::-webkit-scrollbar-corner {
-    background: transparent;
-  }
+*::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.72);
+  background-clip: padding-box;
+}
 
-  .no-scrollbar::-webkit-scrollbar,
-  .nova-drawer-sheet::-webkit-scrollbar {
-    display: none;
-  }
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.no-scrollbar::-webkit-scrollbar,
+.nova-drawer-sheet::-webkit-scrollbar {
+  display: none;
+}
+
+/* Tabular data stays calm at rest and reveals its route with a hairline.
+ * Letter-spacing is deliberately NOT animated: reflow on tabular columns
+ * makes every row wobble while scanning. */
+table tbody tr {
+  transition: background-color 180ms ease, box-shadow 180ms ease;
+}
+
+table tbody tr:hover {
+  background: color-mix(in srgb, var(--accent-blue) 5%, transparent);
+  box-shadow: inset 2px 0 0 var(--accent-blue);
 }
 
 @media (prefers-reduced-motion: reduce) {
   html:focus-within {
     scroll-behavior: auto;
+  }
+
+  .structural-compass-outer,
+  .structural-compass-inner,
+  .structural-cube,
+  .structural-ripple,
+  .structural-direction-arrows-connected,
+  .structural-hatch-connected,
+  .structural-hatch-idle,
+  .structural-anchor-idle {
+    animation: none !important;
+    will-change: auto;
+  }
+
+  .structural-compass-outer,
+  .structural-compass-inner,
+  .structural-cube {
+    transform: none !important;
+  }
+
+  .structural-ripple {
+    opacity: 0 !important;
+    transform: none !important;
   }
 
   *,
@@ -1384,5 +1595,115 @@ dialog.nova-drawer::backdrop {
   dialog.nova-drawer::backdrop {
     background: rgba(0, 0, 0, 0.72);
     backdrop-filter: none;
+  }
+}
+
+/* ==========================================================================
+ * Scheme 4 · Editorial Stage & Floating Power/Node Fusion Card (All Themes)
+ * ========================================================================== */
+
+.editorial-mobile-fade {
+  background: linear-gradient(to bottom, transparent 0%, var(--canvas) 96%);
+}
+
+.editorial-dock {
+  border: 1px solid var(--key-line, var(--line));
+  border-radius: var(--sketch-organic-radius, 6px);
+  background: color-mix(in srgb, var(--paper) 92%, transparent);
+  box-shadow:
+    0 1px 2px var(--graphite-shadow, rgba(0, 0, 0, 0.04)),
+    0 10px 26px var(--graphite-shadow, rgba(0, 0, 0, 0.07));
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+.editorial-fusion-card {
+  position: relative;
+  min-width: 0;
+  border: 1px solid var(--key-line, var(--line));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--paper) 95%, transparent);
+  box-shadow:
+    0 1px 2px var(--graphite-shadow, rgba(0, 0, 0, 0.04)),
+    0 12px 28px var(--graphite-shadow, rgba(0, 0, 0, 0.09));
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+
+:root[data-ui-theme="architectural-sketch"] .editorial-dock {
+  border-radius: 2px;
+}
+
+:root[data-ui-theme="architectural-sketch"] .editorial-fusion-card {
+  border-radius: 14px;
+}
+
+.editorial-power-ring {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px dashed var(--control-line, var(--line));
+  background: transparent;
+  color: var(--ink-hb, var(--ink));
+  cursor: pointer;
+  transition: transform 160ms ease, border-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
+}
+
+.editorial-power-ring::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 999px;
+  border: 1.5px solid var(--line);
+  background: color-mix(in srgb, var(--paper-muted, var(--paper)) 70%, var(--paper));
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+.editorial-power-ring > svg {
+  position: relative;
+  z-index: 1;
+}
+
+.editorial-power-ring[aria-pressed="true"] {
+  border-color: var(--status);
+  color: var(--status);
+}
+
+.editorial-power-ring[aria-pressed="true"]::before {
+  border-color: var(--status);
+  background: color-mix(in srgb, var(--status) 8%, var(--paper));
+}
+
+.editorial-power-ring:hover:not(:disabled) {
+  transform: scale(1.03);
+  border-color: var(--accent-blue, var(--status));
+}
+
+.editorial-power-ring:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.editorial-power-ring:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+/* Layered scroll: foreground cards glide over the sticky background stage
+ * with frosted paper translucency so text stays crisp without scrolling the backdrop. */
+@media (max-width: 1023px) {
+  .dashboard-fg-layer {
+    padding-bottom: 1.5rem;
+  }
+
+  .dashboard-fg-card {
+    background: color-mix(in srgb, var(--paper) 92%, transparent);
+    -webkit-backdrop-filter: blur(14px) saturate(1.06);
+    backdrop-filter: blur(14px) saturate(1.06);
+    box-shadow:
+      0 1px 2px var(--graphite-shadow, rgba(0, 0, 0, 0.05)),
+      0 10px 26px var(--graphite-shadow, rgba(0, 0, 0, 0.08));
   }
 }

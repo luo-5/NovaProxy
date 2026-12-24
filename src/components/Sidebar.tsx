@@ -32,7 +32,7 @@ export const Sidebar: React.FC = () => {
     theme,
     setTheme,
   } = useAppStore();
-  const [appVersion, setAppVersion] = useState<string>("0.0.22");
+  const [appVersion, setAppVersion] = useState<string>("0.0.23");
   const [drawerExpanded, setDrawerExpanded] = useState<boolean>(false);
   const isMoonlit = useIsMoonlitSketch();
 

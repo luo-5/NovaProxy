@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { ProtocolType } from "../lib/ipc";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
 import { useAppStore } from "../stores/appStore";
 
@@ -10,14 +11,73 @@ export function useIsMoonlitSketch(): boolean {
   return useAppStore((state) => state.uiTheme) === "moonlit-sketch";
 }
 
-const PROTOCOL_FRAME_VARIANTS = ["stamp", "ticket", "ribbon", "oval"] as const;
+export type MoonlitFrameVariant = "stamp" | "ticket" | "ribbon" | "oval";
 
-export type MoonlitFrameVariant = (typeof PROTOCOL_FRAME_VARIANTS)[number];
+const PROTOCOL_FRAME_BY_PROTOCOL: Record<ProtocolType, MoonlitFrameVariant> = {
+  shadowsocks: "stamp",
+  shadowsocksr: "stamp",
+  socks5: "stamp",
+  http: "stamp",
+  vmess: "ticket",
+  vless: "ticket",
+  trojan: "ticket",
+  snell: "ticket",
+  naive: "ticket",
+  shadowtls: "ticket",
+  hysteria: "ribbon",
+  hysteria2: "ribbon",
+  tuic: "ribbon",
+  anytls: "ribbon",
+  trusttunnel: "ribbon",
+  masque: "ribbon",
+  mieru: "ribbon",
+  sudoku: "ribbon",
+  wireguard: "oval",
+  amneziawg: "oval",
+  tailscale: "oval",
+  tor: "oval",
+  ssh: "oval",
+};
 
-/** Deterministic C04 frame (stamp / ticket / ribbon) for a protocol badge. */
+const PROTOCOL_ALIASES: Record<string, ProtocolType> = {
+  ss: "shadowsocks",
+  ssr: "shadowsocksr",
+  hy: "hysteria",
+  hy2: "hysteria2",
+  wg: "wireguard",
+  awg: "amneziawg",
+};
+
+/** Stable C04 frame family: classic, TLS, next-generation UDP, or tunnel/mesh. */
 export function getProtocolFrameVariant(protocol: string): MoonlitFrameVariant {
-  const index = protocol.length % PROTOCOL_FRAME_VARIANTS.length;
-  return PROTOCOL_FRAME_VARIANTS[index];
+  const normalized = protocol.trim().toLowerCase();
+  const canonical = PROTOCOL_ALIASES[normalized] ?? normalized;
+  return PROTOCOL_FRAME_BY_PROTOCOL[canonical as ProtocolType] ?? "oval";
+}
+
+interface SkinOrnamentProps {
+  src: string;
+  className?: string;
+}
+
+/** A decorative C06/D-series image that never mounts for the other themes. */
+export function SkinOrnament({ src, className }: SkinOrnamentProps) {
+  const isMoonlit = useIsMoonlitSketch();
+  if (!isMoonlit) return null;
+
+  return (
+    <img
+      src={src}
+      alt=""
+      aria-hidden="true"
+      decoding="async"
+      draggable={false}
+      className={joinClassNames(
+        "moonlit-ink-asset pointer-events-none select-none object-contain",
+        className
+      )}
+    />
+  );
 }
 
 interface SkinIconProps {
@@ -98,6 +158,9 @@ type CornerVariant = "lace" | "ribbon" | "leaf" | "dotted";
 interface SkinCornerOrnamentsProps {
   variant?: CornerVariant;
   className?: string;
+  positions?: "all" | "top" | "diagonal";
+  /** "back" keeps ink behind card content (-z-[1]); "front" places corners above full-bleed stage art (z-10). */
+  layer?: "back" | "front";
 }
 
 const CORNER_ASSETS: Record<CornerVariant, string> = {
@@ -107,16 +170,24 @@ const CORNER_ASSETS: Record<CornerVariant, string> = {
   dotted: MOONLIT_ASSETS.ornaments.cornerDottedSwirl,
 };
 
-const CORNER_POSITIONS = [
-  "left-1 top-1",
-  "right-1 top-1 -scale-x-100",
-  "bottom-1 left-1 -scale-y-100",
-  "bottom-1 right-1 -scale-x-100 -scale-y-100",
-] as const;
+const CORNER_POSITIONS = {
+  topLeft: "left-1 top-1",
+  topRight: "right-1 top-1 -scale-x-100",
+  bottomLeft: "bottom-1 left-1 -scale-y-100",
+  bottomRight: "bottom-1 right-1 -scale-x-100 -scale-y-100",
+} as const;
+
+const CORNER_SETS = {
+  all: ["topLeft", "topRight", "bottomLeft", "bottomRight"],
+  top: ["topLeft", "topRight"],
+  diagonal: ["topLeft", "bottomRight"],
+} as const;
 
 export function SkinCornerOrnaments({
   variant = "lace",
   className,
+  positions = "all",
+  layer = "back",
 }: SkinCornerOrnamentsProps) {
   const isMoonlit = useIsMoonlitSketch();
   if (!isMoonlit) return null;
@@ -124,12 +195,13 @@ export function SkinCornerOrnaments({
   return (
     <span
       className={joinClassNames(
-        "pointer-events-none absolute inset-0 z-10 overflow-hidden",
+        "skin-corner-ornaments pointer-events-none absolute inset-0 select-none overflow-hidden rounded-[inherit]",
+        layer === "front" ? "z-10" : "-z-[1]",
         className
       )}
       aria-hidden="true"
     >
-      {CORNER_POSITIONS.map((position) => (
+      {CORNER_SETS[positions].map((position) => (
         <img
           key={position}
           src={CORNER_ASSETS[variant]}
@@ -138,11 +210,49 @@ export function SkinCornerOrnaments({
           decoding="async"
           draggable={false}
           className={joinClassNames(
-            "moonlit-ink-asset pointer-events-none absolute h-12 w-12 object-contain opacity-30 dark:opacity-25",
-            position
+            "moonlit-ink-asset pointer-events-none absolute h-11 w-11 select-none object-contain opacity-[0.22] dark:opacity-[0.16]",
+            CORNER_POSITIONS[position]
           )}
         />
       ))}
+    </span>
+  );
+}
+
+/** Restrained rose-grey flourish reserved for the currently selected node. */
+export function SkinActiveNodeDecor() {
+  const isMoonlit = useIsMoonlitSketch();
+  if (!isMoonlit) return null;
+
+  return (
+    <span
+      className="pointer-events-none absolute inset-0 z-0 select-none overflow-hidden rounded-[inherit]"
+      aria-hidden="true"
+    >
+      <img
+        src={MOONLIT_ASSETS.ornaments.ornamentRibbonBow}
+        alt=""
+        aria-hidden="true"
+        decoding="async"
+        draggable={false}
+        className="moonlit-ink-asset pointer-events-none absolute -left-1 -top-1 h-8 w-8 select-none object-contain opacity-[0.24]"
+      />
+      <img
+        src={MOONLIT_ASSETS.ornaments.ornamentRibbonBow}
+        alt=""
+        aria-hidden="true"
+        decoding="async"
+        draggable={false}
+        className="moonlit-ink-asset pointer-events-none absolute -right-1 -top-1 h-8 w-8 -scale-x-100 select-none object-contain opacity-[0.24]"
+      />
+      <img
+        src={MOONLIT_ASSETS.ornaments.sparkleSingle}
+        alt=""
+        aria-hidden="true"
+        decoding="async"
+        draggable={false}
+        className="moonlit-ink-asset pointer-events-none absolute bottom-1.5 right-9 h-3 w-3 select-none object-contain opacity-[0.3]"
+      />
     </span>
   );
 }
@@ -164,7 +274,7 @@ export function SkinDivider({ variant = "diamond", className }: SkinDividerProps
   return (
     <div
       className={joinClassNames(
-        "pointer-events-none flex items-center justify-center opacity-[0.55]",
+        "pointer-events-none flex select-none items-center justify-center overflow-hidden opacity-[0.36]",
         className
       )}
       aria-hidden="true"
@@ -175,7 +285,7 @@ export function SkinDivider({ variant = "diamond", className }: SkinDividerProps
         aria-hidden="true"
         decoding="async"
         draggable={false}
-        className="moonlit-ink-asset h-5 w-36 object-contain"
+        className="moonlit-ink-asset pointer-events-none h-4 max-w-full select-none object-contain md:h-5"
       />
     </div>
   );
@@ -224,7 +334,7 @@ export function SkinEmptyIllustration({
           aria-hidden="true"
           decoding="async"
           draggable={false}
-          className="moonlit-ink-asset moonlit-float pointer-events-none absolute right-[14%] top-0 h-5 w-5 object-contain opacity-70"
+          className="moonlit-ink-asset moonlit-float pointer-events-none absolute right-[14%] top-0 h-5 w-5 select-none object-contain opacity-[0.38]"
         />
       </span>
       {caption && (
@@ -248,7 +358,7 @@ export function SkinPageBanner({ src, className }: SkinPageBannerProps) {
   return (
     <div
       className={joinClassNames(
-        "moonlit-page-banner pointer-events-none absolute inset-y-0 right-0 w-[46%] overflow-hidden",
+        "moonlit-page-banner pointer-events-none absolute inset-y-0 right-0 w-[46%] select-none overflow-hidden",
         className
       )}
       aria-hidden="true"
@@ -260,7 +370,7 @@ export function SkinPageBanner({ src, className }: SkinPageBannerProps) {
         decoding="async"
         draggable={false}
         loading="lazy"
-        className="moonlit-ink-asset h-full w-full object-contain object-right"
+        className="moonlit-ink-asset pointer-events-none h-full w-full select-none object-contain object-right"
       />
     </div>
   );

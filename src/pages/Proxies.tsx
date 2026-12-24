@@ -49,8 +49,12 @@ import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet, MobileSheet } from "../components/MobileSheet";
 import { LazyModalBoundary } from "../components/LazyModalBoundary";
 import {
+  SkinActiveNodeDecor,
+  SkinCornerOrnaments,
+  SkinDivider,
   SkinEmptyIllustration,
   SkinIcon,
+  SkinOrnament,
   getProtocolFrameVariant,
   useIsMoonlitSketch,
 } from "../components/SkinDecor";
@@ -735,8 +739,16 @@ export const Proxies: React.FC = () => {
       )}
 
       {/* Desktop Header (hidden on mobile; title lives in Top App Bar) */}
-      <div className="hidden md:flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-0">
+      <div className={`hidden md:flex flex-wrap items-end justify-between gap-4 ${isMoonlit ? "relative isolate overflow-x-clip" : ""}`}>
+        <SkinOrnament
+          src={MOONLIT_ASSETS.ornaments.swirlBreezeWide}
+          className="absolute -bottom-3 left-[43%] h-12 w-16 opacity-[0.2]"
+        />
+        <SkinOrnament
+          src={MOONLIT_ASSETS.ornaments.sparkleClusterRight}
+          className="absolute right-1 top-0 h-10 w-10 opacity-[0.24]"
+        />
+        <div className="min-w-0 relative z-10">
           <p className="sketch-section-kicker mb-1.5">FIG. 02 / NODE STUDIES</p>
           <h2 className="text-2xl">{t("proxies.title")}</h2>
           <p className="text-xs text-muted-foreground font-mono mt-1">
@@ -747,7 +759,7 @@ export const Proxies: React.FC = () => {
           </p>
         </div>
 
-        <div className={`flex flex-wrap items-center gap-2 ${isMoonlit ? "relative" : ""}`}>
+        <div className="relative z-10 flex flex-wrap items-center gap-2">
           {/* Moonlit Sketch only: the stopwatch companion peeks above the toolbar while a batch test runs. */}
           {isMoonlit && testingAll && (
             <div
@@ -768,7 +780,7 @@ export const Proxies: React.FC = () => {
                 aria-hidden="true"
                 decoding="async"
                 draggable={false}
-                className="moonlit-ink-asset mb-2 h-5 w-7 object-contain opacity-60"
+                className="moonlit-ink-asset mb-2 h-5 w-7 object-contain opacity-[0.38]"
               />
             </div>
           )}
@@ -902,7 +914,7 @@ export const Proxies: React.FC = () => {
                 ? t("proxies.sortName")
                 : t("proxies.sortOrder")
             }
-            className={`sketch-btn h-9 px-2.5 text-[11px] inline-flex items-center gap-1 shrink-0 transition-colors ${
+            className={`sketch-btn h-9 px-2.5 text-[11px] inline-flex items-center gap-1 shrink-0 ${
               sortBy !== "order"
                 ? "bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] border-[color:var(--sketch-blue)]"
                 : "text-muted-foreground"
@@ -923,7 +935,7 @@ export const Proxies: React.FC = () => {
               }}
               aria-label={mobileBatchMode ? t("proxies.exitBatchManage") : t("proxies.batchManage")}
               title={mobileBatchMode ? t("proxies.exitBatchManage") : t("proxies.batchManage")}
-              className={`sketch-btn h-9 w-9 p-0 shrink-0 transition-colors ${
+              className={`sketch-btn h-9 w-9 p-0 shrink-0 ${
                 mobileBatchMode
                   ? "bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] border-[color:var(--sketch-blue)]"
                   : "text-muted-foreground"
@@ -1009,7 +1021,8 @@ export const Proxies: React.FC = () => {
       </div>
 
       {/* Desktop Search & Filter Toolbar (100% preserved) */}
-      <div className="hidden md:block sketch-card p-4 space-y-3">
+      <div className="hidden md:block sketch-card relative isolate p-4 space-y-3">
+        <SkinCornerOrnaments variant="dotted" positions="diagonal" />
         <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
           {/* Search Input */}
           <div className="relative md:col-span-2">
@@ -1142,6 +1155,8 @@ export const Proxies: React.FC = () => {
         </div>
       </div>
 
+      <SkinDivider variant="diamond" className="h-5 md:-my-1" />
+
       {/* Batch Action Bar if any selected (or active mobile batch mode) */}
       {(selectedIds.size > 0 || mobileBatchMode) && (
         <div className="sketch-card-flat px-3 md:px-4 py-2 flex items-center justify-between gap-2 text-xs">
@@ -1189,7 +1204,7 @@ export const Proxies: React.FC = () => {
             aria-hidden="true"
             decoding="async"
             draggable={false}
-            className="moonlit-ink-asset ml-auto h-4 w-6 object-contain opacity-60"
+            className="moonlit-ink-asset ml-auto h-4 w-6 object-contain opacity-[0.38]"
           />
         </div>
       )}
@@ -1262,11 +1277,14 @@ export const Proxies: React.FC = () => {
                     isActive
                       ? "border-l-[color:var(--status)] after:content-[''] after:absolute after:inset-y-0 after:left-0 after:w-[5px] after:pointer-events-none after:opacity-10 after:[background:repeating-linear-gradient(45deg,var(--ink-hb)_0_1px,transparent_1px_4px)]"
                       : "border-l-[color:var(--control-line)]"
-                  } ${isTimeout ? "border-dashed" : "active:bg-secondary/40"}`}
+                  } ${isActive && isMoonlit ? "moonlit-active-node isolate" : ""} ${
+                    isTimeout ? "border-dashed" : "active:bg-secondary/40"
+                  }`}
                 >
+                  {isActive && <SkinActiveNodeDecor />}
                   {/* Batch Mode Checkbox (hidden in normal mode to preserve name width) */}
                   {mobileBatchMode && (
-                    <div className="shrink-0 pl-0.5 text-muted-foreground">
+                    <div className="relative z-[1] shrink-0 pl-0.5 text-muted-foreground">
                       {isSelected ? (
                         <CheckSquare className="w-4 h-4 text-primary" />
                       ) : (
@@ -1276,7 +1294,7 @@ export const Proxies: React.FC = () => {
                   )}
 
                   {/* 2-Line High-Density Content */}
-                  <div className="min-w-0 flex-1 space-y-1">
+                  <div className="relative z-[1] min-w-0 flex-1 space-y-1">
                     {/* Line 1: Full Name + Protocol Pill + Latency Pill */}
                     <div className="flex items-center justify-between gap-1.5">
                       <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -1362,7 +1380,7 @@ export const Proxies: React.FC = () => {
                         setActionNode(node);
                       }}
                       aria-label={t("proxies.moreActions")}
-                      className="touch-target w-9 h-9 -mr-0.5 rounded-sketch-control inline-flex items-center justify-center text-muted-foreground hover:text-foreground active:bg-secondary shrink-0"
+                      className="touch-target relative z-[1] w-9 h-9 -mr-0.5 rounded-sketch-control inline-flex items-center justify-center text-muted-foreground hover:text-foreground active:bg-secondary shrink-0"
                     >
                       <MoreVertical className="w-4 h-4" />
                     </button>
@@ -1411,11 +1429,14 @@ export const Proxies: React.FC = () => {
                           void handleSelectActive(node);
                         }
                       }}
-                      className={`sketch-node-card h-[96px] transition-colors cursor-pointer select-none group flex flex-col justify-between focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                      className={`sketch-node-card h-[96px] cursor-pointer select-none group flex flex-col justify-between focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                         isActive ? "sketch-node-card-selected" : ""
-                      } ${isTimeout ? "border-dashed" : ""}`}
+                      } ${isActive && isMoonlit ? "moonlit-active-node isolate" : ""} ${
+                        isTimeout ? "border-dashed" : ""
+                      }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
+                      {isActive && <SkinActiveNodeDecor />}
+                      <div className="relative z-[1] flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <div
                             onClick={(e) => {
@@ -1453,7 +1474,7 @@ export const Proxies: React.FC = () => {
                             <span
                               data-frame={isMoonlit ? getProtocolFrameVariant(node.protocol) : undefined}
                               className={`text-[10px] px-2 py-0.5 rounded-[1px] font-medium shrink-0 whitespace-nowrap ${
-                                isMoonlit ? "moonlit-protocol-badge" : `${badge.bg} ${badge.text}`
+                              isMoonlit ? "moonlit-protocol-badge" : `${badge.bg} ${badge.text}`
                               }`}
                             >
                               {badge.label}
@@ -1480,7 +1501,7 @@ export const Proxies: React.FC = () => {
                       </div>
 
                       {/* Bottom Meta Row: server:port + badges + action icons */}
-                      <div className="flex items-center justify-between gap-2 pl-6 min-w-0">
+                      <div className="relative z-[1] flex items-center justify-between gap-2 pl-6 min-w-0">
                         <p className="text-[11px] text-muted-foreground font-mono tabular-nums truncate min-w-0">
                           {node.server}:{node.port}
                         </p>

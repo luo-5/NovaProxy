@@ -91,6 +91,7 @@
   background-image: url("/themes/moonlit-sketch/misc/D06.webp");
   background-size: 320px 320px;
   background-repeat: repeat;
+  background-attachment: fixed;
 }
 
 :root.dark[data-ui-theme="moonlit-sketch"] {
@@ -176,6 +177,7 @@
   background-image: url("/themes/moonlit-sketch/misc/D06.webp");
   background-size: 320px 320px;
   background-repeat: repeat;
+  background-attachment: fixed;
 }
 
 :root.dark[data-ui-theme="moonlit-sketch"] body {
@@ -206,6 +208,20 @@
   box-shadow:
     0 1px 2px rgba(0, 0, 0, 0.18),
     0 12px 34px rgba(0, 0, 0, 0.25);
+}
+
+:root[data-ui-theme="moonlit-sketch"] .moonlit-active-node {
+  border-color: rgba(158, 118, 130, 0.5);
+  box-shadow:
+    0 0 0 1px rgba(158, 118, 130, 0.1),
+    0 8px 24px rgba(158, 118, 130, 0.13);
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] .moonlit-active-node {
+  border-color: rgba(196, 154, 166, 0.52);
+  box-shadow:
+    0 0 0 1px rgba(196, 154, 166, 0.1),
+    0 9px 26px rgba(196, 154, 166, 0.12);
 }
 
 :root[data-ui-theme="moonlit-sketch"] .sketch-card-flat {
@@ -284,6 +300,14 @@
 
 /* Ink assets placed on filled buttons (sketch-btn-primary / success / danger):
  * draw them in the button foreground instead of plain ink. */
+:root[data-ui-theme="moonlit-sketch"] .sketch-btn-primary {
+  color: #FFFFFF;
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] .sketch-btn-primary {
+  color: #111215;
+}
+
 :root[data-ui-theme="moonlit-sketch"] .moonlit-ink-asset.moonlit-ink-on-accent,
 :root[data-ui-theme="moonlit-sketch"] .sketch-btn-primary .moonlit-ink-asset {
   filter: brightness(0) invert(1) contrast(1.35) drop-shadow(0 0 0.5px rgba(255, 255, 255, 0.75));
@@ -399,6 +423,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  /* The C04 frame ghost bleeds -8px horizontally; 0.25rem side margins keep
+   * neighboring text clear of it in every flex/gap context. */
+  margin-inline: 0.25rem;
   border: 1px solid rgba(94, 120, 142, 0.18);
   border-radius: 5px;
   background: rgba(255, 255, 255, 0.82);
@@ -430,6 +457,16 @@
 
 .moonlit-protocol-badge[data-frame="oval"]::before {
   background-image: url("/themes/moonlit-sketch/sprites/C04/frame_oval_bow.webp");
+}
+
+.moonlit-traffic-progress {
+  background: linear-gradient(90deg, #5E788E 0%, #9E7682 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+:root.dark[data-ui-theme="moonlit-sketch"] .moonlit-traffic-progress {
+  background: linear-gradient(90deg, #89A8C4 0%, #C49AA6 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 :root.dark[data-ui-theme="moonlit-sketch"] .moonlit-protocol-badge {
