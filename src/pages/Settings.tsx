@@ -867,7 +867,10 @@ export const Settings: React.FC = () => {
                   const raw = e.target.value;
                   const core = raw === "" ? null : (raw as CoreType);
                   setPreferredCore(raw === "" ? "" : (raw as CoreType));
-                  handleSaveSettings({ preferred_core: core });
+                  handleSaveSettings(
+                    { preferred_core: core },
+                    isConnected ? t("settings.restartNeededHint") : undefined
+                  );
                 }}
                 className="sketch-input min-h-[40px] min-w-0 max-w-[180px] px-2.5 pr-7 py-1.5 text-xs whitespace-nowrap"
               >
@@ -946,7 +949,10 @@ export const Settings: React.FC = () => {
                 checked={autoPortFallback}
                 onChange={(e) => {
                   setAutoPortFallback(e.target.checked);
-                  handleSaveSettings({ auto_port_fallback: e.target.checked });
+                  handleSaveSettings(
+                    { auto_port_fallback: e.target.checked },
+                    isConnected ? t("settings.restartNeededHint") : undefined
+                  );
                 }}
                 className="w-4 h-4 rounded-[1px] border-border text-primary focus:ring-0"
               />
@@ -1321,7 +1327,10 @@ export const Settings: React.FC = () => {
                 const raw = e.target.value;
                 const core = raw === "" ? null : (raw as CoreType);
                 setPreferredCore(raw === "" ? "" : (raw as CoreType));
-                handleSaveSettings({ preferred_core: core });
+                handleSaveSettings(
+                  { preferred_core: core },
+                  isConnected ? t("settings.restartNeededHint") : undefined
+                );
               }}
               className="sketch-input w-full px-3 pr-7 py-2 text-xs whitespace-nowrap"
             >
@@ -1400,7 +1409,10 @@ export const Settings: React.FC = () => {
                 checked={autoPortFallback}
                 onChange={(e) => {
                   setAutoPortFallback(e.target.checked);
-                  handleSaveSettings({ auto_port_fallback: e.target.checked });
+                  handleSaveSettings(
+                    { auto_port_fallback: e.target.checked },
+                    isConnected ? t("settings.restartNeededHint") : undefined
+                  );
                 }}
                 className="rounded-[1px] border-border text-primary focus:ring-0"
               />

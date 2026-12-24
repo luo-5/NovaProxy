@@ -1,6 +1,7 @@
 use crate::core::CoreLifecycleState;
-use crate::model::{CoreType, DnsSettings, RoutingSettings, RuleItem};
+use crate::model::{AppSettings, CoreType, DnsSettings, ProxyNode, RoutingSettings, RuleItem};
 use crate::monitor::sanitize_config_text;
+use std::path::PathBuf;
 use tauri::State;
 
 use super::core::resolve_target_node_ips;
@@ -146,8 +147,11 @@ pub async fn generate_config(
     core_type: Option<CoreType>,
     active_node_id: Option<String>,
 ) -> Result<String, String> {
-    let app_settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
+    let mut app_settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
     let nodes = state.db.list_nodes().map_err(|e| e.to_string())?;
+    if active_node_id.is_none() {
+        treat_unresolvable_stored_node_as_unset(&mut app_settings, &nodes);
+    }
     let groups = state.db.list_groups().map_err(|e| e.to_string())?;
     let dns = state.db.get_dns_settings().map_err(|e| e.to_string())?;
     let mut routing = state.db.get_routing_settings().map_err(|e| e.to_string())?;
@@ -174,10 +178,57 @@ pub async fn generate_config(
     Ok(planned.config_json.unwrap_or_default())
 }
 
+fn treat_unresolvable_stored_node_as_unset(settings: &mut AppSettings, nodes: &[ProxyNode]) {
+    let Some(stored) = settings
+        .active_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    else {
+        return;
+    };
+    let valid = nodes
+        .iter()
+        .any(|n| n.id == stored || n.name.trim() == stored);
+    if !valid {
+        settings.active_node_id = None;
+    }
+}
+
+fn read_running_runtime_config(state: &AppState) -> Option<String> {
+    let status = state.core_manager.status();
+    if !matches!(status.lifecycle, CoreLifecycleState::Running) {
+        return None;
+    }
+    let path = status.config_path.as_deref()?;
+    let path_buf = PathBuf::from(path);
+    let work_dir = state.core_manager.work_dir();
+    if !path_buf.starts_with(work_dir) {
+        return None;
+    }
+    std::fs::read_to_string(&path_buf).ok()
+}
+
 #[tauri::command]
 pub async fn get_effective_runtime_config(state: State<'_, AppState>) -> Result<String, String> {
-    let app_settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
+    // Prefer the file the running core actually loaded: it already includes ruleset
+    // rewrites, port fallback, and the Clash API secret issued at start.
+    if let Some(raw) = read_running_runtime_config(&state) {
+        return Ok(sanitize_config_text(&raw));
+    }
+
+    let mut app_settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
+    let status = state.core_manager.status();
+    if matches!(
+        status.lifecycle,
+        CoreLifecycleState::Running | CoreLifecycleState::Starting
+    ) {
+        if let Some(secret) = state.core_manager.active_clash_api_secret() {
+            app_settings.clash_api_secret = Some(secret);
+        }
+    }
     let nodes = state.db.list_nodes().map_err(|e| e.to_string())?;
+    treat_unresolvable_stored_node_as_unset(&mut app_settings, &nodes);
     let groups = state.db.list_groups().map_err(|e| e.to_string())?;
     let dns = state.db.get_dns_settings().map_err(|e| e.to_string())?;
     let mut routing = state.db.get_routing_settings().map_err(|e| e.to_string())?;

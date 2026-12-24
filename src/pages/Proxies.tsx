@@ -44,7 +44,7 @@ import {
   type Subscription,
 } from "../lib/ipc";
 import { formatLatency, getProtocolBadge } from "../lib/utils";
-import { computeVirtualGridWindow, getNodeCapabilityHints } from "../lib/listHelpers";
+import { computeVirtualGridWindow, getNodeCapabilityHints, resolveActiveNode } from "../lib/listHelpers";
 import { ALL_PROTOCOLS, countNodesByProtocol } from "../lib/protocols";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet, MobileSheet } from "../components/MobileSheet";
@@ -135,13 +135,7 @@ export const Proxies: React.FC = () => {
       setGroups(gList);
       if (freshSettings) {
         useAppStore.getState().setAppSettings(freshSettings);
-        const targetId = freshSettings.active_node_id?.trim() || "";
-        const matched = targetId
-          ? nList.find((n) => n.id === targetId) ??
-            nList.find((n) => n.name.trim() === targetId) ??
-            null
-          : nList[0] ?? null;
-        setActiveNode(matched);
+        setActiveNode(resolveActiveNode(nList, freshSettings.active_node_id));
       }
     } catch (err) {
       setLoadError(String(err));

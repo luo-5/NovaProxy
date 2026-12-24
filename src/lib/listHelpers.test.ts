@@ -7,6 +7,7 @@ import {
   getNodeCapabilityHints,
   reorderItemsById,
   reorderItemsByIndex,
+  resolveActiveNode,
 } from "./listHelpers";
 
 function makeBaseNode(overrides: Partial<ProxyNode>): ProxyNode {
@@ -163,6 +164,16 @@ describe("Virtual Grid Window & Rule Reorder Helpers", () => {
       engineLabel: "Mihomo",
       isRelayRequired: false,
     });
+  });
+
+  it("resolves unset or stale active node ids to the first listed node", () => {
+    const first = makeBaseNode({ id: "n-1", name: "First" });
+    const second = makeBaseNode({ id: "n-2", name: "Second" });
+    expect(resolveActiveNode([first, second], null)?.id).toBe("n-1");
+    expect(resolveActiveNode([first, second], "missing")?.id).toBe("n-1");
+    expect(resolveActiveNode([first, second], "n-2")?.id).toBe("n-2");
+    expect(resolveActiveNode([first, second], "Second")?.id).toBe("n-2");
+    expect(resolveActiveNode([], "n-1")).toBeNull();
   });
 
   it("maintains 100% key parity between zh-CN and en-US locales", () => {
