@@ -266,6 +266,7 @@
     "deleteSubTitle": "删除订阅",
     "subAdded": "订阅已添加并开始后台拉取",
     "trafficUsage": "已用流量",
+    "monthlyQuota": "月度配额",
     "importSuccess": "成功导入 {{count}} 个节点！",
     "subImportedCount": "已导入订阅 {{name}}（{{count}} 个节点）",
     "subUpdatedCount": "更新成功！已解析 {{count}} 个节点。",
@@ -495,6 +496,11 @@
         "name": "月光素描",
         "desc": "冷白铅笔少女插画、全套手绘按钮与深色月光炭纸",
         "badge": "插画皮肤"
+      },
+      "v10Clean": {
+        "name": "v10 净稿",
+        "desc": "平整棉纸底、发丝线卡片与克制的瑞士网格遥测",
+        "badge": "净稿"
       }
     },
     "language": "语言",

@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useMemo, useState } from "react";
 import { formatBytes } from "../lib/utils";
 import type { TrafficPoint } from "../stores/appStore";
+import { useIsV10Clean } from "./SkinDecor";
 
 interface SpeedChartProps {
   data: TrafficPoint[];
@@ -67,6 +68,7 @@ export const SpeedChart: React.FC<SpeedChartProps> = ({
 }) => {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const [hover, setHover] = useState<HoverState | null>(null);
+  const isV10Clean = useIsV10Clean();
 
   const { maxScale, downLine, downArea, upLine, upArea, downPts, upPts } = useMemo(() => {
     let peak = 0;
@@ -156,6 +158,8 @@ export const SpeedChart: React.FC<SpeedChartProps> = ({
   const minorGridId = `speed-chart-${uid}-minor-grid`;
   const downHatchId = `speed-chart-${uid}-down-hatch`;
   const upHatchId = `speed-chart-${uid}-up-hatch`;
+  const downFillId = `speed-chart-${uid}-down-fill`;
+  const upFillId = `speed-chart-${uid}-up-fill`;
 
   return (
     <div
@@ -215,62 +219,83 @@ export const SpeedChart: React.FC<SpeedChartProps> = ({
                 vectorEffect="non-scaling-stroke"
               />
             </pattern>
-            <pattern
-              id={downHatchId}
-              width="4"
-              height="4"
-              patternUnits="userSpaceOnUse"
-              patternTransform="rotate(45)"
-            >
-              <line
-                x1="0"
-                y1="0"
-                x2="0"
-                y2="4"
-                stroke={DOWN_COLOR}
-                strokeWidth="0.55"
-                strokeOpacity="var(--hatch-opacity, 0.16)"
-                vectorEffect="non-scaling-stroke"
-              />
-            </pattern>
-            <pattern
-              id={upHatchId}
-              width="4"
-              height="4"
-              patternUnits="userSpaceOnUse"
-              patternTransform="rotate(135)"
-            >
-              <line
-                x1="0"
-                y1="0"
-                x2="0"
-                y2="4"
-                stroke={UP_COLOR}
-                strokeWidth="0.5"
-                strokeOpacity="var(--hatch-opacity, 0.12)"
-                vectorEffect="non-scaling-stroke"
-              />
-            </pattern>
+            {isV10Clean ? (
+              <>
+                <linearGradient id={downFillId} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor={DOWN_COLOR} stopOpacity="0.22" />
+                  <stop offset="100%" stopColor={DOWN_COLOR} stopOpacity="0" />
+                </linearGradient>
+                <linearGradient id={upFillId} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor={UP_COLOR} stopOpacity="0.18" />
+                  <stop offset="100%" stopColor={UP_COLOR} stopOpacity="0" />
+                </linearGradient>
+              </>
+            ) : (
+              <>
+                <pattern
+                  id={downHatchId}
+                  width="4"
+                  height="4"
+                  patternUnits="userSpaceOnUse"
+                  patternTransform="rotate(45)"
+                >
+                  <line
+                    x1="0"
+                    y1="0"
+                    x2="0"
+                    y2="4"
+                    stroke={DOWN_COLOR}
+                    strokeWidth="0.55"
+                    strokeOpacity="var(--hatch-opacity, 0.16)"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                </pattern>
+                <pattern
+                  id={upHatchId}
+                  width="4"
+                  height="4"
+                  patternUnits="userSpaceOnUse"
+                  patternTransform="rotate(135)"
+                >
+                  <line
+                    x1="0"
+                    y1="0"
+                    x2="0"
+                    y2="4"
+                    stroke={UP_COLOR}
+                    strokeWidth="0.5"
+                    strokeOpacity="var(--hatch-opacity, 0.12)"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                </pattern>
+              </>
+            )}
           </defs>
 
-          <rect
-            x="0"
-            y={PAD_TOP}
-            width={VIEW_W}
-            height={BASELINE_Y - PAD_TOP}
-            fill={`url(#${minorGridId})`}
-          />
+          {!isV10Clean && (
+            <rect
+              x="0"
+              y={PAD_TOP}
+              width={VIEW_W}
+              height={BASELINE_Y - PAD_TOP}
+              fill={`url(#${minorGridId})`}
+            />
+          )}
           <path
             d={`M 0 ${PAD_TOP} H ${VIEW_W} M 0 ${(PAD_TOP + BASELINE_Y) / 2} H ${VIEW_W}`}
             fill="none"
             stroke={LINE_COLOR}
             strokeWidth="0.65"
             strokeOpacity="0.52"
-            strokeDasharray="4 4"
+            strokeDasharray={isV10Clean ? undefined : "4 4"}
             vectorEffect="non-scaling-stroke"
           />
           <path
-            d={`M 0 ${PAD_TOP + (BASELINE_Y - PAD_TOP) / 4} H ${VIEW_W} M 0 ${PAD_TOP + ((BASELINE_Y - PAD_TOP) * 3) / 4} H ${VIEW_W} M 120 ${PAD_TOP} V ${BASELINE_Y} M 240 ${PAD_TOP} V ${BASELINE_Y} M 360 ${PAD_TOP} V ${BASELINE_Y} M 480 ${PAD_TOP} V ${BASELINE_Y}`}
+            d={
+              isV10Clean
+                ? `M 0 ${PAD_TOP + (BASELINE_Y - PAD_TOP) / 4} H ${VIEW_W} M 0 ${PAD_TOP + ((BASELINE_Y - PAD_TOP) * 3) / 4} H ${VIEW_W}`
+                : `M 0 ${PAD_TOP + (BASELINE_Y - PAD_TOP) / 4} H ${VIEW_W} M 0 ${PAD_TOP + ((BASELINE_Y - PAD_TOP) * 3) / 4} H ${VIEW_W} M 120 ${PAD_TOP} V ${BASELINE_Y} M 240 ${PAD_TOP} V ${BASELINE_Y} M 360 ${PAD_TOP} V ${BASELINE_Y} M 480 ${PAD_TOP} V ${BASELINE_Y}`
+            }
             fill="none"
             stroke={LINE_COLOR}
             strokeWidth="0.55"
@@ -278,8 +303,8 @@ export const SpeedChart: React.FC<SpeedChartProps> = ({
             vectorEffect="non-scaling-stroke"
           />
 
-          <path d={downArea} fill={`url(#${downHatchId})`} />
-          <path d={upArea} fill={`url(#${upHatchId})`} />
+          <path d={downArea} fill={isV10Clean ? `url(#${downFillId})` : `url(#${downHatchId})`} />
+          <path d={upArea} fill={isV10Clean ? `url(#${upFillId})` : `url(#${upHatchId})`} />
           <path
             d={upLine}
             fill="none"

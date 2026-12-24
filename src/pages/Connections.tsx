@@ -24,6 +24,7 @@ import {
   SkinDivider,
   SkinEmptyIllustration,
   SkinOrnament,
+  useDraftingKicker,
   useIsMoonlitSketch,
 } from "../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
@@ -48,6 +49,7 @@ export const Connections: React.FC = () => {
   const isPageVisible = usePageVisibility();
   const isStandaloneXray = isConnected && coreStatus !== null && !coreStatus.supports_clash_api;
   const isMoonlit = useIsMoonlitSketch();
+  const pageKicker = useDraftingKicker("FIG. 05 / LINE SURVEY", "PLATE — 05 · CONNECTIONS");
 
   const [connections, setConnections] = useState<ConnectionItem[]>([]);
   const [downloadTotal, setDownloadTotal] = useState<number>(0);
@@ -206,7 +208,7 @@ export const Connections: React.FC = () => {
           className="absolute right-1 top-0 h-10 w-12 opacity-[0.24]"
         />
         <div className="min-w-0 relative z-10">
-          <p className="sketch-section-kicker mb-1.5">FIG. 05 / LINE SURVEY</p>
+          <p className="sketch-section-kicker mb-1.5">{pageKicker}</p>
           <h2 className="text-2xl">{t("connections.title")}</h2>
           <p className="text-xs text-muted-foreground font-mono mt-1">
             {t("connections.subtitle")}
@@ -405,7 +407,7 @@ export const Connections: React.FC = () => {
               aria-label={t("connections.title")}
               className="overflow-x-auto overflow-y-auto max-h-[calc(100vh-260px)] rounded-[inherit]"
             >
-              <table className="w-full text-left text-xs">
+              <table className="np-ledger w-full text-left text-xs">
                 <thead className="sticky top-0 z-10 bg-secondary border-b border-border text-muted-foreground uppercase text-[10px] tracking-wider">
                   <tr>
                     <th className="py-3 px-4">{t("connections.host")}</th>

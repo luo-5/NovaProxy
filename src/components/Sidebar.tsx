@@ -19,6 +19,7 @@ import { deferOverlayHistoryPop, pushOverlayBackHandler } from "../lib/mobileBac
 import { SkinDivider, SkinIcon, useIsMoonlitSketch } from "./SkinDecor";
 import { SkinPickerModal } from "./SkinPickerModal";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
+import { isTauriRuntime } from "../lib/runtime";
 
 export const Sidebar: React.FC = () => {
   const { t } = useTranslation();
@@ -160,6 +161,7 @@ export const Sidebar: React.FC = () => {
     const prev = theme;
     setTheme(next);
     void patchSettings({ theme: next }).catch(() => {
+      if (!isTauriRuntime()) return;
       setTheme(prev);
     });
   };

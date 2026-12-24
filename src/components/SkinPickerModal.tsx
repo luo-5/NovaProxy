@@ -14,6 +14,7 @@ import {
   useIsMoonlitSketch,
 } from "./SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
+import { isTauriRuntime } from "../lib/runtime";
 
 export interface SkinPickerModalProps {
   isOpen: boolean;
@@ -28,13 +29,15 @@ const renderUiThemePreview = (
   const cardRadius =
     shape === "architectural"
       ? "1px"
+      : shape === "clean"
+      ? "2px"
       : shape === "soft"
       ? "6px"
       : shape === "moonlit"
       ? "10px"
       : "8px";
   const chipRadius =
-    shape === "architectural"
+    shape === "architectural" || shape === "clean"
       ? "1px"
       : shape === "soft"
       ? "4px"
@@ -122,6 +125,7 @@ export const SkinPickerModal: React.FC<SkinPickerModalProps> = ({
     try {
       await patchSettings({ ui_theme: nextUiTheme });
     } catch (err) {
+      if (!isTauriRuntime()) return;
       setUiTheme(prevUiTheme);
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }

@@ -65,6 +65,7 @@ import {
   SkinEmptyIllustration,
   SkinIcon,
   SkinOrnament,
+  useDraftingKicker,
   useIsMoonlitSketch,
 } from "../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
@@ -694,6 +695,7 @@ export const Logs: React.FC = () => {
   const isRunning = lifecycleState === "running";
   const isZh = i18n.language.startsWith("zh");
   const isMoonlit = useIsMoonlitSketch();
+  const pageKicker = useDraftingKicker("FIG. 06 / FIELD NOTES", "PLATE — 06 · LOGS");
 
   const levelBadgeClass = (level: string) => {
     switch (level) {
@@ -1061,7 +1063,7 @@ export const Logs: React.FC = () => {
           className="absolute -right-1 -top-2 h-20 w-16 opacity-[0.22]"
         />
         <div className="min-w-0 relative z-10">
-          <p className="sketch-section-kicker mb-1.5">FIG. 06 / FIELD NOTES</p>
+          <p className="sketch-section-kicker mb-1.5">{pageKicker}</p>
           <div className="flex items-center gap-2">
             <h2 className="text-2xl">{t("logs.title")}</h2>
             {platformInfo?.is_debug_build && (
@@ -1491,7 +1493,7 @@ export const Logs: React.FC = () => {
               setAutoScroll(true);
             }
           }}
-          className="sketch-card p-3 md:p-5 font-mono tabular-nums text-xs h-[58dvh] md:h-96 overflow-y-auto space-y-2 md:space-y-1.5 select-text bg-[color:var(--paper)]"
+          className="sketch-card np-log-stream p-3 md:p-5 font-mono tabular-nums text-xs h-[58dvh] md:h-96 overflow-y-auto space-y-2 md:space-y-1.5 select-text bg-[color:var(--paper)]"
         >
           <div className="flex items-center justify-between text-primary font-sans font-medium pb-2 mb-2 border-b border-border/60 bg-[color:var(--paper-muted)] px-2 -mx-1">
             <div className="flex items-center gap-2">
@@ -1577,7 +1579,7 @@ export const Logs: React.FC = () => {
           )}
         </div>
       ) : (
-        <div className="sketch-card p-3 md:p-5 font-mono tabular-nums text-xs h-[58dvh] md:h-96 overflow-y-auto select-text bg-[color:var(--paper)]">
+        <div className="sketch-card np-log-stream p-3 md:p-5 font-mono tabular-nums text-xs h-[58dvh] md:h-96 overflow-y-auto select-text bg-[color:var(--paper)]">
           <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] break-words text-foreground/90 leading-relaxed">
             {diskFileContent || t("logs.emptyFile")}
           </pre>

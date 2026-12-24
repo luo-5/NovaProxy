@@ -1,0 +1,560 @@
+/* Theme Skin: v10 Clean
+ * Flat, spotless Swiss-grid / Muji / Braun architectural drafting UI.
+ * Tokens follow the v10 Clean handoff package. Existing skins stay untouched.
+ */
+
+:root[data-ui-theme="v10-clean"] {
+  color-scheme: light;
+
+  --canvas: #EFEBE2;
+  --paper: #FAF8F3;
+  --paper-elev: #FFFFFF;
+  --paper-muted: #F3F0E9;
+  --track-bg: #EDE9DF;
+  --sidebar: #F5F2EB;
+
+  --line: #DDD8CE;
+  --line-strong: #C9C2B6;
+  --line-soft: rgba(117, 112, 104, 0.16);
+  --key-line: #C9C2B6;
+  --control-line: #C9C2B6;
+
+  --ink-6b: #1E1D1A;
+  --ink-4b: #2D2B27;
+  --ink-2b: #45423C;
+  --ink-hb: #67625A;
+  --ink-2h: #BDB7AA;
+
+  --down: #1D5A88;
+  --up: #1C7C54;
+  --amber: #B56812;
+  --red: #B83830;
+  --accent-blue: #1D5A88;
+  --accent-blue-wash: rgba(29, 90, 136, 0.08);
+  --status: #1C7C54;
+  --status-edge: rgba(28, 124, 84, 0.72);
+  --latency-good: #1C7C54;
+  --latency-mid: #B56812;
+  --latency-bad: #B83830;
+  --hatch-opacity: 0;
+  --active-wash: rgba(117, 112, 104, 0.06);
+  --graphite-shadow: rgba(30, 29, 26, 0.04);
+  --ambient-sm: 0 1px 2px rgba(30, 29, 26, 0.04);
+  --ambient-md: 0 1px 3px rgba(30, 29, 26, 0.05);
+
+  --background: 42 29% 91%;
+  --foreground: 40 7% 11%;
+  --card: 43 41% 97%;
+  --card-foreground: 40 7% 11%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 40 7% 11%;
+  --primary: 206 65% 32%;
+  --primary-foreground: 43 41% 97%;
+  --secondary: 42 24% 93%;
+  --secondary-foreground: 40 7% 25%;
+  --muted: 42 24% 93%;
+  --muted-foreground: 38 6% 38%;
+  --accent: 206 65% 32%;
+  --accent-foreground: 43 41% 97%;
+  --destructive: 4 59% 45%;
+  --destructive-foreground: 43 41% 97%;
+  --border: 40 16% 84%;
+  --input: 38 14% 75%;
+  --ring: 206 65% 32%;
+
+  --ink: #2D2B27;
+  --ink-hsl: 40 7% 11%;
+  --ink-rgb: 45 43 39;
+  --paper-hsl: 43 41% 97%;
+  --sketch-blue: #1D5A88;
+  --sketch-blue-hsl: 206 65% 32%;
+  --sketch-green: #1C7C54;
+  --sketch-green-hsl: 155 63% 30%;
+  --sketch-amber: #B56812;
+  --sketch-amber-hsl: 32 82% 39%;
+  --sketch-red: #B83830;
+  --sketch-red-hsl: 4 59% 45%;
+  --sketch-blue-soft: rgba(29, 90, 136, 0.08);
+  --sketch-green-soft: rgba(28, 124, 84, 0.08);
+  --sketch-amber-soft: rgba(181, 104, 18, 0.075);
+  --sketch-red-soft: rgba(184, 56, 48, 0.07);
+  --sketch-blue-ink: #1D5A88;
+  --sketch-green-ink: #186E4A;
+  --sketch-amber-ink: #9A5810;
+  --sketch-red-ink: #A63029;
+  --sketch-grid: #67625A;
+  --sketch-charcoal: #2D2B27;
+  --sketch-backdrop: rgba(30, 29, 26, 0.42);
+  --sketch-hatch-line: transparent;
+  --sketch-hatch-line-soft: transparent;
+  --sketch-organic-radius: 2px;
+  --sketch-control-radius: 2px;
+  --paper-texture: none;
+  --paper-texture-size: 0 0;
+  --radius: 2px;
+  --radius-arch: 2px;
+  --radius-pill: 9999px;
+  --serif: Georgia, "Songti SC", "Noto Serif SC", "STSong", serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+
+:root.dark[data-ui-theme="v10-clean"] {
+  color-scheme: dark;
+
+  --canvas: #151514;
+  --paper: #1C1B19;
+  --paper-elev: #252320;
+  --paper-muted: #22201D;
+  --track-bg: #23211E;
+  --sidebar: #191816;
+
+  --line: #2C2A27;
+  --line-strong: #3E3B36;
+  --line-soft: rgba(232, 227, 217, 0.12);
+  --key-line: #3E3B36;
+  --control-line: #3E3B36;
+
+  --ink-6b: #E8E3D9;
+  --ink-4b: #DDD7CC;
+  --ink-2b: #C8C1B5;
+  --ink-hb: #9B9589;
+  --ink-2h: #4F4B44;
+
+  --down: #6FB2E6;
+  --up: #5CC896;
+  --amber: #E5A952;
+  --red: #E47D75;
+  --accent-blue: #6FB2E6;
+  --accent-blue-wash: rgba(111, 178, 230, 0.12);
+  --status: #5CC896;
+  --status-edge: rgba(92, 200, 150, 0.76);
+  --latency-good: #5CC896;
+  --latency-mid: #E5A952;
+  --latency-bad: #E47D75;
+  --active-wash: rgba(232, 227, 217, 0.06);
+  --graphite-shadow: rgba(0, 0, 0, 0.25);
+  --ambient-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --ambient-md: 0 1px 3px rgba(0, 0, 0, 0.32);
+
+  --background: 60 2% 8%;
+  --foreground: 39 20% 88%;
+  --card: 40 6% 10%;
+  --card-foreground: 39 20% 88%;
+  --popover: 36 8% 14%;
+  --popover-foreground: 39 20% 88%;
+  --primary: 206 70% 67%;
+  --primary-foreground: 60 2% 8%;
+  --secondary: 36 8% 12%;
+  --secondary-foreground: 38 15% 75%;
+  --muted: 36 8% 12%;
+  --muted-foreground: 40 8% 57%;
+  --accent: 206 70% 67%;
+  --accent-foreground: 60 2% 8%;
+  --destructive: 4 67% 68%;
+  --destructive-foreground: 60 2% 8%;
+  --border: 40 6% 16%;
+  --input: 36 6% 23%;
+  --ring: 206 70% 67%;
+
+  --ink: #DDD7CC;
+  --ink-hsl: 39 20% 88%;
+  --ink-rgb: 221 215 204;
+  --paper-hsl: 40 6% 10%;
+  --sketch-blue: #6FB2E6;
+  --sketch-blue-hsl: 206 70% 67%;
+  --sketch-green: #5CC896;
+  --sketch-green-hsl: 152 50% 57%;
+  --sketch-amber: #E5A952;
+  --sketch-amber-hsl: 36 74% 61%;
+  --sketch-red: #E47D75;
+  --sketch-red-hsl: 4 67% 68%;
+  --sketch-blue-soft: rgba(111, 178, 230, 0.12);
+  --sketch-green-soft: rgba(92, 200, 150, 0.12);
+  --sketch-amber-soft: rgba(229, 169, 82, 0.11);
+  --sketch-red-soft: rgba(228, 125, 117, 0.11);
+  --sketch-blue-ink: #6FB2E6;
+  --sketch-green-ink: #5CC896;
+  --sketch-amber-ink: #E5A952;
+  --sketch-red-ink: #E47D75;
+  --sketch-grid: #9B9589;
+  --sketch-charcoal: #DDD7CC;
+  --sketch-backdrop: rgba(0, 0, 0, 0.68);
+  --paper-texture: none;
+}
+
+/* Spotless canvas — zero grain, tape, or hatched overlays */
+:root[data-ui-theme="v10-clean"] body,
+:root[data-ui-theme="v10-clean"] .sketch-paper {
+  background-color: var(--canvas);
+  background-image: none;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-hatch,
+:root[data-ui-theme="v10-clean"] .sketch-hatch-soft {
+  background-image: none;
+  background-color: var(--paper-muted);
+}
+
+:root[data-ui-theme="v10-clean"] aside.bg-\[color\:var\(--sidebar\)\],
+:root[data-ui-theme="v10-clean"] header.bg-\[color\:var\(--sidebar\)\] {
+  border-color: var(--line);
+}
+
+/* Hairline cards, 2px architectural corners, quiet ambient elevation */
+:root[data-ui-theme="v10-clean"] .draft-card,
+:root[data-ui-theme="v10-clean"] .sketch-card,
+:root[data-ui-theme="v10-clean"] .sketch-card-flat,
+:root[data-ui-theme="v10-clean"] .sketch-modal-panel,
+:root[data-ui-theme="v10-clean"] .sketch-node-card,
+:root[data-ui-theme="v10-clean"] .editorial-dock,
+:root[data-ui-theme="v10-clean"] .editorial-fusion-card {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  box-shadow: var(--ambient-sm);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+:root[data-ui-theme="v10-clean"] .draft-card::before,
+:root[data-ui-theme="v10-clean"] .draft-card::after,
+:root[data-ui-theme="v10-clean"] .sketch-card::before,
+:root[data-ui-theme="v10-clean"] .sketch-card::after,
+:root[data-ui-theme="v10-clean"] .editorial-dock::before,
+:root[data-ui-theme="v10-clean"] .editorial-dock::after {
+  display: none;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-card-flat {
+  box-shadow: none;
+}
+
+/* Registration ticks only on the hero PLATE — 04 card, whisper-quiet */
+:root[data-ui-theme="v10-clean"] .draft-registration {
+  display: none;
+}
+
+:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration {
+  display: block;
+  opacity: 0.35;
+}
+
+:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration i {
+  width: 6px;
+  height: 6px;
+  background:
+    linear-gradient(currentColor, currentColor) 0 0 / 6px 1px no-repeat,
+    linear-gradient(currentColor, currentColor) 0 0 / 1px 6px no-repeat;
+  opacity: 1;
+}
+
+:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration .tl { top: -1px; left: -1px; }
+:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration .tr { top: -1px; right: -1px; }
+:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration .br { right: -1px; bottom: -1px; }
+:root[data-ui-theme="v10-clean"] .hero-stage .draft-registration .bl { bottom: -1px; left: -1px; }
+
+/* Sidebar nav: numbered items, hairline frame, 2px left edge */
+:root[data-ui-theme="v10-clean"] .sketch-nav-item {
+  border: 1px solid transparent;
+  border-radius: 2px;
+  color: var(--ink-hb);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-nav-item::before {
+  display: none;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-nav-item:hover {
+  background: var(--paper-muted);
+  color: var(--ink-4b);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-nav-active,
+:root[data-ui-theme="v10-clean"] .sketch-nav-item[aria-current="page"] {
+  color: var(--ink-6b);
+  font-weight: 500;
+  background: var(--paper-elev);
+  border-color: var(--line);
+  box-shadow: var(--ambient-sm);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-nav-active::before,
+:root[data-ui-theme="v10-clean"] .sketch-nav-item[aria-current="page"]::before {
+  display: block;
+  left: -1px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  background: var(--ink-6b);
+}
+
+/* Flat tactile buttons */
+:root[data-ui-theme="v10-clean"] .sketch-btn,
+:root[data-ui-theme="v10-clean"] .sketch-hero-btn,
+:root[data-ui-theme="v10-clean"] .sketch-input,
+:root[data-ui-theme="v10-clean"] .sketch-banner-warn,
+:root[data-ui-theme="v10-clean"] .sketch-banner-danger,
+:root[data-ui-theme="v10-clean"] .sketch-banner-info {
+  border-radius: 2px;
+  border-color: var(--line-strong);
+  box-shadow: var(--ambient-sm);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-btn {
+  background: var(--paper-elev);
+  color: var(--ink-4b);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-btn:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--paper-muted);
+  border-color: var(--ink-hb);
+  box-shadow: var(--ambient-sm);
+  transform: none;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-btn:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: translateY(0.5px);
+  box-shadow: none;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-btn-primary {
+  color: var(--paper-elev);
+  background: var(--ink-6b);
+  border-color: var(--ink-6b);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-input:focus {
+  border-color: var(--down);
+  box-shadow: 0 0 0 3px var(--accent-blue-wash);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-badge,
+:root[data-ui-theme="v10-clean"] .sketch-pill {
+  border-radius: 2px;
+  border-color: var(--line);
+}
+
+/* 3-way segmented switches */
+:root[data-ui-theme="v10-clean"] .sketch-mode-switch,
+:root[data-ui-theme="v10-clean"] .sketch-segment {
+  background: var(--track-bg);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  padding: 2px;
+  gap: 2px;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-mode-btn,
+:root[data-ui-theme="v10-clean"] .sketch-segment-item {
+  border: 1px solid transparent;
+  border-radius: 2px;
+  color: var(--ink-hb);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-mode-btn + .sketch-mode-btn,
+:root[data-ui-theme="v10-clean"] .sketch-segment-item + .sketch-segment-item {
+  border-left-color: transparent;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-mode-btn-active,
+:root[data-ui-theme="v10-clean"] .sketch-mode-btn[aria-pressed="true"],
+:root[data-ui-theme="v10-clean"] .sketch-segment-active,
+:root[data-ui-theme="v10-clean"] .sketch-segment-item[aria-pressed="true"] {
+  color: var(--ink-6b);
+  background: var(--paper-elev);
+  border-color: var(--line);
+  box-shadow: var(--ambient-sm);
+  font-weight: 600;
+}
+
+/* Download / Upload telemetry cards */
+:root[data-ui-theme="v10-clean"] .sketch-metric-cell {
+  min-height: 84px;
+  border: 1px solid var(--line);
+  border-top: 2px solid var(--down);
+  border-radius: 2px;
+  background: var(--paper-muted);
+  box-shadow: none;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-metric-cell[data-direction="up"],
+:root[data-ui-theme="v10-clean"] .sketch-metric-cell[data-metric="up"] {
+  border-top-color: var(--up);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-metric-cell::before,
+:root[data-ui-theme="v10-clean"] .sketch-metric-cell::after {
+  display: none;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-metric-value,
+:root[data-ui-theme="v10-clean"] .sketch-metric-cell > strong {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Node cards */
+:root[data-ui-theme="v10-clean"] .sketch-node-card {
+  box-shadow: var(--ambient-sm);
+  padding: 14px 16px;
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-node-card:hover {
+  border-color: var(--line-strong);
+  background: var(--paper-elev);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-node-card[role="button"]:hover {
+  transform: none;
+  box-shadow: var(--ambient-sm);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-node-card-selected,
+:root[data-ui-theme="v10-clean"] .sketch-node-card[aria-pressed="true"],
+:root[data-ui-theme="v10-clean"] .sketch-node-card-selected:hover,
+:root[data-ui-theme="v10-clean"] .sketch-node-card[aria-pressed="true"]:hover {
+  border-color: var(--up);
+  border-left-width: 1px;
+  background: var(--paper-elev);
+  box-shadow: 0 0 0 1px var(--up), var(--ambient-sm);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-node-card-selected::before,
+:root[data-ui-theme="v10-clean"] .sketch-node-card[aria-pressed="true"]::before,
+:root[data-ui-theme="v10-clean"] .sketch-node-card-selected::after,
+:root[data-ui-theme="v10-clean"] .sketch-node-card[aria-pressed="true"]::after {
+  display: none;
+}
+
+/* Emerald pill toggles */
+:root[data-ui-theme="v10-clean"] .sketch-toggle {
+  width: 34px;
+  height: 18px;
+  border-radius: 9999px;
+  border-color: var(--line-strong);
+  background: var(--track-bg);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-toggle::after {
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--paper-elev);
+  box-shadow: var(--ambient-sm);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-toggle[aria-checked="true"],
+:root[data-ui-theme="v10-clean"] .sketch-toggle[data-state="checked"] {
+  background: var(--up);
+  border-color: var(--up);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-toggle[aria-checked="true"]::after,
+:root[data-ui-theme="v10-clean"] .sketch-toggle[data-state="checked"]::after {
+  transform: translateX(16px);
+  border-color: transparent;
+}
+
+/* Quota bars */
+:root[data-ui-theme="v10-clean"] .np-quota-track {
+  width: 100%;
+  height: 6px;
+  background: var(--track-bg);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+:root[data-ui-theme="v10-clean"] .np-quota-fill {
+  height: 100%;
+  background: var(--up);
+  transition: width 220ms ease;
+}
+
+:root[data-ui-theme="v10-clean"] .np-quota-fill--warn {
+  background: var(--amber);
+}
+
+:root[data-ui-theme="v10-clean"] .np-quota-fill--danger {
+  background: var(--red);
+}
+
+/* Hairline ledgers */
+:root[data-ui-theme="v10-clean"] .np-ledger {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+:root[data-ui-theme="v10-clean"] .np-ledger th {
+  padding: 8px 12px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-hb);
+  text-align: left;
+  border-bottom: 1px solid var(--line-strong);
+  background: var(--paper);
+}
+
+:root[data-ui-theme="v10-clean"] .np-ledger td {
+  padding: 10px 12px;
+  font-size: 12.5px;
+  color: var(--ink-2b);
+  border-bottom: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-ui-theme="v10-clean"] .np-ledger tbody tr:hover td,
+:root[data-ui-theme="v10-clean"] table tbody tr:hover {
+  background: var(--paper-muted);
+  box-shadow: none;
+}
+
+:root[data-ui-theme="v10-clean"] .np-log-stream {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+}
+
+:root[data-ui-theme="v10-clean"] .hero-stage {
+  overflow: visible;
+}
+
+:root[data-ui-theme="v10-clean"] .settings-page-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+:root[data-ui-theme="v10-clean"] .settings-page-grid > * {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+:root[data-ui-theme="v10-clean"] dialog.nova-modal-dialog > div,
+:root[data-ui-theme="v10-clean"] .nova-drawer-sheet {
+  border-color: var(--line);
+  border-radius: 2px;
+  box-shadow: var(--ambient-md);
+}
+
+:root[data-ui-theme="v10-clean"] .editorial-power-ring {
+  border-style: solid;
+  border-color: var(--line-strong);
+}
+
+:root[data-ui-theme="v10-clean"] .sketch-section-kicker {
+  letter-spacing: 0.1em;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 767px) {
+  :root[data-ui-theme="v10-clean"] .settings-page-grid {
+    grid-template-columns: 1fr;
+  }
+}
