@@ -320,9 +320,13 @@ impl DeepLinkTicketStore {
         ticket_id
     }
 
-    /// Atomically removes and returns the ticket if it exists and has not expired.
-    /// Prunes expired entries on lookup.
-    pub(crate) fn consume(&self, ticket_id: &str) -> Result<DeepLinkTicketPayload, String> {
+    /// Reads a ticket without consuming it. Missing HTTP acknowledgement and later
+    /// validation failures must leave the ticket available for retry.
+    pub(crate) fn peek_with_http_confirmation(
+        &self,
+        ticket_id: &str,
+        allow_insecure_http: bool,
+    ) -> Result<DeepLinkTicketPayload, String> {
         let trimmed = ticket_id.trim();
         if trimmed.is_empty() {
             return Err("Deep-link confirmation ticket is missing".to_string());
@@ -330,16 +334,40 @@ impl DeepLinkTicketStore {
         let now = Instant::now();
         let mut map = self.inner.lock();
         map.retain(|_, ticket| ticket.expires_at > now);
-        let Some(ticket) = map.remove(trimmed) else {
+        let Some(ticket) = map.get(trimmed) else {
             return Err(
                 "Deep-link confirmation ticket is invalid, expired, or already used".to_string(),
             );
         };
+        if ticket.allow_http && !allow_insecure_http {
+            return Err(
+                "Plaintext HTTP deep-link subscriptions require explicit insecure HTTP confirmation"
+                    .to_string(),
+            );
+        }
         Ok(DeepLinkTicketPayload {
-            url: ticket.url,
-            name: ticket.name,
+            url: ticket.url.clone(),
+            name: ticket.name.clone(),
             allow_http: ticket.allow_http,
         })
+    }
+
+    /// Consumes a ticket only after HTTP confirmation is satisfied. Missing HTTP
+    /// acknowledgement leaves the ticket in the store so the user can confirm again.
+    pub(crate) fn consume_with_http_confirmation(
+        &self,
+        ticket_id: &str,
+        allow_insecure_http: bool,
+    ) -> Result<DeepLinkTicketPayload, String> {
+        let payload = self.peek_with_http_confirmation(ticket_id, allow_insecure_http)?;
+        let trimmed = ticket_id.trim();
+        let mut map = self.inner.lock();
+        if map.remove(trimmed).is_none() {
+            return Err(
+                "Deep-link confirmation ticket is invalid, expired, or already used".to_string(),
+            );
+        }
+        Ok(payload)
     }
 
     /// Drops a pending ticket when the user cancels confirmation or when deduplicating.
@@ -449,28 +477,38 @@ pub fn save_confirmed_deep_link_subscription(
 }
 
 /// Atomically consumes a one-time preview ticket before validating and persisting the subscription (WP-05).
-pub(crate) fn confirm_deep_link_ticket(
+pub(crate) fn confirm_deep_link_ticket_with_http(
     db: &Database,
     tickets: &DeepLinkTicketStore,
     ticket_id: &str,
+    allow_insecure_http: bool,
 ) -> Result<Subscription, String> {
-    let ticket = tickets.consume(ticket_id)?;
-    save_confirmed_deep_link_subscription(
+    let ticket = tickets.peek_with_http_confirmation(ticket_id, allow_insecure_http)?;
+    let saved = save_confirmed_deep_link_subscription(
         db,
         &ticket.url,
         ticket.name.as_deref(),
-        ticket.allow_http,
-    )
+        ticket.allow_http && allow_insecure_http,
+    )?;
+    tickets.consume_with_http_confirmation(ticket_id, allow_insecure_http)?;
+    Ok(saved)
 }
 
 #[tauri::command]
 pub async fn confirm_deep_link_subscription(
     state: State<'_, AppState>,
     ticket_id: String,
+    allow_insecure_http: Option<bool>,
 ) -> Result<Subscription, String> {
     let state = state.inner().clone();
+    let allow_insecure_http = allow_insecure_http.unwrap_or(false);
     run_blocking(move || {
-        let sub = confirm_deep_link_ticket(&state.db, &state.deep_link_tickets, &ticket_id)?;
+        let sub = confirm_deep_link_ticket_with_http(
+            &state.db,
+            &state.deep_link_tickets,
+            &ticket_id,
+            allow_insecure_http,
+        )?;
         state.core_manager.mark_config_dirty();
         Ok(sub)
     })

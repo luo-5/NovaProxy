@@ -252,6 +252,28 @@ pub async fn get_effective_runtime_config(state: State<'_, AppState>) -> Result<
         )
         .map_err(|e| e.to_string())?;
     let raw = planned.config_json.unwrap_or_default();
+    let core = planned.core_type.unwrap_or(CoreType::SingBox);
+    let work_dir = state.core_manager.work_dir().to_path_buf();
+    let status = state.core_manager.status();
+    let runtime_ext = if core == CoreType::Mihomo {
+        "yaml"
+    } else {
+        "json"
+    };
+    let runtime_path = work_dir.join(format!("runtime_{}.{}", core.as_str(), runtime_ext));
+    let preview = if matches!(
+        status.lifecycle,
+        CoreLifecycleState::Running | CoreLifecycleState::Starting
+    ) && runtime_path.is_file()
+    {
+        std::fs::read_to_string(&runtime_path).unwrap_or(raw)
+    } else {
+        // Preview must not download rulesets or write cache entries.
+        let cache_dir = work_dir.join("rulesets");
+        crate::core::rulesets::rewrite_core_rulesets_from_cache(core, &raw, &cache_dir, &work_dir)
+            .await
+            .unwrap_or(raw)
+    };
     // Same structured (JSON / YAML) redaction as the diagnostic bundle export.
-    Ok(sanitize_config_text(&raw))
+    Ok(sanitize_config_text(&preview))
 }

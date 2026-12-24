@@ -541,10 +541,12 @@ export async function takePendingDeepLinks(): Promise<PendingDeepLink[]> {
 }
 
 export async function confirmDeepLinkSubscription(
-  ticketId: string
+  ticketId: string,
+  allowInsecureHttp = false
 ): Promise<Subscription> {
   return await trackedInvoke<Subscription>("confirm_deep_link_subscription", {
     ticketId,
+    allowInsecureHttp,
   });
 }
 

@@ -502,6 +502,17 @@ jobs:
             grep -Fq "name='com.novaproxy.app'" <<< "$badging"
             grep -Fq "versionName='${ver}'" <<< "$badging"
             grep -Fq "REQUEST_INSTALL_PACKAGES" <<< "$badging"
+            local manifest_tree
+            manifest_tree=$("$AAPT2" dump xmltree "artifacts/${out_name}" --file AndroidManifest.xml)
+            if ! grep -Eq 'allowBackup.*=(false|\(type 0x12\)0x0)\b' <<< "$manifest_tree"; then
+              echo "::error::${out_name} AndroidManifest.xml must set android:allowBackup=false"
+              printf '%s\n' "$manifest_tree" | grep -i allowBackup || true
+              exit 1
+            fi
+            if grep -Eq 'allowBackup.*=(true|\(type 0x12\)0xffffffff)\b' <<< "$manifest_tree"; then
+              echo "::error::${out_name} AndroidManifest.xml must not set android:allowBackup=true"
+              exit 1
+            fi
 
             local vc
             vc=$(echo "$badging" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n1)

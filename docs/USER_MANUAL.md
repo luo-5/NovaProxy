@@ -47,7 +47,7 @@ NovaProxy 提供多种导入方式：
    - 自动识别 Base64、Clash YAML、sing-box JSON（`outbounds/endpoints`）、Xray JSON、SIP008 与 WireGuard / AmneziaWG `.conf`。
 2. **网页一键唤醒导入（Deep Link 确认后入库）**：
    - 在服务商页面点击 `novaproxy://` 或 `clash://` 一键导入链接；
-   - 客户端**不会**在收到深链时直接写入数据库或发起拉取，而是弹出确认窗口（敏感查询参数会脱敏掩码显示）；仅在用户点击确认后才入库并刷新。若为 `http://` 链接，还必须在确认窗内显式勾选风险确认项。
+   - 客户端**不会**在收到深链时直接写入数据库或发起拉取，而是弹出确认窗口（敏感查询参数会脱敏掩码显示）；仅在用户点击确认后才入库并刷新。若为 `http://` 链接，确认窗必须勾选风险确认项，且后端确认接口也会要求该标志，未确认时拒绝入库。
 3. **剪贴板批量导入与本地配置导入**：
    - 支持一键导入剪贴板分享链接/订阅地址，或通过文件选择器/全局窗口拖拽导入本地 `.yaml` / `.yml` / `.json` / `.conf` / `.txt` 配置。
 4. **二维码导入**：
@@ -94,7 +94,7 @@ NovaProxy 提供多种导入方式：
 
 ## 5. 分流规则、DNS 与隐私说明
 - 支持「绕过大陆与局域网」「全局代理」「全局直连」三种路由模式，以及自定义域名/IP/GeoSite/GeoIP/端口/进程名规则拖拽排序。
-- 默认规则集与 Geo 数据已在 `rulesets.lock.json` 中锁定具体 commit、字节大小与 SHA-256 哈希。内核启动前会由客户端先行下载并校验通过（命中本地缓存亦会复验，篡改或损坏即删除），随后仅将已校验的本地文件路径交给 `sing-box` / `mihomo`（`mihomo` 不再注入未钉扎的远程 `geox-url`）。如填写自定义镜像 `ruleset_mirror_base`，下载内容同样必须通过 `rulesets.lock.json` 校验；任何大小或 SHA-256 不匹配（含过期镜像或未钉扎格式如 `.mrs`）都会 Fail-Closed 直接报错且不写入磁盘。
+- 默认规则集与 Geo 数据已在 `rulesets.lock.json` 中锁定具体 commit、字节大小与 SHA-256 哈希。内核启动前会由客户端先行下载并校验通过（命中本地缓存亦会复验，篡改或损坏即删除），随后仅将已校验的本地文件路径交给 `sing-box` / `mihomo`（`mihomo` 不再注入未钉扎的远程 `geox-url`）。如填写自定义镜像 `ruleset_mirror_base`，下载内容同样必须通过 `rulesets.lock.json` 校验；任何大小或 SHA-256 不匹配（含过期镜像或未钉扎格式如 `.mrs`）都会 Fail-Closed 直接报错且不写入磁盘。用户自定义 GeoSite / GeoIP 标签同样由客户端从 commit 钉扎 URL 下载，写入仅所有者可读写的本地缓存，并用 SHA-256 sidecar 复验；内核不再自行远程拉取这些规则集。规则集下载与订阅路径一样拒绝私网 / 回环 / 链路本地地址，并对解析结果做 DNS 钉扎。
 - SQLite 中的节点 JSON、订阅 URL 及敏感设置字段（`allow_lan_password`、`clash_api_secret`）采用 AES-256-GCM 加密存储，迁移完成后会自动清理明文预加密备份。生产（Release）构建中加密主密钥强制由系统凭据库托管并严格 **Fail-Closed**：Windows 使用 DPAPI，macOS 使用 Keychain（经 `security -i` stdin 传入，密钥不出现在命令行参数中），Linux 使用 Secret Service（当 `DBUS_SESSION_BUS_ADDRESS` 存在时经 `secret-tool` 调用）；系统凭据库不可用时将拒绝启动，不会静默回退或创建明文主密钥文件。仅在 **debug / test 构建** 且显式设置 `NOVAPROXY_ALLOW_INSECURE_FILE_KEY=1` 时才允许使用本地文件回退密钥。
 - 日志与「有效运行时配置」均经过结构化 JSON/YAML + 文本脱敏。
 

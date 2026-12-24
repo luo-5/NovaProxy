@@ -2,7 +2,10 @@ import type { PendingDeepLink } from "../types/bindings";
 
 export interface DeepLinkConfirmDeps {
   /** Persists the pending link by consuming its one-time server ticket (IPC). */
-  confirmSubscription: (ticketId: string) => Promise<{ id: string; name: string }>;
+  confirmSubscription: (
+    ticketId: string,
+    allowInsecureHttp: boolean
+  ) => Promise<{ id: string; name: string }>;
   /** Drops the one-time server ticket when the user cancels confirmation. */
   cancelSubscription?: (ticketId: string) => Promise<boolean> | void;
   /** Fire-and-forget refresh so nodes of the freshly imported subscription show up. */
@@ -38,7 +41,10 @@ export async function confirmPendingDeepLink(
   if (!canConfirmDeepLink(pending, insecureHttpAcknowledged)) {
     return { status: "blocked" };
   }
-  const subscription = await deps.confirmSubscription(pending.ticket_id);
+  const subscription = await deps.confirmSubscription(
+    pending.ticket_id,
+    pending.is_http && insecureHttpAcknowledged
+  );
   deps.refresh(subscription.id);
   return { status: "confirmed", subscription };
 }

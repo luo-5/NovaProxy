@@ -3,7 +3,7 @@
 ## 当前状态
 - **当前阶段**：P0 ~ P31 已完成（**`v0.1.26` 发布就绪**，含 `v0.1.25` 后续审计修复 WP-01 ~ WP-11，Windows 本机全量 Rust / 前端门禁全绿）
 - **当前执行模型**：Antigravity (`gemini-helium-xhigh`) + 香橙派 3B 协同
-- **下一动作**：推送 `master` 与 `v0.1.26` 标签触发全平台 GitHub CI 与 Release 打包；桌面端代码签名 Secrets 与真机验收项待项目所有者配置与签收
+- **下一动作**：`v0.1.26` 已发布；继续处理复审残留项（自定义规则集客户端校验、规则集下载 SSRF 防护、遗留主密钥清理等）。桌面 Authenticode / 公证仍待项目所有者提供证书后配置
 - **已发布版本**：`v0.1.26`（当前发布，前序 `v0.1.25` @ `6662b48`）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md) | 内核源码要约：[CORE_SOURCE_OFFER.md](./CORE_SOURCE_OFFER.md) | 发布检查清单：[RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md)
 
