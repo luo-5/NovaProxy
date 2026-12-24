@@ -244,7 +244,10 @@ fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -267,10 +270,10 @@ fn format_macos_security_add_command(key_hex: &str) -> Result<Vec<u8>, String> {
     if key_hex.len() != KEY_LEN * 2 || !key_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Refusing to pass non-hex master key to macOS security CLI".to_string());
     }
-    Ok(format!(
-        "add-generic-password -U -s {KEYRING_SERVICE} -a {KEYRING_ACCOUNT} -w {key_hex}\n"
+    Ok(
+        format!("add-generic-password -U -s {KEYRING_SERVICE} -a {KEYRING_ACCOUNT} -w {key_hex}\n")
+            .into_bytes(),
     )
-    .into_bytes())
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
@@ -439,8 +442,7 @@ fn load_or_create_keyring_key(
                                 err,
                                 legacy_path.display()
                             );
-                            if let Err(write_err) =
-                                write_fallback_key_file(&legacy_path, &key_hex)
+                            if let Err(write_err) = write_fallback_key_file(&legacy_path, &key_hex)
                             {
                                 zeroize_bytes(&mut key_hex);
                                 zeroize_bytes(&mut raw_key);
@@ -1011,8 +1013,16 @@ mod tests {
             .expect("legacy master.key must migrate into keyring");
         let ct = loaded.encrypt_secret("migrated-secret").unwrap();
         assert_eq!(expected.decrypt_secret(&ct).unwrap(), "migrated-secret");
-        assert_eq!(keyring.store_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(keyring.stored.lock().unwrap().as_deref(), Some(legacy_hex.as_bytes()));
+        assert_eq!(
+            keyring
+                .store_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            keyring.stored.lock().unwrap().as_deref(),
+            Some(legacy_hex.as_bytes())
+        );
         assert!(!master_key_path.exists());
 
         // Leftover matching master.key from an interrupted migration is deleted without re-storing
@@ -1021,7 +1031,12 @@ mod tests {
             .expect("keyring hit cleans matching leftover master.key");
         let ct2 = loaded_again.encrypt_secret("still-matches").unwrap();
         assert_eq!(expected.decrypt_secret(&ct2).unwrap(), "still-matches");
-        assert_eq!(keyring.store_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            keyring
+                .store_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
         assert!(!master_key_path.exists());
 
         // Mismatched leftover master.key is ignored with warning and not silently deleted

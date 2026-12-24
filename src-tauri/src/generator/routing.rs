@@ -763,7 +763,9 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
                 "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@{META_RULES_META_COMMIT}/geo/geosite/{file_name}.yaml"
             );
             let rel_path = format!("./ruleset/{tag}.yaml");
-            push_mihomo_provider(&mut out, tag, "domain", "yaml", &url, &rel_path, false, None)?;
+            push_mihomo_provider(
+                &mut out, tag, "domain", "yaml", &url, &rel_path, false, None,
+            )?;
         }
         for tag in &extra_geoip_tags {
             let valid_tag = !tag.is_empty()
@@ -778,7 +780,9 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
                 "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@{META_RULES_META_COMMIT}/geo/geoip/{name}.yaml"
             );
             let rel_path = format!("./ruleset/{tag}.yaml");
-            push_mihomo_provider(&mut out, tag, "ipcidr", "yaml", &url, &rel_path, false, None)?;
+            push_mihomo_provider(
+                &mut out, tag, "ipcidr", "yaml", &url, &rel_path, false, None,
+            )?;
         }
     }
 

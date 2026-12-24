@@ -503,7 +503,10 @@ async fn ensure_staged_geox_file(
         let dest_check = dest_path.clone();
         let check_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
             let bytes = std::fs::read(&dest_check).map_err(|e| {
-                format!("Failed to read staged ruleset {}: {e}", dest_check.display())
+                format!(
+                    "Failed to read staged ruleset {}: {e}",
+                    dest_check.display()
+                )
             })?;
             verify_ruleset_bytes_for_entry(&key_owned, &entry_owned, &bytes)
         })
@@ -525,14 +528,9 @@ async fn ensure_staged_geox_file(
         }
     }
 
-    let cached_path = ensure_verified_ruleset_with_lock(
-        cache_dir,
-        key,
-        override_url,
-        lock,
-        allow_http_loopback,
-    )
-    .await?;
+    let cached_path =
+        ensure_verified_ruleset_with_lock(cache_dir, key, override_url, lock, allow_http_loopback)
+            .await?;
     let dest_stage = dest_path.clone();
     tokio::task::spawn_blocking(move || stage_verified_file(&cached_path, &dest_stage))
         .await
@@ -666,9 +664,8 @@ async fn verify_and_rewrite_mihomo_yaml(
     lock: &RulesetLock,
     allow_http_loopback: bool,
 ) -> Result<String, String> {
-    let mut doc: serde_yaml::Value = serde_yaml::from_str(config_content).map_err(|e| {
-        format!("Failed to parse Mihomo config YAML for ruleset verification: {e}")
-    })?;
+    let mut doc: serde_yaml::Value = serde_yaml::from_str(config_content)
+        .map_err(|e| format!("Failed to parse Mihomo config YAML for ruleset verification: {e}"))?;
     let Some(map) = doc.as_mapping_mut() else {
         return Err("Mihomo config YAML root must be a mapping".to_string());
     };
@@ -969,10 +966,11 @@ mod tests {
                         .next()
                         .and_then(|line| line.split_whitespace().nth(1))
                         .unwrap_or("/");
-                    let (status, body, location) = routes
-                        .get(path)
-                        .cloned()
-                        .unwrap_or(("404 Not Found", Vec::new(), None));
+                    let (status, body, location) =
+                        routes
+                            .get(path)
+                            .cloned()
+                            .unwrap_or(("404 Not Found", Vec::new(), None));
                     let extra = location
                         .map(|loc| format!("Location: {loc}\r\n"))
                         .unwrap_or_default();
@@ -1018,11 +1016,7 @@ mod tests {
         for hop in 0..=6u8 {
             routes.insert(
                 format!("/redir/{hop}"),
-                (
-                    "302 Found",
-                    Vec::new(),
-                    Some(format!("/redir/{}", hop + 1)),
-                ),
+                ("302 Found", Vec::new(), Some(format!("/redir/{}", hop + 1))),
             );
         }
 
@@ -1050,7 +1044,10 @@ mod tests {
         .await
         .expect_err("custom mirror mismatch must fail closed");
         assert!(err.contains("fail-closed"));
-        assert!(!err.contains("token=secret"), "query secret must be redacted");
+        assert!(
+            !err.contains("token=secret"),
+            "query secret must be redacted"
+        );
         assert!(!dir.join("sing-geosite-ads.srs").exists());
 
         // 2. Oversized response, redirect loop, and HTTPS downgrade all fail closed
@@ -1086,11 +1083,13 @@ mod tests {
         .is_err());
 
         // 3. Non-loopback plaintext HTTP is always rejected in production mode
-        assert!(
-            ensure_verified_ruleset(&dir, "sing-geosite-ads", Some("http://example.invalid/a.srs"))
-                .await
-                .is_err()
-        );
+        assert!(ensure_verified_ruleset(
+            &dir,
+            "sing-geosite-ads",
+            Some("http://example.invalid/a.srs")
+        )
+        .await
+        .is_err());
 
         // 4. Matching pinned payload downloads, verifies, saves, and resolves locally
         let path = ensure_verified_ruleset_with_lock(&dir, "sing-geosite-ads", None, &lock, true)
@@ -1124,9 +1123,18 @@ mod tests {
             "/category-ads-all.srs".to_string(),
             ("200 OK", ads_srs.clone(), None),
         );
-        routes.insert("/geosite-cn.srs".to_string(), ("200 OK", cn_srs.clone(), None));
-        routes.insert("/geoip-cn.srs".to_string(), ("200 OK", ip_srs.clone(), None));
-        routes.insert("/geoip.dat".to_string(), ("200 OK", geoip_dat.clone(), None));
+        routes.insert(
+            "/geosite-cn.srs".to_string(),
+            ("200 OK", cn_srs.clone(), None),
+        );
+        routes.insert(
+            "/geoip-cn.srs".to_string(),
+            ("200 OK", ip_srs.clone(), None),
+        );
+        routes.insert(
+            "/geoip.dat".to_string(),
+            ("200 OK", geoip_dat.clone(), None),
+        );
         routes.insert(
             "/geosite.dat".to_string(),
             ("200 OK", geosite_dat.clone(), None),
@@ -1135,9 +1143,18 @@ mod tests {
             "/country.mmdb".to_string(),
             ("200 OK", country_mmdb.clone(), None),
         );
-        routes.insert("/reject.txt".to_string(), ("200 OK", reject_txt.clone(), None));
-        routes.insert("/direct.txt".to_string(), ("200 OK", direct_txt.clone(), None));
-        routes.insert("/cncidr.txt".to_string(), ("200 OK", cncidr_txt.clone(), None));
+        routes.insert(
+            "/reject.txt".to_string(),
+            ("200 OK", reject_txt.clone(), None),
+        );
+        routes.insert(
+            "/direct.txt".to_string(),
+            ("200 OK", direct_txt.clone(), None),
+        );
+        routes.insert(
+            "/cncidr.txt".to_string(),
+            ("200 OK", cncidr_txt.clone(), None),
+        );
         routes.insert(
             "/mirror/geosite-cn.mrs".to_string(),
             ("200 OK", b"unpinned-mrs-bytes".to_vec(), None),
@@ -1156,7 +1173,10 @@ mod tests {
             ("clash-direct-txt", "/direct.txt", &direct_txt),
             ("clash-cncidr-txt", "/cncidr.txt", &cncidr_txt),
         ] {
-            rulesets.insert(key.to_string(), make_entry(format!("{base}{path}"), payload));
+            rulesets.insert(
+                key.to_string(),
+                make_entry(format!("{base}{path}"), payload),
+            );
         }
         let lock = RulesetLock {
             version: 1,
@@ -1337,7 +1357,10 @@ mod tests {
         .await
         .expect("rewrite mihomo config");
         let mh_val: serde_yaml::Value = serde_yaml::from_str(&mh_out).unwrap();
-        assert_eq!(mh_val["external-controller"].as_str(), Some("127.0.0.1:9090"));
+        assert_eq!(
+            mh_val["external-controller"].as_str(),
+            Some("127.0.0.1:9090")
+        );
         assert_eq!(mh_val["geo-auto-update"].as_bool(), Some(false));
         assert!(mh_val["geox-url"].is_null());
         for provider in ["ads-domain", "cn-domain", "cn-ip"] {
@@ -1346,9 +1369,14 @@ mod tests {
             assert_eq!(entry["format"].as_str(), Some("yaml"));
             assert!(entry["url"].is_null());
             assert!(entry["interval"].is_null());
-            assert!(entry["path"].as_str().is_some_and(|p| Path::new(p).is_file()));
+            assert!(entry["path"]
+                .as_str()
+                .is_some_and(|p| Path::new(p).is_file()));
         }
-        assert_eq!(std::fs::read(root_dir.join("geoip.dat")).unwrap(), geoip_dat);
+        assert_eq!(
+            std::fs::read(root_dir.join("geoip.dat")).unwrap(),
+            geoip_dat
+        );
         assert_eq!(
             std::fs::read(root_dir.join("geosite.dat")).unwrap(),
             geosite_dat

@@ -708,8 +708,14 @@ fn test_app_settings_secrets_encrypted_migrated_and_backup_safe() {
         .unwrap()
     };
     let resaved_json: serde_json::Value = serde_json::from_str(&raw_resaved).unwrap();
-    assert_eq!(resaved_json["allow_lan_password"].as_str(), Some(stored_lan.as_str()));
-    assert_eq!(resaved_json["clash_api_secret"].as_str(), Some(stored_api.as_str()));
+    assert_eq!(
+        resaved_json["allow_lan_password"].as_str(),
+        Some(stored_lan.as_str())
+    );
+    assert_eq!(
+        resaved_json["clash_api_secret"].as_str(),
+        Some(stored_api.as_str())
+    );
 
     // Empty password and None secret must remain empty/None
     let empty_settings = AppSettings {
@@ -798,8 +804,12 @@ fn test_app_settings_secrets_encrypted_migrated_and_backup_safe() {
     assert!(!raw_migrated.contains(lan_pw));
     assert!(!raw_migrated.contains(api_secret));
     let migrated_json: serde_json::Value = serde_json::from_str(&raw_migrated).unwrap();
-    assert!(is_encrypted(migrated_json["allow_lan_password"].as_str().unwrap()));
-    assert!(is_encrypted(migrated_json["clash_api_secret"].as_str().unwrap()));
+    assert!(is_encrypted(
+        migrated_json["allow_lan_password"].as_str().unwrap()
+    ));
+    assert!(is_encrypted(
+        migrated_json["clash_api_secret"].as_str().unwrap()
+    ));
 
     db.backup_database(&backup_path).unwrap();
     {
@@ -857,7 +867,10 @@ fn test_app_settings_secrets_encrypted_migrated_and_backup_safe() {
         )
         .unwrap();
     }
-    assert_eq!(truncated_corrupt_db.get_app_settings().unwrap().mixed_port, 7890);
+    assert_eq!(
+        truncated_corrupt_db.get_app_settings().unwrap().mixed_port,
+        7890
+    );
     let truncated_backup: String = {
         let conn = truncated_corrupt_db.conn.lock();
         conn.query_row(

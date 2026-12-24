@@ -2065,85 +2065,88 @@ impl CoreManager {
                     }
                     drop(holder);
 
-                    let mut guard = self.state.lock();
-                    if guard.active_instance_id != watched_instance_id {
-                        break;
-                    }
-
-                    let (should_retry, retry_req, backoff_ms, attempt, cleanup_on_abort) = if guard
-                        .stopping_intentionally
-                        || matches!(
-                            guard.status.lifecycle,
-                            CoreLifecycleState::Stopping | CoreLifecycleState::Stopped
-                        ) {
-                        let _ = guard
-                            .status
-                            .lifecycle
-                            .transition_to(CoreLifecycleState::Stopped);
-                        guard.status.pid = None;
-                        guard.status.upstream_pid = None;
-                        let snap = guard.status.clone();
-                        drop(guard);
-                        self.emit_status(&snap);
-                        (false, None, 0, 0, false)
-                    } else {
-                        let now = Utc::now().timestamp_millis();
-                        if let Some(last) = guard.last_crash_at {
-                            if now - last > 60_000 {
-                                guard.crash_count = 0;
-                            }
+                    let (should_retry, retry_req, backoff_ms, attempt, cleanup_on_abort) = {
+                        let mut guard = self.state.lock();
+                        if guard.active_instance_id != watched_instance_id {
+                            break;
                         }
-                        guard.crash_count += 1;
-                        guard.last_crash_at = Some(now);
 
-                        let count = guard.crash_count;
-                        let auto_heal = guard.auto_heal;
-                        let req = guard.last_start_request.clone();
-
-                        let reason = format!(
-                            "Core {} exited unexpectedly (exit code: {:?})",
-                            exited_core, code
-                        );
-                        self.telemetry.record_crash(exited_core, code, &reason);
-                        let _ = guard
-                            .status
-                            .lifecycle
-                            .transition_to(CoreLifecycleState::Crashed {
-                                exit_code: code,
-                                reason: reason.clone(),
-                            });
-                        guard.status.pid = None;
-                        guard.status.upstream_pid = None;
-                        let snap = guard.status.clone();
-                        drop(guard);
-                        self.emit_log(
-                            Some(exited_core),
-                            LogStream::System,
-                            LogLevel::Error,
-                            reason,
-                        );
-                        self.emit_status(&snap);
-
-                        if auto_heal && count <= 3 && req.is_some() {
-                            let backoff = match count {
-                                1 => 1000,
-                                2 => 2000,
-                                _ => 4000,
-                            };
-                            (true, req, backoff, count, false)
+                        if guard.stopping_intentionally
+                            || matches!(
+                                guard.status.lifecycle,
+                                CoreLifecycleState::Stopping | CoreLifecycleState::Stopped
+                            )
+                        {
+                            let _ = guard
+                                .status
+                                .lifecycle
+                                .transition_to(CoreLifecycleState::Stopped);
+                            guard.status.pid = None;
+                            guard.status.upstream_pid = None;
+                            let snap = guard.status.clone();
+                            drop(guard);
+                            self.emit_status(&snap);
+                            (false, None, 0, 0, false)
                         } else {
-                            if count > 3 {
-                                self.emit_log(
-                                    Some(core),
-                                    LogStream::System,
-                                    LogLevel::Error,
-                                    format!(
-                                        "[Supervisor] Core {} crashed {} times in 60s. Auto-recovery suspended.",
-                                        core, count
-                                    ),
-                                );
+                            let now = Utc::now().timestamp_millis();
+                            if let Some(last) = guard.last_crash_at {
+                                if now - last > 60_000 {
+                                    guard.crash_count = 0;
+                                }
                             }
-                            (false, None, 0, count, true)
+                            guard.crash_count += 1;
+                            guard.last_crash_at = Some(now);
+
+                            let count = guard.crash_count;
+                            let auto_heal = guard.auto_heal;
+                            let req = guard.last_start_request.clone();
+
+                            let reason = format!(
+                                "Core {} exited unexpectedly (exit code: {:?})",
+                                exited_core, code
+                            );
+                            self.telemetry.record_crash(exited_core, code, &reason);
+                            let _ =
+                                guard
+                                    .status
+                                    .lifecycle
+                                    .transition_to(CoreLifecycleState::Crashed {
+                                        exit_code: code,
+                                        reason: reason.clone(),
+                                    });
+                            guard.status.pid = None;
+                            guard.status.upstream_pid = None;
+                            let snap = guard.status.clone();
+                            drop(guard);
+                            self.emit_log(
+                                Some(exited_core),
+                                LogStream::System,
+                                LogLevel::Error,
+                                reason,
+                            );
+                            self.emit_status(&snap);
+
+                            if auto_heal && count <= 3 && req.is_some() {
+                                let backoff = match count {
+                                    1 => 1000,
+                                    2 => 2000,
+                                    _ => 4000,
+                                };
+                                (true, req, backoff, count, false)
+                            } else {
+                                if count > 3 {
+                                    self.emit_log(
+                                        Some(core),
+                                        LogStream::System,
+                                        LogLevel::Error,
+                                        format!(
+                                            "[Supervisor] Core {} crashed {} times in 60s. Auto-recovery suspended.",
+                                            core, count
+                                        ),
+                                    );
+                                }
+                                (false, None, 0, count, true)
+                            }
                         }
                     };
 
