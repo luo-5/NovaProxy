@@ -88,7 +88,7 @@ describe("UI theme registry", () => {
     expect(getUiThemeById("v10-clean").coverImage).toBeUndefined();
   });
 
-  it("defines v10 Clean metadata and cotton/charcoal swatches", () => {
+  it("defines v10 Clean metadata and ink-notebook swatches", () => {
     expect(getUiThemeById("v10-clean")).toEqual({
       id: "v10-clean",
       nameKey: "settings.uiThemes.v10Clean.name",
@@ -97,16 +97,16 @@ describe("UI theme registry", () => {
       previewShape: "clean",
       swatches: {
         light: {
-          canvas: "#EFEBE2",
-          paper: "#FAF8F3",
-          primary: "#1D5A88",
-          status: "#1C7C54",
+          canvas: "#E7D3AE",
+          paper: "#FBF3E0",
+          primary: "#C4453A",
+          status: "#2F6A45",
         },
         dark: {
-          canvas: "#151514",
-          paper: "#1C1B19",
-          primary: "#6FB2E6",
-          status: "#5CC896",
+          canvas: "#1A140F",
+          paper: "#241C15",
+          primary: "#E07A6C",
+          status: "#86C49A",
         },
       },
     });
