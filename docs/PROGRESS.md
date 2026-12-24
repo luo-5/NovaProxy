@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P30 全部完成（含 `WP-01 ~ WP-16` 全量安全加固、Minisign Fail-Closed 更新签名、规则集固定与 GPL 源码要约）
+- **当前阶段**：P0 ~ P30 已完成（**`v0.1.25` 已发布**，`6662b48`）；当前分支 `fix/v0125-followup` 正在完成 P31（`v0.1.25` 后续审计修复 WP-01 ~ WP-11）
 - **当前执行模型**：Antigravity (`gemini-helium-xhigh`) + 香橙派 3B 协同
-- **下一动作**：推送 `master` 通过全平台 CI 后，发布 `v0.1.25` 正式版
-- **版本产物**：`v0.1.25`
+- **下一动作**：在 Windows 协调端运行并验收 Rust 门禁（`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test -- --test-threads=4`），合并后通过全平台 GitHub CI；桌面端代码签名与真机验收项待项目所有者配置 Secrets 与实机签收
+- **已发布版本**：`v0.1.25`（已发布，base `6662b48`）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md) | 内核源码要约：[CORE_SOURCE_OFFER.md](./CORE_SOURCE_OFFER.md) | 发布检查清单：[RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md)
 
 ---
@@ -287,7 +287,21 @@
   - **详细日志模式升级（`monitor/logs/*`、`commands/logs.rs`、`ipc.ts`、`main.tsx`、`Logs.tsx`）**：详细模式下放宽限流至 `800/s`、`WARN`/`ERROR` 永不折叠去重、文本日志附带 `#<seq>` 与结构化环境快照横幅；诊断包新增脱敏 `bug_report_summary.md`；前端自动捕获未处理 JS 异常与失败/慢 IPC（`>1500ms`，防递归且严密脱敏）；日志页新增录制状态徽标、「仅看错误/告警」快捷筛选与一键复制排错摘要。
   - **安卓端 Root 透明代理模式（参考 `2dust/v2rayNG` PR #5812）**：零额外 APK 体积复用已内置 16 KB 对齐的 `libsingbox.so` 创建 `novatun0` 并经 `iptables`/`ip6tables` + 路由表 `2024` 接管全系统流量（DNS 53 防 `netd` 泄漏、IPv6 关闭时 `icmp6-adm-prohibited` 防直连泄漏、OOM 守护、`/proc/<pid>/cmdline` 防 PID 复用误杀、`hidepid=2` 下网卡状态回退防误断）；支持与标准 `VpnService` 互斥切换、Root 状态重测与一键清理路由残留。
 
-### 阶段 P30：`fix/v0125` 修复加固 Wave 1–4（WP-01 ~ WP-16）- 【已完成（待 Rust/CI 终验）】
+### 阶段 P30：`v0.1.25` 安全加固 Wave 1–4（旧编号 WP-01 ~ WP-16）- 【已完成，v0.1.25 已发布】
 - **Wave 1–3**：CI `pipefail`/here-string 与最小权限 + Node 24 Actions（WP-01）；深链确认后入库（WP-02）；局域网共享强制认证后端与生成器（WP-03）；运行时配置私有写入/Windows ACL/停核清理（WP-04）；SQLite 节点 JSON 与订阅 URL AES-256-GCM 加密（WP-05）；Minisign 0.12 方案 A Fail-Closed 更新验签与签名工作流（WP-06）；订阅默认仅 HTTPS 与 HTTP 显式确认（WP-08）；有效运行时配置与诊断包统一 JSON/YAML 结构化脱敏（WP-09）；Release `panic = "unwind"` 恢复 `catch_unwind` 与代理还原钩子（WP-10）；规则集版本 commit 与 SHA-256 钉扎（WP-12）。
 - **Wave 4**：补齐设置页桌面/移动局域网认证 UI、告警横幅与双向 i18n（WP-03 UI）；校正 NaiveProxy / Tailscale / Tor 能力表与文档口径并增加校验单测（WP-07）；补齐 `CoreStatusInfo.supports_clash_api` 及 Dashboard / Connections / Proxies 的独立 Xray 提示（WP-11）；清理未使用的 `lucide-react` 并同步手册、规划、许可证与 README（WP-13）；补齐 `deepLinkConfirm.test.ts` / `lanAuth.test.ts`、`windows-latest` ARM64 `cargo check` CI 任务与 `RELEASE_CHECKLIST.md`（WP-14）；新增 `CORE_SOURCE_OFFER.md` 并随 Release 产物发布及哈希签名（WP-15）；正式记录桌面 TUN 整应用提权架构限制（WP-16）。
 - **正式已知架构限制（WP-16）**：Windows 与 macOS 暂未内置独立最小权限 TUN Helper 服务，启用 TUN 模式会以管理员/root 权限重启完整主程序；如需普通用户运行，请使用系统代理模式。
+
+### 阶段 P31：`v0.1.25` 后续安全加固（分支 `fix/v0125-followup`，WP-01 ~ WP-11）- 【待 Rust/CI 终验与所有者签收】
+- `v0.1.25` 正式版（`6662b48`）已发布；以下为针对发布后复审意见的独立工作包状态（与 P30 历史编号相互独立）：
+  - [x] **WP-01**（`029e6c0`）：迁移完成后删除明文预加密备份 — 代码与单测已提交，**待 Windows `cargo` 门禁验证**。
+  - [x] **WP-02**（`3cd0052`）：加密设置表 `allow_lan_password` 与 `clash_api_secret` — 代码与单测已提交，**待 Windows `cargo` 门禁验证**。
+  - [x] **WP-03**（`54576d2`）：OS keyring Fail-Closed（仅 debug/test 且显式设置 `NOVAPROXY_ALLOW_INSECURE_FILE_KEY=1` 才允许文件回退）及 macOS `security -i` stdin 消除 `argv` 密钥 — 代码与单测已提交，**待 Windows `cargo` 门禁 + macOS Keychain / Linux Secret Service 真机验证**。
+  - [x] **WP-04**（`c19d1ce`）：启动与崩溃恢复中止时清理陈旧运行时配置 — 代码与单测已提交，**待 Windows `cargo` 门禁验证**。
+  - [x] **WP-05**（`9fbcd71`）：深链订阅确认绑定一次性服务端票据（TTL 与取消） — 代码与前后端单测已提交，**待 Windows `cargo` 门禁验证**。
+  - [x] **WP-06**（`22ac1bc`）：客户端下载并按 `rulesets.lock.json` 校验规则集 SHA-256 与字节大小后仅向 `sing-box`/`mihomo` 传入本地文件，自定义 `ruleset_mirror_base` 同样 Fail-Closed — 代码与单测已提交，**待 Windows `cargo` 门禁验证**。
+  - [x] **WP-07**（`ca8889e`）：发布工作流钉扎 `minisign-0.12-linux.tar.gz` 官方 SHA-256（解压与使用 `MINISIGN_SECRET_KEY` 前 Fail-Closed） — 已提交，**待下次 Tag 发布实跑验证**。
+  - [x] **WP-08**（`75406d4`）：Windows 签名时间戳切换 HTTPS（`https://timestamp.digicert.com`）并更新 `RELEASE_CHECKLIST.md` — 已提交；**桌面签名 Secrets 与 `REQUIRE_DESKTOP_SIGNING=true` 待所有者配置，真机验收项待签收**。
+  - [x] **WP-09**：对齐 `USER_MANUAL.md`、`PROGRESS.md`、`PLAN.md` 与当前实现（核查 `README.md` 无矛盾） — 本提交完成。
+  - [x] **WP-10**（`f07c6f0`）：对齐订阅 UA、私网订阅环境变量限定测试、TLS `insecure` 警告与 Android `android:allowBackup="false"` — 已提交，**待 Windows `cargo` 门禁与 APK 清单检查**。
+  - [ ] **WP-11**：核对 WP-01 ~ WP-06 单元测试、CI 新增非默认桌面架构 `cargo check`（`rust-macos-intel-check`: `x86_64-apple-darwin`）与香橙派前端全量门禁 — **即将提交并验证前端门禁，待 GitHub CI 与 Windows `cargo` 门禁完成**。

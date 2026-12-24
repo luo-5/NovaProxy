@@ -14,7 +14,7 @@
   - **Windows（`x64` / `ARM64`）**：**已知架构限制**——当前尚未内置独立的最小权限 `NovaProxyHelper` 提权服务，开启 TUN 需通过设置页或提示框以管理员权限（UAC）重启**完整主程序**；若希望保持普通用户权限运行，请选择系统代理模式。
   - **macOS（`arm64` / `x64`）**：同上，当前通过 `osascript` 管理员提权重启**完整主程序**以创建 `utun` 虚拟网卡，尚未拆出独立 LaunchDaemon Helper。
   - **Linux（Ubuntu / Debian / Fedora / Rocky Linux）**：支持在「系统设置」一键通过 `pkexec setcap` 为内核及主程序授予 `CAP_NET_ADMIN`，授权后普通用户即可免密码启用 TUN。
-  - **Android**：默认使用免 Root 的系统 `VpnService` + `hev-socks5-tunnel`（首次连接需授权系统 VPN 弹窗）；若设备具备 Magisk / KernelSU / APatch Root 授权，可在「系统设置」中切换至 **Root 透明代理模式**。
+  - **Android**：默认使用免 Root 的系统 `VpnService` + `hev-socks5-tunnel`（首次连接需授权系统 VPN 弹窗；应用清单显式声明 `android:allowBackup="false"` 禁止系统云备份/ADB 备份带出敏感数据）；若设备具备 Magisk / KernelSU / APatch Root 授权，可在「系统设置」中切换至 **Root 透明代理模式**。
 
 ### 1.3 安装方式（当前版本 `0.1.25`）
 - **Windows 标准安装包 (`NovaProxy_0.1.25_x64-setup.exe` / `arm64-setup.exe`)**：
@@ -86,7 +86,7 @@ NovaProxy 提供多种导入方式：
 
 ## 4. 应用内更新与 Minisign Fail-Closed 校验
 - NovaProxy 通过 GitHub 官方 Releases 检查更新（支持通过当前代理或直连下载）。
-- 更新器采用 **方案 A（Minisign Fail-Closed）**：必须同时下载 `SHA256SUMS.txt` 与独立签名 `SHA256SUMS.txt.minisig`，先使用客户端内置的经典 Minisign `0.12` Ed25519 公钥（Key ID：`2F3195656FAA2F03`）验签，再解析匹配安装包的 SHA-256 并核验文件头魔数；已移除无签名 GitHub API digest 回退。签名缺失、验签失败或哈希不匹配时均拒绝安装。
+- 更新器采用 **方案 A（Minisign Fail-Closed）**：必须同时下载 `SHA256SUMS.txt` 与独立签名 `SHA256SUMS.txt.minisig`，先使用客户端内置的经典 Minisign `0.12` Ed25519 公钥（Key ID：`2F3195656FAA2F03`）验签，再解析匹配安装包的 SHA-256 并核验文件头魔数；已移除无签名 GitHub API digest 回退。签名缺失、验签失败或哈希不匹配时均拒绝安装。发布工作流在解压与使用签名私钥前亦会钉扎校验官方 `minisign-0.12-linux.tar.gz` 的 SHA-256。
 - 第三方镜像仅用于加速下载安装包字节流，不作为信任根。
 - 各内核精确版本、许可证与 Android 裁剪说明详见 [`docs/CORE_SOURCE_OFFER.md`](CORE_SOURCE_OFFER.md)。
 
@@ -94,8 +94,9 @@ NovaProxy 提供多种导入方式：
 
 ## 5. 分流规则、DNS 与隐私说明
 - 支持「绕过大陆与局域网」「全局代理」「全局直连」三种路由模式，以及自定义域名/IP/GeoSite/GeoIP/端口/进程名规则拖拽排序。
-- 默认规则集与 Geo 数据已在构建侧锁定具体 commit 与 SHA-256 哈希；如需自建镜像可填写 `ruleset_mirror_base`。
-- SQLite 中的节点 JSON 与订阅 URL 采用 AES-256-GCM 加密存储（密钥由 OS 凭据保护机制托管），日志与「有效运行时配置」均经过结构化 JSON/YAML + 文本脱敏。
+- 默认规则集与 Geo 数据已在 `rulesets.lock.json` 中锁定具体 commit、字节大小与 SHA-256 哈希。内核启动前会由客户端先行下载并校验通过（命中本地缓存亦会复验，篡改或损坏即删除），随后仅将已校验的本地文件路径交给 `sing-box` / `mihomo`（`mihomo` 不再注入未钉扎的远程 `geox-url`）。如填写自定义镜像 `ruleset_mirror_base`，下载内容同样必须通过 `rulesets.lock.json` 校验；任何大小或 SHA-256 不匹配（含过期镜像或未钉扎格式如 `.mrs`）都会 Fail-Closed 直接报错且不写入磁盘。
+- SQLite 中的节点 JSON、订阅 URL 及敏感设置字段（`allow_lan_password`、`clash_api_secret`）采用 AES-256-GCM 加密存储，迁移完成后会自动清理明文预加密备份。生产（Release）构建中加密主密钥强制由系统凭据库托管并严格 **Fail-Closed**：Windows 使用 DPAPI，macOS 使用 Keychain（经 `security -i` stdin 传入，密钥不出现在命令行参数中），Linux 使用 Secret Service（当 `DBUS_SESSION_BUS_ADDRESS` 存在时经 `secret-tool` 调用）；系统凭据库不可用时将拒绝启动，不会静默回退或创建明文主密钥文件。仅在 **debug / test 构建** 且显式设置 `NOVAPROXY_ALLOW_INSECURE_FILE_KEY=1` 时才允许使用本地文件回退密钥。
+- 日志与「有效运行时配置」均经过结构化 JSON/YAML + 文本脱敏。
 
 ---
 
