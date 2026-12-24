@@ -1,20 +1,88 @@
 use crate::model::{AppSettings, DnsSettings, DnsStrategy, RoutingSettings};
+use crate::storage::secrets::{is_encrypted, SecretBox};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{de::DeserializeOwned, Serialize};
 
 use super::{Database, StorageResult};
 
-const APP_SETTINGS_KEY: &str = "app_settings";
+pub(super) const APP_SETTINGS_KEY: &str = "app_settings";
 const ROUTING_SETTINGS_KEY: &str = "routing_settings";
 const DNS_SETTINGS_KEY: &str = "dns_settings";
+
+fn encrypt_secret_field(secrets: &SecretBox, value: &str) -> StorageResult<String> {
+    if value.is_empty() || is_encrypted(value) {
+        return Ok(value.to_string());
+    }
+    secrets.encrypt_secret(value)
+}
+
+fn decrypt_secret_field(secrets: &SecretBox, stored: &str) -> StorageResult<String> {
+    if stored.is_empty() || !is_encrypted(stored) {
+        return Ok(stored.to_string());
+    }
+    secrets.decrypt_secret(stored)
+}
+
+fn encrypt_app_settings_for_storage(
+    secrets: &SecretBox,
+    settings: &AppSettings,
+) -> StorageResult<AppSettings> {
+    let mut stored = settings.clone();
+    stored.allow_lan_password = encrypt_secret_field(secrets, &stored.allow_lan_password)?;
+    stored.clash_api_secret = stored
+        .clash_api_secret
+        .as_deref()
+        .map(|secret| encrypt_secret_field(secrets, secret))
+        .transpose()?;
+    Ok(stored)
+}
+
+fn decrypt_app_settings_from_storage(
+    secrets: &SecretBox,
+    settings: &mut AppSettings,
+) -> StorageResult<()> {
+    settings.allow_lan_password = decrypt_secret_field(secrets, &settings.allow_lan_password)?;
+    settings.clash_api_secret = settings
+        .clash_api_secret
+        .as_deref()
+        .map(|secret| decrypt_secret_field(secrets, secret))
+        .transpose()?;
+    Ok(())
+}
+
+pub(super) fn encrypt_plaintext_secrets_in_settings_json(
+    raw_json: &str,
+    secrets: &SecretBox,
+) -> StorageResult<Option<String>> {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(raw_json) else {
+        return Ok(None);
+    };
+    let Some(obj) = value.as_object_mut() else {
+        return Ok(None);
+    };
+    let mut changed = false;
+    for field in ["allow_lan_password", "clash_api_secret"] {
+        if let Some(serde_json::Value::String(s)) = obj.get_mut(field) {
+            if !s.is_empty() && !is_encrypted(s) {
+                *s = secrets.encrypt_secret(s)?;
+                changed = true;
+            }
+        }
+    }
+    if !changed {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::to_string(&value)?))
+}
 
 fn quarantine_corrupt_setting(conn: &Connection, key: &str, raw_json: &str) {
     let backup_key = format!("{key}__corrupt_backup");
     let now = Utc::now().timestamp();
+    let sanitized = crate::monitor::sanitize_config_text(raw_json);
     let _ = conn.execute(
         "INSERT OR IGNORE INTO settings (key, value_json, updated_at) VALUES (?1, ?2, ?3)",
-        params![backup_key, raw_json, now],
+        params![backup_key, sanitized, now],
     );
 }
 
@@ -134,37 +202,45 @@ impl Database {
         Ok(())
     }
 
-    /// Reads `AppSettings`, quarantining any corrupted JSON row and falling back to defaults so
-    /// the application remains recoverable without silently erasing the raw corrupted payload.
+    /// Reads `AppSettings`, decrypts encrypted secret fields, and quarantines any corrupted JSON
+    /// row (with secrets redacted) while falling back to defaults so startup stays recoverable.
     pub fn get_app_settings(&self) -> StorageResult<AppSettings> {
-        self.get_json_setting(APP_SETTINGS_KEY)
+        let conn = self.conn.lock();
+        let mut settings: AppSettings = read_json_setting_conn(&conn, APP_SETTINGS_KEY, false)?;
+        decrypt_app_settings_from_storage(&self.secrets, &mut settings)?;
+        Ok(settings)
     }
 
-    /// Strict read used by startup flag overrides so a corrupted settings row is quarantined and
-    /// never silently overwritten with defaults on boot.
+    /// Strict read used by startup flag overrides so a corrupted settings row is quarantined
+    /// (with secrets redacted) and never silently overwritten with defaults on boot.
     pub fn get_app_settings_strict(&self) -> StorageResult<AppSettings> {
         let conn = self.conn.lock();
-        read_json_setting_conn(&conn, APP_SETTINGS_KEY, true)
+        let mut settings: AppSettings = read_json_setting_conn(&conn, APP_SETTINGS_KEY, true)?;
+        decrypt_app_settings_from_storage(&self.secrets, &mut settings)?;
+        Ok(settings)
     }
 
     pub fn save_app_settings(&self, settings: &AppSettings) -> StorageResult<()> {
-        self.save_json_setting(APP_SETTINGS_KEY, settings)
+        let stored = encrypt_app_settings_for_storage(&self.secrets, settings)?;
+        self.save_json_setting(APP_SETTINGS_KEY, &stored)
     }
 
-    /// Atomically saves `AppSettings` and synchronizes dependent `routing_settings.mode` and
-    /// `dns_settings` IPv6 flags inside a single SQLite transaction.
+    /// Atomically saves `AppSettings` (with secret fields encrypted at rest) and synchronizes
+    /// dependent `routing_settings.mode` and `dns_settings` IPv6 flags in one SQLite transaction.
     pub fn save_app_settings_with_sync(&self, settings: &AppSettings) -> StorageResult<()> {
+        let stored = encrypt_app_settings_for_storage(&self.secrets, settings)?;
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
-        write_json_setting_tx(&tx, APP_SETTINGS_KEY, settings)?;
+        write_json_setting_tx(&tx, APP_SETTINGS_KEY, &stored)?;
         sync_routing_mode_in_tx(&tx, settings.routing_mode)?;
         sync_dns_ipv6_in_tx(&tx, settings.ipv6)?;
         tx.commit()?;
         Ok(())
     }
 
-    /// Atomically reads, transforms, and persists `AppSettings` (with optional routing/DNS sync)
-    /// inside a single SQLite write transaction, eliminating concurrent read-modify-write lost updates.
+    /// Atomically reads, decrypts, transforms, re-encrypts, and persists `AppSettings` (with
+    /// optional routing/DNS sync) inside a single SQLite write transaction, eliminating concurrent
+    /// read-modify-write lost updates.
     pub fn modify_app_settings_atomic<F, R>(
         &self,
         sync_routing: bool,
@@ -178,9 +254,13 @@ impl Database {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let mut current: AppSettings =
             read_json_setting_conn(&tx, APP_SETTINGS_KEY, false).map_err(|e| e.to_string())?;
+        decrypt_app_settings_from_storage(&self.secrets, &mut current)
+            .map_err(|e| e.to_string())?;
         let (should_save, result) = f(&mut current)?;
         if should_save {
-            write_json_setting_tx(&tx, APP_SETTINGS_KEY, &current).map_err(|e| e.to_string())?;
+            let stored = encrypt_app_settings_for_storage(&self.secrets, &current)
+                .map_err(|e| e.to_string())?;
+            write_json_setting_tx(&tx, APP_SETTINGS_KEY, &stored).map_err(|e| e.to_string())?;
             if sync_routing {
                 sync_routing_mode_in_tx(&tx, current.routing_mode).map_err(|e| e.to_string())?;
             }

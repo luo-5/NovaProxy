@@ -10,7 +10,7 @@ mod tests;
 
 use crate::storage::secrets::{init_or_load_master_key, is_encrypted, SecretBox};
 use parking_lot::Mutex;
-use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use thiserror::Error;
@@ -66,6 +66,15 @@ fn cleanup_stale_backup_temps(target: &Path) {
             }
         }
     }
+}
+
+fn has_settings_table(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings')",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .is_ok_and(|v| v != 0)
 }
 
 fn run_integrity_check_on_conn(conn: &Connection) -> StorageResult<bool> {
@@ -249,14 +258,46 @@ impl Database {
                 })?;
             }
         }
+        if has_settings_table(conn) {
+            let raw_settings: Option<String> = conn
+                .query_row(
+                    "SELECT value_json FROM settings WHERE key = ?1",
+                    params![settings::APP_SETTINGS_KEY],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(raw) = raw_settings {
+                if let Ok(serde_json::Value::Object(map)) =
+                    serde_json::from_str::<serde_json::Value>(&raw)
+                {
+                    for field in ["allow_lan_password", "clash_api_secret"] {
+                        if let Some(serde_json::Value::String(stored)) = map.get(field) {
+                            if !stored.is_empty() {
+                                if !is_encrypted(stored) {
+                                    return Err(StorageError::Crypto(format!(
+                                        "Setting '{field}' remained unencrypted after migration"
+                                    )));
+                                }
+                                self.secrets.decrypt_secret(stored).map_err(|err| {
+                                    StorageError::Crypto(format!(
+                                        "Failed to verify migrated setting '{field}' readability: {err}"
+                                    ))
+                                })?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
-    /// Encrypts any legacy plaintext `nodes.node_json` and `subscriptions.url` rows inside a
-    /// single `BEGIN IMMEDIATE` transaction. When persistent and plaintext rows exist, writes a
-    /// private `novaproxy.pre-encrypt.backup.db` snapshot before modifying the live database,
-    /// then removes the snapshot once commit and readability verification succeed. Any leftover
-    /// snapshot found when all secrets are already encrypted is also removed.
+    /// Encrypts any legacy plaintext `nodes.node_json`, `subscriptions.url`, and `app_settings`
+    /// secret fields (`allow_lan_password`, `clash_api_secret`) inside a single `BEGIN IMMEDIATE`
+    /// transaction. When persistent and plaintext rows exist, writes a private
+    /// `novaproxy.pre-encrypt.backup.db` snapshot before modifying the live database, then removes
+    /// the snapshot once commit and readability verification succeed. Any leftover snapshot found
+    /// when all secrets are already encrypted is also removed.
     fn migrate_encrypt_plaintext_secrets_locked(&self, conn: &mut Connection) -> StorageResult<()> {
         let plain_nodes: Vec<(String, String)> = {
             let mut stmt = conn.prepare("SELECT id, node_json FROM nodes")?;
@@ -286,7 +327,25 @@ impl Database {
             pending
         };
 
-        if plain_nodes.is_empty() && plain_subs.is_empty() {
+        let plain_settings: Option<String> = if has_settings_table(conn) {
+            let raw: Option<String> = conn
+                .query_row(
+                    "SELECT value_json FROM settings WHERE key = ?1",
+                    params![settings::APP_SETTINGS_KEY],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match raw {
+                Some(ref json_str) => {
+                    settings::encrypt_plaintext_secrets_in_settings_json(json_str, &self.secrets)?
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        if plain_nodes.is_empty() && plain_subs.is_empty() && plain_settings.is_none() {
             self.cleanup_pre_encrypt_backup();
             return Ok(());
         }
@@ -322,6 +381,12 @@ impl Database {
             tx.execute(
                 "UPDATE subscriptions SET url = ?1 WHERE id = ?2",
                 params![encrypted, id],
+            )?;
+        }
+        if let Some(encrypted_settings_json) = plain_settings {
+            tx.execute(
+                "UPDATE settings SET value_json = ?1 WHERE key = ?2",
+                params![encrypted_settings_json, settings::APP_SETTINGS_KEY],
             )?;
         }
         tx.commit()?;
