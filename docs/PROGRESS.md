@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P29 全部完成 + **`fix/v0125` 修复加固 Wave 1–4（WP-01 ~ WP-16）** 已完成
+- **当前阶段**：P0 ~ P30 全部完成（含 `WP-01 ~ WP-16` 全量安全加固、Minisign Fail-Closed 更新签名、规则集固定与 GPL 源码要约）
 - **当前执行模型**：Antigravity (`gemini-helium-xhigh`) + 香橙派 3B 协同
-- **下一动作**：待在具备 Rust/Android 工具链的环境跑通全量 `cargo` / CI 门禁并核对 [RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md) 后，再按需提升版本号并准备发版（当前仍保持 `0.1.24`）
-- **版本产物**：源码版本仍为 `0.1.24`（`fix/v0125` 分支聚合安全与合规加固改动）
+- **下一动作**：推送 `master` 通过全平台 CI 后，发布 `v0.1.25` 正式版
+- **版本产物**：`v0.1.25`
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md) | 内核源码要约：[CORE_SOURCE_OFFER.md](./CORE_SOURCE_OFFER.md) | 发布检查清单：[RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md)
 
 ---

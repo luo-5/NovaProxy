@@ -85,7 +85,7 @@ export const Settings: React.FC = () => {
   } = useAppStore();
   const isMoonlit = useIsMoonlitSketch();
 
-  const [version, setVersion] = useState<string>("0.1.24");
+  const [version, setVersion] = useState<string>("0.1.25");
   const [autostart, setAutostart] = useState<boolean>(false);
   const [isElevated, setIsElevated] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -167,7 +167,7 @@ export const Settings: React.FC = () => {
     const mobile = Boolean(useAppStore.getState().platformInfo?.is_mobile);
     getAppVersion()
       .then((ver) => setVersion(ver))
-      .catch(() => setVersion("0.1.24"));
+      .catch(() => setVersion("0.1.25"));
 
     if (!mobile) {
       getAutostartStatus()
