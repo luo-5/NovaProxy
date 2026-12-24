@@ -19,12 +19,16 @@ pub struct StartVpnOptions {
     pub log_file: Option<String>,
     #[serde(default)]
     pub log_level: Option<String>,
+    #[serde(default)]
+    pub root_mode: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AndroidVpnStatus {
     pub running: bool,
+    #[serde(default)]
+    pub root_mode_active: bool,
     pub prepared: bool,
     pub native_lib_dir: Option<String>,
     pub rx_bytes: u64,
@@ -72,6 +76,20 @@ struct ClipboardTextResponse {
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 struct CanInstallPackagesResponse {
     allowed: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+struct CheckRootAvailableResponse {
+    available: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+struct CleanupRootRulesResponse {
+    cleaned: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -146,6 +164,40 @@ impl<R: Runtime> AndroidVpn<R> {
         #[cfg(not(target_os = "android"))]
         {
             Ok(AndroidVpnStatus::default())
+        }
+    }
+
+    pub fn check_root_available(&self, force_refresh: bool) -> Result<bool, String> {
+        #[cfg(target_os = "android")]
+        {
+            let res: CheckRootAvailableResponse = self
+                .handle
+                .run_mobile_plugin(
+                    "checkRootAvailable",
+                    serde_json::json!({ "forceRefresh": force_refresh }),
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(res.available)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = force_refresh;
+            Ok(false)
+        }
+    }
+
+    pub fn cleanup_root_rules(&self) -> Result<bool, String> {
+        #[cfg(target_os = "android")]
+        {
+            let res: CleanupRootRulesResponse = self
+                .handle
+                .run_mobile_plugin("cleanupRootRules", serde_json::json!({}))
+                .map_err(|e| e.to_string())?;
+            Ok(res.cleaned)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Ok(true)
         }
     }
 
@@ -297,6 +349,20 @@ fn get_vpn_status<R: Runtime>(app: AppHandle<R>) -> Result<AndroidVpnStatus, Str
 }
 
 #[tauri::command]
+fn check_root_available<R: Runtime>(
+    app: AppHandle<R>,
+    force_refresh: Option<bool>,
+) -> Result<bool, String> {
+    app.android_vpn()
+        .check_root_available(force_refresh.unwrap_or(false))
+}
+
+#[tauri::command]
+fn cleanup_root_rules<R: Runtime>(app: AppHandle<R>) -> Result<bool, String> {
+    app.android_vpn().cleanup_root_rules()
+}
+
+#[tauri::command]
 fn get_native_lib_dir<R: Runtime>(app: AppHandle<R>) -> Result<Option<String>, String> {
     app.android_vpn().get_native_lib_dir()
 }
@@ -341,6 +407,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             start_vpn,
             stop_vpn,
             get_vpn_status,
+            check_root_available,
+            cleanup_root_rules,
             get_native_lib_dir,
             can_request_package_installs,
             install_apk,

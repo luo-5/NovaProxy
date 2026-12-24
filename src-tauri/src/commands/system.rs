@@ -7,6 +7,8 @@ use crate::system::{
 };
 use std::time::Duration;
 use tauri::{AppHandle, State};
+#[cfg(target_os = "android")]
+use tauri_plugin_android_vpn::AndroidVpnExt;
 
 use super::core::stop_android_vpn_if_active;
 use super::{run_blocking, AppState};
@@ -282,4 +284,34 @@ pub async fn backup_database(
             .map_err(|e| e.to_string())
     })
     .await
+}
+
+#[tauri::command]
+pub async fn check_android_root_available(
+    app: AppHandle,
+    force_refresh: Option<bool>,
+) -> Result<bool, String> {
+    #[cfg(target_os = "android")]
+    {
+        let force = force_refresh.unwrap_or(false);
+        return run_blocking(move || app.android_vpn().check_root_available(force)).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, force_refresh);
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub async fn cleanup_android_root_rules(app: AppHandle) -> Result<bool, String> {
+    #[cfg(target_os = "android")]
+    {
+        return run_blocking(move || app.android_vpn().cleanup_root_rules()).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(true)
+    }
 }

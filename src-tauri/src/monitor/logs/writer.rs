@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{
-    current_max_log_file_bytes, current_max_rotated_archives, sanitize_log_message, CoreLogEntry,
-    LogFileInfo, LogStream, LOG_FLUSH_INTERVAL, LOG_ROTATION_RETRY_BACKOFF,
-    LOG_WRITER_QUEUE_CAPACITY,
+    current_max_log_file_bytes, current_max_rotated_archives, is_verbose_logging,
+    sanitize_log_message, CoreLogEntry, LogFileInfo, LogStream, LOG_FLUSH_INTERVAL,
+    LOG_ROTATION_RETRY_BACKOFF, LOG_WRITER_QUEUE_CAPACITY,
 };
 use crate::model::LogLevel;
 
@@ -163,9 +163,14 @@ impl FileSinkState {
             .duration_ms
             .map(|d| format!(" ({d}ms)"))
             .unwrap_or_default();
+        let seq_suffix = if is_verbose_logging() {
+            format!(" #{}", entry.seq)
+        } else {
+            String::new()
+        };
         let level_label = format!("{:?}", entry.level).to_ascii_uppercase();
         let line = format!(
-            "{ts_str} [{level_label:<5}] [{src_tag}]{dur_suffix} {}\n",
+            "{ts_str} [{level_label:<5}] [{src_tag}]{dur_suffix}{seq_suffix} {}\n",
             entry.message
         );
 

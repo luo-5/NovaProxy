@@ -5,11 +5,179 @@ interface StructuralStudyArtProps {
   className?: string;
 }
 
+interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
 const COMPASS_TICKS = Array.from({ length: 72 }, (_, index) => ({
   angle: index * 5,
   major: index % 6 === 0,
   medium: index % 3 === 0,
 }));
+
+// Exact outer-cube center and parallel half-edge basis vectors.
+// Matches outer T=(230,169), M=(230,290), B=(230,401), H=(230,280) exactly,
+// with L/R=(125|335, 229.5) and BL/BR=(125|335, 340.5) so every opposite edge
+// pair is strictly parallel and symmetric across the x=230 axis.
+const CUBE_CENTER: Point = { x: 230, y: 285 };
+const BASIS_X: Point = { x: 52.5, y: 30.25 };
+const BASIS_Y: Point = { x: -52.5, y: 30.25 };
+const BASIS_Z: Point = { x: 0, y: -55.5 };
+const INNER_SCALE = 0.44;
+const FACE_MARKER_SCALE = 0.12;
+
+const projectCubePoint = (
+  sx: number,
+  sy: number,
+  sz: number,
+  scale = 1
+): Point => ({
+  x: CUBE_CENTER.x + scale * (sx * BASIS_X.x + sy * BASIS_Y.x + sz * BASIS_Z.x),
+  y: CUBE_CENTER.y + scale * (sx * BASIS_X.y + sy * BASIS_Y.y + sz * BASIS_Z.y),
+});
+
+interface CubeVertices {
+  readonly T: Point;
+  readonly L: Point;
+  readonly R: Point;
+  readonly M: Point;
+  readonly BL: Point;
+  readonly BR: Point;
+  readonly B: Point;
+  readonly H: Point;
+}
+
+const buildCube = (scale: number): CubeVertices => ({
+  T: projectCubePoint(-1, -1, 1, scale),
+  L: projectCubePoint(-1, 1, 1, scale),
+  R: projectCubePoint(1, -1, 1, scale),
+  M: projectCubePoint(1, 1, 1, scale),
+  BL: projectCubePoint(-1, 1, -1, scale),
+  BR: projectCubePoint(1, -1, -1, scale),
+  B: projectCubePoint(1, 1, -1, scale),
+  H: projectCubePoint(-1, -1, -1, scale),
+});
+
+const OUTER_CUBE = buildCube(1);
+const INNER_CUBE = buildCube(INNER_SCALE);
+
+const ALL_VERTEX_KEYS: ReadonlyArray<keyof CubeVertices> = [
+  "T",
+  "L",
+  "R",
+  "M",
+  "BL",
+  "BR",
+  "B",
+  "H",
+];
+
+const VISIBLE_VERTEX_KEYS: ReadonlyArray<keyof CubeVertices> = [
+  "T",
+  "L",
+  "R",
+  "M",
+  "BL",
+  "BR",
+  "B",
+];
+
+const fmt = (value: number): string => Number(value.toFixed(2)).toString();
+const pt = (p: Point): string => `${fmt(p.x)} ${fmt(p.y)}`;
+const linePath = (a: Point, b: Point): string => `M${pt(a)}L${pt(b)}`;
+const polyPath = (points: ReadonlyArray<Point>, closed = false): string =>
+  `M${points.map(pt).join("L")}${closed ? "Z" : ""}`;
+
+const OUTER_BOTTOM_FACE = polyPath(
+  [OUTER_CUBE.BL, OUTER_CUBE.H, OUTER_CUBE.BR, OUTER_CUBE.B],
+  true
+);
+const OUTER_SILHOUETTE_HATCH = polyPath(
+  [
+    OUTER_CUBE.L,
+    OUTER_CUBE.M,
+    OUTER_CUBE.R,
+    OUTER_CUBE.BR,
+    OUTER_CUBE.B,
+    OUTER_CUBE.BL,
+  ],
+  true
+);
+const OUTER_VISIBLE_EDGES = [
+  polyPath([OUTER_CUBE.BL, OUTER_CUBE.B, OUTER_CUBE.BR]),
+  linePath(OUTER_CUBE.M, OUTER_CUBE.B),
+  polyPath([
+    OUTER_CUBE.BL,
+    OUTER_CUBE.L,
+    OUTER_CUBE.T,
+    OUTER_CUBE.R,
+    OUTER_CUBE.BR,
+  ]),
+  polyPath([OUTER_CUBE.L, OUTER_CUBE.M, OUTER_CUBE.R]),
+].join("");
+const OUTER_HIDDEN_EDGES = [
+  linePath(OUTER_CUBE.H, OUTER_CUBE.T),
+  linePath(OUTER_CUBE.H, OUTER_CUBE.BL),
+  linePath(OUTER_CUBE.H, OUTER_CUBE.BR),
+].join("");
+
+const INNER_SILHOUETTE = polyPath(
+  [
+    INNER_CUBE.L,
+    INNER_CUBE.T,
+    INNER_CUBE.R,
+    INNER_CUBE.BR,
+    INNER_CUBE.B,
+    INNER_CUBE.BL,
+  ],
+  true
+);
+const INNER_VISIBLE_EDGES = [
+  polyPath([INNER_CUBE.BL, INNER_CUBE.B, INNER_CUBE.BR]),
+  linePath(INNER_CUBE.M, INNER_CUBE.B),
+  polyPath([
+    INNER_CUBE.BL,
+    INNER_CUBE.L,
+    INNER_CUBE.T,
+    INNER_CUBE.R,
+    INNER_CUBE.BR,
+  ]),
+  polyPath([INNER_CUBE.L, INNER_CUBE.M, INNER_CUBE.R]),
+].join("");
+const INNER_HIDDEN_EDGES = [
+  linePath(INNER_CUBE.H, INNER_CUBE.T),
+  linePath(INNER_CUBE.H, INNER_CUBE.BL),
+  linePath(INNER_CUBE.H, INNER_CUBE.BR),
+].join("");
+
+const PROJECTION_DIAGONALS = ALL_VERTEX_KEYS.map((key) =>
+  linePath(OUTER_CUBE[key], INNER_CUBE[key])
+).join("");
+
+const buildFaceDiamond = (
+  normal: readonly [number, number, number],
+  u: readonly [number, number, number],
+  v: readonly [number, number, number]
+): string => {
+  const s = FACE_MARKER_SCALE;
+  return polyPath(
+    [
+      projectCubePoint(normal[0] + s * u[0], normal[1] + s * u[1], normal[2] + s * u[2]),
+      projectCubePoint(normal[0] + s * v[0], normal[1] + s * v[1], normal[2] + s * v[2]),
+      projectCubePoint(normal[0] - s * u[0], normal[1] - s * u[1], normal[2] - s * u[2]),
+      projectCubePoint(normal[0] - s * v[0], normal[1] - s * v[1], normal[2] - s * v[2]),
+    ],
+    true
+  );
+};
+
+// In-plane isometric diamond markers centered on the 3 visible outer faces.
+const FACE_CENTER_MARKERS = [
+  buildFaceDiamond([0, 0, 1], [1, 0, 0], [0, 1, 0]),
+  buildFaceDiamond([0, 1, 0], [1, 0, 0], [0, 0, 1]),
+  buildFaceDiamond([1, 0, 0], [0, 1, 0], [0, 0, 1]),
+];
 
 /**
  * Editorial isometric cube & compass linework sketch (Scheme 4 · PLATE — 04).
@@ -142,28 +310,83 @@ export const StructuralStudyArt: React.FC<StructuralStudyArtProps> = ({
         {/* The solid study breathes without moving the fixed survey datum. */}
         <g className="structural-cube">
           <path
-            d="m125 340 105-61 105 61-105 61Z"
+            d={OUTER_BOTTOM_FACE}
             fill="var(--paper, var(--card))"
             opacity="0.88"
           />
           <path
-            d="m125 340 105 61 105-61M230 401V274M125 340V229l105-60 105 60v111M125 229l105 61 105-61M230 290V169"
-            opacity="0.86"
+            d={OUTER_HIDDEN_EDGES}
+            data-part="outer-cube-hidden"
+            opacity="0.28"
+            strokeWidth="0.75"
+            strokeDasharray="3 4"
           />
           <path
-            d="m156 251 44-25 44 25-44 26ZM260 251l44-25 22 13-44 25M156 251v53l44 26v-53M260 251v53l44-26v-52"
-            opacity="0.55"
+            d={PROJECTION_DIAGONALS}
+            data-part="projection-diagonals"
+            opacity="0.34"
+            strokeWidth="0.7"
+            strokeDasharray="2 3"
           />
+          <g data-part="inner-cube">
+            <path
+              d={INNER_SILHOUETTE}
+              fill="var(--paper, var(--card))"
+              stroke="none"
+              opacity="0.48"
+            />
+            <path
+              d={INNER_HIDDEN_EDGES}
+              data-part="inner-cube-hidden"
+              opacity="0.3"
+              strokeWidth="0.75"
+              strokeDasharray="2 3"
+            />
+            <path
+              d={INNER_VISIBLE_EDGES}
+              data-part="inner-cube-visible"
+              opacity="0.78"
+              strokeWidth="0.95"
+            />
+          </g>
           <path
-            d="m125 229 105 61 105-61v111l-105 61-105-61Z"
+            d={OUTER_SILHOUETTE_HATCH}
             fill={`url(#${hatchId})`}
             stroke="none"
             className={
               connected ? "structural-hatch-connected" : "structural-hatch-idle"
             }
           />
-          <circle cx="125" cy="229" r="2" fill="currentColor" />
-          <circle cx="335" cy="340" r="2" fill="currentColor" />
+          <path
+            d={OUTER_VISIBLE_EDGES}
+            data-part="outer-cube-visible"
+            opacity="0.86"
+          />
+          <g data-part="face-markers" opacity="0.58" strokeWidth="0.8">
+            {FACE_CENTER_MARKERS.map((d, index) => (
+              <path key={index} d={d} />
+            ))}
+          </g>
+          <g data-part="inner-cube-dots" fill="currentColor" stroke="none" opacity="0.68">
+            {VISIBLE_VERTEX_KEYS.map((key) => (
+              <circle
+                key={key}
+                cx={fmt(INNER_CUBE[key].x)}
+                cy={fmt(INNER_CUBE[key].y)}
+                r="1.25"
+              />
+            ))}
+          </g>
+          <g data-part="outer-cube-dots" fill="currentColor" stroke="none" opacity="0.74">
+            {VISIBLE_VERTEX_KEYS.map((key) => (
+              <circle
+                key={key}
+                cx={fmt(OUTER_CUBE[key].x)}
+                cy={fmt(OUTER_CUBE[key].y)}
+                r="1.8"
+              />
+            ))}
+          </g>
         </g>
 
         <path d="M105 390h250M126 407h208M151 424h158" opacity="0.28" />

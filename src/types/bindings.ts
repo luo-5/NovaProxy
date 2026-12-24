@@ -76,7 +76,7 @@ export type RoutingMode = "rule" | "global" | "direct";
 
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error";
 
-export type AppSettings = { mixed_port: number, socks_port: number | null, http_port: number | null, clash_api_port: number, clash_api_secret: string | null, allow_lan: boolean, ipv6: boolean, log_level: LogLevel, routing_mode: RoutingMode, preferred_core: CoreType | null, tun_mode: boolean, system_proxy: boolean, active_node_id: string | null, auto_port_fallback: boolean, register_clash_scheme: boolean, verbose_diagnostics: boolean, auto_failover_enabled: boolean, failover_failure_threshold: number, language: string, theme: string, ui_theme: string, };
+export type AppSettings = { mixed_port: number, socks_port: number | null, http_port: number | null, clash_api_port: number, clash_api_secret: string | null, allow_lan: boolean, ipv6: boolean, log_level: LogLevel, routing_mode: RoutingMode, preferred_core: CoreType | null, tun_mode: boolean, android_root_mode: boolean, system_proxy: boolean, active_node_id: string | null, auto_port_fallback: boolean, register_clash_scheme: boolean, verbose_diagnostics: boolean, auto_failover_enabled: boolean, failover_failure_threshold: number, language: string, theme: string, ui_theme: string, };
 
 export type LogStream = "stdout" | "stderr" | "system" | "app" | "frontend";
 

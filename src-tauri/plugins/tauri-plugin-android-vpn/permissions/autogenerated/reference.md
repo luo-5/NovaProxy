@@ -8,6 +8,8 @@ Default permissions for NovaProxy Android VPN bridge
 - `allow-start-vpn`
 - `allow-stop-vpn`
 - `allow-get-vpn-status`
+- `allow-check-root-available`
+- `allow-cleanup-root-rules`
 - `allow-get-native-lib-dir`
 - `allow-can-request-package-installs`
 - `allow-install-apk`
@@ -49,6 +51,58 @@ Enables the can_request_package_installs command without any pre-configured scop
 <td>
 
 Denies the can_request_package_installs command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:allow-check-root-available`
+
+</td>
+<td>
+
+Enables the check_root_available command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:deny-check-root-available`
+
+</td>
+<td>
+
+Denies the check_root_available command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:allow-cleanup-root-rules`
+
+</td>
+<td>
+
+Enables the cleanup_root_rules command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:deny-cleanup-root-rules`
+
+</td>
+<td>
+
+Denies the cleanup_root_rules command without any pre-configured scope.
 
 </td>
 </tr>

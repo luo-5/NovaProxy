@@ -11,7 +11,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(),
 }));
 
-import { patchAppSettings } from "./ipc";
+import { patchAppSettings, sanitizeFrontendDiagnosticText } from "./ipc";
 
 describe("ipc patchAppSettings serialization (F-02)", () => {
   it("serializes concurrent partial settings patches strictly in call order", async () => {
@@ -46,5 +46,26 @@ describe("ipc patchAppSettings serialization (F-02)", () => {
     expect(order).toEqual(["start:theme", "end:theme", "start:language", "end:language"]);
     expect(r1.active_node_id).toBe("node-2");
     expect(r2.language).toBe("en-US");
+  });
+});
+
+describe("sanitizeFrontendDiagnosticText", () => {
+  it("redacts JSON-quoted secrets, opaque proxy URIs including masque://, PEM blocks, and auth tokens", () => {
+    const raw = [
+      '{"password": "pw_json_secret", "clash_api_secret": "api_sec_42", "id": "abcd1234efgh", "token":"tok_99"}',
+      "masque://privkey_material@edge.example.invalid:443",
+      "Authorization: Bearer bearer_secret_123",
+      "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEISECRET\n-----END EC PRIVATE KEY-----",
+    ].join(" ");
+    const clean = sanitizeFrontendDiagnosticText(raw);
+    expect(clean).not.toContain("pw_json_secret");
+    expect(clean).not.toContain("api_sec_42");
+    expect(clean).not.toContain("abcd1234efgh");
+    expect(clean).not.toContain("tok_99");
+    expect(clean).not.toContain("privkey_material");
+    expect(clean).not.toContain("bearer_secret_123");
+    expect(clean).not.toContain("MHcCAQEEISECRET");
+    expect(clean).toContain("masque://***REDACTED***");
+    expect(clean).toContain("Bearer ***REDACTED***");
   });
 });

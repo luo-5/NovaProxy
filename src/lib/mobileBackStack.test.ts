@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  deferOverlayHistoryPop,
   mobileBackStack,
   pushOverlayBackHandler,
   syncTabBackHistory,
@@ -194,5 +195,30 @@ describe("mobileBackStack", () => {
     // Next back returns to dashboard
     expect(window.__novaHandleAndroidBack?.()).toBe(true);
     expect(returned).toHaveBeenCalledTimes(1);
+  });
+
+  it("replaces drawer history entry atomically when handing off to SkinPickerModal", () => {
+    const win = createMockWindow();
+    const returned = vi.fn();
+    const closedDrawer = vi.fn();
+    const closedSkinPicker = vi.fn();
+
+    syncTabBackHistory("dashboard", returned);
+    const releaseDrawer = pushOverlayBackHandler("nav-drawer", closedDrawer);
+    expect(win.getStackLength()).toBe(2);
+
+    deferOverlayHistoryPop("nav-drawer");
+    releaseDrawer();
+    expect(win.getStackLength()).toBe(2);
+
+    pushOverlayBackHandler("sheet-skin", closedSkinPicker);
+    expect(win.getStackLength()).toBe(2);
+    expect(win.history.state).toEqual({ __novaOverlay: "sheet-skin" });
+    expect(mobileBackStack.getOverlayDepth()).toBe(1);
+
+    win.history.back();
+    expect(closedSkinPicker).toHaveBeenCalledTimes(1);
+    expect(closedDrawer).not.toHaveBeenCalled();
+    expect(win.getStackLength()).toBe(1);
   });
 });

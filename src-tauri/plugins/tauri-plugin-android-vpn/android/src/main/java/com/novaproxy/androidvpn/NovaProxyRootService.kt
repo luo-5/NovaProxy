@@ -1,0 +1,459 @@
+package com.novaproxy.androidvpn
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.SystemClock
+import android.util.Log
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+class NovaProxyRootService : Service() {
+
+    companion object {
+        const val ACTION_START = "com.novaproxy.androidvpn.ROOT_START"
+        const val ACTION_STOP = "com.novaproxy.androidvpn.ROOT_STOP"
+        const val EXTRA_START_REQUEST_ID = "start_request_id"
+        const val EXTRA_CONTROL_EPOCH = "control_epoch"
+        const val EXTRA_MIXED_PORT = "mixed_port"
+        const val EXTRA_IPV6 = "ipv6"
+        const val EXTRA_MTU = "mtu"
+        const val EXTRA_LOG_LEVEL = "log_level"
+
+        data class StartRequest(
+            val requestId: Long,
+            val expectedEpoch: Long,
+            val latch: CountDownLatch
+        )
+
+        private data class RootStartConfig(
+            val mixedPort: Int,
+            val ipv6: Boolean,
+            val mtu: Int,
+            val logLevel: String
+        )
+
+        private const val TAG = "NovaProxyRootService"
+        private const val CHANNEL_ID = "novaproxy_root_channel"
+        private const val NOTIFICATION_ID = 1002
+        private const val DUPLICATE_START_DEBOUNCE_MS = 2500L
+
+        val isRunningFlag = AtomicBoolean(false)
+        @Volatile
+        var activeInstance: NovaProxyRootService? = null
+        @Volatile
+        var onRootStateLost: ((String) -> Unit)? = null
+
+        private val startSeq = AtomicLong(0L)
+        private val controlEpoch = AtomicLong(0L)
+        private val startSyncLock = Any()
+        private val pendingStartLatches = HashMap<Long, CountDownLatch>()
+        private val completedStartErrors = HashMap<Long, String?>()
+
+        private val rootExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "novaproxy-root-io").apply {
+                isDaemon = true
+            }
+        }
+
+        fun prepareStartRequest(): StartRequest {
+            val requestId = startSeq.incrementAndGet()
+            val latch = CountDownLatch(1)
+            val expectedEpoch = synchronized(startSyncLock) {
+                pendingStartLatches[requestId] = latch
+                completedStartErrors.remove(requestId)
+                controlEpoch.get()
+            }
+            return StartRequest(requestId, expectedEpoch, latch)
+        }
+
+        fun prepareStartLatch(): Pair<Long, CountDownLatch> {
+            val req = prepareStartRequest()
+            return req.requestId to req.latch
+        }
+
+        fun consumeStartResult(requestId: Long): Pair<Boolean, String?> {
+            synchronized(startSyncLock) {
+                pendingStartLatches.remove(requestId)
+                val hasKey = completedStartErrors.containsKey(requestId)
+                val err = completedStartErrors.remove(requestId)
+                return hasKey to err
+            }
+        }
+
+        fun consumeStartError(requestId: Long): String? = consumeStartResult(requestId).second
+
+        private fun signalStartResult(requestId: Long, error: String?) {
+            synchronized(startSyncLock) {
+                if (requestId > 0L) {
+                    completedStartErrors[requestId] = error
+                    pendingStartLatches.remove(requestId)?.countDown()
+                }
+            }
+        }
+
+        fun stopActiveInstanceAndAwait(timeoutMs: Long = 6000L): Boolean {
+            synchronized(startSyncLock) {
+                controlEpoch.incrementAndGet()
+            }
+            val inst = activeInstance ?: return false
+            inst.stopRequested = true
+            isRunningFlag.set(false)
+            val future = rootExecutor.submit {
+                inst.stopRootInternal()
+            }
+            val finishedCleanly = try {
+                future.get(timeoutMs, TimeUnit.MILLISECONDS)
+                true
+            } catch (ex: Exception) {
+                Log.w(TAG, "Timed out or interrupted waiting for root TUN stop: ${ex.message}")
+                false
+            }
+            inst.stopSelf()
+            return finishedCleanly
+        }
+
+        fun getTrafficStats(): Pair<Long, Long> {
+            return if (!isRunningFlag.get()) {
+                0L to 0L
+            } else {
+                RootProxyManager.readTunTrafficStats()
+            }
+        }
+    }
+
+    private val stateLock = Any()
+    @Volatile
+    private var stopRequested = false
+    private var tornDown = true
+    private var activeSessionId = 0L
+    private var activeConfig: RootStartConfig? = null
+    private var startedAtElapsedMs = 0L
+    private var watchdogThread: Thread? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        activeInstance = this
+        // Never restart with a null intent after LMK kills the process,
+        // otherwise stale iptables rules could blackhole device connectivity.
+        if (intent == null || intent.action != ACTION_START) {
+            synchronized(startSyncLock) {
+                controlEpoch.incrementAndGet()
+            }
+            stopRequested = true
+            isRunningFlag.set(false)
+            stopRootAsync { stopSelf(startId) }
+            return START_NOT_STICKY
+        }
+
+        val expectedEpoch = if (intent.hasExtra(EXTRA_CONTROL_EPOCH)) {
+            intent.getLongExtra(EXTRA_CONTROL_EPOCH, -1L)
+        } else {
+            controlEpoch.get()
+        }
+        val requestId = intent.getLongExtra(EXTRA_START_REQUEST_ID, 0L)
+        val mixedPort = intent.getIntExtra(EXTRA_MIXED_PORT, 7890)
+        val ipv6 = intent.getBooleanExtra(EXTRA_IPV6, false)
+        val mtu = intent.getIntExtra(EXTRA_MTU, 8500)
+        val logLevel = intent.getStringExtra(EXTRA_LOG_LEVEL) ?: "warn"
+
+        promoteForeground(mixedPort)
+        rootExecutor.execute {
+            startRootOnExecutor(startId, requestId, expectedEpoch, mixedPort, ipv6, mtu, logLevel)
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun resolveAppLabel(): String =
+        applicationInfo.loadLabel(packageManager).toString().ifBlank { "NovaProxy" }
+
+    private fun promoteForeground(mixedPort: Int) {
+        val appLabel = resolveAppLabel()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java)
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "$appLabel Root TUN",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            nm?.createNotificationChannel(channel)
+        }
+
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+        val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        val contentIntent = launchIntent?.let {
+            PendingIntent.getActivity(this, 0, it, pendingFlags)
+        }
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+
+        val iconRes = if (applicationInfo.icon != 0) {
+            applicationInfo.icon
+        } else {
+            android.R.drawable.sym_def_app_icon
+        }
+        builder.setContentTitle(appLabel)
+            .setContentText("Root TUN active via 127.0.0.1:$mixedPort")
+            .setSmallIcon(iconRes)
+            .setOngoing(true)
+        if (contentIntent != null) {
+            builder.setContentIntent(contentIntent)
+        }
+
+        val notification = builder.build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun startRootOnExecutor(
+        startId: Int,
+        requestId: Long,
+        expectedEpoch: Long,
+        mixedPort: Int,
+        ipv6: Boolean,
+        mtu: Int,
+        logLevel: String
+    ) {
+        fun isSupersededOrStopped(): Boolean =
+            controlEpoch.get() != expectedEpoch || (requestId > 0L && requestId < startSeq.get())
+
+        if (isSupersededOrStopped()) {
+            signalStartResult(requestId, "Android root TUN startup was cancelled")
+            stopSelf(startId)
+            return
+        }
+
+        val requestedConfig = RootStartConfig(mixedPort, ipv6, mtu, logLevel)
+        val canReuseExisting = synchronized(stateLock) {
+            isRunningFlag.get() &&
+                !stopRequested &&
+                !tornDown &&
+                activeConfig == requestedConfig &&
+                (SystemClock.elapsedRealtime() - startedAtElapsedMs) in 0L..DUPLICATE_START_DEBOUNCE_MS
+        }
+        if (canReuseExisting) {
+            signalStartResult(requestId, null)
+            return
+        }
+
+        stopRootInternal()
+        if (isSupersededOrStopped()) {
+            signalStartResult(requestId, "Android root TUN startup was cancelled")
+            stopSelf(startId)
+            return
+        }
+
+        val sessionId: Long
+        synchronized(stateLock) {
+            if (isSupersededOrStopped()) {
+                signalStartResult(requestId, "Android root TUN startup was cancelled")
+                stopSelf(startId)
+                return
+            }
+            stopRequested = false
+            tornDown = false
+            activeSessionId += 1
+            sessionId = activeSessionId
+        }
+
+        try {
+            val result = RootProxyManager.start(this, mixedPort, ipv6, mtu, logLevel)
+            if (result.isFailure) {
+                val errMsg = result.exceptionOrNull()?.message ?: "Failed to start root TUN bridge"
+                Log.e(TAG, errMsg)
+                synchronized(stateLock) {
+                    isRunningFlag.set(false)
+                    tornDown = true
+                    activeConfig = null
+                    startedAtElapsedMs = 0L
+                    activeSessionId += 1
+                }
+                signalStartResult(requestId, errMsg)
+                stopSelf(startId)
+                return
+            }
+
+            val stillCurrent = synchronized(stateLock) {
+                !stopRequested && activeSessionId == sessionId && !isSupersededOrStopped()
+            }
+            if (!stillCurrent) {
+                RootProxyManager.teardown(this)
+                synchronized(stateLock) {
+                    isRunningFlag.set(false)
+                    tornDown = true
+                    activeConfig = null
+                    startedAtElapsedMs = 0L
+                    activeSessionId += 1
+                    watchdogThread?.interrupt()
+                    watchdogThread = null
+                }
+                signalStartResult(requestId, "Android root TUN startup was cancelled")
+                stopSelf(startId)
+                return
+            }
+
+            synchronized(stateLock) {
+                activeConfig = requestedConfig
+                startedAtElapsedMs = SystemClock.elapsedRealtime()
+                isRunningFlag.set(true)
+            }
+            signalStartResult(requestId, null)
+            startWatchdog(sessionId)
+        } catch (ex: Exception) {
+            Log.e(TAG, "Failed to start Android root TUN: ${ex.message}", ex)
+            RootProxyManager.teardown(this)
+            synchronized(stateLock) {
+                isRunningFlag.set(false)
+                tornDown = true
+                activeConfig = null
+                startedAtElapsedMs = 0L
+                activeSessionId += 1
+            }
+            signalStartResult(requestId, "Failed to start Android root TUN: ${ex.message}")
+            stopSelf(startId)
+        }
+    }
+
+    private fun startWatchdog(sessionId: Long) {
+        val thread = Thread({
+            var consecutiveFailures = 0
+            while (true) {
+                try {
+                    Thread.sleep(1500L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                val active = synchronized(stateLock) {
+                    !stopRequested && activeSessionId == sessionId
+                }
+                if (!active) {
+                    break
+                }
+                val running = try {
+                    RootProxyManager.isBridgeRunning(this)
+                } catch (_: Throwable) {
+                    false
+                }
+                if (running) {
+                    consecutiveFailures = 0
+                    continue
+                }
+                consecutiveFailures += 1
+                if (consecutiveFailures < 2) {
+                    continue
+                }
+                Log.w(TAG, "Root TUN bridge exited unexpectedly; tearing down rules immediately")
+                rootExecutor.execute {
+                    val shouldHandle = synchronized(stateLock) {
+                        !stopRequested && activeSessionId == sessionId
+                    }
+                    if (shouldHandle) {
+                        stopRootInternal()
+                        onRootStateLost?.invoke("Root TUN bridge exited unexpectedly")
+                        stopSelf()
+                    }
+                }
+                break
+            }
+        }, "novaproxy-root-watchdog").apply {
+            isDaemon = true
+        }
+        synchronized(stateLock) {
+            watchdogThread?.interrupt()
+            watchdogThread = thread
+        }
+        thread.start()
+    }
+
+    private fun stopRootAsync(onComplete: (() -> Unit)?) {
+        rootExecutor.execute {
+            stopRootInternal()
+            onComplete?.invoke()
+        }
+    }
+
+    private fun stopRootInternal() {
+        val needsTeardown: Boolean
+        synchronized(stateLock) {
+            stopRequested = true
+            isRunningFlag.set(false)
+            activeConfig = null
+            startedAtElapsedMs = 0L
+            activeSessionId += 1
+            watchdogThread?.interrupt()
+            watchdogThread = null
+            needsTeardown = !tornDown || RootProxyManager.hasStateFiles(this)
+            tornDown = true
+        }
+
+        if (needsTeardown) {
+            try {
+                val res = RootProxyManager.teardown(this)
+                if (res.code != 0) {
+                    Log.w(TAG, "Root teardown returned exit ${res.code}: ${res.output.take(400)}")
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "RootProxyManager.teardown threw: ${t.message}")
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        if (activeInstance === this) {
+            synchronized(startSyncLock) {
+                controlEpoch.incrementAndGet()
+            }
+            activeInstance = null
+        }
+        val needsTeardown = synchronized(stateLock) {
+            val pending = !tornDown || isRunningFlag.get() || RootProxyManager.hasStateFiles(this)
+            stopRequested = true
+            isRunningFlag.set(false)
+            activeConfig = null
+            startedAtElapsedMs = 0L
+            activeSessionId += 1
+            watchdogThread?.interrupt()
+            watchdogThread = null
+            tornDown = true
+            pending
+        }
+        if (needsTeardown) {
+            // Never run blocking `su` teardown on the main UI thread (ANR risk).
+            val appCtx = applicationContext
+            rootExecutor.execute {
+                try {
+                    val res = RootProxyManager.teardown(appCtx)
+                    if (res.code != 0) {
+                        Log.w(TAG, "Root teardown in onDestroy returned exit ${res.code}: ${res.output.take(400)}")
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "RootProxyManager.teardown in onDestroy threw: ${t.message}")
+                }
+            }
+        }
+        super.onDestroy()
+    }
+}

@@ -3,6 +3,8 @@ const COMMANDS: &[&str] = &[
     "start_vpn",
     "stop_vpn",
     "get_vpn_status",
+    "check_root_available",
+    "cleanup_root_rules",
     "get_native_lib_dir",
     "can_request_package_installs",
     "install_apk",

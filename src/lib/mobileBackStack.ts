@@ -25,7 +25,22 @@ class MobileBackStackController {
   private returnToDashboardCb: (() => void) | null = null;
   private currentTab: NavTab = "dashboard";
   private suppressPopCount = 0;
+  private pendingHandoffId: string | null = null;
+  private handoffSlotAvailable = false;
+  private handoffBackTimer: ReturnType<typeof setTimeout> | null = null;
   private initialized = false;
+
+  private clearPendingHandoffTimer() {
+    if (this.handoffBackTimer !== null) {
+      clearTimeout(this.handoffBackTimer);
+      this.handoffBackTimer = null;
+    }
+    this.handoffSlotAvailable = false;
+  }
+
+  public deferNextOverlayPop(id: string) {
+    this.pendingHandoffId = id;
+  }
 
   private isAndroidNativeBridge(): boolean {
     return typeof window !== "undefined" && typeof window.NovaAndroidTheme !== "undefined";
@@ -152,9 +167,18 @@ class MobileBackStackController {
     const entry: OverlayEntry = { id, onBack };
     this.overlayStack.push(entry);
 
+    const claimHandoff = this.handoffSlotAvailable;
+    if (claimHandoff) {
+      this.clearPendingHandoffTimer();
+    }
+
     if (typeof window !== "undefined" && !this.isAndroidNativeBridge()) {
       try {
-        window.history.pushState({ __novaOverlay: id } satisfies NovaHistoryState, "");
+        if (claimHandoff) {
+          window.history.replaceState({ __novaOverlay: id } satisfies NovaHistoryState, "");
+        } else {
+          window.history.pushState({ __novaOverlay: id } satisfies NovaHistoryState, "");
+        }
       } catch {
         // Ignore history API failures
       }
@@ -164,6 +188,38 @@ class MobileBackStackController {
     return () => {
       if (cleaned) return;
       cleaned = true;
+      if (this.pendingHandoffId === id) {
+        this.pendingHandoffId = null;
+        const idx = this.overlayStack.lastIndexOf(entry);
+        if (idx === -1) {
+          return;
+        }
+        this.overlayStack.splice(idx, 1);
+        if (typeof window !== "undefined" && !this.isAndroidNativeBridge()) {
+          const state = window.history.state as NovaHistoryState | null;
+          if (state?.__novaOverlay === id) {
+            this.clearPendingHandoffTimer();
+            this.handoffSlotAvailable = true;
+            this.handoffBackTimer = setTimeout(() => {
+              this.clearPendingHandoffTimer();
+              try {
+                const latest = window.history.state as NovaHistoryState | null;
+                if (latest?.__novaOverlay === id && this.overlayStack.length === 0) {
+                  this.suppressPopCount += 1;
+                  window.history.back();
+                }
+                if (this.overlayStack.length === 0 && this.currentTab !== "dashboard") {
+                  this.ensureSubTabHistoryEntry();
+                }
+              } catch {
+                // Ignore history API failures
+              }
+            }, 50);
+          }
+        }
+        return;
+      }
+
       const idx = this.overlayStack.lastIndexOf(entry);
       if (idx === -1) {
         // Already popped via browser/Android back gesture
@@ -196,6 +252,8 @@ class MobileBackStackController {
 
   /** Test helper to reset singleton controller state cleanly. */
   public _resetForTests() {
+    this.clearPendingHandoffTimer();
+    this.pendingHandoffId = null;
     if (typeof window !== "undefined" && this.initialized) {
       window.removeEventListener("popstate", this.handlePopState);
       delete window.__novaHandleAndroidBack;
@@ -215,6 +273,10 @@ export function pushOverlayBackHandler(
   onBack: () => boolean | void
 ): () => void {
   return mobileBackStack.pushOverlay(id, onBack);
+}
+
+export function deferOverlayHistoryPop(id: string): void {
+  mobileBackStack.deferNextOverlayPop(id);
 }
 
 export function syncTabBackHistory(tab: NavTab, onReturnDashboard: () => void): void {

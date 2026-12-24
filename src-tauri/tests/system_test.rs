@@ -352,3 +352,93 @@ async fn test_live_github_app_update_download_verify_and_nsis_args() {
 
     let _ = std::fs::remove_dir_all(&updates_dir);
 }
+
+#[tokio::test]
+async fn test_root_tun_bridge_config_schema_and_singbox_check() {
+    let build_cfg = |ipv6: bool, log_path: &str| {
+        let mut addresses = vec!["172.19.0.1/30"];
+        if ipv6 {
+            addresses.push("fdfe:dcba:9876::1/126");
+        }
+        serde_json::json!({
+            "log": {
+                "level": "info",
+                "output": log_path,
+                "timestamp": true
+            },
+            "inbounds": [
+                {
+                    "type": "tun",
+                    "tag": "root-tun-in",
+                    "interface_name": "novatun0",
+                    "address": addresses,
+                    "mtu": 8500,
+                    "auto_route": false,
+                    "strict_route": false,
+                    "stack": "gvisor"
+                }
+            ],
+            "outbounds": [
+                {
+                    "type": "socks",
+                    "tag": "local-core-socks",
+                    "server": "127.0.0.1",
+                    "server_port": 7890,
+                    "version": "5"
+                }
+            ],
+            "route": {
+                "final": "local-core-socks"
+            }
+        })
+    };
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "novaproxy_root_bridge_test_{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let log_path = temp_dir
+        .join("tun-bridge.log")
+        .to_string_lossy()
+        .to_string();
+
+    let cfg_v4 = build_cfg(false, &log_path);
+    assert_eq!(cfg_v4["inbounds"][0]["type"], "tun");
+    assert_eq!(cfg_v4["inbounds"][0]["interface_name"], "novatun0");
+    assert_eq!(
+        cfg_v4["inbounds"][0]["address"],
+        serde_json::json!(["172.19.0.1/30"])
+    );
+    assert_eq!(cfg_v4["inbounds"][0]["mtu"], 8500);
+    assert_eq!(cfg_v4["inbounds"][0]["auto_route"], false);
+    assert_eq!(cfg_v4["inbounds"][0]["strict_route"], false);
+    assert_eq!(cfg_v4["inbounds"][0]["stack"], "gvisor");
+    assert_eq!(cfg_v4["outbounds"][0]["type"], "socks");
+    assert_eq!(cfg_v4["outbounds"][0]["server"], "127.0.0.1");
+    assert_eq!(cfg_v4["outbounds"][0]["server_port"], 7890);
+    assert_eq!(cfg_v4["outbounds"][0]["version"], "5");
+    assert_eq!(cfg_v4["route"]["final"], "local-core-socks");
+
+    let cfg_v6 = build_cfg(true, &log_path);
+    assert_eq!(
+        cfg_v6["inbounds"][0]["address"],
+        serde_json::json!(["172.19.0.1/30", "fdfe:dcba:9876::1/126"])
+    );
+
+    let sb_bin = locate_core(CoreType::SingBox);
+    if sb_bin.exists() {
+        for (name, cfg) in [
+            ("root-bridge-v4.json", cfg_v4),
+            ("root-bridge-v6.json", cfg_v6),
+        ] {
+            let cfg_path = temp_dir.join(name);
+            std::fs::write(&cfg_path, serde_json::to_vec_pretty(&cfg).unwrap()).unwrap();
+            check_core_config(CoreType::SingBox, &sb_bin, &cfg_path, &temp_dir)
+                .await
+                .expect("root-tun-bridge.json must pass sing-box check");
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

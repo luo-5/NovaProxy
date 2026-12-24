@@ -33,6 +33,7 @@ import {
   coreStop,
   exportDiagnosticBundle,
   getAppSettings,
+  getAppVersion,
   getCoreDefaultConfig,
   getEffectiveRuntimeConfig,
   getLogFiles,
@@ -42,6 +43,7 @@ import {
   onCoreStatusChange,
   openLogDirectory,
   readLogFile,
+  sanitizeFrontendDiagnosticText,
   type AppSettings,
   type CoreLogEntry,
   type CoreStatusInfo,
@@ -53,6 +55,7 @@ import {
 import { formatBytes } from "../lib/utils";
 import { useAppStore } from "../stores/appStore";
 import { writeClipboardText } from "../lib/clipboard";
+import { deriveVerboseDiagnosticsUiSummary } from "../lib/appUpdater";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { MobileSheet } from "../components/MobileSheet";
 import { usePageVisibility } from "../hooks/usePageVisibility";
@@ -96,6 +99,7 @@ export const Logs: React.FC = () => {
   const { setCoreStatus, appSettings, setAppSettings, patchSettings, platformInfo } = useAppStore();
 
   const [status, setStatus] = useState<CoreStatusInfo | null>(null);
+  const [appVersion, setAppVersion] = useState<string>("");
   const [logs, setLogs] = useState<CoreLogEntry[]>([]);
   const [selectedCore, setSelectedCore] = useState<CoreType>("sing-box");
   const [coreManuallySelected, setCoreManuallySelected] = useState<boolean>(false);
@@ -130,12 +134,18 @@ export const Logs: React.FC = () => {
   const [autoScroll, setAutoScroll] = useState<boolean>(true);
   const [copied, setCopied] = useState<boolean>(false);
   const copiedTimerRef = useRef<number | null>(null);
+  const [reportCopied, setReportCopied] = useState<boolean>(false);
+  const reportCopiedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (copiedTimerRef.current !== null) {
         window.clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = null;
+      }
+      if (reportCopiedTimerRef.current !== null) {
+        window.clearTimeout(reportCopiedTimerRef.current);
+        reportCopiedTimerRef.current = null;
       }
     };
   }, []);
@@ -288,6 +298,12 @@ export const Logs: React.FC = () => {
           setLogLevel(settings.log_level);
           setVerboseDiagnostics(Boolean(settings.verbose_diagnostics));
         }
+      })
+      .catch(() => {});
+
+    getAppVersion()
+      .then((ver) => {
+        if (!disposed && ver) setAppVersion(ver);
       })
       .catch(() => {});
 
@@ -547,7 +563,10 @@ export const Logs: React.FC = () => {
 
   const filteredLogs = useMemo(() => {
     return logs.filter((entry) => {
-      if (levelFilter !== "all" && entry.level.toLowerCase() !== levelFilter) {
+      if (levelFilter === "warn_error") {
+        const lv = entry.level.toLowerCase();
+        if (lv !== "warn" && lv !== "error") return false;
+      } else if (levelFilter !== "all" && entry.level.toLowerCase() !== levelFilter) {
         return false;
       }
       if (sourceFilter !== "all") {
@@ -572,7 +591,67 @@ export const Logs: React.FC = () => {
   const formatLogLine = (l: CoreLogEntry): string => {
     const tag = l.source ?? l.core ?? l.stream;
     const dur = l.duration_ms != null ? ` (${l.duration_ms}ms)` : "";
-    return `[${new Date(l.timestamp).toLocaleTimeString()}] [${l.level.toUpperCase()}] [${tag}]${dur} ${l.message}`;
+    const seq = verboseDiagnostics ? ` #${l.seq}` : "";
+    return `[${new Date(l.timestamp).toLocaleTimeString()}] [${l.level.toUpperCase()}] [${tag}]${dur}${seq} ${l.message}`;
+  };
+
+  const handleCopyBugReport = () => {
+    const platformLabel = platformInfo
+      ? `${platformInfo.os}/${platformInfo.arch}`
+      : telemetry
+      ? `${telemetry.os}/${telemetry.arch}`
+      : "unknown";
+    const verLabel = appVersion
+      ? appVersion.startsWith("v") || appVersion.startsWith("V")
+        ? `v${appVersion.slice(1)}`
+        : `v${appVersion}`
+      : "unknown";
+    const verboseSummary = deriveVerboseDiagnosticsUiSummary(verboseDiagnostics);
+    const formatMdLine = (entry: CoreLogEntry) => {
+      const tag = entry.source ?? entry.core ?? entry.stream;
+      const ts = new Date(entry.timestamp).toISOString();
+      const msg = sanitizeFrontendDiagnosticText(entry.message).replace(/[\r\n]+/g, " ");
+      return `- \`${ts}\` **[${entry.level.toUpperCase()}]** \`#${entry.seq}\` \`[${tag}]\` ${msg}`;
+    };
+    const warnErrors = logs
+      .filter((entry) => {
+        const lv = entry.level.toLowerCase();
+        return lv === "warn" || lv === "error";
+      })
+      .slice(-40);
+    const tailLines = filteredLogs.slice(-40);
+
+    const lines: string[] = [
+      "# NovaProxy Bug Report Summary",
+      "",
+      `- **App Version:** \`${verLabel}\``,
+      `- **Platform:** \`${platformLabel}\``,
+      `- **Verbose Diagnostics:** \`${verboseDiagnostics ? `ON (${verboseSummary.badge})` : "OFF"}\``,
+      `- **Core Status:** \`${lifecycleState}\` (core=\`${status?.active_core ?? "none"}\`, pid=\`${status?.pid ?? "none"}\`, port=\`${status?.actual_mixed_port ?? mixedPort}\`)`,
+      `- **Settings:** mode=\`${appSettings?.routing_mode ?? "unknown"}\`, tun=\`${Boolean(appSettings?.tun_mode)}\`, sysproxy=\`${Boolean(appSettings?.system_proxy)}\`, ipv6=\`${Boolean(appSettings?.ipv6)}\`, log_level=\`${logLevel}\``,
+      "",
+      `## Recent Errors & Warnings (${warnErrors.length}, max 40)`,
+      "",
+      ...(warnErrors.length > 0 ? warnErrors.map(formatMdLine) : ["- (none)"]),
+      "",
+      `## Filtered Log Tail (${tailLines.length}, max 40)`,
+      "",
+      ...(tailLines.length > 0 ? tailLines.map(formatMdLine) : ["- (none)"]),
+    ];
+
+    writeClipboardText(lines.join("\n"))
+      .then(() => {
+        setReportCopied(true);
+        showToast(t("logs.bugReportCopied"));
+        if (reportCopiedTimerRef.current !== null) {
+          window.clearTimeout(reportCopiedTimerRef.current);
+        }
+        reportCopiedTimerRef.current = window.setTimeout(() => {
+          reportCopiedTimerRef.current = null;
+          setReportCopied(false);
+        }, 2000);
+      })
+      .catch((err) => showToast(String(err)));
   };
 
   const handleCopyLogs = () => {
@@ -927,6 +1006,7 @@ export const Logs: React.FC = () => {
 
   const mobileLevelChips = [
     { value: "all", label: "ALL" },
+    { value: "warn_error", label: "W/E" },
     { value: "error", label: "ERR" },
     { value: "warn", label: "WARN" },
     { value: "info", label: "INFO" },
@@ -1047,6 +1127,22 @@ export const Logs: React.FC = () => {
         <div className="sketch-banner-warn px-4 py-2.5 text-xs flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>{t("logs.debugBuildBanner")}</span>
+        </div>
+      )}
+
+      {verboseDiagnostics && (
+        <div
+          role="status"
+          className="rounded-sketch border border-[color:var(--sketch-blue)] bg-[color:var(--sketch-blue-soft)] px-4 py-2.5 text-xs text-[color:var(--sketch-blue-ink)] flex flex-wrap items-center gap-2"
+        >
+          <span className="inline-flex h-2 w-2 rounded-full bg-[color:var(--sketch-blue)] animate-pulse shrink-0" />
+          <span className="font-semibold">{t("logs.verboseRecordingTitle")}</span>
+          <span className="sketch-badge sketch-badge-blue text-[10px] font-mono">
+            {deriveVerboseDiagnosticsUiSummary(true).badge}
+          </span>
+          <span className="text-[11px] opacity-90">
+            {t("logs.verboseRecordingDesc")}
+          </span>
         </div>
       )}
 
@@ -1267,12 +1363,31 @@ export const Logs: React.FC = () => {
                 <option value="frontend">Frontend UI</option>
               </select>
 
+              <button
+                type="button"
+                aria-pressed={levelFilter === "warn_error"}
+                onClick={() =>
+                  setLevelFilter((prev) =>
+                    prev === "warn_error" ? "all" : "warn_error"
+                  )
+                }
+                className={`hidden md:inline-flex sketch-btn shrink-0 text-xs min-h-[38px] md:min-h-0 whitespace-nowrap ${
+                  levelFilter === "warn_error"
+                    ? "bg-[color:var(--sketch-amber-soft)] text-[color:var(--sketch-amber-ink)] border-[color:var(--sketch-amber)]"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>{t("logs.warnErrorOnly")}</span>
+              </button>
+
               <select
                 value={levelFilter}
                 onChange={(e) => setLevelFilter(e.target.value)}
                 className="hidden md:inline-block sketch-input !w-auto text-xs px-2.5 !pr-8 py-1.5 whitespace-nowrap shrink-0 min-w-[116px]"
               >
                 <option value="all">All Levels</option>
+                <option value="warn_error">{t("logs.warnErrorOnly")}</option>
                 <option value="info">Info</option>
                 <option value="warn">Warn</option>
                 <option value="error">Error</option>
@@ -1313,7 +1428,7 @@ export const Logs: React.FC = () => {
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {viewMode === "live" && (
             <button
               type="button"
@@ -1332,6 +1447,19 @@ export const Logs: React.FC = () => {
               <span>{autoScroll ? t("logs.autoScroll") : t("logs.pause")}</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={handleCopyBugReport}
+            className="sketch-btn flex-1 md:flex-initial text-xs min-h-[40px] md:min-h-0 text-muted-foreground hover:text-foreground whitespace-nowrap"
+          >
+            {reportCopied ? (
+              <Check className="w-3.5 h-3.5 text-sketch-green" />
+            ) : (
+              <FileText className="w-3.5 h-3.5" />
+            )}
+            <span>{reportCopied ? t("common.copied") : t("logs.copyBugReport")}</span>
+          </button>
 
           <button
             type="button"
@@ -1429,6 +1557,11 @@ export const Logs: React.FC = () => {
                     <span className="sketch-badge text-[10px] font-mono text-muted-foreground shrink-0">
                       {sourceTag}
                     </span>
+                    {verboseDiagnostics && (
+                      <span className="text-[10px] text-muted-foreground/80 shrink-0 font-mono tabular-nums">
+                        #{entry.seq}
+                      </span>
+                    )}
                     {entry.duration_ms != null && (
                       <span className="text-[10px] text-[color:var(--sketch-blue-ink)] shrink-0 font-mono tabular-nums">
                         {entry.duration_ms}ms

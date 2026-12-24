@@ -271,7 +271,9 @@ pub(crate) fn sync_android_vpn_after_start(
             let _ = vpn.stop_vpn();
             return Ok(());
         }
-        if !vpn.prepare_vpn()? {
+        let use_root_mode = settings.android_root_mode;
+        // Root availability is verified inside `start_vpn(root_mode = true)` to avoid double `su` prompts.
+        if !use_root_mode && !vpn.prepare_vpn()? {
             return Err("Android VPN permission was denied by user".to_string());
         }
         let dns = state.db.get_dns_settings().ok();
@@ -299,6 +301,7 @@ pub(crate) fn sync_android_vpn_after_start(
             dns_server,
             log_file,
             log_level: Some(effective_log_level),
+            root_mode: use_root_mode,
         })?;
     }
     #[cfg(not(target_os = "android"))]

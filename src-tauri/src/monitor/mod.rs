@@ -17,11 +17,12 @@ pub use latency::{
     DEFAULT_TCP_TIMEOUT_MS, DEFAULT_URL_TIMEOUT_MS,
 };
 pub use logs::{
-    compute_log_dir_bytes, current_max_log_file_bytes, current_max_rotated_archives,
-    is_verbose_logging, list_log_files, read_log_file_tail, redact_json_value,
-    sanitize_log_message, set_verbose_logging, CoreLogEntry, DiagnosticBundleResult, LogFileInfo,
-    LogRingBuffer, LogStream, NovaTracingLayer, PersistentLogWriter, DEFAULT_LOG_RING_CAPACITY,
-    NORMAL_MAX_LOG_FILE_BYTES, NORMAL_MAX_ROTATED_ARCHIVES, VERBOSE_MAX_LOG_FILE_BYTES,
+    compute_log_dir_bytes, current_log_rate_limit_per_sec, current_max_log_file_bytes,
+    current_max_rotated_archives, format_verbose_env_banner, is_verbose_logging, list_log_files,
+    read_log_file_tail, redact_json_value, sanitize_log_message, set_verbose_logging, CoreLogEntry,
+    DiagnosticBundleResult, LogFileInfo, LogRingBuffer, LogStream, NovaTracingLayer,
+    PersistentLogWriter, DEFAULT_LOG_RING_CAPACITY, NORMAL_MAX_LOG_FILE_BYTES,
+    NORMAL_MAX_ROTATED_ARCHIVES, VERBOSE_LOG_RATE_LIMIT_PER_SEC, VERBOSE_MAX_LOG_FILE_BYTES,
     VERBOSE_MAX_ROTATED_ARCHIVES,
 };
 pub use telemetry::{

@@ -1,6 +1,32 @@
 use super::ring::normalize_dedup_key;
 use super::*;
 use std::fs;
+use std::sync::{Mutex, MutexGuard};
+
+static VERBOSE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+struct VerboseTestGuard {
+    original: bool,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl VerboseTestGuard {
+    fn lock(enabled: bool) -> Self {
+        let lock = VERBOSE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let original = is_verbose_logging();
+        set_verbose_logging(enabled);
+        Self {
+            original,
+            _lock: lock,
+        }
+    }
+}
+
+impl Drop for VerboseTestGuard {
+    fn drop(&mut self) {
+        set_verbose_logging(self.original);
+    }
+}
 
 #[test]
 fn test_ring_buffer_capacity_and_filtering() {
@@ -172,32 +198,34 @@ fn test_duplicate_log_storm_folding() {
 
 #[test]
 fn test_verbose_logging_toggle() {
-    let original = is_verbose_logging();
+    let _guard = VerboseTestGuard::lock(false);
 
-    set_verbose_logging(false);
     assert!(!is_verbose_logging());
     assert_eq!(current_max_log_file_bytes(), NORMAL_MAX_LOG_FILE_BYTES);
     assert_eq!(current_max_rotated_archives(), NORMAL_MAX_ROTATED_ARCHIVES);
+    assert_eq!(current_log_rate_limit_per_sec(), LOG_RATE_LIMIT_PER_SEC);
 
     set_verbose_logging(true);
     assert!(is_verbose_logging());
     assert_eq!(current_max_log_file_bytes(), VERBOSE_MAX_LOG_FILE_BYTES);
     assert_eq!(current_max_rotated_archives(), VERBOSE_MAX_ROTATED_ARCHIVES);
+    assert_eq!(
+        current_log_rate_limit_per_sec(),
+        VERBOSE_LOG_RATE_LIMIT_PER_SEC
+    );
 
     set_verbose_logging(false);
     assert!(!is_verbose_logging());
     assert_eq!(current_max_log_file_bytes(), NORMAL_MAX_LOG_FILE_BYTES);
     assert_eq!(current_max_rotated_archives(), NORMAL_MAX_ROTATED_ARCHIVES);
-
-    set_verbose_logging(original);
-    assert_eq!(is_verbose_logging(), original);
+    assert_eq!(current_log_rate_limit_per_sec(), LOG_RATE_LIMIT_PER_SEC);
 }
 
 #[test]
 fn test_tracing_layer_respects_runtime_verbose_flag() {
     use tracing_subscriber::layer::SubscriberExt;
 
-    let original = is_verbose_logging();
+    let _guard = VerboseTestGuard::lock(false);
     let ring = LogRingBuffer::new(64);
     let subscriber = tracing_subscriber::registry().with(NovaTracingLayer::new(ring.clone()));
 
@@ -210,8 +238,6 @@ fn test_tracing_layer_respects_runtime_verbose_flag() {
         tracing::debug!(target: "novaproxy::test", "visible_in_verbose_mode");
         tracing::trace!(target: "novaproxy::test", "trace_in_verbose_mode");
     });
-
-    set_verbose_logging(original);
 
     let entries = ring.list(None, None);
     assert!(entries
@@ -413,4 +439,142 @@ fn test_sanitize_obfs_redacts_hy1_secret_and_preserves_hy2_object_type() {
         serde_json::json!("***REDACTED***")
     );
     assert_eq!(val["ssr"]["obfs"], serde_json::json!("tls1.2_ticket_auth"));
+}
+
+#[test]
+fn test_verbose_rate_limit_values() {
+    let _guard = VerboseTestGuard::lock(false);
+    assert_eq!(LOG_RATE_LIMIT_PER_SEC, 250);
+    assert_eq!(VERBOSE_LOG_RATE_LIMIT_PER_SEC, 800);
+    assert_eq!(current_log_rate_limit_per_sec(), 250);
+
+    set_verbose_logging(true);
+    assert_eq!(current_log_rate_limit_per_sec(), 800);
+}
+
+#[test]
+fn test_verbose_error_and_warn_not_deduplicated() {
+    let _guard = VerboseTestGuard::lock(true);
+    let buf = LogRingBuffer::new(100);
+
+    for _ in 0..6 {
+        buf.push_with_level(
+            Some(CoreType::SingBox),
+            LogStream::Stderr,
+            LogLevel::Error,
+            "ERROR[0001] dial tcp 198.51.100.1:443 failed",
+        );
+    }
+    for _ in 0..6 {
+        buf.push_with_level(
+            Some(CoreType::SingBox),
+            LogStream::Stdout,
+            LogLevel::Warn,
+            "WARN[0002] dns timeout retrying",
+        );
+    }
+
+    let entries = buf.list(None, None);
+    assert_eq!(entries.len(), 12);
+    assert!(!entries
+        .iter()
+        .any(|e| e.message.contains("suppressed") && e.message.contains("duplicate")));
+}
+
+#[test]
+fn test_verbose_text_log_includes_seq_prefix() {
+    let _guard = VerboseTestGuard::lock(true);
+    let dir = std::env::temp_dir().join(format!(
+        "novaproxy_test_verbose_seq_{}",
+        uuid::Uuid::new_v4()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let writer = PersistentLogWriter::open(&dir).expect("open log writer");
+
+    let ring = LogRingBuffer::new(32);
+    ring.attach_file_writer(writer);
+    let e1 = ring.push_detailed(
+        Some(CoreType::SingBox),
+        LogStream::System,
+        LogLevel::Info,
+        Some("diagnostics".to_string()),
+        None,
+        "verbose seq check",
+    );
+    ring.flush_file_writer();
+
+    let tail_verbose = read_log_file_tail(&dir, "novaproxy.log", 10).expect("read verbose tail");
+    assert!(
+        tail_verbose.contains(&format!(
+            "[INFO ] [diagnostics] #{} verbose seq check",
+            e1.seq
+        )),
+        "unexpected verbose line: {tail_verbose}"
+    );
+
+    set_verbose_logging(false);
+    let e2 = ring.push_detailed(
+        Some(CoreType::SingBox),
+        LogStream::System,
+        LogLevel::Info,
+        Some("diagnostics".to_string()),
+        None,
+        "normal seq check",
+    );
+    ring.flush_file_writer();
+
+    let tail_normal = read_log_file_tail(&dir, "novaproxy.log", 10).expect("read normal tail");
+    assert!(
+        tail_normal.contains("[INFO ] [diagnostics] normal seq check"),
+        "unexpected normal line: {tail_normal}"
+    );
+    assert!(
+        !tail_normal.contains(&format!("#{} normal seq check", e2.seq)),
+        "normal line must not contain #<seq>: {tail_normal}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_format_verbose_env_banner_contains_metadata_and_no_secrets() {
+    let mut settings = AppSettings {
+        verbose_diagnostics: true,
+        mixed_port: 17890,
+        clash_api_port: 19090,
+        clash_api_secret: Some("SUPER_SECRET_API_KEY".to_string()),
+        tun_mode: true,
+        system_proxy: false,
+        ipv6: false,
+        routing_mode: RoutingMode::Global,
+        ..Default::default()
+    };
+
+    let banner = format_verbose_env_banner(
+        "0.0.24",
+        &settings,
+        Some(CoreType::Mihomo),
+        Some("vless://11111111-2222-3333-4444-555555555555@vpn.example.invalid:443?password=pw_secret"),
+    );
+
+    assert!(banner.contains("v0.0.24"));
+    assert!(banner.contains(std::env::consts::OS));
+    assert!(banner.contains(std::env::consts::ARCH));
+    assert!(banner.contains("core=mihomo"));
+    assert!(banner.contains("mode=global"));
+    assert!(banner.contains("tun=true"));
+    assert!(banner.contains("sysproxy=false"));
+    assert!(banner.contains("ipv6=false"));
+    assert!(banner.contains("17890"));
+    assert!(banner.contains("19090"));
+    assert!(banner.contains("effective:debug"));
+    assert!(banner.contains("10 MiB x 6"));
+    assert!(!banner.contains("SUPER_SECRET_API_KEY"));
+    assert!(!banner.contains("11111111-2222-3333-4444-555555555555"));
+    assert!(!banner.contains("pw_secret"));
+
+    settings.verbose_diagnostics = false;
+    let normal_banner = format_verbose_env_banner("0.0.24", &settings, None, None);
+    assert!(normal_banner.contains("4 MiB x 4"));
+    assert!(normal_banner.contains("effective:info"));
 }

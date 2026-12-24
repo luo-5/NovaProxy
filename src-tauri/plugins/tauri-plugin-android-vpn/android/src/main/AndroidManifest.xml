@@ -27,5 +27,13 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="vpn_proxy_tunnel" />
         </service>
+        <service
+            android:name="com.novaproxy.androidvpn.NovaProxyRootService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="root_proxy_tunnel" />
+        </service>
     </application>
 </manifest>

@@ -6,8 +6,6 @@ import {
   ShieldAlert,
   ExternalLink,
   Globe,
-  Sun,
-  Moon,
   Info,
   Check,
   Copy,
@@ -25,11 +23,6 @@ import {
   deriveVerboseDiagnosticsUiSummary,
   normalizeVersionDisplay,
 } from "../lib/appUpdater";
-import {
-  UI_THEMES,
-  type UiThemeId,
-  type UiThemePreviewShape,
-} from "../lib/themes";
 import {
   SkinCornerOrnaments,
   SkinDivider,
@@ -59,6 +52,8 @@ import {
   getServiceStatus,
   getUrlSchemeStatus,
   setClashUrlScheme,
+  checkAndroidRootAvailable,
+  cleanupAndroidRootRules,
   type AppSettings,
   type CoreBinaryStatus,
   type CoreType,
@@ -71,10 +66,6 @@ import {
 export const Settings: React.FC = () => {
   const { t, i18n } = useTranslation();
   const {
-    theme,
-    setTheme,
-    uiTheme,
-    setUiTheme,
     appSettings,
     setAppSettings,
     patchSettings,
@@ -86,7 +77,7 @@ export const Settings: React.FC = () => {
   } = useAppStore();
   const isMoonlit = useIsMoonlitSketch();
 
-  const [version, setVersion] = useState<string>("0.0.24");
+  const [version, setVersion] = useState<string>("0.1.24");
   const [autostart, setAutostart] = useState<boolean>(false);
   const [isElevated, setIsElevated] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -113,6 +104,16 @@ export const Settings: React.FC = () => {
   const [restartingCore, setRestartingCore] = useState<boolean>(false);
   const [checkingAppUpdate, setCheckingAppUpdate] = useState<boolean>(false);
   const toastTimerRef = useRef<number | null>(null);
+
+  // Android Root Mode state
+  const isAndroid = platformInfo?.os === "android";
+  const [androidRootMode, setAndroidRootMode] = useState<boolean>(
+    appSettings?.android_root_mode ?? false
+  );
+  const [rootAvailable, setRootAvailable] = useState<boolean | null>(null);
+  const [checkingRoot, setCheckingRoot] = useState<boolean>(false);
+  const [cleaningRoot, setCleaningRoot] = useState<boolean>(false);
+  const [rootRestartNeeded, setRootRestartNeeded] = useState<boolean>(false);
 
   // Core Updater & System Readiness state
   const [coreStatuses, setCoreStatuses] = useState<CoreBinaryStatus[]>([]);
@@ -152,7 +153,7 @@ export const Settings: React.FC = () => {
     const mobile = Boolean(useAppStore.getState().platformInfo?.is_mobile);
     getAppVersion()
       .then((ver) => setVersion(ver))
-      .catch(() => setVersion("0.0.24"));
+      .catch(() => setVersion("0.1.24"));
 
     if (!mobile) {
       getAutostartStatus()
@@ -176,6 +177,7 @@ export const Settings: React.FC = () => {
         setAutoFailoverEnabled(Boolean(s.auto_failover_enabled));
         setFailoverThreshold(s.failover_failure_threshold || 4);
         setIpv6Enabled(Boolean(s.ipv6));
+        setAndroidRootMode(Boolean(s.android_root_mode));
       })
       .catch(() => {});
 
@@ -187,6 +189,25 @@ export const Settings: React.FC = () => {
       }
     };
   }, [setAppSettings]);
+
+  useEffect(() => {
+    if (!isAndroid) return;
+    let active = true;
+    setCheckingRoot(true);
+    checkAndroidRootAvailable(false)
+      .then((available) => {
+        if (active) setRootAvailable(available);
+      })
+      .catch(() => {
+        if (active) setRootAvailable(false);
+      })
+      .finally(() => {
+        if (active) setCheckingRoot(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAndroid]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -209,6 +230,7 @@ export const Settings: React.FC = () => {
     setAutoFailoverEnabled(Boolean(s.auto_failover_enabled));
     setFailoverThreshold(s.failover_failure_threshold || 4);
     setIpv6Enabled(Boolean(s.ipv6));
+    setAndroidRootMode(Boolean(s.android_root_mode));
   };
 
   useEffect(() => {
@@ -217,6 +239,7 @@ export const Settings: React.FC = () => {
       setAutoFailoverEnabled(Boolean(appSettings.auto_failover_enabled));
       setFailoverThreshold(appSettings.failover_failure_threshold || 4);
       setIpv6Enabled(Boolean(appSettings.ipv6));
+      setAndroidRootMode(Boolean(appSettings.android_root_mode));
     }
   }, [appSettings]);
 
@@ -250,12 +273,159 @@ export const Settings: React.FC = () => {
       const nextStatus = await coreRestart();
       setCoreStatus(nextStatus);
       setVerboseRestartNeeded(false);
+      setRootRestartNeeded(false);
       showToast(t("settings.coreRestarted"));
     } catch (err) {
       showToast(String(err));
     } finally {
       setRestartingCore(false);
     }
+  };
+
+  const handleCheckAndroidRoot = async (forceRefresh = true) => {
+    if (checkingRoot) return;
+    setCheckingRoot(true);
+    try {
+      const available = await checkAndroidRootAvailable(forceRefresh);
+      setRootAvailable(available);
+      showToast(
+        available
+          ? t("settings.androidRootStatusAvailable")
+          : t("settings.androidRootUnavailableToast")
+      );
+    } catch (err) {
+      setRootAvailable(false);
+      showToast(String(err));
+    } finally {
+      setCheckingRoot(false);
+    }
+  };
+
+  const handleToggleAndroidRootMode = async () => {
+    const next = !androidRootMode;
+    setAndroidRootMode(next);
+    try {
+      const saved = await patchSettings({ android_root_mode: next });
+      syncFormFromSettings(saved);
+      if (isConnected) {
+        setRootRestartNeeded(true);
+        showToast(t("settings.androidRootRestartPrompt"));
+      } else {
+        setRootRestartNeeded(false);
+        showToast(
+          next
+            ? t("settings.androidRootEnabledToast")
+            : t("settings.androidRootDisabledToast")
+        );
+      }
+    } catch (err) {
+      setAndroidRootMode(!next);
+      showToast(String(err));
+    }
+  };
+
+  const handleCleanupAndroidRootRules = async () => {
+    if (cleaningRoot) return;
+    setCleaningRoot(true);
+    try {
+      const cleaned = await cleanupAndroidRootRules();
+      showToast(
+        cleaned
+          ? t("settings.androidRootCleanupSuccess")
+          : t("settings.androidRootCleanupFailed")
+      );
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setCleaningRoot(false);
+    }
+  };
+
+  const renderAndroidRootControls = (compact = false) => {
+    if (!isAndroid) return null;
+    const statusLabel =
+      checkingRoot || rootAvailable === null
+        ? t("settings.androidRootStatusChecking")
+        : rootAvailable
+        ? t("settings.androidRootStatusAvailable")
+        : t("settings.androidRootStatusUnavailable");
+    const statusClass =
+      checkingRoot || rootAvailable === null
+        ? "bg-secondary text-muted-foreground border-transparent"
+        : rootAvailable
+        ? "sketch-badge-green"
+        : "sketch-badge-amber";
+
+    return (
+      <div className={compact ? "px-3.5 py-3 space-y-2.5" : "sketch-card-flat p-4 space-y-3"}>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-semibold text-foreground">
+                {t("settings.androidRootModeTitle")}
+              </span>
+              <span className={`sketch-badge text-[10px] ${statusClass}`}>
+                {statusLabel}
+              </span>
+            </div>
+            <p className="text-[11px] text-muted-foreground leading-relaxed">
+              {t("settings.androidRootModeDesc")}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={androidRootMode}
+            aria-label={t("settings.androidRootModeTitle")}
+            onClick={() => void handleToggleAndroidRootMode()}
+            className="sketch-toggle shrink-0"
+          />
+        </div>
+
+        <p className="text-[11px] text-[color:var(--sketch-amber-ink)] bg-[color:var(--sketch-amber-soft)] border border-[color:var(--sketch-amber)] rounded-[2px] px-2.5 py-1.5 leading-relaxed">
+          {t("settings.androidRootWarning")}
+        </p>
+
+        {rootRestartNeeded && isConnected && (
+          <div className="sketch-banner-warn p-2.5 text-xs flex-wrap items-center justify-between gap-2">
+            <span>{t("settings.androidRootRestartPrompt")}</span>
+            <button
+              type="button"
+              disabled={restartingCore}
+              onClick={() => void handleRestartCoreForVerbose()}
+              className="sketch-btn px-2.5 py-1 bg-[color:var(--sketch-amber-soft)] text-[color:var(--sketch-amber-ink)] border-[color:var(--sketch-amber)] font-semibold text-[11px] shrink-0 disabled:opacity-50"
+            >
+              {restartingCore ? t("settings.restartingCore") : t("settings.restartCoreNow")}
+            </button>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={checkingRoot}
+            onClick={() => void handleCheckAndroidRoot(true)}
+            className="sketch-btn gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${checkingRoot ? "animate-spin" : ""}`} />
+            <span>{t("settings.androidRootRecheck")}</span>
+          </button>
+          <button
+            type="button"
+            disabled={cleaningRoot}
+            onClick={() => void handleCleanupAndroidRootRules()}
+            className="sketch-btn gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
+          >
+            <ShieldAlert className={`w-3.5 h-3.5 ${cleaningRoot ? "animate-pulse" : ""}`} />
+            <span>
+              {cleaningRoot
+                ? t("settings.androidRootCleaningBtn")
+                : t("settings.androidRootCleanupBtn")}
+            </span>
+          </button>
+        </div>
+      </div>
+    );
   };
 
   const handleCheckAppUpdate = async () => {
@@ -339,102 +509,7 @@ export const Settings: React.FC = () => {
     }
   };
 
-  const handleThemeChange = async (nextTheme: "dark" | "light") => {
-    if (theme === nextTheme) return;
-    const prevTheme = theme;
-    setTheme(nextTheme);
-    try {
-      await patchSettings({ theme: nextTheme });
-    } catch (err) {
-      setTheme(prevTheme);
-      showToast(String(err));
-    }
-  };
-
-  const handleUiThemeChange = async (nextUiTheme: UiThemeId) => {
-    if (uiTheme === nextUiTheme) return;
-    const prevUiTheme = uiTheme;
-    setUiTheme(nextUiTheme);
-    try {
-      await patchSettings({ ui_theme: nextUiTheme });
-    } catch (err) {
-      setUiTheme(prevUiTheme);
-      showToast(String(err));
-    }
-  };
-
-  const renderUiThemePreview = (
-    shape: UiThemePreviewShape,
-    swatches: { canvas: string; paper: string; primary: string; status: string }
-  ) => {
-    const cardRadius =
-      shape === "architectural"
-        ? "1px"
-        : shape === "soft"
-        ? "6px"
-        : shape === "moonlit"
-        ? "10px"
-        : "8px";
-    const chipRadius =
-      shape === "architectural"
-        ? "1px"
-        : shape === "soft"
-        ? "4px"
-        : shape === "moonlit"
-        ? "6px"
-        : "999px";
-    return (
-      <div
-        aria-hidden="true"
-        className="w-full h-11 p-1.5 border flex items-center gap-1.5 relative overflow-hidden"
-        style={{
-          backgroundColor: swatches.canvas,
-          borderColor: shape === "architectural" ? swatches.primary : "rgba(120,120,120,0.28)",
-          borderRadius: cardRadius,
-        }}
-      >
-        <div
-          className="flex-1 h-full border px-1.5 flex items-center justify-between gap-1"
-          style={{
-            backgroundColor: swatches.paper,
-            borderColor: "rgba(120,120,120,0.22)",
-            borderRadius: cardRadius,
-          }}
-        >
-          <span
-            className="inline-block w-5 h-1.5"
-            style={{ backgroundColor: swatches.primary, borderRadius: chipRadius }}
-          />
-          <span
-            className="inline-block w-3 h-3 rounded-full"
-            style={{ backgroundColor: swatches.status }}
-          />
-        </div>
-        <div className="flex flex-col gap-1 shrink-0">
-          <span className="w-2.5 h-2.5 border border-black/10" style={{ backgroundColor: swatches.primary, borderRadius: chipRadius }} />
-          <span className="w-2.5 h-2.5 border border-black/10" style={{ backgroundColor: swatches.status, borderRadius: chipRadius }} />
-        </div>
-      </div>
-    );
-  };
-
-// Moonlit Sketch only: a theme that ships a cover illustration shows it instead of the swatch strip
-  // (cold-white backing in light mode, charcoal in dark mode, where the ink filter turns it pale).
-    const renderUiThemeCover = (coverImage: string, className: string) => (
-      <div className={`overflow-hidden bg-[#FAFAFB] dark:bg-[#111215] ${className}`} aria-hidden="true">
-        <img
-          src={coverImage}
-          alt=""
-          aria-hidden="true"
-          decoding="async"
-          draggable={false}
-          loading="lazy"
-          className="moonlit-ink-asset h-full w-full object-cover object-[58%_25%]"
-        />
-      </div>
-    );
-
-    const handleVerifyDb = async () => {
+  const handleVerifyDb = async () => {
     try {
       const ok = await checkDatabaseIntegrity();
       if (ok) {
@@ -813,6 +888,7 @@ export const Settings: React.FC = () => {
                   </p>
                 </div>
               </div>
+              {renderAndroidRootControls(true)}
             </div>
           </div>
         ) : (
@@ -853,102 +929,13 @@ export const Settings: React.FC = () => {
 
         <SkinDivider variant="bow" className="h-5 -my-1" />
 
-        {/* 3. Appearance & Language */}
+        {/* 3. Language */}
         <div>
           <h3 className="sketch-section-kicker px-1 mb-1.5">
             {t("settings.appearance")}
           </h3>
           <div className="sketch-card relative isolate divide-y divide-border/60">
             <SkinCornerOrnaments variant="leaf" positions="diagonal" />
-            <div className="px-3.5 py-3 space-y-2.5">
-              <div className="space-y-0.5">
-                <span className="text-xs font-medium text-foreground block">{t("settings.uiTheme")}</span>
-                <span className="text-[11px] text-muted-foreground block">{t("settings.uiThemeDesc")}</span>
-              </div>
-              <div className="grid grid-cols-1 gap-2.5">
-                {UI_THEMES.map((item) => {
-                  const selected = uiTheme === item.id;
-                  const swatches = theme === "dark" ? item.swatches.dark : item.swatches.light;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => void handleUiThemeChange(item.id)}
-                      className={`sketch-card-flat w-full text-left p-3 flex items-center gap-3 transition-colors ${
-                        isMoonlit ? "relative" : ""
-                      } ${
-                        selected
-                          ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)]"
-                          : "hover:border-[color:var(--ink-hb)]"
-                      }`}
-                    >
-                      <div className="w-20 shrink-0">
-                        {isMoonlit && item.coverImage
-                          ? renderUiThemeCover(item.coverImage, "h-20 w-20 rounded-md")
-                          : renderUiThemePreview(item.previewShape, swatches)}
-                      </div>
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-xs font-semibold text-foreground truncate">
-                            {t(item.nameKey)}
-                          </span>
-                          <span className={`sketch-badge text-[10px] shrink-0 ${selected ? "sketch-badge-blue" : "text-muted-foreground"}`}>
-                            {selected ? t("settings.uiThemeActive") : t(item.badgeKey)}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-muted-foreground leading-snug line-clamp-2">
-                          {t(item.descKey)}
-                        </p>
-                      </div>
-                      {selected && <Check className="w-4 h-4 shrink-0 text-[color:var(--accent-blue)]" aria-hidden="true" />}
-                      {/* Moonlit Sketch only: a ribbon bow marks the active theme. */}
-                      {isMoonlit && selected && (
-                        <SkinOrnament
-                          src={MOONLIT_ASSETS.ornaments.ornamentRibbonBow}
-                          className="absolute left-1 top-1 h-8 w-8 opacity-[0.38]"
-                        />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="px-3.5 py-2 min-h-[48px] flex flex-wrap items-center justify-between gap-2.5">
-              <span className="text-xs font-medium text-foreground shrink-0">{t("settings.theme")}</span>
-              <div className="sketch-segment">
-                <button
-                  type="button"
-                  onClick={() => void handleThemeChange("dark")}
-                  className={`sketch-segment-item min-h-[36px] gap-1.5 px-2.5 py-1 text-xs ${
-                    theme === "dark" ? "sketch-segment-active" : ""
-                  }`}
-                >
-                  <SkinIcon
-                    asset={MOONLIT_ASSETS.utils.themeDark}
-                    fallback={<Moon className="w-3.5 h-3.5" />}
-                    className="h-3.5 w-3.5"
-                  />
-                  <span>{t("settings.darkTheme")}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleThemeChange("light")}
-                  className={`sketch-segment-item min-h-[36px] gap-1.5 px-2.5 py-1 text-xs ${
-                    theme === "light" ? "sketch-segment-active" : ""
-                  }`}
-                >
-                  <SkinIcon
-                    asset={MOONLIT_ASSETS.utils.themeLight}
-                    fallback={<Sun className="w-3.5 h-3.5" />}
-                    className="h-3.5 w-3.5"
-                  />
-                  <span>{t("settings.lightTheme")}</span>
-                </button>
-              </div>
-            </div>
-
             <div className="px-3.5 py-2 min-h-[48px] flex flex-wrap items-center justify-between gap-2.5">
               <span className="text-xs font-medium text-foreground shrink-0">{t("settings.language")}</span>
               <div className="sketch-segment">
@@ -1322,10 +1309,13 @@ export const Settings: React.FC = () => {
         </h3>
 
         {platformInfo?.is_mobile ? (
-          <div className="sketch-card-flat p-4 text-xs text-muted-foreground space-y-1.5">
-            <p className="font-semibold text-foreground">{t("settings.mobilePlatformCardTitle")}</p>
-            <p className="text-foreground/85">{t("settings.mobileVpnEngineSummary")}</p>
-            <p className="text-[11px] text-muted-foreground">{t("settings.mobileSystemManagedHint")}</p>
+          <div className="space-y-3">
+            <div className="sketch-card-flat p-4 text-xs text-muted-foreground space-y-1.5">
+              <p className="font-semibold text-foreground">{t("settings.mobilePlatformCardTitle")}</p>
+              <p className="text-foreground/85">{t("settings.mobileVpnEngineSummary")}</p>
+              <p className="text-[11px] text-muted-foreground">{t("settings.mobileSystemManagedHint")}</p>
+            </div>
+            {renderAndroidRootControls(false)}
           </div>
         ) : (
           <div className="space-y-3">
@@ -1660,157 +1650,51 @@ export const Settings: React.FC = () => {
 
       <SkinDivider variant="diamond" className="h-5 md:-my-1" />
 
-      {/* 3. Appearance & Language */}
+      {/* 3. Language */}
       <div className="sketch-card relative isolate p-6 space-y-4">
         <SkinCornerOrnaments variant="dotted" positions="diagonal" />
         <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
           <SkinIcon
-            asset={theme === "dark" ? MOONLIT_ASSETS.utils.themeDark : MOONLIT_ASSETS.utils.themeLight}
+            asset={MOONLIT_ASSETS.utils.language}
             fallback={<Globe className="w-4 h-4 text-primary" />}
             className="h-4 w-4"
           />
           <span>{t("settings.appearance")}</span>
         </h3>
 
-        <div className="space-y-2.5">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <span className="text-xs font-semibold text-foreground">{t("settings.uiTheme")}</span>
-            <span className="text-[11px] text-muted-foreground">{t("settings.uiThemeDesc")}</span>
-          </div>
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
-            {UI_THEMES.map((item) => {
-              const selected = uiTheme === item.id;
-              const swatches = theme === "dark" ? item.swatches.dark : item.swatches.light;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => void handleUiThemeChange(item.id)}
-                  className={`sketch-card-flat w-full text-left p-3.5 space-y-3 transition-colors flex flex-col ${
-                    isMoonlit ? "relative" : ""
-                  } ${
-                    selected
-                      ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)]"
-                      : "hover:border-[color:var(--ink-hb)]"
-                  }`}
-                >
-                  {isMoonlit && item.coverImage
-                    ? renderUiThemeCover(item.coverImage, "aspect-[16/9] w-full rounded-md")
-                    : renderUiThemePreview(item.previewShape, swatches)}
-                  <div className="space-y-1 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-foreground truncate">
-                        {t(item.nameKey)}
-                      </span>
-                      <span className={`sketch-badge text-[10px] shrink-0 ${selected ? "sketch-badge-blue" : "text-muted-foreground"}`}>
-                        {selected ? t("settings.uiThemeActive") : t(item.badgeKey)}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-muted-foreground leading-relaxed">
-                      {t(item.descKey)}
-                    </p>
-                  </div>
-                  {/* Moonlit Sketch only: a ribbon bow marks the active theme. */}
-                  {isMoonlit && selected && (
-                    <SkinOrnament
-                      src={MOONLIT_ASSETS.ornaments.ornamentRibbonBow}
-                      className="absolute right-1 top-1 h-9 w-9 opacity-[0.38]"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="sketch-card-flat p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3 shrink-0">
-              {theme === "dark" ? (
-                <SkinIcon
-                  asset={MOONLIT_ASSETS.utils.themeDark}
-                  fallback={<Moon className="w-5 h-5 text-sketch-blue" />}
-                  className="h-5 w-5"
-                />
-              ) : (
-                <SkinIcon
-                  asset={MOONLIT_ASSETS.utils.themeLight}
-                  fallback={<Sun className="w-5 h-5 text-sketch-amber" />}
-                  className="h-5 w-5"
-                />
-              )}
-              <div className="whitespace-nowrap">
-                <span className="text-xs font-semibold block">{t("settings.theme")}</span>
-                <span className="text-[11px] text-muted-foreground">
-                  {theme === "dark" ? t("settings.darkTheme") : t("settings.lightTheme")}
-                </span>
-              </div>
-            </div>
-            <div className="sketch-segment shrink-0">
-              <button
-                type="button"
-                onClick={() => void handleThemeChange("dark")}
-                className={`sketch-segment-item gap-1.5 px-2.5 py-1 text-xs whitespace-nowrap ${
-                  theme === "dark" ? "sketch-segment-active" : ""
-                }`}
-              >
-                <SkinIcon
-                  asset={MOONLIT_ASSETS.utils.themeDark}
-                  fallback={<Moon className="w-3.5 h-3.5" />}
-                  className="h-3.5 w-3.5"
-                />
-                <span>{t("settings.darkTheme")}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleThemeChange("light")}
-                className={`sketch-segment-item gap-1.5 px-2.5 py-1 text-xs whitespace-nowrap ${
-                  theme === "light" ? "sketch-segment-active" : ""
-                }`}
-              >
-                <SkinIcon
-                  asset={MOONLIT_ASSETS.utils.themeLight}
-                  fallback={<Sun className="w-3.5 h-3.5" />}
-                  className="h-3.5 w-3.5"
-                />
-                <span>{t("settings.lightTheme")}</span>
-              </button>
+        <div className="sketch-card-flat p-4 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <SkinIcon
+              asset={MOONLIT_ASSETS.utils.language}
+              fallback={<Globe className="w-5 h-5 text-primary" />}
+              className="h-5 w-5"
+            />
+            <div>
+              <span className="text-xs font-semibold block">{t("settings.language")}</span>
+              <span className="text-[11px] text-muted-foreground">
+                {i18n.language === "zh-CN" ? "简体中文" : "English"}
+              </span>
             </div>
           </div>
-
-          <div className="sketch-card-flat p-4 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <SkinIcon
-                asset={MOONLIT_ASSETS.utils.language}
-                fallback={<Globe className="w-5 h-5 text-primary" />}
-                className="h-5 w-5"
-              />
-              <div>
-                <span className="text-xs font-semibold block">{t("settings.language")}</span>
-                <span className="text-[11px] text-muted-foreground">
-                  {i18n.language === "zh-CN" ? "简体中文" : "English"}
-                </span>
-              </div>
-            </div>
-            <div className="sketch-segment">
-              <button
-                onClick={() => handleLanguageChange("zh-CN")}
-                className={`sketch-segment-item px-2.5 py-1 text-xs ${
-                  i18n.language === "zh-CN" ? "sketch-segment-active" : ""
-                }`}
-              >
-                中文
-              </button>
-              <button
-                onClick={() => handleLanguageChange("en-US")}
-                className={`sketch-segment-item px-2.5 py-1 text-xs ${
-                  i18n.language === "en-US" ? "sketch-segment-active" : ""
-                }`}
-              >
-                EN
-              </button>
-            </div>
+          <div className="sketch-segment">
+            <button
+              type="button"
+              onClick={() => handleLanguageChange("zh-CN")}
+              className={`sketch-segment-item px-2.5 py-1 text-xs ${
+                i18n.language === "zh-CN" ? "sketch-segment-active" : ""
+              }`}
+            >
+              中文
+            </button>
+            <button
+              type="button"
+              onClick={() => handleLanguageChange("en-US")}
+              className={`sketch-segment-item px-2.5 py-1 text-xs ${
+                i18n.language === "en-US" ? "sketch-segment-active" : ""
+              }`}
+            >
+              EN
+            </button>
           </div>
         </div>
       </div>

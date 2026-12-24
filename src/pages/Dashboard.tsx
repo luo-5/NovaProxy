@@ -328,6 +328,8 @@ export const Dashboard: React.FC = () => {
   }, [isConnected, isPageVisible, addTrafficPoint]);
 
   const isAndroid = platformInfo?.os === "android";
+  const isAndroidRootTun =
+    isAndroid && Boolean(appSettings?.android_root_mode) && Boolean(appSettings?.tun_mode);
   const isWindows = !platformInfo || platformInfo.os === "windows";
   const isLinux = platformInfo?.os === "linux";
 
@@ -1084,15 +1086,17 @@ export const Dashboard: React.FC = () => {
                       ? t("dashboard.listeningOnPort", { port: activePort })
                       : t("dashboard.readyToConnect")}
                   </p>
-                  {isAndroid && androidVpnStatus && (
+                  {isAndroid && (isAndroidRootTun || androidVpnStatus) && (
                     <span
                       className={`sketch-badge mt-1.5 text-[8px] ${
-                        androidVpnStatus.prepared
+                        isAndroidRootTun || androidVpnStatus?.prepared
                           ? "sketch-badge-green"
                           : "sketch-badge-amber"
                       }`}
                     >
-                      {androidVpnStatus.prepared
+                      {isAndroidRootTun
+                        ? t("dashboard.androidRootShort")
+                        : androidVpnStatus?.prepared
                         ? t("dashboard.androidVpnShort")
                         : t("dashboard.grantVpnConsent")}
                     </span>
@@ -1338,9 +1342,11 @@ export const Dashboard: React.FC = () => {
                       {latencyBadge?.text ?? t("dashboard.tapToSelectNode")}
                     </span>
                   </span>
-                  {isAndroid && androidVpnStatus && (
+                  {isAndroid && (isAndroidRootTun || androidVpnStatus) && (
                     <span className="mt-1 block truncate text-[8px] text-muted-foreground lg:hidden">
-                      {androidVpnStatus.prepared
+                      {isAndroidRootTun
+                        ? t("dashboard.androidRootShort")
+                        : androidVpnStatus?.prepared
                         ? t("dashboard.androidVpnShort")
                         : t("dashboard.grantVpnConsent")}
                     </span>

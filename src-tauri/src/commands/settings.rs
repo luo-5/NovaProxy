@@ -1,8 +1,31 @@
-use crate::model::AppSettings;
-use crate::monitor::set_verbose_logging;
+use crate::model::{AppSettings, LogLevel};
+use crate::monitor::{format_verbose_env_banner, set_verbose_logging, LogStream};
 use tauri::State;
 
 use super::{run_blocking, AppState};
+
+fn emit_verbose_env_banner(state: &AppState, settings: &AppSettings) {
+    let status = state.core_manager.status();
+    let active_core = status.active_core;
+    let node_summary = state.db.list_nodes().ok().and_then(|nodes| {
+        super::core::find_target_node(&nodes, settings, status.runtime_active_node_id.as_deref())
+            .map(|n| format!("{} {}:{}", n.protocol.as_str(), n.server, n.port))
+    });
+    let banner = format_verbose_env_banner(
+        env!("CARGO_PKG_VERSION"),
+        settings,
+        active_core,
+        node_summary.as_deref(),
+    );
+    state.core_manager.logs_buffer().push_detailed(
+        active_core,
+        LogStream::System,
+        LogLevel::Info,
+        Some("diagnostics".to_string()),
+        None,
+        banner,
+    );
+}
 
 #[tauri::command]
 pub async fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
@@ -17,11 +40,19 @@ pub async fn save_app_settings(
 ) -> Result<AppSettings, String> {
     let state = state.inner().clone();
     run_blocking(move || {
+        let prev_verbose = state
+            .db
+            .get_app_settings()
+            .map(|s| s.verbose_diagnostics)
+            .unwrap_or(false);
         state
             .db
             .save_app_settings_with_sync(&settings)
             .map_err(|e| e.to_string())?;
         set_verbose_logging(settings.should_enable_verbose_logging());
+        if !prev_verbose && settings.verbose_diagnostics {
+            emit_verbose_env_banner(&state, &settings);
+        }
         state.core_manager.mark_config_dirty();
         Ok(settings)
     })
@@ -104,16 +135,20 @@ pub async fn patch_app_settings(
             .is_some_and(|m| m.contains_key("routing_mode"));
         let sync_ipv6 = patch.as_object().is_some_and(|m| m.contains_key("ipv6"));
 
-        let (updated, affects_core_config) =
+        let (updated, affects_core_config, prev_verbose) =
             state
                 .db
                 .modify_app_settings_atomic(sync_routing, sync_ipv6, |current| {
+                    let was_verbose = current.verbose_diagnostics;
                     let (merged, affects_core) = merge_app_settings_patch(current, &patch)?;
                     *current = merged.clone();
-                    Ok((true, (merged, affects_core)))
+                    Ok((true, (merged, affects_core, was_verbose)))
                 })?;
 
         set_verbose_logging(updated.should_enable_verbose_logging());
+        if !prev_verbose && updated.verbose_diagnostics {
+            emit_verbose_env_banner(&state, &updated);
+        }
         if affects_core_config {
             state.core_manager.mark_config_dirty();
         }
@@ -142,5 +177,17 @@ mod tests {
                 .expect("patch empty ui_theme");
         assert!(!affects_core_empty);
         assert_eq!(fallback.ui_theme, "architectural-sketch");
+    }
+
+    #[test]
+    fn test_patch_android_root_mode_marks_core_dirty() {
+        let base = AppSettings::default();
+        assert!(!base.android_root_mode);
+
+        let (updated, affects_core) =
+            merge_app_settings_patch(&base, &serde_json::json!({ "android_root_mode": true }))
+                .expect("patch android_root_mode");
+        assert!(affects_core);
+        assert!(updated.android_root_mode);
     }
 }

@@ -59,6 +59,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub preferred_core: Option<CoreType>,
     pub tun_mode: bool,
+    #[serde(default)]
+    pub android_root_mode: bool,
     pub system_proxy: bool,
     #[serde(default)]
     pub active_node_id: Option<String>,
@@ -99,6 +101,7 @@ impl Default for AppSettings {
             routing_mode: RoutingMode::Rule,
             preferred_core: None,
             tun_mode: cfg!(target_os = "android"),
+            android_root_mode: false,
             system_proxy: !cfg!(target_os = "android"),
             active_node_id: None,
             auto_port_fallback: true,
@@ -176,6 +179,7 @@ mod tests {
         let parsed: AppSettings = serde_json::from_str(legacy_json).expect("legacy AppSettings");
         assert!(!parsed.auto_failover_enabled);
         assert_eq!(parsed.failover_failure_threshold, 4);
+        assert!(!parsed.android_root_mode);
         assert_eq!(parsed.ui_theme, "architectural-sketch");
     }
 }

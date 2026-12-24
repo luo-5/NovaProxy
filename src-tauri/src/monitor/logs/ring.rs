@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{
-    infer_log_level, sanitize_log_message, CoreLogEntry, LogStream, PersistentLogWriter,
-    DEFAULT_LOG_RING_CAPACITY, LOG_DEDUP_ALLOW_BURST, LOG_DEDUP_WINDOW, LOG_RATE_LIMIT_PER_SEC,
+    current_log_rate_limit_per_sec, infer_log_level, is_verbose_logging, sanitize_log_message,
+    CoreLogEntry, LogStream, PersistentLogWriter, DEFAULT_LOG_RING_CAPACITY, LOG_DEDUP_ALLOW_BURST,
+    LOG_DEDUP_WINDOW,
 };
 
 pub type LiveLogEmitter = Arc<dyn Fn(&CoreLogEntry) + Send + Sync>;
@@ -282,41 +283,10 @@ impl LogRingBuffer {
                 }
 
                 // 2. Duplicate line folding within 2s window
-                let key = normalize_dedup_key(&sanitized);
-                let same_as_last = guard.throttle.last_core == core
-                    && guard.throttle.last_stream == Some(stream)
-                    && guard.throttle.last_key == key
-                    && now.duration_since(guard.throttle.window_start) < LOG_DEDUP_WINDOW;
-
-                if same_as_last {
-                    guard.throttle.repeat_count = guard.throttle.repeat_count.saturating_add(1);
-                    if guard.throttle.repeat_count > LOG_DEDUP_ALLOW_BURST {
-                        guard.throttle.suppressed_count =
-                            guard.throttle.suppressed_count.saturating_add(1);
-                        let placeholder = CoreLogEntry {
-                            seq: guard.next_seq.saturating_sub(1),
-                            timestamp: now_ms,
-                            core,
-                            stream,
-                            level,
-                            source,
-                            duration_ms,
-                            message: sanitized,
-                        };
-                        let w = guard.file_writer.clone();
-                        let em = guard.live_emitter.clone();
-                        drop(guard);
-                        for e in &emitted {
-                            if let Some(ref writer) = w {
-                                writer.write_entry(e);
-                            }
-                            if let Some(ref emitter) = em {
-                                emitter(e);
-                            }
-                        }
-                        return placeholder;
-                    }
-                } else {
+                // Never collapse/deduplicate Error or Warn entries in verbose mode so distinct errors/stacks stay intact.
+                let bypass_dedup =
+                    is_verbose_logging() && matches!(level, LogLevel::Error | LogLevel::Warn);
+                if bypass_dedup {
                     if guard.throttle.suppressed_count > 0 {
                         let count = guard.throttle.suppressed_count;
                         let sample = guard.throttle.last_sample.clone();
@@ -331,18 +301,74 @@ impl LogRingBuffer {
                             format!("[suppressed {count} duplicate log lines] {sample}"),
                         );
                         emitted.push(summary);
+                        guard.throttle.suppressed_count = 0;
                     }
-                    guard.throttle.last_core = core;
-                    guard.throttle.last_stream = Some(stream);
-                    guard.throttle.last_key = key;
-                    guard.throttle.last_sample = sanitized.chars().take(160).collect();
-                    guard.throttle.repeat_count = 1;
-                    guard.throttle.suppressed_count = 0;
-                    guard.throttle.window_start = now;
+                    guard.throttle.last_stream = None;
+                    guard.throttle.last_key.clear();
+                    guard.throttle.repeat_count = 0;
+                } else {
+                    let key = normalize_dedup_key(&sanitized);
+                    let same_as_last = guard.throttle.last_core == core
+                        && guard.throttle.last_stream == Some(stream)
+                        && guard.throttle.last_key == key
+                        && now.duration_since(guard.throttle.window_start) < LOG_DEDUP_WINDOW;
+
+                    if same_as_last {
+                        guard.throttle.repeat_count = guard.throttle.repeat_count.saturating_add(1);
+                        if guard.throttle.repeat_count > LOG_DEDUP_ALLOW_BURST {
+                            guard.throttle.suppressed_count =
+                                guard.throttle.suppressed_count.saturating_add(1);
+                            let placeholder = CoreLogEntry {
+                                seq: guard.next_seq.saturating_sub(1),
+                                timestamp: now_ms,
+                                core,
+                                stream,
+                                level,
+                                source,
+                                duration_ms,
+                                message: sanitized,
+                            };
+                            let w = guard.file_writer.clone();
+                            let em = guard.live_emitter.clone();
+                            drop(guard);
+                            for e in &emitted {
+                                if let Some(ref writer) = w {
+                                    writer.write_entry(e);
+                                }
+                                if let Some(ref emitter) = em {
+                                    emitter(e);
+                                }
+                            }
+                            return placeholder;
+                        }
+                    } else {
+                        if guard.throttle.suppressed_count > 0 {
+                            let count = guard.throttle.suppressed_count;
+                            let sample = guard.throttle.last_sample.clone();
+                            let prev_core = guard.throttle.last_core;
+                            let summary = push_one(
+                                &mut guard,
+                                prev_core,
+                                LogStream::System,
+                                LogLevel::Warn,
+                                Some("monitor::logs".to_string()),
+                                None,
+                                format!("[suppressed {count} duplicate log lines] {sample}"),
+                            );
+                            emitted.push(summary);
+                        }
+                        guard.throttle.last_core = core;
+                        guard.throttle.last_stream = Some(stream);
+                        guard.throttle.last_key = key;
+                        guard.throttle.last_sample = sanitized.chars().take(160).collect();
+                        guard.throttle.repeat_count = 1;
+                        guard.throttle.suppressed_count = 0;
+                        guard.throttle.window_start = now;
+                    }
                 }
 
                 guard.throttle.rate_count = guard.throttle.rate_count.saturating_add(1);
-                if guard.throttle.rate_count > LOG_RATE_LIMIT_PER_SEC
+                if guard.throttle.rate_count > current_log_rate_limit_per_sec()
                     && !matches!(level, LogLevel::Error)
                 {
                     guard.throttle.rate_dropped = guard.throttle.rate_dropped.saturating_add(1);

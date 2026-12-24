@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P28 全部完成 + **`v0.0.24`（外部审计包 v5 全量安全与可靠性加固 + Xray 26.x `udphop` `finalmask` 迁移 + Android 证书指纹强制固定）** 已完成
-- **当前执行模型**：Antigravity
-- **下一动作**：推送 `master` 与 Tag `v0.0.24` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（内置源码裁剪 `sing-box v1.14.10`）全平台正式版与 `SHA256SUMS.txt`**
-- **版本产物**：NovaProxy v0.0.24（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
+- **当前阶段**：P0 ~ P29 全部完成 + **`v0.1.24`（首页等轴立方体透视重绘 + 点击图标换肤弹窗与设置精简 + 详细日志/排错包增强 + 安卓 Root 透明代理模式）** 已完成
+- **当前执行模型**：Antigravity + 香橙派 3B `agy (gemini-helium-xhigh)`
+- **下一动作**：推送 `master` 与 Tag `v0.1.24` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（内置源码裁剪 `sing-box v1.14.10`）全平台正式版与 `SHA256SUMS.txt`**
+- **版本产物**：NovaProxy v0.1.24（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
 
 ---
@@ -279,3 +279,10 @@
   - **Batch 2 / P1 协议解析、配置生成、更新器、系统集成与 Android VPN（`d1dc5ec`）**：保留 Snell v6（`v1–v6`）并同步 `capabilities.rs` 与 `ProtocolFields.tsx`，修复 Trojan/Snell 含 `:` 密码/PSK 截断、Clash 带宽 `MBps`/`Mbps` 8× 误差、`u16→u8` 回绕与 ShadowTLS 越界（`NP-21`/`NP-22`/`NP-25`/`NP-26`/`NP-28`）；sing-box 对 Hysteria v1/v2、TUIC、AnyTLS 强制开启 TLS 并回退空白 `server_name`（`NP-20`）；Mihomo `ProcessName` 拦截逗号注入（`NP-27`）；Xray HTTP `headers` 过滤非法键/CRLF 并同步三处解析器，修复空白 `fingerprint`（`NP-29`/`NP-30`，明确拒绝误报项 `NP-31`）；加固核心更新流式哈希与先验证再原子替换（`NP-02`/`NP-11`/`NP-10`）、Windows 提权参数引号转义（`NP-08`）、非 Windows `172.17.*` 绕过列表（`NP-23`）、数据库备份限定 `backups/`（`NP-17`）、订阅数值边界与 `http(s)` 主页校验（`NP-15`）、深链大写 scheme 与 IPC CR/LF 拦截（`NP-13`/`NP-14`）；修复 Android VPN 启动超时假成功、`controlEpoch` 竞态与 `logFile` 私有目录白名单（`NP-05`/`NP-06`）。
   - **Batch 3 / P2 收尾（`dc1fc89`）**：日志脱敏支持 Hysteria v1 `obfs` 密码遮盖且递归保留 Hysteria2 `obfs.type` 与公开模式名（`NP-24`）；清理 `Logs`/`QrCodeModal`/`ErrorBoundary` 未回收 `setTimeout`（`NP-16`）；校验和脚本对齐多文件清单防误匹配保护（`NP-18`）。
   - **发版前收尾（`52dcc79`）**：将 Xray 26.x Hysteria2 `udphop` 迁移至 `streamSettings.finalmask.udp[]`（`mode: "intervalremote"`、`remotePorts`、`interval >= 5`）并双向兼容解析；配置 `ANDROID_EXPECTED_CERT_SHA256` GitHub Secret 并将 Android 证书指纹校验升级为严格 fail-closed。
+
+### 阶段 P29：首页几何重绘、品牌图标换肤、详细日志增强与安卓 Root 模式（`v0.1.24`）- 【已完成】
+- **2026-12-24 `v0.1.24` 香橙派 3B 协同开发 + 深度审查修复 10 项隐患**：
+  - **首页立方体内构重绘（`StructuralStudyArt.tsx`）**：移除透视畸形的双折页图形，改用与外立方体完全平行的等轴基向量数学计算嵌套核立方体、中心投射线与对称面心标记，保证严格左右对称与等轴平行性。
+  - **品牌图标换肤弹窗与设置页精简（`SkinPickerModal.tsx`、`Sidebar.tsx`、`Settings.tsx`）**：点击桌面侧栏或移动端抽屉头部方形 App 图标即可唤起 4 皮肤选择器（含移动端原子历史栈衔接与返回键支持）；移除设置页中重复的皮肤选择与深浅色切换，仅保留语言选项。
+  - **详细日志模式升级（`monitor/logs/*`、`commands/logs.rs`、`ipc.ts`、`main.tsx`、`Logs.tsx`）**：详细模式下放宽限流至 `800/s`、`WARN`/`ERROR` 永不折叠去重、文本日志附带 `#<seq>` 与结构化环境快照横幅；诊断包新增脱敏 `bug_report_summary.md`；前端自动捕获未处理 JS 异常与失败/慢 IPC（`>1500ms`，防递归且严密脱敏）；日志页新增录制状态徽标、「仅看错误/告警」快捷筛选与一键复制排错摘要。
+  - **安卓端 Root 透明代理模式（参考 `2dust/v2rayNG` PR #5812）**：零额外 APK 体积复用已内置 16 KB 对齐的 `libsingbox.so` 创建 `novatun0` 并经 `iptables`/`ip6tables` + 路由表 `2024` 接管全系统流量（DNS 53 防 `netd` 泄漏、IPv6 关闭时 `icmp6-adm-prohibited` 防直连泄漏、OOM 守护、`/proc/<pid>/cmdline` 防 PID 复用误杀、`hidepid=2` 下网卡状态回退防误断）；支持与标准 `VpnService` 互斥切换、Root 状态重测与一键清理路由残留。

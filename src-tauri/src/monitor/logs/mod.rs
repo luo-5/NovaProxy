@@ -12,7 +12,7 @@ pub use sanitize::{
 pub use tracing_layer::NovaTracingLayer;
 pub use writer::{compute_log_dir_bytes, list_log_files, read_log_file_tail, PersistentLogWriter};
 
-use crate::model::{CoreType, LogLevel};
+use crate::model::{AppSettings, CoreType, LogLevel, RoutingMode};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -31,6 +31,7 @@ pub(super) const LOG_ROTATION_RETRY_BACKOFF: Duration = Duration::from_secs(5);
 pub(super) const LOG_DEDUP_WINDOW: Duration = Duration::from_secs(2);
 pub(super) const LOG_DEDUP_ALLOW_BURST: u32 = 3;
 pub(super) const LOG_RATE_LIMIT_PER_SEC: u32 = 250;
+pub const VERBOSE_LOG_RATE_LIMIT_PER_SEC: u32 = 800;
 
 static VERBOSE_LOGGING: AtomicBool = AtomicBool::new(false);
 
@@ -56,6 +57,56 @@ pub fn current_max_rotated_archives() -> usize {
     } else {
         NORMAL_MAX_ROTATED_ARCHIVES
     }
+}
+
+pub fn current_log_rate_limit_per_sec() -> u32 {
+    if is_verbose_logging() {
+        VERBOSE_LOG_RATE_LIMIT_PER_SEC
+    } else {
+        LOG_RATE_LIMIT_PER_SEC
+    }
+}
+
+/// Formats a single-line sanitized diagnostic environment banner for verbose logging sessions.
+pub fn format_verbose_env_banner(
+    app_version: &str,
+    settings: &AppSettings,
+    active_core: Option<CoreType>,
+    node_summary: Option<&str>,
+) -> String {
+    let ver = app_version.trim().trim_start_matches(['v', 'V']);
+    let routing_mode = match settings.routing_mode {
+        RoutingMode::Rule => "rule",
+        RoutingMode::Global => "global",
+        RoutingMode::Direct => "direct",
+    };
+    let core_str = active_core
+        .map(|c| c.as_str())
+        .or_else(|| settings.preferred_core.as_ref().map(|c| c.as_str()))
+        .unwrap_or("auto");
+    let saved_level = settings.log_level.as_str();
+    let effective_level = settings.effective_log_level().as_str();
+    let rotation_quota = if settings.should_enable_verbose_logging() {
+        "10 MiB x 6"
+    } else {
+        "4 MiB x 4"
+    };
+    let node_part = node_summary
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(" node={}", sanitize_log_message(s)))
+        .unwrap_or_default();
+    sanitize_log_message(&format!(
+        "[verbose-diag] v{ver} os={}/{} core={core_str} mode={routing_mode} tun={} root={} sysproxy={} ipv6={} ports=mixed:{}/api:{} level={saved_level}/effective:{effective_level} rotation=\"{rotation_quota}\"{node_part}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        settings.tun_mode,
+        settings.android_root_mode,
+        settings.system_proxy,
+        settings.ipv6,
+        settings.mixed_port,
+        settings.clash_api_port,
+    ))
 }
 
 /// Origin stream of a log line

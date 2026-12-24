@@ -15,8 +15,9 @@ import {
 } from "./icons/SketchIcons";
 import { useAppStore, NavTab } from "../stores/appStore";
 import { getAppVersion } from "../lib/ipc";
-import { pushOverlayBackHandler } from "../lib/mobileBackStack";
+import { deferOverlayHistoryPop, pushOverlayBackHandler } from "../lib/mobileBackStack";
 import { SkinDivider, SkinIcon, useIsMoonlitSketch } from "./SkinDecor";
+import { SkinPickerModal } from "./SkinPickerModal";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
 export const Sidebar: React.FC = () => {
@@ -32,8 +33,9 @@ export const Sidebar: React.FC = () => {
     theme,
     setTheme,
   } = useAppStore();
-  const [appVersion, setAppVersion] = useState<string>("0.0.24");
+  const [appVersion, setAppVersion] = useState<string>("0.1.24");
   const [drawerExpanded, setDrawerExpanded] = useState<boolean>(false);
+  const [skinPickerOpen, setSkinPickerOpen] = useState<boolean>(false);
   const isMoonlit = useIsMoonlitSketch();
 
   const drawerRef = useRef<HTMLDialogElement | null>(null);
@@ -250,17 +252,25 @@ export const Sidebar: React.FC = () => {
       <aside className="hidden md:flex w-56 bg-[color:var(--sidebar)] border-r border-ink/60 flex-col justify-between p-3 select-none shrink-0">
         <div>
           <div className="flex items-center gap-2.5 px-3 py-4 mb-2 border-b border-ink/30">
-            <SkinIcon
-              asset={MOONLIT_ASSETS.misc.brandLogo}
-              fallback={
-                <img
-                  src="/app-icon.png"
-                  alt="NovaProxy"
-                  className="w-9 h-9 shrink-0 object-contain rounded-[4px] sidebar-brand-icon"
-                />
-              }
-              className="h-9 w-9"
-            />
+            <button
+              type="button"
+              onClick={() => setSkinPickerOpen(true)}
+              aria-label={t("settings.uiTheme")}
+              title={t("settings.uiTheme")}
+              className="group relative flex h-9 w-9 shrink-0 items-center justify-center rounded-[5px] transition-all hover:scale-[1.04] hover:ring-2 hover:ring-[color:var(--accent-blue)]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--accent-blue)] active:scale-95 cursor-pointer"
+            >
+              <SkinIcon
+                asset={MOONLIT_ASSETS.misc.brandLogo}
+                fallback={
+                  <img
+                    src="/app-icon.png"
+                    alt="NovaProxy"
+                    className="w-9 h-9 shrink-0 object-contain rounded-[4px] sidebar-brand-icon"
+                  />
+                }
+                className="h-9 w-9"
+              />
+            </button>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <h1 className="font-serif text-[17px] leading-none text-foreground tracking-tight">
@@ -469,17 +479,29 @@ export const Sidebar: React.FC = () => {
             <div className="flex flex-col min-h-0">
               <div className="flex items-center justify-between gap-2 px-1.5 pt-1 pb-3.5 mb-2 border-b border-ink/40">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <SkinIcon
-                    asset={MOONLIT_ASSETS.misc.brandLogo}
-                    fallback={
-                      <img
-                        src="/app-icon.png"
-                        alt="NovaProxy"
-                        className="w-9 h-9 shrink-0 object-contain rounded-[4px] sidebar-brand-icon"
-                      />
-                    }
-                    className="h-9 w-9"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      deferOverlayHistoryPop("nav-drawer");
+                      closeDrawer();
+                      setSkinPickerOpen(true);
+                    }}
+                    aria-label={t("settings.uiTheme")}
+                    title={t("settings.uiTheme")}
+                    className="group relative flex h-9 w-9 shrink-0 items-center justify-center rounded-[5px] transition-all hover:scale-[1.04] hover:ring-2 hover:ring-[color:var(--accent-blue)]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--accent-blue)] active:scale-95 cursor-pointer"
+                  >
+                    <SkinIcon
+                      asset={MOONLIT_ASSETS.misc.brandLogo}
+                      fallback={
+                        <img
+                          src="/app-icon.png"
+                          alt="NovaProxy"
+                          className="w-9 h-9 shrink-0 object-contain rounded-[4px] sidebar-brand-icon"
+                        />
+                      }
+                      className="h-9 w-9"
+                    />
+                  </button>
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span className="font-serif text-[17px] leading-none text-foreground tracking-tight">
@@ -582,6 +604,11 @@ export const Sidebar: React.FC = () => {
             </div>
         </aside>
       </dialog>
+
+      <SkinPickerModal
+        isOpen={skinPickerOpen}
+        onClose={() => setSkinPickerOpen(false)}
+      />
     </>
   );
 };
