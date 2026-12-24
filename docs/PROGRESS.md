@@ -1,11 +1,11 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P29 全部完成 + **`v0.1.24`（首页等轴立方体透视重绘 + 点击图标换肤弹窗与设置精简 + 详细日志/排错包增强 + 安卓 Root 透明代理模式）** 已完成
-- **当前执行模型**：Antigravity + 香橙派 3B `agy (gemini-helium-xhigh)`
-- **下一动作**：推送 `master` 与 Tag `v0.1.24` 触发 GitHub Actions 构建并发布 **Windows / macOS / Linux / Android（内置源码裁剪 `sing-box v1.14.10`）全平台正式版与 `SHA256SUMS.txt`**
-- **版本产物**：NovaProxy v0.1.24（全平台正式版 + Android 源码裁剪 `libsingbox.so` 全 16 KB 对齐固定签名 APK）
-- **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md)
+- **当前阶段**：P0 ~ P29 全部完成 + **`fix/v0125` 修复加固 Wave 1–4（WP-01 ~ WP-16）** 已完成
+- **当前执行模型**：Antigravity (`gemini-helium-xhigh`) + 香橙派 3B 协同
+- **下一动作**：待在具备 Rust/Android 工具链的环境跑通全量 `cargo` / CI 门禁并核对 [RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md) 后，再按需提升版本号并准备发版（当前仍保持 `0.1.24`）
+- **版本产物**：源码版本仍为 `0.1.24`（`fix/v0125` 分支聚合安全与合规加固改动）
+- **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md) | 内核源码要约：[CORE_SOURCE_OFFER.md](./CORE_SOURCE_OFFER.md) | 发布检查清单：[RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md)
 
 ---
 
@@ -13,7 +13,7 @@
 
 ### 阶段 P0：环境与脚手架（🤖 Gemini-3.8-flash）- 【已完成】
 - [x] 1. 安装 Rust 工具链（rustup, stable-x86_64-pc-windows-gnu 搭配 MinGW-w64 UCRT，规避 VS BuildTools UAC 依赖），配置 WebView2 与 pnpm
-- [x] 2. 创建 Tauri 2 + React + TS + Vite 项目（NovaProxy），配置 Tailwind CSS、shadcn/ui 变量、Zustand、TanStack Query、i18next、cargo clippy/rustfmt
+- [x] 2. 创建 Tauri 2 + React + TS + Vite 项目（NovaProxy），配置 Tailwind CSS、Zustand、i18next、cargo clippy/rustfmt（实际采用自定义设计 Token 与类型化 `src/lib/ipc.ts`）
 - [x] 3. 按架构规范建立完整目录结构骨架（`model`, `parser`, `generator`, `core`, `system`, `monitor`, `storage`, `commands` 及其对应子模块）
 - [x] 4. 编写 `scripts/fetch-cores.ps1`，成功下载 sing-box (v1.14.4)、mihomo (v1.19.33)、Xray-core (v26.10.31) 二进制，记录校验和至 `cores.lock.json`
 - [x] 5. 配置 Tauri `externalBin` / resources 资源打包规则，并在 `src-tauri/.cargo/config.toml` 配置默认构建目标与 ASCII target-dir
@@ -62,7 +62,7 @@
 ### 阶段 P6：稳定性加固（🤖 Gemini-3.8-flash 代跑，记录至 docs/FLASH_AUDIT_LOG.md）- 【已完成】
 - [x] 1. 内核崩溃自愈与守护重试（`core/manager.rs`：滑动 60s 窗口指数退避重试 `[1s, 2s, 4s]`，最多 3 次防死循环熔断，采用 Pin-Box Future 打破异步递归 E0391）
 - [x] 2. 节点健康探测与自动故障转移（`monitor/health.rs`：`HealthMonitor` 后台巡检任务，探测活动节点 RTT，连续失败 2 次自动 Failover 到最低延迟备选健康节点并切线）
-- [x] 3. 网络接口变更与休眠唤醒监听自适应（`system/network.rs`：基于 Win32 `iphlpapi::NotifyAddrChange` 和 `WaitForMultipleObjects` 的专用后台 OS 监听线程，自适应重刷 WinINet option 39/37）
+- [x] 3. 网络接口变更与休眠唤醒监听自适应（`system/network.rs`：早期采用 `NotifyAddrChange`，已在 P15 升级为 Win32 `NotifyIpInterfaceChange` + `NotifyUnicastIpAddressChange` + `CancelMibChangeNotify2` 监听并重刷 WinINet option 39/37）
 - [x] 4. 热重载（Clash API）避免重启断流（`core/hot_reload.rs`：`PUT /proxies/{group}` <5ms 内存动态切换活动节点，不掐断已建立 TCP 流；失败时自适应降级重启）
 - [x] 5. 配置原子写入与数据库容灾（`storage/atomic.rs`：UUID 中间文件、fsync 强刷盘与原子重命名写入；`storage/db.rs`：`PRAGMA integrity_check` 与 `VACUUM INTO` 在线快照热备份）
 - [x] 6. 稳定性集成测试与容灾验收（`tests/stability_test.rs`：包含 5 个系统容灾与自愈测试，全套 54 个测试全部通过）
@@ -112,7 +112,7 @@
   - 进程自愈守护：`monitor_child_exit` 监听崩溃退出，以指数退避 `[1s, 2s, 4s]` 在 60 秒滑动窗口内最多自愈重试 3 次，超过则熔断告警，杜绝死循环高 CPU 占用；采用 `Pin<Box<dyn Future...>>` 彻底打破编译器类型推导环（E0391）。
   - 零停机热切换：对接 Clash REST API `PUT /proxies/{group}`，活动节点可在 5ms 内动态无感切换，不掐断已建立 TCP 长连接。
   - 健康探测与故障转移：`HealthMonitor` 后台巡检任务自动探测活动节点时延，连续失败 2 次自动从 SQLite 切换至最低时延健康备选节点。
-  - 网络栈自适应：独立原生线程运行 Win32 `NotifyAddrChange`，在休眠唤醒、WiFi 漫游切换时瞬时捕获并重刷新 WinINet 系统代理广播（option 39/37）。全套 54 个测试全绿通过。
+  - 网络栈自适应：独立原生线程运行 Win32 网络变更监听（P15 已由旧 API 升级为 `NotifyIpInterfaceChange` + `NotifyUnicastIpAddressChange`），在休眠唤醒、WiFi 漫游切换时刷新 WinINet 系统代理广播（option 39/37）。全套 54 个测试全绿通过。
 - **2026-11-07 P7**：
   - 阶段 P7 持续由 **Gemini 3.8 Flash** 完成全套测试、打包配置、CI/CD 自动化流水线与用户文档编写，全量审计信息记录至 `docs/FLASH_AUDIT_LOG.md` 与 `docs/FLASH_AUDIT_LOG.json`。
   - 前端测试：配置 Vitest 2.1 编写 6 个核心工具函数单元测试，结合 ESLint 与 TypeScript 形成多重质量关卡。
@@ -200,7 +200,7 @@
 - **2026-12-13 `v0.0.11` 节点记忆、防乱跳与运行稳定性全面加固**：
   - **重构 `monitor::health` 自动故障转移**：新增 `auto_failover_enabled`（默认关闭）与 `failover_failure_threshold`（默认 `4`）设置开关；每次判死要求双目标探测均失败，接入网络变化与休眠唤醒后 30 秒抑制窗口；严格隔离海外节点与 `ChinaMainland`/内网节点防止跨区回落；临时故障转移不再覆写用户偏好 `active_node_id`，并在原节点恢复后支持自动切回与仪表盘一键切回。
   - **节点记忆与订阅刷新稳定保留 ID**：`merge_subscription_nodes` 采用 4 层贪心 1 对 1 匹配原地保留 `nodes.id` 与用户元数据，移除节点时优先回退同订阅/同区域；消除 `sing-box` `cache.db` 与 UI 双状态源漂移（`cache_id` 代际隔离 + 启动后 2s Clash API `GET/PUT /proxies/proxy` 校准；Mihomo 显式 `profile.store-selected: false`）；隔离 `auto`/`AUTO`/`FALLBACK` 测速组避免国内节点混入并设 `tolerance: 100`、`interrupt_exist_connections: false`。
-  - **三项高频稳定性与吞吐修复**：Windows 网络监听弃用 `NotifyAddrChange` 改为 `NotifyIpInterfaceChange` + `NotifyUnicastIpAddressChange` + `CancelMibChangeNotify2` 消除 `code=6` 刷屏；完整解析并透传 Hysteria 2 的 `up`/`down`、`mport`/`ports` 与 `hop-interval`；为单栈 IPv4 出口提供 `AAAA -> predefined NOERROR`、仅 IPv4 Fake-IP、`ip_version: 6` 拒绝规则及运行时一键切换横幅。
+  - **三项高频稳定性与吞吐修复**：Windows 网络监听升级为 `NotifyIpInterfaceChange` + `NotifyUnicastIpAddressChange` + `CancelMibChangeNotify2` 消除 `code=6` 刷屏；完整解析并透传 Hysteria 2 的 `up`/`down`、`mport`/`ports` 与 `hop-interval`；为单栈 IPv4 出口提供 `AAAA -> predefined NOERROR`、仅 IPv4 Fake-IP、`ip_version: 6` 拒绝规则及运行时一键切换横幅。
 
 ### 阶段 P16：全仓多轮安全审计与跨端稳定性收敛（`v0.0.12`）- 【已完成】
 - **2026-12-19 `v0.0.12` P0–P3 深度评审全量加固**：
@@ -254,7 +254,7 @@
 ### 阶段 P25：建筑素描全应用 UI、全平台新图标与可扩展三套主题切换系统（`v0.0.21`）- 【已完成】
 - **2026-12-23 `v0.0.21` 视觉体系与主题架构升级**：
   - **全平台建筑素描立体「N」图标套件**：基于原画生成 `public/app-icon.png`、桌面端全尺寸/托盘图标（小尺寸智能裁切中央主体并增强对比度）与 Android 全密度自适应图标（无缝温润米纸底色），并同步对齐 Android 系统栏默认浅/深配色。
-  - **方案 A（建筑彩铅点睛）全应用重构**：由香橙派 3B 三组模型（Kimi K3.1 Pro → GLM-5.3 → Gemini Helium XHigh）接力重塑全部 7 页面、侧栏、弹窗/抽屉、65 枚几何制图线稿图标（全面移除 `lucide-react`）、独立 Y 轴实时速率折线图与统一建筑尖角下拉箭头，默认启用浅色素描纸面并完整支持深色炭黑银尖纸面。
+  - **方案 A（建筑彩铅点睛）全应用重构**：由香橙派 3B 三组模型（Kimi K3.1 Pro → GLM-5.3 → Gemini Helium XHigh）接力重塑全部 7 页面、侧栏、弹窗/抽屉、65 枚几何制图线稿图标（全面移除旧第三方图标库依赖）、独立 Y 轴实时速率折线图与统一建筑尖角下拉箭头，默认启用浅色素描纸面并完整支持深色炭黑银尖纸面。
   - **可扩展「风格 × 明暗」双维度正交主题系统**：新增 `AppSettings.ui_theme`（默认 `architectural-sketch`、向后兼容反序列化、切换不触发代理核心重启）及声明式主题注册表 `src/lib/themes.ts` + 模块化 CSS `src/styles/themes/`，首批内置 **建筑彩铅素描 / 柔和静物素描 / 经典现代风（原版 v0.0.20）** 三套风格并与明暗开关自由组合，设置页桌面端与移动端均可一键实时预览切换。
   - **验证与门禁**：前端 `tsc --noEmit` / `eslint --max-warnings 0` / `vitest run`（11 文件 · 46 用例）/ `vite build` 全部通过；Rust `cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` / 全量 `cargo test`（185 项通过、1 项忽略）全部通过；浏览器真实运行态多端多主题实拍 0 console error、0 横向溢出。
 
@@ -286,3 +286,8 @@
   - **品牌图标换肤弹窗与设置页精简（`SkinPickerModal.tsx`、`Sidebar.tsx`、`Settings.tsx`）**：点击桌面侧栏或移动端抽屉头部方形 App 图标即可唤起 4 皮肤选择器（含移动端原子历史栈衔接与返回键支持）；移除设置页中重复的皮肤选择与深浅色切换，仅保留语言选项。
   - **详细日志模式升级（`monitor/logs/*`、`commands/logs.rs`、`ipc.ts`、`main.tsx`、`Logs.tsx`）**：详细模式下放宽限流至 `800/s`、`WARN`/`ERROR` 永不折叠去重、文本日志附带 `#<seq>` 与结构化环境快照横幅；诊断包新增脱敏 `bug_report_summary.md`；前端自动捕获未处理 JS 异常与失败/慢 IPC（`>1500ms`，防递归且严密脱敏）；日志页新增录制状态徽标、「仅看错误/告警」快捷筛选与一键复制排错摘要。
   - **安卓端 Root 透明代理模式（参考 `2dust/v2rayNG` PR #5812）**：零额外 APK 体积复用已内置 16 KB 对齐的 `libsingbox.so` 创建 `novatun0` 并经 `iptables`/`ip6tables` + 路由表 `2024` 接管全系统流量（DNS 53 防 `netd` 泄漏、IPv6 关闭时 `icmp6-adm-prohibited` 防直连泄漏、OOM 守护、`/proc/<pid>/cmdline` 防 PID 复用误杀、`hidepid=2` 下网卡状态回退防误断）；支持与标准 `VpnService` 互斥切换、Root 状态重测与一键清理路由残留。
+
+### 阶段 P30：`fix/v0125` 修复加固 Wave 1–4（WP-01 ~ WP-16）- 【已完成（待 Rust/CI 终验）】
+- **Wave 1–3**：CI `pipefail`/here-string 与最小权限 + Node 24 Actions（WP-01）；深链确认后入库（WP-02）；局域网共享强制认证后端与生成器（WP-03）；运行时配置私有写入/Windows ACL/停核清理（WP-04）；SQLite 节点 JSON 与订阅 URL AES-256-GCM 加密（WP-05）；Minisign 0.12 方案 A Fail-Closed 更新验签与签名工作流（WP-06）；订阅默认仅 HTTPS 与 HTTP 显式确认（WP-08）；有效运行时配置与诊断包统一 JSON/YAML 结构化脱敏（WP-09）；Release `panic = "unwind"` 恢复 `catch_unwind` 与代理还原钩子（WP-10）；规则集版本 commit 与 SHA-256 钉扎（WP-12）。
+- **Wave 4**：补齐设置页桌面/移动局域网认证 UI、告警横幅与双向 i18n（WP-03 UI）；校正 NaiveProxy / Tailscale / Tor 能力表与文档口径并增加校验单测（WP-07）；补齐 `CoreStatusInfo.supports_clash_api` 及 Dashboard / Connections / Proxies 的独立 Xray 提示（WP-11）；清理未使用的 `lucide-react` 并同步手册、规划、许可证与 README（WP-13）；补齐 `deepLinkConfirm.test.ts` / `lanAuth.test.ts`、`windows-latest` ARM64 `cargo check` CI 任务与 `RELEASE_CHECKLIST.md`（WP-14）；新增 `CORE_SOURCE_OFFER.md` 并随 Release 产物发布及哈希签名（WP-15）；正式记录桌面 TUN 整应用提权架构限制（WP-16）。
+- **正式已知架构限制（WP-16）**：Windows 与 macOS 暂未内置独立最小权限 TUN Helper 服务，启用 TUN 模式会以管理员/root 权限重启完整主程序；如需普通用户运行，请使用系统代理模式。

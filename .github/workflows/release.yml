@@ -619,10 +619,17 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
+      - name: Include Core Source Offer (WP-15)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f docs/CORE_SOURCE_OFFER.md
+          cp docs/CORE_SOURCE_OFFER.md release-assets/CORE_SOURCE_OFFER.md
       - name: Compute SHA-256 Checksums
         working-directory: release-assets
         shell: bash

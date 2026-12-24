@@ -288,9 +288,10 @@ export const Dashboard: React.FC = () => {
     };
   }, [setAppSettings, patchSettings, setCoreStatus, setRoutingMode, setActiveNode, setSystemProxy, setTunMode, setAppUpdateInfo, platformInfo?.os]);
 
-  // Periodic traffic sampling (automatically pauses when app is backgrounded or hidden to tray)
+  // Periodic traffic sampling (automatically pauses when app is backgrounded, hidden to tray, or core lacks Clash API)
+  const isNoClashApi = isConnected && status !== null && !status.supports_clash_api;
   useEffect(() => {
-    if (!isConnected) {
+    if (!isConnected || isNoClashApi) {
       setCurrentSpeed({ up: 0, down: 0 });
       return;
     }
@@ -325,7 +326,7 @@ export const Dashboard: React.FC = () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [isConnected, isPageVisible, addTrafficPoint]);
+  }, [isConnected, isNoClashApi, isPageVisible, addTrafficPoint]);
 
   const isAndroid = platformInfo?.os === "android";
   const isAndroidRootTun =
@@ -1403,49 +1404,65 @@ export const Dashboard: React.FC = () => {
 
           {/* Live telemetry */}
           <section className="draft-card dashboard-fg-card min-w-0 p-3.5 md:p-4" aria-label={t("dashboard.coreInfo")}>
-            <div className="mb-3 grid grid-cols-2 gap-3">
-              <article className="sketch-metric-cell" aria-label={t("dashboard.downloadSpeed")}>
-                <div className="sketch-metric-head">
-                  <span className="truncate">{t("dashboard.downloadSpeed")}</span>
-                  <ArrowDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                </div>
-                <div className="sketch-metric-reading">
-                  <strong className="sketch-metric-value">{downSpeedValue}</strong>
-                  <span className="sketch-metric-unit">{downSpeedUnit}</span>
-                </div>
-              </article>
-              <article
-                className="sketch-metric-cell"
-                data-direction="up"
-                data-metric="up"
-                aria-label={t("dashboard.uploadSpeed")}
-              >
-                <div className="sketch-metric-head">
-                  <span className="truncate">{t("dashboard.uploadSpeed")}</span>
-                  <ArrowUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                </div>
-                <div className="sketch-metric-reading">
-                  <strong className="sketch-metric-value">{upSpeedValue}</strong>
-                  <span className="sketch-metric-unit">{upSpeedUnit}</span>
-                </div>
-              </article>
-            </div>
-            <figure className="m-0 min-w-0">
-              <figcaption className="mb-1.5 flex min-h-[16px] items-center justify-between gap-3">
-                <span className="sketch-section-kicker">LIVE / SPEED</span>
-                <span className="flex min-w-0 items-center gap-3 font-mono text-[9px] text-muted-foreground">
-                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                    <i className="inline-block w-[14px] border-t-[1.5px] border-[color:var(--down)] sm:w-[18px]" aria-hidden="true" />
-                    {t("dashboard.downloadSpeed")}
+            {isNoClashApi ? (
+              <div className="sketch-banner-warn p-3 text-xs flex items-start gap-2.5" role="status">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="min-w-0 space-y-0.5">
+                  <span className="font-semibold block">
+                    {t("dashboard.xrayTrafficUnsupportedTitle")}
                   </span>
-                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                    <i className="inline-block w-[14px] border-t-[1.5px] border-[color:var(--up)] sm:w-[18px]" aria-hidden="true" />
-                    {t("dashboard.uploadSpeed")}
+                  <span className="text-[11px] block">
+                    {t("dashboard.xrayTrafficUnsupportedDesc")}
                   </span>
-                </span>
-              </figcaption>
-              <SpeedChart data={trafficHistory} heightClassName="h-28 md:h-44 lg:h-48" />
-            </figure>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="mb-3 grid grid-cols-2 gap-3">
+                  <article className="sketch-metric-cell" aria-label={t("dashboard.downloadSpeed")}>
+                    <div className="sketch-metric-head">
+                      <span className="truncate">{t("dashboard.downloadSpeed")}</span>
+                      <ArrowDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    </div>
+                    <div className="sketch-metric-reading">
+                      <strong className="sketch-metric-value">{downSpeedValue}</strong>
+                      <span className="sketch-metric-unit">{downSpeedUnit}</span>
+                    </div>
+                  </article>
+                  <article
+                    className="sketch-metric-cell"
+                    data-direction="up"
+                    data-metric="up"
+                    aria-label={t("dashboard.uploadSpeed")}
+                  >
+                    <div className="sketch-metric-head">
+                      <span className="truncate">{t("dashboard.uploadSpeed")}</span>
+                      <ArrowUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    </div>
+                    <div className="sketch-metric-reading">
+                      <strong className="sketch-metric-value">{upSpeedValue}</strong>
+                      <span className="sketch-metric-unit">{upSpeedUnit}</span>
+                    </div>
+                  </article>
+                </div>
+                <figure className="m-0 min-w-0">
+                  <figcaption className="mb-1.5 flex min-h-[16px] items-center justify-between gap-3">
+                    <span className="sketch-section-kicker">LIVE / SPEED</span>
+                    <span className="flex min-w-0 items-center gap-3 font-mono text-[9px] text-muted-foreground">
+                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                        <i className="inline-block w-[14px] border-t-[1.5px] border-[color:var(--down)] sm:w-[18px]" aria-hidden="true" />
+                        {t("dashboard.downloadSpeed")}
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                        <i className="inline-block w-[14px] border-t-[1.5px] border-[color:var(--up)] sm:w-[18px]" aria-hidden="true" />
+                        {t("dashboard.uploadSpeed")}
+                      </span>
+                    </span>
+                  </figcaption>
+                  <SpeedChart data={trafficHistory} heightClassName="h-28 md:h-44 lg:h-48" />
+                </figure>
+              </>
+            )}
           </section>
 
           {/* Routing mode */}

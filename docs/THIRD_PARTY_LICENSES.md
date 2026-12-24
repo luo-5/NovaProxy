@@ -26,16 +26,18 @@ NovaProxy 通过子进程隔离调度外部编译好的二进制程序，不与 
 | **React** | Meta Platforms, Inc. | **MIT** | 前端声明式 UI 渲染引擎 |
 | **Tailwind CSS** | Tailwind Labs Inc. | **MIT** | 前端实用优先样式系统 |
 | **Zustand** | Paul Henschel & contributors | **MIT** | 轻量级响应式前端状态管理 |
-| **Lucide Icons** | Lucide Project | **ISC** | 矢量 UI 图标集 |
 | **Rusqlite** | The Rusqlite Developers | **MIT** | 嵌入式 SQLite 驱动 |
 | **Tokio** | Tokio Contributors | **MIT** | 异步网络运行时与后台调度任务 |
 | **Reqwest** | Sean McArthur | **MIT OR Apache-2.0** | HTTP 客户端 (订阅拉取与 Clash API) |
+| **minisign-verify** | Frank Denis (`jedisct1`) | **ISC** | 经典 Minisign `0.12` Ed25519 更新清单验签 (`0.2`) |
+| **aes-gcm** | RustCrypto Authors | **MIT OR Apache-2.0** | SQLite 节点 JSON 与订阅 URL AEAD 加密 (`0.10`) |
 | **Windows API** | Microsoft / win32 | **MIT / Apache-2.0** | 注册表、WinINet 系统代理与网络事件监听 |
 
 ---
 
-## 3. 合规声明
+## 3. 内核源码获取与合规声明
 
+- 内置代理内核的精确版本、许可证、Android 裁剪构建标签与源码获取要约详见 [`docs/CORE_SOURCE_OFFER.md`](CORE_SOURCE_OFFER.md)。
 - 本客户端**不提供任何代理服务器节点或科学上网服务**。
 - 用户必须自行提供合法有效的订阅或自建节点配置。
 - 使用本项目及相关核心必须严格遵守所在国家或地区的法律法规。

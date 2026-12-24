@@ -19,9 +19,6 @@ export default defineConfig({
           if (!id.includes("node_modules")) {
             return undefined;
           }
-          if (id.includes("lucide-react")) {
-            return "icons";
-          }
           if (id.includes("i18next")) {
             return "i18n";
           }

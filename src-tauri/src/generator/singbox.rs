@@ -200,8 +200,9 @@ pub fn generate_singbox_config_with_resolved_ips(
     // First collect wireguard endpoints vs standard outbounds.
     // Precompute all runnable sing-box tags so `detour` (`dialer_proxy`) never references
     // a missing/unsupported outbound tag or creates multi-hop cycles.
-    // Non-active Tailscale/Tor nodes are excluded so Lite sing-box builds (without `with_tailscale`)
-    // or hosts without a `tor` executable never fail validation when connecting to normal nodes.
+    // Non-active Tailscale/Tor nodes are excluded so Lite sing-box builds (without `with_tailscale`,
+    // e.g. the Android trimmed build, which also strips Tor) or hosts without a `tor` executable
+    // never fail validation when connecting to normal nodes.
     let runnable_tags: HashSet<String> = nodes
         .iter()
         .filter(|n| {
@@ -890,6 +891,9 @@ fn compile_singbox_outbound(
             list.push(inner_ob);
         }
         ProtocolConfig::Naive(naive) => {
+            // Deliberate HTTP CONNECT + TLS/uTLS fallback (`type: http`), NOT a `naive` outbound:
+            // the Android trimmed sing-box build strips Cronet/Naive, so one generator is used on
+            // every platform. `core/capabilities.rs` records NaiveProxy as DEGRADED for this reason.
             let default_alpn = if naive.quic {
                 json!(["h3", "h2", "http/1.1"])
             } else {

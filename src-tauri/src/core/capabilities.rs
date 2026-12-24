@@ -9,7 +9,7 @@ use ts_rs::TS;
 
 /// Default data-driven capability matrix JSON (can be hot-reloaded at runtime)
 pub const DEFAULT_CAPABILITIES_JSON: &str = r#"{
-  "version": "2026.11.2",
+  "version": "2026.12.24",
   "rules": [
     {
       "id": "vless-xhttp-transport",
@@ -201,7 +201,7 @@ pub const DEFAULT_CAPABILITIES_JSON: &str = r#"{
       "transports": [],
       "default_core": "sing-box",
       "supported_cores": ["sing-box"],
-      "notes": "NaiveProxy outbound (built with with_naive_outbound tag)"
+      "notes": "DEGRADED: generators emit an HTTP CONNECT + TLS/uTLS fallback outbound (type: http), not the NaiveProxy/Cronet protocol, on every platform. Official desktop sing-box 1.14.10 is built with with_naive_outbound but this client never emits a naive outbound; the Android trimmed sing-box build strips Cronet/Naive."
     },
     {
       "id": "snell-general",
@@ -281,7 +281,7 @@ pub const DEFAULT_CAPABILITIES_JSON: &str = r#"{
       "transports": [],
       "default_core": "sing-box",
       "supported_cores": ["sing-box"],
-      "notes": "Tailscale endpoint supported by sing-box"
+      "notes": "Tailscale endpoint supported by official desktop sing-box 1.14.10 (built with with_tailscale). The Android trimmed sing-box build strips Tailscale, so Tailscale nodes cannot be used on Android."
     },
     {
       "id": "tor-general",
@@ -289,7 +289,7 @@ pub const DEFAULT_CAPABILITIES_JSON: &str = r#"{
       "transports": [],
       "default_core": "sing-box",
       "supported_cores": ["sing-box"],
-      "notes": "Embedded Tor outbound supported by sing-box"
+      "notes": "Tor outbound needs an external local tor executable: official desktop sing-box 1.14.10 is NOT built with with_embedded_tor and no tor binary is bundled. The Android trimmed sing-box build strips Tor, so Tor is unavailable on Android."
     }
   ]
 }"#;
@@ -761,7 +761,7 @@ mod tests {
     #[test]
     fn test_new_protocol_rules() {
         let table = CoreCapabilities::default_table();
-        assert_eq!(table.version, "2026.11.2");
+        assert_eq!(table.version, "2026.12.24");
         let cases = [
             (ProtocolType::AmneziaWg, CoreType::Mihomo),
             (ProtocolType::TrustTunnel, CoreType::Mihomo),
@@ -783,6 +783,216 @@ mod tests {
             .find_rule(ProtocolType::Hysteria2, TransportKind::Tcp)
             .unwrap();
         assert!(hy2.supported_cores.contains(&CoreType::Xray));
+    }
+
+    /// Build script for the Android trimmed `libsingbox.so`; embedded instead of duplicated so the
+    /// capability notes can never drift from the tags actually compiled into the shipped core.
+    const TRIMMED_CORES_SCRIPT: &str = include_str!("../../../scripts/build-trimmed-cores.sh");
+
+    fn make_protocol_node(
+        id: &str,
+        protocol: ProtocolType,
+        settings: ProtocolConfig,
+    ) -> ProxyNode {
+        ProxyNode {
+            id: id.to_string(),
+            name: format!("{id}-node"),
+            server: "cap-check.example.invalid".to_string(),
+            port: 443,
+            protocol,
+            tls: None,
+            transport: None,
+            settings,
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        }
+    }
+
+    fn singbox_outbound_with_tag(config: &str, tag: &str) -> serde_json::Value {
+        let parsed: serde_json::Value = serde_json::from_str(config).expect("sing-box config json");
+        parsed["outbounds"]
+            .as_array()
+            .expect("outbounds array")
+            .iter()
+            .find(|ob| ob.get("tag").and_then(|t| t.as_str()) == Some(tag))
+            .cloned()
+            .unwrap_or_else(|| panic!("missing outbound {tag}"))
+    }
+
+    fn note_for(table: &CoreCapabilities, protocol: ProtocolType) -> &str {
+        table
+            .find_rule(protocol, TransportKind::Tcp)
+            .expect("capability rule")
+            .notes
+            .as_deref()
+            .expect("rule has notes")
+    }
+
+    #[test]
+    fn test_naive_tailscale_tor_notes_match_generator_and_platform_truth() {
+        use crate::generator::mihomo::generate_mihomo_config;
+        use crate::generator::singbox::generate_singbox_config;
+        use crate::model::routing::{DnsSettings, RoutingSettings};
+        use crate::model::settings::AppSettings;
+        use crate::model::{NaiveConfig, TailscaleConfig, TorConfig};
+
+        let table = CoreCapabilities::default_table();
+        let settings = AppSettings::default();
+        let dns = DnsSettings::default();
+        let routing = RoutingSettings::default();
+
+        // Android trimmed build fact: Cronet/Naive, Tailscale and embedded Tor are not compiled in.
+        let tags_line = TRIMMED_CORES_SCRIPT
+            .lines()
+            .find(|line| line.starts_with("SINGBOX_TAGS_TRIMMED="))
+            .expect("SINGBOX_TAGS_TRIMMED assignment in build-trimmed-cores.sh");
+        let tags: Vec<&str> = tags_line
+            .split('=')
+            .nth(1)
+            .expect("tag list value")
+            .trim()
+            .trim_matches('"')
+            .split(',')
+            .collect();
+        for stripped in [
+            "with_naive_outbound",
+            "with_tailscale",
+            "with_embedded_tor",
+        ] {
+            assert!(
+                !tags.contains(&stripped),
+                "Android trimmed sing-box must not be built with {stripped}"
+            );
+        }
+
+        // 1. NaiveProxy: generators emit an HTTP CONNECT fallback, never the NaiveProxy protocol.
+        let naive = make_protocol_node(
+            "naive",
+            ProtocolType::Naive,
+            ProtocolConfig::Naive(NaiveConfig {
+                username: "user".to_string(),
+                password: "pass".to_string(),
+                extra_headers: Default::default(),
+                insecure_concurrency: None,
+                quic: false,
+            }),
+        );
+        let sb_naive = generate_singbox_config(
+            std::slice::from_ref(&naive),
+            &[],
+            &settings,
+            &dns,
+            &routing,
+            Some("naive"),
+        )
+        .expect("sing-box naive config");
+        assert_eq!(
+            singbox_outbound_with_tag(&sb_naive, "naive")["type"],
+            serde_json::json!("http")
+        );
+        let mh_naive = generate_mihomo_config(
+            std::slice::from_ref(&naive),
+            &[],
+            &settings,
+            &dns,
+            &routing,
+            Some("naive"),
+        )
+        .expect("mihomo naive config");
+        assert!(mh_naive.contains("type: http"));
+        assert!(!mh_naive.contains("type: naive"));
+        let naive_note = note_for(&table, ProtocolType::Naive);
+        assert!(naive_note.contains("DEGRADED"));
+        assert!(naive_note.contains("type: http"));
+        assert!(naive_note.contains("strips Cronet/Naive"));
+
+        // 2. Tailscale: real endpoint on official desktop sing-box; stripped on Android; not mihomo.
+        let tailscale = make_protocol_node(
+            "tailscale",
+            ProtocolType::Tailscale,
+            ProtocolConfig::Tailscale(TailscaleConfig {
+                auth_key: Some("tskey-auth".to_string()),
+                control_url: None,
+                ephemeral: true,
+                exit_node: None,
+                accept_routes: false,
+            }),
+        );
+        let sb_tailscale = generate_singbox_config(
+            std::slice::from_ref(&tailscale),
+            &[],
+            &settings,
+            &dns,
+            &routing,
+            Some("tailscale"),
+        )
+        .expect("sing-box tailscale config");
+        let sb_tailscale: serde_json::Value =
+            serde_json::from_str(&sb_tailscale).expect("sing-box tailscale json");
+        let has_tailscale_endpoint = sb_tailscale["endpoints"]
+            .as_array()
+            .expect("endpoints array")
+            .iter()
+            .any(|ep| ep.get("type").and_then(|t| t.as_str()) == Some("tailscale"));
+        assert!(
+            has_tailscale_endpoint,
+            "an active Tailscale node must be emitted as a real sing-box endpoint"
+        );
+        assert!(generate_mihomo_config(
+            std::slice::from_ref(&tailscale),
+            &[],
+            &settings,
+            &dns,
+            &routing,
+            Some("tailscale"),
+        )
+        .is_err());
+        let tailscale_rule = table
+            .find_rule(ProtocolType::Tailscale, TransportKind::Tcp)
+            .expect("tailscale rule");
+        assert_eq!(tailscale_rule.supported_cores, vec![CoreType::SingBox]);
+        let tailscale_note = tailscale_rule
+            .notes
+            .as_deref()
+            .expect("tailscale notes");
+        assert!(tailscale_note.contains("with_tailscale"));
+        assert!(tailscale_note.contains("strips Tailscale"));
+        assert!(tailscale_note.contains("Android"));
+
+        // 3. Tor: external `tor` executable required (never embedded), unavailable on Android.
+        let tor = make_protocol_node(
+            "tor",
+            ProtocolType::Tor,
+            ProtocolConfig::Tor(TorConfig {
+                executable_path: Some("/usr/bin/tor".to_string()),
+                extra_args: vec!["--quiet".to_string()],
+                torrc: Default::default(),
+            }),
+        );
+        let sb_tor = generate_singbox_config(
+            std::slice::from_ref(&tor),
+            &[],
+            &settings,
+            &dns,
+            &routing,
+            Some("tor"),
+        )
+        .expect("sing-box tor config");
+        let tor_outbound = singbox_outbound_with_tag(&sb_tor, "tor");
+        assert_eq!(tor_outbound["type"], serde_json::json!("tor"));
+        assert!(tor_outbound.get("executable_path").is_none());
+        assert!(tor_outbound.get("extra_args").is_none());
+        assert!(tor_outbound.get("embedded_tor").is_none());
+        let tor_note = note_for(&table, ProtocolType::Tor);
+        assert!(tor_note.contains("external"));
+        assert!(tor_note.contains("NOT built with with_embedded_tor"));
+        assert!(tor_note.contains("unavailable on Android"));
     }
 
     #[test]

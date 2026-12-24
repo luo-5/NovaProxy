@@ -35,7 +35,7 @@
   - **修复**：运行期优先通过代理真实探活（支持 UDP 协议）替换裸 TCP 探测，增加 `failover_cooldown` 防止频繁切线震荡，通过 `plan_start_request` 计算并切换备用低延迟节点。
 
 ### 4. 生产级稳定性、系统接管与桌面二进制启动 Bug 修复
-- **非测试 Panic 清零**：通过脚本扫描全量 `src-tauri/src/` 非 `#[cfg(test)]` 代码，`.unwrap()` 与 `.expect()` 全部清理（命中数 **0**）；修复 `system/network.rs` `start()` 为可恢复 `Result` 与 `NotifyAddrChange` 并发防重入，升级 `lib.rs` 异常退出与 Panic 恢复 WinINet 钩子。
+- **非测试 Panic 清零**：通过脚本扫描全量 `src-tauri/src/` 非 `#[cfg(test)]` 代码，`.unwrap()` 与 `.expect()` 全部清理（命中数 **0**）；修复 `system/network.rs` `start()` 为可恢复 `Result` 与网络监听并发防重入（后续 P15 已升级为 `NotifyIpInterfaceChange` + `NotifyUnicastIpAddressChange`），升级 `lib.rs` 异常退出与 Panic 恢复 WinINet 钩子。
 - **桌面实测捕获异步反应器 Panic (`lib.rs` / `monitor/health.rs`)**
   - **问题**：构建真实 `novaproxy.exe` 启动后立即抛出 `thread 'main' panicked at src\monitor\health.rs:332:9: there is no reactor running`。
   - **修复**：在 `monitor/health.rs` 抽出 `async fn run_loop`，在 `lib.rs` 的 `.setup()` 中通过 `tauri::async_runtime::spawn` 启动；同时在 `perform_graceful_shutdown` 中显式调用 `handles._single_instance.shutdown()`，保证 Tauri 退出时即时删除 `instance_ipc.json`、停止双核子进程并完整还原系统代理。
@@ -129,6 +129,6 @@
 ---
 
 ## 六、已知限制与说明
-1. **TUN 模式与管理员服务 (`NovaProxyHelper`)**：当前工程已打通真实的 Windows 服务状态查询与前端 Wintun/权限就绪度反馈，由于 NSIS 配置为 `currentUser` 免提权用户级安装模式，尚未随包内置单独的本地系统提权服务 EXE，因此使用 TUN 模式时需通过设置页“以管理员身份重新启动”完成 UAC 提权。
+1. **正式已知架构限制 — 桌面端 TUN 整应用提权模型（WP-16）**：当前工程已打通真实的 Windows 服务状态查询与前端 Wintun/权限就绪度反馈，但由于 Windows（NSIS `currentUser` 免提权用户级安装）与 macOS 均尚未内置独立的最小权限 TUN Helper 服务（`NovaProxyHelper` / LaunchDaemon），启用 TUN 模式时需通过「以管理员身份重新启动」提权运行**完整主程序**。如需最小权限普通用户运行，请使用系统代理模式（Linux 通过 `pkexec setcap` 为相关可执行文件授予 `CAP_NET_ADMIN`）。
 2. **远程外网节点与在线升级网络验证范围**：本轮端到端实测涵盖本地回环 SOCKS5 + HTTP 204 真实隧道探活、三内核静态校验与真实双核/热切生命周期、模拟 Clash REST API 及损坏/哈希失配自动回滚；未在测试环境内硬编码外部 VPS 真实密码/UUID 或向 GitHub Release 发起真实外部文件替换。
 3. **MinGW GNU 工具链链接提示**：Windows `x86_64-pc-windows-gnu` 下同时存在 `tauri-build` 与 `build.rs` 清单资源会打印 1 条 `.rsrc merge failure` 链接器提示（不影响二进制运行与 `-D warnings` Rust 检查）。

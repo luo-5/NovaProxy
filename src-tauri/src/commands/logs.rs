@@ -622,6 +622,7 @@ mod tests {
         let core_status = CoreStatusInfo {
             lifecycle: CoreLifecycleState::Running,
             active_core: Some(CoreType::SingBox),
+            supports_clash_api: true,
             pid: Some(4242),
             actual_mixed_port: Some(17890),
             actual_clash_api_port: Some(19090),

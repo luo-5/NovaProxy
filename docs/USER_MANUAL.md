@@ -5,61 +5,73 @@
 ## 1. 安装与卸载
 
 ### 1.1 系统要求
-- **桌面端**：Windows 10/11 (`x64` / `ARM64`，内置 Edge WebView2)、macOS 12+ (`arm64` Apple Silicon / `x64` Intel)、Linux（Ubuntu 22.04+ / Debian 12+ / Rocky Linux 9 / RHEL / Fedora，`x64` / `arm64`）
+- **桌面端**：Windows 10/11 (`x64` / `ARM64`，内置 Edge WebView2)、macOS 12+ (`arm64` Apple Silicon / `x64` Intel)、Linux（Ubuntu 22.04+ / Debian 12+ / Fedora / Rocky Linux 9/10 / RHEL，`x64` / `arm64`）
 - **移动端**：Android 7.0+ (API 24+，`arm64-v8a` / `armeabi-v7a` / `x86_64`)
-- **权限要求**：
-  - 普通系统代理模式：普通非管理员权限即可正常使用。
-  - TUN 模式：Windows 需管理员权限（内置一键 UAC 提权）；Linux 支持在「系统设置」一键通过 `pkexec setcap` 授予 `CAP_NET_ADMIN`，此后普通用户免密码启用 TUN；Android 首次启动需授权系统 VPN 弹窗。
 
-### 1.2 安装方式
-- **Windows 标准安装包 (`NovaProxy_0.0.20_x64-setup.exe` / `arm64-setup.exe`)**：
+### 1.2 四平台权限模型与已知架构限制
+- **系统代理模式**：Windows / macOS / Linux 均只需普通用户权限即可正常使用。
+- **TUN 虚拟网卡 / 全局接管模式**：
+  - **Windows（`x64` / `ARM64`）**：**已知架构限制**——当前尚未内置独立的最小权限 `NovaProxyHelper` 提权服务，开启 TUN 需通过设置页或提示框以管理员权限（UAC）重启**完整主程序**；若希望保持普通用户权限运行，请选择系统代理模式。
+  - **macOS（`arm64` / `x64`）**：同上，当前通过 `osascript` 管理员提权重启**完整主程序**以创建 `utun` 虚拟网卡，尚未拆出独立 LaunchDaemon Helper。
+  - **Linux（Ubuntu / Debian / Fedora / Rocky Linux）**：支持在「系统设置」一键通过 `pkexec setcap` 为内核及主程序授予 `CAP_NET_ADMIN`，授权后普通用户即可免密码启用 TUN。
+  - **Android**：默认使用免 Root 的系统 `VpnService` + `hev-socks5-tunnel`（首次连接需授权系统 VPN 弹窗）；若设备具备 Magisk / KernelSU / APatch Root 授权，可在「系统设置」中切换至 **Root 透明代理模式**。
+
+### 1.3 安装方式（当前版本 `0.1.24`）
+- **Windows 标准安装包 (`NovaProxy_0.1.24_x64-setup.exe` / `arm64-setup.exe`)**：
   - 双击安装包，跟随安装向导完成安装；
   - 自动创建桌面快捷方式与开始菜单项；
   - 默认注册 `novaproxy://` 协议关联（`clash://` 需在「系统设置」中按需手动开启接管）。
-- **Windows 免安装便携版 (`NovaProxy-0.0.20-windows-x64-portable.zip` / `arm64-portable.zip`)**：
+- **Windows 免安装便携版 (`NovaProxy-0.1.24-windows-x64-portable.zip` / `arm64-portable.zip`)**：
   - 解压至任意不含中文与特殊字符的文件夹；
-  - 直接双击 `NovaProxy.exe` 即可运行，所有配置及数据库存放在用户本地目录。
+  - 直接双击 `NovaProxy.exe` 即可运行，配置与数据库存放在仅当前用户可读写的本地数据目录中（Windows ACL / Unix `0700`+`0600` 保护）。
 - **Linux 多发行版安装包**：
   - **Ubuntu / Debian**：安装 `.deb`（`amd64` / `arm64`）。
-  - **Fedora / RHEL / Rocky Linux**：Fedora 与 EL10+ 可直接 `sudo dnf install ./NovaProxy-*.rpm`；Rocky Linux 9 / RHEL 9 推荐使用自包含所有运行库的 `.AppImage` 或便携 `.tar.gz`。
+  - **Fedora / RHEL 10+ / Rocky Linux 10+**：可直接 `sudo dnf install ./NovaProxy-*.rpm`；Rocky Linux 9 / RHEL 9 推荐使用自包含所有运行库的 `.AppImage` 或便携 `.tar.gz`。
 - **macOS & Android 版本**：
   - macOS 端提供 `.dmg` 与 `.app.tar.gz`（Apple Silicon `arm64` & Intel `x64`）；
-  - Android 端优先提供按 CPU 架构拆分并内置源码裁剪 `sing-box` 的精简安装包（`NovaProxy-0.0.20-android-arm64-v8a.apk` 主流真机首选 / `armeabi-v7a` / `x86_64`），并继续保留 `NovaProxy-0.0.20-android-universal.apk` 通用包（内置 `NovaProxyVpnService` 全局 TUN 接管，应用内自动更新会自动匹配本机最精简的架构包）。
+  - Android 端优先提供按 CPU 架构拆分并内置源码裁剪 `sing-box` 的精简安装包（`NovaProxy-0.1.24-android-arm64-v8a.apk` 主流真机首选 / `armeabi-v7a` / `x86_64`），并保留 `NovaProxy-0.1.24-android-universal.apk` 通用包（应用内更新自动匹配本机架构）。
 
-### 1.3 卸载说明
-- 卸载前请先正常退出 NovaProxy，客户端退出时会自动将系统代理还原至启动前基线。
-- 随后通过 Windows「设置」->「应用」->「已安装的应用」选择 NovaProxy 卸载（如曾开启开机自启或 `clash://` 接管，可在卸载前于「系统设置」中关闭以清理对应注册表项）。
+### 1.4 卸载说明
+- 卸载前请先正常退出 NovaProxy，客户端退出时会自动停止内核、清理临时运行时配置文件，并将系统代理还原至启动前基线。
+- 随后通过操作系统应用管理卸载 NovaProxy（如曾开启开机自启或 `clash://` 接管，可在卸载前于「系统设置」关闭以清理注册表/关联项）。
 
 ---
 
 ## 2. 快速入门
 
 ### 2.1 导入订阅或节点
-NovaProxy 提供极为灵活的多样化导入途径：
-1. **订阅链接一键导入**：
-   - 进入左侧导航「订阅管理」页面，点击右上角「添加订阅」；
-   - 粘贴机场或服务商提供的订阅 URL，填写名称，点击保存；
-   - 客户端将自动识别订阅格式（Base64、Clash YAML、sing-box JSON `outbounds/endpoints`、**Xray JSON**、SIP008、WireGuard / AmneziaWG `.conf`）并拉取全部 23 种协议节点。
-2. **网页一键唤醒导入 (Deep Link)**：
-   - 在支持一键导入的机场用户中心，直接点击「导入到 Clash」或「导入到 NovaProxy」；
-   - 浏览器将自动唤醒 NovaProxy 并弹窗确认导入。
-3. **剪贴板批量导入**：
-   - 复制任意多行分享链接（如 `vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://` 等）；
-   - 在「订阅管理」页面点击「从剪贴板导入」，客户端将一次性解析并入库。
-4. **屏幕二维码扫描识别**：
-   - 屏幕上显示节点或订阅二维码时，点击「屏幕截图识别」；
-   - 客户端将在多显示器桌面中瞬时捕获并自动解码。
+NovaProxy 提供多种导入方式：
+1. **订阅链接导入（默认强制 HTTPS）**：
+   - 进入「订阅管理」，点击「添加订阅」，默认仅接受 `https://` 订阅链接；
+   - 如确需使用明文 `http://` 订阅，必须手动勾选「允许不安全的 HTTP 订阅」以确认 Token 与节点列表可能被窃听或篡改的风险（改回 `https://` 后自动清除该标记）；
+   - 自动识别 Base64、Clash YAML、sing-box JSON（`outbounds/endpoints`）、Xray JSON、SIP008 与 WireGuard / AmneziaWG `.conf`。
+2. **网页一键唤醒导入（Deep Link 确认后入库）**：
+   - 在服务商页面点击 `novaproxy://` 或 `clash://` 一键导入链接；
+   - 客户端**不会**在收到深链时直接写入数据库或发起拉取，而是弹出确认窗口（敏感查询参数会脱敏掩码显示）；仅在用户点击确认后才入库并刷新。若为 `http://` 链接，还必须在确认窗内显式勾选风险确认项。
+3. **剪贴板批量导入与本地配置导入**：
+   - 支持一键导入剪贴板分享链接/订阅地址，或通过文件选择器/全局窗口拖拽导入本地 `.yaml` / `.yml` / `.json` / `.conf` / `.txt` 配置。
+4. **二维码导入**：
+   - 桌面端支持多显示器屏幕二维码扫描；Android 端支持离线摄像头扫码与相册识码。
 
-### 2.2 节点测速与选择
-1. 进入「节点列表」页面；
-2. 点击右上角「全部测速」按钮（默认使用 **URL (204)** 真实代理端到端测速，也可一键切换为并发 **TCP Ping**），测量所有节点的可用性与往返时延（RTT）；
-3. 点击任意节点卡片，即可设为当前活动节点；
-4. 若内核当前已在运行，NovaProxy 采用 **Clash API 零停机热切换** 机制，在 5 毫秒内内存无感换线，不会掐断当前已有的下载或连接。
+### 2.2 局域网共享与强制入站认证
+- 默认关闭「允许局域网设备连接」（`allow_lan = false`，代理仅监听 `127.0.0.1`）。
+- 开启局域网共享前会弹出风险确认框并强制要求填写有效的**用户名与密码**（用户名不可包含 `:` 或控制字符），mixed / SOCKS / HTTP 非回环入站均会写入认证配置；未填凭据的旧配置将被拒绝启动并在设置页显示告警横幅。
+- 无论是否开启局域网共享，本地 **Clash REST API 始终只绑定 `127.0.0.1`** 并使用运行时随机 secret，绝不暴露至局域网。
 
-### 2.3 启动代理
-- 进入「仪表盘」页面，点击中央发光的电源大开关；
-- 状态变为「已连接」，系统代理即可生效；
-- 界面将实时显示当前的上传/下载速度双曲线与活动节点信息。
+### 2.3 节点测速、选择与 Xray 主核说明
+1. 在「节点列表」点击「全部测速」（支持真实代理 **URL (204)** 与并发 **TCP Ping**）。
+2. 点击任意节点卡片切换活动节点；若主核为 **sing-box** 或 **mihomo**，优先通过 Clash API 在 `< 5ms` 内零停机热切换。
+3. **独立 Xray 主核限制**：Xray 不暴露 Clash REST API，因此切节点需重启内核（页面顶部与提示会明确告知），仪表盘实时速率轮询与连接管理列表会暂停并显示空状态说明。
+
+### 2.4 协议平台差异说明
+- **NaiveProxy**：当前全平台生成器均输出 HTTP CONNECT + TLS/uTLS 回退（`type: http`），非完整 NaiveProxy/Cronet 协议；Android 裁剪 `sing-box` 已移除 Cronet/Naive。
+- **Tailscale / Headscale**：仅桌面官方 `sing-box` 支持（包含 `with_tailscale`）；Android 裁剪 `sing-box` 已移除，mihomo 不支持。
+- **Tor**：桌面官方 `sing-box` 不含 `with_embedded_tor` 且安装包不内置 `tor` 二进制，需用户自行安装外部 `tor`；Android 不可用。
+
+### 2.5 Android Root 透明代理模式（可选）
+- 在已获取 Magisk / KernelSU / APatch 授权的 Android 设备上，可于「系统设置 -> Android 系统托管状态」开启 **Root 透明代理模式**。
+- 该模式复用内置且满足 16 KB ELF 页对齐的 `libsingbox.so` 桥接 `novatun0`，配合 `iptables` / `ip6tables` 与策略路由表 `2024` 接管流量（兼容 sing-box、mihomo、Xray，不显示系统 VPN 钥匙图标）。
+- 停止服务时会自动清理路由规则；若应用被系统强杀导致断网，可重新进入设置页点击「清理 Root 规则」恢复。
 
 ---
 
@@ -67,58 +79,39 @@ NovaProxy 提供极为灵活的多样化导入途径：
 
 | 模式 | 适用场景 | 原理与特性 |
 |---|---|---|
-| **系统代理模式 (WinINet)** | 网页浏览、日常办公软件 | 设置 Windows 系统的全局 HTTP/SOCKS 代理设置，Chrome、Edge、微信等主动遵循系统代理的应用生效。极低资源占用。 |
-| **TUN 虚拟网卡模式** | 游戏加速、命令行终端、不支持代理配置的专业软件 | 通过 Wintun 虚拟网卡在网络层接管操作系统全部 TCP/UDP/ICMP 流量，所有流量透明过代理。需要管理员权限。 |
+| **系统代理模式** | 网页浏览与遵循系统代理的日常应用 | 配置 OS 系统 HTTP/SOCKS 代理并支持基线自动还原，无需管理员权限 |
+| **TUN / VPN 模式** | 游戏、终端与不遵循系统代理的程序 | 接管系统层 TCP/UDP 流量；Windows/macOS 需整应用提权，Linux 用 `setcap`，Android 用 `VpnService` 或 Root 模式 |
 
 ---
 
-## 4. 分流规则与 DNS 配置
-
-NovaProxy 在「分流规则」页面提供了直观高效的流量路由控制：
-
-- **路由模式选择**：
-  - **绕过大陆与局域网 (推荐)**：国内网站与局域网 IP 直连访问，国外被墙站点经由代理加速，保障国内服务最高速、最低延迟。
-  - **全局代理**：所有访问流量无条件经过代理节点。
-  - **全局直连**：不经过代理，所有流量直连。
-- **内置安全分流集**：
-  - 私有保留网段自动直连（`10.0.0.0/8`, `192.168.0.0/16` 等）。
-  - 恶意广告与追踪域名自动拦截（Reject/Block）。
-  - 大陆 GeoSite / GeoIP 域名与 IP 数据库智能分流。
-- **自定义分流规则**：
-  - 支持按域名后缀（`domain_suffix`）、域名关键字（`domain_keyword`）、完整域名（`domain`）、域名正则（`domain_regex`）、IP 网段（`ip_cidr`）、GeoSite/GeoIP、端口（`port`）与目标进程名（`process_name`）添加自定义规则；
-  - 规则支持上下拖拽微调优先级，命中即按设定动作（代理、直连、阻断）执行。
+## 4. 应用内更新与 Minisign Fail-Closed 校验
+- NovaProxy 通过 GitHub 官方 Releases 检查更新（支持通过当前代理或直连下载）。
+- 更新器采用 **方案 A（Minisign Fail-Closed）**：必须同时下载 `SHA256SUMS.txt` 与独立签名 `SHA256SUMS.txt.minisig`，先使用客户端内置的经典 Minisign `0.12` Ed25519 公钥（Key ID：`2F3195656FAA2F03`）验签，再解析匹配安装包的 SHA-256 并核验文件头魔数；已移除无签名 GitHub API digest 回退。签名缺失、验签失败或哈希不匹配时均拒绝安装。
+- 第三方镜像仅用于加速下载安装包字节流，不作为信任根。
+- 各内核精确版本、许可证与 Android 裁剪说明详见 [`docs/CORE_SOURCE_OFFER.md`](CORE_SOURCE_OFFER.md)。
 
 ---
 
-## 4.5 外部端点与隐私说明
-- **应用与内核更新**：优先直连 GitHub 官方 Releases 并强制校验 `SHA256SUMS.txt`（缺失校验文件时 Fail-Closed 拒绝安装）。
-- **连通性/健康探测与规则数据**：默认使用 `https://www.gstatic.com/generate_204`（国内节点自动适配国内 HTTP 204 端点）与 Mihomo GeoX 规则源，不包含用户隐私数据或凭据。
-- **DNS 防污染与 Fake-IP**：
-  - 国内域名采用国内优质 DNS（如 223.5.5.5）直连解析；
-  - 国外域名经由加密 DoH（DNS-over-HTTPS）安全解析，杜绝 DNS 劫持；
-  - 支持 Fake-IP 模式，规避本地 DNS 泄露并提升首包响应速度。
+## 5. 分流规则、DNS 与隐私说明
+- 支持「绕过大陆与局域网」「全局代理」「全局直连」三种路由模式，以及自定义域名/IP/GeoSite/GeoIP/端口/进程名规则拖拽排序。
+- 默认规则集与 Geo 数据已在构建侧锁定具体 commit 与 SHA-256 哈希；如需自建镜像可填写 `ruleset_mirror_base`。
+- SQLite 中的节点 JSON 与订阅 URL 采用 AES-256-GCM 加密存储（密钥由 OS 凭据保护机制托管），日志与「有效运行时配置」均经过结构化 JSON/YAML + 文本脱敏。
 
 ---
 
-## 5. 常见问题排查 (FAQ)
+## 6. 常见问题排查 (FAQ)
 
-### Q1：关闭客户端后电脑无法上网（网页打不开）怎么办？
-**答**：NovaProxy 具备独创的**系统代理基线快照与异常还原机制**，退出客户端或进程异常终止时，均会自动将系统代理还原为启动前的基线状态。
-如果由于第三方软件冲突导致异常，可在 NovaProxy「系统设置」中点击「验证 SQLite 完整性」，或在 Windows「设置」->「网络和 Internet」->「代理」中关闭「使用代理服务器」。
+### Q1：关闭客户端后电脑无法上网怎么办？
+**答**：NovaProxy 具备系统代理基线快照与退出/异常还原机制（Release 构建保持 `panic = "unwind"` 确保钩子与脱敏回退生效）。若因第三方软件冲突残留代理，请在系统网络设置中关闭手动代理。
 
-### Q2：启动 TUN 模式提示需要管理员或特权能力？
-**答**：TUN 虚拟网卡需要操作系统网络层能力支持：
-- **Windows**：在 NovaProxy「系统设置」页面点击「以管理员身份重新启动」，并在系统 UAC 弹窗中选择「是」即可平滑提权；
-- **Linux（Ubuntu / Debian / Rocky Linux）**：可在「系统设置」直接点击「授予 TUN 权限 (`setcap`)」，通过系统授权弹窗后即可为当前主程序与内置核心持久化授予 `CAP_NET_ADMIN`，无需整机以 `root` 身份长期运行。
-
-### Q3：本地 7890 端口被占用怎么办？
-**答**：NovaProxy 内置了**端口冲突自动顺延**（Auto Port Fallback）机制。若 7890 端口已被其他服务占用，客户端会自动探针可用端口并平滑重写配置文件，无需手动修改。您也可以在「系统设置」中自定义本地混合监听端口。
-
-### Q4：网络从 Wi-Fi 切换或电脑休眠唤醒后掉代理？
-**答**：NovaProxy 运行了基于 Win32 `NotifyAddrChange` 的原生网络状态监听线程，一旦检测到网络适配器切换或 IP 变动，会在纳秒级自动向 Windows 发送 `INTERNET_OPTION_SETTINGS_CHANGED` 广播，确保代理持续有效。
-
-### Q5：遇到未知错误如何向开发者反馈？
+### Q2：启用 TUN 提示需要管理员或 `setcap` 权限？
 **答**：
-1. 进入「系统设置」页面；
-2. 找到「诊断与容灾备份」卡片，点击「复制诊断报告」；
-3. 客户端会自动对敏感凭据（如密码、UUID、密钥）进行脱敏掩码，将包含客户端版本、运行内核、最近日志与系统环境的结构化报告复制到剪贴板，您可以直接粘贴到 GitHub Issue 中进行反馈。
+- **Windows / macOS**：因暂未内置独立 Helper 服务，需点击「以管理员身份重新启动」提权运行完整主程序；不想提权请切换为系统代理模式。
+- **Linux**：在「系统设置」点击「授予 TUN 网络权限 (`setcap`)」即可持久化授予 `CAP_NET_ADMIN`。
+- **Android**：免 Root 模式授权系统 VPN 弹窗即可；Root 模式需确认 Magisk / KernelSU / APatch 授权。
+
+### Q3：网络从 Wi-Fi 切换或电脑休眠唤醒后掉代理？
+**答**：Windows 端已改用基于 Win32 `NotifyIpInterfaceChange` + `NotifyUnicastIpAddressChange` + `CancelMibChangeNotify2` 的原生监听线程，在真实默认出站地址变更时去抖刷新 WinINet 广播，消除频繁无效回调。
+
+### Q4：如何导出脱敏诊断信息反馈问题？
+**答**：在「系统设置 -> 诊断与容灾备份」中点击「导出脱敏诊断包 (.zip)」或「复制诊断报告」，所有密码、UUID、密钥、Token、局域网认证凭据与 YAML/JSON 敏感键均会自动掩码脱敏。

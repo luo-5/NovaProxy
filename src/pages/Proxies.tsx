@@ -19,6 +19,7 @@ import {
   MoreVertical,
   ArrowUpDown,
   X,
+  AlertTriangle,
   Image as ImageIcon,
 } from "../components/icons/SketchIcons";
 import { useAppStore } from "../stores/appStore";
@@ -75,7 +76,8 @@ const SORT_CYCLE: SortOrderMode[] = ["order", "latency", "name"];
 
 export const Proxies: React.FC = () => {
   const { t } = useTranslation();
-  const { activeNode, setActiveNode, isConnected, platformInfo } = useAppStore();
+  const { activeNode, setActiveNode, isConnected, coreStatus, platformInfo } = useAppStore();
+  const isNoClashApi = isConnected && coreStatus !== null && !coreStatus.supports_clash_api;
   const isMoonlit = useIsMoonlitSketch();
 
   const [nodes, setNodes] = useState<ProxyNode[]>([]);
@@ -317,7 +319,11 @@ export const Proxies: React.FC = () => {
       if (curSettings) {
         useAppStore.getState().setAppSettings({ ...curSettings, active_node_id: node.id });
       }
-      showToast(t("proxies.selectedToast", { name: node.name }));
+      showToast(
+        isNoClashApi
+          ? t("proxies.selectedRestartToast", { name: node.name })
+          : t("proxies.selectedToast", { name: node.name })
+      );
     } catch (err) {
       showToast(String(err));
     } finally {
@@ -747,6 +753,19 @@ export const Proxies: React.FC = () => {
           >
             {t("common.retry")}
           </button>
+        </div>
+      )}
+
+      {isNoClashApi && (
+        <div
+          role="status"
+          className="sketch-banner-warn p-3 text-xs flex items-start gap-2.5"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="min-w-0 space-y-0.5">
+            <span className="font-semibold block">{t("proxies.xrayRestartBannerTitle")}</span>
+            <span className="text-[11px] block">{t("proxies.xrayRestartBannerDesc")}</span>
+          </div>
         </div>
       )}
 

@@ -112,6 +112,11 @@ impl CoreLifecycleState {
 pub struct CoreStatusInfo {
     pub lifecycle: CoreLifecycleState,
     pub active_core: Option<CoreType>,
+    /// Whether the active primary core exposes a Clash API. Xray does not, so live traffic /
+    /// connection monitoring and hot node switching are unavailable under it (`false`);
+    /// sing-box and mihomo report `true`. Re-derived whenever `active_core` is assigned.
+    #[serde(default)]
+    pub supports_clash_api: bool,
     pub pid: Option<u32>,
     #[cfg_attr(test, ts(type = "number | null"))]
     pub started_at: Option<i64>,
@@ -141,6 +146,15 @@ pub struct CoreStatusInfo {
     pub failover_reason: Option<String>,
     #[serde(default)]
     pub ipv6_egress_warning: Option<String>,
+}
+
+impl CoreStatusInfo {
+    /// Re-derives `supports_clash_api` from `active_core` (Xray exposes no Clash API).
+    fn sync_supports_clash_api(&mut self) {
+        self.supports_clash_api = self
+            .active_core
+            .is_some_and(|core| core != CoreType::Xray);
+    }
 }
 
 /// Request payload for `core_start`
@@ -1272,6 +1286,7 @@ impl CoreManager {
                 .lifecycle
                 .transition_to(CoreLifecycleState::Starting)?;
             guard.status.active_core = Some(core);
+            guard.status.sync_supports_clash_api();
             guard.status.pid = None;
             guard.status.started_at = None;
             guard.status.requested_port = Some(preferred_port);
@@ -2413,6 +2428,35 @@ mod tests {
             .unwrap();
         state.transition_to(CoreLifecycleState::Starting).unwrap();
         state.transition_to(CoreLifecycleState::Running).unwrap();
+    }
+
+    #[test]
+    fn test_core_status_supports_clash_api_tracks_active_core() {
+        let mut status = CoreStatusInfo::default();
+        assert!(status.active_core.is_none());
+        assert!(!status.supports_clash_api);
+
+        for (core, expected) in [
+            (CoreType::SingBox, true),
+            (CoreType::Mihomo, true),
+            (CoreType::Xray, false),
+            (CoreType::SingBox, true),
+        ] {
+            status.active_core = Some(core);
+            status.sync_supports_clash_api();
+            assert_eq!(status.supports_clash_api, expected, "core={core:?}");
+        }
+
+        // The field is backward compatible for payloads emitted before it existed.
+        let mut legacy_value =
+            serde_json::to_value(CoreStatusInfo::default()).expect("serialize default status");
+        legacy_value
+            .as_object_mut()
+            .expect("CoreStatusInfo serializes to an object")
+            .remove("supports_clash_api");
+        let parsed: CoreStatusInfo =
+            serde_json::from_value(legacy_value).expect("legacy CoreStatusInfo");
+        assert!(!parsed.supports_clash_api);
     }
 
     #[test]

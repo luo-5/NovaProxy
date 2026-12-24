@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { open as openExternalUrl } from "@tauri-apps/plugin-shell";
 import {
   Cpu,
   Shield,
@@ -19,6 +20,13 @@ import {
 import { useAppStore } from "../stores/appStore";
 import { writeClipboardText } from "../lib/clipboard";
 import { AppUpdatePanel } from "../components/AppUpdatePanel";
+import { LanAuthConfirmModal, LanAuthCredentialFields } from "../components/LanAuthConfirmModal";
+import {
+  buildLanSharingPatch,
+  lanAuthErrorKey,
+  lanSharingNeedsAttention,
+  validateLanAuthCredentials,
+} from "../lib/lanAuth";
 import {
   deriveVerboseDiagnosticsUiSummary,
   normalizeVersionDisplay,
@@ -86,6 +94,12 @@ export const Settings: React.FC = () => {
   const [preferredCore, setPreferredCore] = useState<CoreType | "">("");
   const [mixedPortText, setMixedPortText] = useState<string>("7890");
   const [allowLan, setAllowLan] = useState<boolean>(false);
+  // WP-03: LAN inbound authentication — username + password are mandatory while sharing is ON.
+  const [lanUsername, setLanUsername] = useState<string>("");
+  const [lanPassword, setLanPassword] = useState<string>("");
+  const [lanPasswordVisible, setLanPasswordVisible] = useState<boolean>(false);
+  const [lanConfirmOpen, setLanConfirmOpen] = useState<boolean>(false);
+  const [lanSaving, setLanSaving] = useState<boolean>(false);
   const [autoPortFallback, setAutoPortFallback] = useState<boolean>(true);
   const [clashApiPortText, setClashApiPortText] = useState<string>("9090");
   const [verboseDiagnostics, setVerboseDiagnostics] = useState<boolean>(
@@ -171,6 +185,8 @@ export const Settings: React.FC = () => {
         setPreferredCore(s.preferred_core ?? "");
         setMixedPortText(String(s.mixed_port));
         setAllowLan(s.allow_lan);
+        setLanUsername(s.allow_lan_username);
+        setLanPassword(s.allow_lan_password);
         setAutoPortFallback(s.auto_port_fallback);
         setClashApiPortText(String(s.clash_api_port));
         setVerboseDiagnostics(Boolean(s.verbose_diagnostics));
@@ -224,6 +240,8 @@ export const Settings: React.FC = () => {
     setPreferredCore(s.preferred_core ?? "");
     setMixedPortText(String(s.mixed_port));
     setAllowLan(s.allow_lan);
+    setLanUsername(s.allow_lan_username);
+    setLanPassword(s.allow_lan_password);
     setAutoPortFallback(s.auto_port_fallback);
     setClashApiPortText(String(s.clash_api_port));
     setVerboseDiagnostics(Boolean(s.verbose_diagnostics));
@@ -447,6 +465,15 @@ export const Settings: React.FC = () => {
     }
   };
 
+  const handleOpenCoreSourceOffer = async () => {
+    const url = "https://github.com/luo-5/NovaProxy/blob/master/docs/CORE_SOURCE_OFFER.md";
+    try {
+      await openExternalUrl(url);
+    } catch {
+      window.open(url, "_blank", "noreferrer");
+    }
+  };
+
   const verboseSummary = deriveVerboseDiagnosticsUiSummary(verboseDiagnostics);
 
   const handleSaveSettings = async (partial: Partial<AppSettings>, toastOverride?: string) => {
@@ -462,6 +489,94 @@ export const Settings: React.FC = () => {
       showToast(String(err));
     }
   };
+
+  // WP-03: every LAN sharing change is saved through here, one atomic patch at a time.
+  const saveLanSharing = async (
+    patch: Partial<AppSettings>,
+    successMessage: string
+  ): Promise<boolean> => {
+    if (lanSaving) return false;
+    setLanSaving(true);
+    try {
+      const saved = await patchSettings(patch);
+      syncFormFromSettings(saved);
+      showToast(successMessage);
+      return true;
+    } catch (err) {
+      // Keep typed credentials so the user can correct them; only the switch reverts.
+      setAllowLan(Boolean(useAppStore.getState().appSettings?.allow_lan));
+      showToast(String(err));
+      return false;
+    } finally {
+      setLanSaving(false);
+    }
+  };
+
+  const handleToggleAllowLan = (next: boolean) => {
+    if (next) {
+      // Enabling always passes through the risk confirmation, which also collects credentials.
+      setLanPasswordVisible(false);
+      setLanConfirmOpen(true);
+      return;
+    }
+    // Turning sharing off needs no credentials; they are kept for re-enabling later.
+    void saveLanSharing({ allow_lan: false }, t("settings.allowLanDisabled"));
+  };
+
+  const handleConfirmEnableLan = async (): Promise<boolean> => {
+    // `buildLanSharingPatch` refuses to enable without a valid username + password.
+    const patch = buildLanSharingPatch(true, lanUsername, lanPassword);
+    if (!patch) return false;
+    const saved = await saveLanSharing(
+      patch,
+      isConnected ? t("settings.lanAuthRestartHint") : t("settings.allowLanEnabled")
+    );
+    if (saved) setLanConfirmOpen(false);
+    return saved;
+  };
+
+  const handleSaveLanCredentials = async () => {
+    const patch = buildLanSharingPatch(true, lanUsername, lanPassword);
+    if (!patch) return;
+    await saveLanSharing(patch, t("settings.lanAuthSaved"));
+  };
+
+  const lanAuthNeedsAttention = lanSharingNeedsAttention(appSettings);
+  const lanCredentialValidation = validateLanAuthCredentials(lanUsername, lanPassword);
+  const lanCredentialsDirty = Boolean(
+    appSettings &&
+      (lanUsername !== appSettings.allow_lan_username ||
+        lanPassword !== appSettings.allow_lan_password)
+  );
+
+  const toggleLanPasswordVisible = () => setLanPasswordVisible((visible) => !visible);
+
+  const renderLanAuthFields = () => (
+    <div className="space-y-2.5">
+      <p className="text-[11px] text-muted-foreground leading-relaxed">
+        {t("settings.lanAuthActiveHint")}
+      </p>
+      <LanAuthCredentialFields
+        idPrefix="lan-auth-inline"
+        username={lanUsername}
+        password={lanPassword}
+        passwordVisible={lanPasswordVisible}
+        validationErrorKey={lanAuthErrorKey(lanCredentialValidation)}
+        onUsernameChange={setLanUsername}
+        onPasswordChange={setLanPassword}
+        onTogglePasswordVisible={toggleLanPasswordVisible}
+      />
+      <button
+        type="button"
+        disabled={lanSaving || lanCredentialValidation !== "ok" || !lanCredentialsDirty}
+        onClick={() => void handleSaveLanCredentials()}
+        className="sketch-btn sketch-btn-primary gap-1.5 px-3 py-1.5 min-h-[36px] text-xs disabled:opacity-50"
+      >
+        {lanSaving && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+        <span>{t("settings.lanAuthSave")}</span>
+      </button>
+    </div>
+  );
 
   const commitPortField = (field: "mixed_port" | "clash_api_port") => {
     if (!appSettings) return;
@@ -705,6 +820,34 @@ export const Settings: React.FC = () => {
         <p className="text-xs text-muted-foreground font-mono mt-1">{t("settings.subtitle")}</p>
       </div>
 
+      {/* WP-03: LAN sharing is ON but the stored credentials are missing or invalid */}
+      {lanAuthNeedsAttention && (
+        <div
+          role="alert"
+          className="sketch-banner-danger relative z-20 p-3.5 md:p-4 text-xs flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <div className="min-w-0">
+              <span className="font-semibold block">
+                {t("settings.lanAuthMissingBannerTitle")}
+              </span>
+              <span className="text-[11px] block">
+                {t("settings.lanAuthMissingBannerDesc")}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={lanSaving}
+            onClick={() => handleToggleAllowLan(false)}
+            className="sketch-btn sketch-btn-danger px-3 py-1.5 text-xs shrink-0 disabled:opacity-50"
+          >
+            {t("settings.lanAuthTurnOff")}
+          </button>
+        </div>
+      )}
+
       {/* Mobile Native Grouped List Layout */}
       <div className="md:hidden space-y-4">
         {/* 1. Core & Network */}
@@ -731,7 +874,7 @@ export const Settings: React.FC = () => {
                 <option value="">{t("settings.preferredCoreAuto")}</option>
                 <option value="sing-box">sing-box 1.14</option>
                 <option value="mihomo">Mihomo 1.19 (Clash.Meta)</option>
-                <option value="xray">Xray-core 26.10</option>
+                <option value="xray">Xray-core 26.11</option>
               </select>
             </div>
 
@@ -775,18 +918,26 @@ export const Settings: React.FC = () => {
               />
             </div>
 
-            <label className="px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3 cursor-pointer select-none">
-              <span className="text-xs font-medium text-foreground">{t("settings.allowLan")}</span>
-              <input
-                type="checkbox"
-                checked={allowLan}
-                onChange={(e) => {
-                  setAllowLan(e.target.checked);
-                  handleSaveSettings({ allow_lan: e.target.checked });
-                }}
-                className="w-4 h-4 rounded-[1px] border-border text-primary focus:ring-0"
-              />
-            </label>
+            <div className="px-3.5 py-2.5 min-h-[48px] space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <label
+                  htmlFor="allow-lan-mobile"
+                  className="text-xs font-medium text-foreground cursor-pointer select-none"
+                >
+                  {t("settings.allowLan")}
+                </label>
+                <input
+                  id="allow-lan-mobile"
+                  type="checkbox"
+                  checked={allowLan}
+                  disabled={lanSaving}
+                  onChange={(e) => handleToggleAllowLan(e.target.checked)}
+                  className="w-4 h-4 rounded-[1px] border-border text-primary focus:ring-0"
+                />
+              </div>
+              {/* WP-03: credentials stay editable while LAN sharing is on */}
+              {allowLan && renderLanAuthFields()}
+            </div>
 
             <label className="px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3 cursor-pointer select-none">
               <span className="text-xs font-medium text-foreground">{t("settings.autoPortFallback")}</span>
@@ -1086,7 +1237,7 @@ export const Settings: React.FC = () => {
                     })}
                   </p>
                   <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                    sing-box 1.14 · mihomo 1.19 · Xray 26.10
+                    sing-box 1.14 · mihomo 1.19 · Xray 26.11
                   </p>
                 </div>
               </div>
@@ -1131,6 +1282,19 @@ export const Settings: React.FC = () => {
                 />
               )}
             </div>
+            <div className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
+              <span className="text-[11px] text-muted-foreground leading-relaxed min-w-0">
+                {t("settings.coreSourceOfferDesc")}
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleOpenCoreSourceOffer()}
+                className="sketch-btn gap-1.5 px-2.5 py-1.5 min-h-[36px] text-xs shrink-0"
+              >
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t("settings.coreSourceOfferLink")}</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -1164,7 +1328,7 @@ export const Settings: React.FC = () => {
               <option value="">{t("settings.preferredCoreAuto")}</option>
               <option value="sing-box">sing-box 1.14</option>
               <option value="mihomo">Mihomo 1.19 (Clash.Meta)</option>
-              <option value="xray">Xray-core 26.10</option>
+              <option value="xray">Xray-core 26.11</option>
             </select>
           </div>
 
@@ -1209,18 +1373,26 @@ export const Settings: React.FC = () => {
           </div>
 
           <div className="flex flex-col justify-end space-y-2">
-            <label className="flex items-center gap-2.5 text-xs cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={allowLan}
-                onChange={(e) => {
-                  setAllowLan(e.target.checked);
-                  handleSaveSettings({ allow_lan: e.target.checked });
-                }}
-                className="rounded-[1px] border-border text-primary focus:ring-0"
-              />
-              <span>{t("settings.allowLan")}</span>
-            </label>
+            <div className="space-y-2">
+              <label
+                htmlFor="allow-lan-desktop"
+                className="flex items-center gap-2.5 text-xs cursor-pointer select-none"
+              >
+                <input
+                  id="allow-lan-desktop"
+                  type="checkbox"
+                  checked={allowLan}
+                  disabled={lanSaving}
+                  onChange={(e) => handleToggleAllowLan(e.target.checked)}
+                  className="rounded-[1px] border-border text-primary focus:ring-0"
+                />
+                <span>{t("settings.allowLan")}</span>
+              </label>
+              {/* WP-03: keep LAN auth credentials editable inline while LAN sharing is ON */}
+              {allowLan && (
+                <div className="pl-6 pt-1">{renderLanAuthFields()}</div>
+              )}
+            </div>
 
             <label className="flex items-center gap-2.5 text-xs cursor-pointer select-none">
               <input
@@ -1362,6 +1534,11 @@ export const Settings: React.FC = () => {
                 <p className="text-[11px] text-muted-foreground mt-0.5">
                   {isElevated ? "Full privileges granted" : t("settings.notElevated")}
                 </p>
+                {platformInfo?.os !== "linux" && (
+                  <p className="text-[11px] text-muted-foreground/90 mt-1 max-w-2xl leading-relaxed">
+                    {t("settings.tunFullAppElevationHint")}
+                  </p>
+                )}
               </div>
 
               {!isElevated && (
@@ -1863,13 +2040,27 @@ export const Settings: React.FC = () => {
                 })}
               </p>
               <p className="text-[11px] text-muted-foreground mt-0.5">
-                Powered by sing-box (v1.14), mihomo (v1.19), and Xray-core (v26.10)
+                Powered by sing-box (v1.14), mihomo (v1.19), and Xray-core (v26.11)
               </p>
             </div>
           </div>
           <span className="sketch-badge font-mono text-xs">
             v{version}
           </span>
+        </div>
+
+        <div className="sketch-card-flat p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <span className="text-[11px] text-muted-foreground leading-relaxed min-w-0">
+            {t("settings.coreSourceOfferDesc")}
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleOpenCoreSourceOffer()}
+            className="sketch-btn gap-1.5 px-3 py-1.5 text-xs shrink-0"
+          >
+            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{t("settings.coreSourceOfferLink")}</span>
+          </button>
         </div>
 
         {appUpdateInfo?.has_update && (
@@ -1881,6 +2072,20 @@ export const Settings: React.FC = () => {
         )}
       </div>
       </div>
+
+      {/* WP-03: risk confirmation with mandatory credentials before enabling LAN sharing */}
+      <LanAuthConfirmModal
+        isOpen={lanConfirmOpen}
+        saving={lanSaving}
+        username={lanUsername}
+        password={lanPassword}
+        passwordVisible={lanPasswordVisible}
+        onUsernameChange={setLanUsername}
+        onPasswordChange={setLanPassword}
+        onTogglePasswordVisible={toggleLanPasswordVisible}
+        onConfirm={handleConfirmEnableLan}
+        onCancel={() => setLanConfirmOpen(false)}
+      />
     </div>
   );
 };

@@ -29,20 +29,20 @@
 ### Key Features
 
 - **Multi-Architecture & Multi-Distro 4-Platform Compatibility (Windows · macOS · Linux · Android)**:
-  - **Windows (`x64` & `ARM64`)**: Registry + WinINet (`InternetSetOptionW`) system proxy with baseline recovery, Job Object child tracking (`KILL_ON_JOB_CLOSE`), Wintun TUN, `NotifyAddrChange` listener, UAC elevation, NSIS installer, and portable ZIP.
+  - **Windows (`x64` & `ARM64`)**: Registry + WinINet (`InternetSetOptionW`) system proxy with baseline recovery, Job Object child tracking (`KILL_ON_JOB_CLOSE`), Wintun TUN, `NotifyIpInterfaceChange` listener, UAC full-app elevation (see known limitation below), NSIS installer, and portable ZIP.
   - **macOS (`arm64` & `x64`)**: `networksetup` system proxy, LaunchAgents autostart, `osascript` admin prompts, `utun` support, and Apple Silicon + Intel `.dmg` / `.app.tar.gz` bundles.
   - **Linux Multi-Distro (`x64` & `arm64`)**: Official packages cover **Ubuntu / Debian** (`.deb`), **Fedora / RHEL 10+ / Rocky Linux 10+** (`.rpm` on `x86_64` & `aarch64`), universal self-contained **`.AppImage`** (compatible with **Rocky Linux 9 / RHEL 9**), and portable `.tar.gz`; GNOME/KDE (`gsettings` / `kwriteconfig`) + systemd `environment.d` proxy sync, `pkexec setcap` passwordless `CAP_NET_ADMIN` TUN capability granting, XDG autostart & `.desktop` deep links, `spectacle`/Wayland QR capture, and Wayland/NVIDIA `WEBKIT_DISABLE_DMABUF_RENDERER=1` stability guard.
   - **Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`)**: Native `NovaProxyVpnService` (`specialUse` FGS) + `hev-socks5-tunnel` JNI forwarding, W^X-compliant `nativeLibraryDir` core loading, and responsive mobile top bar + slide-out navigation drawer.
 - **23 Open-Source Proxy & VPN Protocols + Advanced Extensions**:
   - **Mainstream & Classic**: VLESS (XTLS / Reality / Vision / PQ Encryption), VMess, Trojan (incl. `trojan-go://`), Shadowsocks (incl. SS2022 & obfs/v2ray-plugin), ShadowsocksR, SOCKS5, HTTP / HTTPS
   - **Modern QUIC / WireGuard & Anti-Censorship**: Hysteria, Hysteria 2 (port hopping + Xray `udphop`), TUIC v5, WireGuard, **AmneziaWG** (`Jc`/`Jmin`/`Jmax`/`S1`/`S2`/`H1`–`H4` obfuscation), **MASQUE** (HTTP/3 proxy), **TrustTunnel**, **Sudoku**
-  - **Stealth, Mesh & Overlay**: ShadowTLS v3 (sing-box + mihomo), NaiveProxy, Snell v4, Mieru, AnyTLS, SSH Tunnel, **Tailscale / Headscale**, **Tor**
+  - **Stealth, Mesh & Overlay**: ShadowTLS v3 (sing-box + mihomo), NaiveProxy (**degraded**: generators currently emit an HTTP CONNECT + TLS/uTLS fallback on every platform, and the Android trimmed `sing-box` build strips Cronet/Naive), Snell v4–v6, Mieru, AnyTLS, SSH Tunnel, **Tailscale / Headscale** (official desktop `sing-box` only; stripped on Android trimmed `sing-box` build, unsupported on mihomo), **Tor** (requires an external local `tor` executable — official desktop `sing-box` is not built with `with_embedded_tor` and no `tor` binary is bundled; unavailable on Android)
   - **Transport & TLS Capabilities**: All 8 transports (incl. XHTTP on Xray & mihomo, mKCP, gRPC, HTTPUpgrade, WS, QUIC), Multiplex (`h2mux`/`smux`/`yamux` + Brutal), ECH (Encrypted Client Hello), and TLS Fragment (`fragment` / Xray `finalmask`).
 - **Multi-Core Orchestration & Relay**:
   - Automatically routes protocols to their optimal engine (e.g., sing-box for Reality/Tailscale/Tor/TUN, Xray for mKCP/XHTTP/Hysteria2 udphop, mihomo for AmneziaWG/MASQUE/TrustTunnel/Sudoku/SSR/Snell/Mieru).
   - Multi-tier local relay support (e.g. Xray or mihomo upstream SOCKS relay chained into sing-box routing) with automatic port conflict fallback.
 - **Zero-Downtime Hot-Switching & Real Availability Probes**:
-  - Dynamic active node switching via local Clash REST API (`PUT /proxies/{group}`) in **< 5ms** without tearing down active TCP connections.
+  - Dynamic active node switching via local Clash REST API (`PUT /proxies/{group}`) in **< 5ms** without tearing down active TCP connections — **available when `sing-box` or `mihomo` is the primary core**. Standalone `Xray` mode does not expose a Clash REST API, so switching nodes restarts the core and live traffic/connection monitoring is paused with explicit UI notices.
   - Supports both concurrent TCP ping and real end-to-end SOCKS5 URL delay probing (compatible with UDP/QUIC protocols like Hysteria 2, TUIC, and WireGuard).
 - **Persistent Rolling Logs, Telemetry & Optimization Insights**:
   - Full-pipeline persistence (`novaproxy.log` + structured `events.jsonl` with 4 MiB rotation and credential sanitization) capturing Rust `tracing`, core stdout/stderr, and frontend runtime errors.
@@ -55,7 +55,8 @@
   - Parses Base64, Clash YAML (with strategy groups), sing-box JSON (`outbounds` + `endpoints`), **Xray JSON** (`outbounds`), SIP008, and **WireGuard / AmneziaWG** `.conf` INI with fingerprint deduplication.
 - **Runtime Detailed Logging & In-App Self-Updater**:
   - Toggle **Detailed Logging (Diagnostics Mode)** at runtime inside Settings (off by default at normal `info` / `4 MiB × 4` rotation; enabling immediately captures detailed tracing, elevates core/tunnel logging to `debug` without overwriting your saved level, and expands rotation to `10 MiB × 6`), eliminating the need for separate Debug builds.
-  - One-click **in-app update** across Windows, Android, macOS, and Linux with live progress, Fail-Closed `SHA256SUMS.txt` & magic-bytes verification, interactive Windows NSIS upgrade preserving your previous install directory (`/D=<prev_dir>`), and native Android `FileProvider` package installer handoff backed by persistent Release signing.
+  - One-click **in-app update** across Windows, Android, macOS, and Linux with live progress, **Plan A Minisign Fail-Closed verification** (requires both `SHA256SUMS.txt` and `SHA256SUMS.txt.minisig` verified against the embedded Ed25519 public key before parsing any hash; unsigned GitHub API digest fallback is removed) plus magic-bytes validation, interactive Windows NSIS upgrade preserving your previous install directory (`/D=<prev_dir>`), and native Android `FileProvider` package installer handoff backed by persistent Release signing.
+  - **Known TUN elevation model**: Windows and macOS do not yet ship a separate privileged TUN helper service, so TUN mode relaunches the **full app** with administrator/root privileges (use System Proxy for standard-user operation; Linux uses `pkexec setcap` for `CAP_NET_ADMIN`).
   - Seamless one-click elevation handoff (single-instance lock release + `--elevated-relaunch`), bundled/user core fallback detection, and in-app `wintun.dll` / core downloader from the Dashboard.
 
 ### Architecture
@@ -72,7 +73,7 @@ flowchart TD
         DB[("SQLite Storage & Atomic Files")]
         SP["WinINet System Proxy Manager"]
         TUN["Wintun TUN Driver Controller"]
-        NET["Network Change Listener (NotifyAddrChange)"]
+        NET["Network Change Listener (NotifyIpInterfaceChange)"]
         HLT["Health Monitor & Auto-Failover"]
         HOT["Clash API Hot-Switch Client"]
     end
@@ -104,20 +105,20 @@ flowchart TD
 ### 核心特性
 
 - **四端多架构与 Linux 多发行版全兼容**：
-  - **Windows（`x64` & `ARM64`）**：注册表 + WinINet 广播与基线还原、Job Object 进程托管、Wintun TUN、`NotifyAddrChange` 监听与 UAC 提权，提供 NSIS 安装包与便携 ZIP。
+  - **Windows（`x64` & `ARM64`）**：注册表 + WinINet 广播与基线还原、Job Object 进程托管、Wintun TUN、`NotifyIpInterfaceChange` 监听与 UAC 整应用提权（见下方已知限制），提供 NSIS 安装包与便携 ZIP。
   - **macOS（`arm64` & `x64`）**：`networksetup` 系统代理、LaunchAgents 自启、`osascript` 提权、`utun` 支持，同步分发 Apple Silicon 与 Intel `.dmg`。
   - **Linux 多发行版（`x64` & `arm64`）**：官方打包覆盖 **Ubuntu / Debian**（`.deb`）、**Fedora / RHEL 10+ / Rocky Linux 10+**（`x86_64` & `aarch64` `.rpm`）、自包含通用 **`.AppImage`**（免依赖兼容 **Rocky Linux 9 / RHEL 9**）与便携 `.tar.gz`；兼容 GNOME / KDE 系统代理与 `~/.config/environment.d` 环境变量同步，支持 `pkexec setcap` 一键授予 `CAP_NET_ADMIN` 免密码启用 TUN，Wayland/NVIDIA 下自动防护 DMABUF 白屏。
   - **Android（`arm64-v8a` / `armeabi-v7a` / `x86_64`）**：原生 `NovaProxyVpnService`（`specialUse` 前台服务）+ `hev-socks5-tunnel` JNI 隧道转发、W^X 合规 `nativeLibraryDir` 内核加载与移动端紧凑顶栏 + 侧滑抽屉导航。
 - **23 种主流与前沿开源协议全覆盖**：
   - 经典与通用：VMess, VLESS (Reality / Vision / PQ 加密), Trojan (`trojan-go://`), Shadowsocks, ShadowsocksR, SOCKS5, HTTP
   - QUIC / 混淆 WG 与新一代传输：Hysteria, Hysteria 2 (端口跳跃 + Xray `udphop`), TUIC v5, WireGuard, **AmneziaWG**, **MASQUE**, **TrustTunnel**, **Sudoku**
-  - 隐蔽隧道与组网：ShadowTLS v3, NaiveProxy, Snell v4, Mieru, AnyTLS, SSH Tunnel, **Tailscale / Headscale**, **Tor**
+  - 隐蔽隧道与组网：ShadowTLS v3、NaiveProxy（**降级说明**：当前生成器在全平台均输出 HTTP CONNECT + TLS/uTLS 回退而非完整 NaiveProxy 协议，且 Android 裁剪 `sing-box` 已移除 Cronet/Naive）、Snell v4–v6、Mieru、AnyTLS、SSH Tunnel、**Tailscale / Headscale**（仅桌面官方 `sing-box` 支持；Android 裁剪 `sing-box` 已移除，mihomo 不支持）、**Tor**（需本机外部 `tor` 可执行文件，桌面官方 `sing-box` 不含 `with_embedded_tor` 且安装包不内置 `tor`；Android 不可用）
   - 高级传输特性：全 8 种传输层（XHTTP 同时兼容 Xray 与 mihomo）、Multiplex 多路复用（`h2mux`/`smux`/`yamux` + Brutal）、ECH 与 TLS Fragment 分片。
 - **多内核智能选核与中继协同**：
   - 协议能力矩阵自动推荐最优内核（sing-box 负责 Reality / WireGuard / Tailscale / Tor / TUN，Xray 负责 mKCP / XHTTP / Hy2 udphop，mihomo 负责 AmneziaWG / MASQUE / TrustTunnel / Sudoku / SSR / Snell / Mieru）。
   - 支持本地双层级联中继（Xray 或 mihomo 前置桥接接入 sing-box 主分流引擎），端口冲突自动顺延。
 - **零停机热切换与真实可用性测速**：
-  - 节点切换优先经由本地 Clash REST API（`PUT /proxies/{group}`）**< 5ms** 内存换线，不断开已有长连接。
+  - 节点切换优先经由本地 Clash REST API（`PUT /proxies/{group}`）**< 5ms** 内存换线，不断开已有长连接——**依赖 `sing-box` / `mihomo` 主核的 Clash API**。独立 `Xray` 主核未暴露 Clash API，切节点会重启内核，且仪表盘速率与实时连接监控将暂停并展示提示。
   - 同时支持并发 TCP Ping 与真实代理 SOCKS5 URL 端到端 204 测速（完整覆盖 Hysteria 2 / TUIC / WireGuard 等 UDP 协议）。
 - **全链路持久化日志与性能遥测优化台**：
   - 全量收集内核 stdout/stderr、Rust `tracing` 事件与前端运行时异常，脱敏凭据后写入 4 MiB 轮转日志 `novaproxy.log` 与结构化 `events.jsonl`。
@@ -130,7 +131,8 @@ flowchart TD
   - 智能解析 Base64、Clash YAML（含智能策略组）、sing-box JSON（`outbounds` + `endpoints`）、**Xray JSON**、SIP008、**WireGuard / AmneziaWG** `.conf` INI 并按指纹增量同步去重。
 - **设置页运行时详细日志开关与应用内原路径覆盖更新**：
   - 设置页内置「详细日志（诊断模式）」运行时开关（默认关闭，普通 `info` 日志 + `4 MiB × 4` 轮转；开启后立即记录详细追踪日志、自动将代理内核与隧道提升至 `debug` 且不覆盖原级别设定、动态放宽至 `10 MiB × 6` 轮转），无需再维护独立 `NovaProxy-Debug` 构建包。
-  - 覆盖 Windows / Android / macOS / Linux 的软件内一键更新：流式下载实时进度 + `SHA256SUMS.txt` Fail-Closed 校验 + 文件头魔数验签；Windows 优雅停核还原代理后交互式拉起 NSIS 安装向导并默认回填原安装路径（`/D=<原路径>`）；Android 经 `FileProvider` 直接拉起系统应用更新确认页并采用固定正式 Release 密钥签名，支持永久平滑覆盖升级。
+  - 覆盖 Windows / Android / macOS / Linux 的软件内一键更新：流式下载实时进度 + **方案 A Minisign Fail-Closed 校验**（必须同时取得 `SHA256SUMS.txt` 与 `SHA256SUMS.txt.minisig` 并通过内置 Ed25519 公钥验签后才解析哈希，已移除无签名 GitHub API digest 回退）+ 文件头魔数验签；Windows 优雅停核还原代理后交互式拉起 NSIS 安装向导并默认回填原安装路径（`/D=<原路径>`）；Android 经 `FileProvider` 直接拉起系统应用更新确认页并采用固定正式 Release 密钥签名，支持永久平滑覆盖升级。
+  - **已知 TUN 提权限制**：Windows 与 macOS 暂未内置独立最小权限 TUN Helper 服务，开启 TUN 会以管理员/root 权限重启完整主程序；如需普通用户运行请使用系统代理模式（Linux 使用 `pkexec setcap` 持久化授予 `CAP_NET_ADMIN`）。
   - 支持单实例锁无缝交接的一键弹窗提权（自动重开并启用 TUN）、系统代理与 TUN 左右互斥切换、新手启动未开接管提醒，以及主页直接检测并一键下载缺失内核或 `wintun.dll`。
 
 ---
@@ -204,4 +206,4 @@ NovaProxy 源码基于 **MIT License** 开源。集成或调用的三方开源�
 - **Wintun**：[MIT License](https://git.zx2c4.com/wintun/about/)
 - **hev-socks5-tunnel**：[MIT License](https://github.com/heiher/hev-socks5-tunnel/blob/main/LICENSE)
 
-详见 [`docs/THIRD_PARTY_LICENSES.md`](docs/THIRD_PARTY_LICENSES.md)。
+详见 [`docs/THIRD_PARTY_LICENSES.md`](docs/THIRD_PARTY_LICENSES.md) 与内核源码获取要约 [`docs/CORE_SOURCE_OFFER.md`](docs/CORE_SOURCE_OFFER.md)。

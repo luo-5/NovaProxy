@@ -46,7 +46,7 @@ export const Connections: React.FC = () => {
   const { t } = useTranslation();
   const { isConnected, coreStatus } = useAppStore();
   const isPageVisible = usePageVisibility();
-  const isStandaloneXray = isConnected && coreStatus?.active_core === "xray";
+  const isStandaloneXray = isConnected && coreStatus !== null && !coreStatus.supports_clash_api;
   const isMoonlit = useIsMoonlitSketch();
 
   const [connections, setConnections] = useState<ConnectionItem[]>([]);

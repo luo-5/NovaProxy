@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertCircle, AlertTriangle, Loader2, Rss, ShieldAlert } from "./icons/SketchIcons";
 import type { PendingDeepLink } from "../lib/ipc";
+import { canConfirmDeepLink } from "../lib/deepLinkConfirm";
 import { MobileSheet } from "./MobileSheet";
 
 export interface DeepLinkConfirmModalProps {
@@ -28,7 +29,9 @@ export const DeepLinkConfirmModal: React.FC<DeepLinkConfirmModalProps> = ({
   if (!pending) return null;
 
   const isHttp = pending.is_http;
-  const confirmDisabled = submitting || (isHttp && !allowInsecureHttp);
+  // WP-02: plain-HTTP links stay blocked until the insecure-HTTP checkbox is ticked.
+  const confirmDisabled =
+    submitting || !canConfirmDeepLink(pending, allowInsecureHttp);
 
   const handleClose = () => {
     if (submitting) return false;

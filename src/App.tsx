@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { FileUp, AlertTriangle, Loader2 } from "./components/icons/SketchIcons";
@@ -40,6 +40,7 @@ import {
   type PendingDeepLink,
 } from "./lib/ipc";
 import { DeepLinkConfirmModal } from "./components/DeepLinkConfirmModal";
+import { createDeepLinkConfirmController } from "./lib/deepLinkConfirm";
 import { syncTabBackHistory } from "./lib/mobileBackStack";
 
 const SUPPORTED_CONFIG_EXTS = [".yaml", ".yml", ".json", ".conf", ".txt"];
@@ -431,13 +432,31 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  // WP-02: a deep link is persisted only through this guarded controller — never on arrival.
+  const deepLinkConfirmController = useMemo(
+    () =>
+      createDeepLinkConfirmController({
+        confirmSubscription: (item, allowInsecureHttp) =>
+          confirmDeepLinkSubscription(item.url, item.name, allowInsecureHttp),
+        refresh: (subscriptionId) => {
+          refreshSubscription(subscriptionId)
+            .catch((err) => {
+              void logFrontendEvent("warn", "deep-link", `Auto-refresh failed: ${String(err)}`);
+            })
+            .finally(() => {
+              window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
+              window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
+            });
+        },
+      }),
+    []
+  );
+
   const handleConfirmDeepLink = useCallback(
     async (pending: PendingDeepLink, allowInsecureHttp: boolean) => {
-      const sub = await confirmDeepLinkSubscription(
-        pending.url,
-        pending.name,
-        allowInsecureHttp
-      );
+      const result = await deepLinkConfirmController.confirm(pending, allowInsecureHttp);
+      if (result.status !== "confirmed") return;
+      const sub = result.subscription;
       setPendingDeepLinks((prev) => prev.filter((item) => item.url !== pending.url));
       setDeepLinkNotice(
         tRef.current("common.deepLinkImported", {
@@ -446,14 +465,6 @@ export const App: React.FC = () => {
         })
       );
       setCurrentTab("subscriptions");
-      refreshSubscription(sub.id)
-        .catch((err) => {
-          void logFrontendEvent("warn", "deep-link", `Auto-refresh failed: ${String(err)}`);
-        })
-        .finally(() => {
-          window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
-          window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
-        });
       window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
       if (deepLinkNoticeTimerRef.current !== null) {
         window.clearTimeout(deepLinkNoticeTimerRef.current);
@@ -463,12 +474,13 @@ export const App: React.FC = () => {
         deepLinkNoticeTimerRef.current = null;
       }, 5000);
     },
-    [setCurrentTab]
+    [setCurrentTab, deepLinkConfirmController]
   );
 
+  // WP-02: cancelling only drops the pending link; nothing is imported or refreshed.
   const handleCancelDeepLink = useCallback(() => {
-    setPendingDeepLinks((prev) => prev.slice(1));
-  }, []);
+    setPendingDeepLinks((prev) => deepLinkConfirmController.cancel(prev));
+  }, [deepLinkConfirmController]);
 
   useEffect(() => {
     let disposed = false;

@@ -997,6 +997,8 @@ fn compile_mihomo_proxy_yaml(
             append_mihomo_tls_fields(&mut s, node.tls.as_ref(), &node.server, false);
         }
         ProtocolConfig::Naive(naive) => {
+            // Deliberate HTTP CONNECT + TLS fallback (`type: http`), NOT the NaiveProxy protocol.
+            // Kept in sync with generator/singbox.rs and the DEGRADED note in core/capabilities.rs.
             s.push_str("    type: http\n");
             s.push_str(&format!("    server: \"{}\"\n", escape_yaml(&node.server)));
             s.push_str(&format!("    port: {}\n", node.port));

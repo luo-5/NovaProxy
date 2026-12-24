@@ -11,7 +11,7 @@
 |---|---|---|
 | 首发平台 | **Windows 10/11 x64** | 当前开发机为 Windows；架构保留 macOS/Linux 扩展能力 |
 | 桌面框架 | **Tauri 2（Rust 后端）+ React 18 + TypeScript + Vite** | 与 Clash Verge Rev 同路线，体积小、内存低、原生能力强 |
-| UI 组件 | Tailwind CSS + shadcn/ui，状态管理 Zustand，数据请求 TanStack Query | 生态成熟、模型生成代码质量高 |
+| UI 组件 | Tailwind CSS + 自定义素描设计 Token/组件，状态管理 Zustand，类型化 IPC（`src/lib/ipc.ts`） | 零冗余 UI 框架依赖，打包轻量化，类型安全 |
 | 主内核 | **sing-box**（默认） | 协议覆盖最广、单内核即可支持 TUN |
 | 副内核 | **mihomo**（Clash Meta）、**Xray-core** | mihomo 覆盖 SSR/Snell/mieru 及 Clash 订阅原生兼容；Xray 覆盖 XHTTP/mKCP 等独有传输 |
 | 内核运行方式 | 独立子进程（sidecar），通过 Clash API / gRPC / 本地端口通信 | 内核崩溃不拖垮 UI；规避 GPL 静态链接问题 |
@@ -85,7 +85,7 @@ flowchart TD
 
 ```
 NovaProxy/
-├─ docs/                    PLAN.md（本文件）、PROGRESS.md（进度交接）、ARCHITECTURE.md
+├─ docs/                    PLAN.md（本文件）、PROGRESS.md、USER_MANUAL.md、THIRD_PARTY_LICENSES.md、CORE_SOURCE_OFFER.md、RELEASE_CHECKLIST.md
 ├─ src/                     React 前端
 │  ├─ pages/                Dashboard, Proxies, Subscriptions, Rules, Connections, Logs, Settings
 │  ├─ components/  stores/  lib/ipc.ts  i18n/（zh-CN, en-US）
@@ -128,7 +128,7 @@ flowchart LR
 
 **任务**
 1. 安装 Rust（rustup，stable-msvc），确认 VS Build Tools C++ 工作负载与 WebView2 存在；安装 pnpm。
-2. 在工作区根目录创建 Tauri 2 + React + TS + Vite 项目，配置 Tailwind、shadcn/ui、Zustand、TanStack Query、i18next、ESLint/Prettier、`cargo clippy`/`rustfmt`。
+2. 在工作区根目录创建 Tauri 2 + React + TS + Vite 项目，配置 Tailwind CSS、Zustand、i18next、ESLint、`cargo clippy`/`rustfmt`。
 3. 按第 2 节建立完整目录骨架（空模块 + `mod.rs`）。
 4. 编写 `scripts/fetch-cores.ps1`：从 GitHub Release 下载最新 sing-box、mihomo、Xray 的 windows-amd64 版本到 `src-tauri/resources/cores/`，记录版本号到 `cores.lock.json`，校验 SHA256（如有）。
 5. 配置 Tauri `externalBin`/resources 使内核随应用打包。
@@ -266,7 +266,7 @@ flowchart LR
 ---
 
 ### 后续可选阶段（P8+）
-- macOS / Linux 适配（sysproxy 与 TUN 平台实现已按 trait 抽象，补实现即可）
+- **Windows 独立最小权限 TUN Helper 服务（WP-16）**：当前 Windows / macOS 仍采用整应用提权模式（正式记录为已知架构限制），后续可规划独立服务仅提升内核/路由助手进程。
 - Android 版（Tauri 2 mobile 或独立 Kotlin 项目，参考 v2rayNG 的 `VpnService` + libbox）
 
 ---

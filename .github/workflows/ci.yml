@@ -110,6 +110,34 @@ jobs:
         working-directory: src-tauri
         run: cargo test --verbose -- --test-threads=4
 
+  rust-windows-arm64-check:
+    name: Desktop Backend Cross-Arch Check (Windows ARM64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: "pnpm"
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Cross-Arch Cargo Check (aarch64-pc-windows-msvc)
+        working-directory: src-tauri
+        run: cargo check --target aarch64-pc-windows-msvc
+
   android-build:
     name: Android NDK & APK Build
     runs-on: ubuntu-latest
