@@ -15,57 +15,6 @@ export interface SmartImportOutcome {
   pending?: PendingDeepLink;
 }
 
-const SENSITIVE_QUERY_KEYS = new Set([
-  "token",
-  "key",
-  "secret",
-  "auth",
-  "password",
-  "passwd",
-  "pwd",
-  "sig",
-  "signature",
-  "code",
-  "access_token",
-  "refresh_token",
-  "api_key",
-  "apikey",
-]);
-
-function maskSensitiveUrlParams(raw: string): string {
-  try {
-    const parsed = new URL(raw);
-    if (parsed.username) parsed.username = "***";
-    if (parsed.password) parsed.password = "***";
-    const rawQuery = parsed.search.startsWith("?") ? parsed.search.slice(1) : "";
-    const maskedQuery = rawQuery
-      ? rawQuery
-          .split("&")
-          .map((pair) => {
-            if (!pair) return "";
-            const eqIdx = pair.indexOf("=");
-            if (eqIdx === -1) return pair;
-            const rawKey = pair.slice(0, eqIdx);
-            let decodedKey = rawKey;
-            try {
-              decodedKey = decodeURIComponent(rawKey);
-            } catch {
-              // leave raw key as-is
-            }
-            return SENSITIVE_QUERY_KEYS.has(decodedKey.trim().toLowerCase())
-              ? `${rawKey}=***`
-              : pair;
-          })
-          .join("&")
-      : "";
-    parsed.search = "";
-    parsed.hash = "";
-    return maskedQuery ? `${parsed.toString()}?${maskedQuery}` : parsed.toString();
-  } catch {
-    return "<invalid-url>";
-  }
-}
-
 function dispatchPendingDeepLink(pending: PendingDeepLink): void {
   if (typeof window !== "undefined") {
     window.dispatchEvent(
@@ -149,13 +98,12 @@ export async function importSmartPayload(rawText: string): Promise<SmartImportOu
     const existingList = await listSubscriptions().catch(() => []);
     const existing = existingList.find((item) => item.url.trim() === trimmed);
     if (!existing && /^http:\/\//i.test(trimmed)) {
-      const pending: PendingDeepLink = {
-        url: trimmed,
-        display_url: maskSensitiveUrlParams(trimmed),
-        name: deriveSubscriptionName(trimmed),
-        is_http: true,
-        existing_subscription_name: null,
-      };
+      const name = deriveSubscriptionName(trimmed);
+      const syntheticUri = `novaproxy://install-config?url=${encodeURIComponent(trimmed)}&name=${encodeURIComponent(name)}`;
+      const pending = await handleDeepLinkUrl(syntheticUri);
+      if (!pending) {
+        throw new Error("Subscription URL did not produce a valid confirmation ticket");
+      }
       dispatchPendingDeepLink(pending);
       return {
         kind: "pending_deep_link",

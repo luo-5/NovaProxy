@@ -541,14 +541,18 @@ export async function takePendingDeepLinks(): Promise<PendingDeepLink[]> {
 }
 
 export async function confirmDeepLinkSubscription(
-  url: string,
-  name: string | null,
-  allowInsecureHttp: boolean
+  ticketId: string
 ): Promise<Subscription> {
   return await trackedInvoke<Subscription>("confirm_deep_link_subscription", {
-    url,
-    name,
-    allowInsecureHttp,
+    ticketId,
+  });
+}
+
+export async function cancelDeepLinkSubscription(
+  ticketId: string
+): Promise<boolean> {
+  return await trackedInvoke<boolean>("cancel_deep_link_subscription", {
+    ticketId,
   });
 }
 

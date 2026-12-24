@@ -37,6 +37,7 @@ pub struct AppState {
     pub app_data_dir: PathBuf,
     pub app_update_cancel: Arc<AtomicBool>,
     pub app_update_in_progress: Arc<AtomicBool>,
+    pub deep_link_tickets: DeepLinkTicketStore,
 }
 
 /// Offloads blocking SQLite, filesystem, parsing, QR, or OS calls onto Tokio's blocking pool
@@ -177,20 +178,23 @@ mod wave1_tests {
 #[cfg(test)]
 mod wave2_tests {
     use super::subscription::{
-        normalize_subscription_for_save, preview_deep_link_subscription,
-        save_confirmed_deep_link_subscription,
+        confirm_deep_link_ticket, normalize_subscription_for_save, preview_deep_link_subscription,
+        save_confirmed_deep_link_subscription, DeepLinkTicketStore,
     };
     use crate::model::Subscription;
     use crate::storage::Database;
+    use std::time::Duration;
 
     #[test]
     fn test_deep_link_preview_does_not_insert_and_masks_url() {
         let db = Database::open_in_memory().expect("open in-memory db");
+        let tickets = DeepLinkTicketStore::default();
         let uri = "novaproxy://install-config?url=https%3A%2F%2Fexample.com%2Fsub%3Ftoken%3Dsecret123%26flag%3Dclash&name=MySub";
-        let pending = preview_deep_link_subscription(&db, uri)
+        let pending = preview_deep_link_subscription(&db, &tickets, uri)
             .expect("preview should succeed")
             .expect("pending deep link");
 
+        assert!(pending.ticket_id.starts_with("dlt-"));
         assert_eq!(
             pending.url,
             "https://example.com/sub?token=secret123&flag=clash"
@@ -207,6 +211,7 @@ mod wave2_tests {
         // Non-HTTP(S) schemes are ignored
         assert!(preview_deep_link_subscription(
             &db,
+            &tickets,
             "novaproxy://install-config?url=file:///etc/passwd"
         )
         .unwrap()
@@ -215,6 +220,7 @@ mod wave2_tests {
         // HTTP deep link is surfaced for confirmation warning with is_http = true
         let http_pending = preview_deep_link_subscription(
             &db,
+            &tickets,
             "clash://install-config?url=http://example.com/sub?key=k1&name=PlainHttp",
         )
         .expect("http preview")
@@ -227,6 +233,7 @@ mod wave2_tests {
     #[test]
     fn test_confirm_deep_link_and_upsert_https_default_rules() {
         let db = Database::open_in_memory().expect("open in-memory db");
+        let tickets = DeepLinkTicketStore::default();
 
         // HTTP rejected without explicit opt-in
         assert!(save_confirmed_deep_link_subscription(
@@ -272,6 +279,7 @@ mod wave2_tests {
         // Preview of the same URL reports existing_subscription_name
         let dup_preview = preview_deep_link_subscription(
             &db,
+            &tickets,
             "novaproxy://install-config?url=http%3A%2F%2Fexample.com%2Fsub%3Ftoken%3Dt1",
         )
         .unwrap()
@@ -323,5 +331,86 @@ mod wave2_tests {
         manual.allow_insecure_http = true;
         assert!(normalize_subscription_for_save(&mut manual).is_ok());
         assert!(!manual.allow_insecure_http);
+    }
+
+    #[test]
+    fn test_deep_link_ticket_lifecycle_one_time_ttl_and_cancel() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+        let tickets = DeepLinkTicketStore::default();
+
+        // Unknown / missing tickets fail cleanly and leave subscriptions untouched
+        for bad_id in ["", "   ", "dlt-unknown"] {
+            assert!(confirm_deep_link_ticket(&db, &tickets, bad_id).is_err());
+        }
+        assert!(db.list_subscriptions().unwrap().is_empty());
+
+        // Valid HTTPS ticket imports once
+        let https_pending = preview_deep_link_subscription(
+            &db,
+            &tickets,
+            "novaproxy://install-config?url=https%3A%2F%2Fexample.com%2Fonce&name=OnceSub",
+        )
+        .expect("preview")
+        .expect("pending");
+        let saved = confirm_deep_link_ticket(&db, &tickets, &https_pending.ticket_id)
+            .expect("first confirm should succeed");
+        assert_eq!(saved.name, "OnceSub");
+        assert!(!saved.allow_insecure_http);
+        assert_eq!(db.list_subscriptions().unwrap().len(), 1);
+
+        // Reusing the same ticket must fail
+        assert!(confirm_deep_link_ticket(&db, &tickets, &https_pending.ticket_id).is_err());
+        assert_eq!(db.list_subscriptions().unwrap().len(), 1);
+
+        // Expired ticket fails and leaves subscriptions unchanged
+        let expired_id = tickets.issue_with_ttl(
+            "https://example.com/expired".to_string(),
+            Some("Expired".to_string()),
+            false,
+            Duration::ZERO,
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(confirm_deep_link_ticket(&db, &tickets, &expired_id).is_err());
+        assert_eq!(db.list_subscriptions().unwrap().len(), 1);
+
+        // Cancel drops ticket so later confirm fails
+        let cancel_pending = preview_deep_link_subscription(
+            &db,
+            &tickets,
+            "novaproxy://install-config?url=https%3A%2F%2Fexample.com%2Fcancel&name=CancelSub",
+        )
+        .expect("cancel preview")
+        .expect("cancel pending");
+        assert!(tickets.discard(&cancel_pending.ticket_id));
+        assert!(!tickets.discard(&cancel_pending.ticket_id));
+        assert!(confirm_deep_link_ticket(&db, &tickets, &cancel_pending.ticket_id).is_err());
+        assert_eq!(db.list_subscriptions().unwrap().len(), 1);
+
+        // Valid public HTTP ticket preserves allow_http=true from preview
+        let http_pending = preview_deep_link_subscription(
+            &db,
+            &tickets,
+            "clash://install-config?url=http%3A%2F%2Fexample.com%2Fhttp-sub&name=HttpTicketSub",
+        )
+        .expect("http preview")
+        .expect("http pending");
+        let saved_http = confirm_deep_link_ticket(&db, &tickets, &http_pending.ticket_id)
+            .expect("http ticket confirm should succeed");
+        assert!(saved_http.allow_insecure_http);
+        assert_eq!(db.list_subscriptions().unwrap().len(), 2);
+
+        // Private HTTP ticket is still rejected by SSRF checks and consumed atomically
+        let ssrf_pending = preview_deep_link_subscription(
+            &db,
+            &tickets,
+            "clash://install-config?url=http%3A%2F%2F127.0.0.1%2Fsub",
+        )
+        .expect("ssrf preview")
+        .expect("ssrf pending");
+        assert!(confirm_deep_link_ticket(&db, &tickets, &ssrf_pending.ticket_id).is_err());
+        let replay_err = confirm_deep_link_ticket(&db, &tickets, &ssrf_pending.ticket_id)
+            .expect_err("ssrf ticket must be consumed on first attempt");
+        assert!(replay_err.contains("expired, or already used"));
+        assert_eq!(db.list_subscriptions().unwrap().len(), 2);
     }
 }

@@ -19,6 +19,7 @@ const Settings = lazy(() => import("./pages/Settings").then((m) => ({ default: m
 import { useAppStore } from "./stores/appStore";
 import { normalizeUiTheme } from "./lib/themes";
 import {
+  cancelDeepLinkSubscription,
   confirmDeepLinkSubscription,
   coreStatus,
   coreStop,
@@ -422,22 +423,23 @@ export const App: React.FC = () => {
   tRef.current = t;
 
   const enqueuePendingDeepLink = useCallback((item: PendingDeepLink | null | undefined) => {
-    if (!item || !item.url?.trim()) return;
+    if (!item || !item.ticket_id?.trim() || !item.url?.trim()) return;
     const normalized = item.url.trim().toLowerCase();
     setPendingDeepLinks((prev) => {
       if (prev.some((existing) => existing.url.trim().toLowerCase() === normalized)) {
+        void cancelDeepLinkSubscription(item.ticket_id).catch(() => undefined);
         return prev;
       }
       return [...prev, item];
     });
   }, []);
 
-  // WP-02: a deep link is persisted only through this guarded controller — never on arrival.
+  // WP-02 / WP-05: a deep link is persisted only by consuming its one-time server ticket.
   const deepLinkConfirmController = useMemo(
     () =>
       createDeepLinkConfirmController({
-        confirmSubscription: (item, allowInsecureHttp) =>
-          confirmDeepLinkSubscription(item.url, item.name, allowInsecureHttp),
+        confirmSubscription: (ticketId) => confirmDeepLinkSubscription(ticketId),
+        cancelSubscription: (ticketId) => cancelDeepLinkSubscription(ticketId),
         refresh: (subscriptionId) => {
           refreshSubscription(subscriptionId)
             .catch((err) => {
@@ -457,7 +459,7 @@ export const App: React.FC = () => {
       const result = await deepLinkConfirmController.confirm(pending, allowInsecureHttp);
       if (result.status !== "confirmed") return;
       const sub = result.subscription;
-      setPendingDeepLinks((prev) => prev.filter((item) => item.url !== pending.url));
+      setPendingDeepLinks((prev) => prev.filter((item) => item.ticket_id !== pending.ticket_id));
       setDeepLinkNotice(
         tRef.current("common.deepLinkImported", {
           name: sub.name,

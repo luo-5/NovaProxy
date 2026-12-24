@@ -174,7 +174,7 @@ export type WintunStatus = { elevated: boolean, wintun_present: boolean, wintun_
 
 export type UrlSchemeStatus = { novaproxy_registered: boolean, clash_registered_to_us: boolean, };
 
-export type PendingDeepLink = { url: string, display_url: string, name: string | null, is_http: boolean, existing_subscription_name: string | null, };
+export type PendingDeepLink = { ticket_id: string, url: string, display_url: string, name: string | null, is_http: boolean, existing_subscription_name: string | null, };
 
 export type TunSettings = { enabled: boolean, interface_name: string, address: string, auto_route: boolean, strict_route: boolean, stack: string, mtu: number, };
 

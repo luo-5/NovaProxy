@@ -33,10 +33,11 @@ pub struct DeepLinkAction {
     pub name: Option<String>,
 }
 
-/// Pending deep-link subscription awaiting explicit user confirmation before DB write (WP-02).
+/// Pending deep-link subscription awaiting explicit user confirmation before DB write (WP-02, WP-05).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(TS))]
 pub struct PendingDeepLink {
+    pub ticket_id: String,
     pub url: String,
     pub display_url: String,
     pub name: Option<String>,

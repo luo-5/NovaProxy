@@ -6,7 +6,9 @@ use crate::parser::{
 };
 use crate::storage::Database;
 use crate::system::{mask_url_sensitive_params, parse_deep_link, PendingDeepLink};
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, State};
 #[cfg(target_os = "android")]
 use tauri_plugin_android_vpn::AndroidVpnExt;
@@ -98,8 +100,7 @@ pub async fn delete_subscription(state: State<'_, AppState>, id: String) -> Resu
 }
 
 fn subscription_refresh_lock_map(
-) -> &'static parking_lot::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
-    use std::collections::HashMap;
+) -> &'static parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
     use std::sync::OnceLock;
     static LOCKS: OnceLock<parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
         OnceLock::new();
@@ -257,9 +258,108 @@ pub async fn refresh_subscription(
     refresh_subscription_by_id(&state.db, &state.core_manager, &id).await
 }
 
-/// Parses a deep-link URI into a confirmation payload without writing to SQLite or refreshing (WP-02).
+pub const DEEP_LINK_TICKET_TTL: Duration = Duration::from_secs(5 * 60);
+const MAX_DEEP_LINK_TICKETS: usize = 64;
+
+#[derive(Debug, Clone)]
+struct DeepLinkTicket {
+    url: String,
+    name: Option<String>,
+    allow_http: bool,
+    expires_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DeepLinkTicketPayload {
+    pub(crate) url: String,
+    pub(crate) name: Option<String>,
+    pub(crate) allow_http: bool,
+}
+
+/// Short-lived, one-time server-side ticket store binding deep-link previews to confirmations (WP-05).
+#[derive(Clone, Default)]
+pub struct DeepLinkTicketStore {
+    inner: Arc<parking_lot::Mutex<HashMap<String, DeepLinkTicket>>>,
+}
+
+impl DeepLinkTicketStore {
+    pub fn issue(&self, url: String, name: Option<String>, allow_http: bool) -> String {
+        self.issue_with_ttl(url, name, allow_http, DEEP_LINK_TICKET_TTL)
+    }
+
+    pub(crate) fn issue_with_ttl(
+        &self,
+        url: String,
+        name: Option<String>,
+        allow_http: bool,
+        ttl: Duration,
+    ) -> String {
+        let now = Instant::now();
+        let mut map = self.inner.lock();
+        map.retain(|_, ticket| ticket.expires_at > now);
+        while map.len() >= MAX_DEEP_LINK_TICKETS {
+            let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, ticket)| ticket.expires_at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            map.remove(&oldest_key);
+        }
+        let ticket_id = format!("dlt-{}", uuid::Uuid::new_v4());
+        map.insert(
+            ticket_id.clone(),
+            DeepLinkTicket {
+                url,
+                name,
+                allow_http,
+                expires_at: now + ttl,
+            },
+        );
+        ticket_id
+    }
+
+    /// Atomically removes and returns the ticket if it exists and has not expired.
+    /// Prunes expired entries on lookup.
+    pub(crate) fn consume(&self, ticket_id: &str) -> Result<DeepLinkTicketPayload, String> {
+        let trimmed = ticket_id.trim();
+        if trimmed.is_empty() {
+            return Err("Deep-link confirmation ticket is missing".to_string());
+        }
+        let now = Instant::now();
+        let mut map = self.inner.lock();
+        map.retain(|_, ticket| ticket.expires_at > now);
+        let Some(ticket) = map.remove(trimmed) else {
+            return Err(
+                "Deep-link confirmation ticket is invalid, expired, or already used".to_string(),
+            );
+        };
+        Ok(DeepLinkTicketPayload {
+            url: ticket.url,
+            name: ticket.name,
+            allow_http: ticket.allow_http,
+        })
+    }
+
+    /// Drops a pending ticket when the user cancels confirmation or when deduplicating.
+    pub fn discard(&self, ticket_id: &str) -> bool {
+        let trimmed = ticket_id.trim();
+        let now = Instant::now();
+        let mut map = self.inner.lock();
+        map.retain(|_, ticket| ticket.expires_at > now);
+        if trimmed.is_empty() {
+            return false;
+        }
+        map.remove(trimmed).is_some()
+    }
+}
+
+/// Parses a deep-link URI into a confirmation payload and issues a one-time server ticket
+/// without writing to SQLite or refreshing (WP-02, WP-05).
 pub fn preview_deep_link_subscription(
     db: &Database,
+    tickets: &DeepLinkTicketStore,
     uri: &str,
 ) -> Result<Option<PendingDeepLink>, String> {
     let Some(action) = parse_deep_link(uri) else {
@@ -281,13 +381,17 @@ pub fn preview_deep_link_subscription(
             .map(|s| s.name)
     });
 
+    let cleaned_name = action
+        .name
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty());
+    let ticket_id = tickets.issue(normalized_url.to_string(), cleaned_name.clone(), is_http);
+
     Ok(Some(PendingDeepLink {
+        ticket_id,
         url: normalized_url.to_string(),
         display_url: mask_url_sensitive_params(normalized_url),
-        name: action
-            .name
-            .map(|n| n.trim().to_string())
-            .filter(|n| !n.is_empty()),
+        name: cleaned_name,
         is_http,
         existing_subscription_name,
     }))
@@ -344,25 +448,38 @@ pub fn save_confirmed_deep_link_subscription(
     Ok(sub)
 }
 
+/// Atomically consumes a one-time preview ticket before validating and persisting the subscription (WP-05).
+pub(crate) fn confirm_deep_link_ticket(
+    db: &Database,
+    tickets: &DeepLinkTicketStore,
+    ticket_id: &str,
+) -> Result<Subscription, String> {
+    let ticket = tickets.consume(ticket_id)?;
+    save_confirmed_deep_link_subscription(
+        db,
+        &ticket.url,
+        ticket.name.as_deref(),
+        ticket.allow_http,
+    )
+}
+
 #[tauri::command]
 pub async fn confirm_deep_link_subscription(
     state: State<'_, AppState>,
-    url: String,
-    name: Option<String>,
-    allow_insecure_http: bool,
+    ticket_id: String,
 ) -> Result<Subscription, String> {
     let state = state.inner().clone();
     run_blocking(move || {
-        let sub = save_confirmed_deep_link_subscription(
-            &state.db,
-            &url,
-            name.as_deref(),
-            allow_insecure_http,
-        )?;
+        let sub = confirm_deep_link_ticket(&state.db, &state.deep_link_tickets, &ticket_id)?;
         state.core_manager.mark_config_dirty();
         Ok(sub)
     })
     .await
+}
+
+#[tauri::command]
+pub fn cancel_deep_link_subscription(state: State<'_, AppState>, ticket_id: String) -> bool {
+    state.deep_link_tickets.discard(&ticket_id)
 }
 
 #[tauri::command]
@@ -387,11 +504,13 @@ pub fn take_pending_deep_links(
     let mut pending = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for uri in raw_uris {
-        match preview_deep_link_subscription(&state.db, &uri) {
+        match preview_deep_link_subscription(&state.db, &state.deep_link_tickets, &uri) {
             Ok(Some(item)) => {
                 let key = item.url.to_ascii_lowercase();
                 if seen.insert(key) {
                     pending.push(item);
+                } else {
+                    state.deep_link_tickets.discard(&item.ticket_id);
                 }
             }
             Ok(None) => {}
@@ -409,5 +528,6 @@ pub async fn handle_deep_link_url(
     uri: String,
 ) -> Result<Option<PendingDeepLink>, String> {
     let db = state.db.clone();
-    run_blocking(move || preview_deep_link_subscription(&db, &uri)).await
+    let tickets = state.deep_link_tickets.clone();
+    run_blocking(move || preview_deep_link_subscription(&db, &tickets, &uri)).await
 }

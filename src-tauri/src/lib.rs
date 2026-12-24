@@ -208,7 +208,7 @@ fn handle_incoming_deep_link(app: &AppHandle, uri: Option<String>) {
             queue_pending_deep_link(raw_uri);
             return;
         };
-        match preview_deep_link_subscription(&state.db, &raw_uri) {
+        match preview_deep_link_subscription(&state.db, &state.deep_link_tickets, &raw_uri) {
             Ok(Some(pending)) => {
                 let _ = app.emit("app://deep-link", &pending);
             }
@@ -705,6 +705,7 @@ pub fn run() {
                 app_data_dir,
                 app_update_cancel: Arc::new(AtomicBool::new(false)),
                 app_update_in_progress: Arc::new(AtomicBool::new(false)),
+                deep_link_tickets: commands::DeepLinkTicketStore::default(),
             });
 
             app.manage(RuntimeHandles {
@@ -803,6 +804,7 @@ pub fn run() {
             commands::handle_deep_link_url,
             commands::take_pending_deep_links,
             commands::confirm_deep_link_subscription,
+            commands::cancel_deep_link_subscription,
             commands::get_app_settings,
             commands::save_app_settings,
             commands::patch_app_settings,

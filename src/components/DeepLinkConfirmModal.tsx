@@ -24,7 +24,7 @@ export const DeepLinkConfirmModal: React.FC<DeepLinkConfirmModalProps> = ({
   useEffect(() => {
     setAllowInsecureHttp(false);
     setErrorMsg(null);
-  }, [pending?.url]);
+  }, [pending?.ticket_id, pending?.url]);
 
   if (!pending) return null;
 

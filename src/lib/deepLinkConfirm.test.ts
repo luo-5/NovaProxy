@@ -8,6 +8,7 @@ import {
 } from "./deepLinkConfirm";
 
 const httpsLink: PendingDeepLink = {
+  ticket_id: "dlt-https-1",
   url: "https://example.com/sub?token=secret",
   display_url: "https://example.com/sub?token=***",
   name: "HTTPS Sub",
@@ -16,6 +17,7 @@ const httpsLink: PendingDeepLink = {
 };
 
 const httpLink: PendingDeepLink = {
+  ticket_id: "dlt-http-1",
   url: "http://example.com/sub?token=secret",
   display_url: "http://example.com/sub?token=***",
   name: "HTTP Sub",
@@ -23,11 +25,12 @@ const httpLink: PendingDeepLink = {
   existing_subscription_name: null,
 };
 
-describe("deepLinkConfirm (WP-02)", () => {
-  it("blocks empty or null pending links", () => {
+describe("deepLinkConfirm (WP-02 / WP-05)", () => {
+  it("blocks empty, null, or ticketless pending links", () => {
     expect(canConfirmDeepLink(null, false)).toBe(false);
     expect(canConfirmDeepLink(undefined, true)).toBe(false);
     expect(canConfirmDeepLink({ ...httpsLink, url: "   " }, true)).toBe(false);
+    expect(canConfirmDeepLink({ ...httpsLink, ticket_id: "   " }, true)).toBe(false);
   });
 
   it("allows HTTPS confirm without HTTP checkbox and blocks HTTP until acknowledged", () => {
@@ -36,17 +39,20 @@ describe("deepLinkConfirm (WP-02)", () => {
     expect(canConfirmDeepLink(httpLink, true)).toBe(true);
   });
 
-  it("cancel drops only the head item and never persists or refreshes", () => {
+  it("cancel discards the head ticket, drops only the head item, and never persists or refreshes", () => {
     const confirmSubscription = vi.fn();
+    const cancelSubscription = vi.fn();
     const refresh = vi.fn();
     const controller = createDeepLinkConfirmController({
       confirmSubscription,
+      cancelSubscription,
       refresh,
     });
 
     const remaining = controller.cancel([httpsLink, httpLink]);
     expect(remaining).toEqual([httpLink]);
     expect(dropPendingDeepLink([httpsLink])).toEqual([]);
+    expect(cancelSubscription).toHaveBeenCalledWith("dlt-https-1");
     expect(confirmSubscription).not.toHaveBeenCalled();
     expect(refresh).not.toHaveBeenCalled();
   });
@@ -66,12 +72,11 @@ describe("deepLinkConfirm (WP-02)", () => {
     expect(refresh).not.toHaveBeenCalled();
   });
 
-  it("confirms HTTPS and acknowledged HTTP links and refreshes only after persistence", async () => {
+  it("confirms by ticketId only and refreshes only after persistence succeeds", async () => {
     const calls: string[] = [];
-    const confirmSubscription = vi.fn(async (pending: PendingDeepLink, allowHttp: boolean) => {
-      const label = pending.name ?? "unnamed";
-      calls.push(`confirm:${label}:${String(allowHttp)}`);
-      return { id: `id-${label}`, name: label };
+    const confirmSubscription = vi.fn(async (ticketId: string) => {
+      calls.push(`confirm:${ticketId}`);
+      return { id: `id-${ticketId}`, name: `name-${ticketId}` };
     });
     const refresh = vi.fn((id: string) => {
       calls.push(`refresh:${id}`);
@@ -86,17 +91,31 @@ describe("deepLinkConfirm (WP-02)", () => {
 
     expect(httpsResult).toEqual({
       status: "confirmed",
-      subscription: { id: "id-HTTPS Sub", name: "HTTPS Sub" },
+      subscription: { id: "id-dlt-https-1", name: "name-dlt-https-1" },
     });
     expect(httpResult).toEqual({
       status: "confirmed",
-      subscription: { id: "id-HTTP Sub", name: "HTTP Sub" },
+      subscription: { id: "id-dlt-http-1", name: "name-dlt-http-1" },
     });
     expect(calls).toEqual([
-      "confirm:HTTPS Sub:false",
-      "refresh:id-HTTPS Sub",
-      "confirm:HTTP Sub:true",
-      "refresh:id-HTTP Sub",
+      "confirm:dlt-https-1",
+      "refresh:id-dlt-https-1",
+      "confirm:dlt-http-1",
+      "refresh:id-dlt-http-1",
     ]);
+  });
+
+  it("does not refresh when confirm IPC rejects", async () => {
+    const confirmSubscription = vi.fn(async () => {
+      throw new Error("expired ticket");
+    });
+    const refresh = vi.fn();
+    const controller = createDeepLinkConfirmController({
+      confirmSubscription,
+      refresh,
+    });
+
+    await expect(controller.confirm(httpsLink, false)).rejects.toThrow("expired ticket");
+    expect(refresh).not.toHaveBeenCalled();
   });
 });
