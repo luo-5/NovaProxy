@@ -560,6 +560,20 @@ export const Settings: React.FC = () => {
             {t("settings.qsTileDesc")}
           </p>
         </div>
+
+        <div className="sketch-card-flat p-3 md:p-4 space-y-1">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-xs font-semibold text-foreground">
+              {t("settings.widgetAndNotifTitle")}
+            </span>
+            <span className="sketch-badge sketch-badge-blue text-[10px]">
+              AppWidget
+            </span>
+          </div>
+          <p className="text-[11px] text-muted-foreground leading-relaxed">
+            {t("settings.widgetAndNotifDesc")}
+          </p>
+        </div>
       </div>
     );
   };

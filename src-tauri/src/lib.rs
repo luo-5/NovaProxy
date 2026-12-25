@@ -68,8 +68,11 @@ impl CoreEventSink for TauriEventSink {
                         }
                     }
                     #[cfg(target_os = "android")]
-                    if let Err(err) = self.app_handle.android_vpn().stop_vpn() {
-                        tracing::warn!("Failed to stop Android VPN after core crash: {}", err);
+                    {
+                        commands::stop_android_traffic_notifier();
+                        if let Err(err) = self.app_handle.android_vpn().stop_vpn() {
+                            tracing::warn!("Failed to stop Android VPN after core crash: {}", err);
+                        }
                     }
                 }
                 core::CoreLifecycleState::Running => {

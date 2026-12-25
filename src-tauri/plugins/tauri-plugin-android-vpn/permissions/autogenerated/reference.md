@@ -20,6 +20,7 @@ Default permissions for NovaProxy Android VPN bridge
 - `allow-list-installed-apps`
 - `allow-take-pending-tile-action`
 - `allow-update-tile-state`
+- `allow-update-traffic-notification`
 - `allow-register-listener`
 - `allow-remove-listener`
 
@@ -470,6 +471,32 @@ Enables the update_tile_state command without any pre-configured scope.
 <td>
 
 Denies the update_tile_state command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:allow-update-traffic-notification`
+
+</td>
+<td>
+
+Enables the update_traffic_notification command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:deny-update-traffic-notification`
+
+</td>
+<td>
+
+Denies the update_traffic_notification command without any pre-configured scope.
 
 </td>
 </tr>

@@ -46,6 +46,23 @@ struct InstalledAppsResponse {
     apps: Vec<AndroidInstalledApp>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrafficNotificationUpdate {
+    #[serde(default)]
+    pub active_node_name: Option<String>,
+    #[serde(default)]
+    pub up_bps: u64,
+    #[serde(default)]
+    pub down_bps: u64,
+    #[serde(default = "default_true")]
+    pub supports_speed: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -417,6 +434,25 @@ impl<R: Runtime> AndroidVpn<R> {
             Ok(())
         }
     }
+
+    pub fn update_traffic_notification(
+        &self,
+        update: TrafficNotificationUpdate,
+    ) -> Result<(), String> {
+        #[cfg(target_os = "android")]
+        {
+            let _: serde_json::Value = self
+                .handle
+                .run_mobile_plugin("updateTrafficNotification", update)
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = update;
+            Ok(())
+        }
+    }
 }
 
 pub trait AndroidVpnExt<R: Runtime> {
@@ -520,6 +556,14 @@ fn update_tile_state<R: Runtime>(
         .update_tile_state(active_node_name.as_deref())
 }
 
+#[tauri::command]
+fn update_traffic_notification<R: Runtime>(
+    app: AppHandle<R>,
+    update: TrafficNotificationUpdate,
+) -> Result<(), String> {
+    app.android_vpn().update_traffic_notification(update)
+}
+
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("android-vpn")
         .invoke_handler(tauri::generate_handler![
@@ -539,6 +583,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             list_installed_apps,
             take_pending_tile_action,
             update_tile_state,
+            update_traffic_notification,
         ])
         .setup(|app, api| {
             #[cfg(target_os = "android")]

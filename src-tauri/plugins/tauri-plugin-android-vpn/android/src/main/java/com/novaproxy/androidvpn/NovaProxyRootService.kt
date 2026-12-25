@@ -5,10 +5,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import java.util.concurrent.CountDownLatch
@@ -50,12 +52,49 @@ class NovaProxyRootService : Service() {
         private const val CHANNEL_ID = "novaproxy_root_channel"
         private const val NOTIFICATION_ID = 1002
         private const val DUPLICATE_START_DEBOUNCE_MS = 2500L
+        private const val MIN_NOTIFY_INTERVAL_MS = 1000L
 
         val isRunningFlag = AtomicBoolean(false)
         @Volatile
         var activeInstance: NovaProxyRootService? = null
         @Volatile
         var onRootStateLost: ((String) -> Unit)? = null
+        private val lastNotifyAtMs = AtomicLong(0L)
+        @Volatile
+        private var lastNotifyKey: String = ""
+
+        fun updateTrafficNotification(
+            nodeName: String?,
+            upBps: Long,
+            downBps: Long,
+            supportsSpeed: Boolean
+        ) {
+            val inst = activeInstance ?: return
+            if (!isRunningFlag.get()) return
+            val pm = inst.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm != null && !pm.isInteractive) {
+                return
+            }
+            val now = SystemClock.elapsedRealtime()
+            val prev = lastNotifyAtMs.get()
+            if (now - prev in 0L until MIN_NOTIFY_INTERVAL_MS) {
+                return
+            }
+            val title = inst.buildNotificationTitle(nodeName)
+            val text = inst.buildNotificationBody(upBps, downBps, supportsSpeed)
+            val key = "$title|$text"
+            if (key == lastNotifyKey) {
+                return
+            }
+            lastNotifyKey = key
+            lastNotifyAtMs.set(now)
+            try {
+                val nm = inst.getSystemService(NotificationManager::class.java)
+                nm?.notify(NOTIFICATION_ID, inst.buildForegroundNotification(title, text))
+            } catch (ex: Exception) {
+                Log.w(TAG, "Failed to update Root TUN notification: ${ex.message}")
+            }
+        }
 
         private val startSeq = AtomicLong(0L)
         private val controlEpoch = AtomicLong(0L)
@@ -151,11 +190,38 @@ class NovaProxyRootService : Service() {
         // Never restart with a null intent after LMK kills the process,
         // otherwise stale iptables rules could blackhole device connectivity.
         if (intent == null || intent.action != ACTION_START) {
+            if (intent?.action == ACTION_STOP) {
+                val dispatched = AndroidVpnPlugin.dispatchTileToggle(NovaProxyTileService.TILE_ACTION_STOP)
+                if (dispatched) {
+                    val appCtx = applicationContext
+                    Thread({
+                        try {
+                            Thread.sleep(3500L)
+                        } catch (_: InterruptedException) {
+                            return@Thread
+                        }
+                        if (isRunningFlag.get()) {
+                            synchronized(startSyncLock) {
+                                controlEpoch.incrementAndGet()
+                            }
+                            stopRequested = true
+                            isRunningFlag.set(false)
+                            stopRootAsync {
+                                NovaProxyTileService.resetTrafficMeta()
+                                NovaProxyTileService.requestSync(appCtx)
+                                stopSelf(startId)
+                            }
+                        }
+                    }, "novaproxy-root-notif-stop-guard").apply { isDaemon = true }.start()
+                    return START_NOT_STICKY
+                }
+            }
             synchronized(startSyncLock) {
                 controlEpoch.incrementAndGet()
             }
             stopRequested = true
             isRunningFlag.set(false)
+            NovaProxyTileService.resetTrafficMeta()
             stopRootAsync { stopSelf(startId) }
             return START_NOT_STICKY
         }
@@ -193,7 +259,29 @@ class NovaProxyRootService : Service() {
     private fun resolveAppLabel(): String =
         applicationInfo.loadLabel(packageManager).toString().ifBlank { "NovaProxy" }
 
-    private fun promoteForeground(mixedPort: Int) {
+    private fun isZhLocale(): Boolean {
+        val lang = resources.configuration.locales.get(0)?.language ?: ""
+        return lang.startsWith("zh", ignoreCase = true)
+    }
+
+    private fun buildNotificationTitle(nodeName: String?): String {
+        val appLabel = resolveAppLabel()
+        val trimmed = nodeName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: NovaProxyTileService.getSavedActiveNodeName(applicationContext)
+        return if (!trimmed.isNullOrEmpty()) "$appLabel · $trimmed" else appLabel
+    }
+
+    private fun buildNotificationBody(upBps: Long, downBps: Long, supportsSpeed: Boolean): String {
+        return if (supportsSpeed) {
+            "Root · ${NovaProxyTileService.formatRateText(upBps, downBps)}"
+        } else if (isZhLocale()) {
+            "Root · 已连接（独立内核不提供实时速率）"
+        } else {
+            "Root · Connected (live speed unavailable)"
+        }
+    }
+
+    private fun buildForegroundNotification(title: String, body: String): Notification {
         val appLabel = resolveAppLabel()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
@@ -205,12 +293,16 @@ class NovaProxyRootService : Service() {
             nm?.createNotificationChannel(channel)
         }
 
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
         val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
         val contentIntent = launchIntent?.let {
             PendingIntent.getActivity(this, 0, it, pendingFlags)
         }
+        val stopIntent = Intent(this, NovaProxyRootService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPi = PendingIntent.getService(this, 1006, stopIntent, pendingFlags)
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
@@ -219,20 +311,35 @@ class NovaProxyRootService : Service() {
             Notification.Builder(this)
         }
 
-        val iconRes = if (applicationInfo.icon != 0) {
-            applicationInfo.icon
-        } else {
-            android.R.drawable.sym_def_app_icon
-        }
-        builder.setContentTitle(appLabel)
-            .setContentText("Root TUN active via 127.0.0.1:$mixedPort")
-            .setSmallIcon(iconRes)
+        val disconnectLabel = if (isZhLocale()) "断开" else "Disconnect"
+        builder.setContentTitle(title)
+            .setContentText(body)
+            .setSmallIcon(R.drawable.ic_qs_novaproxy)
+            .setOnlyAlertOnce(true)
             .setOngoing(true)
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    disconnectLabel,
+                    stopPi
+                ).build()
+            )
         if (contentIntent != null) {
             builder.setContentIntent(contentIntent)
         }
+        return builder.build()
+    }
 
-        val notification = builder.build()
+    private fun promoteForeground(mixedPort: Int) {
+        val title = buildNotificationTitle(null)
+        val body = if (isZhLocale()) {
+            "Root TUN 正在通过 127.0.0.1:$mixedPort 运行"
+        } else {
+            "Root TUN active via 127.0.0.1:$mixedPort"
+        }
+        lastNotifyKey = "$title|$body"
+        lastNotifyAtMs.set(SystemClock.elapsedRealtime())
+        val notification = buildForegroundNotification(title, body)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,

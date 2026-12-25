@@ -499,6 +499,18 @@
           "markdownDescription": "Denies the update_tile_state command without any pre-configured scope."
         },
         {
+          "description": "Enables the update_traffic_notification command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-update-traffic-notification",
+          "markdownDescription": "Enables the update_traffic_notification command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the update_traffic_notification command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-update-traffic-notification",
+          "markdownDescription": "Denies the update_traffic_notification command without any pre-configured scope."
+        },
+        {
           "description": "Enables the write_clipboard_text command without any pre-configured scope.",
           "type": "string",
           "const": "allow-write-clipboard-text",
@@ -511,10 +523,10 @@
           "markdownDescription": "Denies the write_clipboard_text command without any pre-configured scope."
         },
         {
-          "description": "Default permissions for NovaProxy Android VPN bridge\n#### This default permission set includes:\n\n- `allow-prepare-vpn`\n- `allow-start-vpn`\n- `allow-stop-vpn`\n- `allow-get-vpn-status`\n- `allow-check-root-available`\n- `allow-cleanup-root-rules`\n- `allow-get-native-lib-dir`\n- `allow-can-request-package-installs`\n- `allow-install-apk`\n- `allow-read-clipboard-text`\n- `allow-write-clipboard-text`\n- `allow-scan-qr-code`\n- `allow-pick-and-decode-qr-image`\n- `allow-list-installed-apps`\n- `allow-take-pending-tile-action`\n- `allow-update-tile-state`\n- `allow-register-listener`\n- `allow-remove-listener`",
+          "description": "Default permissions for NovaProxy Android VPN bridge\n#### This default permission set includes:\n\n- `allow-prepare-vpn`\n- `allow-start-vpn`\n- `allow-stop-vpn`\n- `allow-get-vpn-status`\n- `allow-check-root-available`\n- `allow-cleanup-root-rules`\n- `allow-get-native-lib-dir`\n- `allow-can-request-package-installs`\n- `allow-install-apk`\n- `allow-read-clipboard-text`\n- `allow-write-clipboard-text`\n- `allow-scan-qr-code`\n- `allow-pick-and-decode-qr-image`\n- `allow-list-installed-apps`\n- `allow-take-pending-tile-action`\n- `allow-update-tile-state`\n- `allow-update-traffic-notification`\n- `allow-register-listener`\n- `allow-remove-listener`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Default permissions for NovaProxy Android VPN bridge\n#### This default permission set includes:\n\n- `allow-prepare-vpn`\n- `allow-start-vpn`\n- `allow-stop-vpn`\n- `allow-get-vpn-status`\n- `allow-check-root-available`\n- `allow-cleanup-root-rules`\n- `allow-get-native-lib-dir`\n- `allow-can-request-package-installs`\n- `allow-install-apk`\n- `allow-read-clipboard-text`\n- `allow-write-clipboard-text`\n- `allow-scan-qr-code`\n- `allow-pick-and-decode-qr-image`\n- `allow-list-installed-apps`\n- `allow-take-pending-tile-action`\n- `allow-update-tile-state`\n- `allow-register-listener`\n- `allow-remove-listener`"
+          "markdownDescription": "Default permissions for NovaProxy Android VPN bridge\n#### This default permission set includes:\n\n- `allow-prepare-vpn`\n- `allow-start-vpn`\n- `allow-stop-vpn`\n- `allow-get-vpn-status`\n- `allow-check-root-available`\n- `allow-cleanup-root-rules`\n- `allow-get-native-lib-dir`\n- `allow-can-request-package-installs`\n- `allow-install-apk`\n- `allow-read-clipboard-text`\n- `allow-write-clipboard-text`\n- `allow-scan-qr-code`\n- `allow-pick-and-decode-qr-image`\n- `allow-list-installed-apps`\n- `allow-take-pending-tile-action`\n- `allow-update-tile-state`\n- `allow-update-traffic-notification`\n- `allow-register-listener`\n- `allow-remove-listener`"
         }
       ]
     }

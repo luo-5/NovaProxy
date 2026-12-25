@@ -15,6 +15,7 @@ const COMMANDS: &[&str] = &[
     "list_installed_apps",
     "take_pending_tile_action",
     "update_tile_state",
+    "update_traffic_notification",
     "register_listener",
     "remove_listener",
 ];

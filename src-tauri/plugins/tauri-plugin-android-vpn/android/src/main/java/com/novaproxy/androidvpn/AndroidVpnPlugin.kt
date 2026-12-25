@@ -69,6 +69,14 @@ class UpdateTileArgs {
 }
 
 @InvokeArg
+class UpdateTrafficNotificationArgs {
+    var activeNodeName: String? = null
+    var upBps: Long = 0L
+    var downBps: Long = 0L
+    var supportsSpeed: Boolean = true
+}
+
+@InvokeArg
 class CheckRootArgs {
     var forceRefresh: Boolean = false
 }
@@ -947,6 +955,37 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(JSObject().put("updated", true))
         } catch (ex: Exception) {
             invoke.reject("Failed to update Quick Settings tile: ${ex.message}")
+        }
+    }
+
+    @Command
+    fun updateTrafficNotification(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(UpdateTrafficNotificationArgs::class.java)
+            if (args.activeNodeName != null) {
+                NovaProxyTileService.saveTileMeta(activity, args.activeNodeName, null)
+            }
+            NovaProxyTileService.saveTrafficMeta(args.upBps, args.downBps, args.supportsSpeed)
+            if (NovaProxyVpnService.isRunningFlag.get()) {
+                NovaProxyVpnService.updateTrafficNotification(
+                    args.activeNodeName,
+                    args.upBps,
+                    args.downBps,
+                    args.supportsSpeed
+                )
+            }
+            if (NovaProxyRootService.isRunningFlag.get()) {
+                NovaProxyRootService.updateTrafficNotification(
+                    args.activeNodeName,
+                    args.upBps,
+                    args.downBps,
+                    args.supportsSpeed
+                )
+            }
+            NovaProxyWidgetProvider.requestUpdate(activity, force = false)
+            invoke.resolve(JSObject().put("updated", true))
+        } catch (ex: Exception) {
+            invoke.reject("Failed to update traffic notification: ${ex.message}")
         }
     }
 

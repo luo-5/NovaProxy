@@ -726,6 +726,8 @@
     "perAppSavedToast": "Per-app proxy settings saved",
     "perAppRestartPrompt": "Per-app settings saved. Restart core/VPN to apply.",
     "qsTileTitle": "Quick Settings Tile",
-    "qsTileDesc": "Pull down Quick Settings, tap Edit, and add the 'NovaProxy' tile to toggle the proxy in one tap with the active node subtitle."
+    "qsTileDesc": "Pull down Quick Settings, tap Edit, and add the 'NovaProxy' tile to toggle the proxy in one tap with the active node subtitle.",
+    "widgetAndNotifTitle": "Home Widget & Live Speed Notification",
+    "widgetAndNotifDesc": "Add the NovaProxy 2×1/3×1 home-screen widget for one-tap toggle. The foreground notification shows live upload/download speed, active node, and a Disconnect action (paused when screen is off; Xray shows status only)."
   }
 }

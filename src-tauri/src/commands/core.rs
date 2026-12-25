@@ -9,6 +9,102 @@ use std::time::Duration;
 use tauri::{AppHandle, State};
 use tauri_plugin_android_vpn::{AndroidVpnExt, AndroidVpnStatus};
 
+#[cfg(target_os = "android")]
+static ANDROID_TRAFFIC_NOTIFY_GEN: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(target_os = "android")]
+pub(crate) fn stop_android_traffic_notifier() {
+    ANDROID_TRAFFIC_NOTIFY_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(not(target_os = "android"))]
+#[allow(dead_code)]
+pub(crate) fn stop_android_traffic_notifier() {}
+
+#[cfg(target_os = "android")]
+pub(crate) fn start_android_traffic_notifier(
+    app: &AppHandle,
+    state: &AppState,
+    status: &CoreStatusInfo,
+) {
+    let gen = ANDROID_TRAFFIC_NOTIFY_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let app_handle = app.clone();
+    let core_manager = state.core_manager.clone();
+    let db = state.db.clone();
+    let supports_speed = status.supports_clash_api;
+    let clash_port = status.actual_clash_api_port;
+    let clash_secret = core_manager.active_clash_api_secret();
+    let initial_node_name = db.list_nodes().ok().and_then(|nodes| {
+        let settings = db.get_app_settings().ok()?;
+        find_target_node(&nodes, &settings, status.runtime_active_node_id.as_deref())
+            .map(|n| n.name.clone())
+    });
+
+    tauri::async_runtime::spawn(async move {
+        if !supports_speed {
+            let _ = app_handle.android_vpn().update_traffic_notification(
+                tauri_plugin_android_vpn::TrafficNotificationUpdate {
+                    active_node_name: initial_node_name,
+                    up_bps: 0,
+                    down_bps: 0,
+                    supports_speed: false,
+                },
+            );
+            return;
+        }
+        let Some(port) = clash_port else {
+            return;
+        };
+        let mut last_node = initial_node_name;
+        loop {
+            if ANDROID_TRAFFIC_NOTIFY_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen {
+                break;
+            }
+            let cur = core_manager.status();
+            if !matches!(cur.lifecycle, CoreLifecycleState::Running) {
+                break;
+            }
+            if let Ok(nodes) = db.list_nodes() {
+                if let Ok(settings) = db.get_app_settings() {
+                    let resolved =
+                        find_target_node(&nodes, &settings, cur.runtime_active_node_id.as_deref())
+                            .map(|n| n.name.clone());
+                    if resolved.is_some() {
+                        last_node = resolved;
+                    }
+                }
+            }
+            let snap = fetch_clash_traffic(port, clash_secret.as_deref()).await;
+            if ANDROID_TRAFFIC_NOTIFY_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen {
+                break;
+            }
+            let _ = app_handle.android_vpn().update_traffic_notification(
+                tauri_plugin_android_vpn::TrafficNotificationUpdate {
+                    active_node_name: last_node.clone(),
+                    up_bps: snap.up,
+                    down_bps: snap.down,
+                    supports_speed: true,
+                },
+            );
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
+}
+
+#[cfg(target_os = "android")]
+fn sync_android_tile_node_name(app: &AppHandle, state: &AppState, node_id: &str) {
+    let node_name = state
+        .db
+        .list_nodes()
+        .ok()
+        .and_then(|nodes| nodes.into_iter().find(|n| n.id == node_id).map(|n| n.name));
+    let _ = app.android_vpn().update_tile_state(node_name.as_deref());
+}
+
+#[cfg(not(target_os = "android"))]
+fn sync_android_tile_node_name(_app: &AppHandle, _state: &AppState, _node_id: &str) {}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::update::{build_core_updater, resolve_updater_proxy_url};
 use super::{run_blocking, AppState};
@@ -358,6 +454,7 @@ pub(crate) fn sync_android_vpn_after_start(
             per_app_packages: settings.android_per_app_packages.clone(),
             active_node_name,
         })?;
+        start_android_traffic_notifier(app, state, status);
     }
     #[cfg(not(target_os = "android"))]
     let _ = (app, state, status);
@@ -366,8 +463,11 @@ pub(crate) fn sync_android_vpn_after_start(
 
 pub(super) fn stop_android_vpn_if_active(app: &AppHandle) {
     #[cfg(target_os = "android")]
-    if let Err(err) = app.android_vpn().stop_vpn() {
-        tracing::warn!("Failed to stop Android VpnService: {}", err);
+    {
+        stop_android_traffic_notifier();
+        if let Err(err) = app.android_vpn().stop_vpn() {
+            tracing::warn!("Failed to stop Android VpnService: {}", err);
+        }
     }
     #[cfg(not(target_os = "android"))]
     let _ = app;
@@ -823,6 +923,7 @@ pub async fn select_active_node(
                     state
                         .core_manager
                         .record_hot_switch(active_core, &id, planned);
+                    sync_android_tile_node_name(&app, &state, &id);
                     tracing::info!(
                         "Successfully hot-switched active proxy node to {} ({:?}/{:?})",
                         node.name,
@@ -862,11 +963,12 @@ pub async fn select_active_node(
     }
 
     let mut latest = state.db.get_app_settings().map_err(|e| e.to_string())?;
-    latest.active_node_id = Some(id);
+    latest.active_node_id = Some(id.clone());
     state
         .db
         .save_app_settings(&latest)
         .map_err(|e| e.to_string())?;
+    sync_android_tile_node_name(&app, &state, &id);
     Ok(())
 }
 

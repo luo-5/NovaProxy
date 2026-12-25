@@ -4,11 +4,13 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import hev.htproxy.TProxyService
@@ -17,6 +19,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class NovaProxyVpnService : VpnService() {
 
@@ -48,12 +51,49 @@ class NovaProxyVpnService : VpnService() {
         private const val TAG = "NovaProxyVpnService"
         private const val CHANNEL_ID = "novaproxy_vpn_channel"
         private const val NOTIFICATION_ID = 1001
+        private const val MIN_NOTIFY_INTERVAL_MS = 1000L
 
         val isRunningFlag = AtomicBoolean(false)
         @Volatile
         var activeInstance: NovaProxyVpnService? = null
         @Volatile
         var onVpnStateLost: ((String) -> Unit)? = null
+        private val lastNotifyAtMs = AtomicLong(0L)
+        @Volatile
+        private var lastNotifyKey: String = ""
+
+        fun updateTrafficNotification(
+            nodeName: String?,
+            upBps: Long,
+            downBps: Long,
+            supportsSpeed: Boolean
+        ) {
+            val inst = activeInstance ?: return
+            if (!isRunningFlag.get()) return
+            val pm = inst.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm != null && !pm.isInteractive) {
+                return
+            }
+            val now = SystemClock.elapsedRealtime()
+            val prev = lastNotifyAtMs.get()
+            if (now - prev in 0L until MIN_NOTIFY_INTERVAL_MS) {
+                return
+            }
+            val title = inst.buildNotificationTitle(nodeName)
+            val text = inst.buildNotificationBody(upBps, downBps, supportsSpeed)
+            val key = "$title|$text"
+            if (key == lastNotifyKey) {
+                return
+            }
+            lastNotifyKey = key
+            lastNotifyAtMs.set(now)
+            try {
+                val nm = inst.getSystemService(NotificationManager::class.java)
+                nm?.notify(NOTIFICATION_ID, inst.buildForegroundNotification(title, text))
+            } catch (ex: Exception) {
+                Log.w(TAG, "Failed to update VPN notification: ${ex.message}")
+            }
+        }
         private val startSeq = java.util.concurrent.atomic.AtomicLong(0L)
         private val controlEpoch = java.util.concurrent.atomic.AtomicLong(0L)
         private val startSyncLock = Any()
@@ -153,9 +193,35 @@ class NovaProxyVpnService : VpnService() {
         // Never restart with a null intent after LMK kills the app + libsingbox.so,
         // otherwise a zombie TUN interface blackholes device-wide traffic.
         if (intent == null || intent.action != ACTION_START) {
+            val isUserStopAction = intent?.action == ACTION_STOP
+            if (isUserStopAction) {
+                val dispatched = AndroidVpnPlugin.dispatchTileToggle(NovaProxyTileService.TILE_ACTION_STOP)
+                if (dispatched) {
+                    val appCtx = applicationContext
+                    Thread({
+                        try {
+                            Thread.sleep(3500L)
+                        } catch (_: InterruptedException) {
+                            return@Thread
+                        }
+                        if (isRunningFlag.get()) {
+                            controlEpoch.incrementAndGet()
+                            stopRequested = true
+                            isRunningFlag.set(false)
+                            stopTunnelAsync {
+                                NovaProxyTileService.resetTrafficMeta()
+                                NovaProxyTileService.requestSync(appCtx)
+                                stopSelf()
+                            }
+                        }
+                    }, "novaproxy-notif-stop-guard").apply { isDaemon = true }.start()
+                    return START_NOT_STICKY
+                }
+            }
             controlEpoch.incrementAndGet()
             stopRequested = true
             isRunningFlag.set(false)
+            NovaProxyTileService.resetTrafficMeta()
             stopTunnelAsync { stopSelf() }
             return START_NOT_STICKY
         }
@@ -243,7 +309,29 @@ class NovaProxyVpnService : VpnService() {
         }
     }
 
-    private fun promoteForeground(mixedPort: Int) {
+    private fun isZhLocale(): Boolean {
+        val lang = resources.configuration.locales.get(0)?.language ?: ""
+        return lang.startsWith("zh", ignoreCase = true)
+    }
+
+    private fun buildNotificationTitle(nodeName: String?): String {
+        val appLabel = resolveAppLabel()
+        val trimmed = nodeName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: NovaProxyTileService.getSavedActiveNodeName(applicationContext)
+        return if (!trimmed.isNullOrEmpty()) "$appLabel · $trimmed" else appLabel
+    }
+
+    private fun buildNotificationBody(upBps: Long, downBps: Long, supportsSpeed: Boolean): String {
+        return if (supportsSpeed) {
+            NovaProxyTileService.formatRateText(upBps, downBps)
+        } else if (isZhLocale()) {
+            "已连接 · 独立内核不提供实时速率"
+        } else {
+            "Connected · Live speed unavailable"
+        }
+    }
+
+    private fun buildForegroundNotification(title: String, body: String): Notification {
         val appLabel = resolveAppLabel()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
@@ -255,12 +343,16 @@ class NovaProxyVpnService : VpnService() {
             nm?.createNotificationChannel(channel)
         }
 
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
         val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
         val contentIntent = launchIntent?.let {
             PendingIntent.getActivity(this, 0, it, pendingFlags)
         }
+        val stopIntent = Intent(this, NovaProxyVpnService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPi = PendingIntent.getService(this, 1005, stopIntent, pendingFlags)
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
@@ -269,20 +361,35 @@ class NovaProxyVpnService : VpnService() {
             Notification.Builder(this)
         }
 
-        val iconRes = if (applicationInfo.icon != 0) {
-            applicationInfo.icon
-        } else {
-            android.R.drawable.sym_def_app_icon
-        }
-        builder.setContentTitle(appLabel)
-            .setContentText("VPN active via 127.0.0.1:$mixedPort")
-            .setSmallIcon(iconRes)
+        val disconnectLabel = if (isZhLocale()) "断开" else "Disconnect"
+        builder.setContentTitle(title)
+            .setContentText(body)
+            .setSmallIcon(R.drawable.ic_qs_novaproxy)
+            .setOnlyAlertOnce(true)
             .setOngoing(true)
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    disconnectLabel,
+                    stopPi
+                ).build()
+            )
         if (contentIntent != null) {
             builder.setContentIntent(contentIntent)
         }
+        return builder.build()
+    }
 
-        val notification = builder.build()
+    private fun promoteForeground(mixedPort: Int) {
+        val title = buildNotificationTitle(null)
+        val body = if (isZhLocale()) {
+            "VPN 正在通过 127.0.0.1:$mixedPort 运行"
+        } else {
+            "VPN active via 127.0.0.1:$mixedPort"
+        }
+        lastNotifyKey = "$title|$body"
+        lastNotifyAtMs.set(SystemClock.elapsedRealtime())
+        val notification = buildForegroundNotification(title, body)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,

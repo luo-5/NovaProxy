@@ -27,6 +27,12 @@ class NovaProxyTileService : TileService() {
 
         private val pendingLock = Any()
         private var pendingAction: String? = null
+        @Volatile
+        private var cachedUpBps: Long = 0L
+        @Volatile
+        private var cachedDownBps: Long = 0L
+        @Volatile
+        private var cachedSupportsSpeed: Boolean = true
 
         fun saveTileMeta(context: Context, activeNodeName: String?, rootMode: Boolean?) {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -40,6 +46,53 @@ class NovaProxyTileService : TileService() {
             editor.apply()
         }
 
+        internal fun getSavedActiveNodeName(context: Context): String? {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getString(KEY_ACTIVE_NODE_NAME, null)?.takeIf { it.isNotBlank() }
+        }
+
+        internal fun getLastRootMode(context: Context): Boolean {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getBoolean(KEY_LAST_ROOT_MODE, false)
+        }
+
+        internal fun saveTrafficMeta(upBps: Long, downBps: Long, supportsSpeed: Boolean) {
+            cachedUpBps = upBps.coerceAtLeast(0L)
+            cachedDownBps = downBps.coerceAtLeast(0L)
+            cachedSupportsSpeed = supportsSpeed
+        }
+
+        internal fun resetTrafficMeta() {
+            cachedUpBps = 0L
+            cachedDownBps = 0L
+            cachedSupportsSpeed = true
+        }
+
+        internal fun getCachedTraffic(): Triple<Long, Long, Boolean> =
+            Triple(cachedUpBps, cachedDownBps, cachedSupportsSpeed)
+
+        internal fun formatRateText(upBps: Long, downBps: Long): String {
+            return "↑ ${formatSingleRate(upBps)}  ↓ ${formatSingleRate(downBps)}"
+        }
+
+        private fun formatSingleRate(bps: Long): String {
+            val safe = bps.coerceAtLeast(0L).toDouble()
+            return when {
+                safe < 1024.0 -> "${safe.toLong()} B/s"
+                safe < 1024.0 * 1024.0 -> String.format(java.util.Locale.US, "%.0f KB/s", safe / 1024.0)
+                safe < 1024.0 * 1024.0 * 1024.0 -> String.format(
+                    java.util.Locale.US,
+                    "%.1f MB/s",
+                    safe / (1024.0 * 1024.0)
+                )
+                else -> String.format(
+                    java.util.Locale.US,
+                    "%.2f GB/s",
+                    safe / (1024.0 * 1024.0 * 1024.0)
+                )
+            }
+        }
+
         fun consumePendingTileAction(): String? {
             synchronized(pendingLock) {
                 val action = pendingAction
@@ -48,26 +101,37 @@ class NovaProxyTileService : TileService() {
             }
         }
 
-        private fun setPendingTileAction(action: String) {
+        internal fun setPendingTileAction(action: String) {
             synchronized(pendingLock) {
                 pendingAction = action
             }
         }
 
         fun requestSync(context: Context) {
+            val appCtx = context.applicationContext
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 try {
                     requestListeningState(
-                        context.applicationContext,
-                        ComponentName(context.applicationContext, NovaProxyTileService::class.java)
+                        appCtx,
+                        ComponentName(appCtx, NovaProxyTileService::class.java)
                     )
                 } catch (ex: Exception) {
                     Log.w(TAG, "requestListeningState failed: ${ex.message}")
                 }
             }
+            NovaProxyWidgetProvider.requestUpdate(appCtx, force = true)
         }
 
-        private fun isProxyRunning(): Boolean {
+        internal fun stopAllActiveTunnelsDirect(appCtx: Context) {
+            NovaProxyVpnService.stopActiveInstanceAndAwait(3000L)
+            if (NovaProxyRootService.isRunningFlag.get() || RootProxyManager.hasStateFiles(appCtx)) {
+                NovaProxyRootService.stopActiveInstanceAndAwait(5000L)
+                RootProxyManager.teardown(appCtx)
+            }
+            resetTrafficMeta()
+        }
+
+        internal fun isProxyRunning(): Boolean {
             return NovaProxyVpnService.isRunningFlag.get() ||
                 NovaProxyRootService.isRunningFlag.get()
         }

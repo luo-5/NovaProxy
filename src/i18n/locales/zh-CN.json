@@ -726,6 +726,8 @@
     "perAppSavedToast": "分应用代理配置已保存",
     "perAppRestartPrompt": "分应用配置已保存，重启内核/VPN 后生效",
     "qsTileTitle": "下拉快捷磁贴",
-    "qsTileDesc": "下拉系统控制中心 → 编辑瓷贴 → 添加「NovaProxy」，即可一键开关代理并在副标题查看当前节点（支持后台静默切换）。"
+    "qsTileDesc": "下拉系统控制中心 → 编辑瓷贴 → 添加「NovaProxy」，即可一键开关代理并在副标题查看当前节点（支持后台静默切换）。",
+    "widgetAndNotifTitle": "桌面小组件与通知栏实时网速",
+    "widgetAndNotifDesc": "可在系统桌面长按添加「NovaProxy」2×1/3×1 小组件一键启停；连接后前台通知栏实时显示当前节点、上下行速率与快捷「断开」按钮（息屏自动省电降频，独立 Xray 主核仅显示状态）。"
   }
 }

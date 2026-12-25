@@ -19,6 +19,7 @@ permissions = [
     "allow-list-installed-apps",
     "allow-take-pending-tile-action",
     "allow-update-tile-state",
+    "allow-update-traffic-notification",
     "allow-register-listener",
     "allow-remove-listener",
 ]
