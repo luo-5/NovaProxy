@@ -12,7 +12,12 @@ import {
   FileUp,
   Image as ImageIcon,
   Pencil,
+  Copy,
+  Search,
+  X,
 } from "../components/icons/SketchIcons";
+import { toast } from "../lib/toastStore";
+import { writeClipboardText } from "../lib/clipboard";
 import {
   getAppSettings,
   listNodes,
@@ -71,9 +76,8 @@ export const Subscriptions: React.FC = () => {
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
   const [editingSub, setEditingSub] = useState<Subscription | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState<string>("");
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const fetchSubs = async () => {
@@ -96,22 +100,28 @@ export const Subscriptions: React.FC = () => {
     window.addEventListener("novaproxy:subscriptions-updated", onUpdated);
     return () => {
       window.removeEventListener("novaproxy:subscriptions-updated", onUpdated);
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
     };
   }, []);
 
-  const showToast = (msg: string) => {
-    setToastMsg(msg);
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToastMsg(null);
-      toastTimerRef.current = null;
-    }, 3000);
+  const showToast = (msg: string, tone: "info" | "success" | "warn" | "error" = "info") => {
+    toast.show({ message: msg, tone });
   };
+
+  const handleCopySubUrl = (url: string) => {
+    void writeClipboardText(url)
+      .then(() => showToast(t("subscriptions.urlCopied"), "success"))
+      .catch(() => showToast(t("common.clipboardUnavailable"), "warn"));
+  };
+
+  const filteredSubscriptions = searchQuery.trim()
+    ? subscriptions.filter((sub) => {
+        const q = searchQuery.trim().toLowerCase();
+        return (
+          sub.name.toLowerCase().includes(q) ||
+          sub.url.toLowerCase().includes(q)
+        );
+      })
+    : subscriptions;
 
   const syncActiveNodeFromDb = async () => {
     try {
@@ -438,17 +448,6 @@ export const Subscriptions: React.FC = () => {
         className="hidden"
       />
 
-      {/* Toast Notification */}
-      {toastMsg && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-16 md:bottom-6 left-4 right-4 sm:left-auto md:right-6 z-50 max-w-md sketch-card-flat px-4 py-2.5 text-xs font-medium break-words"
-        >
-          {toastMsg}
-        </div>
-      )}
-
       {loadError && (
         <div
           role="alert"
@@ -641,26 +640,96 @@ export const Subscriptions: React.FC = () => {
 
       <SkinDivider variant="bow" className="h-5 md:-my-1" />
 
+      {subscriptions.length > 3 && (
+        <div className="relative">
+          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" aria-hidden="true" />
+          <input
+            type="text"
+            data-page-search="true"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                if (searchQuery) {
+                  e.preventDefault();
+                  setSearchQuery("");
+                } else {
+                  e.currentTarget.blur();
+                }
+              }
+            }}
+            placeholder={t("subscriptions.searchPlaceholder")}
+            className="sketch-input w-full pl-9 pr-8 py-2 text-xs"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              aria-label={t("common.clearSearch")}
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground transition-colors"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Subscription Cards */}
       {loading ? (
-        <div className="p-12 text-center text-xs text-muted-foreground">
-          {t("common.loading")}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4" aria-busy="true">
+          <div className="sketch-skeleton h-36" />
+          <div className="sketch-skeleton h-36" />
         </div>
       ) : subscriptions.length === 0 ? (
-        <div className="sketch-card sketch-hatch-soft p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
+        <div className="sketch-card sketch-hatch-soft p-12 text-center text-muted-foreground flex flex-col items-center justify-center gap-3">
           {isMoonlit ? (
-            <SkinEmptyIllustration src={MOONLIT_ASSETS.heroes.empty} className="mb-4 max-w-[260px]" />
+            <SkinEmptyIllustration src={MOONLIT_ASSETS.heroes.empty} className="mb-1 max-w-[260px]" />
           ) : (
-            <Rss className="w-12 h-12 stroke-[1.5] mb-3 text-muted-foreground" />
+            <Rss className="w-12 h-12 stroke-[1.5] text-muted-foreground" />
           )}
-          <p className="text-sm font-medium">{t("subscriptions.noSubs")}</p>
-          <p className="text-xs text-muted-foreground mt-1 max-w-sm">
-            {t("subscriptions.noSubsHint")}
-          </p>
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-foreground">{t("subscriptions.noSubs")}</p>
+            <p className="text-xs text-muted-foreground max-w-sm">
+              {t("subscriptions.noSubsHint")}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setIsAddOpen(true)}
+              className="sketch-btn sketch-btn-primary text-xs"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t("subscriptions.addSub")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleImportClipboard}
+              className="sketch-btn text-xs"
+            >
+              <Clipboard className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t("subscriptions.importClipboard")}</span>
+            </button>
+          </div>
+        </div>
+      ) : filteredSubscriptions.length === 0 ? (
+        <div className="sketch-card sketch-hatch-soft p-10 text-center text-muted-foreground flex flex-col items-center justify-center gap-3">
+          <Search className="w-9 h-9 text-muted-foreground" aria-hidden="true" />
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-foreground">{t("subscriptions.noMatchingSubs")}</p>
+            <p className="text-xs text-muted-foreground">{t("subscriptions.noMatchingSubsHint")}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSearchQuery("")}
+            className="sketch-btn sketch-btn-primary text-xs"
+          >
+            {t("common.clearSearch")}
+          </button>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4">
-          {subscriptions.map((sub, index) => {
+          {filteredSubscriptions.map((sub, index) => {
             const isUpdating = updatingIds.has(sub.id);
             const upload = sub.upload ?? 0;
             const download = sub.download ?? 0;
@@ -677,7 +746,9 @@ export const Subscriptions: React.FC = () => {
             return (
               <div
                 key={sub.id}
-                className="sketch-card relative isolate p-3.5 md:p-5 space-y-2.5 md:space-y-4 hover:border-primary/40"
+                className={`sketch-card relative isolate p-3.5 md:p-5 space-y-2.5 md:space-y-4 hover:border-primary/40 ${
+                  !sub.enabled ? "opacity-70 border-dashed" : ""
+                }`}
               >
                 <SkinCornerOrnaments
                   variant={index % 2 === 0 ? "leaf" : "ribbon"}
@@ -696,6 +767,11 @@ export const Subscriptions: React.FC = () => {
                         {isLocalFile && (
                           <span className="sketch-pill text-[10px] font-medium shrink-0 bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] border-[color:var(--sketch-blue)]">
                             {t("subscriptions.localFileBadge")}
+                          </span>
+                        )}
+                        {!sub.enabled && (
+                          <span className="sketch-badge text-[10px] text-muted-foreground shrink-0">
+                            {t("subscriptions.disabledBadge")}
                           </span>
                         )}
                       </div>
@@ -829,18 +905,29 @@ export const Subscriptions: React.FC = () => {
                     </button>
 
                     {!isLocalFile && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingSub(sub);
-                          setIsAddOpen(true);
-                        }}
-                        title={t("common.edit")}
-                        aria-label={t("common.edit")}
-                        className="sketch-btn touch-target min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 p-1.5 text-muted-foreground hover:text-foreground"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleCopySubUrl(sub.url)}
+                          title={t("subscriptions.copyUrl")}
+                          aria-label={t("subscriptions.copyUrl")}
+                          className="sketch-btn touch-target min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 p-1.5 text-muted-foreground hover:text-foreground"
+                        >
+                          <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingSub(sub);
+                            setIsAddOpen(true);
+                          }}
+                          title={t("common.edit")}
+                          aria-label={t("common.edit")}
+                          className="sketch-btn touch-target min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 p-1.5 text-muted-foreground hover:text-foreground"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      </>
                     )}
 
                     <button

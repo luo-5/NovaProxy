@@ -33,7 +33,13 @@
     "dropIgnoredUnsupported": "已忽略 {{count}} 个不支持的文件",
     "dropUnsupported": "不支持的文件格式，支持: {{formats}}",
     "loadFailed": "数据加载失败：{{err}}",
-    "retry": "重试"
+    "retry": "重试",
+    "notifications": "通知提示",
+    "resetFilters": "重置筛选",
+    "clearSearch": "清空搜索",
+    "noMatchesTitle": "未找到匹配内容",
+    "noMatchesHint": "请调整关键词或重置筛选条件",
+    "cancelSelection": "取消选择"
   },
   "errorBoundary": {
     "title": "界面渲染出现异常",
@@ -51,7 +57,19 @@
     "rules": "分流规则",
     "connections": "实时连接",
     "logs": "日志与诊断",
-    "settings": "系统设置"
+    "settings": "系统设置",
+    "shortcuts": "键盘快捷键",
+    "shortcutsHint": "查看快捷键指南 (?)"
+  },
+  "shortcuts": {
+    "title": "键盘快捷键",
+    "subtitle": "在桌面端用键盘更快切换页面、检索与提交",
+    "switchTabs": "切换 7 个主页面（仪表盘至系统设置）",
+    "focusSearch": "聚焦当前页面搜索框",
+    "closeOrClear": "清空搜索 / 失焦 / 关闭弹窗与抽屉",
+    "quickSubmit": "快捷提交弹窗表单（如节点快速导入）",
+    "openHelp": "打开或查看快捷键一览",
+    "hintFooter": "输入中文组字、光标位于输入框或弹窗已打开时，单键快捷键会自动暂停。"
   },
   "dashboard": {
     "connected": "服务已启动",
@@ -149,7 +167,11 @@
     "xrayTrafficUnsupportedTitle": "独立 Xray 内核不支持实时速率监控",
     "xrayTrafficUnsupportedDesc": "独立 Xray 模式未暴露 Clash REST API，已暂停实时速率轮询。如需实时速率曲线，请切换为 sing-box 或 mihomo 主引擎。",
     "copyProxyUrl": "点击复制代理地址 {{url}}",
-    "proxyUrlCopied": "已复制代理地址：{{url}}"
+    "proxyUrlCopied": "已复制代理地址：{{url}}",
+    "setupHintTitle": "尚未添加可用节点",
+    "setupHintDesc": "先导入订阅或添加单个节点，即可一键启动代理",
+    "goToSubscriptions": "导入订阅",
+    "goToProxies": "添加节点"
   },
   "proxies": {
     "title": "节点列表",
@@ -235,7 +257,17 @@
     "pickFastest": "最快节点",
     "fastestSelected": "已切换至最快节点：{{name}}（{{ms}} ms）",
     "noLatencyForFastest": "当前列表暂无延迟数据，正在发起测速…",
-    "sortByLatencyShort": "按延迟"
+    "sortByLatencyShort": "按延迟",
+    "quickUriTab": "链接快速导入",
+    "manualEntryTab": "手动配置",
+    "nodeNameLabel": "节点名称",
+    "pasteFromClipboard": "从剪贴板粘贴",
+    "quickImportHotkeyHint": "支持 Ctrl / ⌘ + Enter 快速导入",
+    "jumpToActive": "定位当前",
+    "activeNodeFilteredOut": "当前活动节点被筛选隐藏，已重置筛选并定位",
+    "noMatchingNodes": "没有符合当前筛选条件的节点",
+    "noMatchingNodesHint": "可清空搜索词或重置订阅/协议/分组筛选",
+    "goToSubs": "前往订阅管理"
   },
   "subscriptions": {
     "title": "订阅管理",
@@ -289,7 +321,13 @@
     "insecureHttpRequired": "请先勾选“允许不安全的 HTTP 订阅”以确认风险，或改用 https:// 地址。",
     "updatingProgress": "更新中 {{done}}/{{total}}",
     "allSubsUpdatedDetailed": "已更新 {{updated}}/{{total}} 个订阅（共 {{nodes}} 个节点，失败 {{failed}} 个）",
-    "noUpdatableSubs": "没有可更新的启用远程订阅"
+    "noUpdatableSubs": "没有可更新的启用远程订阅",
+    "copyUrl": "复制订阅链接",
+    "urlCopied": "已复制订阅链接",
+    "searchPlaceholder": "按名称或 URL 搜索订阅...",
+    "noMatchingSubs": "没有匹配的订阅",
+    "noMatchingSubsHint": "换个关键词或清空搜索试试",
+    "disabledBadge": "已禁用"
   },
   "deepLink": {
     "confirmTitle": "确认导入订阅",
@@ -364,7 +402,16 @@
     "typeGeoSite": "GeoSite 集合 (如 cn, geolocation-!cn, telegram)",
     "typeGeoIp": "GeoIP 国家/地区 (如 cn, telegram)",
     "typePort": "目标端口 (如 80, 443, 22)",
-    "typeProcessName": "进程名称 (如 chrome.exe, telegram.exe)"
+    "typeProcessName": "进程名称 (如 chrome.exe, telegram.exe)",
+    "editRule": "编辑规则",
+    "ruleUpdated": "分流规则已更新",
+    "ruleEnabled": "已启用该规则",
+    "ruleDisabled": "已停用该规则",
+    "searchPlaceholder": "按规则类型、匹配内容或动作搜索...",
+    "noMatchingRules": "没有匹配的自定义规则",
+    "reorderDisabledWhileSearching": "搜索筛选期间已暂停调整优先级，清空搜索后可排序",
+    "dnsDirtyHint": "DNS 内容有未保存更改",
+    "saveDns": "保存"
   },
   "connections": {
     "title": "实时连接",
@@ -395,7 +442,12 @@
     "pollingPaused": "已暂停实时刷新",
     "sortNewest": "最新",
     "sortTraffic": "流量",
-    "hostCopied": "已复制目标地址：{{host}}"
+    "hostCopied": "已复制目标地址：{{host}}",
+    "action": "操作",
+    "pausedBanner": "已暂停实时刷新，当前列表已冻结",
+    "noMatchingTitle": "没有符合条件的连接",
+    "noMatchingDesc": "请修改搜索词或切换协议筛选",
+    "copyHostHint": "点击复制 {{host}}"
   },
   "logs": {
     "title": "日志与遥测诊断台",
@@ -442,7 +494,19 @@
     "verboseRecordingDesc": "已启用 #seq 关联编号、调试级内核日志、慢/失败 IPC 追踪与未捕获 JS 异常采集（已自动脱敏）。",
     "warnErrorOnly": "仅看警告/错误",
     "copyBugReport": "复制排障摘要",
-    "bugReportCopied": "已复制 Markdown 排障摘要"
+    "bugReportCopied": "已复制 Markdown 排障摘要",
+    "allLevels": "全部级别",
+    "allCores": "全部内核",
+    "sourceRust": "Rust 主程序",
+    "sourceSystem": "系统层",
+    "sourceFrontend": "前端界面",
+    "consoleTitle": "统一日志控制台 ({{count}} 条)",
+    "jumpToLatest": "回到底部",
+    "noMatchingLogs": "没有符合当前筛选条件的日志",
+    "portAutoSwitched": "已自动顺延",
+    "startCore": "启动",
+    "stopCore": "停止",
+    "restartCore": "重启"
   },
   "settings": {
     "title": "系统设置",
@@ -604,6 +668,20 @@
     "coreSourceOfferLink": "内核源码说明",
     "backupDb": "备份加密数据库",
     "backingUpDb": "备份中...",
-    "dbBackupSuccess": "已保存加密数据库备份至 backups/{{file}}（仅含密文）"
+    "dbBackupSuccess": "已保存加密数据库备份至 backups/{{file}}（仅含密文）",
+    "uacElevationTitle": "UAC 管理员提权",
+    "tunElevationTitle": "TUN 特权运行",
+    "standardUser": "普通用户",
+    "fullPrivilegesGranted": "已具备完整系统权限",
+    "serviceLabel": "系统服务",
+    "applyPort": "应用",
+    "jumpNavLabel": "设置分区导航",
+    "sectionCore": "内核网络",
+    "sectionSystem": "系统权限",
+    "sectionCores": "内核更新",
+    "sectionLanguage": "语言显示",
+    "sectionDiagnostics": "诊断备份",
+    "sectionAbout": "关于更新",
+    "skinPickerTriggerHint": "点击图标切换主题皮肤"
   }
 }

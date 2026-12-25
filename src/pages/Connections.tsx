@@ -13,6 +13,7 @@ import {
   Radio,
 } from "../components/icons/SketchIcons";
 import { writeClipboardText } from "../lib/clipboard";
+import { toast } from "../lib/toastStore";
 import { useAppStore } from "../stores/appStore";
 import {
   getCoreConnections,
@@ -63,17 +64,7 @@ export const Connections: React.FC = () => {
   const [sortMode, setSortMode] = useState<"newest" | "traffic">("newest");
   const [paused, setPaused] = useState<boolean>(false);
   const [confirmCloseAllOpen, setConfirmCloseAllOpen] = useState<boolean>(false);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
   const pollSeqRef = useRef<number>(0);
-
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
-    };
-  }, []);
 
   useEffect(() => {
     if (!isConnected || isStandaloneXray) {
@@ -114,15 +105,8 @@ export const Connections: React.FC = () => {
     };
   }, [isConnected, isPageVisible, isStandaloneXray, paused]);
 
-  const showToast = (msg: string) => {
-    setToastMsg(msg);
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToastMsg(null);
-      toastTimerRef.current = null;
-    }, 2500);
+  const showToast = (msg: string, tone: "info" | "success" | "warn" | "error" = "info") => {
+    toast.show({ message: msg, tone });
   };
 
   const handleCloseOne = async (id: string) => {
@@ -214,17 +198,6 @@ export const Connections: React.FC = () => {
           <span>{t("connections.closeAll")}</span>
         </button>
       </MobileHeaderActions>
-
-      {/* Toast Notification */}
-      {toastMsg && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="sketch-card fixed bottom-20 md:bottom-6 left-4 right-4 sm:left-auto md:right-6 z-50 max-w-md px-4 py-2.5 text-xs font-medium break-words"
-        >
-          {toastMsg}
-        </div>
-      )}
 
       {/* Header (Desktop) */}
       <div className={`hidden md:flex flex-wrap items-end justify-between gap-4 ${isMoonlit ? "relative isolate overflow-x-clip" : ""}`}>
@@ -373,12 +346,11 @@ export const Connections: React.FC = () => {
 
           <button
             type="button"
-            aria-pressed={paused}
             disabled={!isConnected || isStandaloneXray}
             onClick={() => {
               const next = !paused;
               setPaused(next);
-              if (next) showToast(t("connections.pollingPaused"));
+              if (next) showToast(t("connections.pollingPaused"), "info");
             }}
             className={`sketch-btn min-h-[36px] md:min-h-0 px-2.5 py-1 text-xs ${
               paused
@@ -399,6 +371,23 @@ export const Connections: React.FC = () => {
       </div>
 
       <SkinDivider variant="diamond" className="h-5 md:-my-1" />
+
+      {paused && isConnected && !isStandaloneXray && (
+        <div
+          role="status"
+          className="sketch-banner-warn items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+        >
+          <span>{t("connections.pausedBanner")}</span>
+          <button
+            type="button"
+            onClick={() => setPaused(false)}
+            className="sketch-btn px-2.5 py-1 text-xs shrink-0"
+          >
+            <Play className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{t("connections.resumePolling")}</span>
+          </button>
+        </div>
+      )}
 
       {/* Connections List / Table */}
       {!isConnected ? (
@@ -421,7 +410,7 @@ export const Connections: React.FC = () => {
             {t("connections.xrayUnsupportedDesc")}
           </p>
         </div>
-      ) : filtered.length === 0 ? (
+      ) : connections.length === 0 ? (
         <div className="sketch-hatch-soft border border-ink/30 rounded-sketch p-8 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
           {isMoonlit ? (
             <SkinEmptyIllustration src={MOONLIT_ASSETS.misc.emptyConnections} className="mb-4 max-w-[260px]" />
@@ -432,6 +421,26 @@ export const Connections: React.FC = () => {
           <p className="text-xs text-muted-foreground mt-1">
             {t("connections.noActiveDesc")}
           </p>
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="sketch-hatch-soft border border-ink/30 rounded-sketch p-8 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center gap-3">
+          <Search className="w-9 h-9 text-muted-foreground" aria-hidden="true" />
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-foreground">{t("connections.noMatchingTitle")}</p>
+            <p className="text-xs text-muted-foreground">
+              {t("connections.noMatchingDesc")}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSearchQuery("");
+              setSelectedNetwork("all");
+            }}
+            className="sketch-btn sketch-btn-primary text-xs"
+          >
+            {t("common.resetFilters")}
+          </button>
         </div>
       ) : (
         <>
@@ -514,7 +523,7 @@ export const Connections: React.FC = () => {
                     <th className="py-3 px-3">{t("connections.chains")}</th>
                     <th className="py-3 px-3">{t("connections.rule")}</th>
                     <th className="py-3 px-3">{t("connections.traffic")}</th>
-                    <th className="py-3 px-4 text-right">Action</th>
+                    <th className="py-3 px-4 text-right">{t("connections.action")}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">
@@ -523,6 +532,9 @@ export const Connections: React.FC = () => {
                     const targetPort = c.metadata.destinationPort || "";
                     const net = (c.metadata.network || "tcp").toUpperCase();
                     const chain = c.chains && c.chains.length > 0 ? c.chains.join(" → ") : "DIRECT";
+                    const proc = c.metadata.process;
+                    const duration = formatConnDuration(c.start);
+                    const hostValue = targetPort ? `${targetHost}:${targetPort}` : targetHost;
 
                     return (
                       <tr
@@ -530,32 +542,40 @@ export const Connections: React.FC = () => {
                         className="hover:bg-secondary/20 group"
                       >
                         <td
-                          onClick={() =>
-                            handleCopyHost(targetPort ? `${targetHost}:${targetPort}` : targetHost)
-                          }
-                          className="py-3 px-4 font-mono font-medium max-w-[260px] truncate cursor-pointer hover:underline decoration-dotted"
-                          title={targetPort ? `${targetHost}:${targetPort}` : targetHost}
+                          onClick={() => handleCopyHost(hostValue)}
+                          className="py-2.5 px-4 font-mono font-medium max-w-[260px] truncate cursor-pointer hover:underline decoration-dotted"
+                          title={t("connections.copyHostHint", { host: hostValue })}
                         >
-                          <span>{targetHost}</span>
-                          {targetPort && (
-                            <span className="text-muted-foreground font-normal">:{targetPort}</span>
+                          <div className="truncate">
+                            <span>{targetHost}</span>
+                            {targetPort && (
+                              <span className="text-muted-foreground font-normal">:{targetPort}</span>
+                            )}
+                          </div>
+                          {proc && (
+                            <span className="block truncate font-sans text-[10px] font-normal text-muted-foreground mt-0.5">
+                              {proc}
+                            </span>
                           )}
                         </td>
-                        <td className="py-3 px-3">
+                        <td className="py-2.5 px-3">
                           <span className="sketch-badge font-mono text-[10px]">
                             {net}
                           </span>
                         </td>
-                        <td className="py-3 px-3 text-muted-foreground truncate max-w-[280px]" title={chain}>
+                        <td className="py-2.5 px-3 text-muted-foreground truncate max-w-[280px]" title={chain}>
                           {chain}
                         </td>
-                        <td className="py-3 px-3">
+                        <td className="py-2.5 px-3">
                           <span className="sketch-badge sketch-badge-blue text-[10px]">
                             {c.rule || "Match"}
                           </span>
                         </td>
-                        <td className="py-3 px-3 font-mono text-[11px] text-muted-foreground">
-                          ↓ {formatBytes(c.download)} / ↑ {formatBytes(c.upload)}
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-muted-foreground whitespace-nowrap">
+                          <span>↓ {formatBytes(c.download)} / ↑ {formatBytes(c.upload)}</span>
+                          {duration && (
+                            <span className="block text-[10px] opacity-80">{duration}</span>
+                          )}
                         </td>
                         <td className="py-3 px-4 text-right">
                           <button

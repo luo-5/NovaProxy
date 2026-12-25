@@ -56,6 +56,7 @@ import {
 import { formatBytes } from "../lib/utils";
 import { useAppStore } from "../stores/appStore";
 import { writeClipboardText } from "../lib/clipboard";
+import { toast } from "../lib/toastStore";
 import { deriveVerboseDiagnosticsUiSummary } from "../lib/appUpdater";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { MobileSheet } from "../components/MobileSheet";
@@ -126,7 +127,6 @@ export const Logs: React.FC = () => {
   const [showConfigEditor, setShowConfigEditor] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // Filters & Controls
   const [viewMode, setViewMode] = useState<"live" | "files">("live");
@@ -177,7 +177,6 @@ export const Logs: React.FC = () => {
   isPageVisibleRef.current = isPageVisible;
 
   const logContainerRef = useRef<HTMLDivElement | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
   const pendingLogsRef = useRef<CoreLogEntry[]>([]);
   const seenSeqRef = useRef<Set<number>>(new Set());
   const maxSeqRef = useRef<number>(0);
@@ -242,15 +241,8 @@ export const Logs: React.FC = () => {
     }
   }, [isPageVisible, flushPendingLogs]);
 
-  const showToast = useCallback((msg: string) => {
-    setToastMsg(msg);
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToastMsg(null);
-      toastTimerRef.current = null;
-    }, 3500);
+  const showToast = useCallback((msg: string, tone: "info" | "success" | "warn" | "error" = "info") => {
+    toast.show({ message: msg, tone });
   }, []);
 
   const refreshDiagnostics = useCallback(async () => {
@@ -397,9 +389,6 @@ export const Logs: React.FC = () => {
       if (flushTimerRef.current !== null) {
         window.clearTimeout(flushTimerRef.current);
         flushTimerRef.current = null;
-      }
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
       }
     };
   }, [refreshDiagnostics, setAppSettings, setCoreStatus, flushPendingLogs]);
@@ -972,7 +961,7 @@ export const Logs: React.FC = () => {
           className="sketch-btn sketch-btn-success text-xs min-h-[40px] md:min-h-0 disabled:opacity-40"
         >
           <Play className="w-3.5 h-3.5" />
-          <span>Start</span>
+          <span>{t("logs.startCore")}</span>
         </button>
 
         <button
@@ -982,7 +971,7 @@ export const Logs: React.FC = () => {
           className="sketch-btn sketch-btn-danger text-xs min-h-[40px] md:min-h-0 disabled:opacity-40"
         >
           <Square className="w-3.5 h-3.5" />
-          <span>Stop</span>
+          <span>{t("logs.stopCore")}</span>
         </button>
 
         <button
@@ -992,7 +981,7 @@ export const Logs: React.FC = () => {
           className="sketch-btn sketch-btn-primary text-xs min-h-[40px] md:min-h-0 disabled:opacity-40"
         >
           <RotateCcw className="w-3.5 h-3.5" />
-          <span>Restart</span>
+          <span>{t("logs.restartCore")}</span>
         </button>
 
         <button
@@ -1001,7 +990,7 @@ export const Logs: React.FC = () => {
           className="sketch-btn text-xs min-h-[40px] md:min-h-0 text-muted-foreground hover:text-foreground"
         >
           <Trash2 className="w-3.5 h-3.5" />
-          <span>Clear</span>
+          <span>{t("logs.clear")}</span>
         </button>
       </div>
     </div>
@@ -1028,6 +1017,26 @@ export const Logs: React.FC = () => {
     { value: "debug", label: "DBG" },
     { value: "trace", label: "TRC" },
   ] as const;
+
+  const mobileSourceChips = [
+    { value: "all", label: t("common.all") },
+    { value: "cores", label: t("logs.allCores") },
+    { value: "sing-box", label: "sing-box" },
+    { value: "mihomo", label: "mihomo" },
+    { value: "xray", label: "xray" },
+    { value: "app", label: t("logs.sourceRust") },
+    { value: "system", label: t("logs.sourceSystem") },
+    { value: "frontend", label: t("logs.sourceFrontend") },
+  ] as const;
+
+  const hasLogFilters =
+    levelFilter !== "all" || sourceFilter !== "all" || searchQuery.trim().length > 0;
+
+  const resetLogFilters = () => {
+    setLevelFilter("all");
+    setSourceFilter("all");
+    setSearchQuery("");
+  };
 
   return (
     <div className="p-3 md:p-8 max-w-5xl mx-auto space-y-3 md:space-y-5">
@@ -1058,16 +1067,6 @@ export const Logs: React.FC = () => {
           <Trash2 className="w-4 h-4" />
         </button>
       </MobileHeaderActions>
-
-      {toastMsg && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-20 md:bottom-6 left-4 right-4 sm:left-auto md:right-6 z-50 max-w-md px-4 py-2.5 sketch-card-flat text-foreground text-xs font-medium break-all"
-        >
-          {toastMsg}
-        </div>
-      )}
 
       {/* Header (Desktop) */}
       <div className={`hidden md:flex flex-wrap items-end justify-between gap-4 ${isMoonlit ? "relative isolate overflow-x-clip" : ""}`}>
@@ -1108,7 +1107,7 @@ export const Logs: React.FC = () => {
           {status?.actual_mixed_port && (
             <span className="sketch-badge sketch-badge-blue text-xs font-mono">
               Port: {status.actual_mixed_port}
-              {status.port_reassigned ? " (auto-switched)" : ""}
+              {status.port_reassigned ? ` (${t("logs.portAutoSwitched")})` : ""}
             </span>
           )}
           {!platformInfo?.is_mobile && (
@@ -1384,19 +1383,37 @@ export const Logs: React.FC = () => {
                 ))}
               </div>
 
+              {/* Mobile quick source chips */}
+              <div className="flex md:hidden items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden pb-0.5">
+                {mobileSourceChips.map((chip) => (
+                  <button
+                    key={chip.value}
+                    type="button"
+                    onClick={() => setSourceFilter(chip.value)}
+                    className={`shrink-0 sketch-pill min-h-[30px] px-2.5 py-0.5 text-[10px] ${
+                      sourceFilter === chip.value
+                        ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)] text-[color:var(--accent-blue)] font-semibold"
+                        : "text-muted-foreground"
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+
               <select
                 value={sourceFilter}
                 onChange={(e) => setSourceFilter(e.target.value)}
                 className="hidden md:inline-block sketch-input !w-auto text-xs px-2.5 !pr-8 py-1.5 whitespace-nowrap shrink-0 min-w-[138px]"
               >
                 <option value="all">{t("logs.allSources")}</option>
-                <option value="cores">All Cores</option>
+                <option value="cores">{t("logs.allCores")}</option>
                 <option value="sing-box">sing-box</option>
                 <option value="mihomo">mihomo</option>
                 <option value="xray">xray</option>
-                <option value="app">Rust App</option>
-                <option value="system">System</option>
-                <option value="frontend">Frontend UI</option>
+                <option value="app">{t("logs.sourceRust")}</option>
+                <option value="system">{t("logs.sourceSystem")}</option>
+                <option value="frontend">{t("logs.sourceFrontend")}</option>
               </select>
 
               <button
@@ -1427,7 +1444,7 @@ export const Logs: React.FC = () => {
                 onChange={(e) => setLevelFilter(e.target.value)}
                 className="hidden md:inline-block sketch-input !w-auto text-xs px-2.5 !pr-8 py-1.5 whitespace-nowrap shrink-0 min-w-[116px]"
               >
-                <option value="all">All Levels</option>
+                <option value="all">{t("logs.allLevels")}</option>
                 <option value="warn_error">{t("logs.warnErrorOnly")}</option>
                 <option value="info">Info</option>
                 <option value="warn">Warn</option>
@@ -1527,100 +1544,141 @@ export const Logs: React.FC = () => {
 
       {/* Console Display */}
       {viewMode === "live" ? (
-        <div
-          ref={logContainerRef}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-            if (distanceFromBottom > 48 && autoScroll) {
-              setAutoScroll(false);
-            } else if (distanceFromBottom <= 16 && !autoScroll) {
-              setAutoScroll(true);
-            }
-          }}
-          className="sketch-card np-log-stream p-3 md:p-5 font-mono tabular-nums text-xs h-[58dvh] md:h-96 overflow-y-auto space-y-2 md:space-y-1.5 select-text bg-[color:var(--paper)]"
-        >
-          <div className="flex items-center justify-between text-primary font-sans font-medium pb-2 mb-2 border-b border-border/60 bg-[color:var(--paper-muted)] px-2 -mx-1">
-            <div className="flex items-center gap-2">
-              <Terminal className="w-4 h-4 shrink-0" />
-              <span className="truncate">
-                Unified Log Console ({filteredLogs.length} events)
-              </span>
+        <div className="relative">
+          <div
+            ref={logContainerRef}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+              if (distanceFromBottom > 48 && autoScroll) {
+                setAutoScroll(false);
+              } else if (distanceFromBottom <= 16 && !autoScroll) {
+                setAutoScroll(true);
+              }
+            }}
+            className="sketch-card np-log-stream p-3 md:p-5 font-mono tabular-nums text-xs h-[58dvh] md:h-96 overflow-y-auto space-y-2 md:space-y-1.5 select-text bg-[color:var(--paper)]"
+          >
+            <div className="flex items-center justify-between text-primary font-sans font-medium pb-2 mb-2 border-b border-border/60 bg-[color:var(--paper-muted)] px-2 -mx-1">
+              <div className="flex items-center gap-2">
+                <Terminal className="w-4 h-4 shrink-0" />
+                <span className="truncate">
+                  {t("logs.consoleTitle", { count: filteredLogs.length })}
+                </span>
+              </div>
+              {telemetry?.log_dir && (
+                <span className="hidden md:inline text-[10px] font-mono text-muted-foreground truncate max-w-xs">
+                  {telemetry.log_dir}
+                </span>
+              )}
             </div>
-            {telemetry?.log_dir && (
-              <span className="hidden md:inline text-[10px] font-mono text-muted-foreground truncate max-w-xs">
-                {telemetry.log_dir}
-              </span>
+
+            {isLogsCapped && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 sketch-card-flat font-sans text-[11px] text-muted-foreground bg-[color:var(--paper-muted)]">
+                <span>
+                  {t("logs.showingRecentLogs", {
+                    shown: MOBILE_LOG_CAP,
+                    total: filteredLogs.length,
+                  })}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowAllLogs(true)}
+                  className="text-primary font-medium hover:underline min-h-[32px] px-1.5"
+                >
+                  {t("logs.showAllLogs", { count: filteredLogs.length })}
+                </button>
+              </div>
+            )}
+
+            {filteredLogs.length === 0 ? (
+              logs.length > 0 && hasLogFilters ? (
+                <div className="flex min-h-[180px] flex-col items-center justify-center gap-2.5 py-4 font-sans text-center">
+                  <p className="text-xs text-muted-foreground">
+                    {t("logs.noMatchingLogs")}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={resetLogFilters}
+                    className="sketch-btn text-xs"
+                  >
+                    {t("common.resetFilters")}
+                  </button>
+                </div>
+              ) : isMoonlit ? (
+                <div className="flex min-h-[220px] flex-col items-center justify-center gap-3 py-4 font-sans">
+                  <SkinEmptyIllustration src={MOONLIT_ASSETS.misc.emptyLogs} className="max-w-[240px]" />
+                  <p className="max-w-sm text-center text-[11px] leading-relaxed text-muted-foreground">
+                    [System] Console ready. Core stdout/stderr, Rust subsystem traces, and UI errors stream here in real time.
+                  </p>
+                </div>
+              ) : (
+                <p className="text-muted-foreground">
+                  [System] Console ready. Core stdout/stderr, Rust subsystem traces, and UI errors stream here in real time.
+                </p>
+              )
+            ) : (
+              displayedLogs.map((entry) => {
+                const sourceTag = entry.source ?? entry.core ?? entry.stream;
+                const lv = entry.level.toLowerCase();
+                const rowToneClass =
+                  lv === "error"
+                    ? "log-row-error"
+                    : lv === "warn"
+                    ? "log-row-warn"
+                    : "";
+                return (
+                  <div
+                    key={entry.seq}
+                    onClick={() => handleCopySingleLog(entry)}
+                    className={`flex flex-col md:flex-row md:items-baseline gap-0.5 md:gap-2 leading-relaxed cursor-pointer hover:bg-secondary/40 active:bg-secondary/50 rounded-[1px] px-1.5 py-0.5 -mx-1 transition-colors ${rowToneClass}`}
+                  >
+                    <div className="flex items-center flex-wrap gap-1.5 md:contents">
+                      <span className="text-muted-foreground shrink-0 font-mono tabular-nums text-[10px] md:text-[11px]">
+                        {new Date(entry.timestamp).toLocaleTimeString()}
+                      </span>
+                      <span className={levelBadgeClass(entry.level)}>
+                        {entry.level}
+                      </span>
+                      <span className="sketch-badge text-[10px] font-mono text-muted-foreground shrink-0">
+                        {sourceTag}
+                      </span>
+                      {verboseDiagnostics && (
+                        <span className="text-[10px] text-muted-foreground/80 shrink-0 font-mono tabular-nums">
+                          #{entry.seq}
+                        </span>
+                      )}
+                      {entry.duration_ms != null && (
+                        <span className="text-[10px] text-[color:var(--sketch-blue-ink)] shrink-0 font-mono tabular-nums">
+                          {entry.duration_ms}ms
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-foreground/90 font-mono text-[11px] md:text-xs leading-snug md:leading-relaxed [overflow-wrap:anywhere] break-words">
+                      {entry.message}
+                    </span>
+                  </div>
+                );
+              })
             )}
           </div>
 
-          {isLogsCapped && (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 sketch-card-flat font-sans text-[11px] text-muted-foreground bg-[color:var(--paper-muted)]">
-              <span>
-                {t("logs.showingRecentLogs", {
-                  shown: MOBILE_LOG_CAP,
-                  total: filteredLogs.length,
-                })}
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowAllLogs(true)}
-                className="text-primary font-medium hover:underline min-h-[32px] px-1.5"
-              >
-                {t("logs.showAllLogs", { count: filteredLogs.length })}
-              </button>
-            </div>
-          )}
-
-          {filteredLogs.length === 0 ? (
-            isMoonlit ? (
-              <div className="flex min-h-[220px] flex-col items-center justify-center gap-3 py-4 font-sans">
-                <SkinEmptyIllustration src={MOONLIT_ASSETS.misc.emptyLogs} className="max-w-[240px]" />
-                <p className="max-w-sm text-center text-[11px] leading-relaxed text-muted-foreground">
-                  [System] Console ready. Core stdout/stderr, Rust subsystem traces, and UI errors stream here in real time.
-                </p>
-              </div>
-            ) : (
-            <p className="text-muted-foreground">
-              [System] Console ready. Core stdout/stderr, Rust subsystem traces, and UI errors stream here in real time.
-            </p>
-            )
-          ) : (
-            displayedLogs.map((entry) => {
-              const sourceTag = entry.source ?? entry.core ?? entry.stream;
-              return (
-                <div
-                  key={entry.seq}
-                  onClick={() => handleCopySingleLog(entry)}
-                  className="flex flex-col md:flex-row md:items-baseline gap-0.5 md:gap-2 leading-relaxed cursor-pointer active:bg-secondary/40 rounded-[1px] px-1 -mx-1 transition-colors"
-                >
-                  <div className="flex items-center flex-wrap gap-1.5 md:contents">
-                    <span className="text-muted-foreground shrink-0 font-mono tabular-nums text-[10px] md:text-[11px]">
-                      {new Date(entry.timestamp).toLocaleTimeString()}
-                    </span>
-                    <span className={levelBadgeClass(entry.level)}>
-                      {entry.level}
-                    </span>
-                    <span className="sketch-badge text-[10px] font-mono text-muted-foreground shrink-0">
-                      {sourceTag}
-                    </span>
-                    {verboseDiagnostics && (
-                      <span className="text-[10px] text-muted-foreground/80 shrink-0 font-mono tabular-nums">
-                        #{entry.seq}
-                      </span>
-                    )}
-                    {entry.duration_ms != null && (
-                      <span className="text-[10px] text-[color:var(--sketch-blue-ink)] shrink-0 font-mono tabular-nums">
-                        {entry.duration_ms}ms
-                      </span>
-                    )}
-                  </div>
-                  <span className="text-foreground/90 font-mono text-[11px] md:text-xs leading-snug md:leading-relaxed [overflow-wrap:anywhere] break-words">
-                    {entry.message}
-                  </span>
-                </div>
-              );
-            })
+          {!autoScroll && filteredLogs.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setAutoScroll(true);
+                if (logContainerRef.current) {
+                  logContainerRef.current.scrollTo({
+                    top: logContainerRef.current.scrollHeight,
+                    behavior: "smooth",
+                  });
+                }
+              }}
+              className="sketch-btn sketch-btn-primary absolute bottom-3 right-3 z-10 min-h-[34px] px-3 py-1 text-xs shadow-md"
+            >
+              <ArrowDownCircle className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t("logs.jumpToLatest")}</span>
+            </button>
           )}
         </div>
       ) : (

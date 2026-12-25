@@ -20,10 +20,12 @@ import {
   ArrowUpDown,
   X,
   AlertTriangle,
+  Crosshair,
   Image as ImageIcon,
 } from "../components/icons/SketchIcons";
 import { useAppStore } from "../stores/appStore";
 import { readClipboardText, writeClipboardText } from "../lib/clipboard";
+import { toast } from "../lib/toastStore";
 import { importSmartPayload } from "../lib/importPayload";
 import {
   getAppSettings,
@@ -82,7 +84,7 @@ const SORT_CYCLE: SortOrderMode[] = ["order", "latency", "name"];
 
 export const Proxies: React.FC = () => {
   const { t } = useTranslation();
-  const { activeNode, setActiveNode, isConnected, coreStatus, platformInfo } = useAppStore();
+  const { activeNode, setActiveNode, isConnected, coreStatus, platformInfo, setCurrentTab } = useAppStore();
   const isNoClashApi = isConnected && coreStatus !== null && !coreStatus.supports_clash_api;
   const isMoonlit = useIsMoonlitSketch();
   const pageKicker = useDraftingKicker("FIG. 02 / NODE STUDIES", "PLATE — 02 · PROXY NODES");
@@ -114,8 +116,6 @@ export const Proxies: React.FC = () => {
   const [batchDeleteOpen, setBatchDeleteOpen] = useState<boolean>(false);
   const [editNode, setEditNode] = useState<ProxyNode | null>(null);
   const [qrNode, setQrNode] = useState<ProxyNode | null>(null);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Desktop & Mobile Virtual Scroll State
@@ -161,9 +161,6 @@ export const Proxies: React.FC = () => {
     return () => {
       window.removeEventListener("novaproxy:subscriptions-updated", onUpdated);
       window.removeEventListener("novaproxy:nodes-updated", onUpdated);
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
     };
   }, [fetchAll]);
 
@@ -189,15 +186,8 @@ export const Proxies: React.FC = () => {
     };
   }, [loading, nodes.length, searchQuery, selectedSubId, selectedGroupId, selectedProtocol]);
 
-  const showToast = (msg: string) => {
-    setToastMsg(msg);
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToastMsg(null);
-      toastTimerRef.current = null;
-    }, 2500);
+  const showToast = (msg: string, tone: "info" | "success" | "warn" | "error" = "info") => {
+    toast.show({ message: msg, tone });
   };
 
   const handleLocalFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -689,12 +679,49 @@ export const Proxies: React.FC = () => {
       : t("common.all");
 
   const hasActiveFilters =
-    selectedSubId !== "all" || selectedGroupId !== "all" || selectedProtocol !== "all";
+    selectedSubId !== "all" ||
+    selectedGroupId !== "all" ||
+    selectedProtocol !== "all" ||
+    searchQuery.trim().length > 0;
 
   const clearAllChipFilters = () => {
     setSelectedSubId("all");
     setSelectedGroupId("all");
     setSelectedProtocol("all");
+    setSearchQuery("");
+  };
+
+  const scrollToNodeByIndex = (index: number) => {
+    if (index < 0) return;
+    if (scrollContainerRef.current && scrollContainerRef.current.getClientRects().length > 0) {
+      const cols = Math.max(1, gridColumns);
+      const row = Math.floor(index / cols);
+      const top = Math.max(0, row * CARD_ROW_HEIGHT - CARD_ROW_HEIGHT);
+      scrollContainerRef.current.scrollTo({ top, behavior: "smooth" });
+      setScrollTop(top);
+    }
+    if (mobileScrollRef.current && mobileScrollRef.current.getClientRects().length > 0) {
+      const top = Math.max(0, index * MOBILE_CARD_ROW_HEIGHT - MOBILE_CARD_ROW_HEIGHT);
+      mobileScrollRef.current.scrollTo({ top, behavior: "smooth" });
+      setMobileScrollTop(top);
+    }
+  };
+
+  const handleJumpToActiveNode = () => {
+    if (!activeNode) return;
+    const idx = filteredNodes.findIndex((n) => n.id === activeNode.id);
+    if (idx >= 0) {
+      scrollToNodeByIndex(idx);
+      return;
+    }
+    const fullIdx = nodes.findIndex((n) => n.id === activeNode.id);
+    if (fullIdx >= 0) {
+      clearAllChipFilters();
+      showToast(t("proxies.activeNodeFilteredOut"), "info");
+      window.setTimeout(() => {
+        scrollToNodeByIndex(fullIdx);
+      }, 60);
+    }
   };
 
   return (
@@ -755,17 +782,6 @@ export const Proxies: React.FC = () => {
           </>
         )}
       </MobileHeaderActions>
-
-      {/* Toast Notification */}
-      {toastMsg && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="sketch-card fixed bottom-4 left-1/2 -translate-x-1/2 md:left-auto md:translate-x-0 md:bottom-6 md:right-6 z-50 px-4 py-2.5 text-xs font-medium max-w-[90vw] truncate"
-        >
-          {toastMsg}
-        </div>
-      )}
 
       {loadError && (
         <div
@@ -889,6 +905,18 @@ export const Proxies: React.FC = () => {
             <Zap className="w-3.5 h-3.5 text-[color:var(--sketch-green-ink)]" aria-hidden="true" />
             <span>{t("proxies.pickFastest")}</span>
           </button>
+
+          {activeNode && nodes.length > 0 && (
+            <button
+              type="button"
+              onClick={handleJumpToActiveNode}
+              title={t("proxies.jumpToActive")}
+              className="sketch-btn px-3 py-1.5 text-xs"
+            >
+              <Crosshair className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+              <span>{t("proxies.jumpToActive")}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1027,6 +1055,16 @@ export const Proxies: React.FC = () => {
 
         {/* Row 2: Single Horizontal Scrollable Filter Chip Strip */}
         <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden pb-0.5">
+          {activeNode && nodes.length > 0 && (
+            <button
+              type="button"
+              onClick={handleJumpToActiveNode}
+              className="sketch-pill h-7 px-2.5 text-[11px] shrink-0 inline-flex items-center gap-1 text-primary border-primary/40"
+            >
+              <Crosshair className="w-3 h-3" aria-hidden="true" />
+              <span>{t("proxies.jumpToActive")}</span>
+            </button>
+          )}
           {filteredNodes.length > 0 && (
             <button
               type="button"
@@ -1243,7 +1281,7 @@ export const Proxies: React.FC = () => {
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            All ({nodes.length})
+            {t("common.all")} ({nodesBeforeProtocolFilter.length})
           </button>
           {availableProtocols.map((p) => {
             const count = protocolCounts.get(p) ?? 0;
@@ -1263,6 +1301,16 @@ export const Proxies: React.FC = () => {
               </button>
             );
           })}
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={clearAllChipFilters}
+              className="sketch-btn sketch-btn-ghost ml-auto min-h-[26px] px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+            >
+              <X className="w-3 h-3" aria-hidden="true" />
+              <span>{t("common.resetFilters")}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1280,6 +1328,16 @@ export const Proxies: React.FC = () => {
             <span>{t("proxies.selectedCount", { count: selectedIds.size })}</span>
           </button>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedIds(new Set());
+                setMobileBatchMode(false);
+              }}
+              className="sketch-btn min-h-[36px] px-3 py-1 text-xs text-muted-foreground hover:text-foreground"
+            >
+              {t("common.cancelSelection")}
+            </button>
             <button
               type="button"
               disabled={selectedIds.size === 0}
@@ -1321,20 +1379,66 @@ export const Proxies: React.FC = () => {
       )}
       {/* Nodes Grid / List */}
       {loading ? (
-        <div className="p-12 text-center text-xs text-muted-foreground">
-          {t("common.loading")}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3" aria-busy="true">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="sketch-skeleton h-[76px] md:h-[96px]" />
+          ))}
+        </div>
+      ) : nodes.length === 0 ? (
+        <div className="sketch-card sketch-hatch-soft p-10 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center gap-3">
+          {isMoonlit ? (
+            <SkinEmptyIllustration src={MOONLIT_ASSETS.heroes.empty} className="mb-1 max-w-[260px]" />
+          ) : (
+            <Server className="w-10 h-10 md:w-12 md:h-12 text-muted-foreground" />
+          )}
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-foreground">{t("proxies.noNodes")}</p>
+            <p className="text-xs text-muted-foreground max-w-sm">
+              {t("proxies.noNodesHint")}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setCurrentTab("subscriptions")}
+              className="sketch-btn sketch-btn-primary text-xs"
+            >
+              {t("proxies.goToSubs")}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleImportClipboard()}
+              className="sketch-btn text-xs"
+            >
+              <Clipboard className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t("proxies.importFromClipboard")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsAddOpen(true)}
+              className="sketch-btn text-xs"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t("proxies.addNode")}</span>
+            </button>
+          </div>
         </div>
       ) : filteredNodes.length === 0 ? (
-        <div className="sketch-card sketch-hatch-soft p-10 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
-          {isMoonlit ? (
-            <SkinEmptyIllustration src={MOONLIT_ASSETS.heroes.empty} className="mb-4 max-w-[260px]" />
-          ) : (
-            <Server className="w-10 h-10 md:w-12 md:h-12 mb-3 text-muted-foreground" />
-          )}
-          <p className="text-sm font-medium text-foreground">{t("proxies.noNodes")}</p>
-          <p className="text-xs text-muted-foreground mt-1 max-w-sm">
-            {t("proxies.noNodesHint")}
-          </p>
+        <div className="sketch-card sketch-hatch-soft p-10 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center gap-3">
+          <Search className="w-9 h-9 text-muted-foreground" aria-hidden="true" />
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-foreground">{t("proxies.noMatchingNodes")}</p>
+            <p className="text-xs text-muted-foreground max-w-sm">
+              {t("proxies.noMatchingNodesHint")}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={clearAllChipFilters}
+            className="sketch-btn sketch-btn-primary text-xs"
+          >
+            {t("common.resetFilters")}
+          </button>
         </div>
       ) : (
         <>

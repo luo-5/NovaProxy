@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { open as openExternalUrl } from "@tauri-apps/plugin-shell";
 import {
@@ -20,6 +20,8 @@ import {
 } from "../components/icons/SketchIcons";
 import { useAppStore } from "../stores/appStore";
 import { writeClipboardText } from "../lib/clipboard";
+import { toast } from "../lib/toastStore";
+import { isImeComposing } from "../lib/shortcuts";
 import { AppUpdatePanel } from "../components/AppUpdatePanel";
 import { LanAuthConfirmModal, LanAuthCredentialFields } from "../components/LanAuthConfirmModal";
 import {
@@ -92,7 +94,6 @@ export const Settings: React.FC = () => {
   const [version, setVersion] = useState<string>("0.1.27");
   const [autostart, setAutostart] = useState<boolean>(false);
   const [isElevated, setIsElevated] = useState<boolean>(false);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // Form fields
   const [preferredCore, setPreferredCore] = useState<CoreType | "">("");
@@ -122,7 +123,6 @@ export const Settings: React.FC = () => {
   const [restartingCore, setRestartingCore] = useState<boolean>(false);
   const [checkingAppUpdate, setCheckingAppUpdate] = useState<boolean>(false);
   const [backingUpDb, setBackingUpDb] = useState<boolean>(false);
-  const toastTimerRef = useRef<number | null>(null);
 
   // Android Root Mode state
   const isAndroid = platformInfo?.os === "android";
@@ -203,12 +203,6 @@ export const Settings: React.FC = () => {
       .catch(() => {});
 
     refreshSystemReadiness().catch(() => {});
-
-    return () => {
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
-    };
   }, [setAppSettings]);
 
   useEffect(() => {
@@ -230,16 +224,26 @@ export const Settings: React.FC = () => {
     };
   }, [isAndroid]);
 
-  const showToast = (msg: string) => {
-    setToastMsg(msg);
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToastMsg(null);
-      toastTimerRef.current = null;
-    }, 2500);
+  const showToast = (msg: string, tone: "info" | "success" | "warn" | "error" = "info") => {
+    toast.show({ message: msg, tone });
   };
+
+  const scrollToSection = (key: string) => {
+    const matches = Array.from(
+      document.querySelectorAll<HTMLElement>(`[data-settings-section="${key}"]`)
+    );
+    const visible = matches.find((el) => el.getClientRects().length > 0);
+    if (visible) {
+      visible.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
+
+  const isMixedPortDirty = Boolean(
+    appSettings && mixedPortText.trim() !== String(appSettings.mixed_port)
+  );
+  const isClashApiPortDirty = Boolean(
+    appSettings && clashApiPortText.trim() !== String(appSettings.clash_api_port)
+  );
 
   const syncFormFromSettings = (s: AppSettings) => {
     setPreferredCore(s.preferred_core ?? "");
@@ -828,18 +832,37 @@ export const Settings: React.FC = () => {
 
   return (
     <div className="p-3.5 md:p-8 max-w-5xl mx-auto space-y-4 md:space-y-6 overflow-x-clip">
-      {/* Toast Notification */}
-      {toastMsg && (
-        <div className="fixed bottom-16 md:bottom-6 left-4 right-4 sm:left-auto md:right-6 z-50 max-w-md sketch-card px-4 py-2.5 text-xs font-medium break-words">
-          {toastMsg}
-        </div>
-      )}
-
       <div className="hidden md:flex flex-col">
         <p className="sketch-section-kicker mb-1.5">{pageKicker}</p>
         <h2 className="text-2xl">{t("settings.title")}</h2>
         <p className="text-xs text-muted-foreground font-mono mt-1">{t("settings.subtitle")}</p>
       </div>
+
+      {/* Quick Section Jump Pills (kept OUTSIDE .settings-page-grid so v10-clean 2-col layout stays aligned) */}
+      <nav
+        aria-label={t("settings.jumpNavLabel")}
+        className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden pb-0.5"
+      >
+        {[
+          { key: "core", label: t("settings.sectionCore") },
+          { key: "system", label: t("settings.sectionSystem") },
+          { key: "cores", label: t("settings.sectionCores"), desktopOnly: true },
+          { key: "language", label: t("settings.sectionLanguage") },
+          { key: "diagnostics", label: t("settings.sectionDiagnostics") },
+          { key: "about", label: t("settings.sectionAbout") },
+        ].map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            onClick={() => scrollToSection(item.key)}
+            className={`sketch-pill min-h-[30px] px-2.5 py-1 text-[11px] shrink-0 text-muted-foreground hover:text-foreground hover:border-[color:var(--accent-blue)] transition-colors ${
+              item.desktopOnly ? "hidden md:inline-flex" : ""
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </nav>
 
       {/* WP-03: LAN sharing is ON but the stored credentials are missing or invalid */}
       {lanAuthNeedsAttention && (
@@ -872,7 +895,7 @@ export const Settings: React.FC = () => {
       {/* Mobile Native Grouped List Layout */}
       <div className="md:hidden space-y-4">
         {/* 1. Core & Network */}
-        <div>
+        <div data-settings-section="core">
           <h3 className="sketch-section-kicker px-1 mb-1.5">
             {t("settings.coreSettings")}
           </h3>
@@ -906,40 +929,64 @@ export const Settings: React.FC = () => {
               <label className="text-xs font-medium text-foreground">
                 {t("settings.mixedPort")}
               </label>
-              <input
-                type="number"
-                min={1}
-                max={65535}
-                value={mixedPortText}
-                onChange={(e) => setMixedPortText(e.target.value)}
-                onBlur={() => commitPortField("mixed_port")}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.currentTarget.blur();
-                  }
-                }}
-                className="sketch-input w-24 min-h-[40px] px-2.5 py-1.5 text-xs font-mono text-right"
-              />
+              <div className="flex items-center gap-1.5 shrink-0">
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={mixedPortText}
+                  onChange={(e) => setMixedPortText(e.target.value)}
+                  onBlur={() => commitPortField("mixed_port")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !isImeComposing(e)) {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  className="sketch-input w-24 min-h-[40px] px-2.5 py-1.5 text-xs font-mono text-right"
+                />
+                {isMixedPortDirty && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => commitPortField("mixed_port")}
+                    className="sketch-btn sketch-btn-primary min-h-[36px] px-2.5 py-1 text-[11px]"
+                  >
+                    {t("settings.applyPort")}
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3">
               <label className="text-xs font-medium text-foreground">
                 {t("settings.clashApiPort")}
               </label>
-              <input
-                type="number"
-                min={1}
-                max={65535}
-                value={clashApiPortText}
-                onChange={(e) => setClashApiPortText(e.target.value)}
-                onBlur={() => commitPortField("clash_api_port")}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.currentTarget.blur();
-                  }
-                }}
-                className="sketch-input w-24 min-h-[40px] px-2.5 py-1.5 text-xs font-mono text-right"
-              />
+              <div className="flex items-center gap-1.5 shrink-0">
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={clashApiPortText}
+                  onChange={(e) => setClashApiPortText(e.target.value)}
+                  onBlur={() => commitPortField("clash_api_port")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !isImeComposing(e)) {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  className="sketch-input w-24 min-h-[40px] px-2.5 py-1.5 text-xs font-mono text-right"
+                />
+                {isClashApiPortDirty && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => commitPortField("clash_api_port")}
+                    className="sketch-btn sketch-btn-primary min-h-[36px] px-2.5 py-1 text-[11px]"
+                  >
+                    {t("settings.applyPort")}
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="px-3.5 py-2.5 min-h-[48px] space-y-2">
@@ -1049,7 +1096,7 @@ export const Settings: React.FC = () => {
 
         {/* 2. Platform Status (Android merged card vs narrow desktop) */}
         {platformInfo?.is_mobile ? (
-          <div>
+          <div data-settings-section="system">
             <h3 className="sketch-section-kicker px-1 mb-1.5">
               {t("settings.mobilePlatformCardTitle")}
             </h3>
@@ -1070,7 +1117,7 @@ export const Settings: React.FC = () => {
             </div>
           </div>
         ) : (
-          <div>
+          <div data-settings-section="system">
             <h3 className="sketch-section-kicker px-1 mb-1.5">
               {t("settings.systemSettings")}
             </h3>
@@ -1108,7 +1155,7 @@ export const Settings: React.FC = () => {
         <SkinDivider variant="bow" className="h-5 -my-1" />
 
         {/* 3. Language */}
-        <div>
+        <div data-settings-section="language">
           <h3 className="sketch-section-kicker px-1 mb-1.5">
             {t("settings.appearance")}
           </h3>
@@ -1143,7 +1190,7 @@ export const Settings: React.FC = () => {
         <SkinDivider variant="diamond" className="h-5 -my-1" />
 
         {/* 4. Diagnostics */}
-        <div>
+        <div data-settings-section="diagnostics">
           <h3 className="sketch-section-kicker px-1 mb-1.5">
             {t("settings.diagnosticsTitle", "Diagnostics & Disaster Recovery")}
           </h3>
@@ -1250,7 +1297,7 @@ export const Settings: React.FC = () => {
         <SkinDivider variant="bow" className="h-5 -my-1" />
 
         {/* 5. About & App Updates */}
-        <div>
+        <div data-settings-section="about">
           <h3 className="sketch-section-kicker px-1 mb-1.5">
             {t("settings.aboutAndUpdates")}
           </h3>
@@ -1343,7 +1390,7 @@ export const Settings: React.FC = () => {
       <div className="settings-page-grid hidden md:block space-y-6">
 
       {/* 1. Core & Network Configuration */}
-      <div className="sketch-card relative isolate p-6 space-y-5">
+      <div data-settings-section="core" className="sketch-card relative isolate p-6 space-y-5">
         <SkinCornerOrnaments variant="lace" positions="diagonal" />
         <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
           <Cpu className="w-4 h-4 text-primary" />
@@ -1379,40 +1426,64 @@ export const Settings: React.FC = () => {
             <label className="block text-xs font-medium text-muted-foreground mb-1">
               {t("settings.mixedPort")}
             </label>
-            <input
-              type="number"
-              min={1}
-              max={65535}
-              value={mixedPortText}
-              onChange={(e) => setMixedPortText(e.target.value)}
-              onBlur={() => commitPortField("mixed_port")}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.currentTarget.blur();
-                }
-              }}
-              className="sketch-input w-full px-3 py-2 text-xs font-mono"
-            />
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                value={mixedPortText}
+                onChange={(e) => setMixedPortText(e.target.value)}
+                onBlur={() => commitPortField("mixed_port")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !isImeComposing(e)) {
+                    e.currentTarget.blur();
+                  }
+                }}
+                className="sketch-input flex-1 min-w-0 px-3 py-2 text-xs font-mono"
+              />
+              {isMixedPortDirty && (
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => commitPortField("mixed_port")}
+                  className="sketch-btn sketch-btn-primary px-3 py-2 text-xs shrink-0"
+                >
+                  {t("settings.applyPort")}
+                </button>
+              )}
+            </div>
           </div>
 
           <div>
             <label className="block text-xs font-medium text-muted-foreground mb-1">
               {t("settings.clashApiPort")}
             </label>
-            <input
-              type="number"
-              min={1}
-              max={65535}
-              value={clashApiPortText}
-              onChange={(e) => setClashApiPortText(e.target.value)}
-              onBlur={() => commitPortField("clash_api_port")}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.currentTarget.blur();
-                }
-              }}
-              className="sketch-input w-full px-3 py-2 text-xs font-mono"
-            />
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                value={clashApiPortText}
+                onChange={(e) => setClashApiPortText(e.target.value)}
+                onBlur={() => commitPortField("clash_api_port")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !isImeComposing(e)) {
+                    e.currentTarget.blur();
+                  }
+                }}
+                className="sketch-input flex-1 min-w-0 px-3 py-2 text-xs font-mono"
+              />
+              {isClashApiPortDirty && (
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => commitPortField("clash_api_port")}
+                  className="sketch-btn sketch-btn-primary px-3 py-2 text-xs shrink-0"
+                >
+                  {t("settings.applyPort")}
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-col justify-end space-y-2">
@@ -1519,7 +1590,7 @@ export const Settings: React.FC = () => {
       <SkinDivider variant="diamond" className="h-5 md:-my-1" />
 
       {/* 2. System & Autostart */}
-      <div className="sketch-card relative isolate p-6 space-y-4">
+      <div data-settings-section="system" className="sketch-card relative isolate p-6 space-y-4">
         <SkinCornerOrnaments variant="ribbon" positions="diagonal" />
         <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
           <Shield className="w-4 h-4 text-primary" />
@@ -1564,8 +1635,8 @@ export const Settings: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-semibold block">
                     {platformInfo?.os === "windows" || !platformInfo
-                      ? "UAC Administrator Elevation"
-                      : "TUN Privilege Elevation"}
+                      ? t("settings.uacElevationTitle")
+                      : t("settings.tunElevationTitle")}
                   </span>
                   <span
                     className={`sketch-badge text-[10px] ${
@@ -1574,11 +1645,11 @@ export const Settings: React.FC = () => {
                         : "sketch-badge-amber"
                     }`}
                   >
-                    {isElevated ? t("settings.isElevated") : "Standard User"}
+                    {isElevated ? t("settings.isElevated") : t("settings.standardUser")}
                   </span>
                 </div>
                 <p className="text-[11px] text-muted-foreground mt-0.5">
-                  {isElevated ? "Full privileges granted" : t("settings.notElevated")}
+                  {isElevated ? t("settings.fullPrivilegesGranted") : t("settings.notElevated")}
                 </p>
                 {platformInfo?.os !== "linux" && (
                   <p className="text-[11px] text-muted-foreground/90 mt-1 max-w-2xl leading-relaxed">
@@ -1625,7 +1696,7 @@ export const Settings: React.FC = () => {
                     </span>
                   )}
                   <span className="sketch-badge text-[10px] font-mono text-muted-foreground">
-                    Service: {serviceState}
+                    {t("settings.serviceLabel")}: {serviceState}
                   </span>
                 </div>
                 <p className="text-[11px] text-muted-foreground">
@@ -1723,7 +1794,7 @@ export const Settings: React.FC = () => {
       <SkinDivider variant="bow" className="h-5 md:-my-1" />
 
       {/* 2B. Core Binaries & Online Updater */}
-      <div className="sketch-card relative isolate p-6 space-y-4">
+      <div data-settings-section="cores" className="sketch-card relative isolate p-6 space-y-4">
         <SkinCornerOrnaments variant="leaf" positions="diagonal" />
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
@@ -1874,7 +1945,7 @@ export const Settings: React.FC = () => {
       <SkinDivider variant="diamond" className="h-5 md:-my-1" />
 
       {/* 3. Language */}
-      <div className="sketch-card relative isolate p-6 space-y-4">
+      <div data-settings-section="language" className="sketch-card relative isolate p-6 space-y-4">
         <SkinCornerOrnaments variant="dotted" positions="diagonal" />
         <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
           <SkinIcon
@@ -1925,7 +1996,7 @@ export const Settings: React.FC = () => {
       <SkinDivider variant="bow" className="h-5 md:-my-1" />
 
       {/* 4. Diagnostics & Disaster Recovery */}
-      <div className="sketch-card relative isolate p-6 space-y-4">
+      <div data-settings-section="diagnostics" className="sketch-card relative isolate p-6 space-y-4">
         <SkinCornerOrnaments variant="lace" positions="diagonal" />
         <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">
           <SkinIcon
@@ -2038,7 +2109,7 @@ export const Settings: React.FC = () => {
       <SkinDivider variant="diamond" className="h-5 md:-my-1" />
 
       {/* 5. About & App Updates */}
-      <div className="sketch-card relative isolate p-6 space-y-4">
+      <div data-settings-section="about" className="sketch-card relative isolate p-6 space-y-4">
         <SkinCornerOrnaments variant="ribbon" positions="diagonal" />
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-2">

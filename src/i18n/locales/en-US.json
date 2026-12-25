@@ -33,7 +33,13 @@
     "dropIgnoredUnsupported": "{{count}} unsupported skipped",
     "dropUnsupported": "Unsupported file format. Supported: {{formats}}",
     "loadFailed": "Failed to load data: {{err}}",
-    "retry": "Retry"
+    "retry": "Retry",
+    "notifications": "Notifications",
+    "resetFilters": "Reset filters",
+    "clearSearch": "Clear search",
+    "noMatchesTitle": "No matching results",
+    "noMatchesHint": "Try adjusting your search or resetting filters",
+    "cancelSelection": "Clear selection"
   },
   "errorBoundary": {
     "title": "UI Rendering Error Occurred",
@@ -51,7 +57,19 @@
     "rules": "Routing Rules",
     "connections": "Connections",
     "logs": "Logs & Diagnostics",
-    "settings": "Settings"
+    "settings": "Settings",
+    "shortcuts": "Keyboard Shortcuts",
+    "shortcutsHint": "Keyboard shortcuts (?)"
+  },
+  "shortcuts": {
+    "title": "Keyboard Shortcuts",
+    "subtitle": "Navigate, search, and submit faster on desktop",
+    "switchTabs": "Switch between the 7 main pages (Dashboard to Settings)",
+    "focusSearch": "Focus the visible search box on the current page",
+    "closeOrClear": "Clear search, blur input, or close dialogs & drawers",
+    "quickSubmit": "Quick-submit modal forms (e.g. URI import)",
+    "openHelp": "Open this keyboard shortcuts guide",
+    "hintFooter": "Single-key shortcuts pause while typing, composing with an IME, or when a modal dialog is open."
   },
   "dashboard": {
     "connected": "Service Running",
@@ -149,7 +167,11 @@
     "xrayTrafficUnsupportedTitle": "Live Traffic Unavailable on Standalone Xray",
     "xrayTrafficUnsupportedDesc": "Standalone Xray does not expose a Clash REST API, so real-time speed polling is paused. Switch to sing-box or mihomo for live traffic telemetry.",
     "copyProxyUrl": "Click to copy proxy URL {{url}}",
-    "proxyUrlCopied": "Copied proxy URL: {{url}}"
+    "proxyUrlCopied": "Copied proxy URL: {{url}}",
+    "setupHintTitle": "No proxy nodes yet",
+    "setupHintDesc": "Import a subscription or add a node to start proxying",
+    "goToSubscriptions": "Import Sub",
+    "goToProxies": "Add Node"
   },
   "proxies": {
     "title": "Proxy Nodes",
@@ -235,7 +257,17 @@
     "pickFastest": "Fastest",
     "fastestSelected": "Switched to fastest node: {{name}} ({{ms}} ms)",
     "noLatencyForFastest": "No latency data yet — running speed test…",
-    "sortByLatencyShort": "Latency"
+    "sortByLatencyShort": "Latency",
+    "quickUriTab": "Quick URI Import",
+    "manualEntryTab": "Manual Entry",
+    "nodeNameLabel": "Node Name",
+    "pasteFromClipboard": "Paste from clipboard",
+    "quickImportHotkeyHint": "Press Ctrl / ⌘ + Enter to import",
+    "jumpToActive": "Locate Active",
+    "activeNodeFilteredOut": "Active node was filtered out — filters reset to locate it",
+    "noMatchingNodes": "No nodes match current filters",
+    "noMatchingNodesHint": "Clear the search or reset subscription, protocol, and group filters",
+    "goToSubs": "Open Subscriptions"
   },
   "subscriptions": {
     "title": "Subscriptions",
@@ -289,7 +321,13 @@
     "insecureHttpRequired": "Check 'Allow insecure HTTP subscription' to acknowledge the risk, or switch to https://.",
     "updatingProgress": "Updating {{done}}/{{total}}",
     "allSubsUpdatedDetailed": "Updated {{updated}}/{{total}} subscriptions ({{nodes}} nodes total, {{failed}} failed)",
-    "noUpdatableSubs": "No enabled remote subscriptions to update"
+    "noUpdatableSubs": "No enabled remote subscriptions to update",
+    "copyUrl": "Copy subscription URL",
+    "urlCopied": "Subscription URL copied",
+    "searchPlaceholder": "Filter subscriptions by name or URL...",
+    "noMatchingSubs": "No matching subscriptions",
+    "noMatchingSubsHint": "Try a different keyword or clear the search",
+    "disabledBadge": "Disabled"
   },
   "deepLink": {
     "confirmTitle": "Confirm Subscription Import",
@@ -364,7 +402,16 @@
     "typeGeoSite": "GeoSite (e.g. cn, geolocation-!cn, telegram)",
     "typeGeoIp": "GeoIP (e.g. cn, telegram)",
     "typePort": "Port (e.g. 80, 443, 22)",
-    "typeProcessName": "Process Name (e.g. chrome.exe, telegram.exe)"
+    "typeProcessName": "Process Name (e.g. chrome.exe, telegram.exe)",
+    "editRule": "Edit Rule",
+    "ruleUpdated": "Routing rule updated",
+    "ruleEnabled": "Rule enabled",
+    "ruleDisabled": "Rule disabled",
+    "searchPlaceholder": "Filter rules by type, pattern, or action...",
+    "noMatchingRules": "No custom rules match your search",
+    "reorderDisabledWhileSearching": "Reordering is paused while filtering — clear search to reorder",
+    "dnsDirtyHint": "Unsaved DNS changes",
+    "saveDns": "Save"
   },
   "connections": {
     "title": "Active Connections",
@@ -395,7 +442,12 @@
     "pollingPaused": "Live refresh paused",
     "sortNewest": "Newest",
     "sortTraffic": "Traffic",
-    "hostCopied": "Copied host: {{host}}"
+    "hostCopied": "Copied host: {{host}}",
+    "action": "Action",
+    "pausedBanner": "Live refresh paused — connection list is frozen",
+    "noMatchingTitle": "No matching connections",
+    "noMatchingDesc": "Adjust the filter query or protocol selector",
+    "copyHostHint": "Click to copy {{host}}"
   },
   "logs": {
     "title": "Logs & Telemetry Diagnostics",
@@ -442,7 +494,19 @@
     "verboseRecordingDesc": "Capturing #seq correlation IDs, debug core logs, slow/failed IPC calls, and uncaught JS errors (auto-redacted).",
     "warnErrorOnly": "Errors & Warnings",
     "copyBugReport": "Copy bug report",
-    "bugReportCopied": "Copied Markdown bug report summary"
+    "bugReportCopied": "Copied Markdown bug report summary",
+    "allLevels": "All Levels",
+    "allCores": "All Cores",
+    "sourceRust": "Rust App",
+    "sourceSystem": "System",
+    "sourceFrontend": "Frontend UI",
+    "consoleTitle": "Unified Log Console ({{count}} events)",
+    "jumpToLatest": "Jump to latest",
+    "noMatchingLogs": "No logs match the current filters",
+    "portAutoSwitched": "auto-switched",
+    "startCore": "Start",
+    "stopCore": "Stop",
+    "restartCore": "Restart"
   },
   "settings": {
     "title": "System Settings",
@@ -604,6 +668,20 @@
     "coreSourceOfferLink": "Core Source Offer",
     "backupDb": "Backup Encrypted DB",
     "backingUpDb": "Backing up...",
-    "dbBackupSuccess": "Encrypted DB backup saved to backups/{{file}} (ciphertext only)"
+    "dbBackupSuccess": "Encrypted DB backup saved to backups/{{file}} (ciphertext only)",
+    "uacElevationTitle": "UAC Administrator Elevation",
+    "tunElevationTitle": "TUN Privilege Elevation",
+    "standardUser": "Standard User",
+    "fullPrivilegesGranted": "Full privileges granted",
+    "serviceLabel": "Service",
+    "applyPort": "Apply",
+    "jumpNavLabel": "Settings sections",
+    "sectionCore": "Core",
+    "sectionSystem": "System",
+    "sectionCores": "Updates",
+    "sectionLanguage": "Language",
+    "sectionDiagnostics": "Diagnostics",
+    "sectionAbout": "About",
+    "skinPickerTriggerHint": "Click logo to switch theme skin"
   }
 }

@@ -1323,7 +1323,7 @@
   }
 }
 
-/* Native <dialog> modal scroll containment (blocks background page scroll). */
+/* Native <dialog> modal scroll containment & smooth top-layer entry/exit. */
 dialog.nova-modal-dialog {
   padding: 0;
   margin: 0;
@@ -1336,10 +1336,22 @@ dialog.nova-modal-dialog {
   height: 100%;
   inset: 0;
   overflow: hidden;
+  opacity: 0;
+  transition-property: opacity, display, overlay;
+  transition-duration: 180ms;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
 }
 
 dialog.nova-modal-dialog[open] {
   display: flex;
+  opacity: 1;
+}
+
+@starting-style {
+  dialog.nova-modal-dialog[open] {
+    opacity: 0;
+  }
 }
 
 dialog.nova-modal-dialog:modal {
@@ -1347,17 +1359,52 @@ dialog.nova-modal-dialog:modal {
 }
 
 dialog.nova-modal-dialog::backdrop {
-  background: var(--sketch-backdrop);
+  background-color: transparent;
   overflow: hidden;
   overscroll-behavior: contain;
+  transition-property: background-color, display, overlay;
+  transition-duration: 180ms;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+dialog.nova-modal-dialog[open]::backdrop {
+  background-color: var(--sketch-backdrop);
+}
+
+@starting-style {
+  dialog.nova-modal-dialog[open]::backdrop {
+    background-color: transparent;
+  }
 }
 
 dialog.nova-modal-dialog > div {
   border: 1px solid var(--key-line);
-  border-radius: 1px;
+  border-radius: var(--sketch-organic-radius, 1px);
   background: var(--paper);
   box-shadow: 0 20px 60px var(--graphite-shadow);
   color: var(--ink-4b);
+  transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 180ms ease-out;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.nova-modal-dialog[open] > div {
+    transform: none;
+  }
+
+  @starting-style {
+    dialog.nova-modal-dialog[open] > div {
+      transform: translateY(14px);
+    }
+  }
+
+  @media (min-width: 768px) {
+    @starting-style {
+      dialog.nova-modal-dialog[open] > div {
+        transform: translateY(6px) scale(0.97);
+      }
+    }
+  }
 }
 
 /* Mobile navigation drawer (<dialog> top-layer with touch swipe-to-dismiss). */
@@ -1373,12 +1420,24 @@ dialog.nova-drawer {
   background: transparent;
   color: inherit;
   overflow: hidden;
+  opacity: 0;
+  transition-property: opacity, display, overlay;
+  transition-duration: 180ms;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
 }
 
 dialog.nova-drawer[open] {
   display: flex;
   justify-content: flex-start;
   align-items: stretch;
+  opacity: 1;
+}
+
+@starting-style {
+  dialog.nova-drawer[open] {
+    opacity: 0;
+  }
 }
 
 dialog.nova-drawer:modal {
@@ -1386,9 +1445,23 @@ dialog.nova-drawer:modal {
 }
 
 dialog.nova-drawer::backdrop {
-  background: var(--sketch-backdrop);
+  background-color: transparent;
   overflow: hidden;
   overscroll-behavior: contain;
+  transition-property: background-color, display, overlay;
+  transition-duration: 180ms;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+dialog.nova-drawer[open]::backdrop {
+  background-color: var(--sketch-backdrop);
+}
+
+@starting-style {
+  dialog.nova-drawer[open]::backdrop {
+    background-color: transparent;
+  }
 }
 
 .nova-drawer-sheet {
@@ -1401,6 +1474,90 @@ dialog.nova-drawer::backdrop {
   border-right: 1px solid var(--key-line);
   background: var(--sidebar);
   box-shadow: 12px 0 36px var(--graphite-shadow);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    dialog.nova-drawer[open] .nova-drawer-sheet {
+      transform: translateX(-100%);
+    }
+  }
+}
+
+/* Global Toast stack (theme-aware across all 5 skins). */
+.nova-toast {
+  --toast-accent: var(--sketch-blue);
+  --toast-wash: var(--sketch-blue-soft);
+  border: 1px solid var(--control-line);
+  border-left: 3px solid var(--toast-accent);
+  border-radius: var(--sketch-organic-radius, 2px);
+  background-color: var(--paper);
+  background-image: linear-gradient(var(--toast-wash), var(--toast-wash));
+  color: var(--ink-4b);
+  box-shadow:
+    0 2px 6px var(--graphite-shadow),
+    0 12px 28px var(--graphite-shadow);
+}
+
+.nova-toast[data-tone="success"] {
+  --toast-accent: var(--sketch-green);
+  --toast-wash: var(--sketch-green-soft);
+}
+
+.nova-toast[data-tone="warn"] {
+  --toast-accent: var(--sketch-amber);
+  --toast-wash: var(--sketch-amber-soft);
+}
+
+.nova-toast[data-tone="error"] {
+  --toast-accent: var(--sketch-red);
+  --toast-wash: var(--sketch-red-soft);
+}
+
+@keyframes nova-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .nova-toast-enter {
+    animation: nova-toast-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+}
+
+/* Paper-matched skeleton placeholder for loading cards. */
+.sketch-skeleton {
+  border: 1px solid var(--line-soft);
+  border-radius: var(--sketch-organic-radius, 2px);
+  background: var(--paper-muted);
+}
+
+@keyframes sketch-skeleton-pulse {
+  0%, 100% { opacity: 0.92; }
+  50% { opacity: 0.52; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sketch-skeleton {
+    animation: sketch-skeleton-pulse 1.5s ease-in-out infinite;
+  }
+}
+
+/* Subtle left hairline tint for warn/error log lines for instant scanability. */
+.log-row-warn {
+  border-left: 2px solid var(--sketch-amber);
+  background: var(--sketch-amber-soft);
+}
+
+.log-row-error {
+  border-left: 2px solid var(--sketch-red);
+  background: var(--sketch-red-soft);
 }
 
 .nova-drawer-sheet::-webkit-scrollbar {
@@ -1468,7 +1625,9 @@ table tbody tr:hover {
   .structural-direction-arrows-connected,
   .structural-hatch-connected,
   .structural-hatch-idle,
-  .structural-anchor-idle {
+  .structural-anchor-idle,
+  .sketch-skeleton,
+  .nova-toast-enter {
     animation: none !important;
     will-change: auto;
   }
@@ -1484,13 +1643,35 @@ table tbody tr:hover {
     transform: none !important;
   }
 
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+  dialog.nova-modal-dialog,
+  dialog.nova-modal-dialog::backdrop,
+  dialog.nova-drawer,
+  dialog.nova-drawer::backdrop {
+    transition-duration: 100ms;
+  }
+
+  dialog.nova-modal-dialog > div,
+  .nova-drawer-sheet {
+    transition-property: opacity;
+    transition-duration: 100ms;
+  }
+
+  .sketch-btn:hover:not(:disabled):not([aria-disabled="true"]),
+  .sketch-btn:active:not(:disabled):not([aria-disabled="true"]),
+  .sketch-hero-btn:hover:not(:disabled),
+  .sketch-hero-btn:active:not(:disabled),
+  .sketch-node-card[role="button"]:hover,
+  .sketch-node-card[role="button"]:active,
+  .sketch-power-dial:hover:not(:disabled),
+  .sketch-power-dial:active:not(:disabled),
+  .editorial-power-ring:hover:not(:disabled),
+  .editorial-power-ring:active:not(:disabled) {
+    transform: none;
+  }
+
+  .animate-bounce,
+  .animate-pulse {
+    animation: none;
   }
 }
 
@@ -1537,6 +1718,8 @@ table tbody tr:hover {
   .sketch-pill,
   .sketch-kbd,
   .nova-drawer-sheet,
+  .nova-toast,
+  .sketch-skeleton,
   dialog.nova-modal-dialog > div {
     border-color: CanvasText;
     background: Canvas;

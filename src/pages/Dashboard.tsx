@@ -53,6 +53,7 @@ import {
 import { formatBytes, formatLatency, getProtocolBadge } from "../lib/utils";
 import { formatUptime, resolveActiveNode } from "../lib/listHelpers";
 import { writeClipboardText } from "../lib/clipboard";
+import { toast } from "../lib/toastStore";
 import { SpeedChart } from "../components/SpeedChart";
 import { QuickNodeSheet } from "../components/QuickNodeSheet";
 import { MobileSheet } from "../components/MobileSheet";
@@ -770,6 +771,7 @@ export const Dashboard: React.FC = () => {
     void writeClipboardText(proxyUrl)
       .then(() => {
         setPortCopied(true);
+        toast.success(t("dashboard.proxyUrlCopied", { url: proxyUrl }));
         if (portCopyTimerRef.current !== null) {
           window.clearTimeout(portCopyTimerRef.current);
         }
@@ -778,7 +780,9 @@ export const Dashboard: React.FC = () => {
           portCopyTimerRef.current = null;
         }, 1800);
       })
-      .catch(() => {});
+      .catch(() => {
+        toast.warn(t("common.clipboardUnavailable"));
+      });
   };
 
   // Split formatted speeds into big serif value + small mono unit for the metric cells.
@@ -1262,9 +1266,28 @@ export const Dashboard: React.FC = () => {
                   <span className="block tracking-[0.8px]">
                     {isConnected ? "LISTENING" : "STANDBY"}
                   </span>
-                  <span className="block text-[10px] text-foreground/80">
-                    127.0.0.1:{activePort}
-                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopyProxyUrl}
+                    title={
+                      portCopied
+                        ? t("dashboard.proxyUrlCopied", { url: proxyUrl })
+                        : t("dashboard.copyProxyUrl", { url: proxyUrl })
+                    }
+                    aria-label={
+                      portCopied
+                        ? t("dashboard.proxyUrlCopied", { url: proxyUrl })
+                        : t("dashboard.copyProxyUrl", { url: proxyUrl })
+                    }
+                    className="inline-flex items-center gap-1 rounded-[1px] px-1 py-0.5 text-[10px] text-foreground/80 hover:bg-secondary/70 hover:text-foreground transition-colors cursor-pointer"
+                  >
+                    <span>127.0.0.1:{activePort}</span>
+                    {portCopied ? (
+                      <Check className="h-3 w-3 text-[color:var(--sketch-green-ink)]" aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-3 w-3 opacity-55" aria-hidden="true" />
+                    )}
+                  </button>
                 </div>
               </div>
             </>
@@ -1481,6 +1504,39 @@ export const Dashboard: React.FC = () => {
               </div>
             </div>
           </section>
+
+          {/* First-run / zero-node onboarding banner */}
+          {allNodes.length === 0 && (
+            <div className="sketch-banner-info dashboard-fg-card relative z-10 flex-wrap items-center justify-between gap-2.5 p-3 md:p-3.5 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <div className="min-w-0">
+                  <span className="font-semibold block">
+                    {t("dashboard.setupHintTitle")}
+                  </span>
+                  <span className="text-[11px] opacity-90 block">
+                    {t("dashboard.setupHintDesc")}
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setCurrentTab("subscriptions")}
+                  className="sketch-btn sketch-btn-primary px-3 py-1.5 text-xs"
+                >
+                  {t("dashboard.goToSubscriptions")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCurrentTab("proxies")}
+                  className="sketch-btn px-3 py-1.5 text-xs"
+                >
+                  {t("dashboard.goToProxies")}
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Live telemetry */}
           <section className="draft-card dashboard-fg-card min-w-0 p-3.5 md:p-4" aria-label={t("dashboard.coreInfo")}>

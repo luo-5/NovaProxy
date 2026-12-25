@@ -23,7 +23,21 @@ export interface ShortcutKeyEvent {
 
 export type GlobalShortcutAction =
   | { type: "switch-tab"; tab: NavTab }
-  | { type: "focus-search" };
+  | { type: "focus-search" }
+  | { type: "open-shortcuts" };
+
+/**
+ * IME composition guard matching Modern Web Guidance (handles Safari WebKit 165004 `keyCode: 229`).
+ */
+export function isImeComposing(event: {
+  isComposing?: boolean;
+  keyCode?: number;
+  nativeEvent?: { isComposing?: boolean; keyCode?: number };
+}): boolean {
+  if (event.isComposing || event.nativeEvent?.isComposing) return true;
+  const code = event.keyCode ?? event.nativeEvent?.keyCode;
+  return code === 229;
+}
 
 /**
  * Returns true when an event target is a form control or content-editable element
@@ -50,6 +64,7 @@ export function isEditableTarget(target: EventTarget | null): boolean {
  * Resolves a global desktop keyboard shortcut without hijacking modal dialogs or typing.
  * - `Ctrl/Cmd + 1..7` switches between the 7 primary tabs.
  * - `Ctrl/Cmd + K` or non-editable `/` focuses the active page's visible search box.
+ * - Non-editable `?` opens the keyboard shortcuts guide modal.
  */
 export function resolveGlobalShortcut(
   event: ShortcutKeyEvent,
@@ -72,9 +87,15 @@ export function resolveGlobalShortcut(
     return null;
   }
 
-  if (!hasPrimaryModifier && !event.altKey && event.key === "/") {
-    if (isEditableTarget(event.target)) return null;
-    return { type: "focus-search" };
+  if (!hasPrimaryModifier && !event.altKey) {
+    if (event.key === "/") {
+      if (isEditableTarget(event.target)) return null;
+      return { type: "focus-search" };
+    }
+    if (event.key === "?") {
+      if (isEditableTarget(event.target)) return null;
+      return { type: "open-shortcuts" };
+    }
   }
 
   return null;

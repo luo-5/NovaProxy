@@ -12,6 +12,7 @@ import {
   X,
   Moon,
   Sun,
+  Keyboard,
 } from "./icons/SketchIcons";
 import { useAppStore, NavTab } from "../stores/appStore";
 import { getAppVersion } from "../lib/ipc";
@@ -258,7 +259,7 @@ export const Sidebar: React.FC = () => {
               type="button"
               onClick={() => setSkinPickerOpen(true)}
               aria-label={t("settings.uiTheme")}
-              title={t("settings.uiTheme")}
+              title={`${t("settings.uiTheme")} · ${t("settings.skinPickerTriggerHint")}`}
               className="group relative flex h-9 w-9 shrink-0 items-center justify-center rounded-[5px] transition-all hover:scale-[1.04] hover:ring-2 hover:ring-[color:var(--accent-blue)]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--accent-blue)] active:scale-95 cursor-pointer"
             >
               <SkinIcon
@@ -370,27 +371,40 @@ export const Sidebar: React.FC = () => {
             sing-box • mihomo • Xray
           </div>
 
-          <button
-            type="button"
-            onClick={handleToggleTheme}
-            aria-label={t("settings.theme")}
-            className="sketch-btn w-full text-xs"
-          >
-            {theme === "dark" ? (
-              <SkinIcon
-                asset={MOONLIT_ASSETS.utils.themeLight}
-                fallback={<Sun className="w-4 h-4 text-sketch-amber" aria-hidden="true" />}
-                className="h-4 w-4"
-              />
-            ) : (
-              <SkinIcon
-                asset={MOONLIT_ASSETS.utils.themeDark}
-                fallback={<Moon className="w-4 h-4 text-sketch-blue" aria-hidden="true" />}
-                className="h-4 w-4"
-              />
-            )}
-            <span>{theme === "dark" ? t("settings.lightTheme") : t("settings.darkTheme")}</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleToggleTheme}
+              aria-label={t("settings.theme")}
+              className="sketch-btn flex-1 min-w-0 text-xs"
+            >
+              {theme === "dark" ? (
+                <SkinIcon
+                  asset={MOONLIT_ASSETS.utils.themeLight}
+                  fallback={<Sun className="w-4 h-4 text-sketch-amber" aria-hidden="true" />}
+                  className="h-4 w-4"
+                />
+              ) : (
+                <SkinIcon
+                  asset={MOONLIT_ASSETS.utils.themeDark}
+                  fallback={<Moon className="w-4 h-4 text-sketch-blue" aria-hidden="true" />}
+                  className="h-4 w-4"
+                />
+              )}
+              <span className="truncate">
+                {theme === "dark" ? t("settings.lightTheme") : t("settings.darkTheme")}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent("novaproxy:open-shortcuts"))}
+              aria-label={t("nav.shortcuts")}
+              title={t("nav.shortcutsHint")}
+              className="sketch-btn w-9 shrink-0 px-0 text-muted-foreground hover:text-foreground"
+            >
+              <Keyboard className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </aside>
 

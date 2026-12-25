@@ -627,13 +627,21 @@
 }
 
 :root[data-ui-theme="v10-clean"] dialog.nova-modal-dialog > div,
-:root[data-ui-theme="v10-clean"] .nova-drawer-sheet {
+:root[data-ui-theme="v10-clean"] .nova-drawer-sheet,
+:root[data-ui-theme="v10-clean"] .nova-toast {
   border-width: 2.5px;
   border-color: var(--line-strong);
   border-radius: var(--drawn-radius);
   box-shadow: 4px 4px 0 rgb(var(--ink-rgb) / 0.18);
   background-image: var(--paper-fiber);
   background-size: 180px 180px;
+}
+
+:root[data-ui-theme="v10-clean"] .nova-toast {
+  border-left-width: 4px;
+  border-left-color: var(--toast-accent);
+  background-image: linear-gradient(var(--toast-wash), var(--toast-wash)), var(--paper-fiber);
+  background-size: auto, 180px 180px;
 }
 
 :root[data-ui-theme="v10-clean"] .editorial-power-ring,

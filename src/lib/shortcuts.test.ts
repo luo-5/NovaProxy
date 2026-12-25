@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   isEditableTarget,
+  isImeComposing,
   resolveGlobalShortcut,
   SHORTCUT_TABS,
   type ShortcutKeyEvent,
@@ -98,5 +99,31 @@ describe("Global Keyboard Shortcuts", () => {
     expect(
       resolveGlobalShortcut(makeEvent({ key: "/", isComposing: true }), false)
     ).toBeNull();
+  });
+
+  it("opens keyboard shortcuts modal on non-editable ? only", () => {
+    expect(
+      resolveGlobalShortcut(
+        makeEvent({ key: "?", shiftKey: true, target: { tagName: "DIV" } as unknown as EventTarget }),
+        false
+      )
+    ).toEqual({ type: "open-shortcuts" });
+
+    expect(
+      resolveGlobalShortcut(
+        makeEvent({ key: "?", shiftKey: true, target: { tagName: "INPUT" } as unknown as EventTarget }),
+        false
+      )
+    ).toBeNull();
+    expect(resolveGlobalShortcut(makeEvent({ key: "?" }), true)).toBeNull();
+    expect(resolveGlobalShortcut(makeEvent({ key: "?", ctrlKey: true }), false)).toBeNull();
+  });
+
+  it("guards IME composition including Safari keyCode 229", () => {
+    expect(isImeComposing({ isComposing: true, keyCode: 13 })).toBe(true);
+    expect(isImeComposing({ isComposing: false, keyCode: 229 })).toBe(true);
+    expect(isImeComposing({ nativeEvent: { isComposing: true } })).toBe(true);
+    expect(isImeComposing({ nativeEvent: { keyCode: 229 } })).toBe(true);
+    expect(isImeComposing({ isComposing: false, keyCode: 13 })).toBe(false);
   });
 });

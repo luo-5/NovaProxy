@@ -146,6 +146,11 @@ export const Copy = createSketchIcon("Copy", [
   "M16 8V2H2V16H8",
 ]);
 
+export const Crosshair = createSketchIcon("Crosshair", [
+  "M12 4A8 8 0 0 1 12 20A8 8 0 0 1 12 4Z",
+  "M12 2V6M12 18V22M2 12H6M18 12H22",
+]);
+
 export const Cpu = createSketchIcon("Cpu", [
   "M5 5H19V19H5Z",
   "M9 9H15V15H9Z",
@@ -225,6 +230,12 @@ export const Info = createSketchIcon("Info", [
   "M12 3A9 9 0 0 1 12 21A9 9 0 0 1 12 3Z",
   "M12 7H12.01",
   "M12 11V17",
+]);
+
+export const Keyboard = createSketchIcon("Keyboard", [
+  "M2 6H22V18H2Z",
+  "M6 10H6.01M10 10H10.01M14 10H14.01M18 10H18.01",
+  "M7 14H17",
 ]);
 
 export const Layers = createSketchIcon("Layers", [

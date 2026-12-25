@@ -1,10 +1,13 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { FileUp, AlertTriangle, Loader2 } from "./components/icons/SketchIcons";
+import { FileUp, Loader2 } from "./components/icons/SketchIcons";
 import { Sidebar } from "./components/Sidebar";
 import { Dashboard } from "./pages/Dashboard";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { ToastViewport } from "./components/ToastViewport";
+import { ShortcutsModal } from "./components/ShortcutsModal";
+import { toast } from "./lib/toastStore";
 
 const Proxies = lazy(() => import("./pages/Proxies").then((m) => ({ default: m.Proxies })));
 const Subscriptions = lazy(() =>
@@ -78,15 +81,18 @@ export const App: React.FC = () => {
     setActiveNode,
     applyAppUpdateProgress,
   } = useAppStore();
-  const [deepLinkNotice, setDeepLinkNotice] = useState<string | null>(null);
   const [pendingDeepLinks, setPendingDeepLinks] = useState<PendingDeepLink[]>([]);
-  const deepLinkNoticeTimerRef = useRef<number | null>(null);
   const [isDragging, setIsDragging] = useState<boolean>(false);
-  const [dropToast, setDropToast] = useState<DropToastState | null>(null);
-  const dropToastTimerRef = useRef<number | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const mainRef = useRef<HTMLElement | null>(null);
   const tRef = useRef(t);
   tRef.current = t;
+
+  useEffect(() => {
+    const onOpenShortcuts = () => setShortcutsOpen(true);
+    window.addEventListener("novaproxy:open-shortcuts", onOpenShortcuts);
+    return () => window.removeEventListener("novaproxy:open-shortcuts", onOpenShortcuts);
+  }, []);
 
   useEffect(() => {
     if (mainRef.current) {
@@ -136,6 +142,9 @@ export const App: React.FC = () => {
             searchInput.select();
           }
         }
+      } else if (action.type === "open-shortcuts") {
+        e.preventDefault();
+        setShortcutsOpen(true);
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
@@ -145,16 +154,21 @@ export const App: React.FC = () => {
     };
   }, [setCurrentTab]);
 
-  const showDropToast = useCallback((toast: DropToastState) => {
-    setDropToast(toast);
-    if (dropToastTimerRef.current !== null) {
-      window.clearTimeout(dropToastTimerRef.current);
-    }
-    dropToastTimerRef.current = window.setTimeout(() => {
-      setDropToast(null);
-      dropToastTimerRef.current = null;
-    }, 6000);
-  }, []);
+  const showDropToast = useCallback(
+    (item: DropToastState) => {
+      if (item.kind === "success") {
+        toast.success(item.message, {
+          action: {
+            label: tRef.current("common.viewProxies"),
+            onClick: () => setCurrentTab("proxies"),
+          },
+        });
+      } else {
+        toast.warn(item.message);
+      }
+    },
+    [setCurrentTab]
+  );
 
   const handleImportPaths = useCallback(
     async (paths: string[]) => {
@@ -466,9 +480,6 @@ export const App: React.FC = () => {
       window.removeEventListener("dragover", onDragOver);
       window.removeEventListener("dragleave", onDragLeave);
       window.removeEventListener("drop", onDrop);
-      if (dropToastTimerRef.current !== null) {
-        window.clearTimeout(dropToastTimerRef.current);
-      }
     };
   }, [handleImportFiles, handleImportPaths]);
 
@@ -511,7 +522,7 @@ export const App: React.FC = () => {
       if (result.status !== "confirmed") return;
       const sub = result.subscription;
       setPendingDeepLinks((prev) => prev.filter((item) => item.ticket_id !== pending.ticket_id));
-      setDeepLinkNotice(
+      toast.success(
         tRef.current("common.deepLinkImported", {
           name: sub.name,
           defaultValue: `已导入订阅: ${sub.name}`,
@@ -519,13 +530,6 @@ export const App: React.FC = () => {
       );
       setCurrentTab("subscriptions");
       window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
-      if (deepLinkNoticeTimerRef.current !== null) {
-        window.clearTimeout(deepLinkNoticeTimerRef.current);
-      }
-      deepLinkNoticeTimerRef.current = window.setTimeout(() => {
-        setDeepLinkNotice(null);
-        deepLinkNoticeTimerRef.current = null;
-      }, 5000);
     },
     [setCurrentTab, deepLinkConfirmController]
   );
@@ -588,10 +592,6 @@ export const App: React.FC = () => {
       disposed = true;
       window.removeEventListener("novaproxy:pending-deep-link", onPendingEvent);
       for (const fn of unlisteners) fn();
-      if (deepLinkNoticeTimerRef.current !== null) {
-        window.clearTimeout(deepLinkNoticeTimerRef.current);
-        deepLinkNoticeTimerRef.current = null;
-      }
     };
   }, [enqueuePendingDeepLink]);
 
@@ -599,57 +599,10 @@ export const App: React.FC = () => {
     <ErrorBoundary>
       <div className="flex flex-col md:flex-row h-[100dvh] w-full bg-background text-foreground overflow-hidden relative">
         <Sidebar />
-        <main ref={mainRef} className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain min-w-0">
-          {deepLinkNotice && (
-            <div
-              role="status"
-              className="sketch-card-flat fixed top-16 md:top-4 left-4 right-4 sm:left-auto z-50 flex items-center justify-between gap-3 px-4 py-2.5 text-xs font-medium max-w-md border-[color:var(--sketch-green)] bg-[color:var(--sketch-green-soft)] text-[color:var(--sketch-green-ink)]"
-            >
-              <span>{deepLinkNotice}</span>
-              <button
-                type="button"
-                onClick={() => setDeepLinkNotice(null)}
-                aria-label={t("common.close")}
-                className="px-1 opacity-75 hover:opacity-100 transition-opacity"
-              >
-                ×
-              </button>
-            </div>
-          )}
-          {dropToast && (
-            <div
-              role="status"
-              className={`sketch-card-flat fixed top-16 md:top-4 left-4 right-4 sm:left-auto z-50 flex items-center gap-3 px-4 py-2.5 border text-xs font-medium max-w-md ${
-                dropToast.kind === "success"
-                  ? "border-[color:var(--sketch-green)] bg-[color:var(--sketch-green-soft)] text-[color:var(--sketch-green-ink)]"
-                  : "border-[color:var(--sketch-amber)] bg-[color:var(--sketch-amber-soft)] text-[color:var(--sketch-amber-ink)]"
-              }`}
-            >
-              {dropToast.kind === "warn" && (
-                <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
-              )}
-              <span className="break-words">{dropToast.message}</span>
-              {dropToast.kind === "success" && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCurrentTab("proxies");
-                    setDropToast(null);
-                  }}
-                  className="sketch-btn sketch-btn-ghost px-2.5 py-1 text-xs text-[color:var(--sketch-green-ink)] shrink-0"
-                >
-                  {t("common.viewProxies")}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setDropToast(null)}
-                className="opacity-70 hover:opacity-100 px-1 shrink-0"
-              >
-                ×
-              </button>
-            </div>
-          )}
+        <main
+          ref={mainRef}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain min-w-0 scroll-pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))]"
+        >
           <ErrorBoundary key={currentTab}>
             {currentTab === "dashboard" && <Dashboard />}
             {currentTab !== "dashboard" && (
@@ -693,6 +646,11 @@ export const App: React.FC = () => {
           onConfirm={handleConfirmDeepLink}
           onCancel={handleCancelDeepLink}
         />
+        <ShortcutsModal
+          isOpen={shortcutsOpen}
+          onClose={() => setShortcutsOpen(false)}
+        />
+        <ToastViewport />
       </div>
     </ErrorBoundary>
   );

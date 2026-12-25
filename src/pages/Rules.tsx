@@ -9,11 +9,15 @@ import {
   Database,
   Sliders,
   Check,
+  Pencil,
+  Search,
+  X,
 } from "../components/icons/SketchIcons";
 import {
   getRoutingSettings,
   saveRoutingSettings,
   listRoutingRules,
+  upsertRoutingRule,
   deleteRoutingRule,
   reorderRoutingRules,
   getDnsSettings,
@@ -28,6 +32,8 @@ import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet } from "../components/MobileSheet";
 import { LazyModalBoundary } from "../components/LazyModalBoundary";
 import { useAppStore } from "../stores/appStore";
+import { toast } from "../lib/toastStore";
+import { isImeComposing } from "../lib/shortcuts";
 import {
   SkinCornerOrnaments,
   SkinDivider,
@@ -56,15 +62,15 @@ export const Rules: React.FC = () => {
   const [rules, setRules] = useState<RuleItem[]>([]);
   const [activeTab, setActiveTab] = useState<"routing" | "dns">("routing");
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
+  const [editingRule, setEditingRule] = useState<RuleItem | null>(null);
+  const [searchQuery, setSearchQuery] = useState<string>("");
   const [pendingDeleteRuleId, setPendingDeleteRuleId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [domesticDnsInput, setDomesticDnsInput] = useState<string>("");
   const [remoteDnsInput, setRemoteDnsInput] = useState<string>("");
   const [rulesetMirrorInput, setRulesetMirrorInput] = useState<string>("");
-  const toastTimerRef = useRef<number | null>(null);
 
   const fetchAll = async () => {
     try {
@@ -88,23 +94,45 @@ export const Rules: React.FC = () => {
 
   useEffect(() => {
     fetchAll();
-    return () => {
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
-    };
   }, []);
 
-  const showToast = (msg: string) => {
-    setToastMsg(msg);
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToastMsg(null);
-      toastTimerRef.current = null;
-    }, 2500);
+  const showToast = (msg: string, tone: "info" | "success" | "warn" | "error" = "info") => {
+    toast.show({ message: msg, tone });
   };
+
+  const handleToggleRuleEnabled = async (rule: RuleItem) => {
+    const next = { ...rule, enabled: !rule.enabled };
+    setRules((prev) => prev.map((r) => (r.id === rule.id ? next : r)));
+    try {
+      await upsertRoutingRule(next);
+      showToast(
+        next.enabled ? t("rules.ruleEnabled") : t("rules.ruleDisabled"),
+        "success"
+      );
+    } catch (err) {
+      setRules((prev) => prev.map((r) => (r.id === rule.id ? rule : r)));
+      showToast(String(err), "error");
+    }
+  };
+
+  const isSearchingRules = searchQuery.trim().length > 0;
+  const filteredRules = isSearchingRules
+    ? rules.filter((r) => {
+        const q = searchQuery.trim().toLowerCase();
+        return (
+          r.pattern.toLowerCase().includes(q) ||
+          r.rule_type.toLowerCase().includes(q) ||
+          r.action.type.toLowerCase().includes(q)
+        );
+      })
+    : rules;
+
+  const isDomesticDirty = Boolean(
+    dnsSettings && domesticDnsInput.trim() !== dnsSettings.domestic_dns.join(", ")
+  );
+  const isRemoteDirty = Boolean(
+    dnsSettings && remoteDnsInput.trim() !== dnsSettings.remote_dns.join(", ")
+  );
 
   // Toggle built-in rules
   const handleToggleBuiltin = async (key: "private_direct" | "cn_direct" | "ads_block") => {
@@ -274,17 +302,6 @@ export const Rules: React.FC = () => {
         </button>
       </MobileHeaderActions>
 
-      {/* Toast Notification */}
-      {toastMsg && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="sketch-card fixed bottom-16 md:bottom-6 left-4 right-4 sm:left-auto md:right-6 z-50 max-w-md px-4 py-2.5 text-xs font-medium break-words"
-        >
-          {toastMsg}
-        </div>
-      )}
-
       {loadError && (
         <div
           role="alert"
@@ -374,6 +391,7 @@ export const Rules: React.FC = () => {
                 {/* 1. Bypass Private IPs */}
                 <button
                   type="button"
+                  aria-pressed={routingSettings.private_direct}
                   onClick={() => handleToggleBuiltin("private_direct")}
                   className={`sketch-card-flat min-h-[48px] md:min-h-0 w-full text-left px-3.5 py-2.5 md:p-4 cursor-pointer select-none transition-all flex items-center md:items-start justify-between gap-3 ${
                     routingSettings.private_direct
@@ -403,6 +421,7 @@ export const Rules: React.FC = () => {
                 {/* 2. Direct Mainland */}
                 <button
                   type="button"
+                  aria-pressed={routingSettings.cn_direct}
                   onClick={() => handleToggleBuiltin("cn_direct")}
                   className={`sketch-card-flat min-h-[48px] md:min-h-0 w-full text-left px-3.5 py-2.5 md:p-4 cursor-pointer select-none transition-all flex items-center md:items-start justify-between gap-3 ${
                     routingSettings.cn_direct
@@ -432,6 +451,7 @@ export const Rules: React.FC = () => {
                 {/* 3. Block Ads */}
                 <button
                   type="button"
+                  aria-pressed={routingSettings.ads_block}
                   onClick={() => handleToggleBuiltin("ads_block")}
                   className={`sketch-card-flat min-h-[48px] md:min-h-0 w-full text-left px-3.5 py-2.5 md:p-4 cursor-pointer select-none transition-all flex items-center md:items-start justify-between gap-3 ${
                     routingSettings.ads_block
@@ -473,7 +493,7 @@ export const Rules: React.FC = () => {
                       value={rulesetMirrorInput}
                       onChange={(e) => setRulesetMirrorInput(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") {
+                        if (e.key === "Enter" && !isImeComposing(e)) {
                           e.preventDefault();
                           void handleSaveRulesetMirror();
                         }
@@ -520,13 +540,58 @@ export const Rules: React.FC = () => {
               </button>
             </div>
 
+            {rules.length > 0 && (
+              <div className="relative">
+                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" aria-hidden="true" />
+                <input
+                  type="text"
+                  data-page-search="true"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      if (searchQuery) {
+                        e.preventDefault();
+                        setSearchQuery("");
+                      } else {
+                        e.currentTarget.blur();
+                      }
+                    }
+                  }}
+                  placeholder={t("rules.searchPlaceholder")}
+                  className="sketch-input w-full pl-9 pr-8 py-2 text-xs"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    aria-label={t("common.clearSearch")}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )}
+
             {rules.length === 0 ? (
               <div className="sketch-hatch-soft border border-dashed border-ink/40 rounded-sketch p-8 text-center text-xs text-muted-foreground">
                 {t("rules.noCustomRules")}
               </div>
+            ) : filteredRules.length === 0 ? (
+              <div className="sketch-hatch-soft border border-dashed border-ink/40 rounded-sketch p-8 text-center space-y-2.5 text-xs text-muted-foreground">
+                <p>{t("rules.noMatchingRules")}</p>
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  className="sketch-btn text-xs"
+                >
+                  {t("common.clearSearch")}
+                </button>
+              </div>
             ) : (
               <div className="space-y-2">
-                {rules.map((rule, idx) => {
+                {filteredRules.map((rule, idx) => {
                   const actionType = rule.action.type;
                   const actionStyle =
                     actionType === "proxy"
@@ -537,17 +602,20 @@ export const Rules: React.FC = () => {
 
                   const isDragging = draggingId === rule.id;
                   const isDragOver = dragOverId === rule.id && draggingId !== rule.id;
+                  const reorderDisabled = isSearchingRules;
 
                   return (
                     <div
                       key={rule.id}
-                      draggable
+                      draggable={!reorderDisabled}
                       onDragStart={(e) => {
+                        if (reorderDisabled) return;
                         setDraggingId(rule.id);
                         e.dataTransfer.effectAllowed = "move";
                         e.dataTransfer.setData("text/plain", rule.id);
                       }}
                       onDragOver={(e) => {
+                        if (reorderDisabled) return;
                         e.preventDefault();
                         e.dataTransfer.dropEffect = "move";
                         if (dragOverId !== rule.id) {
@@ -558,6 +626,7 @@ export const Rules: React.FC = () => {
                         if (dragOverId === rule.id) setDragOverId(null);
                       }}
                       onDrop={(e) => {
+                        if (reorderDisabled) return;
                         e.preventDefault();
                         handleDropOnRule(rule.id);
                       }}
@@ -566,6 +635,8 @@ export const Rules: React.FC = () => {
                         setDragOverId(null);
                       }}
                       className={`sketch-card-flat p-3 flex flex-col md:flex-row md:items-center md:justify-between gap-2 md:gap-4 text-xs group transition-all ${
+                        !rule.enabled ? "opacity-60" : ""
+                      } ${
                         isDragging
                           ? "opacity-50 border-primary/50"
                           : isDragOver
@@ -577,23 +648,43 @@ export const Rules: React.FC = () => {
                         {/* Drag handle & accessible up/down buttons (desktop) */}
                         <div className="hidden md:flex items-center gap-1 text-muted-foreground">
                           <span
-                            title={t("rules.dragHint", { defaultValue: "拖拽调整优先级顺序" })}
-                            className="cursor-grab active:cursor-grabbing p-1 hover:text-foreground"
+                            title={
+                              reorderDisabled
+                                ? t("rules.reorderDisabledWhileSearching")
+                                : t("rules.dragHint", { defaultValue: "拖拽调整优先级顺序" })
+                            }
+                            className={`p-1 ${
+                              reorderDisabled
+                                ? "opacity-30 cursor-not-allowed"
+                                : "cursor-grab active:cursor-grabbing hover:text-foreground"
+                            }`}
                           >
                             <GripVertical className="w-3.5 h-3.5" />
                           </span>
                           <button
                             type="button"
-                            disabled={idx === 0}
+                            disabled={reorderDisabled || idx === 0}
                             onClick={() => handleMoveRule(idx, "up")}
+                            title={
+                              reorderDisabled
+                                ? t("rules.reorderDisabledWhileSearching")
+                                : t("rules.moveUp")
+                            }
+                            aria-label={t("rules.moveUp")}
                             className="p-1 hover:text-foreground disabled:opacity-30"
                           >
                             <ArrowUp className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
-                            disabled={idx === rules.length - 1}
+                            disabled={reorderDisabled || idx === filteredRules.length - 1}
                             onClick={() => handleMoveRule(idx, "down")}
+                            title={
+                              reorderDisabled
+                                ? t("rules.reorderDisabledWhileSearching")
+                                : t("rules.moveDown")
+                            }
+                            aria-label={t("rules.moveDown")}
                             className="p-1 hover:text-foreground disabled:opacity-30"
                           >
                             <ArrowDown className="w-3.5 h-3.5" />
@@ -606,12 +697,17 @@ export const Rules: React.FC = () => {
                         </span>
 
                         {/* Match Pattern */}
-                        <span className="font-mono text-xs font-medium text-foreground truncate" title={rule.pattern}>
+                        <span
+                          className={`font-mono text-xs font-medium text-foreground truncate ${
+                            !rule.enabled ? "line-through text-muted-foreground" : ""
+                          }`}
+                          title={rule.pattern}
+                        >
                           {rule.pattern}
                         </span>
                       </div>
 
-                      <div className="flex items-center justify-between md:justify-end gap-2 md:gap-3 shrink-0">
+                      <div className="flex items-center justify-between md:justify-end gap-2 md:gap-2.5 shrink-0">
                         {/* Action Badge */}
                         <span className={`sketch-badge text-[11px] capitalize ${actionStyle}`}>
                           {actionType}
@@ -621,7 +717,7 @@ export const Rules: React.FC = () => {
                           {/* Mobile up/down controls */}
                           <button
                             type="button"
-                            disabled={idx === 0}
+                            disabled={reorderDisabled || idx === 0}
                             onClick={() => handleMoveRule(idx, "up")}
                             aria-label={t("rules.moveUp")}
                             className="md:hidden touch-target min-w-[40px] min-h-[40px] flex items-center justify-center rounded-sketch-control text-muted-foreground hover:text-foreground hover:bg-secondary/60 disabled:opacity-30"
@@ -630,7 +726,7 @@ export const Rules: React.FC = () => {
                           </button>
                           <button
                             type="button"
-                            disabled={idx === rules.length - 1}
+                            disabled={reorderDisabled || idx === filteredRules.length - 1}
                             onClick={() => handleMoveRule(idx, "down")}
                             aria-label={t("rules.moveDown")}
                             className="md:hidden touch-target min-w-[40px] min-h-[40px] flex items-center justify-center rounded-sketch-control text-muted-foreground hover:text-foreground hover:bg-secondary/60 disabled:opacity-30"
@@ -638,11 +734,42 @@ export const Rules: React.FC = () => {
                             <ArrowDown className="w-3.5 h-3.5" />
                           </button>
 
+                          {/* Per-rule enable toggle */}
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={rule.enabled}
+                            aria-label={rule.enabled ? t("common.enabled") : t("common.disabled")}
+                            onClick={() => void handleToggleRuleEnabled(rule)}
+                            className="min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 flex items-center justify-center px-1"
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="sketch-toggle"
+                              data-state={rule.enabled ? "checked" : "unchecked"}
+                            />
+                          </button>
+
+                          {/* Edit button */}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingRule(rule);
+                              setIsAddOpen(true);
+                            }}
+                            aria-label={t("common.edit")}
+                            title={t("common.edit")}
+                            className="touch-target min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 flex items-center justify-center md:p-1 rounded-sketch-control text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition-colors"
+                          >
+                            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+
                           {/* Delete button */}
                           <button
                             type="button"
                             onClick={() => setPendingDeleteRuleId(rule.id)}
                             aria-label={t("common.delete")}
+                            title={t("common.delete")}
                             className="touch-target min-w-[44px] min-h-[44px] md:min-w-0 md:min-h-0 flex items-center justify-center md:p-1 rounded-sketch-control text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
                           >
                             <SkinIcon
@@ -719,41 +846,79 @@ export const Rules: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1.5 md:mb-1">
-                  {t("rules.domesticDns")}
-                </label>
-                <input
-                  type="text"
-                  value={domesticDnsInput}
-                  onChange={(e) => setDomesticDnsInput(e.target.value)}
-                  onBlur={() => commitDnsField("domestic_dns")}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  placeholder="223.5.5.5, 119.29.29.29"
-                  className="sketch-input w-full min-h-[44px] md:min-h-0 px-3 py-2 text-xs font-mono"
-                />
+                <div className="flex items-center justify-between gap-2 mb-1.5 md:mb-1">
+                  <label className="block text-xs font-medium text-muted-foreground">
+                    {t("rules.domesticDns")}
+                  </label>
+                  {isDomesticDirty && (
+                    <span className="text-[10px] text-[color:var(--sketch-amber-ink)] font-medium">
+                      {t("rules.dnsDirtyHint")}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={domesticDnsInput}
+                    onChange={(e) => setDomesticDnsInput(e.target.value)}
+                    onBlur={() => commitDnsField("domestic_dns")}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !isImeComposing(e)) {
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    placeholder="223.5.5.5, 119.29.29.29"
+                    className="sketch-input flex-1 min-w-0 min-h-[44px] md:min-h-0 px-3 py-2 text-xs font-mono"
+                  />
+                  {isDomesticDirty && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => commitDnsField("domestic_dns")}
+                      className="sketch-btn sketch-btn-primary px-2.5 py-2 text-xs shrink-0"
+                    >
+                      {t("rules.saveDns")}
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="md:col-span-2">
-                <label className="block text-xs font-medium text-muted-foreground mb-1.5 md:mb-1">
-                  {t("rules.remoteDns")}
-                </label>
-                <input
-                  type="text"
-                  value={remoteDnsInput}
-                  onChange={(e) => setRemoteDnsInput(e.target.value)}
-                  onBlur={() => commitDnsField("remote_dns")}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  placeholder="https://1.1.1.1/dns-query, https://dns.google/dns-query"
-                  className="sketch-input w-full min-h-[44px] md:min-h-0 px-3 py-2 text-xs font-mono"
-                />
+                <div className="flex items-center justify-between gap-2 mb-1.5 md:mb-1">
+                  <label className="block text-xs font-medium text-muted-foreground">
+                    {t("rules.remoteDns")}
+                  </label>
+                  {isRemoteDirty && (
+                    <span className="text-[10px] text-[color:var(--sketch-amber-ink)] font-medium">
+                      {t("rules.dnsDirtyHint")}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={remoteDnsInput}
+                    onChange={(e) => setRemoteDnsInput(e.target.value)}
+                    onBlur={() => commitDnsField("remote_dns")}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !isImeComposing(e)) {
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    placeholder="https://1.1.1.1/dns-query, https://dns.google/dns-query"
+                    className="sketch-input flex-1 min-w-0 min-h-[44px] md:min-h-0 px-3 py-2 text-xs font-mono"
+                  />
+                  {isRemoteDirty && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => commitDnsField("remote_dns")}
+                      className="sketch-btn sketch-btn-primary px-2.5 py-2 text-xs shrink-0"
+                    >
+                      {t("rules.saveDns")}
+                    </button>
+                  )}
+                </div>
                 {dnsSettings.auto_adapt_node_dns ? (
                   <p className="mt-1.5 text-[11px] text-muted-foreground">
                     {t("rules.remoteDnsAutoHint")}
@@ -861,19 +1026,33 @@ export const Rules: React.FC = () => {
         )
       )}
 
-      {/* Add Rule Modal (lazy-loaded on first open) */}
+      {/* Add / Edit Rule Modal (lazy-loaded on first open) */}
       {isAddOpen && (
-        <LazyModalBoundary onClose={() => setIsAddOpen(false)}>
+        <LazyModalBoundary
+          onClose={() => {
+            setIsAddOpen(false);
+            setEditingRule(null);
+          }}
+        >
           <AddRuleModal
             isOpen={isAddOpen}
-            onClose={() => setIsAddOpen(false)}
+            initialRule={editingRule}
+            onClose={() => {
+              setIsAddOpen(false);
+              setEditingRule(null);
+            }}
             nextSortOrder={
               rules.reduce((max, r) => Math.max(max, r.sort_order), -1) + 1
             }
-            onSuccess={() => {
+            onSuccess={(_saved, isEdit) => {
               fetchAll();
               showToast(
-                isConnected ? t("settings.restartNeededHint") : t("rules.ruleAdded")
+                isConnected
+                  ? t("settings.restartNeededHint")
+                  : isEdit
+                  ? t("rules.ruleUpdated")
+                  : t("rules.ruleAdded"),
+                "success"
               );
             }}
           />

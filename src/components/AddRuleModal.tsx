@@ -7,8 +7,9 @@ import { MobileSheet } from "./MobileSheet";
 interface AddRuleModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess: (rule: RuleItem) => void;
+  onSuccess: (rule: RuleItem, isEdit: boolean) => void;
   nextSortOrder?: number;
+  initialRule?: RuleItem | null;
 }
 
 export const AddRuleModal: React.FC<AddRuleModalProps> = ({
@@ -16,9 +17,11 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
   onClose,
   onSuccess,
   nextSortOrder = 0,
+  initialRule = null,
 }) => {
   const { t } = useTranslation();
   const formId = useId();
+  const isEditing = Boolean(initialRule);
   const [ruleType, setRuleType] = useState<RuleType>("domain_suffix");
   const [rulePattern, setRulePattern] = useState<string>("");
   const [action, setAction] = useState<"Proxy" | "Direct" | "Block">("Proxy");
@@ -27,11 +30,23 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    setRuleType("domain_suffix");
-    setRulePattern("");
-    setAction("Proxy");
+    if (initialRule) {
+      setRuleType(initialRule.rule_type);
+      setRulePattern(initialRule.pattern);
+      setAction(
+        initialRule.action.type === "direct"
+          ? "Direct"
+          : initialRule.action.type === "block"
+          ? "Block"
+          : "Proxy"
+      );
+    } else {
+      setRuleType("domain_suffix");
+      setRulePattern("");
+      setAction("Proxy");
+    }
     setErrorMsg(null);
-  }, [isOpen]);
+  }, [isOpen, initialRule]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -50,18 +65,25 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
           ? { type: "direct" }
           : { type: "block" };
 
-      const item: RuleItem = {
-        id: `rule-${Date.now()}`,
-        rule_type: ruleType,
-        pattern: rulePattern.trim(),
-        action: ruleAction,
-        enabled: true,
-        description: null,
-        sort_order: nextSortOrder,
-      };
+      const item: RuleItem = initialRule
+        ? {
+            ...initialRule,
+            rule_type: ruleType,
+            pattern: rulePattern.trim(),
+            action: ruleAction,
+          }
+        : {
+            id: `rule-${Date.now()}`,
+            rule_type: ruleType,
+            pattern: rulePattern.trim(),
+            action: ruleAction,
+            enabled: true,
+            description: null,
+            sort_order: nextSortOrder,
+          };
 
       const saved = await upsertRoutingRule(item);
-      onSuccess(saved);
+      onSuccess(saved, isEditing);
       onClose();
     } catch (err) {
       setErrorMsg(String(err));
@@ -74,7 +96,7 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
     <MobileSheet
       isOpen={isOpen}
       onClose={onClose}
-      title={t("rules.addRule")}
+      title={isEditing ? t("rules.editRule") : t("rules.addRule")}
       icon={<Network className="w-4 h-4 text-primary" />}
       size="md"
       footer={
@@ -92,7 +114,11 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
             disabled={loading}
             className="sketch-btn sketch-btn-primary min-h-[44px] md:min-h-[36px] text-xs"
           >
-            {loading ? t("common.loading") : t("common.add")}
+            {loading
+              ? t("common.loading")
+              : isEditing
+              ? t("common.save")
+              : t("common.add")}
           </button>
         </div>
       }

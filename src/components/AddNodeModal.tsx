@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Sparkles, Plus, AlertCircle, Pencil } from "./icons/SketchIcons";
+import { Sparkles, Plus, AlertCircle, Pencil, Clipboard } from "./icons/SketchIcons";
+import { readClipboardText } from "../lib/clipboard";
+import { toast } from "../lib/toastStore";
 import { MobileSheet } from "./MobileSheet";
 import {
   parseLink,
@@ -296,7 +298,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
             }`}
           >
             <Sparkles className="w-3.5 h-3.5 text-primary" />
-            <span>Quick URI Import</span>
+            <span>{t("proxies.quickUriTab")}</span>
           </button>
           <button
             type="button"
@@ -311,7 +313,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
             }`}
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Manual Entry</span>
+            <span>{t("proxies.manualEntryTab")}</span>
           </button>
         </div>
       )}
@@ -327,19 +329,52 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
         {isQuickMode ? (
           <div className="space-y-4">
             <div>
-              <label className="block text-xs font-medium text-muted-foreground mb-1.5">
-                {t("proxies.manualImportTitle")}
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label className="block text-xs font-medium text-muted-foreground">
+                  {t("proxies.manualImportTitle")}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void readClipboardText()
+                      .then((text) => {
+                        const trimmed = text.trim();
+                        if (!trimmed) {
+                          toast.warn(t("common.clipboardEmpty"));
+                          return;
+                        }
+                        setShareUri(trimmed);
+                        setErrorMsg(null);
+                      })
+                      .catch(() => {
+                        toast.warn(t("common.clipboardUnavailable"));
+                      });
+                  }}
+                  className="sketch-btn min-h-[30px] px-2 py-1 text-[11px]"
+                >
+                  <Clipboard className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t("proxies.pasteFromClipboard")}</span>
+                </button>
+              </div>
               <textarea
                 rows={5}
                 value={shareUri}
                 onChange={(e) => setShareUri(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && shareUri.trim() && !loading) {
+                    e.preventDefault();
+                    void handleQuickImport();
+                  }
+                }}
                 placeholder="vless://... or vmess://... or ss://..."
                 className="sketch-input w-full p-3 text-xs font-mono"
               />
-              <p className="text-[11px] text-muted-foreground mt-1.5">
-                {t("proxies.manualImportHint")}
-              </p>
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                <span>{t("proxies.manualImportHint")}</span>
+                <span className="hidden md:inline font-mono text-[10px]">
+                  {t("proxies.quickImportHotkeyHint")}
+                </span>
+              </div>
             </div>
           </div>
         ) : (
@@ -350,7 +385,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
           >
             <div>
               <label className="block text-xs font-medium text-muted-foreground mb-1">
-                Node Name
+                {t("proxies.nodeNameLabel")}
               </label>
               <input
                 type="text"

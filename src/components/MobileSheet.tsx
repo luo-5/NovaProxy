@@ -124,7 +124,7 @@ const MobileSheetContent: React.FC<MobileSheetContentProps> = ({
     >
       <div
         ref={panelRef}
-        className={`sketch-modal-panel w-full ${sizeClass} ${heightClass} flex flex-col md:rounded-[1px]`}
+        className={`sketch-modal-panel w-full ${sizeClass} ${heightClass} flex flex-col`}
       >
         <div
           className="md:hidden flex justify-center pt-2 pb-0.5 shrink-0"
