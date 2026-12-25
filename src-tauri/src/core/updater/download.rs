@@ -17,8 +17,8 @@ use super::release::{
     fetch_release_asset_sha256_from_clients,
 };
 use super::{
-    build_http_client, compute_file_sha256_async, AppUpdateProgress, DownloadedAppInstaller,
-    UpdaterError,
+    build_http_client, build_metadata_http_client, compute_file_sha256_async, AppUpdateProgress,
+    DownloadedAppInstaller, UpdaterError,
 };
 
 fn parse_content_range_start_and_total(header_val: &str) -> Option<(u64, Option<u64>)> {
@@ -524,9 +524,17 @@ where
         _ => None,
     };
 
+    let meta_primary = build_metadata_http_client(proxy_url)?;
+    let meta_alternate = match (proxy_url, fallback_proxy_url) {
+        (Some(_), None) => build_metadata_http_client(None).ok(),
+        (None, Some(fb)) => build_metadata_http_client(Some(fb)).ok(),
+        (Some(p), Some(fb)) if p != fb => build_metadata_http_client(Some(fb)).ok(),
+        _ => None,
+    };
+
     let api_url = "https://api.github.com/repos/luo-5/NovaProxy/releases/latest";
     let release =
-        fetch_latest_github_release(&primary_client, alternate_client.as_ref(), api_url).await?;
+        fetch_latest_github_release(&meta_primary, meta_alternate.as_ref(), api_url).await?;
 
     let linux_hint = detect_linux_pkg_preference();
     let asset = select_app_release_asset_for(
@@ -544,8 +552,8 @@ where
     // Fail-Closed: official SHA-256 from Minisign-verified SHA256SUMS.txt + SHA256SUMS.txt.minisig
     // is strictly mandatory before any installer can be launched.
     let expected_sha256 = fetch_release_asset_sha256_from_clients(
-        &primary_client,
-        alternate_client.as_ref(),
+        &meta_primary,
+        meta_alternate.as_ref(),
         &release,
         asset,
     )

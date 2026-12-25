@@ -4,6 +4,7 @@ import enUs from "../i18n/locales/en-US.json";
 import type { ProxyNode } from "../types/bindings";
 import {
   computeVirtualGridWindow,
+  formatConnectionChains,
   formatUptime,
   getNodeCapabilityHints,
   pickFastestNode,
@@ -228,5 +229,19 @@ describe("Virtual Grid Window & Rule Reorder Helpers", () => {
     expect(formatUptime(1_700_000_000_000, 1_700_000_065_000)).toBe("01:05");
     // Clock skew clamps to 00:00
     expect(formatUptime(1_700_000_100, 1_700_000_000 * 1000)).toBe("00:00");
+  });
+
+  it("maps connection chain UUIDs to readable node names and normalizes built-ins", () => {
+    const map = new Map<string, string>([
+      ["a1356559-142f-4500-a73a-994acaf1ab4d", "🇺🇸 洛杉矶136-极速-admin"],
+    ]);
+    expect(formatConnectionChains(undefined, map)).toBe("DIRECT");
+    expect(formatConnectionChains([], map)).toBe("DIRECT");
+    expect(formatConnectionChains(["direct"], map)).toBe("DIRECT");
+    expect(formatConnectionChains(["block"], map)).toBe("REJECT");
+    expect(
+      formatConnectionChains(["a1356559-142f-4500-a73a-994acaf1ab4d", "proxy"], map)
+    ).toBe("🇺🇸 洛杉矶136-极速-admin → proxy");
+    expect(formatConnectionChains(["  ", "auto", "direct"], map)).toBe("auto → DIRECT");
   });
 });

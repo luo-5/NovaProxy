@@ -1,10 +1,10 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P33 已完成（**`v0.1.28` 发布就绪**，含更新器 TUN 启动竞态修复、日常操作顺手度与全套 UI/交互打磨）
+- **当前阶段**：P0 ~ P34 已完成（**`v0.1.29` 发布就绪**，含 Ubuntu 22.04 ARM64 兼容、检查更新提速、移动端 Toast 位置优化、活跃连接节点名映射与 Android 隧道日志路径修复）
 - **当前执行模型**：Antigravity (`gemini-helium-xhigh`) + 香橙派 3B 协同
-- **下一动作**：推送 `master` 与 `v0.1.28` 标签触发全平台 GitHub CI 与 Release 打包；桌面端代码签名 Secrets 与真机验收项待项目所有者配置与签收
-- **已发布版本**：`v0.1.28`（当前发布，前序 `v0.1.27` @ `ca9f3ab`）
+- **下一动作**：推送 `master` 与 `v0.1.29` 标签触发全平台 GitHub CI 与 Release 打包，并在香橙派 3B（Ubuntu 22.04 ARM64）实测闭环；桌面端代码签名 Secrets 与独立 TUN Helper 服务待后续推进
+- **已发布版本**：`v0.1.29`（当前发布，前序 `v0.1.28` @ `29879a3`）
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md) | 内核源码要约：[CORE_SOURCE_OFFER.md](./CORE_SOURCE_OFFER.md) | 发布检查清单：[RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md)
 
 ---
@@ -315,3 +315,10 @@
 - 更新器与代理认证修复（`1d45cd8`）：规避 TUN 模式启动竞态并支持短暂等待启动中内核；优化更新代理地址构造（优先本地代理端口、正确编码 `allow_lan` 认证凭据并在报错中脱敏）；为校验和下载增加 `gh-proxy.com` / `ghfast.top` 镜像回退并严格强制 Ed25519 Minisign 验签。
 - 日常操作顺手度与全局快捷键（`813badb`）：仪表盘支持点击复制 `:port` 与实时运行时长徽标；节点页与快捷切换面板支持一键选最快节点、按延迟排序与自动定位；补充 `Ctrl/Cmd+1..7`、`Ctrl/Cmd+K`、`/` 与 `Escape` 全局快捷键；活跃连接支持暂停轮询、排序与点击复制主机；日志页移动端 3 键同行布局与警告/错误计数徽标；设置页增加加密数据库备份入口。
 - 全局通知栈、动效与七大页面 UI 全面打磨（`5a60886`）：上线统一全局 Toast 通知栈与快捷键说明窗；为 `<dialog>` 模态框与抽屉补齐 top-layer 入场动效与 `prefers-reduced-motion` / `forced-colors` 适配；全页面完善空状态引导、筛选重置、IME 安全回车确认、移动端来源筛选条、日志警告/错误行着色及设置页分区快速跳转；补齐日志页残留英文短标签的中英对称汉化。
+
+### 阶段 P34：香橙派 ARM64 兼容与 `v0.1.28` 三端实测体验收口（随 `v0.1.29` 发布）- 【已完成】
+- Linux ARM64 构建基线降至 Ubuntu 22.04（`GLIBC 2.35` 容器），并在 `build-linux` 与 `build-linux-arm64` 中新增 Fail-Closed `GLIBC <= 2.35` 兼容门禁，解决香橙派 3B 等 Ubuntu 22.04 ARM64 设备无法启动的问题。
+- 移动端 Toast 调整至顶栏下方并适配自上而下入场动效，避开 Android 13/14 左下角系统剪贴板预览浮窗遮挡。
+- 活跃连接页新增 `formatConnectionChains` 映射，将节点 UUID 解析为可读节点名、标准化 `DIRECT`/`REJECT`，并支持按节点名搜索。
+- 检查更新提速：新增轻量元数据快速超时客户端（connect 5s / total 10s），`SHA256SUMS.txt` 与 `.minisig` 改为 `tokio::join!` 并行拉取，取消官方通道失败后的重复阻塞等待，且仅在检测到新版本时预取校验和（安装阶段仍严格强制 Minisign Fail-Closed 验签）。
+- 修复 Android `NovaProxyVpnService` 沙箱根目录校验遗漏 `dataDir` 导致的 `Rejected out-of-sandbox hev log file path` 警告，并清理本地 3 条已合并的 `p11/*` 旧分支引用。

@@ -517,7 +517,6 @@ pub(super) fn sanitize_asset_filename(asset_name: &str) -> Result<String, Update
     Ok(fname.to_string())
 }
 
-#[cfg_attr(target_os = "android", allow(dead_code))]
 pub(super) fn is_newer_version_tag(current: &str, latest: &str) -> bool {
     let curr_norm = normalize_version_tag(current);
     let latest_norm = normalize_version_tag(latest);

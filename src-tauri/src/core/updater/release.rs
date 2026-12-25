@@ -1,11 +1,11 @@
-use std::time::Duration;
-
 use super::asset::{
-    detect_linux_pkg_preference, normalize_version_tag, parse_github_asset_sha256_digest,
+    detect_linux_pkg_preference, is_newer_version_tag, parse_github_asset_sha256_digest,
     parse_release_checksum_for_asset, select_app_release_asset_for, select_checksum_asset,
     select_checksum_signature_asset,
 };
-use super::{build_http_client, AppReleaseCheckResult, GithubAsset, GithubRelease, UpdaterError};
+use super::{
+    build_metadata_http_client, AppReleaseCheckResult, GithubAsset, GithubRelease, UpdaterError,
+};
 
 /// Classic Minisign 0.12 Ed25519 public key (Key ID: `2F3195656FAA2F03`) used to verify
 /// detached `SHA256SUMS.txt.minisig` signatures independently of GitHub API or mirror state.
@@ -113,22 +113,18 @@ pub(super) async fn fetch_release_asset_sha256_from_sources(
         let sums_url = format!("{prefix}{}", checksum_asset.browser_download_url);
         let sig_url = format!("{prefix}{}", signature_asset.browser_download_url);
 
-        let sums_res = client
-            .get(&sums_url)
-            .send()
-            .await
-            .and_then(|r| r.error_for_status());
+        let sums_fut = async {
+            let resp = client.get(&sums_url).send().await?.error_for_status()?;
+            resp.bytes().await
+        };
+        let sig_fut = async {
+            let resp = client.get(&sig_url).send().await?.error_for_status()?;
+            resp.text().await
+        };
+        let (sums_res, sig_res) = tokio::join!(sums_fut, sig_fut);
+
         let sums_bytes = match sums_res {
-            Ok(resp) => match resp.bytes().await {
-                Ok(b) => b,
-                Err(e) => {
-                    last_err = Some(UpdaterError::ChecksumUnavailable(format!(
-                        "Failed to read checksum asset '{}': {e}",
-                        checksum_asset.name
-                    )));
-                    continue;
-                }
-            },
+            Ok(b) => b,
             Err(e) => {
                 last_err = Some(UpdaterError::ChecksumUnavailable(format!(
                     "Failed to download checksum asset '{}': {e}",
@@ -137,23 +133,8 @@ pub(super) async fn fetch_release_asset_sha256_from_sources(
                 continue;
             }
         };
-
-        let sig_res = client
-            .get(&sig_url)
-            .send()
-            .await
-            .and_then(|r| r.error_for_status());
         let sig_text = match sig_res {
-            Ok(resp) => match resp.text().await {
-                Ok(t) => t,
-                Err(e) => {
-                    last_err = Some(UpdaterError::ChecksumUnavailable(format!(
-                        "Failed to read signature asset '{}': {e}",
-                        signature_asset.name
-                    )));
-                    continue;
-                }
-            },
+            Ok(t) => t,
             Err(e) => {
                 last_err = Some(UpdaterError::ChecksumUnavailable(format!(
                     "Failed to download signature asset '{}': {e}",
@@ -223,23 +204,7 @@ pub(super) async fn fetch_release_asset_sha256_from_clients(
         official_sources.push((fb, None));
     }
 
-    match fetch_release_asset_sha256_from_sources(
-        &official_sources,
-        release,
-        asset,
-        UPDATER_MINISIGN_PUBLIC_KEY,
-    )
-    .await
-    {
-        Ok(hash) => return Ok(hash),
-        Err(err @ UpdaterError::ChecksumMismatch { .. }) => return Err(err),
-        Err(_) => {}
-    }
-
-    // Retry official endpoints once after a brief pause for transient disconnects,
-    // before falling back to direct Minisign-verified mirrors.
-    tokio::time::sleep(Duration::from_millis(350)).await;
-    let retry_err = match fetch_release_asset_sha256_from_sources(
+    let official_err = match fetch_release_asset_sha256_from_sources(
         &official_sources,
         release,
         asset,
@@ -252,10 +217,11 @@ pub(super) async fn fetch_release_asset_sha256_from_clients(
         Err(err) => err,
     };
 
-    // Always use a direct (no-proxy) client for mainland mirrors so overseas proxies do not trigger
-    // anti-bot HTML pages; every mirror response still requires a valid Minisign Ed25519 signature.
-    let Ok(direct_client) = build_http_client(None) else {
-        return Err(retry_err);
+    // Always use a direct (no-proxy) fast-timeout client for mainland mirrors so overseas proxies
+    // do not trigger anti-bot HTML pages; every mirror response still requires a valid Minisign
+    // Ed25519 signature.
+    let Ok(direct_client) = build_metadata_http_client(None) else {
+        return Err(official_err);
     };
     let mirror_sources: Vec<(&reqwest::Client, Option<&str>)> = CHECKSUM_MIRROR_PREFIXES
         .iter()
@@ -272,7 +238,7 @@ pub(super) async fn fetch_release_asset_sha256_from_clients(
     {
         Ok(hash) => Ok(hash),
         Err(err @ UpdaterError::ChecksumMismatch { .. }) => Err(err),
-        Err(_) => Err(retry_err),
+        Err(_) => Err(official_err),
     }
 }
 
@@ -282,15 +248,7 @@ pub(super) fn build_app_release_check_result(
     expected_sha256: Option<String>,
 ) -> AppReleaseCheckResult {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
-    let curr_norm = normalize_version_tag(&current_version);
-    let latest_norm = normalize_version_tag(&release.tag_name);
-    let has_update = match (
-        semver::Version::parse(&curr_norm),
-        semver::Version::parse(&latest_norm),
-    ) {
-        (Ok(curr), Ok(latest)) => latest > curr,
-        _ => curr_norm != latest_norm,
-    };
+    let has_update = is_newer_version_tag(&current_version, &release.tag_name);
 
     let release_url = release.html_url.clone().unwrap_or_else(|| {
         format!(
@@ -335,11 +293,11 @@ pub async fn check_app_update_with_fallback(
     proxy_url: Option<&str>,
     fallback_proxy_url: Option<&str>,
 ) -> Result<AppReleaseCheckResult, UpdaterError> {
-    let primary_client = build_http_client(proxy_url)?;
+    let primary_client = build_metadata_http_client(proxy_url)?;
     let fallback_client = match (proxy_url, fallback_proxy_url) {
-        (Some(_), None) => build_http_client(None).ok(),
-        (None, Some(fb)) => build_http_client(Some(fb)).ok(),
-        (Some(p), Some(fb)) if p != fb => build_http_client(Some(fb)).ok(),
+        (Some(_), None) => build_metadata_http_client(None).ok(),
+        (None, Some(fb)) => build_metadata_http_client(Some(fb)).ok(),
+        (Some(p), Some(fb)) if p != fb => build_metadata_http_client(Some(fb)).ok(),
         _ => None,
     };
 
@@ -355,27 +313,35 @@ pub async fn check_app_update_with_fallback(
         &release.assets,
     );
 
-    let expected_sha256 = if let Some(asset) = matched_asset {
-        match fetch_release_asset_sha256_from_clients(
-            &primary_client,
-            fallback_client.as_ref(),
-            &release,
-            asset,
-        )
-        .await
-        {
-            Ok(hex_hash) => Some(hex_hash),
-            Err(err @ UpdaterError::ChecksumMismatch { .. }) => {
-                return Err(err);
+    // Skip SHA256SUMS.txt + Minisign prefetch when already on the latest version so
+    // "Check for Updates" returns promptly; actual installer downloads still enforce
+    // full Fail-Closed Minisign verification before touching disk.
+    let has_update = is_newer_version_tag(env!("CARGO_PKG_VERSION"), &release.tag_name);
+    let expected_sha256 = if has_update {
+        if let Some(asset) = matched_asset {
+            match fetch_release_asset_sha256_from_clients(
+                &primary_client,
+                fallback_client.as_ref(),
+                &release,
+                asset,
+            )
+            .await
+            {
+                Ok(hex_hash) => Some(hex_hash),
+                Err(err @ UpdaterError::ChecksumMismatch { .. }) => {
+                    return Err(err);
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        asset = %asset.name,
+                        error = %err,
+                        "Failed to prefetch SHA-256 checksum during update check"
+                    );
+                    None
+                }
             }
-            Err(err) => {
-                tracing::warn!(
-                    asset = %asset.name,
-                    error = %err,
-                    "Failed to prefetch SHA-256 checksum during update check"
-                );
-                None
-            }
+        } else {
+            None
         }
     } else {
         None

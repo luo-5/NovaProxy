@@ -231,10 +231,42 @@ pub(crate) fn redact_proxy_url(raw_proxy: &str) -> String {
 /// splits connect/read timeouts so slow connections do not abort large binary downloads,
 /// and explicitly calls `.no_proxy()` when `proxy_url` is `None`.
 pub fn build_http_client(proxy_url: Option<&str>) -> Result<reqwest::Client, UpdaterError> {
+    build_http_client_with_timeouts(
+        proxy_url,
+        Duration::from_secs(15),
+        Duration::from_secs(60),
+        None,
+    )
+}
+
+/// Builds a fast-failing `reqwest::Client` for small release metadata (`releases/latest`,
+/// `SHA256SUMS.txt`, and `SHA256SUMS.txt.minisig`) so unreachable direct channels fail over
+/// to proxy or Minisign-verified mirror fallbacks within seconds instead of stalling.
+pub(super) fn build_metadata_http_client(
+    proxy_url: Option<&str>,
+) -> Result<reqwest::Client, UpdaterError> {
+    build_http_client_with_timeouts(
+        proxy_url,
+        Duration::from_secs(5),
+        Duration::from_secs(10),
+        Some(Duration::from_secs(10)),
+    )
+}
+
+fn build_http_client_with_timeouts(
+    proxy_url: Option<&str>,
+    connect_timeout: Duration,
+    read_timeout: Duration,
+    total_timeout: Option<Duration>,
+) -> Result<reqwest::Client, UpdaterError> {
     let mut builder = reqwest::Client::builder()
         .user_agent(concat!("NovaProxy-CoreUpdater/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(60));
+        .connect_timeout(connect_timeout)
+        .read_timeout(read_timeout);
+
+    if let Some(total) = total_timeout {
+        builder = builder.timeout(total);
+    }
 
     if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
         let proxy = reqwest::Proxy::all(raw_proxy)

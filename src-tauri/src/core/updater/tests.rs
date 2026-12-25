@@ -1112,7 +1112,7 @@ async fn test_checksum_mirror_fallback_requires_valid_minisig_and_rejects_tamper
             },
         ],
     };
-    let client = build_http_client(None).unwrap();
+    let client = build_metadata_http_client(None).unwrap();
 
     // 503 official -> HTML mirror -> tampered mirror -> valid signed mirror succeeds
     let fail_prefix = format!("http://{addr}/fail/");
@@ -1148,4 +1148,14 @@ async fn test_checksum_mirror_fallback_requires_valid_minisig_and_rejects_tamper
     assert!(matches!(err, UpdaterError::ChecksumUnavailable(_)));
 
     server.abort();
+}
+
+#[test]
+fn test_version_tag_comparison_and_metadata_client_construction() {
+    assert!(!is_newer_version_tag("0.1.29", "v0.1.29"));
+    assert!(!is_newer_version_tag("0.1.29", "0.1.28"));
+    assert!(is_newer_version_tag("0.1.28", "v0.1.29"));
+    assert!(is_newer_version_tag("0.1.29", "v0.2.0"));
+    assert!(build_metadata_http_client(None).is_ok());
+    assert!(build_metadata_http_client(Some("http://127.0.0.1:7890")).is_ok());
 }

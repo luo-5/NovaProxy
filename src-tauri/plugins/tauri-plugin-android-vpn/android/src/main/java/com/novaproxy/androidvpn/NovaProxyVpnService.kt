@@ -183,7 +183,11 @@ class NovaProxyVpnService : VpnService() {
         }
         return try {
             val resolved = File(candidate).canonicalFile
-            val allowedRoots = listOf(filesDir.canonicalFile, cacheDir.canonicalFile)
+            val allowedRoots = listOfNotNull(
+                filesDir.canonicalFile,
+                cacheDir.canonicalFile,
+                dataDir?.canonicalFile
+            ).distinctBy { it.path }
             val isAllowed = allowedRoots.any { root ->
                 val prefix = root.path.trimEnd(File.separatorChar) + File.separator
                 resolved.path.startsWith(prefix)

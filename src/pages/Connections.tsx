@@ -18,8 +18,10 @@ import { useAppStore } from "../stores/appStore";
 import {
   getCoreConnections,
   closeCoreConnection,
+  listNodes,
   type ConnectionItem,
 } from "../lib/ipc";
+import { formatConnectionChains } from "../lib/listHelpers";
 import { formatBytes } from "../lib/utils";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet } from "../components/MobileSheet";
@@ -50,13 +52,14 @@ function formatConnDuration(startIso?: string): string {
 
 export const Connections: React.FC = () => {
   const { t } = useTranslation();
-  const { isConnected, coreStatus } = useAppStore();
+  const { isConnected, coreStatus, activeNode } = useAppStore();
   const isPageVisible = usePageVisibility();
   const isStandaloneXray = isConnected && coreStatus !== null && !coreStatus.supports_clash_api;
   const isMoonlit = useIsMoonlitSketch();
   const pageKicker = useDraftingKicker("FIG. 05 / LINE SURVEY", "PLATE — 05 · CONNECTIONS");
 
   const [connections, setConnections] = useState<ConnectionItem[]>([]);
+  const [nodeNameEntries, setNodeNameEntries] = useState<Array<[string, string]>>([]);
   const [downloadTotal, setDownloadTotal] = useState<number>(0);
   const [uploadTotal, setUploadTotal] = useState<number>(0);
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -65,6 +68,34 @@ export const Connections: React.FC = () => {
   const [paused, setPaused] = useState<boolean>(false);
   const [confirmCloseAllOpen, setConfirmCloseAllOpen] = useState<boolean>(false);
   const pollSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    listNodes()
+      .then((nodes) => {
+        if (cancelled) return;
+        const entries: Array<[string, string]> = [];
+        for (const node of nodes) {
+          const name = node.name.trim();
+          if (node.id && name) {
+            entries.push([node.id, name]);
+          }
+        }
+        setNodeNameEntries(entries);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isConnected, activeNode?.id]);
+
+  const nodeNameById = useMemo(() => {
+    const map = new Map<string, string>(nodeNameEntries);
+    if (activeNode?.id && activeNode.name.trim()) {
+      map.set(activeNode.id, activeNode.name.trim());
+    }
+    return map;
+  }, [nodeNameEntries, activeNode?.id, activeNode?.name]);
 
   useEffect(() => {
     if (!isConnected || isStandaloneXray) {
@@ -150,6 +181,7 @@ export const Connections: React.FC = () => {
       }
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase();
+        const readableChain = formatConnectionChains(c.chains, nodeNameById);
         const haystack = [
           c.metadata.host || "",
           c.metadata.destinationIP || "",
@@ -157,6 +189,7 @@ export const Connections: React.FC = () => {
           c.metadata.process || "",
           c.metadata.processPath || "",
           c.rule || "",
+          readableChain,
           (c.chains || []).join(" "),
         ]
           .join(" ")
@@ -182,7 +215,7 @@ export const Connections: React.FC = () => {
       if (safeB !== safeA) return safeB - safeA;
       return 0;
     });
-  }, [connections, selectedNetwork, searchQuery, sortMode]);
+  }, [connections, selectedNetwork, searchQuery, sortMode, nodeNameById]);
 
   return (
     <div className="p-3 md:p-8 max-w-5xl mx-auto space-y-3 md:space-y-6">
@@ -451,7 +484,7 @@ export const Connections: React.FC = () => {
               const targetHost = c.metadata.host || c.metadata.destinationIP || "unknown";
               const targetPort = c.metadata.destinationPort || "";
               const net = (c.metadata.network || "tcp").toUpperCase();
-              const chain = c.chains && c.chains.length > 0 ? c.chains.join(" → ") : "DIRECT";
+              const chain = formatConnectionChains(c.chains, nodeNameById);
               const proc = c.metadata.process;
               const duration = formatConnDuration(c.start);
 
@@ -531,7 +564,7 @@ export const Connections: React.FC = () => {
                     const targetHost = c.metadata.host || c.metadata.destinationIP || "unknown";
                     const targetPort = c.metadata.destinationPort || "";
                     const net = (c.metadata.network || "tcp").toUpperCase();
-                    const chain = c.chains && c.chains.length > 0 ? c.chains.join(" → ") : "DIRECT";
+                    const chain = formatConnectionChains(c.chains, nodeNameById);
                     const proc = c.metadata.process;
                     const duration = formatConnDuration(c.start);
                     const hostValue = targetPort ? `${targetHost}:${targetPort}` : targetHost;

@@ -139,7 +139,7 @@ export const ToastViewport: React.FC = () => {
         <div
           role="region"
           aria-label={t("common.notifications")}
-          className="fixed bottom-[max(1rem,env(safe-area-inset-bottom,0px))] md:bottom-5 left-3 right-3 sm:left-auto sm:right-5 z-[60] flex flex-col gap-2 sm:w-full sm:max-w-sm pointer-events-none"
+          className="fixed top-[calc(4rem+env(safe-area-inset-top,0px))] bottom-auto left-3 right-3 md:top-auto md:bottom-5 md:left-auto md:right-5 z-[60] flex flex-col gap-2 md:w-full md:max-w-sm pointer-events-none"
         >
           {items.map((item) => (
             <ToastCard key={item.id} item={item} onDismiss={dismissToast} />

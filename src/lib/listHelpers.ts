@@ -235,3 +235,34 @@ export function formatUptime(
   }
   return `${pad(mins)}:${pad(secs)}`;
 }
+
+/**
+ * Formats a Clash API connection outbound chain for human display:
+ * resolves stored proxy node UUIDs to readable node names and normalizes
+ * built-in `direct` / `block` tags while preserving policy group labels.
+ */
+export function formatConnectionChains(
+  chains: readonly string[] | undefined | null,
+  nodeNameById: ReadonlyMap<string, string>
+): string {
+  if (!chains || chains.length === 0) return "DIRECT";
+  const mapped: string[] = [];
+  for (const raw of chains) {
+    const seg = raw.trim();
+    if (!seg) continue;
+    const resolved = nodeNameById.get(seg);
+    if (resolved) {
+      mapped.push(resolved);
+      continue;
+    }
+    const lower = seg.toLowerCase();
+    if (lower === "direct") {
+      mapped.push("DIRECT");
+    } else if (lower === "block" || lower === "reject") {
+      mapped.push("REJECT");
+    } else {
+      mapped.push(seg);
+    }
+  }
+  return mapped.length > 0 ? mapped.join(" → ") : "DIRECT";
+}
