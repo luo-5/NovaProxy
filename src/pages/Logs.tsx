@@ -23,6 +23,7 @@ import {
   Eye,
   ChevronDown,
   ChevronUp,
+  X,
 } from "../components/icons/SketchIcons";
 import {
   coreClearLogs,
@@ -1006,9 +1007,21 @@ export const Logs: React.FC = () => {
     </div>
   );
 
+  const warnErrorCount = useMemo(
+    () =>
+      logs.reduce((acc, entry) => {
+        const lv = entry.level.toLowerCase();
+        return acc + (lv === "warn" || lv === "error" ? 1 : 0);
+      }, 0),
+    [logs]
+  );
+
   const mobileLevelChips = [
     { value: "all", label: "ALL" },
-    { value: "warn_error", label: "W/E" },
+    {
+      value: "warn_error",
+      label: warnErrorCount > 0 ? `W/E (${warnErrorCount})` : "W/E",
+    },
     { value: "error", label: "ERR" },
     { value: "warn", label: "WARN" },
     { value: "info", label: "INFO" },
@@ -1324,14 +1337,35 @@ export const Logs: React.FC = () => {
           {viewMode === "live" ? (
             <>
               <div className="relative w-full md:flex-1 md:min-w-[160px]">
-                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
                 <input
                   type="text"
+                  data-page-search="true"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      if (searchQuery) {
+                        e.preventDefault();
+                        setSearchQuery("");
+                      } else {
+                        e.currentTarget.blur();
+                      }
+                    }
+                  }}
                   placeholder={t("logs.searchPlaceholder")}
-                  className="sketch-input w-full pl-8 pr-3 min-h-[38px] md:min-h-0 py-1.5 text-xs"
+                  className="sketch-input w-full pl-8 pr-8 min-h-[38px] md:min-h-0 py-1.5 text-xs"
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    aria-label={t("common.close")}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
               </div>
 
               {/* Mobile quick level chips */}
@@ -1381,6 +1415,11 @@ export const Logs: React.FC = () => {
               >
                 <AlertTriangle className="w-3.5 h-3.5" />
                 <span>{t("logs.warnErrorOnly")}</span>
+                {warnErrorCount > 0 && (
+                  <span className="ml-0.5 rounded-[1px] bg-[color:var(--sketch-amber-soft)] px-1 py-0 font-mono text-[10px] tabular-nums text-[color:var(--sketch-amber-ink)] border border-[color:var(--sketch-amber)]/60">
+                    {warnErrorCount}
+                  </span>
+                )}
               </button>
 
               <select
@@ -1430,50 +1469,56 @@ export const Logs: React.FC = () => {
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div
+          className={
+            viewMode === "live"
+              ? "grid grid-cols-3 gap-1.5 md:flex md:flex-wrap md:items-center md:gap-2"
+              : "grid grid-cols-2 gap-1.5 md:flex md:flex-wrap md:items-center md:gap-2"
+          }
+        >
           {viewMode === "live" && (
             <button
               type="button"
               onClick={() => setAutoScroll(!autoScroll)}
-              className={`sketch-btn flex-1 md:flex-initial text-xs min-h-[40px] md:min-h-0 ${
+              className={`sketch-btn min-w-0 justify-center px-2 md:px-3 text-[11px] md:text-xs min-h-[40px] md:min-h-0 ${
                 autoScroll
                   ? "bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] border-[color:var(--sketch-blue)]"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
               {autoScroll ? (
-                <ArrowDownCircle className="w-3.5 h-3.5" />
+                <ArrowDownCircle className="w-3.5 h-3.5 shrink-0" />
               ) : (
-                <Pause className="w-3.5 h-3.5" />
+                <Pause className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span>{autoScroll ? t("logs.autoScroll") : t("logs.pause")}</span>
+              <span className="truncate">{autoScroll ? t("logs.autoScroll") : t("logs.pause")}</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={handleCopyBugReport}
-            className="sketch-btn flex-1 md:flex-initial text-xs min-h-[40px] md:min-h-0 text-muted-foreground hover:text-foreground whitespace-nowrap"
+            className="sketch-btn min-w-0 justify-center px-2 md:px-3 text-[11px] md:text-xs min-h-[40px] md:min-h-0 text-muted-foreground hover:text-foreground"
           >
             {reportCopied ? (
-              <Check className="w-3.5 h-3.5 text-sketch-green" />
+              <Check className="w-3.5 h-3.5 shrink-0 text-sketch-green" />
             ) : (
-              <FileText className="w-3.5 h-3.5" />
+              <FileText className="w-3.5 h-3.5 shrink-0" />
             )}
-            <span>{reportCopied ? t("common.copied") : t("logs.copyBugReport")}</span>
+            <span className="truncate">{reportCopied ? t("common.copied") : t("logs.copyBugReport")}</span>
           </button>
 
           <button
             type="button"
             onClick={handleCopyLogs}
-            className="sketch-btn flex-1 md:flex-initial text-xs min-h-[40px] md:min-h-0 text-muted-foreground hover:text-foreground"
+            className="sketch-btn min-w-0 justify-center px-2 md:px-3 text-[11px] md:text-xs min-h-[40px] md:min-h-0 text-muted-foreground hover:text-foreground"
           >
             {copied ? (
-              <Check className="w-3.5 h-3.5 text-sketch-green" />
+              <Check className="w-3.5 h-3.5 shrink-0 text-sketch-green" />
             ) : (
-              <Copy className="w-3.5 h-3.5" />
+              <Copy className="w-3.5 h-3.5 shrink-0" />
             )}
-            <span>{copied ? t("common.copied") : t("logs.copyAll")}</span>
+            <span className="truncate">{copied ? t("common.copied") : t("logs.copyAll")}</span>
           </button>
         </div>
       </div>

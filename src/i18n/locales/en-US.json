@@ -147,7 +147,9 @@
     "ipv6EgressWarningTitle": "Active node may lack IPv6 egress",
     "ipv6EgressSwitchIpv4Only": "Switch to IPv4-Only",
     "xrayTrafficUnsupportedTitle": "Live Traffic Unavailable on Standalone Xray",
-    "xrayTrafficUnsupportedDesc": "Standalone Xray does not expose a Clash REST API, so real-time speed polling is paused. Switch to sing-box or mihomo for live traffic telemetry."
+    "xrayTrafficUnsupportedDesc": "Standalone Xray does not expose a Clash REST API, so real-time speed polling is paused. Switch to sing-box or mihomo for live traffic telemetry.",
+    "copyProxyUrl": "Click to copy proxy URL {{url}}",
+    "proxyUrlCopied": "Copied proxy URL: {{url}}"
   },
   "proxies": {
     "title": "Proxy Nodes",
@@ -228,7 +230,12 @@
     "batchDeleteTitle": "Delete Selected Nodes",
     "hy2DisableMtuDiscovery": "Disable MTU Discovery (disable-mtu-discovery)",
     "realitySupportPq": "Post-Quantum REALITY (X25519MLKEM768 · Mihomo)",
-    "tlsInsecureWarning": "Skipping TLS certificate verification exposes connections to man-in-the-middle (MITM) attacks and eavesdropping. Enable only for trusted debugging environments."
+    "tlsInsecureWarning": "Skipping TLS certificate verification exposes connections to man-in-the-middle (MITM) attacks and eavesdropping. Enable only for trusted debugging environments.",
+    "tlsInsecureLabel": "Skip TLS Verify (Insecure)",
+    "pickFastest": "Fastest",
+    "fastestSelected": "Switched to fastest node: {{name}} ({{ms}} ms)",
+    "noLatencyForFastest": "No latency data yet — running speed test…",
+    "sortByLatencyShort": "Latency"
   },
   "subscriptions": {
     "title": "Subscriptions",
@@ -279,7 +286,10 @@
     "scanFailed": "Scan failed: {{err}}",
     "insecureHttpWarning": "HTTP subscriptions expose tokens and node lists in plaintext and may be intercepted or tampered with. HTTPS is strongly recommended.",
     "allowInsecureHttp": "Allow insecure HTTP subscription",
-    "insecureHttpRequired": "Check 'Allow insecure HTTP subscription' to acknowledge the risk, or switch to https://."
+    "insecureHttpRequired": "Check 'Allow insecure HTTP subscription' to acknowledge the risk, or switch to https://.",
+    "updatingProgress": "Updating {{done}}/{{total}}",
+    "allSubsUpdatedDetailed": "Updated {{updated}}/{{total}} subscriptions ({{nodes}} nodes total, {{failed}} failed)",
+    "noUpdatableSubs": "No enabled remote subscriptions to update"
   },
   "deepLink": {
     "confirmTitle": "Confirm Subscription Import",
@@ -379,7 +389,13 @@
     "closeAllTitle": "Close All Connections",
     "closeAllConfirm": "Close all {{count}} active network connections now?",
     "xrayUnsupportedTitle": "Standalone Xray Does Not Support Live Connections",
-    "xrayUnsupportedDesc": "Standalone Xray mode does not expose a Clash REST API. Switch to sing-box or mihomo as primary engine to inspect live sessions."
+    "xrayUnsupportedDesc": "Standalone Xray mode does not expose a Clash REST API. Switch to sing-box or mihomo as primary engine to inspect live sessions.",
+    "pausePolling": "Pause",
+    "resumePolling": "Resume",
+    "pollingPaused": "Live refresh paused",
+    "sortNewest": "Newest",
+    "sortTraffic": "Traffic",
+    "hostCopied": "Copied host: {{host}}"
   },
   "logs": {
     "title": "Logs & Telemetry Diagnostics",
@@ -585,6 +601,9 @@
     "ipv4OnlyEgress": "IPv4-Only Egress (Suppress IPv6 errors)",
     "ipv4OnlyEgressDesc": "Disables IPv6 outbound & blocks AAAA queries for single-stack IPv4 proxy nodes.",
     "coreSourceOfferDesc": "Bundled cores include GPL-3.0 (sing-box, mihomo) and MPL-2.0 (Xray-core) binaries. View exact versions, licenses, Android trimmed build tags, and source code offer.",
-    "coreSourceOfferLink": "Core Source Offer"
+    "coreSourceOfferLink": "Core Source Offer",
+    "backupDb": "Backup Encrypted DB",
+    "backingUpDb": "Backing up...",
+    "dbBackupSuccess": "Encrypted DB backup saved to backups/{{file}} (ciphertext only)"
   }
 }

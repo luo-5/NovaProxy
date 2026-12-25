@@ -4,7 +4,9 @@ import enUs from "../i18n/locales/en-US.json";
 import type { ProxyNode } from "../types/bindings";
 import {
   computeVirtualGridWindow,
+  formatUptime,
   getNodeCapabilityHints,
+  pickFastestNode,
   reorderItemsById,
   reorderItemsByIndex,
   resolveActiveNode,
@@ -180,5 +182,51 @@ describe("Virtual Grid Window & Rule Reorder Helpers", () => {
     const zhKeys = collectKeyPaths(zhCn as Record<string, unknown>);
     const enKeys = collectKeyPaths(enUs as Record<string, unknown>);
     expect(zhKeys).toEqual(enKeys);
+  });
+
+  it("picks the fastest valid measured node and breaks ties by sort_order then name", () => {
+    expect(pickFastestNode([])).toBeNull();
+    expect(
+      pickFastestNode([
+        makeBaseNode({ id: "u", latency: null }),
+        makeBaseNode({ id: "f", latency: -1 }),
+        makeBaseNode({ id: "z", latency: 0 }),
+        makeBaseNode({ id: "nan", latency: Number.NaN }),
+        makeBaseNode({ id: "inf", latency: Number.POSITIVE_INFINITY }),
+      ])
+    ).toBeNull();
+
+    const nodes = [
+      makeBaseNode({ id: "slow", name: "Slow", latency: 320, sort_order: 0 }),
+      makeBaseNode({ id: "tie-b", name: "Beta", latency: 85, sort_order: 2 }),
+      makeBaseNode({ id: "tie-a", name: "Alpha", latency: 85, sort_order: 2 }),
+      makeBaseNode({ id: "tie-order", name: "Zeta", latency: 85, sort_order: 1 }),
+      makeBaseNode({ id: "failed", name: "Failed", latency: -1, sort_order: 0 }),
+    ];
+    expect(pickFastestNode(nodes)?.id).toBe("tie-order");
+
+    const nameTie = [
+      makeBaseNode({ id: "b", name: "Beta", latency: 90, sort_order: 1 }),
+      makeBaseNode({ id: "a", name: "Alpha", latency: 90, sort_order: 1 }),
+    ];
+    expect(pickFastestNode(nameTie)?.id).toBe("a");
+  });
+
+  it("formats connection uptime in MM:SS and H:MM:SS for seconds or milliseconds", () => {
+    expect(formatUptime(null, 10_000)).toBeNull();
+    expect(formatUptime(undefined, 10_000)).toBeNull();
+    expect(formatUptime(0, 10_000)).toBeNull();
+    expect(formatUptime(-5, 10_000)).toBeNull();
+    expect(formatUptime(Number.NaN, 10_000)).toBeNull();
+
+    // Unix seconds input
+    expect(formatUptime(1_700_000_000, 1_700_000_000 * 1000)).toBe("00:00");
+    expect(formatUptime(1_700_000_000, (1_700_000_000 + 84) * 1000)).toBe("01:24");
+    expect(formatUptime(1_700_000_000, (1_700_000_000 + 3725) * 1000)).toBe("1:02:05");
+
+    // Unix milliseconds input
+    expect(formatUptime(1_700_000_000_000, 1_700_000_065_000)).toBe("01:05");
+    // Clock skew clamps to 00:00
+    expect(formatUptime(1_700_000_100, 1_700_000_000 * 1000)).toBe("00:00");
   });
 });

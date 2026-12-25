@@ -15,6 +15,7 @@ import {
   Link2,
   CheckCircle2,
   HardDrive,
+  Database,
   RotateCcw,
 } from "../components/icons/SketchIcons";
 import { useAppStore } from "../stores/appStore";
@@ -48,6 +49,7 @@ import {
   isProcessElevated,
   requestAdminRelaunch,
   checkDatabaseIntegrity,
+  backupDatabase,
   exportDiagnosticBundle,
   exportDiagnosticsReport,
   getCoreVersions,
@@ -119,6 +121,7 @@ export const Settings: React.FC = () => {
   const [verboseRestartNeeded, setVerboseRestartNeeded] = useState<boolean>(false);
   const [restartingCore, setRestartingCore] = useState<boolean>(false);
   const [checkingAppUpdate, setCheckingAppUpdate] = useState<boolean>(false);
+  const [backingUpDb, setBackingUpDb] = useState<boolean>(false);
   const toastTimerRef = useRef<number | null>(null);
 
   // Android Root Mode state
@@ -636,6 +639,22 @@ export const Settings: React.FC = () => {
       }
     } catch (e) {
       showToast(`Error: ${String(e)}`);
+    }
+  };
+
+  const handleBackupDb = async () => {
+    if (backingUpDb) return;
+    setBackingUpDb(true);
+    try {
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const fileName = `novaproxy-backup-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.db`;
+      await backupDatabase(fileName);
+      showToast(t("settings.dbBackupSuccess", { file: fileName }));
+    } catch (e) {
+      showToast(`Error: ${String(e)}`);
+    } finally {
+      setBackingUpDb(false);
     }
   };
 
@@ -1182,6 +1201,19 @@ export const Settings: React.FC = () => {
               <span className="flex items-center gap-2.5">
                 <Check className="w-4 h-4 text-sketch-green shrink-0" />
                 <span>{t("settings.verifyDbIntegrity", "Verify SQLite Integrity")}</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={backingUpDb}
+              onClick={() => void handleBackupDb()}
+              className="w-full px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3 text-xs font-medium text-foreground hover:bg-secondary/50 transition-colors text-left disabled:opacity-50"
+            >
+              <span className="flex items-center gap-2.5">
+                <Database className="w-4 h-4 text-primary shrink-0" />
+                <span>
+                  {backingUpDb ? t("settings.backingUpDb") : t("settings.backupDb")}
+                </span>
               </span>
             </button>
             <button
@@ -1953,14 +1985,26 @@ export const Settings: React.FC = () => {
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
           <button
             type="button"
             onClick={handleVerifyDb}
             className="sketch-btn justify-center gap-2 px-4 py-2.5 text-xs"
           >
-            <Check className="w-4 h-4 text-sketch-green" />
+            <Check className="w-4 h-4 text-sketch-green shrink-0" />
             <span>{t("settings.verifyDbIntegrity", "Verify SQLite Integrity")}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={backingUpDb}
+            onClick={() => void handleBackupDb()}
+            className="sketch-btn justify-center gap-2 px-4 py-2.5 text-xs disabled:opacity-50"
+          >
+            <Database className="w-4 h-4 text-primary shrink-0" />
+            <span>
+              {backingUpDb ? t("settings.backingUpDb") : t("settings.backupDb")}
+            </span>
           </button>
 
           <button

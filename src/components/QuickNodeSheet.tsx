@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   X,
@@ -9,9 +9,11 @@ import {
   SlidersHorizontal,
   Server,
   Loader2,
+  ArrowUpDown,
 } from "./icons/SketchIcons";
 import type { ProxyNode } from "../lib/ipc";
 import { formatLatency, getProtocolBadge } from "../lib/utils";
+import { pickFastestNode } from "../lib/listHelpers";
 import { MobileSheet } from "./MobileSheet";
 import {
   SkinIcon,
@@ -50,6 +52,8 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
   const { t } = useTranslation();
   const isMoonlit = useIsMoonlitSketch();
   const [searchQuery, setSearchQuery] = useState("");
+  const [sortByLatency, setSortByLatency] = useState(false);
+  const activeRowRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setSearchQuery("");
@@ -57,19 +61,58 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
 
   const filteredNodes = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    if (!query) return nodes;
-    return nodes.filter(
-      (node) =>
-        node.name.toLowerCase().includes(query) ||
-        node.server.toLowerCase().includes(query) ||
-        node.protocol.toLowerCase().includes(query)
-    );
-  }, [nodes, searchQuery]);
+    const base = !query
+      ? nodes
+      : nodes.filter(
+          (node) =>
+            node.name.toLowerCase().includes(query) ||
+            node.server.toLowerCase().includes(query) ||
+            node.protocol.toLowerCase().includes(query)
+        );
+    if (!sortByLatency) return base;
+    return [...base].sort((a, b) => {
+      const latA =
+        a.latency === null || a.latency === undefined
+          ? 999999
+          : a.latency <= 0
+          ? 999998
+          : a.latency;
+      const latB =
+        b.latency === null || b.latency === undefined
+          ? 999999
+          : b.latency <= 0
+          ? 999998
+          : b.latency;
+      if (latA !== latB) return latA - latB;
+      return a.sort_order - b.sort_order;
+    });
+  }, [nodes, searchQuery, sortByLatency]);
+
+  useEffect(() => {
+    if (!isOpen || !activeNodeId) return;
+    const raf = window.requestAnimationFrame(() => {
+      const el = activeRowRef.current;
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ block: "nearest" });
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [isOpen, activeNodeId]);
 
   const isSwitching = switchingId !== null;
   const activeNode = activeNodeId
     ? nodes.find((node) => node.id === activeNodeId) ?? null
     : null;
+  const fastestNode = useMemo(() => pickFastestNode(filteredNodes), [filteredNodes]);
+
+  const handleSelectFastest = () => {
+    if (isSwitching) return;
+    if (fastestNode) {
+      onSelectNode(fastestNode);
+    } else if (!testingAll && nodes.length > 0) {
+      onTestAllLatencies();
+    }
+  };
 
   return (
     <MobileSheet
@@ -80,28 +123,54 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
       size="lg"
       bodyClassName="p-3 space-y-2"
       headerActions={
-        <button
-          type="button"
-          onClick={onTestAllLatencies}
-          disabled={testingAll || nodes.length === 0}
-          className="sketch-btn text-xs disabled:pointer-events-none"
-        >
-          <SkinIcon
-            asset={MOONLIT_ASSETS.actions.speedTest}
-            fallback={
-              testingAll ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin text-primary" aria-hidden="true" />
-              ) : (
-                <Zap className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
-              )
-            }
-            className="h-3.5 w-3.5"
-            imgClassName={testingAll ? "moonlit-spin-slow" : ""}
-          />
-          <span>
-            {testingAll ? t("proxies.testing") : t("proxies.testAll")}
-          </span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSortByLatency((v) => !v)}
+            aria-pressed={sortByLatency}
+            title={t("proxies.sortLatency")}
+            className={`sketch-btn text-xs px-2 ${
+              sortByLatency
+                ? "bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] border-[color:var(--sketch-blue)]"
+                : "text-muted-foreground"
+            }`}
+          >
+            <ArrowUpDown className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">{t("proxies.sortByLatencyShort")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleSelectFastest}
+            disabled={isSwitching || filteredNodes.length === 0 || (!fastestNode && testingAll)}
+            title={t("proxies.pickFastest")}
+            className="sketch-btn text-xs px-2 disabled:pointer-events-none"
+          >
+            <Zap className="w-3.5 h-3.5 text-[color:var(--sketch-green-ink)]" aria-hidden="true" />
+            <span className="hidden sm:inline">{t("proxies.pickFastest")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onTestAllLatencies}
+            disabled={testingAll || nodes.length === 0}
+            className="sketch-btn text-xs disabled:pointer-events-none"
+          >
+            <SkinIcon
+              asset={MOONLIT_ASSETS.actions.speedTest}
+              fallback={
+                testingAll ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-primary" aria-hidden="true" />
+                ) : (
+                  <Zap className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+                )
+              }
+              className="h-3.5 w-3.5"
+              imgClassName={testingAll ? "moonlit-spin-slow" : ""}
+            />
+            <span>
+              {testingAll ? t("proxies.testing") : t("proxies.testAll")}
+            </span>
+          </button>
+        </div>
       }
       footer={
         <div className="flex items-center justify-between gap-2">
@@ -130,6 +199,13 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && searchQuery) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSearchQuery("");
+                }
+              }}
               placeholder={t("proxies.searchPlaceholder")}
               className="sketch-input min-h-[40px] md:min-h-[36px] pl-8 pr-8 py-2 text-xs"
             />
@@ -175,6 +251,7 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
           return (
             <div
               key={node.id}
+              ref={isActive ? activeRowRef : undefined}
               role="button"
               tabIndex={isSwitching ? -1 : 0}
               aria-disabled={isSwitching}

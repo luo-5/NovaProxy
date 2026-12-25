@@ -44,7 +44,12 @@ import {
   type Subscription,
 } from "../lib/ipc";
 import { formatLatency, getProtocolBadge } from "../lib/utils";
-import { computeVirtualGridWindow, getNodeCapabilityHints, resolveActiveNode } from "../lib/listHelpers";
+import {
+  computeVirtualGridWindow,
+  getNodeCapabilityHints,
+  pickFastestNode,
+  resolveActiveNode,
+} from "../lib/listHelpers";
 import { ALL_PROTOCOLS, countNodesByProtocol } from "../lib/protocols";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet, MobileSheet } from "../components/MobileSheet";
@@ -305,8 +310,11 @@ export const Proxies: React.FC = () => {
   };
 
   // Select active node with re-entrancy lock & appSettings sync (F-02, F-09)
-  const handleSelectActive = async (node: ProxyNode) => {
-    if (switchingNodeId) return;
+  const handleSelectActive = async (
+    node: ProxyNode,
+    successToastOverride?: string
+  ): Promise<boolean> => {
+    if (switchingNodeId) return false;
     setSwitchingNodeId(node.id);
     try {
       await selectActiveNode(node.id);
@@ -316,12 +324,15 @@ export const Proxies: React.FC = () => {
         useAppStore.getState().setAppSettings({ ...curSettings, active_node_id: node.id });
       }
       showToast(
-        isNoClashApi
-          ? t("proxies.selectedRestartToast", { name: node.name })
-          : t("proxies.selectedToast", { name: node.name })
+        successToastOverride ??
+          (isNoClashApi
+            ? t("proxies.selectedRestartToast", { name: node.name })
+            : t("proxies.selectedToast", { name: node.name }))
       );
+      return true;
     } catch (err) {
       showToast(String(err));
+      return false;
     } finally {
       setSwitchingNodeId(null);
     }
@@ -608,6 +619,26 @@ export const Proxies: React.FC = () => {
     }
   }, [filteredNodes.length, mobileScrollTop]);
 
+  // Pick the fastest measured node in the current filtered view; if none measured yet, run batch test.
+  const handlePickFastest = () => {
+    const fastest = pickFastestNode(filteredNodes);
+    if (fastest) {
+      if (switchingNodeId) return;
+      void handleSelectActive(
+        fastest,
+        isNoClashApi
+          ? undefined
+          : t("proxies.fastestSelected", {
+              name: fastest.name,
+              ms: Math.round(fastest.latency as number),
+            })
+      );
+    } else if (filteredNodes.length > 0 && !testingAll) {
+      showToast(t("proxies.noLatencyForFastest"));
+      void handleTestAll();
+    }
+  };
+
   // Single-pass O(N) protocol counts scoped to active subscription/group/search filters (M-43)
   const protocolCounts = useMemo(
     () => countNodesByProtocol(nodesBeforeProtocolFilter),
@@ -851,6 +882,16 @@ export const Proxies: React.FC = () => {
 
           <button
             type="button"
+            disabled={filteredNodes.length === 0 || Boolean(switchingNodeId)}
+            onClick={handlePickFastest}
+            className="sketch-btn px-3 py-1.5 text-xs"
+          >
+            <Zap className="w-3.5 h-3.5 text-[color:var(--sketch-green-ink)]" aria-hidden="true" />
+            <span>{t("proxies.pickFastest")}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => fileInputRef.current?.click()}
             className="sketch-btn px-3 py-1.5 text-xs"
           >
@@ -897,8 +938,19 @@ export const Proxies: React.FC = () => {
             <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
             <input
               type="text"
+              data-page-search="true"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  if (searchQuery) {
+                    e.preventDefault();
+                    setSearchQuery("");
+                  } else {
+                    e.currentTarget.blur();
+                  }
+                }
+              }}
               placeholder={t("proxies.searchPlaceholder")}
               className="sketch-input w-full h-9 pl-8 pr-7 text-xs"
             />
@@ -975,6 +1027,17 @@ export const Proxies: React.FC = () => {
 
         {/* Row 2: Single Horizontal Scrollable Filter Chip Strip */}
         <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden pb-0.5">
+          {filteredNodes.length > 0 && (
+            <button
+              type="button"
+              disabled={Boolean(switchingNodeId)}
+              onClick={handlePickFastest}
+              className="sketch-pill h-7 px-2.5 text-[11px] shrink-0 inline-flex items-center gap-1 border-[color:var(--sketch-green)] bg-[color:var(--sketch-green-soft)] text-[color:var(--sketch-green-ink)] font-semibold transition-colors disabled:opacity-50"
+            >
+              <Zap className="w-3 h-3" aria-hidden="true" />
+              <span>{t("proxies.pickFastest")}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={clearAllChipFilters}
@@ -1050,17 +1113,38 @@ export const Proxies: React.FC = () => {
       {/* Desktop Search & Filter Toolbar (100% preserved) */}
       <div className="hidden md:block sketch-card relative isolate p-4 space-y-3">
         <SkinCornerOrnaments variant="dotted" positions="diagonal" />
-        <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
           {/* Search Input */}
           <div className="relative md:col-span-2">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
             <input
               type="text"
+              data-page-search="true"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  if (searchQuery) {
+                    e.preventDefault();
+                    setSearchQuery("");
+                  } else {
+                    e.currentTarget.blur();
+                  }
+                }
+              }}
               placeholder={t("proxies.searchPlaceholder")}
-              className="sketch-input w-full pl-9 pr-3 py-1.5 text-xs"
+              className="sketch-input w-full pl-9 pr-8 py-1.5 text-xs"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                aria-label={t("common.close")}
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground transition-colors"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
           </div>
 
           {/* Subscription Filter */}
@@ -1068,7 +1152,7 @@ export const Proxies: React.FC = () => {
             <select
               value={selectedSubId}
               onChange={(e) => setSelectedSubId(e.target.value)}
-              className="sketch-input w-full px-3 pr-7 py-1.5 text-xs whitespace-nowrap"
+              className="sketch-input w-full px-3 !pr-8 py-1.5 text-xs whitespace-nowrap"
             >
               <option value="all">{t("proxies.allSubscriptions")}</option>
               <option value="manual">{t("proxies.manualClipboard")}</option>
@@ -1085,7 +1169,7 @@ export const Proxies: React.FC = () => {
             <select
               value={selectedProtocol}
               onChange={(e) => setSelectedProtocol(e.target.value)}
-              className="sketch-input w-full px-3 pr-7 py-1.5 text-xs whitespace-nowrap"
+              className="sketch-input w-full px-3 !pr-8 py-1.5 text-xs whitespace-nowrap"
             >
               <option value="all">{t("proxies.allProtocols")}</option>
               {ALL_PROTOCOLS.map((p) => (
@@ -1097,11 +1181,11 @@ export const Proxies: React.FC = () => {
           </div>
 
           {/* Sort By */}
-          <div>
+          <div className="md:col-span-2 lg:col-span-1">
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as SortOrderMode)}
-              className="sketch-input w-full px-3 pr-7 py-1.5 text-xs whitespace-nowrap"
+              className="sketch-input w-full px-3 !pr-8 py-1.5 text-xs whitespace-nowrap"
             >
               <option value="order">{t("proxies.sortOrder")}</option>
               <option value="latency">{t("proxies.sortLatency")}</option>

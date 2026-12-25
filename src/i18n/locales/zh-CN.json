@@ -147,7 +147,9 @@
     "ipv6EgressWarningTitle": "检测到当前节点可能不支持 IPv6 出口",
     "ipv6EgressSwitchIpv4Only": "切换为仅 IPv4 出口",
     "xrayTrafficUnsupportedTitle": "独立 Xray 内核不支持实时速率监控",
-    "xrayTrafficUnsupportedDesc": "独立 Xray 模式未暴露 Clash REST API，已暂停实时速率轮询。如需实时速率曲线，请切换为 sing-box 或 mihomo 主引擎。"
+    "xrayTrafficUnsupportedDesc": "独立 Xray 模式未暴露 Clash REST API，已暂停实时速率轮询。如需实时速率曲线，请切换为 sing-box 或 mihomo 主引擎。",
+    "copyProxyUrl": "点击复制代理地址 {{url}}",
+    "proxyUrlCopied": "已复制代理地址：{{url}}"
   },
   "proxies": {
     "title": "节点列表",
@@ -228,7 +230,12 @@
     "batchDeleteTitle": "批量删除节点",
     "hy2DisableMtuDiscovery": "禁用 MTU 发现 (disable-mtu-discovery)",
     "realitySupportPq": "后量子 REALITY 握手 (X25519MLKEM768 · Mihomo)",
-    "tlsInsecureWarning": "跳过 TLS 证书校验会导致连接面临中间人（MITM）攻击与窃听风险，仅建议在受信任的调试环境下临时开启。"
+    "tlsInsecureWarning": "跳过 TLS 证书校验会导致连接面临中间人（MITM）攻击与窃听风险，仅建议在受信任的调试环境下临时开启。",
+    "tlsInsecureLabel": "跳过证书校验（不安全）",
+    "pickFastest": "最快节点",
+    "fastestSelected": "已切换至最快节点：{{name}}（{{ms}} ms）",
+    "noLatencyForFastest": "当前列表暂无延迟数据，正在发起测速…",
+    "sortByLatencyShort": "按延迟"
   },
   "subscriptions": {
     "title": "订阅管理",
@@ -279,7 +286,10 @@
     "scanFailed": "识码失败: {{err}}",
     "insecureHttpWarning": "明文 HTTP 订阅会在网络中暴露 Token 与节点列表，存在被窃听或篡改的风险。建议使用 HTTPS。",
     "allowInsecureHttp": "允许不安全的 HTTP 订阅",
-    "insecureHttpRequired": "请先勾选“允许不安全的 HTTP 订阅”以确认风险，或改用 https:// 地址。"
+    "insecureHttpRequired": "请先勾选“允许不安全的 HTTP 订阅”以确认风险，或改用 https:// 地址。",
+    "updatingProgress": "更新中 {{done}}/{{total}}",
+    "allSubsUpdatedDetailed": "已更新 {{updated}}/{{total}} 个订阅（共 {{nodes}} 个节点，失败 {{failed}} 个）",
+    "noUpdatableSubs": "没有可更新的启用远程订阅"
   },
   "deepLink": {
     "confirmTitle": "确认导入订阅",
@@ -379,7 +389,13 @@
     "closeAllTitle": "断开全部连接",
     "closeAllConfirm": "确定断开当前所有 {{count}} 条活跃网络连接吗？",
     "xrayUnsupportedTitle": "独立 Xray 内核不支持实时连接监控",
-    "xrayUnsupportedDesc": "当前运行在独立 Xray 模式，未暴露 Clash REST API。如需实时连接列表，请切换为 sing-box 或 mihomo 主引擎。"
+    "xrayUnsupportedDesc": "当前运行在独立 Xray 模式，未暴露 Clash REST API。如需实时连接列表，请切换为 sing-box 或 mihomo 主引擎。",
+    "pausePolling": "暂停刷新",
+    "resumePolling": "恢复刷新",
+    "pollingPaused": "已暂停实时刷新",
+    "sortNewest": "最新",
+    "sortTraffic": "流量",
+    "hostCopied": "已复制目标地址：{{host}}"
   },
   "logs": {
     "title": "日志与遥测诊断台",
@@ -585,6 +601,9 @@
     "ipv4OnlyEgress": "仅 IPv4 出口（屏蔽 IPv6 报错）",
     "ipv4OnlyEgressDesc": "关闭 IPv6 出站并向核心下发 AAAA 屏蔽规则，适合无 IPv6 出口的单栈节点。",
     "coreSourceOfferDesc": "内置内核包含 GPL-3.0（sing-box、mihomo）与 MPL-2.0（Xray-core）组件，可查看精确版本、许可证、Android 裁剪标签及源码获取要约。",
-    "coreSourceOfferLink": "内核源码说明"
+    "coreSourceOfferLink": "内核源码说明",
+    "backupDb": "备份加密数据库",
+    "backingUpDb": "备份中...",
+    "dbBackupSuccess": "已保存加密数据库备份至 backups/{{file}}（仅含密文）"
   }
 }

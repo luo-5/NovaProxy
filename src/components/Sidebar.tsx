@@ -294,11 +294,16 @@ export const Sidebar: React.FC = () => {
             {navItems.map((item, navIdx) => {
               const active = currentTab === item.id;
               const navIndex = String(navIdx + 1).padStart(2, "0");
+              const shortcutHint =
+                platformInfo?.os === "macos"
+                  ? `⌘${navIdx + 1}`
+                  : `Ctrl+${navIdx + 1}`;
               return (
                 <button
                   key={item.id}
                   type="button"
                   aria-current={active ? "page" : undefined}
+                  title={`${item.label} (${shortcutHint})`}
                   onClick={() => setCurrentTab(item.id)}
                   className={`sketch-nav-item w-full text-left text-xs ${
                     active ? "sketch-nav-active" : ""

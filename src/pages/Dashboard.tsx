@@ -17,6 +17,8 @@ import {
   CheckCircle2,
   Network,
   RefreshCw,
+  Copy,
+  Check,
 } from "../components/icons/SketchIcons";
 import { useAppStore } from "../stores/appStore";
 import {
@@ -49,7 +51,8 @@ import {
   type ProxyNode,
 } from "../lib/ipc";
 import { formatBytes, formatLatency, getProtocolBadge } from "../lib/utils";
-import { resolveActiveNode } from "../lib/listHelpers";
+import { formatUptime, resolveActiveNode } from "../lib/listHelpers";
+import { writeClipboardText } from "../lib/clipboard";
 import { SpeedChart } from "../components/SpeedChart";
 import { QuickNodeSheet } from "../components/QuickNodeSheet";
 import { MobileSheet } from "../components/MobileSheet";
@@ -122,8 +125,32 @@ export const Dashboard: React.FC = () => {
   const [switchingNodeId, setSwitchingNodeId] = useState<string | null>(null);
   const [testingNodeIds, setTestingNodeIds] = useState<Set<string>>(new Set());
   const [testingAllNodes, setTestingAllNodes] = useState<boolean>(false);
+  const [portCopied, setPortCopied] = useState<boolean>(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const portCopyTimerRef = useRef<number | null>(null);
   const syncSeqRef = useRef<number>(0);
   const opLockRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    return () => {
+      if (portCopyTimerRef.current !== null) {
+        window.clearTimeout(portCopyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isConnected || !isPageVisible || !status?.started_at) {
+      return;
+    }
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [isConnected, isPageVisible, status?.started_at]);
 
   // Initial load & live resync helper with monotonic seq guard against out-of-order overwrites (F-07)
   useEffect(() => {
@@ -735,6 +762,24 @@ export const Dashboard: React.FC = () => {
   }, [activeNode]);
 
   const activePort = status?.actual_mixed_port ?? appSettings?.mixed_port ?? 7890;
+  const copyProxyPort = status?.local_sysproxy_port ?? activePort;
+  const proxyUrl = `http://127.0.0.1:${copyProxyPort}`;
+  const uptimeText = isConnected ? formatUptime(status?.started_at ?? null, nowMs) : null;
+
+  const handleCopyProxyUrl = () => {
+    void writeClipboardText(proxyUrl)
+      .then(() => {
+        setPortCopied(true);
+        if (portCopyTimerRef.current !== null) {
+          window.clearTimeout(portCopyTimerRef.current);
+        }
+        portCopyTimerRef.current = window.setTimeout(() => {
+          setPortCopied(false);
+          portCopyTimerRef.current = null;
+        }, 1800);
+      })
+      .catch(() => {});
+  };
 
   // Split formatted speeds into big serif value + small mono unit for the metric cells.
   const downSpeedParts = formatBytes(currentSpeed.down, 1).split(" ");
@@ -1670,7 +1715,37 @@ export const Dashboard: React.FC = () => {
                 <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] md:gap-3">
                   {status && (
                     <>
-                      <span className="whitespace-nowrap">:{activePort}</span>
+                      {uptimeText && (
+                        <span
+                          title={t("dashboard.uptime")}
+                          aria-label={`${t("dashboard.uptime")} ${uptimeText}`}
+                          className="sketch-badge font-mono text-[10px] tabular-nums whitespace-nowrap md:text-[11px]"
+                        >
+                          {uptimeText}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleCopyProxyUrl}
+                        title={
+                          portCopied
+                            ? t("dashboard.proxyUrlCopied", { url: proxyUrl })
+                            : t("dashboard.copyProxyUrl", { url: proxyUrl })
+                        }
+                        aria-label={
+                          portCopied
+                            ? t("dashboard.proxyUrlCopied", { url: proxyUrl })
+                            : t("dashboard.copyProxyUrl", { url: proxyUrl })
+                        }
+                        className="inline-flex items-center gap-1 rounded-[1px] px-1.5 py-0.5 whitespace-nowrap hover:bg-secondary/70 hover:text-foreground transition-colors cursor-pointer"
+                      >
+                        <span>:{activePort}</span>
+                        {portCopied ? (
+                          <Check className="h-3 w-3 text-[color:var(--sketch-green-ink)]" aria-hidden="true" />
+                        ) : (
+                          <Copy className="h-3 w-3 opacity-60" aria-hidden="true" />
+                        )}
+                      </button>
                       {status.actual_clash_api_port && (
                         <span className="hidden whitespace-nowrap sm:inline">
                           API: {status.actual_clash_api_port}

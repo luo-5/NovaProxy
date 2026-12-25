@@ -62,6 +62,11 @@ export const Subscriptions: React.FC = () => {
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [updatingAll, setUpdatingAll] = useState<boolean>(false);
+  const [updateAllProgress, setUpdateAllProgress] = useState<{
+    done: number;
+    total: number;
+    failed: number;
+  } | null>(null);
   const [updatingIds, setUpdatingIds] = useState<Set<string>>(new Set());
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
   const [editingSub, setEditingSub] = useState<Subscription | null>(null);
@@ -146,27 +151,49 @@ export const Subscriptions: React.FC = () => {
   // Update all subscriptions
   const handleUpdateAll = async () => {
     if (updatingAll || subscriptions.length === 0) return;
+    const targets = subscriptions.filter(
+      (sub) => sub.enabled && !sub.url.toLowerCase().startsWith("local://")
+    );
+    if (targets.length === 0) {
+      showToast(t("subscriptions.noUpdatableSubs"));
+      return;
+    }
     setUpdatingAll(true);
+    setUpdateAllProgress({ done: 0, total: targets.length, failed: 0 });
     let totalImported = 0;
+    let succeededCount = 0;
     let failedCount = 0;
+    let doneCount = 0;
     try {
-      for (const sub of subscriptions) {
-        if (!sub.enabled) continue;
-        if (sub.url.toLowerCase().startsWith("local://")) continue;
+      for (const sub of targets) {
         try {
           const report = await refreshSubscription(sub.id);
           totalImported += report.nodes.length;
+          succeededCount += 1;
         } catch {
           failedCount += 1;
+        } finally {
+          doneCount += 1;
+          setUpdateAllProgress({
+            done: doneCount,
+            total: targets.length,
+            failed: failedCount,
+          });
         }
       }
       await Promise.all([fetchSubs(), syncActiveNodeFromDb()]);
       window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       showToast(
-        t("subscriptions.allSubsUpdated", { count: totalImported, failed: failedCount })
+        t("subscriptions.allSubsUpdatedDetailed", {
+          updated: succeededCount,
+          total: targets.length,
+          nodes: totalImported,
+          failed: failedCount,
+        })
       );
     } finally {
       setUpdatingAll(false);
+      setUpdateAllProgress(null);
     }
   };
 
@@ -357,7 +384,26 @@ export const Subscriptions: React.FC = () => {
           type="button"
           disabled={updatingAll || subscriptions.length === 0}
           onClick={handleUpdateAll}
-          aria-label={updatingAll ? t("subscriptions.updating") : t("subscriptions.updateAll")}
+          title={
+            updatingAll && updateAllProgress
+              ? t("subscriptions.updatingProgress", {
+                  done: updateAllProgress.done,
+                  total: updateAllProgress.total,
+                })
+              : updatingAll
+              ? t("subscriptions.updating")
+              : t("subscriptions.updateAll")
+          }
+          aria-label={
+            updatingAll && updateAllProgress
+              ? t("subscriptions.updatingProgress", {
+                  done: updateAllProgress.done,
+                  total: updateAllProgress.total,
+                })
+              : updatingAll
+              ? t("subscriptions.updating")
+              : t("subscriptions.updateAll")
+          }
           className="sketch-btn icon-hit-expand w-9 px-0"
         >
           <SkinIcon
@@ -416,6 +462,23 @@ export const Subscriptions: React.FC = () => {
           >
             {t("common.retry")}
           </button>
+        </div>
+      )}
+
+      {/* Mobile Update Progress Pill */}
+      {updatingAll && updateAllProgress && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="md:hidden sketch-card-flat px-3 py-2 text-xs font-mono tabular-nums flex items-center gap-2 text-primary"
+        >
+          <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+          <span>
+            {t("subscriptions.updatingProgress", {
+              done: updateAllProgress.done,
+              total: updateAllProgress.total,
+            })}
+          </span>
         </div>
       )}
 
@@ -549,7 +612,16 @@ export const Subscriptions: React.FC = () => {
               className="h-3.5 w-3.5"
               imgClassName={updatingAll ? "moonlit-spin-slow" : ""}
             />
-            <span>{updatingAll ? t("subscriptions.updating") : t("subscriptions.updateAll")}</span>
+            <span>
+              {updatingAll
+                ? updateAllProgress
+                  ? t("subscriptions.updatingProgress", {
+                      done: updateAllProgress.done,
+                      total: updateAllProgress.total,
+                    })
+                  : t("subscriptions.updating")
+                : t("subscriptions.updateAll")}
+            </span>
           </button>
 
           <button

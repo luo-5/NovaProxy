@@ -43,6 +43,7 @@ import {
 import { DeepLinkConfirmModal } from "./components/DeepLinkConfirmModal";
 import { createDeepLinkConfirmController } from "./lib/deepLinkConfirm";
 import { syncTabBackHistory } from "./lib/mobileBackStack";
+import { findVisiblePageSearch, resolveGlobalShortcut } from "./lib/shortcuts";
 
 const SUPPORTED_CONFIG_EXTS = [".yaml", ".yml", ".json", ".conf", ".txt"];
 
@@ -93,6 +94,56 @@ export const App: React.FC = () => {
     }
     syncTabBackHistory(currentTab, () => setCurrentTab("dashboard"));
   }, [currentTab, setCurrentTab]);
+
+  useEffect(() => {
+    let focusTimer: number | null = null;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const hasOpenDialog = Boolean(
+        document.querySelector('dialog[open], [role="dialog"]')
+      );
+      const action = resolveGlobalShortcut(
+        {
+          key: e.key,
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          altKey: e.altKey,
+          shiftKey: e.shiftKey,
+          defaultPrevented: e.defaultPrevented,
+          isComposing: e.isComposing,
+          target: e.target,
+        },
+        hasOpenDialog
+      );
+      if (!action) return;
+      if (action.type === "switch-tab") {
+        e.preventDefault();
+        setCurrentTab(action.tab);
+      } else if (action.type === "focus-search") {
+        const searchInput = findVisiblePageSearch();
+        if (searchInput) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.key === "/") {
+            // Defer focus past any paired char/beforeinput dispatch so `/` never enters the input.
+            if (focusTimer !== null) window.clearTimeout(focusTimer);
+            focusTimer = window.setTimeout(() => {
+              focusTimer = null;
+              searchInput.focus();
+              searchInput.select();
+            }, 0);
+          } else {
+            searchInput.focus();
+            searchInput.select();
+          }
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      if (focusTimer !== null) window.clearTimeout(focusTimer);
+    };
+  }, [setCurrentTab]);
 
   const showDropToast = useCallback((toast: DropToastState) => {
     setDropToast(toast);

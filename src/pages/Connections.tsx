@@ -7,8 +7,12 @@ import {
   X,
   ArrowUp,
   ArrowDown,
+  ArrowUpDown,
+  Pause,
+  Play,
   Radio,
 } from "../components/icons/SketchIcons";
+import { writeClipboardText } from "../lib/clipboard";
 import { useAppStore } from "../stores/appStore";
 import {
   getCoreConnections,
@@ -56,6 +60,8 @@ export const Connections: React.FC = () => {
   const [uploadTotal, setUploadTotal] = useState<number>(0);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [selectedNetwork, setSelectedNetwork] = useState<string>("all");
+  const [sortMode, setSortMode] = useState<"newest" | "traffic">("newest");
+  const [paused, setPaused] = useState<boolean>(false);
   const [confirmCloseAllOpen, setConfirmCloseAllOpen] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -76,7 +82,7 @@ export const Connections: React.FC = () => {
       setUploadTotal(0);
       return;
     }
-    if (!isPageVisible) {
+    if (!isPageVisible || paused) {
       return;
     }
 
@@ -106,7 +112,7 @@ export const Connections: React.FC = () => {
       cancelled = true;
       clearInterval(interval);
     };
-  }, [isConnected, isPageVisible, isStandaloneXray]);
+  }, [isConnected, isPageVisible, isStandaloneXray, paused]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -143,8 +149,16 @@ export const Connections: React.FC = () => {
     }
   };
 
+  const handleCopyHost = (hostText: string) => {
+    const selection = window.getSelection()?.toString();
+    if (selection) return;
+    void writeClipboardText(hostText)
+      .then(() => showToast(t("connections.hostCopied", { host: hostText })))
+      .catch(() => {});
+  };
+
   const filtered = useMemo(() => {
-    return connections.filter((c) => {
+    const list = connections.filter((c) => {
       if (selectedNetwork !== "all") {
         if (c.metadata.network?.toLowerCase() !== selectedNetwork.toLowerCase()) {
           return false;
@@ -169,7 +183,22 @@ export const Connections: React.FC = () => {
       }
       return true;
     });
-  }, [connections, selectedNetwork, searchQuery]);
+
+    return [...list].sort((a, b) => {
+      if (sortMode === "traffic") {
+        const totalA = (a.download || 0) + (a.upload || 0);
+        const totalB = (b.download || 0) + (b.upload || 0);
+        if (totalB !== totalA) return totalB - totalA;
+        return a.id.localeCompare(b.id);
+      }
+      const tsA = a.start ? Date.parse(a.start) : 0;
+      const tsB = b.start ? Date.parse(b.start) : 0;
+      const safeA = Number.isNaN(tsA) ? 0 : tsA;
+      const safeB = Number.isNaN(tsB) ? 0 : tsB;
+      if (safeB !== safeA) return safeB - safeA;
+      return 0;
+    });
+  }, [connections, selectedNetwork, searchQuery, sortMode]);
 
   return (
     <div className="p-3 md:p-8 max-w-5xl mx-auto space-y-3 md:space-y-6">
@@ -261,43 +290,110 @@ export const Connections: React.FC = () => {
         </div>
 
         <div className="relative w-full md:flex-1 md:min-w-[240px]">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
           <input
             type="text"
+            data-page-search="true"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                if (searchQuery) {
+                  e.preventDefault();
+                  setSearchQuery("");
+                } else {
+                  e.currentTarget.blur();
+                }
+              }
+            }}
             placeholder={t("connections.searchPlaceholder")}
-            className="sketch-input w-full pl-9 pr-3 min-h-[40px] md:min-h-0 py-1.5 text-xs"
+            className="sketch-input w-full pl-9 pr-8 min-h-[40px] md:min-h-0 py-1.5 text-xs"
           />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              aria-label={t("common.close")}
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground transition-colors"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
         </div>
 
-        <div className="sketch-segment grid grid-cols-3 md:flex">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="sketch-segment grid grid-cols-3 md:flex flex-1 md:flex-initial">
+            <button
+              type="button"
+              onClick={() => setSelectedNetwork("all")}
+              className={`sketch-segment-item min-h-[36px] md:min-h-0 px-3 py-1 text-xs ${
+                selectedNetwork === "all" ? "sketch-segment-active" : ""
+              }`}
+            >
+              {t("common.all")} ({connections.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedNetwork("tcp")}
+              className={`sketch-segment-item min-h-[36px] md:min-h-0 px-3 py-1 text-xs ${
+                selectedNetwork === "tcp" ? "sketch-segment-active" : ""
+              }`}
+            >
+              TCP
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedNetwork("udp")}
+              className={`sketch-segment-item min-h-[36px] md:min-h-0 px-3 py-1 text-xs ${
+                selectedNetwork === "udp" ? "sketch-segment-active" : ""
+              }`}
+            >
+              UDP
+            </button>
+          </div>
+
           <button
             type="button"
-            onClick={() => setSelectedNetwork("all")}
-            className={`sketch-segment-item min-h-[36px] md:min-h-0 px-3 py-1 text-xs ${
-              selectedNetwork === "all" ? "sketch-segment-active" : ""
+            onClick={() =>
+              setSortMode((prev) => (prev === "newest" ? "traffic" : "newest"))
+            }
+            className={`sketch-btn min-h-[36px] md:min-h-0 px-2.5 py-1 text-xs ${
+              sortMode === "traffic"
+                ? "bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] border-[color:var(--sketch-blue)]"
+                : "text-muted-foreground"
             }`}
           >
-            {t("common.all")} ({connections.length})
+            <ArrowUpDown className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>
+              {sortMode === "traffic"
+                ? t("connections.sortTraffic")
+                : t("connections.sortNewest")}
+            </span>
           </button>
+
           <button
             type="button"
-            onClick={() => setSelectedNetwork("tcp")}
-            className={`sketch-segment-item min-h-[36px] md:min-h-0 px-3 py-1 text-xs ${
-              selectedNetwork === "tcp" ? "sketch-segment-active" : ""
+            aria-pressed={paused}
+            disabled={!isConnected || isStandaloneXray}
+            onClick={() => {
+              const next = !paused;
+              setPaused(next);
+              if (next) showToast(t("connections.pollingPaused"));
+            }}
+            className={`sketch-btn min-h-[36px] md:min-h-0 px-2.5 py-1 text-xs ${
+              paused
+                ? "bg-[color:var(--sketch-amber-soft)] text-[color:var(--sketch-amber-ink)] border-[color:var(--sketch-amber)]"
+                : "text-muted-foreground"
             }`}
           >
-            TCP
-          </button>
-          <button
-            type="button"
-            onClick={() => setSelectedNetwork("udp")}
-            className={`sketch-segment-item min-h-[36px] md:min-h-0 px-3 py-1 text-xs ${
-              selectedNetwork === "udp" ? "sketch-segment-active" : ""
-            }`}
-          >
-            UDP
+            {paused ? (
+              <Play className="w-3.5 h-3.5" aria-hidden="true" />
+            ) : (
+              <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            <span>
+              {paused ? t("connections.resumePolling") : t("connections.pausePolling")}
+            </span>
           </button>
         </div>
       </div>
@@ -356,7 +452,10 @@ export const Connections: React.FC = () => {
                     {/* Line 1: target host + protocol pill + rule badge */}
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span
-                        className="font-mono text-xs font-medium text-foreground truncate"
+                        onClick={() =>
+                          handleCopyHost(targetPort ? `${targetHost}:${targetPort}` : targetHost)
+                        }
+                        className="font-mono text-xs font-medium text-foreground truncate cursor-pointer hover:underline decoration-dotted"
                         title={targetPort ? `${targetHost}:${targetPort}` : targetHost}
                       >
                         {targetHost}
@@ -430,7 +529,13 @@ export const Connections: React.FC = () => {
                         key={c.id}
                         className="hover:bg-secondary/20 group"
                       >
-                        <td className="py-3 px-4 font-mono font-medium max-w-[260px] truncate" title={targetHost}>
+                        <td
+                          onClick={() =>
+                            handleCopyHost(targetPort ? `${targetHost}:${targetPort}` : targetHost)
+                          }
+                          className="py-3 px-4 font-mono font-medium max-w-[260px] truncate cursor-pointer hover:underline decoration-dotted"
+                          title={targetPort ? `${targetHost}:${targetPort}` : targetHost}
+                        >
                           <span>{targetHost}</span>
                           {targetPort && (
                             <span className="text-muted-foreground font-normal">:{targetPort}</span>

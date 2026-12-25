@@ -190,7 +190,7 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                         onChange={(e) => setField("tlsInsecure", e.target.checked)}
                         className="w-4 h-4 accent-primary"
                       />
-                      <span>Insecure</span>
+                      <span>{t("proxies.tlsInsecureLabel")}</span>
                     </label>
                     <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
                       <input

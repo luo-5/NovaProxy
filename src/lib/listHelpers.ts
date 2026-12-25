@@ -183,3 +183,55 @@ export function getNodeCapabilityHints(node: ProxyNode): NodeCapabilityHints {
     isRelayRequired: false,
   };
 }
+
+/**
+ * Picks the fastest node with a positive, finite measured latency.
+ * Ties break by `sort_order` ascending, then node name.
+ */
+export function pickFastestNode(nodes: readonly ProxyNode[]): ProxyNode | null {
+  let best: ProxyNode | null = null;
+  for (const node of nodes) {
+    const lat = node.latency;
+    if (typeof lat !== "number" || !Number.isFinite(lat) || lat <= 0) {
+      continue;
+    }
+    if (!best) {
+      best = node;
+      continue;
+    }
+    const bestLat = best.latency as number;
+    if (lat < bestLat) {
+      best = node;
+    } else if (lat === bestLat) {
+      if (node.sort_order !== best.sort_order) {
+        if (node.sort_order < best.sort_order) best = node;
+      } else if (node.name.localeCompare(best.name) < 0) {
+        best = node;
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Formats connection uptime as `MM:SS` (< 1h) or `H:MM:SS` (>= 1h).
+ * Accepts unix epoch timestamps in either seconds or milliseconds.
+ */
+export function formatUptime(
+  startedAt: number | null | undefined,
+  nowMs: number = Date.now()
+): string | null {
+  if (typeof startedAt !== "number" || !Number.isFinite(startedAt) || startedAt <= 0) {
+    return null;
+  }
+  const startMs = startedAt > 1e12 ? startedAt : startedAt * 1000;
+  const elapsedSec = Math.max(0, Math.floor((nowMs - startMs) / 1000));
+  const hours = Math.floor(elapsedSec / 3600);
+  const mins = Math.floor((elapsedSec % 3600) / 60);
+  const secs = elapsedSec % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (hours > 0) {
+    return `${hours}:${pad(mins)}:${pad(secs)}`;
+  }
+  return `${pad(mins)}:${pad(secs)}`;
+}
