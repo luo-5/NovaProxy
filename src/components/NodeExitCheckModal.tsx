@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Activity,
@@ -35,26 +35,33 @@ export const NodeExitCheckModal: React.FC<NodeExitCheckModalProps> = ({
   const [running, setRunning] = useState<boolean>(false);
   const [report, setReport] = useState<NodeExitCheckReport | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const runGenRef = useRef<number>(0);
 
   useEffect(() => {
-    if (!isOpen) {
-      setReport(null);
-      setErrorMsg(null);
-      setRunning(false);
-    }
+    runGenRef.current += 1;
+    setReport(null);
+    setErrorMsg(null);
+    setRunning(false);
   }, [isOpen, node?.id]);
 
   const handleRun = async () => {
     if (!node || running) return;
+    const gen = ++runGenRef.current;
     setRunning(true);
     setErrorMsg(null);
     try {
       const res = await checkNodeExitHealth(node.id, includeSpeedTest);
-      setReport(res);
+      if (runGenRef.current === gen) {
+        setReport(res);
+      }
     } catch (err) {
-      setErrorMsg(String(err));
+      if (runGenRef.current === gen) {
+        setErrorMsg(String(err));
+      }
     } finally {
-      setRunning(false);
+      if (runGenRef.current === gen) {
+        setRunning(false);
+      }
     }
   };
 
@@ -116,7 +123,7 @@ export const NodeExitCheckModal: React.FC<NodeExitCheckModalProps> = ({
               checked={includeSpeedTest}
               onChange={(e) => setIncludeSpeedTest(e.target.checked)}
               disabled={running}
-              className="rounded border-[color:var(--border)]"
+              className="rounded border-[color:var(--control-line)] accent-[color:var(--accent-blue)]"
             />
             <span>{t("exitCheck.includeSpeedTest")}</span>
           </label>

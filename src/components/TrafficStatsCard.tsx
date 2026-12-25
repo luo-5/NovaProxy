@@ -98,6 +98,13 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
       ? (activeSub.upload ?? 0) + (activeSub.download ?? 0)
       : null;
 
+  const hasAnyWindowTraffic = useMemo(() => {
+    if (!summary) return false;
+    return summary.days.some(
+      (d) => d.proxy_up + d.proxy_down + d.direct_up + d.direct_down > 0
+    );
+  }, [summary]);
+
   const focusedDay =
     hoverIdx !== null && summary && summary.days[hoverIdx] ? summary.days[hoverIdx] : null;
 
@@ -121,7 +128,7 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
           className="flex items-center gap-2 text-left min-w-0 flex-1"
           aria-expanded={expanded}
         >
-          <span className="w-7 h-7 rounded-sketch-control border border-[color:var(--border)] bg-[color:var(--secondary)] flex items-center justify-center shrink-0">
+          <span className="w-7 h-7 rounded-sketch-control border border-[color:var(--line)] bg-[color:var(--paper-muted)] flex items-center justify-center shrink-0">
             <Activity className="w-3.5 h-3.5 text-foreground" aria-hidden="true" />
           </span>
           <div className="min-w-0">
@@ -150,7 +157,7 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
       </div>
 
       {expanded && (
-        <div className="space-y-3 pt-1 border-t border-dashed border-[color:var(--border)]">
+        <div className="space-y-3 pt-2 border-t border-dashed border-[color:var(--line)]">
           {isConnected && !supportsClashApi && (
             <div className="sketch-banner-info p-2.5 text-[11px]">
               {t("trafficStats.xrayUnsupportedHint")}
@@ -224,9 +231,9 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
                   {formatBytes(subUsed)} / {formatBytes(activeSub.total)}
                 </span>
               </div>
-              <div className="h-1.5 rounded-full bg-[color:var(--secondary)] overflow-hidden border border-[color:var(--border)]">
+              <div className="h-1.5 rounded-full bg-[color:var(--paper-muted)] overflow-hidden border border-[color:var(--line)]">
                 <div
-                  className="h-full bg-[color:var(--sketch-accent)] transition-all"
+                  className="h-full bg-[color:var(--accent-blue)] transition-all"
                   style={{
                     width: `${Math.min(100, Math.max(0, (subUsed / activeSub.total) * 100))}%`,
                   }}
@@ -237,14 +244,17 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
 
           {summary && summary.days.length > 0 && (
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[10px] text-muted-foreground">
-                <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                <div className="flex items-center gap-3 shrink-0">
                   <span className="flex items-center gap-1">
-                    <span className="inline-block w-2 h-2 rounded-sm bg-[color:var(--sketch-accent)]" />
+                    <span className="inline-block w-2 h-2 rounded-sm bg-[color:var(--accent-blue)]" />
                     {t("trafficStats.legendProxy")}
                   </span>
                   <span className="flex items-center gap-1">
-                    <span className="inline-block w-2 h-2 rounded-sm bg-[color:var(--muted-foreground)]/45" />
+                    <span
+                      className="inline-block w-2 h-2 rounded-sm"
+                      style={{ backgroundColor: "var(--ink-hb)", opacity: 0.48 }}
+                    />
                     {t("trafficStats.legendDirect")}
                   </span>
                 </div>
@@ -259,7 +269,14 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
                 </span>
               </div>
 
-              <div className="w-full h-32 rounded-sketch-control border border-[color:var(--border)] bg-[color:var(--card)]/60 p-2">
+              <div className="relative w-full h-32 rounded-sketch-control border border-[color:var(--line)] bg-[color:var(--paper-muted)]/60 p-2">
+                {!hasAnyWindowTraffic && (
+                  <div className="absolute inset-0 flex items-center justify-center pointer-events-none px-3">
+                    <span className="text-[11px] text-muted-foreground bg-[color:var(--paper)]/90 border border-dashed border-[color:var(--line)] rounded-sketch-control px-2.5 py-1">
+                      {t("trafficStats.emptyChartHint")}
+                    </span>
+                  </div>
+                )}
                 <svg
                   viewBox="0 0 320 96"
                   preserveAspectRatio="none"
@@ -269,11 +286,29 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
                 >
                   <line
                     x1="0"
+                    y1="8"
+                    x2="320"
+                    y2="8"
+                    stroke="var(--line-soft)"
+                    strokeWidth="0.7"
+                    strokeDasharray="3 3"
+                  />
+                  <line
+                    x1="0"
+                    y1="45"
+                    x2="320"
+                    y2="45"
+                    stroke="var(--line-soft)"
+                    strokeWidth="0.7"
+                    strokeDasharray="3 3"
+                  />
+                  <line
+                    x1="0"
                     y1="82"
                     x2="320"
                     y2="82"
-                    stroke="var(--border)"
-                    strokeWidth="0.8"
+                    stroke="var(--line)"
+                    strokeWidth="0.9"
                   />
                   {summary.days.map((d, idx) => {
                     const count = summary.days.length;
@@ -289,13 +324,27 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
                     const proxyY = directY - proxyH;
                     const showLabel =
                       count <= 7 || idx === 0 || idx === count - 1 || idx % 6 === 0;
+                    const dayLabel = `${d.date} · ${t("trafficStats.legendProxy")} ${formatBytes(
+                      proxyTotal
+                    )} · ${t("trafficStats.legendDirect")} ${formatBytes(directTotal)}`;
                     return (
                       <g
                         key={d.date}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={dayLabel}
                         onMouseEnter={() => setHoverIdx(idx)}
                         onMouseLeave={() => setHoverIdx(null)}
+                        onFocus={() => setHoverIdx(idx)}
+                        onBlur={() => setHoverIdx(null)}
                         onClick={() => setHoverIdx((cur) => (cur === idx ? null : idx))}
-                        className="cursor-pointer"
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setHoverIdx((cur) => (cur === idx ? null : idx));
+                          }
+                        }}
+                        className="cursor-pointer focus:outline-none"
                       >
                         <rect x={idx * slot} y="0" width={slot} height="84" fill="transparent" />
                         {directH > 0.4 && (
@@ -305,7 +354,7 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
                             width={barW}
                             height={directH}
                             rx="1.5"
-                            fill="var(--muted-foreground)"
+                            fill="var(--ink-hb)"
                             fillOpacity={hoverIdx === idx ? 0.72 : 0.42}
                           />
                         )}
@@ -316,8 +365,8 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
                             width={barW}
                             height={proxyH}
                             rx="1.5"
-                            fill="var(--sketch-accent)"
-                            fillOpacity={hoverIdx === idx ? 1 : 0.85}
+                            fill="var(--accent-blue)"
+                            fillOpacity={hoverIdx === idx ? 1 : 0.86}
                           />
                         )}
                         {showLabel && (
@@ -326,7 +375,8 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
                             y="94"
                             textAnchor="middle"
                             fontSize="8"
-                            fill="var(--muted-foreground)"
+                            fontFamily="var(--mono)"
+                            fill="var(--ink-hb)"
                           >
                             {d.date.slice(5)}
                           </text>

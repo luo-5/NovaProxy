@@ -364,6 +364,7 @@
     "actionProxy": "Proxy",
     "actionDirect": "Direct",
     "actionBlock": "Block",
+    "inactiveSceneSuffix": "inactive",
     "dnsTitle": "DNS Resolution Settings",
     "dnsStrategy": "DNS Strategy",
     "domesticDns": "Domestic DNS",
@@ -754,7 +755,8 @@
     "clearBtn": "Clear Stats",
     "clearConfirmTitle": "Clear Local Traffic Stats",
     "clearConfirmDesc": "This deletes all stored daily usage records permanently. Subscription quotas are unaffected.",
-    "clearedToast": "Local traffic statistics cleared"
+    "clearedToast": "Local traffic statistics cleared",
+    "emptyChartHint": "No traffic recorded in this window yet. Samples appear automatically once connected."
   },
   "sceneRouting": {
     "title": "Scene-Based Routing (Policy Groups)",
@@ -770,7 +772,12 @@
     "hotSwitchedToast": "Hot-switched to {{target}}",
     "xrayHint": "Standalone Xray does not support live hot-switching scene groups. Restart core after changing targets.",
     "ruleActionSceneLabel": "Or route to a scene group",
-    "ruleActionNone": "(None)"
+    "ruleActionNone": "(None)",
+    "presetAi": "AI Services",
+    "presetStreaming": "Streaming",
+    "presetGeneral": "General Proxy",
+    "deleteSceneTitle": "Delete Custom Scene",
+    "deleteSceneConfirm": "Delete scene \"{{name}}\"? Rules targeting this scene will fall back to the default proxy."
   },
   "exitCheck": {
     "actionBtn": "Exit Check",

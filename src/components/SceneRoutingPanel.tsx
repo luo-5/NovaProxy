@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { Plus, Trash2, Check, Layers } from "./icons/SketchIcons";
 import {
   getDefaultSceneGroups,
@@ -12,6 +13,21 @@ import {
   type SceneTargetMode,
 } from "../lib/ipc";
 import { toast } from "../lib/toastStore";
+import { isImeComposing } from "../lib/shortcuts";
+import { ConfirmSheet } from "./MobileSheet";
+
+/** Resolves a localized display name for built-in preset scenes, preserving custom scene names. */
+export function getSceneDisplayName(
+  scene: Pick<SceneGroup, "id" | "name" | "preset">,
+  t: TFunction
+): string {
+  if (scene.preset) {
+    if (scene.id === "scene-ai") return t("sceneRouting.presetAi");
+    if (scene.id === "scene-streaming") return t("sceneRouting.presetStreaming");
+    if (scene.id === "scene-general") return t("sceneRouting.presetGeneral");
+  }
+  return scene.name;
+}
 
 interface SceneRoutingPanelProps {
   routingSettings: RoutingSettings;
@@ -32,6 +48,7 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
   const [domainDraft, setDomainDraft] = useState<string>("");
   const [newName, setNewName] = useState<string>("");
   const [adding, setAdding] = useState<boolean>(false);
+  const [pendingDeleteScene, setPendingDeleteScene] = useState<SceneGroup | null>(null);
 
   const enabled = routingSettings.scene_routing_enabled;
   const groups = routingSettings.scene_groups ?? [];
@@ -203,7 +220,7 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
     <div className="sketch-card p-4 md:p-5 space-y-3">
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-start gap-2.5 min-w-0">
-          <span className="w-7 h-7 rounded-sketch-control border border-[color:var(--border)] bg-[color:var(--secondary)] flex items-center justify-center shrink-0 mt-0.5">
+          <span className="w-7 h-7 rounded-sketch-control border border-[color:var(--line)] bg-[color:var(--paper-muted)] flex items-center justify-center shrink-0 mt-0.5">
             <Layers className="w-3.5 h-3.5 text-foreground" aria-hidden="true" />
           </span>
           <div className="min-w-0">
@@ -228,14 +245,12 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
           aria-checked={enabled}
           aria-label={t("sceneRouting.title")}
           onClick={() => void handleToggleMaster()}
-          className={`sketch-switch shrink-0 ${enabled ? "sketch-switch-on" : ""}`}
-        >
-          <span className="sketch-switch-thumb" />
-        </button>
+          className="sketch-toggle shrink-0"
+        />
       </div>
 
       {enabled && (
-        <div className="space-y-3 pt-2 border-t border-dashed border-[color:var(--border)]">
+        <div className="space-y-3 pt-2 border-t border-dashed border-[color:var(--line)]">
           {isConnected && !supportsClashApi && (
             <div className="sketch-banner-warn p-2.5 text-[11px]">
               {t("sceneRouting.xrayHint")}
@@ -245,10 +260,13 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
             {groups.map((scene) => {
               const isEditing = editingId === scene.id;
+              const displayName = getSceneDisplayName(scene, t);
               return (
                 <div
                   key={scene.id}
-                  className="sketch-card-flat p-3 space-y-2.5 flex flex-col justify-between"
+                  className={`sketch-card-flat p-3 space-y-2.5 flex flex-col justify-between transition-opacity ${
+                    scene.enabled ? "" : "opacity-65"
+                  }`}
                 >
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
@@ -268,15 +286,16 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
                           {scene.enabled && <Check className="w-3 h-3" />}
                         </span>
                         <span className="text-xs font-semibold text-foreground truncate">
-                          {scene.name}
+                          {displayName}
                         </span>
                       </button>
                       {!scene.preset && (
                         <button
                           type="button"
-                          onClick={() => void handleDeleteScene(scene.id)}
+                          onClick={() => setPendingDeleteScene(scene)}
                           className="p-1 text-muted-foreground hover:text-destructive"
                           title={t("common.delete")}
+                          aria-label={t("common.delete")}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -285,8 +304,9 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
 
                     <select
                       value={selectValueFor(scene)}
+                      disabled={!scene.enabled}
                       onChange={(e) => void handleTargetChange(scene, e.target.value)}
-                      className="sketch-input w-full text-xs min-h-[34px]"
+                      className="sketch-input w-full text-xs min-h-[34px] disabled:opacity-60 disabled:cursor-not-allowed"
                     >
                       <option value="auto">{t("sceneRouting.targetAuto")}</option>
                       <option value="direct">{t("rules.actionDirect")}</option>
@@ -353,20 +373,34 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
                 type="text"
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !isImeComposing(e)) {
+                    e.preventDefault();
+                    void handleAddScene();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    setNewName("");
+                    setAdding(false);
+                  }
+                }}
                 placeholder={t("sceneRouting.newScenePlaceholder")}
                 className="sketch-input flex-1 text-xs px-3 py-1.5"
               />
               <button
                 type="button"
-                onClick={() => setAdding(false)}
+                onClick={() => {
+                  setNewName("");
+                  setAdding(false);
+                }}
                 className="sketch-btn text-xs px-2.5 py-1.5"
               >
                 {t("common.cancel")}
               </button>
               <button
                 type="button"
+                disabled={!newName.trim()}
                 onClick={() => void handleAddScene()}
-                className="sketch-btn sketch-btn-primary text-xs px-3 py-1.5"
+                className="sketch-btn sketch-btn-primary text-xs px-3 py-1.5 disabled:opacity-50"
               >
                 {t("common.add")}
               </button>
@@ -383,6 +417,22 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
           )}
         </div>
       )}
+
+      <ConfirmSheet
+        isOpen={pendingDeleteScene !== null}
+        title={t("sceneRouting.deleteSceneTitle")}
+        description={t("sceneRouting.deleteSceneConfirm", {
+          name: pendingDeleteScene ? getSceneDisplayName(pendingDeleteScene, t) : "",
+        })}
+        confirmLabel={t("common.delete")}
+        destructive
+        onConfirm={() => {
+          const target = pendingDeleteScene;
+          setPendingDeleteScene(null);
+          if (target) void handleDeleteScene(target.id);
+        }}
+        onCancel={() => setPendingDeleteScene(null)}
+      />
     </div>
   );
 };

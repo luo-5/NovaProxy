@@ -32,7 +32,7 @@ import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet } from "../components/MobileSheet";
 import { LazyModalBoundary } from "../components/LazyModalBoundary";
 import { useAppStore } from "../stores/appStore";
-import { SceneRoutingPanel } from "../components/SceneRoutingPanel";
+import { SceneRoutingPanel, getSceneDisplayName } from "../components/SceneRoutingPanel";
 import { RuleSimulatorPanel } from "../components/RuleSimulatorPanel";
 import { toast } from "../lib/toastStore";
 import { isImeComposing } from "../lib/shortcuts";
@@ -119,14 +119,59 @@ export const Rules: React.FC = () => {
     }
   };
 
+  const getRuleActionPresentation = (rule: RuleItem): { label: string; style: string; searchText: string } => {
+    if (rule.action.type === "proxy") {
+      return {
+        label: t("rules.actionProxy"),
+        style: "sketch-badge-blue",
+        searchText: `proxy ${t("rules.actionProxy")}`,
+      };
+    }
+    if (rule.action.type === "direct") {
+      return {
+        label: t("rules.actionDirect"),
+        style: "sketch-badge-green",
+        searchText: `direct ${t("rules.actionDirect")}`,
+      };
+    }
+    if (rule.action.type === "block") {
+      return {
+        label: t("rules.actionBlock"),
+        style: "sketch-badge-red",
+        searchText: `block reject ${t("rules.actionBlock")}`,
+      };
+    }
+    const targetId = rule.action.target ?? "";
+    const matchedScene = routingSettings?.scene_groups?.find((g) => g.id === targetId);
+    const sceneActive = Boolean(routingSettings?.scene_routing_enabled && matchedScene?.enabled);
+    if (matchedScene) {
+      const displayName = getSceneDisplayName(matchedScene, t);
+      return {
+        label: sceneActive
+          ? displayName
+          : `${displayName} (${t("rules.inactiveSceneSuffix")})`,
+        style: sceneActive ? "sketch-badge-blue" : "sketch-badge-amber",
+        searchText: `tag scene ${targetId} ${matchedScene.name} ${displayName}`,
+      };
+    }
+    return {
+      label: targetId
+        ? `${targetId} (${t("rules.inactiveSceneSuffix")})`
+        : t("rules.actionProxy"),
+      style: targetId ? "sketch-badge-amber" : "sketch-badge-blue",
+      searchText: `tag scene ${targetId}`,
+    };
+  };
+
   const isSearchingRules = searchQuery.trim().length > 0;
   const filteredRules = isSearchingRules
     ? rules.filter((r) => {
         const q = searchQuery.trim().toLowerCase();
+        const actionInfo = getRuleActionPresentation(r);
         return (
           r.pattern.toLowerCase().includes(q) ||
           r.rule_type.toLowerCase().includes(q) ||
-          r.action.type.toLowerCase().includes(q)
+          actionInfo.searchText.toLowerCase().includes(q)
         );
       })
     : rules;
@@ -605,13 +650,7 @@ export const Rules: React.FC = () => {
             ) : (
               <div className="space-y-2">
                 {filteredRules.map((rule, idx) => {
-                  const actionType = rule.action.type;
-                  const actionStyle =
-                    actionType === "proxy"
-                      ? "sketch-badge sketch-badge-blue"
-                      : actionType === "direct"
-                      ? "sketch-badge sketch-badge-green"
-                      : "sketch-badge sketch-badge-red";
+                  const actionInfo = getRuleActionPresentation(rule);
 
                   const isDragging = draggingId === rule.id;
                   const isDragOver = dragOverId === rule.id && draggingId !== rule.id;
@@ -722,8 +761,8 @@ export const Rules: React.FC = () => {
 
                       <div className="flex items-center justify-between md:justify-end gap-2 md:gap-2.5 shrink-0">
                         {/* Action Badge */}
-                        <span className={`sketch-badge text-[11px] capitalize ${actionStyle}`}>
-                          {actionType}
+                        <span className={`sketch-badge text-[11px] max-w-[160px] truncate ${actionInfo.style}`}>
+                          {actionInfo.label}
                         </span>
 
                         <div className="flex items-center gap-1">

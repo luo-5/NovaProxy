@@ -9,6 +9,7 @@ import {
   type SceneGroup,
 } from "../lib/ipc";
 import { MobileSheet } from "./MobileSheet";
+import { getSceneDisplayName } from "./SceneRoutingPanel";
 
 interface AddRuleModalProps {
   isOpen: boolean;
@@ -231,7 +232,7 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
                   .filter((g) => g.enabled)
                   .map((g) => (
                     <option key={g.id} value={`tag:${g.id}`}>
-                      {g.name} ({g.id})
+                      {getSceneDisplayName(g, t)} ({g.id})
                     </option>
                   ))}
               </select>

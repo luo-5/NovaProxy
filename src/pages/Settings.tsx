@@ -504,7 +504,10 @@ export const Settings: React.FC = () => {
   };
 
   const renderOptInToolsCard = (compact = false) => (
-    <div className={compact ? "space-y-2.5 px-3.5 py-3" : "sketch-card relative isolate p-6 space-y-4"}>
+    <div
+      data-settings-section={compact ? undefined : "opt-in-tools"}
+      className={compact ? "space-y-2.5 px-3.5 py-3" : "sketch-card relative isolate p-6 space-y-4"}
+    >
       {!compact && <SkinCornerOrnaments variant="ribbon" positions="diagonal" />}
       <div>
         <h3 className="font-semibold text-xs text-foreground uppercase tracking-wider">
@@ -1458,8 +1461,8 @@ export const Settings: React.FC = () => {
                   </button>
                 </div>
               )}
-              {renderOptInToolsCard(true)}
             </div>
+            {renderOptInToolsCard(true)}
             <button
               type="button"
               onClick={handleVerifyDb}

@@ -364,6 +364,7 @@
     "actionProxy": "代理 (Proxy)",
     "actionDirect": "直连 (Direct)",
     "actionBlock": "阻断 (Block)",
+    "inactiveSceneSuffix": "未启用",
     "dnsTitle": "DNS 解析设置",
     "dnsStrategy": "DNS 解析偏好",
     "domesticDns": "国内直连 DNS",
@@ -754,7 +755,8 @@
     "clearBtn": "清空统计",
     "clearConfirmTitle": "清空本地流量统计",
     "clearConfirmDesc": "将删除全部每日流量历史记录且不可恢复，不影响订阅配额。",
-    "clearedToast": "已清空本地流量统计"
+    "clearedToast": "已清空本地流量统计",
+    "emptyChartHint": "当前窗口暂无流量记录，连接后将自动采样汇总"
   },
   "sceneRouting": {
     "title": "按场景分流（独立策略组）",
@@ -770,7 +772,12 @@
     "hotSwitchedToast": "已热切换至 {{target}}",
     "xrayHint": "当前独立 Xray 主核不支持运行中热切场景组，更改目标需重启内核后生效。",
     "ruleActionSceneLabel": "或路由至独立场景策略组",
-    "ruleActionNone": "（不使用场景组）"
+    "ruleActionNone": "（不使用场景组）",
+    "presetAi": "AI 服务",
+    "presetStreaming": "流媒体",
+    "presetGeneral": "常规代理",
+    "deleteSceneTitle": "删除自定义场景",
+    "deleteSceneConfirm": "确定删除场景「{{name}}」吗？已指向该场景的规则将回退至默认代理。"
   },
   "exitCheck": {
     "actionBtn": "出口体检",

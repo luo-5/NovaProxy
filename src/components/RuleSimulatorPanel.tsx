@@ -17,7 +17,8 @@ export const RuleSimulatorPanel: React.FC = () => {
 
   const handleSimulate = async () => {
     const trimmed = query.trim();
-    if (!trimmed) return;
+    const trimmedProcess = processName.trim();
+    if (!trimmed && !trimmedProcess) return;
     const parsedPort = portInput.trim() ? Number.parseInt(portInput.trim(), 10) : null;
     if (parsedPort !== null && (Number.isNaN(parsedPort) || parsedPort <= 0 || parsedPort > 65535)) {
       toast.error(t("ruleSimulator.invalidPort"));
@@ -27,7 +28,7 @@ export const RuleSimulatorPanel: React.FC = () => {
     try {
       const res = await simulateRoutingRule({
         query: trimmed,
-        process_name: processName.trim() || null,
+        process_name: trimmedProcess || null,
         port: parsedPort,
       });
       setResult(res);
@@ -82,7 +83,7 @@ export const RuleSimulatorPanel: React.FC = () => {
         </button>
         <button
           type="button"
-          disabled={running || !query.trim()}
+          disabled={running || (!query.trim() && !processName.trim())}
           onClick={() => void handleSimulate()}
           className="sketch-btn sketch-btn-primary px-3.5 py-2 text-xs shrink-0 disabled:opacity-50"
         >
@@ -96,6 +97,12 @@ export const RuleSimulatorPanel: React.FC = () => {
             type="text"
             value={processName}
             onChange={(e) => setProcessName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !isImeComposing(e)) {
+                e.preventDefault();
+                void handleSimulate();
+              }
+            }}
             placeholder={t("ruleSimulator.processPlaceholder")}
             className="sketch-input px-3 py-1.5 text-xs font-mono"
           />
