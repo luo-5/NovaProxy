@@ -8,7 +8,6 @@ use crate::model::CoreType;
 use crate::system::WintunStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-#[cfg(target_os = "windows")]
 use std::time::Duration;
 #[cfg(target_os = "android")]
 use tauri::Manager;
@@ -43,19 +42,43 @@ pub(super) fn build_core_updater(state: &AppState) -> CoreUpdater {
         .with_bundled_dir(state.core_manager.cores_dir())
 }
 
+fn build_updater_proxy_url(
+    status: &crate::core::CoreStatusInfo,
+    app_settings: Option<&crate::model::AppSettings>,
+) -> Option<String> {
+    if !matches!(status.lifecycle, CoreLifecycleState::Running) {
+        return None;
+    }
+    if let Some(local_port) = status.local_sysproxy_port {
+        return Some(format!("http://127.0.0.1:{local_port}"));
+    }
+    let port = status.actual_mixed_port.or(status.requested_port)?;
+    let mut url = url::Url::parse(&format!("http://127.0.0.1:{port}")).ok()?;
+    if let Some(settings) = app_settings {
+        if settings.allow_lan
+            && !settings.allow_lan_username.trim().is_empty()
+            && !settings.allow_lan_password.is_empty()
+        {
+            let _ = url.set_username(settings.allow_lan_username.trim());
+            let _ = url.set_password(Some(&settings.allow_lan_password));
+        }
+    }
+    Some(url.to_string())
+}
+
+fn resolve_running_updater_proxy_url(state: &AppState) -> Option<String> {
+    let status = state.core_manager.status();
+    let app_settings = state.db.get_app_settings().ok();
+    build_updater_proxy_url(&status, app_settings.as_ref())
+}
+
 pub(super) fn resolve_updater_proxy_url(
     state: &AppState,
     use_proxy: Option<bool>,
 ) -> Option<String> {
-    let status = state.core_manager.status();
-    let running_port = if matches!(status.lifecycle, CoreLifecycleState::Running) {
-        status.actual_mixed_port.or(status.requested_port)
-    } else {
-        None
-    };
-    let should_proxy = use_proxy.unwrap_or(running_port.is_some());
-    if should_proxy {
-        running_port.map(|p| format!("http://127.0.0.1:{p}"))
+    let running_proxy = resolve_running_updater_proxy_url(state);
+    if use_proxy.unwrap_or(running_proxy.is_some()) {
+        running_proxy
     } else {
         None
     }
@@ -130,20 +153,24 @@ pub async fn install_wintun_driver(
     Ok(current_wintun_status(&state))
 }
 
+async fn wait_for_starting_core_briefly(state: &AppState) {
+    const MAX_WAIT_STEPS: usize = 15; // 15 * 200ms = 3000ms max
+    for _ in 0..MAX_WAIT_STEPS {
+        if !matches!(
+            state.core_manager.status().lifecycle,
+            CoreLifecycleState::Starting
+        ) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 fn resolve_updater_proxy_channels(
     state: &AppState,
     use_proxy: Option<bool>,
 ) -> (Option<String>, Option<String>) {
-    let status = state.core_manager.status();
-    let running_proxy = if matches!(status.lifecycle, CoreLifecycleState::Running) {
-        status
-            .actual_mixed_port
-            .or(status.requested_port)
-            .map(|p| format!("http://127.0.0.1:{p}"))
-    } else {
-        None
-    };
-
+    let running_proxy = resolve_running_updater_proxy_url(state);
     match use_proxy {
         Some(false) => (None, running_proxy),
         Some(true) | None => (running_proxy, None),
@@ -155,10 +182,34 @@ pub async fn check_app_update(
     state: State<'_, AppState>,
     use_proxy: Option<bool>,
 ) -> Result<AppReleaseCheckResult, String> {
+    if use_proxy != Some(false) {
+        wait_for_starting_core_briefly(&state).await;
+    }
     let (primary_proxy, fallback_proxy) = resolve_updater_proxy_channels(&state, use_proxy);
-    fetch_app_release_update_with_fallback(primary_proxy.as_deref(), fallback_proxy.as_deref())
-        .await
-        .map_err(|e| e.to_string())
+    let mut res =
+        fetch_app_release_update_with_fallback(primary_proxy.as_deref(), fallback_proxy.as_deref())
+            .await
+            .map_err(|e| e.to_string())?;
+
+    // If the check began before TUN/core finished starting and missed checksum prefetch,
+    // immediately retry once through the now-ready local proxy so auto-update unlocks seamlessly.
+    if use_proxy != Some(false)
+        && primary_proxy.is_none()
+        && res.has_update
+        && !res.can_auto_install
+    {
+        if let Some(now_proxy) = resolve_running_updater_proxy_url(&state) {
+            if let Ok(retried) =
+                fetch_app_release_update_with_fallback(Some(now_proxy.as_str()), None).await
+            {
+                if retried.can_auto_install {
+                    res = retried;
+                }
+            }
+        }
+    }
+
+    Ok(res)
 }
 
 struct UpdateInProgressGuard(Arc<AtomicBool>);
@@ -204,6 +255,9 @@ pub async fn download_and_install_app_update(
     #[cfg(not(target_os = "android"))]
     let updates_dir = state.app_data_dir.join("updates");
 
+    if use_proxy != Some(false) {
+        wait_for_starting_core_briefly(&state).await;
+    }
     let (primary_proxy, fallback_proxy) = resolve_updater_proxy_channels(&state, use_proxy);
     let cancel_flag = state.app_update_cancel.clone();
     let progress_app = app.clone();
@@ -628,4 +682,70 @@ pub async fn install_core_update(
     }
 
     install_res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_updater_proxy_url;
+    use crate::core::{CoreLifecycleState, CoreStatusInfo};
+    use crate::model::{AppSettings, CoreType};
+
+    fn base_status(lifecycle: CoreLifecycleState) -> CoreStatusInfo {
+        CoreStatusInfo {
+            lifecycle,
+            active_core: Some(CoreType::SingBox),
+            supports_clash_api: true,
+            pid: Some(1234),
+            started_at: Some(1),
+            requested_port: Some(7890),
+            actual_mixed_port: Some(7891),
+            local_sysproxy_port: None,
+            port_reassigned: false,
+            config_path: None,
+            upstream_core: None,
+            upstream_pid: None,
+            relay_port: None,
+            actual_clash_api_port: Some(9090),
+            tun_routing_warning: None,
+            preferred_node_id: None,
+            runtime_active_node_id: None,
+            is_failover_active: false,
+            failover_reason: None,
+            ipv6_egress_warning: None,
+        }
+    }
+
+    #[test]
+    fn test_build_updater_proxy_url_lifecycle_local_port_and_lan_auth() {
+        let stopped = base_status(CoreLifecycleState::Stopped);
+        assert_eq!(build_updater_proxy_url(&stopped, None), None);
+
+        let starting = base_status(CoreLifecycleState::Starting);
+        assert_eq!(build_updater_proxy_url(&starting, None), None);
+
+        let mut running = base_status(CoreLifecycleState::Running);
+        let default_settings = AppSettings::default();
+        assert_eq!(
+            build_updater_proxy_url(&running, Some(&default_settings)).as_deref(),
+            Some("http://127.0.0.1:7891/")
+        );
+
+        let lan_settings = AppSettings {
+            allow_lan: true,
+            allow_lan_username: "user@lan".to_string(),
+            allow_lan_password: "p:ss/word!".to_string(),
+            ..AppSettings::default()
+        };
+        assert_eq!(
+            build_updater_proxy_url(&running, Some(&lan_settings)).as_deref(),
+            Some("http://user%40lan:p%3Ass%2Fword!@127.0.0.1:7891/")
+        );
+
+        // When dedicated unauthenticated loopback sysproxy port exists, prefer it over auth port.
+        running.local_sysproxy_port = Some(7990);
+        assert_eq!(
+            build_updater_proxy_url(&running, Some(&lan_settings)).as_deref(),
+            Some("http://127.0.0.1:7990")
+        );
+    }
 }

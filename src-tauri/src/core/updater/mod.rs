@@ -207,6 +207,26 @@ pub(super) struct GithubAsset {
     pub(super) digest: Option<String>,
 }
 
+/// Masks credentials inside a proxy URL before surfacing it in error messages or logs.
+pub(crate) fn redact_proxy_url(raw_proxy: &str) -> String {
+    if let Ok(mut parsed) = url::Url::parse(raw_proxy) {
+        if parsed.password().is_some() {
+            let _ = parsed.set_password(Some("***"));
+            return parsed.to_string();
+        }
+        return parsed.to_string();
+    }
+    if let Some((prefix, rest)) = raw_proxy.split_once("://") {
+        if let Some((_, host_part)) = rest.rsplit_once('@') {
+            return format!("{prefix}://***@{host_part}");
+        }
+    }
+    if let Some((_, host_part)) = raw_proxy.rsplit_once('@') {
+        return format!("***@{host_part}");
+    }
+    raw_proxy.to_string()
+}
+
 /// Builds a `reqwest::Client` optionally routed through the current local proxy (B-10):
 /// splits connect/read timeouts so slow connections do not abort large binary downloads,
 /// and explicitly calls `.no_proxy()` when `proxy_url` is `None`.
@@ -218,7 +238,7 @@ pub fn build_http_client(proxy_url: Option<&str>) -> Result<reqwest::Client, Upd
 
     if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
         let proxy = reqwest::Proxy::all(raw_proxy)
-            .map_err(|e| UpdaterError::InvalidProxy(raw_proxy.to_string(), e.to_string()))?;
+            .map_err(|e| UpdaterError::InvalidProxy(redact_proxy_url(raw_proxy), e.to_string()))?;
         builder = builder.proxy(proxy);
     } else {
         builder = builder.no_proxy();

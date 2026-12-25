@@ -78,11 +78,17 @@ pub(super) async fn fetch_latest_github_release(
     }
 }
 
-pub(super) async fn fetch_release_asset_sha256_from_clients(
-    primary_client: &reqwest::Client,
-    fallback_client: Option<&reqwest::Client>,
+/// Safe public GitHub release mirrors used ONLY as transport fallback for downloading
+/// `SHA256SUMS.txt` + `SHA256SUMS.txt.minisig` pairs. Mirrors are NEVER trusted: every
+/// downloaded manifest must still pass Ed25519 Minisign verification against
+/// [`UPDATER_MINISIGN_PUBLIC_KEY`] before any hash is accepted.
+const CHECKSUM_MIRROR_PREFIXES: &[&str] = &["https://gh-proxy.com/", "https://ghfast.top/"];
+
+pub(super) async fn fetch_release_asset_sha256_from_sources(
+    sources: &[(&reqwest::Client, Option<&str>)],
     release: &GithubRelease,
     asset: &GithubAsset,
+    public_key_b64: &str,
 ) -> Result<String, UpdaterError> {
     let api_digest = parse_github_asset_sha256_digest(asset.digest.as_deref());
 
@@ -99,83 +105,87 @@ pub(super) async fn fetch_release_asset_sha256_from_clients(
         ))
     })?;
 
-    let mut clients: Vec<&reqwest::Client> = vec![primary_client];
-    if let Some(fb) = fallback_client {
-        clients.push(fb);
-    }
-
     let mut verified_hash: Option<String> = None;
     let mut last_err: Option<UpdaterError> = None;
 
-    'outer: for attempt in 0..2 {
-        for c in &clients {
-            let sums_res = c
-                .get(&checksum_asset.browser_download_url)
-                .send()
-                .await
-                .and_then(|r| r.error_for_status());
-            let sums_bytes = match sums_res {
-                Ok(resp) => match resp.bytes().await {
-                    Ok(b) => b,
-                    Err(e) => {
-                        last_err = Some(UpdaterError::ChecksumUnavailable(format!(
-                            "Failed to read checksum asset '{}': {e}",
-                            checksum_asset.name
-                        )));
-                        continue;
-                    }
-                },
+    for (idx, (client, mirror_prefix)) in sources.iter().enumerate() {
+        let prefix = mirror_prefix.unwrap_or("");
+        let sums_url = format!("{prefix}{}", checksum_asset.browser_download_url);
+        let sig_url = format!("{prefix}{}", signature_asset.browser_download_url);
+
+        let sums_res = client
+            .get(&sums_url)
+            .send()
+            .await
+            .and_then(|r| r.error_for_status());
+        let sums_bytes = match sums_res {
+            Ok(resp) => match resp.bytes().await {
+                Ok(b) => b,
                 Err(e) => {
                     last_err = Some(UpdaterError::ChecksumUnavailable(format!(
-                        "Failed to download checksum asset '{}': {e}",
+                        "Failed to read checksum asset '{}': {e}",
                         checksum_asset.name
                     )));
                     continue;
                 }
-            };
+            },
+            Err(e) => {
+                last_err = Some(UpdaterError::ChecksumUnavailable(format!(
+                    "Failed to download checksum asset '{}': {e}",
+                    checksum_asset.name
+                )));
+                continue;
+            }
+        };
 
-            let sig_res = c
-                .get(&signature_asset.browser_download_url)
-                .send()
-                .await
-                .and_then(|r| r.error_for_status());
-            let sig_text = match sig_res {
-                Ok(resp) => match resp.text().await {
-                    Ok(t) => t,
-                    Err(e) => {
-                        last_err = Some(UpdaterError::ChecksumUnavailable(format!(
-                            "Failed to read signature asset '{}': {e}",
-                            signature_asset.name
-                        )));
-                        continue;
-                    }
-                },
+        let sig_res = client
+            .get(&sig_url)
+            .send()
+            .await
+            .and_then(|r| r.error_for_status());
+        let sig_text = match sig_res {
+            Ok(resp) => match resp.text().await {
+                Ok(t) => t,
                 Err(e) => {
                     last_err = Some(UpdaterError::ChecksumUnavailable(format!(
-                        "Failed to download signature asset '{}': {e}",
+                        "Failed to read signature asset '{}': {e}",
                         signature_asset.name
                     )));
                     continue;
                 }
-            };
-
-            match verify_signed_checksums_for_asset(
-                &sums_bytes,
-                &sig_text,
-                UPDATER_MINISIGN_PUBLIC_KEY,
-                &asset.name,
-            ) {
-                Ok(hash) => {
-                    verified_hash = Some(hash);
-                    break 'outer;
-                }
-                Err(err) => {
-                    last_err = Some(err);
-                }
+            },
+            Err(e) => {
+                last_err = Some(UpdaterError::ChecksumUnavailable(format!(
+                    "Failed to download signature asset '{}': {e}",
+                    signature_asset.name
+                )));
+                continue;
             }
-        }
-        if attempt == 0 {
-            tokio::time::sleep(Duration::from_millis(350)).await;
+        };
+
+        match verify_signed_checksums_for_asset(&sums_bytes, &sig_text, public_key_b64, &asset.name)
+        {
+            Ok(hash) => {
+                if !prefix.is_empty() {
+                    tracing::info!(
+                        asset = %asset.name,
+                        mirror = %prefix,
+                        "Verified Minisign-signed SHA256SUMS.txt via fallback mirror"
+                    );
+                }
+                verified_hash = Some(hash);
+                break;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    asset = %asset.name,
+                    source_index = idx,
+                    mirror = %if prefix.is_empty() { "official" } else { prefix },
+                    error = %err,
+                    "Rejected checksum manifest candidate; trying next source"
+                );
+                last_err = Some(err);
+            }
         }
     }
 
@@ -199,6 +209,71 @@ pub(super) async fn fetch_release_asset_sha256_from_clients(
     }
 
     Ok(from_sums)
+}
+
+pub(super) async fn fetch_release_asset_sha256_from_clients(
+    primary_client: &reqwest::Client,
+    fallback_client: Option<&reqwest::Client>,
+    release: &GithubRelease,
+    asset: &GithubAsset,
+) -> Result<String, UpdaterError> {
+    // First try official GitHub endpoints (primary + optional alternate channel).
+    let mut official_sources: Vec<(&reqwest::Client, Option<&str>)> = vec![(primary_client, None)];
+    if let Some(fb) = fallback_client {
+        official_sources.push((fb, None));
+    }
+
+    match fetch_release_asset_sha256_from_sources(
+        &official_sources,
+        release,
+        asset,
+        UPDATER_MINISIGN_PUBLIC_KEY,
+    )
+    .await
+    {
+        Ok(hash) => return Ok(hash),
+        Err(err @ UpdaterError::ChecksumMismatch { .. }) => return Err(err),
+        Err(_) => {}
+    }
+
+    // Retry official endpoints once after a brief pause for transient disconnects,
+    // before falling back to direct Minisign-verified mirrors.
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    let retry_err = match fetch_release_asset_sha256_from_sources(
+        &official_sources,
+        release,
+        asset,
+        UPDATER_MINISIGN_PUBLIC_KEY,
+    )
+    .await
+    {
+        Ok(hash) => return Ok(hash),
+        Err(err @ UpdaterError::ChecksumMismatch { .. }) => return Err(err),
+        Err(err) => err,
+    };
+
+    // Always use a direct (no-proxy) client for mainland mirrors so overseas proxies do not trigger
+    // anti-bot HTML pages; every mirror response still requires a valid Minisign Ed25519 signature.
+    let Ok(direct_client) = build_http_client(None) else {
+        return Err(retry_err);
+    };
+    let mirror_sources: Vec<(&reqwest::Client, Option<&str>)> = CHECKSUM_MIRROR_PREFIXES
+        .iter()
+        .map(|prefix| (&direct_client, Some(*prefix)))
+        .collect();
+
+    match fetch_release_asset_sha256_from_sources(
+        &mirror_sources,
+        release,
+        asset,
+        UPDATER_MINISIGN_PUBLIC_KEY,
+    )
+    .await
+    {
+        Ok(hash) => Ok(hash),
+        Err(err @ UpdaterError::ChecksumMismatch { .. }) => Err(err),
+        Err(_) => Err(retry_err),
+    }
 }
 
 pub(super) fn build_app_release_check_result(

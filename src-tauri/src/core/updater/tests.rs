@@ -8,7 +8,8 @@ use super::download::{
 };
 use super::release::{
     build_app_release_check_result, fetch_release_asset_sha256_from_clients,
-    verify_signed_checksums_for_asset, UPDATER_MINISIGN_PUBLIC_KEY,
+    fetch_release_asset_sha256_from_sources, verify_signed_checksums_for_asset,
+    UPDATER_MINISIGN_PUBLIC_KEY,
 };
 use super::*;
 use std::path::{Path, PathBuf};
@@ -105,6 +106,18 @@ fn test_proxy_http_client_builder() {
     assert!(build_http_client(None).is_ok());
     assert!(build_http_client(Some("http://127.0.0.1:7890")).is_ok());
     assert!(build_http_client(Some("socks5h://127.0.0.1:7890")).is_ok());
+
+    let err = build_http_client(Some("http://admin:s3cr3tPass@bad host:7890"))
+        .expect_err("invalid proxy host must return error");
+    let msg = err.to_string();
+    assert!(
+        !msg.contains("s3cr3tPass"),
+        "proxy error must never leak credentials: {msg}"
+    );
+    assert!(
+        msg.contains("***"),
+        "proxy error should indicate redacted credentials: {msg}"
+    );
 }
 
 #[tokio::test]
@@ -1007,4 +1020,132 @@ async fn test_minisign_fail_closed_public_key_and_missing_signature_rejection() 
     .await
     .expect_err("release without SHA256SUMS.txt.minisig must fail closed");
     assert!(matches!(err, UpdaterError::ChecksumUnavailable(_)));
+}
+
+#[tokio::test]
+async fn test_checksum_mirror_fallback_requires_valid_minisig_and_rejects_tampered() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // Disposable test-only Ed25519 Minisign 0.12 keypair & signature (no private key committed).
+    const TEST_PUB_KEY: &str = "RWRHa1/NLy2X2PcdXDZeMTyYEvqx3H2+yGBvdqc3SjHkU5IvH+1EMygf";
+    const TEST_SIG: &str = concat!(
+        "untrusted comment: signature from minisign secret key\n",
+        "RURHa1/NLy2X2PgRSTY/pPIj8M/Qg2Yksp2+9moZMHu703LLtotNqvf9M0WtJ57CacstGzmVEv60rYRyi8ZACIlL4wRZLUN5mAA=\n",
+        "trusted comment: timestamp:1798165997\tfile:SHA256SUMS.txt\thashed\n",
+        "mq2rpb6YuzYqnft4DJeqamyRBdNO2iakoUw8MXcgTq8ptodD+5uFntUC+uf/iutQf/oSClFt+uPs2/pcZMbGDw==\n"
+    );
+    let expected_hex = "A".repeat(64);
+    let valid_sums = format!("{}  NovaProxy_0.1.27_x64-setup.exe\n", "a".repeat(64));
+    let tampered_sums = format!("{}  NovaProxy_0.1.27_x64-setup.exe\n", "b".repeat(64));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server_sums = valid_sums.clone();
+    let server_tampered = tampered_sums.clone();
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let first_line = req.lines().next().unwrap_or("");
+            let path = first_line.split_whitespace().nth(1).unwrap_or("");
+
+            let (status, content_type, body) = match path {
+                p if p.starts_with("/fail/") => (
+                    "503 Service Unavailable",
+                    "text/plain",
+                    "timeout".to_string(),
+                ),
+                p if p.starts_with("/html/") => (
+                    "200 OK",
+                    "text/html",
+                    "<html><body>captcha</body></html>".to_string(),
+                ),
+                p if p.starts_with("/tampered/") && p.ends_with(".minisig") => {
+                    ("200 OK", "text/plain", TEST_SIG.to_string())
+                }
+                p if p.starts_with("/tampered/") => {
+                    ("200 OK", "text/plain", server_tampered.clone())
+                }
+                p if p.starts_with("/good/") && p.ends_with(".minisig") => {
+                    ("200 OK", "text/plain", TEST_SIG.to_string())
+                }
+                p if p.starts_with("/good/") => ("200 OK", "text/plain", server_sums.clone()),
+                _ => ("404 Not Found", "text/plain", "missing".to_string()),
+            };
+
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+
+    let base_release = GithubRelease {
+        tag_name: "v0.1.27".to_string(),
+        html_url: None,
+        published_at: None,
+        body: None,
+        assets: vec![
+            GithubAsset {
+                name: "NovaProxy_0.1.27_x64-setup.exe".to_string(),
+                browser_download_url: "https://example.invalid/NovaProxy_0.1.27_x64-setup.exe"
+                    .to_string(),
+                size: Some(1024),
+                digest: None,
+            },
+            GithubAsset {
+                name: "SHA256SUMS.txt".to_string(),
+                browser_download_url: "SHA256SUMS.txt".to_string(),
+                size: None,
+                digest: None,
+            },
+            GithubAsset {
+                name: "SHA256SUMS.txt.minisig".to_string(),
+                browser_download_url: "SHA256SUMS.txt.minisig".to_string(),
+                size: None,
+                digest: None,
+            },
+        ],
+    };
+    let client = build_http_client(None).unwrap();
+
+    // 503 official -> HTML mirror -> tampered mirror -> valid signed mirror succeeds
+    let fail_prefix = format!("http://{addr}/fail/");
+    let html_prefix = format!("http://{addr}/html/");
+    let tampered_prefix = format!("http://{addr}/tampered/");
+    let good_prefix = format!("http://{addr}/good/");
+    let sources = vec![
+        (&client, Some(fail_prefix.as_str())),
+        (&client, Some(html_prefix.as_str())),
+        (&client, Some(tampered_prefix.as_str())),
+        (&client, Some(good_prefix.as_str())),
+    ];
+    let verified = fetch_release_asset_sha256_from_sources(
+        &sources,
+        &base_release,
+        &base_release.assets[0],
+        TEST_PUB_KEY,
+    )
+    .await
+    .expect("should reject 503/HTML/tampered mirrors and accept valid Minisign mirror");
+    assert_eq!(verified, expected_hex);
+
+    // Without a valid signed mirror, tampered manifest must fail closed
+    let bad_only = vec![(&client, Some(tampered_prefix.as_str()))];
+    let err = fetch_release_asset_sha256_from_sources(
+        &bad_only,
+        &base_release,
+        &base_release.assets[0],
+        TEST_PUB_KEY,
+    )
+    .await
+    .expect_err("tampered manifest must fail closed");
+    assert!(matches!(err, UpdaterError::ChecksumUnavailable(_)));
+
+    server.abort();
 }

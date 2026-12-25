@@ -168,3 +168,25 @@ export function deriveVerboseDiagnosticsUiSummary(enabled: boolean): {
     badge: "INFO · 4 MiB × 4",
   };
 }
+
+/**
+ * Only cache complete update check results in sessionStorage. When a newer release
+ * was discovered but SHA-256 checksum prefetch failed (`can_auto_install === false`),
+ * leave it uncached so switching tabs or connecting the proxy can retry cleanly.
+ */
+export function shouldCacheAppUpdateCheck(res: {
+  has_update: boolean;
+  can_auto_install: boolean;
+}): boolean {
+  return !(res.has_update && !res.can_auto_install);
+}
+
+/**
+ * Returns true when Dashboard should silently re-check updates once the core enters `running`
+ * (either never checked yet, or a previous check saw an update without verified checksum metadata).
+ */
+export function shouldRetryAppUpdateOnConnect(
+  info: { has_update: boolean; can_auto_install: boolean } | null
+): boolean {
+  return info === null || (info.has_update && !info.can_auto_install);
+}

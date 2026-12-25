@@ -7,6 +7,8 @@ import {
   reduceAppUpdateError,
   reduceAppUpdateInstallResult,
   reduceAppUpdateProgress,
+  shouldCacheAppUpdateCheck,
+  shouldRetryAppUpdateOnConnect,
 } from "./appUpdater";
 
 vi.mock("./ipc", () => ({
@@ -126,6 +128,29 @@ describe("appUpdater pure state machine & formatters", () => {
       rotationLabel: "10 MiB × 6",
       badge: "DEBUG · 10 MiB × 6",
     });
+  });
+
+  it("skips session caching and retries on connect when update lacks verified checksum", () => {
+    expect(
+      shouldCacheAppUpdateCheck({ has_update: false, can_auto_install: false })
+    ).toBe(true);
+    expect(
+      shouldCacheAppUpdateCheck({ has_update: true, can_auto_install: true })
+    ).toBe(true);
+    expect(
+      shouldCacheAppUpdateCheck({ has_update: true, can_auto_install: false })
+    ).toBe(false);
+
+    expect(shouldRetryAppUpdateOnConnect(null)).toBe(true);
+    expect(
+      shouldRetryAppUpdateOnConnect({ has_update: true, can_auto_install: false })
+    ).toBe(true);
+    expect(
+      shouldRetryAppUpdateOnConnect({ has_update: true, can_auto_install: true })
+    ).toBe(false);
+    expect(
+      shouldRetryAppUpdateOnConnect({ has_update: false, can_auto_install: false })
+    ).toBe(false);
   });
 });
 
