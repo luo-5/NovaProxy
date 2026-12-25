@@ -682,6 +682,18 @@ export const Logs: React.FC = () => {
     : filteredLogs;
 
   const lifecycleState = status?.lifecycle.state ?? "stopped";
+  const lifecycleLabel =
+    lifecycleState === "running"
+      ? t("logs.stateRunning")
+      : lifecycleState === "stopped"
+      ? t("logs.stateStopped")
+      : lifecycleState === "starting"
+      ? t("logs.stateStarting")
+      : lifecycleState === "stopping"
+      ? t("logs.stateStopping")
+      : lifecycleState === "crashed"
+      ? t("logs.stateCrashed")
+      : lifecycleState;
   const isRunning = lifecycleState === "running";
   const isZh = i18n.language.startsWith("zh");
   const isMoonlit = useIsMoonlitSketch();
@@ -853,7 +865,7 @@ export const Logs: React.FC = () => {
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-2.5 md:gap-3">
         <label className="text-xs text-muted-foreground flex items-center gap-1.5">
-          <span>Core:</span>
+          <span>{t("logs.coreLabel")}:</span>
           <select
             value={selectedCore}
             onChange={(e) => {
@@ -870,7 +882,7 @@ export const Logs: React.FC = () => {
         </label>
 
         <label className="text-xs text-muted-foreground flex items-center gap-1.5">
-          <span>Port:</span>
+          <span>{t("logs.portLabel")}:</span>
           <input
             type="text"
             inputMode="numeric"
@@ -902,7 +914,7 @@ export const Logs: React.FC = () => {
           className="sketch-btn text-xs min-h-[38px] md:min-h-0"
         >
           <Code2 className="w-3.5 h-3.5" />
-          <span>{showConfigEditor ? "Hide Config" : "Edit Config"}</span>
+          <span>{showConfigEditor ? t("logs.hideConfig") : t("logs.editConfig")}</span>
         </button>
 
         <label className="text-xs text-muted-foreground flex items-center gap-1.5">
@@ -1097,7 +1109,7 @@ export const Logs: React.FC = () => {
                 : ""
             }`}
           >
-            {lifecycleState}
+            {lifecycleLabel}
           </span>
           {status?.pid && (
             <span className="sketch-badge text-xs font-mono">
@@ -1106,7 +1118,7 @@ export const Logs: React.FC = () => {
           )}
           {status?.actual_mixed_port && (
             <span className="sketch-badge sketch-badge-blue text-xs font-mono">
-              Port: {status.actual_mixed_port}
+              {t("logs.portLabel")}: {status.actual_mixed_port}
               {status.port_reassigned ? ` (${t("logs.portAutoSwitched")})` : ""}
             </span>
           )}
@@ -1234,7 +1246,7 @@ export const Logs: React.FC = () => {
                 isRunning ? "sketch-badge-green" : "text-muted-foreground"
               }`}
             >
-              {lifecycleState}
+              {lifecycleLabel}
             </span>
             <ChevronDown className="w-4 h-4 text-muted-foreground transition-transform group-open:rotate-180" />
           </div>
@@ -1283,7 +1295,7 @@ export const Logs: React.FC = () => {
         <div className="sketch-card p-4 space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-muted-foreground">
-              Direct JSON / YAML Config Editor
+              {t("logs.configEditorTitle")}
             </span>
             <button
               onClick={() => {
@@ -1292,7 +1304,7 @@ export const Logs: React.FC = () => {
               }}
               className="text-[11px] text-primary hover:underline"
             >
-              Reset to Minimal Default
+              {t("logs.resetMinimalConfig")}
             </button>
           </div>
           <textarea
@@ -1608,12 +1620,12 @@ export const Logs: React.FC = () => {
                 <div className="flex min-h-[220px] flex-col items-center justify-center gap-3 py-4 font-sans">
                   <SkinEmptyIllustration src={MOONLIT_ASSETS.misc.emptyLogs} className="max-w-[240px]" />
                   <p className="max-w-sm text-center text-[11px] leading-relaxed text-muted-foreground">
-                    [System] Console ready. Core stdout/stderr, Rust subsystem traces, and UI errors stream here in real time.
+                    {t("logs.consoleReady")}
                   </p>
                 </div>
               ) : (
                 <p className="text-muted-foreground">
-                  [System] Console ready. Core stdout/stderr, Rust subsystem traces, and UI errors stream here in real time.
+                  {t("logs.consoleReady")}
                 </p>
               )
             ) : (

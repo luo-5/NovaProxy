@@ -506,7 +506,19 @@
     "portAutoSwitched": "已自动顺延",
     "startCore": "启动",
     "stopCore": "停止",
-    "restartCore": "重启"
+    "restartCore": "重启",
+    "coreLabel": "内核",
+    "portLabel": "端口",
+    "editConfig": "编辑配置",
+    "hideConfig": "隐藏配置",
+    "configEditorTitle": "直接编辑 JSON / YAML 配置",
+    "resetMinimalConfig": "重置为最小默认配置",
+    "consoleReady": "[系统] 控制台已就绪，内核输出、Rust 诊断追踪与前端异常将在此实时呈现。",
+    "stateRunning": "运行中",
+    "stateStopped": "已停止",
+    "stateStarting": "启动中",
+    "stateStopping": "停止中",
+    "stateCrashed": "已崩溃"
   },
   "settings": {
     "title": "系统设置",

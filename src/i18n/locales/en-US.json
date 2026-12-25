@@ -506,7 +506,19 @@
     "portAutoSwitched": "auto-switched",
     "startCore": "Start",
     "stopCore": "Stop",
-    "restartCore": "Restart"
+    "restartCore": "Restart",
+    "coreLabel": "Core",
+    "portLabel": "Port",
+    "editConfig": "Edit Config",
+    "hideConfig": "Hide Config",
+    "configEditorTitle": "Direct JSON / YAML Config Editor",
+    "resetMinimalConfig": "Reset to Minimal Default",
+    "consoleReady": "[System] Console ready. Core stdout/stderr, Rust subsystem traces, and UI errors stream here in real time.",
+    "stateRunning": "RUNNING",
+    "stateStopped": "STOPPED",
+    "stateStarting": "STARTING",
+    "stateStopping": "STOPPING",
+    "stateCrashed": "CRASHED"
   },
   "settings": {
     "title": "System Settings",
