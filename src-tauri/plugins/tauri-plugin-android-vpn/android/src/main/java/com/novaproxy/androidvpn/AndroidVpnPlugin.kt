@@ -58,6 +58,14 @@ class StartVpnArgs {
     var logFile: String? = null
     var logLevel: String? = null
     var rootMode: Boolean = false
+    var perAppMode: String? = null
+    var perAppPackages: List<String> = emptyList()
+    var activeNodeName: String? = null
+}
+
+@InvokeArg
+class UpdateTileArgs {
+    var activeNodeName: String? = null
 }
 
 @InvokeArg
@@ -84,6 +92,8 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
 
     private val pendingLinksLock = Any()
     private val pendingDeepLinks = mutableListOf<String>()
+    private val pendingTileLock = Any()
+    private var pendingTileAction: String? = null
     private val masterKeyLock = Any()
 
     companion object {
@@ -94,6 +104,21 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
         private const val PREF_WRAPPED_IV = "wrapped_iv_b64"
         private const val MASTER_KEY_LEN_BYTES = 32
         private const val GCM_TAG_LEN_BITS = 128
+
+        @Volatile
+        private var activePluginRef: java.lang.ref.WeakReference<AndroidVpnPlugin>? = null
+
+        fun isAlive(): Boolean = activePluginRef?.get() != null
+
+        fun dispatchTileToggle(action: String): Boolean {
+            val plugin = activePluginRef?.get() ?: return false
+            return try {
+                plugin.trigger("tile-toggle", JSObject().put("action", action))
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
     }
 
     private fun getOrCreateKeystoreWrappingKey(): SecretKey {
@@ -188,11 +213,22 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
         // C-04 / M-36: Propagate OS VPN revocation via WeakReference so companion static
         // callback never pins a destroyed Activity/WebView across lifecycle transitions.
         val selfRef = java.lang.ref.WeakReference(this)
+        activePluginRef = selfRef
         NovaProxyVpnService.onVpnStateLost = { reason ->
             selfRef.get()?.trigger("vpn-revoked", JSObject().put("reason", reason))
         }
         NovaProxyRootService.onRootStateLost = { reason ->
             selfRef.get()?.trigger("vpn-revoked", JSObject().put("reason", reason))
+        }
+        // Capture cold-start Quick Settings tile intent or companion slot.
+        val coldTileAction = activity.intent?.getStringExtra(NovaProxyTileService.EXTRA_TILE_ACTION)
+            ?: NovaProxyTileService.consumePendingTileAction()
+        if (coldTileAction == NovaProxyTileService.TILE_ACTION_START ||
+            coldTileAction == NovaProxyTileService.TILE_ACTION_STOP
+        ) {
+            synchronized(pendingTileLock) {
+                pendingTileAction = coldTileAction
+            }
         }
         // C-05: Capture cold-start deep-link intent so frontend drains it once via takePendingDeepLinks
         // without double-firing alongside the warm `deep-link` event listener (NP-P1-06).
@@ -270,6 +306,9 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
     fun startVpn(invoke: Invoke) {
         try {
             val args = invoke.parseArgs(StartVpnArgs::class.java)
+            NovaProxyTileService.saveTileMeta(activity, args.activeNodeName, args.rootMode)
+            val perAppMode = args.perAppMode?.trim()?.lowercase() ?: "all"
+            val perAppList = ArrayList(args.perAppPackages)
             if (args.rootMode) {
                 Thread({
                     try {
@@ -292,6 +331,8 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                             putExtra(NovaProxyRootService.EXTRA_IPV6, args.ipv6)
                             putExtra(NovaProxyRootService.EXTRA_MTU, args.mtu)
                             args.logLevel?.let { putExtra(NovaProxyRootService.EXTRA_LOG_LEVEL, it) }
+                            putExtra(NovaProxyRootService.EXTRA_PER_APP_MODE, perAppMode)
+                            putStringArrayListExtra(NovaProxyRootService.EXTRA_PER_APP_PACKAGES, perAppList)
                         }
                         ContextCompat.startForegroundService(activity, svcIntent)
                         val completed = req.latch.await(25, TimeUnit.SECONDS)
@@ -328,6 +369,8 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                     args.dnsServer?.let { putExtra(NovaProxyVpnService.EXTRA_DNS_SERVER, it) }
                     args.logFile?.let { putExtra(NovaProxyVpnService.EXTRA_LOG_FILE, it) }
                     args.logLevel?.let { putExtra(NovaProxyVpnService.EXTRA_LOG_LEVEL, it) }
+                    putExtra(NovaProxyVpnService.EXTRA_PER_APP_MODE, perAppMode)
+                    putStringArrayListExtra(NovaProxyVpnService.EXTRA_PER_APP_PACKAGES, perAppList)
                 }
 
                 ContextCompat.startForegroundService(activity, svcIntent)
@@ -842,8 +885,80 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    @Command
+    fun listInstalledApps(invoke: Invoke) {
+        Thread({
+            try {
+                val pm = activity.packageManager
+                val selfPkg = activity.packageName
+                val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+                    .asSequence()
+                    .filter { it.packageName != selfPkg }
+                    .map { info ->
+                        val isSysFlag = (info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                        val hasLauncher = pm.getLaunchIntentForPackage(info.packageName) != null
+                        val label = try {
+                            pm.getApplicationLabel(info).toString().ifBlank { info.packageName }
+                        } catch (_: Exception) {
+                            info.packageName
+                        }
+                        Triple(info.packageName, label, isSysFlag && !hasLauncher) to info.uid
+                    }
+                    .sortedWith(
+                        compareBy<Pair<Triple<String, String, Boolean>, Int>> { it.first.third }
+                            .thenBy { it.first.second.lowercase() }
+                            .thenBy { it.first.first.lowercase() }
+                    )
+                    .toList()
+
+                val arr = JSArray()
+                for ((meta, uid) in apps) {
+                    arr.put(
+                        JSObject()
+                            .put("packageName", meta.first)
+                            .put("label", meta.second)
+                            .put("isSystem", meta.third)
+                            .put("uid", uid)
+                    )
+                }
+                invoke.resolve(JSObject().put("apps", arr))
+            } catch (ex: Exception) {
+                invoke.reject("Failed to list installed Android apps: ${ex.message}")
+            }
+        }, "novaproxy-list-apps").start()
+    }
+
+    @Command
+    fun takePendingTileAction(invoke: Invoke) {
+        val action = synchronized(pendingTileLock) {
+            val a = pendingTileAction
+            pendingTileAction = null
+            a
+        } ?: NovaProxyTileService.consumePendingTileAction()
+        invoke.resolve(JSObject().put("action", action))
+    }
+
+    @Command
+    fun updateTileState(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(UpdateTileArgs::class.java)
+            NovaProxyTileService.saveTileMeta(activity, args.activeNodeName, null)
+            NovaProxyTileService.requestSync(activity)
+            invoke.resolve(JSObject().put("updated", true))
+        } catch (ex: Exception) {
+            invoke.reject("Failed to update Quick Settings tile: ${ex.message}")
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        val tileAction = intent.getStringExtra(NovaProxyTileService.EXTRA_TILE_ACTION)
+        if (tileAction == NovaProxyTileService.TILE_ACTION_START ||
+            tileAction == NovaProxyTileService.TILE_ACTION_STOP
+        ) {
+            intent.removeExtra(NovaProxyTileService.EXTRA_TILE_ACTION)
+            trigger("tile-toggle", JSObject().put("action", tileAction))
+        }
         val url = intent.dataString ?: return
         if (isSupportedDeepLink(url)) {
             // Deliver warm deep-link via live event; avoid queuing a duplicate copy.

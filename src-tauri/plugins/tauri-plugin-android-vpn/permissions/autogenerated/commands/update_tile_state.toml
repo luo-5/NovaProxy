@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-update-tile-state"
+description = "Enables the update_tile_state command without any pre-configured scope."
+commands.allow = ["update_tile_state"]
+
+[[permission]]
+identifier = "deny-update-tile-state"
+description = "Denies the update_tile_state command without any pre-configured scope."
+commands.deny = ["update_tile_state"]

@@ -39,6 +39,61 @@ impl LogLevel {
     }
 }
 
+/// Per-app proxy filtering mode on Android (applies to both VpnService and Root TUN).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum AndroidProxyAppMode {
+    #[default]
+    All,
+    Bypass,
+    Only,
+}
+
+impl AndroidProxyAppMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AndroidProxyAppMode::All => "all",
+            AndroidProxyAppMode::Bypass => "bypass",
+            AndroidProxyAppMode::Only => "only",
+        }
+    }
+}
+
+/// Installed Android app metadata returned to the per-app proxy selector.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidInstalledApp {
+    pub package_name: String,
+    pub label: String,
+    pub is_system: bool,
+    pub uid: i32,
+}
+
+/// Canonicalizes Android package names for per-app proxy lists:
+/// trims whitespace, validates ASCII package-name characters (must contain `.`, <= 192 chars),
+/// excludes NovaProxy's own package name, deduplicates, and sorts alphabetically.
+pub fn normalize_android_per_app_packages(packages: &[String]) -> Vec<String> {
+    let mut set = std::collections::BTreeSet::new();
+    for raw in packages {
+        let pkg = raw.trim();
+        if pkg.is_empty() || pkg.len() > 192 || pkg == "com.novaproxy.app" {
+            continue;
+        }
+        if !pkg.contains('.') || pkg.starts_with('.') || pkg.ends_with('.') || pkg.contains("..") {
+            continue;
+        }
+        let valid_chars = pkg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.');
+        if valid_chars {
+            set.insert(pkg.to_string());
+        }
+    }
+    set.into_iter().collect()
+}
+
 /// Global application settings
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(TS))]
@@ -65,6 +120,10 @@ pub struct AppSettings {
     pub tun_mode: bool,
     #[serde(default)]
     pub android_root_mode: bool,
+    #[serde(default)]
+    pub android_per_app_mode: AndroidProxyAppMode,
+    #[serde(default)]
+    pub android_per_app_packages: Vec<String>,
     pub system_proxy: bool,
     #[serde(default)]
     pub active_node_id: Option<String>,
@@ -108,6 +167,8 @@ impl Default for AppSettings {
             preferred_core: None,
             tun_mode: cfg!(target_os = "android"),
             android_root_mode: false,
+            android_per_app_mode: AndroidProxyAppMode::All,
+            android_per_app_packages: Vec::new(),
             system_proxy: !cfg!(target_os = "android"),
             active_node_id: None,
             auto_port_fallback: true,
@@ -213,9 +274,32 @@ mod tests {
         assert!(!parsed.auto_failover_enabled);
         assert_eq!(parsed.failover_failure_threshold, 4);
         assert!(!parsed.android_root_mode);
+        assert_eq!(parsed.android_per_app_mode, AndroidProxyAppMode::All);
+        assert!(parsed.android_per_app_packages.is_empty());
         assert_eq!(parsed.ui_theme, "architectural-sketch");
         assert_eq!(parsed.allow_lan_username, "");
         assert_eq!(parsed.allow_lan_password, "");
+    }
+
+    #[test]
+    fn test_normalize_android_per_app_packages() {
+        let input = vec![
+            " com.tencent.mm ".to_string(),
+            "com.novaproxy.app".to_string(),
+            "com.android.chrome".to_string(),
+            "com.tencent.mm".to_string(),
+            "invalidpkg".to_string(),
+            "bad;rm -rf /".to_string(),
+            "..com.bad".to_string(),
+            "   ".to_string(),
+        ];
+        assert_eq!(
+            normalize_android_per_app_packages(&input),
+            vec![
+                "com.android.chrome".to_string(),
+                "com.tencent.mm".to_string()
+            ]
+        );
     }
 
     #[test]

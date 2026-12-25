@@ -796,6 +796,8 @@ pub fn run() {
             commands::get_android_vpn_status,
             commands::check_android_root_available,
             commands::cleanup_android_root_rules,
+            commands::list_android_installed_apps,
+            commands::take_android_pending_tile_action,
             commands::parse_link,
             commands::export_node_link,
             commands::parse_subscription_text,

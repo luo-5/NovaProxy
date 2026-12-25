@@ -28,6 +28,8 @@ class NovaProxyRootService : Service() {
         const val EXTRA_IPV6 = "ipv6"
         const val EXTRA_MTU = "mtu"
         const val EXTRA_LOG_LEVEL = "log_level"
+        const val EXTRA_PER_APP_MODE = "per_app_mode"
+        const val EXTRA_PER_APP_PACKAGES = "per_app_packages"
 
         data class StartRequest(
             val requestId: Long,
@@ -39,7 +41,9 @@ class NovaProxyRootService : Service() {
             val mixedPort: Int,
             val ipv6: Boolean,
             val mtu: Int,
-            val logLevel: String
+            val logLevel: String,
+            val perAppMode: String,
+            val perAppPackages: List<String>
         )
 
         private const val TAG = "NovaProxyRootService"
@@ -166,10 +170,22 @@ class NovaProxyRootService : Service() {
         val ipv6 = intent.getBooleanExtra(EXTRA_IPV6, false)
         val mtu = intent.getIntExtra(EXTRA_MTU, 8500)
         val logLevel = intent.getStringExtra(EXTRA_LOG_LEVEL) ?: "warn"
+        val perAppMode = intent.getStringExtra(EXTRA_PER_APP_MODE)?.trim()?.lowercase() ?: "all"
+        val perAppPackages = intent.getStringArrayListExtra(EXTRA_PER_APP_PACKAGES) ?: arrayListOf()
 
         promoteForeground(mixedPort)
         rootExecutor.execute {
-            startRootOnExecutor(startId, requestId, expectedEpoch, mixedPort, ipv6, mtu, logLevel)
+            startRootOnExecutor(
+                startId,
+                requestId,
+                expectedEpoch,
+                mixedPort,
+                ipv6,
+                mtu,
+                logLevel,
+                perAppMode,
+                perAppPackages
+            )
         }
         return START_NOT_STICKY
     }
@@ -235,7 +251,9 @@ class NovaProxyRootService : Service() {
         mixedPort: Int,
         ipv6: Boolean,
         mtu: Int,
-        logLevel: String
+        logLevel: String,
+        perAppMode: String,
+        perAppPackages: List<String>
     ) {
         fun isSupersededOrStopped(): Boolean =
             controlEpoch.get() != expectedEpoch || (requestId > 0L && requestId < startSeq.get())
@@ -246,7 +264,7 @@ class NovaProxyRootService : Service() {
             return
         }
 
-        val requestedConfig = RootStartConfig(mixedPort, ipv6, mtu, logLevel)
+        val requestedConfig = RootStartConfig(mixedPort, ipv6, mtu, logLevel, perAppMode, perAppPackages)
         val canReuseExisting = synchronized(stateLock) {
             isRunningFlag.get() &&
                 !stopRequested &&
@@ -280,7 +298,7 @@ class NovaProxyRootService : Service() {
         }
 
         try {
-            val result = RootProxyManager.start(this, mixedPort, ipv6, mtu, logLevel)
+            val result = RootProxyManager.start(this, mixedPort, ipv6, mtu, logLevel, perAppMode, perAppPackages)
             if (result.isFailure) {
                 val errMsg = result.exceptionOrNull()?.message ?: "Failed to start root TUN bridge"
                 Log.e(TAG, errMsg)
@@ -321,6 +339,7 @@ class NovaProxyRootService : Service() {
                 isRunningFlag.set(true)
             }
             signalStartResult(requestId, null)
+            NovaProxyTileService.requestSync(applicationContext)
             startWatchdog(sessionId)
         } catch (ex: Exception) {
             Log.e(TAG, "Failed to start Android root TUN: ${ex.message}", ex)
@@ -419,6 +438,7 @@ class NovaProxyRootService : Service() {
                 Log.w(TAG, "RootProxyManager.teardown threw: ${t.message}")
             }
         }
+        NovaProxyTileService.requestSync(applicationContext)
     }
 
     override fun onDestroy() {
@@ -454,6 +474,7 @@ class NovaProxyRootService : Service() {
                 }
             }
         }
+        NovaProxyTileService.requestSync(applicationContext)
         super.onDestroy()
     }
 }

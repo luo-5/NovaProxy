@@ -327,3 +327,8 @@
 - 便携包内核目录解析（`src-tauri/src/lib.rs`）：新增 `resolve_cores_dir_from_candidates` 与 `dir_has_core_binary`，优先查找可执行文件同级 `resources/cores` / `cores`，再回退系统 `resource_dir` 与开发目录，确保 Linux/Windows 便携包解压即识别内置 `sing-box` 且不被空目录遮蔽。
 - 仪表盘启停状态防闪现（`src/lib/listHelpers.ts`、`src/pages/Dashboard.tsx`）：将单一 `busy` 布尔值升级为显式操作意图 `pendingOp`（`starting` / `stopping` / `updating`）并结合内核真实生命周期解析展示态，根治启动尾声短暂闪现「正在停止内核…」与停止尾声闪现启动中的问题。
 - 遥测慢启动建议平台化（`src-tauri/src/monitor/telemetry.rs`）：新增 `slow_startup_suggestion(os)`，仅在 Windows 提示 Windows Defender 排除目录，Linux/macOS/Android 展示对应规则集缓存、存储 I/O 或后台省电策略建议。
+
+### 阶段 P36：Windows 独立 TUN 权限服务与 Android 分应用代理 / 下拉快捷磁贴 - 【代码已完成，待发布与真机验证】
+- **Windows `NovaProxyHelper` 独立提权服务**：新增 `novaproxy-helper.exe`（安装于仅 `SYSTEM` + 管理员可写的 `%ProgramData%\NovaProxy\helper\`）、核级 DACL 加固的本地命名管道 `\\.\pipe\novaproxy-helper-v1`、流式日志与断连 EOF 自动回收 `JobObject`，主程序全程保持普通用户权限免 UAC 切换 TUN 且不阻塞覆盖升级；设置页与提权弹窗支持一键安装/同步/卸载并保留管理员重启回退。
+- **Android 分应用代理（Per-App Proxy）**：新增 `AndroidProxyAppMode`（`all` / `bypass` / `only`）及包名规范化与自排除，同时生效于免 Root `VpnService` 与 Root 透明代理 `iptables/ip6tables` UID 规则；新增 `AndroidPerAppModal`（搜索、系统应用过滤、已选置顶与白名单空选提醒）。
+- **Android 系统下拉快捷磁贴（Quick Settings Tile）**：新增 `NovaProxyTileService` 与矢量图标 `ic_qs_novaproxy`，支持副标题显示当前节点、后台存活静默启停、Android 14+ `PendingIntent` 安全唤起及 3.5s 断开兜底回收。

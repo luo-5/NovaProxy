@@ -21,6 +21,36 @@ pub struct StartVpnOptions {
     pub log_level: Option<String>,
     #[serde(default)]
     pub root_mode: bool,
+    #[serde(default)]
+    pub per_app_mode: Option<String>,
+    #[serde(default)]
+    pub per_app_packages: Vec<String>,
+    #[serde(default)]
+    pub active_node_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidInstalledApp {
+    pub package_name: String,
+    pub label: String,
+    pub is_system: bool,
+    pub uid: i32,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+struct InstalledAppsResponse {
+    #[serde(default)]
+    apps: Vec<AndroidInstalledApp>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+struct PendingTileActionResponse {
+    action: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -338,6 +368,55 @@ impl<R: Runtime> AndroidVpn<R> {
             Err("Mobile QR image picker is only available on Android".to_string())
         }
     }
+
+    pub fn list_installed_apps(&self) -> Result<Vec<AndroidInstalledApp>, String> {
+        #[cfg(target_os = "android")]
+        {
+            let res: InstalledAppsResponse = self
+                .handle
+                .run_mobile_plugin("listInstalledApps", serde_json::json!({}))
+                .map_err(|e| e.to_string())?;
+            Ok(res.apps)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Ok(Vec::new())
+        }
+    }
+
+    pub fn take_pending_tile_action(&self) -> Result<Option<String>, String> {
+        #[cfg(target_os = "android")]
+        {
+            let res: PendingTileActionResponse = self
+                .handle
+                .run_mobile_plugin("takePendingTileAction", serde_json::json!({}))
+                .map_err(|e| e.to_string())?;
+            Ok(res.action)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Ok(None)
+        }
+    }
+
+    pub fn update_tile_state(&self, active_node_name: Option<&str>) -> Result<(), String> {
+        #[cfg(target_os = "android")]
+        {
+            let _: serde_json::Value = self
+                .handle
+                .run_mobile_plugin(
+                    "updateTileState",
+                    serde_json::json!({ "activeNodeName": active_node_name }),
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = active_node_name;
+            Ok(())
+        }
+    }
 }
 
 pub trait AndroidVpnExt<R: Runtime> {
@@ -422,6 +501,25 @@ fn pick_and_decode_qr_image<R: Runtime>(app: AppHandle<R>) -> Result<AndroidQrSc
     app.android_vpn().pick_and_decode_qr_image()
 }
 
+#[tauri::command]
+fn list_installed_apps<R: Runtime>(app: AppHandle<R>) -> Result<Vec<AndroidInstalledApp>, String> {
+    app.android_vpn().list_installed_apps()
+}
+
+#[tauri::command]
+fn take_pending_tile_action<R: Runtime>(app: AppHandle<R>) -> Result<Option<String>, String> {
+    app.android_vpn().take_pending_tile_action()
+}
+
+#[tauri::command]
+fn update_tile_state<R: Runtime>(
+    app: AppHandle<R>,
+    active_node_name: Option<String>,
+) -> Result<(), String> {
+    app.android_vpn()
+        .update_tile_state(active_node_name.as_deref())
+}
+
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("android-vpn")
         .invoke_handler(tauri::generate_handler![
@@ -438,6 +536,9 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             write_clipboard_text,
             scan_qr_code,
             pick_and_decode_qr_image,
+            list_installed_apps,
+            take_pending_tile_action,
+            update_tile_state,
         ])
         .setup(|app, api| {
             #[cfg(target_os = "android")]

@@ -24,6 +24,7 @@ import { normalizeUiTheme } from "./lib/themes";
 import {
   cancelDeepLinkSubscription,
   confirmDeepLinkSubscription,
+  coreStart,
   coreStatus,
   coreStop,
   getAppSettings,
@@ -40,6 +41,7 @@ import {
   onCoreStatusChange,
   onDeepLinkImport,
   refreshSubscription,
+  takeAndroidPendingTileAction,
   takePendingDeepLinks,
   type PendingDeepLink,
 } from "./lib/ipc";
@@ -85,6 +87,7 @@ export const App: React.FC = () => {
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const mainRef = useRef<HTMLElement | null>(null);
+  const tileToggleBusyRef = useRef<boolean>(false);
   const tRef = useRef(t);
   tRef.current = t;
 
@@ -409,6 +412,53 @@ export const App: React.FC = () => {
       .then((fn) => {
         if (disposed) fn();
         else unlisteners.push(fn);
+      })
+      .catch(() => undefined);
+
+    const runTileToggle = async (action?: string | null) => {
+      if (disposed || !action || tileToggleBusyRef.current) return;
+      if (action !== "start" && action !== "stop") return;
+      tileToggleBusyRef.current = true;
+      try {
+        if (action === "stop") {
+          const stopped = await coreStop();
+          if (!disposed) setCoreStatus(stopped);
+        } else {
+          const cur = await coreStatus().catch(() => null);
+          if (cur?.lifecycle.state === "running") {
+            if (!disposed) setCoreStatus(cur);
+            return;
+          }
+          const started = await coreStart();
+          if (!disposed) {
+            setCoreStatus(started);
+            toast.success(tRef.current("dashboard.connected"));
+          }
+        }
+      } catch (err) {
+        if (!disposed) {
+          toast.warn(String(err));
+        }
+      } finally {
+        tileToggleBusyRef.current = false;
+      }
+    };
+
+    onAndroidVpnPluginEvent<{ action?: string }>("tile-toggle", (payload) => {
+      if (disposed) return;
+      void runTileToggle(payload?.action);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisteners.push(fn);
+      })
+      .catch(() => undefined);
+
+    void takeAndroidPendingTileAction()
+      .then((action) => {
+        if (!disposed && action) {
+          void runTileToggle(action);
+        }
       })
       .catch(() => undefined);
 

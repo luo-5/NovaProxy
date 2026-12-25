@@ -78,6 +78,8 @@ pub fn generate_typescript_bindings() -> String {
         LatencyRecord::decl(),
         RoutingMode::decl(),
         LogLevel::decl(),
+        AndroidProxyAppMode::decl(),
+        AndroidInstalledApp::decl(),
         AppSettings::decl(),
         LogStream::decl(),
         CoreLogEntry::decl(),

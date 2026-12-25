@@ -16,6 +16,9 @@ permissions = [
     "allow-write-clipboard-text",
     "allow-scan-qr-code",
     "allow-pick-and-decode-qr-image",
+    "allow-list-installed-apps",
+    "allow-take-pending-tile-action",
+    "allow-update-tile-state",
     "allow-register-listener",
     "allow-remove-listener",
 ]

@@ -17,6 +17,9 @@ Default permissions for NovaProxy Android VPN bridge
 - `allow-write-clipboard-text`
 - `allow-scan-qr-code`
 - `allow-pick-and-decode-qr-image`
+- `allow-list-installed-apps`
+- `allow-take-pending-tile-action`
+- `allow-update-tile-state`
 - `allow-register-listener`
 - `allow-remove-listener`
 
@@ -181,6 +184,32 @@ Enables the install_apk command without any pre-configured scope.
 <td>
 
 Denies the install_apk command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:allow-list-installed-apps`
+
+</td>
+<td>
+
+Enables the list_installed_apps command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:deny-list-installed-apps`
+
+</td>
+<td>
+
+Denies the list_installed_apps command without any pre-configured scope.
 
 </td>
 </tr>
@@ -389,6 +418,58 @@ Enables the stop_vpn command without any pre-configured scope.
 <td>
 
 Denies the stop_vpn command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:allow-take-pending-tile-action`
+
+</td>
+<td>
+
+Enables the take_pending_tile_action command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:deny-take-pending-tile-action`
+
+</td>
+<td>
+
+Denies the take_pending_tile_action command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:allow-update-tile-state`
+
+</td>
+<td>
+
+Enables the update_tile_state command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-vpn:deny-update-tile-state`
+
+</td>
+<td>
+
+Denies the update_tile_state command without any pre-configured scope.
 
 </td>
 </tr>

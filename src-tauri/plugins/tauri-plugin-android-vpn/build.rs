@@ -12,6 +12,9 @@ const COMMANDS: &[&str] = &[
     "write_clipboard_text",
     "scan_qr_code",
     "pick_and_decode_qr_image",
+    "list_installed_apps",
+    "take_pending_tile_action",
+    "update_tile_state",
     "register_listener",
     "remove_listener",
 ];

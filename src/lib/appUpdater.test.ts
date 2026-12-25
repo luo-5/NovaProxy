@@ -170,6 +170,8 @@ describe("appStore verbose_diagnostics & appUpdate integration", () => {
     preferred_core: null,
     tun_mode: false,
     android_root_mode: false,
+    android_per_app_mode: "all",
+    android_per_app_packages: [],
     system_proxy: true,
     active_node_id: "node-1",
     auto_port_fallback: true,

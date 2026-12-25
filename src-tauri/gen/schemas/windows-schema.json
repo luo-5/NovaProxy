@@ -387,10 +387,10 @@
       "description": "Permission identifier",
       "oneOf": [
         {
-          "description": "Default permissions for NovaProxy Android VPN bridge\n#### This default permission set includes:\n\n- `allow-prepare-vpn`\n- `allow-start-vpn`\n- `allow-stop-vpn`\n- `allow-get-vpn-status`\n- `allow-check-root-available`\n- `allow-cleanup-root-rules`\n- `allow-get-native-lib-dir`\n- `allow-can-request-package-installs`\n- `allow-install-apk`\n- `allow-read-clipboard-text`\n- `allow-write-clipboard-text`\n- `allow-scan-qr-code`\n- `allow-pick-and-decode-qr-image`\n- `allow-register-listener`\n- `allow-remove-listener`",
+          "description": "Default permissions for NovaProxy Android VPN bridge\n#### This default permission set includes:\n\n- `allow-prepare-vpn`\n- `allow-start-vpn`\n- `allow-stop-vpn`\n- `allow-get-vpn-status`\n- `allow-check-root-available`\n- `allow-cleanup-root-rules`\n- `allow-get-native-lib-dir`\n- `allow-can-request-package-installs`\n- `allow-install-apk`\n- `allow-read-clipboard-text`\n- `allow-write-clipboard-text`\n- `allow-scan-qr-code`\n- `allow-pick-and-decode-qr-image`\n- `allow-list-installed-apps`\n- `allow-take-pending-tile-action`\n- `allow-update-tile-state`\n- `allow-register-listener`\n- `allow-remove-listener`",
           "type": "string",
           "const": "android-vpn:default",
-          "markdownDescription": "Default permissions for NovaProxy Android VPN bridge\n#### This default permission set includes:\n\n- `allow-prepare-vpn`\n- `allow-start-vpn`\n- `allow-stop-vpn`\n- `allow-get-vpn-status`\n- `allow-check-root-available`\n- `allow-cleanup-root-rules`\n- `allow-get-native-lib-dir`\n- `allow-can-request-package-installs`\n- `allow-install-apk`\n- `allow-read-clipboard-text`\n- `allow-write-clipboard-text`\n- `allow-scan-qr-code`\n- `allow-pick-and-decode-qr-image`\n- `allow-register-listener`\n- `allow-remove-listener`"
+          "markdownDescription": "Default permissions for NovaProxy Android VPN bridge\n#### This default permission set includes:\n\n- `allow-prepare-vpn`\n- `allow-start-vpn`\n- `allow-stop-vpn`\n- `allow-get-vpn-status`\n- `allow-check-root-available`\n- `allow-cleanup-root-rules`\n- `allow-get-native-lib-dir`\n- `allow-can-request-package-installs`\n- `allow-install-apk`\n- `allow-read-clipboard-text`\n- `allow-write-clipboard-text`\n- `allow-scan-qr-code`\n- `allow-pick-and-decode-qr-image`\n- `allow-list-installed-apps`\n- `allow-take-pending-tile-action`\n- `allow-update-tile-state`\n- `allow-register-listener`\n- `allow-remove-listener`"
         },
         {
           "description": "Enables the can_request_package_installs command without any pre-configured scope.",
@@ -427,6 +427,12 @@
           "type": "string",
           "const": "android-vpn:allow-install-apk",
           "markdownDescription": "Enables the install_apk command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the list_installed_apps command without any pre-configured scope.",
+          "type": "string",
+          "const": "android-vpn:allow-list-installed-apps",
+          "markdownDescription": "Enables the list_installed_apps command without any pre-configured scope."
         },
         {
           "description": "Enables the pick_and_decode_qr_image command without any pre-configured scope.",
@@ -477,6 +483,18 @@
           "markdownDescription": "Enables the stop_vpn command without any pre-configured scope."
         },
         {
+          "description": "Enables the take_pending_tile_action command without any pre-configured scope.",
+          "type": "string",
+          "const": "android-vpn:allow-take-pending-tile-action",
+          "markdownDescription": "Enables the take_pending_tile_action command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the update_tile_state command without any pre-configured scope.",
+          "type": "string",
+          "const": "android-vpn:allow-update-tile-state",
+          "markdownDescription": "Enables the update_tile_state command without any pre-configured scope."
+        },
+        {
           "description": "Enables the write_clipboard_text command without any pre-configured scope.",
           "type": "string",
           "const": "android-vpn:allow-write-clipboard-text",
@@ -517,6 +535,12 @@
           "type": "string",
           "const": "android-vpn:deny-install-apk",
           "markdownDescription": "Denies the install_apk command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_installed_apps command without any pre-configured scope.",
+          "type": "string",
+          "const": "android-vpn:deny-list-installed-apps",
+          "markdownDescription": "Denies the list_installed_apps command without any pre-configured scope."
         },
         {
           "description": "Denies the pick_and_decode_qr_image command without any pre-configured scope.",
@@ -565,6 +589,18 @@
           "type": "string",
           "const": "android-vpn:deny-stop-vpn",
           "markdownDescription": "Denies the stop_vpn command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the take_pending_tile_action command without any pre-configured scope.",
+          "type": "string",
+          "const": "android-vpn:deny-take-pending-tile-action",
+          "markdownDescription": "Denies the take_pending_tile_action command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the update_tile_state command without any pre-configured scope.",
+          "type": "string",
+          "const": "android-vpn:deny-update-tile-state",
+          "markdownDescription": "Denies the update_tile_state command without any pre-configured scope."
         },
         {
           "description": "Denies the write_clipboard_text command without any pre-configured scope.",

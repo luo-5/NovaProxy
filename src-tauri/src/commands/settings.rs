@@ -1,4 +1,4 @@
-use crate::model::settings::validate_allow_lan_settings;
+use crate::model::settings::{normalize_android_per_app_packages, validate_allow_lan_settings};
 use crate::model::{AppSettings, LogLevel};
 use crate::monitor::{format_verbose_env_banner, set_verbose_logging, LogStream};
 use tauri::State;
@@ -37,10 +37,12 @@ pub async fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettings,
 #[tauri::command]
 pub async fn save_app_settings(
     state: State<'_, AppState>,
-    settings: AppSettings,
+    mut settings: AppSettings,
 ) -> Result<AppSettings, String> {
     let state = state.inner().clone();
     run_blocking(move || {
+        settings.android_per_app_packages =
+            normalize_android_per_app_packages(&settings.android_per_app_packages);
         validate_allow_lan_settings(&settings)?;
         let prev_verbose = state
             .db
@@ -110,6 +112,8 @@ pub fn merge_app_settings_patch(
     if updated.ui_theme.trim().is_empty() {
         updated.ui_theme = "architectural-sketch".to_string();
     }
+    updated.android_per_app_packages =
+        normalize_android_per_app_packages(&updated.android_per_app_packages);
     validate_allow_lan_settings(&updated)?;
     // Enforce mutual exclusion when explicitly enabling TUN or System Proxy in patch
     if patch_map.get("tun_mode").and_then(|v| v.as_bool()) == Some(true)
@@ -192,6 +196,28 @@ mod tests {
                 .expect("patch android_root_mode");
         assert!(affects_core);
         assert!(updated.android_root_mode);
+    }
+
+    #[test]
+    fn test_patch_android_per_app_normalizes_and_marks_dirty() {
+        let base = AppSettings::default();
+        let (updated, affects_core) = merge_app_settings_patch(
+            &base,
+            &serde_json::json!({
+                "android_per_app_mode": "bypass",
+                "android_per_app_packages": ["com.tencent.mm", "com.novaproxy.app", " com.example.app ", "bad"]
+            }),
+        )
+        .expect("patch per-app settings");
+        assert!(affects_core);
+        assert_eq!(
+            updated.android_per_app_mode,
+            crate::model::AndroidProxyAppMode::Bypass
+        );
+        assert_eq!(
+            updated.android_per_app_packages,
+            vec!["com.example.app".to_string(), "com.tencent.mm".to_string()]
+        );
     }
 
     #[test]

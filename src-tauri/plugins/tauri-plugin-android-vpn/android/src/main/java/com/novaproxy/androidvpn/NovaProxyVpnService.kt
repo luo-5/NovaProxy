@@ -30,6 +30,8 @@ class NovaProxyVpnService : VpnService() {
         const val EXTRA_DNS_SERVER = "dns_server"
         const val EXTRA_LOG_FILE = "log_file"
         const val EXTRA_LOG_LEVEL = "log_level"
+        const val EXTRA_PER_APP_MODE = "per_app_mode"
+        const val EXTRA_PER_APP_PACKAGES = "per_app_packages"
 
         private const val MAX_HEV_LOG_BYTES = 2L * 1024L * 1024L
 
@@ -166,11 +168,24 @@ class NovaProxyVpnService : VpnService() {
         val dnsServer = intent.getStringExtra(EXTRA_DNS_SERVER) ?: "1.1.1.1"
         val logFile = resolveSafeLogFilePath(intent.getStringExtra(EXTRA_LOG_FILE))
         val logLevel = normalizeLogLevel(intent.getStringExtra(EXTRA_LOG_LEVEL))
+        val perAppMode = intent.getStringExtra(EXTRA_PER_APP_MODE)?.trim()?.lowercase() ?: "all"
+        val perAppPackages = intent.getStringArrayListExtra(EXTRA_PER_APP_PACKAGES) ?: arrayListOf()
 
         // Must promote foreground on main thread promptly (<5s Android 8+ requirement)
         promoteForeground(mixedPort)
         vpnExecutor.execute {
-            startTunnelOnExecutor(requestId, expectedEpoch, mixedPort, ipv6, mtu, dnsServer, logFile, logLevel)
+            startTunnelOnExecutor(
+                requestId,
+                expectedEpoch,
+                mixedPort,
+                ipv6,
+                mtu,
+                dnsServer,
+                logFile,
+                logLevel,
+                perAppMode,
+                perAppPackages
+            )
         }
         return START_NOT_STICKY
     }
@@ -287,7 +302,9 @@ class NovaProxyVpnService : VpnService() {
         mtu: Int,
         dnsServer: String,
         logFilePath: String,
-        logLevel: String
+        logLevel: String,
+        perAppMode: String,
+        perAppPackages: List<String>
     ) {
         fun isSupersededOrStopped(): Boolean =
             controlEpoch.get() != expectedEpoch || (requestId > 0L && requestId < startSeq.get())
@@ -322,11 +339,62 @@ class NovaProxyVpnService : VpnService() {
                 builder.addRoute("::", 0)
             }
 
-            try {
-                // Exempt NovaProxy and child proxy binaries to eliminate loopback routing loops.
-                builder.addDisallowedApplication(packageName)
-            } catch (ex: Exception) {
-                Log.w(TAG, "addDisallowedApplication failed: ${ex.message}")
+            when (perAppMode) {
+                "only" -> {
+                    val allowed = perAppPackages
+                        .asSequence()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && it != packageName }
+                        .distinct()
+                        .filter { pkg ->
+                            try {
+                                packageManager.getPackageInfo(pkg, 0)
+                                true
+                            } catch (_: Exception) {
+                                false
+                            }
+                        }
+                        .toList()
+                    if (allowed.isEmpty()) {
+                        signalStartResult(
+                            requestId,
+                            "Per-app proxy is set to 'Only selected apps', but no installed target apps were selected"
+                        )
+                        stopSelf()
+                        return
+                    }
+                    // Android forbids mixing addAllowedApplication and addDisallowedApplication.
+                    // Omitting packageName from the allowlist keeps NovaProxy itself excluded.
+                    for (pkg in allowed) {
+                        try {
+                            builder.addAllowedApplication(pkg)
+                        } catch (ex: Exception) {
+                            Log.w(TAG, "addAllowedApplication($pkg) failed: ${ex.message}")
+                        }
+                    }
+                }
+                "bypass" -> {
+                    try {
+                        builder.addDisallowedApplication(packageName)
+                    } catch (ex: Exception) {
+                        Log.w(TAG, "addDisallowedApplication(self) failed: ${ex.message}")
+                    }
+                    for (pkg in perAppPackages.asSequence().map { it.trim() }.filter { it.isNotEmpty() && it != packageName }.distinct()) {
+                        try {
+                            builder.addDisallowedApplication(pkg)
+                        } catch (_: Exception) {
+                            // Ignore uninstalled packages cleanly.
+                        }
+                    }
+                }
+                else -> {
+                    try {
+                        // Exempt NovaProxy and child proxy binaries to eliminate loopback routing loops.
+                        builder.addDisallowedApplication(packageName)
+                    } catch (ex: Exception) {
+                        Log.w(TAG, "addDisallowedApplication failed: ${ex.message}")
+                    }
+                }
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -437,6 +505,7 @@ class NovaProxyVpnService : VpnService() {
             }
 
             signalStartResult(requestId, null)
+            NovaProxyTileService.requestSync(applicationContext)
             startWatchdog(sessionId)
         } catch (ex: Exception) {
             Log.e(TAG, "Failed to start Android VPN tunnel: ${ex.message}", ex)
@@ -539,6 +608,7 @@ class NovaProxyVpnService : VpnService() {
             fdToClose?.close()
         } catch (_: Throwable) {
         }
+        NovaProxyTileService.requestSync(applicationContext)
     }
 
     override fun onRevoke() {
@@ -546,6 +616,7 @@ class NovaProxyVpnService : VpnService() {
         stopRequested = true
         isRunningFlag.set(false)
         stopTunnelAsync { stopSelf() }
+        NovaProxyTileService.requestSync(applicationContext)
         onVpnStateLost?.invoke("VPN permission revoked by system or another VPN app")
         super.onRevoke()
     }
@@ -557,6 +628,7 @@ class NovaProxyVpnService : VpnService() {
             activeInstance = null
         }
         stopTunnelAsync(null)
+        NovaProxyTileService.requestSync(applicationContext)
         super.onDestroy()
     }
 }

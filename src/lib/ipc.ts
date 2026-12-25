@@ -1,6 +1,7 @@
 import { addPluginListener, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AndroidInstalledApp,
   AppReleaseCheckResult,
   AppSettings,
   AppUpdateInstallResult,
@@ -38,6 +39,8 @@ import type {
 } from "../types/bindings";
 
 export type {
+  AndroidInstalledApp,
+  AndroidProxyAppMode,
   AmneziaWgConfig,
   AnyTlsConfig,
   AppReleaseCheckResult,
@@ -726,6 +729,14 @@ export async function checkAndroidRootAvailable(
 
 export async function cleanupAndroidRootRules(): Promise<boolean> {
   return await trackedInvoke<boolean>("cleanup_android_root_rules");
+}
+
+export async function listAndroidInstalledApps(): Promise<AndroidInstalledApp[]> {
+  return await trackedInvoke<AndroidInstalledApp[]>("list_android_installed_apps");
+}
+
+export async function takeAndroidPendingTileAction(): Promise<string | null> {
+  return await trackedInvoke<string | null>("take_android_pending_tile_action");
 }
 
 export async function getServiceStatus(): Promise<ServiceState> {

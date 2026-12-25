@@ -706,6 +706,26 @@
     "sectionLanguage": "语言显示",
     "sectionDiagnostics": "诊断备份",
     "sectionAbout": "关于更新",
-    "skinPickerTriggerHint": "点击图标切换主题皮肤"
+    "skinPickerTriggerHint": "点击图标切换主题皮肤",
+    "perAppTitle": "分应用代理",
+    "perAppDesc": "按应用包名决定哪些应用走代理（同时支持免 Root VPN 模式与 Root 透明代理）。",
+    "perAppConfigureBtn": "配置分应用",
+    "perAppModeAll": "全部应用",
+    "perAppModeBypass": "绕过所选",
+    "perAppModeOnly": "仅代理所选",
+    "perAppBadgeBypass": "绕过 {{count}} 个",
+    "perAppBadgeOnly": "仅代理 {{count}} 个",
+    "perAppAllHint": "当前所有应用（除 NovaProxy 自身外）都会经代理规则分流；切换为「绕过所选」或「仅代理所选」即可按应用勾选。",
+    "perAppOnlyEmptyWarn": "当前处于「仅代理所选」模式但尚未勾选任何应用，启动 VPN 将被拒绝以避免误代理全机。",
+    "perAppSearchPlaceholder": "搜索应用名称或包名...",
+    "perAppShowSystem": "显示系统应用",
+    "perAppSelectedCount": "已选 {{count}} 个应用",
+    "perAppSelectVisible": "全选可见",
+    "perAppClear": "清空已选",
+    "perAppEmpty": "没有匹配的应用",
+    "perAppSavedToast": "分应用代理配置已保存",
+    "perAppRestartPrompt": "分应用配置已保存，重启内核/VPN 后生效",
+    "qsTileTitle": "下拉快捷磁贴",
+    "qsTileDesc": "下拉系统控制中心 → 编辑瓷贴 → 添加「NovaProxy」，即可一键开关代理并在副标题查看当前节点（支持后台静默切换）。"
   }
 }

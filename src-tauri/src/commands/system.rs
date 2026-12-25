@@ -375,3 +375,43 @@ pub async fn cleanup_android_root_rules(app: AppHandle) -> Result<bool, String> 
         Ok(true)
     }
 }
+
+#[tauri::command]
+pub async fn list_android_installed_apps(
+    app: AppHandle,
+) -> Result<Vec<crate::model::AndroidInstalledApp>, String> {
+    #[cfg(target_os = "android")]
+    {
+        run_blocking(move || {
+            let apps = app.android_vpn().list_installed_apps()?;
+            Ok(apps
+                .into_iter()
+                .map(|a| crate::model::AndroidInstalledApp {
+                    package_name: a.package_name,
+                    label: a.label,
+                    is_system: a.is_system,
+                    uid: a.uid,
+                })
+                .collect())
+        })
+        .await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(Vec::new())
+    }
+}
+
+#[tauri::command]
+pub async fn take_android_pending_tile_action(app: AppHandle) -> Result<Option<String>, String> {
+    #[cfg(target_os = "android")]
+    {
+        run_blocking(move || app.android_vpn().take_pending_tile_action()).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(None)
+    }
+}

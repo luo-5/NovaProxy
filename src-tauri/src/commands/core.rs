@@ -342,6 +342,10 @@ pub(crate) fn sync_android_vpn_after_start(
                 .to_string(),
         );
         let effective_log_level = settings.effective_log_level().as_str().to_string();
+        let active_node_name = state.db.list_nodes().ok().and_then(|nodes| {
+            find_target_node(&nodes, &settings, status.runtime_active_node_id.as_deref())
+                .map(|n| n.name.clone())
+        });
         vpn.start_vpn(tauri_plugin_android_vpn::StartVpnOptions {
             mixed_port: port,
             ipv6: effective_ipv6,
@@ -350,6 +354,9 @@ pub(crate) fn sync_android_vpn_after_start(
             log_file,
             log_level: Some(effective_log_level),
             root_mode: use_root_mode,
+            per_app_mode: Some(settings.android_per_app_mode.as_str().to_string()),
+            per_app_packages: settings.android_per_app_packages.clone(),
+            active_node_name,
         })?;
     }
     #[cfg(not(target_os = "android"))]

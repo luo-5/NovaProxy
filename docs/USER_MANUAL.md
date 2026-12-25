@@ -14,7 +14,7 @@
   - **Windows（`x64` / `ARM64`）**：推荐通过弹窗或「系统设置」一次性授权安装独立的 **`NovaProxyHelper`** 服务（部署于仅 `SYSTEM` 与管理员可写的 `%ProgramData%\NovaProxy\helper\`，主程序全程保持普通用户权限，免 UAC 切换 TUN 且不阻塞后续无感升级）；未安装服务时仍保留「仅本次以管理员重启」回退方案。
   - **macOS（`arm64` / `x64`）**：同上，当前通过 `osascript` 管理员提权重启**完整主程序**以创建 `utun` 虚拟网卡，尚未拆出独立 LaunchDaemon Helper。
   - **Linux（Ubuntu / Debian / Fedora / Rocky Linux）**：支持在「系统设置」一键通过 `pkexec setcap` 为内核及主程序授予 `CAP_NET_ADMIN`，授权后普通用户即可免密码启用 TUN。
-  - **Android**：默认使用免 Root 的系统 `VpnService` + `hev-socks5-tunnel`（首次连接需授权系统 VPN 弹窗；应用清单显式声明 `android:allowBackup="false"` 禁止系统云备份/ADB 备份带出敏感数据）；若设备具备 Magisk / KernelSU / APatch Root 授权，可在「系统设置」中切换至 **Root 透明代理模式**。
+  - **Android**：默认使用免 Root 的系统 `VpnService` + `hev-socks5-tunnel`（首次连接需授权系统 VPN 弹窗；应用清单显式声明 `android:allowBackup="false"` 禁止系统云备份/ADB 备份带出敏感数据）；若设备具备 Magisk / KernelSU / APatch Root 授权，可在「系统设置」中切换至 **Root 透明代理模式**。两种模式均支持**分应用代理**（全部应用 / 绕过所选 / 仅代理所选），并可在系统控制中心添加 **NovaProxy 下拉快捷磁贴**一键开关代理。
 
 ### 1.3 安装方式（当前版本 `0.1.30`）
 - **Windows 标准安装包 (`NovaProxy_0.1.30_x64-setup.exe` / `arm64-setup.exe`)**：

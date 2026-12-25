@@ -706,6 +706,26 @@
     "sectionLanguage": "Language",
     "sectionDiagnostics": "Diagnostics",
     "sectionAbout": "About",
-    "skinPickerTriggerHint": "Click logo to switch theme skin"
+    "skinPickerTriggerHint": "Click logo to switch theme skin",
+    "perAppTitle": "Per-App Proxy",
+    "perAppDesc": "Choose which Android apps route through the proxy (applies to both VpnService and Root TUN mode).",
+    "perAppConfigureBtn": "Configure Apps",
+    "perAppModeAll": "All Apps",
+    "perAppModeBypass": "Bypass Selected",
+    "perAppModeOnly": "Only Selected",
+    "perAppBadgeBypass": "Bypass {{count}}",
+    "perAppBadgeOnly": "Only {{count}}",
+    "perAppAllHint": "All apps except NovaProxy itself route through proxy rules. Switch to Bypass or Only Selected to pick individual apps.",
+    "perAppOnlyEmptyWarn": "'Only Selected' has no apps checked. Connecting will fail closed until at least one app is selected.",
+    "perAppSearchPlaceholder": "Search app name or package...",
+    "perAppShowSystem": "Show system apps",
+    "perAppSelectedCount": "{{count}} selected",
+    "perAppSelectVisible": "Select visible",
+    "perAppClear": "Clear",
+    "perAppEmpty": "No matching apps",
+    "perAppSavedToast": "Per-app proxy settings saved",
+    "perAppRestartPrompt": "Per-app settings saved. Restart core/VPN to apply.",
+    "qsTileTitle": "Quick Settings Tile",
+    "qsTileDesc": "Pull down Quick Settings, tap Edit, and add the 'NovaProxy' tile to toggle the proxy in one tap with the active node subtitle."
   }
 }
