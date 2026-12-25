@@ -283,6 +283,9 @@ jobs:
     runs-on: ubuntu-24.04-arm
     container:
       image: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
     env:
       DEBIAN_FRONTEND: noninteractive
     steps:
