@@ -51,7 +51,12 @@ import {
   type ProxyNode,
 } from "../lib/ipc";
 import { formatBytes, formatLatency, getProtocolBadge } from "../lib/utils";
-import { formatUptime, resolveActiveNode } from "../lib/listHelpers";
+import {
+  formatUptime,
+  resolveActiveNode,
+  resolveDashboardConnectionPhase,
+  type DashboardPendingOp,
+} from "../lib/listHelpers";
 import { writeClipboardText } from "../lib/clipboard";
 import { toast } from "../lib/toastStore";
 import { SpeedChart } from "../components/SpeedChart";
@@ -105,7 +110,8 @@ export const Dashboard: React.FC = () => {
   } = useAppStore();
 
   const [status, setStatus] = useState<CoreStatusInfo | null>(null);
-  const [busy, setBusy] = useState<boolean>(false);
+  const [pendingOp, setPendingOp] = useState<DashboardPendingOp>(null);
+  const busy = pendingOp !== null;
   const [isElevated, setIsElevated] = useState<boolean>(false);
   const [tunReady, setTunReady] = useState<boolean>(false);
   const [androidVpnStatus, setAndroidVpnStatus] = useState<AndroidVpnStatus | null>(null);
@@ -393,15 +399,18 @@ export const Dashboard: React.FC = () => {
   const isWindows = !platformInfo || platformInfo.os === "windows";
   const isLinux = platformInfo?.os === "linux";
 
-  const runSingleFlightOp = async (fn: () => Promise<void>) => {
+  const runSingleFlightOp = async (
+    op: Exclude<DashboardPendingOp, null>,
+    fn: () => Promise<void>
+  ) => {
     if (opLockRef.current) return;
     opLockRef.current = true;
-    setBusy(true);
+    setPendingOp(op);
     try {
       await fn();
     } finally {
       opLockRef.current = false;
-      setBusy(false);
+      setPendingOp(null);
     }
   };
 
@@ -427,12 +436,12 @@ export const Dashboard: React.FC = () => {
   };
 
   const startCoreNow = async () => {
-    await runSingleFlightOp(startCoreInner);
+    await runSingleFlightOp("starting", startCoreInner);
   };
 
   // F-07: Persist sysproxy mode first and let backend apply OS proxy ONLY after core starts
   const switchToSysproxyAndStart = async () => {
-    await runSingleFlightOp(async () => {
+    await runSingleFlightOp("starting", async () => {
       setErrorMsg(null);
       try {
         await patchSettings({ system_proxy: true, tun_mode: false });
@@ -449,7 +458,7 @@ export const Dashboard: React.FC = () => {
   const handleToggleConnect = async () => {
     if (opLockRef.current || busy) return;
     if (isConnected) {
-      await runSingleFlightOp(async () => {
+      await runSingleFlightOp("stopping", async () => {
         setErrorMsg(null);
         try {
           const s = await coreStop();
@@ -506,7 +515,9 @@ export const Dashboard: React.FC = () => {
   };
 
   const activateTunMode = async (autoConnectAfter = false) => {
-    await runSingleFlightOp(async () => {
+    await runSingleFlightOp(
+      isConnected || autoConnectAfter ? "starting" : "updating",
+      async () => {
       setErrorMsg(null);
       try {
         if (isAndroid) {
@@ -577,7 +588,7 @@ export const Dashboard: React.FC = () => {
       await activateTunMode(false);
       return;
     }
-    await runSingleFlightOp(async () => {
+    await runSingleFlightOp(isConnected && tunMode ? "starting" : "updating", async () => {
       setErrorMsg(null);
       try {
         if (mode === "direct") {
@@ -660,7 +671,7 @@ export const Dashboard: React.FC = () => {
   const handleRoutingModeChange = async (mode: "rule" | "global" | "direct") => {
     if (mode === routingMode || opLockRef.current || busy) return;
     const prevMode = routingMode;
-    await runSingleFlightOp(async () => {
+    await runSingleFlightOp(isConnected ? "starting" : "updating", async () => {
       setErrorMsg(null);
       try {
         setRoutingMode(mode);
@@ -792,13 +803,21 @@ export const Dashboard: React.FC = () => {
   const downSpeedUnit = `${downSpeedParts[1] ?? "B"}/s`;
   const upSpeedValue = upSpeedParts[0] ?? "0";
   const upSpeedUnit = `${upSpeedParts[1] ?? "B"}/s`;
-  const connectionLabel = busy
-    ? isConnected
+  const connectionPhase = resolveDashboardConnectionPhase({
+    lifecycleState: status?.lifecycle.state,
+    isConnected,
+    pendingOp,
+  });
+  const isTransitioning =
+    connectionPhase === "connecting" || connectionPhase === "stopping";
+  const connectionLabel =
+    connectionPhase === "connecting"
+      ? t("dashboard.connecting")
+      : connectionPhase === "stopping"
       ? t("dashboard.stopping")
-      : t("dashboard.connecting")
-    : isConnected
-    ? t("dashboard.connected")
-    : t("dashboard.disconnected");
+      : connectionPhase === "connected"
+      ? t("dashboard.connected")
+      : t("dashboard.disconnected");
   const protocolFrame = getProtocolFrameVariant(activeNode?.protocol ?? "");
   const isTesting = testingAllNodes || testingNodeIds.size > 0;
 
@@ -907,7 +926,7 @@ export const Dashboard: React.FC = () => {
             type="button"
             disabled={busy}
             onClick={() =>
-              void runSingleFlightOp(async () => {
+              void runSingleFlightOp("starting", async () => {
                 await patchSettings({ ipv6: false });
                 await startCoreInner();
               })
@@ -1154,7 +1173,7 @@ export const Dashboard: React.FC = () => {
                 >
                   <SkinPowerArtwork
                     connected={isConnected}
-                    busy={busy}
+                    busy={isTransitioning}
                     className="h-16 w-16"
                   />
                 </button>
@@ -1250,7 +1269,7 @@ export const Dashboard: React.FC = () => {
                         isConnected ? "text-[color:var(--status)]" : "text-foreground"
                       }`}
                     >
-                      {busy
+                      {isTransitioning
                         ? connectionLabel
                         : isConnected
                         ? t("dashboard.clickToDisconnect")
@@ -1322,7 +1341,7 @@ export const Dashboard: React.FC = () => {
                     isConnected ? "text-[color:var(--status)]" : "text-foreground"
                   }`}
                 >
-                  {busy
+                  {isTransitioning
                     ? connectionLabel
                     : isConnected
                     ? t("dashboard.clickToDisconnect")
@@ -1384,7 +1403,7 @@ export const Dashboard: React.FC = () => {
                 >
                   <SkinPowerArtwork
                     connected={isConnected}
-                    busy={busy}
+                    busy={isTransitioning}
                     className="h-14 w-14"
                   />
                 </button>

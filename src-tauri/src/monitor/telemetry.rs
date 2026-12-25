@@ -354,7 +354,8 @@ impl TelemetryTracker {
             })
             .collect();
 
-        let insights = build_optimization_insights(&g, avg_start, &latency_by_protocol);
+        let insights =
+            build_optimization_insights(&g, avg_start, &latency_by_protocol, std::env::consts::OS);
 
         TelemetrySummary {
             os: std::env::consts::OS.to_string(),
@@ -379,10 +380,28 @@ impl TelemetryTracker {
     }
 }
 
+fn slow_startup_suggestion(os: &str) -> (&'static str, &'static str) {
+    match os {
+        "windows" => (
+            "若使用 Windows Defender，建议将 NovaProxy 核心目录加入扫描排除列表；若节点数超千条，可精简未使用的路由规则集。",
+            "Exclude NovaProxy core binaries from Windows Defender real-time scanning, or trim unused routing rule-sets for faster config checks.",
+        ),
+        "android" => (
+            "首次启动拉取远程规则集或受系统省电策略限制可能拉长耗时；建议允许 NovaProxy 后台无限制运行，并精简未使用的路由规则集。",
+            "Initial rule-set downloads or battery optimization can slow startup; allow unrestricted background execution and trim unused routing rule-sets.",
+        ),
+        _ => (
+            "首次启动拉取远程规则集、慢速存储或低功耗设备 I/O 可能拉长耗时；后续启动会复用本地缓存，也可精简未使用的路由规则集以提速。",
+            "Initial rule-set downloads, slow storage, or low-power device I/O can slow startup; subsequent launches reuse local caches, and trimming unused rule-sets helps further.",
+        ),
+    }
+}
+
 fn build_optimization_insights(
     g: &TelemetryInner,
     avg_start_ms: u64,
     latency_by_protocol: &[ProtocolLatencyStats],
+    os: &str,
 ) -> Vec<OptimizationInsight> {
     let mut insights = Vec::new();
 
@@ -411,14 +430,15 @@ fn build_optimization_insights(
     }
 
     if avg_start_ms > 2000 {
+        let (suggestion_zh, suggestion_en) = slow_startup_suggestion(os);
         insights.push(OptimizationInsight {
             code: "SLOW_CORE_STARTUP".to_string(),
             severity: InsightSeverity::Warn,
             title_zh: "内核启动与配置检查耗时偏高".to_string(),
             title_en: "Elevated core startup duration".to_string(),
             metric: format!("avg {} ms", avg_start_ms),
-            suggestion_zh: "若使用 Windows Defender，建议将 NovaProxy 核心目录加入扫描排除列表；若节点数超千条，可精简未使用的路由规则集。".to_string(),
-            suggestion_en: "Exclude NovaProxy core binaries from real-time AV scanning if on Windows, or trim unused routing rule-sets for faster config checks.".to_string(),
+            suggestion_zh: suggestion_zh.to_string(),
+            suggestion_en: suggestion_en.to_string(),
         });
     }
 
@@ -537,5 +557,19 @@ mod tests {
             .insights
             .iter()
             .any(|i| i.code == "HIGH_TIMEOUT_HYSTERIA2"));
+    }
+
+    #[test]
+    fn test_slow_startup_suggestion_is_platform_aware() {
+        let (win_zh, win_en) = slow_startup_suggestion("windows");
+        assert!(win_zh.contains("Windows Defender"));
+        assert!(win_en.contains("Windows Defender"));
+
+        for os in ["linux", "macos", "android"] {
+            let (zh, en) = slow_startup_suggestion(os);
+            assert!(!zh.is_empty() && !en.is_empty());
+            assert!(!zh.contains("Windows Defender"), "unexpected hint for {os}");
+            assert!(!en.contains("Windows Defender"), "unexpected hint for {os}");
+        }
     }
 }

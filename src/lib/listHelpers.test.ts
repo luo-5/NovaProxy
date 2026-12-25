@@ -11,6 +11,7 @@ import {
   reorderItemsById,
   reorderItemsByIndex,
   resolveActiveNode,
+  resolveDashboardConnectionPhase,
 } from "./listHelpers";
 
 function makeBaseNode(overrides: Partial<ProxyNode>): ProxyNode {
@@ -243,5 +244,100 @@ describe("Virtual Grid Window & Rule Reorder Helpers", () => {
       formatConnectionChains(["a1356559-142f-4500-a73a-994acaf1ab4d", "proxy"], map)
     ).toBe("🇺🇸 洛杉矶136-极速-admin → proxy");
     expect(formatConnectionChains(["  ", "auto", "direct"], map)).toBe("auto → DIRECT");
+  });
+});
+
+describe("resolveDashboardConnectionPhase", () => {
+  it("tracks startup without flashing stopping once running arrives", () => {
+    expect(
+      resolveDashboardConnectionPhase({
+        lifecycleState: "stopped",
+        isConnected: false,
+        pendingOp: "starting",
+      })
+    ).toBe("connecting");
+    expect(
+      resolveDashboardConnectionPhase({
+        lifecycleState: "starting",
+        isConnected: false,
+        pendingOp: "starting",
+      })
+    ).toBe("connecting");
+    expect(
+      resolveDashboardConnectionPhase({
+        lifecycleState: "running",
+        isConnected: true,
+        pendingOp: "starting",
+      })
+    ).toBe("connected");
+    expect(
+      resolveDashboardConnectionPhase({
+        lifecycleState: "running",
+        isConnected: true,
+        pendingOp: null,
+      })
+    ).toBe("connected");
+  });
+
+  it("tracks shutdown without flashing connecting once stopped arrives", () => {
+    expect(
+      resolveDashboardConnectionPhase({
+        lifecycleState: "running",
+        isConnected: true,
+        pendingOp: "stopping",
+      })
+    ).toBe("stopping");
+    expect(
+      resolveDashboardConnectionPhase({
+        lifecycleState: "stopping",
+        isConnected: false,
+        pendingOp: "stopping",
+      })
+    ).toBe("stopping");
+    expect(
+      resolveDashboardConnectionPhase({
+        lifecycleState: "stopped",
+        isConnected: false,
+        pendingOp: "stopping",
+      })
+    ).toBe("disconnected");
+  });
+
+  it("keeps steady state during settings-only updates and reflects background events", () => {
+    expect(
+      resolveDashboardConnectionPhase({
+        lifecycleState: "stopped",
+        isConnected: false,
+        pendingOp: "updating",
+      })
+    ).toBe("disconnected");
+    expect(
+      resolveDashboardConnectionPhase({
+        lifecycleState: "running",
+        isConnected: true,
+        pendingOp: "updating",
+      })
+    ).toBe("connected");
+    expect(
+      resolveDashboardConnectionPhase({
+        lifecycleState: "starting",
+        isConnected: false,
+        pendingOp: null,
+      })
+    ).toBe("connecting");
+    expect(
+      resolveDashboardConnectionPhase({
+        lifecycleState: "stopping",
+        isConnected: true,
+        pendingOp: null,
+      })
+    ).toBe("stopping");
+    expect(
+      resolveDashboardConnectionPhase({
+        lifecycleState: "crashed",
+        isConnected: false,
+        pendingOp: null,
+      })
+    ).toBe("disconnected");
   });
 });

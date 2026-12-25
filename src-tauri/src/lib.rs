@@ -257,6 +257,41 @@ fn perform_graceful_shutdown(app: &AppHandle) {
     }
 }
 
+fn dir_has_core_binary(dir: &std::path::Path) -> bool {
+    [
+        model::CoreType::SingBox,
+        model::CoreType::Mihomo,
+        model::CoreType::Xray,
+    ]
+    .iter()
+    .any(|core| dir.join(core.binary_name()).is_file())
+}
+
+fn resolve_cores_dir_from_candidates(
+    exe_dir: Option<&std::path::Path>,
+    resource_dir: Option<&std::path::Path>,
+    manifest_dir: &std::path::Path,
+) -> PathBuf {
+    let mut candidates = Vec::with_capacity(5);
+    if let Some(dir) = exe_dir {
+        candidates.push(dir.join("resources").join("cores"));
+        candidates.push(dir.join("cores"));
+    }
+    if let Some(dir) = resource_dir {
+        candidates.push(dir.join("resources").join("cores"));
+        candidates.push(dir.join("cores"));
+    }
+    candidates.push(manifest_dir.join("resources").join("cores"));
+
+    if let Some(found) = candidates.iter().find(|p| dir_has_core_binary(p)) {
+        return found.clone();
+    }
+    if let Some(found) = candidates.iter().find(|p| p.is_dir()) {
+        return found.clone();
+    }
+    manifest_dir.join("resources").join("cores")
+}
+
 fn resolve_cores_dir(app: &tauri::App) -> PathBuf {
     #[cfg(target_os = "android")]
     if let Ok(Some(native_dir)) = app.android_vpn().get_native_lib_dir() {
@@ -266,19 +301,15 @@ fn resolve_cores_dir(app: &tauri::App) -> PathBuf {
         }
     }
 
-    if let Ok(res_dir) = app.path().resource_dir() {
-        let bundled = res_dir.join("resources").join("cores");
-        if bundled.exists() {
-            return bundled;
-        }
-        let direct = res_dir.join("cores");
-        if direct.exists() {
-            return direct;
-        }
-    }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("resources")
-        .join("cores")
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let resource_dir = app.path().resource_dir().ok();
+    resolve_cores_dir_from_candidates(
+        exe_dir.as_deref(),
+        resource_dir.as_deref(),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+    )
 }
 
 const APP_DATA_DIR_NAME: &str = "NovaProxy";
@@ -965,5 +996,63 @@ mod tests {
         assert!(!should_auto_refresh_subscription(&fresh_ms, now, false));
         let due_ms = sample_sub(Some(720), Some((now - 720 * 60) * 1000));
         assert!(should_auto_refresh_subscription(&due_ms, now, false));
+    }
+
+    #[test]
+    fn test_resolve_cores_dir_prefers_portable_exe_sibling() {
+        let root =
+            std::env::temp_dir().join(format!("novaproxy_cores_dir_test_{}", uuid::Uuid::new_v4()));
+        let bin = model::CoreType::SingBox.binary_name();
+
+        // Scenario A: portable exe sibling contains core binary, no resource_dir
+        let exe_a = root.join("case_a").join("exe");
+        let exe_a_cores = exe_a.join("resources").join("cores");
+        std::fs::create_dir_all(&exe_a_cores).unwrap();
+        std::fs::write(exe_a_cores.join(bin), b"stub").unwrap();
+        let manifest_a = root.join("case_a").join("manifest");
+        assert_eq!(
+            resolve_cores_dir_from_candidates(Some(&exe_a), None, &manifest_a),
+            exe_a_cores
+        );
+
+        // Scenario B: both exe sibling and resource_dir contain core binary -> exe sibling wins
+        let exe_b = root.join("case_b").join("exe");
+        let exe_b_cores = exe_b.join("resources").join("cores");
+        let res_b = root.join("case_b").join("res");
+        let res_b_cores = res_b.join("resources").join("cores");
+        std::fs::create_dir_all(&exe_b_cores).unwrap();
+        std::fs::create_dir_all(&res_b_cores).unwrap();
+        std::fs::write(exe_b_cores.join(bin), b"portable").unwrap();
+        std::fs::write(res_b_cores.join(bin), b"system").unwrap();
+        let manifest_b = root.join("case_b").join("manifest");
+        assert_eq!(
+            resolve_cores_dir_from_candidates(Some(&exe_b), Some(&res_b), &manifest_b),
+            exe_b_cores
+        );
+
+        // Scenario C: empty exe sibling dir does not shadow resource_dir with real binary
+        let exe_c = root.join("case_c").join("exe");
+        let exe_c_cores = exe_c.join("resources").join("cores");
+        let res_c = root.join("case_c").join("res");
+        let res_c_cores = res_c.join("resources").join("cores");
+        std::fs::create_dir_all(&exe_c_cores).unwrap();
+        std::fs::create_dir_all(&res_c_cores).unwrap();
+        std::fs::write(res_c_cores.join(bin), b"system").unwrap();
+        let manifest_c = root.join("case_c").join("manifest");
+        assert_eq!(
+            resolve_cores_dir_from_candidates(Some(&exe_c), Some(&res_c), &manifest_c),
+            res_c_cores
+        );
+
+        // Scenario D: neither exe_dir nor resource_dir exists -> falls back to manifest_dir
+        let exe_d = root.join("case_d").join("missing_exe");
+        let res_d = root.join("case_d").join("missing_res");
+        let manifest_d = root.join("case_d").join("manifest");
+        assert_eq!(
+            resolve_cores_dir_from_candidates(Some(&exe_d), Some(&res_d), &manifest_d),
+            manifest_d.join("resources").join("cores")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

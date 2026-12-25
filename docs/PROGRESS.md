@@ -322,3 +322,8 @@
 - 活跃连接页新增 `formatConnectionChains` 映射，将节点 UUID 解析为可读节点名、标准化 `DIRECT`/`REJECT`，并支持按节点名搜索。
 - 检查更新提速：新增轻量元数据快速超时客户端（connect 5s / total 10s），`SHA256SUMS.txt` 与 `.minisig` 改为 `tokio::join!` 并行拉取，取消官方通道失败后的重复阻塞等待，且仅在检测到新版本时预取校验和（安装阶段仍严格强制 Minisign Fail-Closed 验签）。
 - 修复 Android `NovaProxyVpnService` 沙箱根目录校验遗漏 `dataDir` 导致的 `Rejected out-of-sandbox hev log file path` 警告，并清理本地 3 条已合并的 `p11/*` 旧分支引用。
+
+### 阶段 P35：香橙派 Linux 便携包自发现、启动状态防闪现与平台化遥测建议（随 `v0.1.30` 发布）- 【已完成】
+- 便携包内核目录解析（`src-tauri/src/lib.rs`）：新增 `resolve_cores_dir_from_candidates` 与 `dir_has_core_binary`，优先查找可执行文件同级 `resources/cores` / `cores`，再回退系统 `resource_dir` 与开发目录，确保 Linux/Windows 便携包解压即识别内置 `sing-box` 且不被空目录遮蔽。
+- 仪表盘启停状态防闪现（`src/lib/listHelpers.ts`、`src/pages/Dashboard.tsx`）：将单一 `busy` 布尔值升级为显式操作意图 `pendingOp`（`starting` / `stopping` / `updating`）并结合内核真实生命周期解析展示态，根治启动尾声短暂闪现「正在停止内核…」与停止尾声闪现启动中的问题。
+- 遥测慢启动建议平台化（`src-tauri/src/monitor/telemetry.rs`）：新增 `slow_startup_suggestion(os)`，仅在 Windows 提示 Windows Defender 排除目录，Linux/macOS/Android 展示对应规则集缓存、存储 I/O 或后台省电策略建议。

@@ -1,4 +1,4 @@
-import type { ProxyNode } from "../types/bindings";
+import type { CoreLifecycleState, ProxyNode } from "../types/bindings";
 
 /**
  * Resolves the node the UI should treat as selected.
@@ -265,4 +265,38 @@ export function formatConnectionChains(
     }
   }
   return mapped.length > 0 ? mapped.join(" → ") : "DIRECT";
+}
+
+export type DashboardPendingOp = "starting" | "stopping" | "updating" | null;
+export type DashboardConnectionPhase =
+  | "connecting"
+  | "stopping"
+  | "connected"
+  | "disconnected";
+
+/**
+ * Resolves the Dashboard connection phase from backend lifecycle state, current
+ * connected flag, and the explicit intent of any in-flight UI operation so a
+ * still-resolving `coreStart()` never flashes "stopping" once `isConnected` flips true.
+ */
+export function resolveDashboardConnectionPhase({
+  lifecycleState,
+  isConnected,
+  pendingOp,
+}: {
+  lifecycleState?: CoreLifecycleState["state"] | null;
+  isConnected: boolean;
+  pendingOp: DashboardPendingOp;
+}): DashboardConnectionPhase {
+  if (lifecycleState === "starting") return "connecting";
+  if (lifecycleState === "stopping") return "stopping";
+  if (lifecycleState === "running") {
+    return pendingOp === "stopping" ? "stopping" : "connected";
+  }
+  if (lifecycleState === "stopped" || lifecycleState === "crashed") {
+    return pendingOp === "starting" ? "connecting" : "disconnected";
+  }
+  if (pendingOp === "starting") return "connecting";
+  if (pendingOp === "stopping") return "stopping";
+  return isConnected ? "connected" : "disconnected";
 }
