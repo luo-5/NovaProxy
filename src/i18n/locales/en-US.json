@@ -729,5 +729,24 @@
     "qsTileDesc": "Pull down Quick Settings, tap Edit, and add the 'NovaProxy' tile to toggle the proxy in one tap with the active node subtitle.",
     "widgetAndNotifTitle": "Home Widget & Live Speed Notification",
     "widgetAndNotifDesc": "Add the NovaProxy 2×1/3×1 home-screen widget for one-tap toggle. The foreground notification shows live upload/download speed, active node, and a Disconnect action (paused when screen is off; Xray shows status only)."
+  },
+  "trafficStats": {
+    "title": "Daily / Monthly Traffic",
+    "monthProxyShort": "Month proxy {{value}}",
+    "summaryLine": "{{month}} · Direct {{direct}} · Total {{total}}",
+    "last7Days": "Last 7 days",
+    "last30Days": "Last 30 days",
+    "monthProxy": "Month Proxy",
+    "monthDirect": "Month Direct",
+    "allTime": "All Time",
+    "legendProxy": "Proxy",
+    "legendDirect": "Direct",
+    "quotaCompare": "Subscription quota: {{name}}",
+    "hoverHint": "Hover or tap a bar for daily breakdown",
+    "xrayUnsupportedHint": "Standalone Xray does not expose Clash API; new traffic is not recorded.",
+    "clearBtn": "Clear Stats",
+    "clearConfirmTitle": "Clear Local Traffic Stats",
+    "clearConfirmDesc": "This deletes all stored daily usage records permanently. Subscription quotas are unaffected.",
+    "clearedToast": "Local traffic statistics cleared"
   }
 }

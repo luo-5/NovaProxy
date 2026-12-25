@@ -148,6 +148,12 @@ export type LatencyTestMode = "tcp" | "url";
 
 export type TrafficSnapshot = { up: number, down: number, };
 
+export type TrafficDelta = { proxy_up: number, proxy_down: number, direct_up: number, direct_down: number, };
+
+export type TrafficDailyRecord = { date: string, proxy_up: number, proxy_down: number, direct_up: number, direct_down: number, };
+
+export type TrafficStatsSummary = { days: Array<TrafficDailyRecord>, month_key: string, month_totals: TrafficDelta, all_time_totals: TrafficDelta, };
+
 export type SubscriptionFormat = "plain_links" | "base64_links" | "clash_yaml" | "sing_box_or_sip008_json" | "wire_guard_conf";
 
 export type SubscriptionParseReport = { format: SubscriptionFormat, nodes: Array<ProxyNode>, groups: Array<NodeGroup>, warnings: Array<string>, };

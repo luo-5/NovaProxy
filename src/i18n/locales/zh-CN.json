@@ -729,5 +729,24 @@
     "qsTileDesc": "下拉系统控制中心 → 编辑瓷贴 → 添加「NovaProxy」，即可一键开关代理并在副标题查看当前节点（支持后台静默切换）。",
     "widgetAndNotifTitle": "桌面小组件与通知栏实时网速",
     "widgetAndNotifDesc": "可在系统桌面长按添加「NovaProxy」2×1/3×1 小组件一键启停；连接后前台通知栏实时显示当前节点、上下行速率与快捷「断开」按钮（息屏自动省电降频，独立 Xray 主核仅显示状态）。"
+  },
+  "trafficStats": {
+    "title": "每日 / 每月流量统计",
+    "monthProxyShort": "本月代理 {{value}}",
+    "summaryLine": "{{month}} · 直连 {{direct}} · 累计 {{total}}",
+    "last7Days": "近 7 天",
+    "last30Days": "近 30 天",
+    "monthProxy": "本月代理",
+    "monthDirect": "本月直连",
+    "allTime": "历史累计",
+    "legendProxy": "代理",
+    "legendDirect": "直连",
+    "quotaCompare": "订阅配额：{{name}}",
+    "hoverHint": "悬停/点击柱条查看当日明细",
+    "xrayUnsupportedHint": "当前独立 Xray 主核不提供 Clash API，暂不计入新流量统计。",
+    "clearBtn": "清空统计",
+    "clearConfirmTitle": "清空本地流量统计",
+    "clearConfirmDesc": "将删除全部每日流量历史记录且不可恢复，不影响订阅配额。",
+    "clearedToast": "已清空本地流量统计"
   }
 }

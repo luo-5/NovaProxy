@@ -5,6 +5,7 @@ use super::StorageResult;
 
 const MIGRATION_001: &str = include_str!("../migrations/001_initial.sql");
 const MIGRATION_002: &str = include_str!("../migrations/002_routing.sql");
+const MIGRATION_003: &str = include_str!("../migrations/003_traffic_stats.sql");
 
 struct Migration {
     version: i32,
@@ -22,6 +23,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 2,
         name: "002_routing",
         sql: MIGRATION_002,
+    },
+    Migration {
+        version: 3,
+        name: "003_traffic_stats",
+        sql: MIGRATION_003,
     },
 ];
 

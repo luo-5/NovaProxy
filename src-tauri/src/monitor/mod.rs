@@ -7,6 +7,7 @@ pub mod latency;
 pub mod logs;
 pub mod telemetry;
 pub mod traffic;
+pub mod traffic_stats;
 
 pub use connections::{close_clash_connection, fetch_clash_connections};
 pub use health::{FailoverEvent, HealthAlertEvent, HealthCheckResult, HealthError, HealthMonitor};
@@ -30,3 +31,4 @@ pub use telemetry::{
     ProtocolLatencyStats, TelemetrySummary, TelemetryTracker,
 };
 pub use traffic::{fetch_clash_traffic, TrafficSnapshot};
+pub use traffic_stats::{ConnectionTrafficDeltaTracker, TrafficStatsRecorder};

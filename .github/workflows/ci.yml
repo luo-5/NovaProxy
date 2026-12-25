@@ -131,6 +131,7 @@ jobs:
         working-directory: src-tauri
         run: |
           rustup target add x86_64-apple-darwin
+          cargo check --bin novaproxy-helper
           cargo check --target x86_64-apple-darwin
 
   rust-windows-arm64-check:

@@ -1873,8 +1873,7 @@ export const Settings: React.FC = () => {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {(!platformInfo || platformInfo.os === "windows") &&
-                  helperInfo?.supported &&
+                {helperInfo?.supported &&
                   helperInfo.bundled_helper_present &&
                   (serviceState !== "running" || helperInfo.needs_sync) && (
                     <button
@@ -1893,8 +1892,7 @@ export const Settings: React.FC = () => {
                       </span>
                     </button>
                   )}
-                {(!platformInfo || platformInfo.os === "windows") &&
-                  helperInfo?.supported &&
+                {helperInfo?.supported &&
                   serviceState !== "not_installed" && (
                     <button
                       type="button"

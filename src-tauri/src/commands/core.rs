@@ -644,6 +644,7 @@ pub async fn core_stop(
     // NP-P1-03: Stop core FIRST, then tear down Android VPN & desktop sysproxy so a failed core
     // stop never leaves traffic blackholed without an active VPN tunnel.
     let status = state.core_manager.stop().await.map_err(|e| e.to_string())?;
+    let _ = state.traffic_stats.flush_and_reset();
     stop_android_vpn_if_active(&app);
     if state.sysproxy_manager.is_active() {
         if let Err(e) = state.sysproxy_manager.restore_original() {
@@ -679,6 +680,7 @@ pub async fn core_restart(
     ensure_required_cores_installed(&state, &req).await?;
     // Only stop the Android VPN once planning and required core availability have succeeded
     // so a planning/download failure never leaves the device bypassing the active VPN.
+    let _ = state.traffic_stats.flush_and_reset();
     stop_android_vpn_if_active(&app);
     let status = match state.core_manager.restart(req).await {
         Ok(s) => s,
@@ -989,6 +991,22 @@ pub async fn get_core_traffic(state: State<'_, AppState>) -> Result<serde_json::
     };
     let snap = fetch_clash_traffic(port, secret.as_deref()).await;
     serde_json::to_value(snap).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_traffic_stats(
+    state: State<'_, AppState>,
+    days: Option<u32>,
+) -> Result<crate::storage::TrafficStatsSummary, String> {
+    let recorder = state.traffic_stats.clone();
+    let window = days.unwrap_or(7);
+    run_blocking(move || recorder.query_summary(window)).await
+}
+
+#[tauri::command]
+pub async fn clear_traffic_stats(state: State<'_, AppState>) -> Result<(), String> {
+    let recorder = state.traffic_stats.clone();
+    run_blocking(move || recorder.clear_all()).await
 }
 
 #[tauri::command]

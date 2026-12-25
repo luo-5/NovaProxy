@@ -6,10 +6,296 @@
 //!   novaproxy-helper.exe install --owner-sid <SID> --work-dir <DIR> --sing-box <PATH> [--mihomo <PATH>] [--wintun <PATH>]
 //!   novaproxy-helper.exe uninstall
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn main() {
-    eprintln!("novaproxy-helper is only supported on Windows.");
+    eprintln!("novaproxy-helper is only supported on Windows and macOS.");
     std::process::exit(1);
+}
+
+#[cfg(target_os = "macos")]
+mod macos_service {
+    use novaproxy_lib::storage::atomic::atomic_write_file;
+    use novaproxy_lib::system::helper_protocol::{
+        compute_file_sha256_sync, helper_core_binary_name_for_platform, helper_install_root,
+        render_macos_launchdaemon_plist, HelperPolicy, HELPER_PROTOCOL_VERSION,
+        MACOS_HELPER_BIN_PATH, MACOS_HELPER_LABEL, MACOS_HELPER_LOG_DIR, MACOS_HELPER_PLIST_PATH,
+        MACOS_HELPER_SOCKET_PATH,
+    };
+    use novaproxy_lib::system::helper_server::{run_helper_pipe_server, HelperServerConfig};
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+    extern "C" fn handle_signal(_sig: libc::c_int) {
+        STOP_REQUESTED.store(true, Ordering::SeqCst);
+    }
+
+    fn is_root() -> bool {
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
+        let perms = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(path, perms)
+            .map_err(|e| format!("Failed to chmod {:o} on {}: {e}", mode, path.display()))
+    }
+
+    fn copy_exec_file(src: &Path, dst: &Path) -> Result<String, String> {
+        let meta = std::fs::symlink_metadata(src)
+            .map_err(|e| format!("Source '{}' unavailable: {e}", src.display()))?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(format!(
+                "Refusing to install symlink or non-regular file: {}",
+                src.display()
+            ));
+        }
+        let hash =
+            compute_file_sha256_sync(src).map_err(|e| format!("Hash '{}': {e}", src.display()))?;
+        let data = std::fs::read(src).map_err(|e| format!("Read '{}': {e}", src.display()))?;
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Create dir '{}': {e}", parent.display()))?;
+        }
+        atomic_write_file(dst, &data).map_err(|e| format!("Write '{}': {e}", dst.display()))?;
+        set_mode(dst, 0o755)?;
+        Ok(hash)
+    }
+
+    fn run_service() -> Result<(), String> {
+        if !is_root() {
+            return Err("novaproxy-helper service must run as root via LaunchDaemon".to_string());
+        }
+        let root = helper_install_root();
+        let policy_path = root.join("policy.json");
+        let policy_raw = std::fs::read_to_string(&policy_path).map_err(|e| {
+            format!(
+                "Failed to read helper policy '{}': {e}",
+                policy_path.display()
+            )
+        })?;
+        let policy: HelperPolicy = serde_json::from_str(&policy_raw)
+            .map_err(|e| format!("Failed to parse helper policy: {e}"))?;
+        let cfg = HelperServerConfig {
+            pipe_name: MACOS_HELPER_SOCKET_PATH.to_string(),
+            cores_dir: root.join("cores"),
+            runtime_dir: root.join("runtime"),
+            policy,
+            apply_admin_acl: true,
+        };
+
+        STOP_REQUESTED.store(false, Ordering::SeqCst);
+        unsafe {
+            libc::signal(
+                libc::SIGTERM,
+                handle_signal as *const () as libc::sighandler_t,
+            );
+            libc::signal(
+                libc::SIGINT,
+                handle_signal as *const () as libc::sighandler_t,
+            );
+        }
+
+        let shutdown = Arc::new(Notify::new());
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| format!("Failed to build helper tokio runtime: {e}"))?;
+
+        let shutdown_watcher = shutdown.clone();
+        std::thread::spawn(move || {
+            while !STOP_REQUESTED.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            shutdown_watcher.notify_waiters();
+        });
+
+        rt.block_on(run_helper_pipe_server(cfg, shutdown))
+            .map_err(|e| format!("Helper Unix socket server exited with error: {e}"))?;
+        Ok(())
+    }
+
+    fn run_install(args: &[String]) -> Result<(), String> {
+        if !is_root() {
+            return Err(
+                "Administrator (root) privileges are required to install com.novaproxy.helper"
+                    .to_string(),
+            );
+        }
+        let mut owner_uid: Option<u32> = None;
+        let mut work_dir: Option<PathBuf> = None;
+        let mut singbox_src: Option<PathBuf> = None;
+        let mut mihomo_src: Option<PathBuf> = None;
+
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--owner-uid" => {
+                    let raw = args
+                        .get(i + 1)
+                        .ok_or_else(|| "Missing value for --owner-uid".to_string())?;
+                    owner_uid = Some(
+                        raw.parse::<u32>()
+                            .map_err(|_| format!("Invalid --owner-uid value: '{raw}'"))?,
+                    );
+                    i += 2;
+                }
+                "--work-dir" => {
+                    let raw = args
+                        .get(i + 1)
+                        .ok_or_else(|| "Missing value for --work-dir".to_string())?;
+                    work_dir = Some(PathBuf::from(raw));
+                    i += 2;
+                }
+                "--sing-box" => {
+                    let raw = args
+                        .get(i + 1)
+                        .ok_or_else(|| "Missing value for --sing-box".to_string())?;
+                    singbox_src = Some(PathBuf::from(raw));
+                    i += 2;
+                }
+                "--mihomo" => {
+                    let raw = args
+                        .get(i + 1)
+                        .ok_or_else(|| "Missing value for --mihomo".to_string())?;
+                    mihomo_src = Some(PathBuf::from(raw));
+                    i += 2;
+                }
+                other => return Err(format!("Unknown install argument: '{other}'")),
+            }
+        }
+
+        let owner_uid = owner_uid.ok_or_else(|| "--owner-uid is required".to_string())?;
+        let work_dir = work_dir.ok_or_else(|| "--work-dir is required".to_string())?;
+        let allowed_work_dir = std::fs::canonicalize(&work_dir)
+            .map_err(|e| format!("Invalid --work-dir '{}': {e}", work_dir.display()))?;
+        if singbox_src.is_none() && mihomo_src.is_none() {
+            return Err("At least one of --sing-box or --mihomo must be provided".to_string());
+        }
+
+        let root = helper_install_root();
+        let cores_dir = root.join("cores");
+        let runtime_dir = root.join("runtime");
+        std::fs::create_dir_all(&cores_dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&runtime_dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(MACOS_HELPER_LOG_DIR).map_err(|e| e.to_string())?;
+        set_mode(&root, 0o755)?;
+        set_mode(&cores_dir, 0o755)?;
+        set_mode(&runtime_dir, 0o700)?;
+
+        let self_exe = std::env::current_exe()
+            .map_err(|e| format!("Failed to locate current helper binary: {e}"))?;
+        let installed_bin = PathBuf::from(MACOS_HELPER_BIN_PATH);
+        let _ = copy_exec_file(&self_exe, &installed_bin)?;
+
+        let mut core_hashes = BTreeMap::new();
+        if let Some(sb) = singbox_src {
+            let bin_name = helper_core_binary_name_for_platform(
+                novaproxy_lib::model::CoreType::SingBox,
+                false,
+            )?;
+            let hash = copy_exec_file(&sb, &cores_dir.join(bin_name))?;
+            core_hashes.insert("sing-box".to_string(), hash);
+        }
+        if let Some(mh) = mihomo_src {
+            let bin_name = helper_core_binary_name_for_platform(
+                novaproxy_lib::model::CoreType::Mihomo,
+                false,
+            )?;
+            let hash = copy_exec_file(&mh, &cores_dir.join(bin_name))?;
+            core_hashes.insert("mihomo".to_string(), hash);
+        }
+
+        let policy = HelperPolicy {
+            protocol_version: HELPER_PROTOCOL_VERSION,
+            helper_version: env!("CARGO_PKG_VERSION").to_string(),
+            owner_sid: String::new(),
+            owner_uid: Some(owner_uid),
+            allowed_work_dir: allowed_work_dir.to_string_lossy().to_string(),
+            core_hashes,
+        };
+        let policy_path = root.join("policy.json");
+        let policy_bytes = serde_json::to_vec_pretty(&policy)
+            .map_err(|e| format!("Serialize policy.json: {e}"))?;
+        atomic_write_file(&policy_path, &policy_bytes)
+            .map_err(|e| format!("Write policy.json: {e}"))?;
+        set_mode(&policy_path, 0o600)?;
+
+        let plist_path = PathBuf::from(MACOS_HELPER_PLIST_PATH);
+        let plist_xml =
+            render_macos_launchdaemon_plist(MACOS_HELPER_BIN_PATH, MACOS_HELPER_LOG_DIR);
+        atomic_write_file(&plist_path, plist_xml.as_bytes())
+            .map_err(|e| format!("Write LaunchDaemon plist: {e}"))?;
+        set_mode(&plist_path, 0o644)?;
+
+        let _ = std::process::Command::new("launchctl")
+            .args(["bootout", &format!("system/{MACOS_HELPER_LABEL}")])
+            .status();
+        let boot = std::process::Command::new("launchctl")
+            .args(["bootstrap", "system", MACOS_HELPER_PLIST_PATH])
+            .status()
+            .map_err(|e| format!("launchctl bootstrap failed: {e}"))?;
+        if !boot.success() {
+            return Err(format!("launchctl bootstrap exited with {boot}"));
+        }
+        let _ = std::process::Command::new("launchctl")
+            .args(["kickstart", "-k", &format!("system/{MACOS_HELPER_LABEL}")])
+            .status();
+        Ok(())
+    }
+
+    fn run_uninstall() -> Result<(), String> {
+        if !is_root() {
+            return Err(
+                "Administrator (root) privileges are required to uninstall com.novaproxy.helper"
+                    .to_string(),
+            );
+        }
+        let _ = std::process::Command::new("launchctl")
+            .args(["bootout", &format!("system/{MACOS_HELPER_LABEL}")])
+            .status();
+        for p in [
+            MACOS_HELPER_PLIST_PATH,
+            MACOS_HELPER_SOCKET_PATH,
+            MACOS_HELPER_BIN_PATH,
+        ] {
+            let _ = std::fs::remove_file(p);
+        }
+        let _ = std::fs::remove_dir_all(helper_install_root());
+        Ok(())
+    }
+
+    pub fn entry() {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let res = match args.first().map(String::as_str) {
+            Some("--version") | Some("-V") => {
+                println!("novaproxy-helper {}", env!("CARGO_PKG_VERSION"));
+                Ok(())
+            }
+            Some("service") => run_service(),
+            Some("install") => run_install(&args[1..]),
+            Some("uninstall") => run_uninstall(),
+            _ => Err(
+                "Usage: novaproxy-helper <--version | service | install ... | uninstall>"
+                    .to_string(),
+            ),
+        };
+        if let Err(err) = res {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    macos_service::entry();
 }
 
 #[cfg(target_os = "windows")]
@@ -512,6 +798,7 @@ mod win_service {
             protocol_version: HELPER_PROTOCOL_VERSION,
             helper_version: env!("CARGO_PKG_VERSION").to_string(),
             owner_sid,
+            owner_uid: None,
             allowed_work_dir: allowed_work_dir.to_string_lossy().to_string(),
             core_hashes,
         };

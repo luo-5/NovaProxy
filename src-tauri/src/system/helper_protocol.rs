@@ -17,6 +17,14 @@ pub const HELPER_PROTOCOL_VERSION: u32 = 1;
 /// Default local Named Pipe endpoint on Windows (`PIPE_REJECT_REMOTE_CLIENTS`).
 pub const HELPER_PIPE_NAME: &str = r"\\.\pipe\novaproxy-helper-v1";
 
+/// macOS LaunchDaemon helper service paths and socket endpoint.
+pub const MACOS_HELPER_LABEL: &str = "com.novaproxy.helper";
+pub const MACOS_HELPER_SOCKET_PATH: &str = "/var/run/novaproxy-helper.sock";
+pub const MACOS_HELPER_PLIST_PATH: &str = "/Library/LaunchDaemons/com.novaproxy.helper.plist";
+pub const MACOS_HELPER_BIN_PATH: &str = "/Library/PrivilegedHelperTools/novaproxy-helper";
+pub const MACOS_HELPER_ROOT_DIR: &str = "/Library/Application Support/NovaProxy/helper";
+pub const MACOS_HELPER_LOG_DIR: &str = "/Library/Logs/NovaProxy";
+
 /// Maximum single NDJSON frame size accepted by the helper (8 MiB).
 pub const MAX_IPC_LINE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -54,12 +62,15 @@ pub fn validate_windows_sid(sid: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Persisted admin-only policy stored in `%ProgramData%\NovaProxy\helper\policy.json`.
+/// Persisted admin-only policy stored in `%ProgramData%\NovaProxy\helper\policy.json` (Windows)
+/// or `/Library/Application Support/NovaProxy/helper/policy.json` (macOS).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelperPolicy {
     pub protocol_version: u32,
     pub helper_version: String,
     pub owner_sid: String,
+    #[serde(default)]
+    pub owner_uid: Option<u32>,
     pub allowed_work_dir: String,
     #[serde(default)]
     pub core_hashes: BTreeMap<String, String>,
@@ -147,17 +158,110 @@ pub struct HelperServiceInfo {
     pub detail: String,
 }
 
-/// Whitelist of TUN-capable proxy cores that `NovaProxyHelper` is permitted to run.
-/// Xray does not own TUN interfaces and always runs unprivileged as an upstream relay child.
-pub fn validate_helper_core(core: CoreType) -> Result<&'static str, String> {
-    match core {
-        CoreType::SingBox => Ok("sing-box.exe"),
-        CoreType::Mihomo => Ok("mihomo.exe"),
-        CoreType::Xray => Err(
+/// Returns the core binary filename expected by `NovaProxyHelper` for the specified platform.
+pub fn helper_core_binary_name_for_platform(
+    core: CoreType,
+    is_windows: bool,
+) -> Result<&'static str, String> {
+    match (core, is_windows) {
+        (CoreType::SingBox, true) => Ok("sing-box.exe"),
+        (CoreType::Mihomo, true) => Ok("mihomo.exe"),
+        (CoreType::SingBox, false) => Ok("sing-box"),
+        (CoreType::Mihomo, false) => Ok("mihomo"),
+        (CoreType::Xray, _) => Err(
             "NovaProxyHelper only hosts TUN-capable cores (sing-box or mihomo); xray runs unprivileged"
                 .to_string(),
         ),
     }
+}
+
+/// Whitelist of TUN-capable proxy cores that `NovaProxyHelper` is permitted to run.
+/// Xray does not own TUN interfaces and always runs unprivileged as an upstream relay child.
+pub fn validate_helper_core(core: CoreType) -> Result<&'static str, String> {
+    helper_core_binary_name_for_platform(core, cfg!(target_os = "windows"))
+}
+
+/// Strictly authorizes a Unix domain socket peer UID against the policy's recorded owner UID.
+/// Allows only `root` (0) or the exact user UID recorded during elevated installation.
+pub fn verify_unix_peer_uid(peer_uid: u32, policy_owner_uid: Option<u32>) -> Result<(), String> {
+    if peer_uid == 0 {
+        return Ok(());
+    }
+    match policy_owner_uid {
+        Some(allowed) if peer_uid == allowed => Ok(()),
+        Some(allowed) => Err(format!(
+            "Unauthorized helper socket peer UID {peer_uid} (expected owner UID {allowed} or root)"
+        )),
+        None => Err(
+            "Helper policy is missing owner_uid; rejecting non-root socket client (fail-closed)"
+                .to_string(),
+        ),
+    }
+}
+
+fn xml_escape(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Renders the macOS LaunchDaemon property list XML for `com.novaproxy.helper`.
+pub fn render_macos_launchdaemon_plist(bin_path: &str, log_dir: &str) -> String {
+    let escaped_bin = xml_escape(bin_path);
+    let escaped_log = xml_escape(&format!(
+        "{}/helper.stderr.log",
+        log_dir.trim_end_matches('/')
+    ));
+    let escaped_out = xml_escape(&format!(
+        "{}/helper.stdout.log",
+        log_dir.trim_end_matches('/')
+    ));
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>{MACOS_HELPER_LABEL}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{escaped_bin}</string>
+        <string>service</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>{escaped_out}</string>
+    <key>StandardErrorPath</key>
+    <string>{escaped_log}</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+fn posix_single_quote(arg: &str) -> String {
+    if arg.is_empty() {
+        return "''".to_string();
+    }
+    let escaped = arg.replace('\'', "'\\''");
+    format!("'{escaped}'")
+}
+
+/// Builds an injection-safe AppleScript command line for macOS `osascript` administrator elevation.
+pub fn build_macos_osascript_admin_shell(exe: &Path, args: &[String]) -> String {
+    let mut parts = Vec::with_capacity(args.len() + 1);
+    parts.push(posix_single_quote(&exe.to_string_lossy()));
+    for arg in args {
+        parts.push(posix_single_quote(arg));
+    }
+    let shell_cmd = parts.join(" ");
+    let as_escaped = shell_cmd.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("do shell script \"{as_escaped}\" with administrator privileges")
 }
 
 /// Validates config payload size and syntax before the helper writes it to its private runtime dir.
@@ -234,9 +338,13 @@ pub fn validate_work_dir_against_policy(
     let canon_allowed = std::fs::canonicalize(allowed)
         .map_err(|e| format!("Failed to canonicalize allowed work_dir: {e}"))?;
 
-    if normalize_windows_path_for_compare(&canon_req)
-        != normalize_windows_path_for_compare(&canon_allowed)
-    {
+    #[cfg(target_os = "windows")]
+    let paths_match = normalize_windows_path_for_compare(&canon_req)
+        == normalize_windows_path_for_compare(&canon_allowed);
+    #[cfg(not(target_os = "windows"))]
+    let paths_match = canon_req == canon_allowed;
+
+    if !paths_match {
         return Err(format!(
             "Requested work_dir '{}' does not match authorized helper policy work_dir",
             requested.display()
@@ -302,13 +410,21 @@ pub fn helper_needs_sync(
     false
 }
 
-/// Returns the fixed admin-protected install root (`%ProgramData%\NovaProxy\helper`) on Windows.
+/// Returns the fixed admin-protected install root (`%ProgramData%\NovaProxy\helper` on Windows,
+/// `/Library/Application Support/NovaProxy/helper` on macOS).
 pub fn helper_install_root() -> PathBuf {
-    let base = std::env::var_os("ProgramData")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
-    base.join("NovaProxy").join("helper")
+    #[cfg(target_os = "macos")]
+    {
+        PathBuf::from(MACOS_HELPER_ROOT_DIR)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let base = std::env::var_os("ProgramData")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+        base.join("NovaProxy").join("helper")
+    }
 }
 
 #[cfg(test)]
@@ -425,5 +541,56 @@ mod tests {
         let mut with_mihomo = local.clone();
         with_mihomo.insert(CoreType::Mihomo, "999aaa".to_string());
         assert!(helper_needs_sync("0.1.31", work, &with_mihomo, &matching));
+    }
+
+    #[test]
+    fn test_macos_helper_protocol_security_helpers() {
+        assert_eq!(
+            helper_core_binary_name_for_platform(CoreType::SingBox, false).unwrap(),
+            "sing-box"
+        );
+        assert_eq!(
+            helper_core_binary_name_for_platform(CoreType::Mihomo, false).unwrap(),
+            "mihomo"
+        );
+        assert!(helper_core_binary_name_for_platform(CoreType::Xray, false).is_err());
+
+        assert!(verify_unix_peer_uid(0, Some(501)).is_ok());
+        assert!(verify_unix_peer_uid(501, Some(501)).is_ok());
+        assert!(verify_unix_peer_uid(502, Some(501)).is_err());
+        assert!(verify_unix_peer_uid(501, None).is_err());
+
+        let plist = render_macos_launchdaemon_plist(
+            "/Library/PrivilegedHelperTools/novaproxy-helper",
+            "/Library/Logs/NovaProxy",
+        );
+        assert!(plist.contains("<string>com.novaproxy.helper</string>"));
+        assert!(plist.contains("<string>/Library/PrivilegedHelperTools/novaproxy-helper</string>"));
+        assert!(plist.contains("<string>service</string>"));
+        assert!(plist.contains("<true/>"));
+
+        let escaped = build_macos_osascript_admin_shell(
+            Path::new("/Applications/Nova Proxy.app/Contents/MacOS/novaproxy-helper"),
+            &[
+                "install".to_string(),
+                "--work-dir".to_string(),
+                "/Users/alice's dir/NovaProxy".to_string(),
+            ],
+        );
+        assert!(escaped.starts_with("do shell script \""));
+        assert!(escaped.ends_with("with administrator privileges"));
+        assert!(escaped.contains("alice'\\\\''s dir"));
+        assert!(escaped.contains("Nova Proxy.app"));
+
+        // Verify legacy Windows policy.json without `owner_uid` still deserializes cleanly.
+        let legacy_json = r#"{
+            "protocol_version": 1,
+            "helper_version": "0.1.30",
+            "owner_sid": "S-1-5-21-1-2-3-1001",
+            "allowed_work_dir": "C:\\Users\\Alice\\AppData\\Local\\NovaProxy\\runtime",
+            "core_hashes": {}
+        }"#;
+        let parsed: HelperPolicy = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.owner_uid, None);
     }
 }

@@ -29,6 +29,8 @@ use crate::parser::{
     LocalConfigImportResult, SubscriptionFormat, SubscriptionParseReport, SubscriptionUserInfo,
 };
 #[cfg(test)]
+use crate::storage::{TrafficDailyRecord, TrafficDelta, TrafficStatsSummary};
+#[cfg(test)]
 use crate::system::{
     HelperServiceInfo, PendingDeepLink, PlatformInfo, ServiceState, SysProxySnapshot, TunSettings,
     UrlSchemeStatus, WintunStatus,
@@ -111,6 +113,9 @@ pub fn generate_typescript_bindings() -> String {
         ComponentsHealth::decl(),
         LatencyTestMode::decl(),
         TrafficSnapshot::decl(),
+        TrafficDelta::decl(),
+        TrafficDailyRecord::decl(),
+        TrafficStatsSummary::decl(),
         SubscriptionFormat::decl(),
         SubscriptionParseReport::decl(),
         SubscriptionUserInfo::decl(),

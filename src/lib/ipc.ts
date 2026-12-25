@@ -34,6 +34,7 @@ import type {
   SubscriptionParseReport,
   SysProxySnapshot,
   TelemetrySummary,
+  TrafficStatsSummary,
   UrlSchemeStatus,
   WintunStatus,
 } from "../types/bindings";
@@ -112,7 +113,10 @@ export type {
   TelemetrySummary,
   TlsConfig,
   TorConfig,
+  TrafficDailyRecord,
+  TrafficDelta,
   TrafficSnapshot,
+  TrafficStatsSummary,
   TransportConfig,
   TransportKind,
   TrustTunnelConfig,
@@ -853,6 +857,14 @@ export async function openLogDirectory(): Promise<string> {
 
 export async function getEffectiveRuntimeConfig(): Promise<string> {
   return await trackedInvoke<string>("get_effective_runtime_config");
+}
+
+export async function getTrafficStats(days?: number): Promise<TrafficStatsSummary> {
+  return await trackedInvoke<TrafficStatsSummary>("get_traffic_stats", { days });
+}
+
+export async function clearTrafficStats(): Promise<void> {
+  return await trackedInvoke<void>("clear_traffic_stats");
 }
 
 export function onDeepLinkImport(

@@ -398,7 +398,7 @@ impl CoreEventSink for NoopEventSink {
 
 enum PrimaryChild {
     Local(Box<tokio::process::Child>),
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     Helper(crate::system::helper_client::HelperProcessHandle),
 }
 
@@ -406,7 +406,7 @@ impl PrimaryChild {
     fn id(&self) -> Option<u32> {
         match self {
             PrimaryChild::Local(c) => c.id(),
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             PrimaryChild::Helper(h) => Some(h.pid()),
         }
     }
@@ -414,7 +414,7 @@ impl PrimaryChild {
     fn try_wait(&mut self) -> std::io::Result<Option<Option<i32>>> {
         match self {
             PrimaryChild::Local(c) => c.try_wait().map(|opt| opt.map(|s| s.code())),
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             PrimaryChild::Helper(h) => Ok(h.try_wait()),
         }
     }
@@ -424,7 +424,7 @@ impl PrimaryChild {
             PrimaryChild::Local(c) => {
                 let _ = c.start_kill();
             }
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             PrimaryChild::Helper(h) => h.start_kill(),
         }
     }
@@ -435,7 +435,7 @@ impl PrimaryChild {
                 let _ = c.kill().await;
                 let _ = tokio::time::timeout(Duration::from_secs(1), c.wait()).await;
             }
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             PrimaryChild::Helper(h) => {
                 h.kill_and_wait(Duration::from_secs(3)).await;
             }
@@ -445,7 +445,7 @@ impl PrimaryChild {
     async fn gracefully_stop(&mut self) {
         match self {
             PrimaryChild::Local(c) => gracefully_stop_child(c).await,
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             PrimaryChild::Helper(h) => h.kill_and_wait(Duration::from_secs(3)).await,
         }
     }
@@ -453,7 +453,7 @@ impl PrimaryChild {
     async fn drain_startup_logs(&self) {
         match self {
             PrimaryChild::Local(_) => {}
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             PrimaryChild::Helper(h) => {
                 h.drain_logs_timeout(Duration::from_millis(250)).await;
             }
@@ -1769,7 +1769,7 @@ impl CoreManager {
             );
         }
 
-        let use_windows_helper = cfg!(target_os = "windows")
+        let use_tun_helper = cfg!(any(target_os = "windows", target_os = "macos"))
             && req.tun_mode == Some(true)
             && !crate::system::is_elevated()
             && matches!(core, CoreType::SingBox | CoreType::Mihomo);
@@ -1777,8 +1777,8 @@ impl CoreManager {
         let primary_log_seq = self.logs.latest_seq();
         let mut primary_pipe_handles: Option<Vec<tokio::task::JoinHandle<()>>> = None;
 
-        let mut child: PrimaryChild = if use_windows_helper {
-            #[cfg(target_os = "windows")]
+        let mut child: PrimaryChild = if use_tun_helper {
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             {
                 let mgr_for_log = self.clone();
                 let handle = match crate::system::helper_client::HelperProcessHandle::spawn(
@@ -1831,7 +1831,7 @@ impl CoreManager {
                 );
                 PrimaryChild::Helper(handle)
             }
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
             {
                 unreachable!()
             }

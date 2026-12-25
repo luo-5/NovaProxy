@@ -147,6 +147,11 @@ jobs:
         run: |
           chmod +x scripts/fetch-cores.sh
           ./scripts/fetch-cores.sh --platform macos --arch ${{ matrix.core_arch }}
+      - name: Build macOS TUN LaunchDaemon Helper
+        run: |
+          cargo build --manifest-path src-tauri/Cargo.toml --release --target ${{ matrix.rust_target }} --bin novaproxy-helper
+          cp "src-tauri/target/${{ matrix.rust_target }}/release/novaproxy-helper" "src-tauri/resources/cores/novaproxy-helper"
+          chmod 755 "src-tauri/resources/cores/novaproxy-helper"
       - name: Build Release App & DMG
         run: pnpm tauri build --target ${{ matrix.rust_target }} --bundles dmg,app
       - name: Developer ID Sign & Notarize macOS App & DMG (Conditional)
@@ -196,6 +201,10 @@ jobs:
           security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
 
+          codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "src-tauri/resources/cores/novaproxy-helper"
+          if [ -f "$APP_PATH/Contents/Resources/resources/cores/novaproxy-helper" ]; then
+            codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$APP_PATH/Contents/Resources/resources/cores/novaproxy-helper"
+          fi
           codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$APP_PATH"
           codesign --verify --deep --strict --verbose=2 "$APP_PATH"
           ditto -c -k --keepParent "$APP_PATH" "$NOTARY_ZIP"

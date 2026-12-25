@@ -537,5 +537,5 @@ pub(super) fn is_newer_version_tag(current: &str, latest: &str) -> bool {
     if let (Some(c), Some(l)) = (parse_tuple(&curr_norm), parse_tuple(&latest_norm)) {
         return l > c;
     }
-    curr_norm != latest_norm
+    false
 }

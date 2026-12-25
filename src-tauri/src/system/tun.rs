@@ -370,12 +370,53 @@ pub fn check_wintun_status_with_context(
 
     #[cfg(target_os = "macos")]
     {
-        let _ = (bundled_cores_dir, override_cores_dir, work_dir);
-        let can_privilege = elevated || service_state == ServiceState::Running;
-        let message = if can_privilege {
-            "macOS utun prerequisites satisfied".to_string()
+        let _ = (bundled_cores_dir, override_cores_dir);
+        let helper_ready_detail = if !elevated && service_state == ServiceState::Running {
+            match crate::system::helper_client::ping_helper_blocking(
+                std::time::Duration::from_millis(350),
+            ) {
+                Ok(pong) => {
+                    let has_tun_core = pong.installed_cores.iter().any(|c| {
+                        matches!(
+                            c.core,
+                            crate::model::CoreType::SingBox | crate::model::CoreType::Mihomo
+                        )
+                    });
+                    let dir_matches = work_dir.is_none_or(|expected| {
+                        let expected_canon = std::fs::canonicalize(expected)
+                            .unwrap_or_else(|_| expected.to_path_buf());
+                        let allowed_canon = std::fs::canonicalize(&pong.allowed_work_dir)
+                            .unwrap_or_else(|_| std::path::PathBuf::from(&pong.allowed_work_dir));
+                        expected_canon == allowed_canon
+                    });
+                    if has_tun_core && dir_matches {
+                        Ok(pong.helper_version)
+                    } else if !has_tun_core {
+                        Err("com.novaproxy.helper is running but missing sing-box/mihomo; click Sync/Upgrade.".to_string())
+                    } else {
+                        Err("com.novaproxy.helper authorized runtime directory does not match this app instance; click Sync/Upgrade.".to_string())
+                    }
+                }
+                Err(err) => Err(format!(
+                    "com.novaproxy.helper is running but socket is unreachable: {err}"
+                )),
+            }
         } else {
-            "Administrator privileges required to open utun interfaces on macOS".to_string()
+            Err(String::new())
+        };
+        let can_privilege = elevated || helper_ready_detail.is_ok();
+        let message = if let Ok(ref ver) = helper_ready_detail {
+            format!("macOS utun ready via com.novaproxy.helper v{ver} (no password needed)")
+        } else if can_privilege {
+            "macOS utun prerequisites satisfied".to_string()
+        } else if let Err(ref msg) = helper_ready_detail {
+            if !msg.is_empty() {
+                msg.clone()
+            } else {
+                "Install com.novaproxy.helper LaunchDaemon once (recommended) or relaunch as Administrator for utun on macOS".to_string()
+            }
+        } else {
+            "Install com.novaproxy.helper LaunchDaemon once (recommended) or relaunch as Administrator for utun on macOS".to_string()
         };
         WintunStatus {
             elevated,

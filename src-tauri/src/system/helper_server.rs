@@ -663,3 +663,481 @@ mod imp {
 
 #[cfg(target_os = "windows")]
 pub use imp::{run_helper_pipe_server, HelperServerConfig};
+
+#[cfg(target_os = "macos")]
+mod imp_macos {
+    use crate::core::process::build_core_run_command_with_role;
+    use crate::model::CoreType;
+    use crate::storage::atomic::atomic_write_private_file;
+    use crate::system::helper_protocol::{
+        compute_file_sha256_sync, validate_helper_config, validate_helper_core,
+        validate_work_dir_against_policy, verify_unix_peer_uid, HelperCoreDigest, HelperEvent,
+        HelperLogStream, HelperPolicy, HelperPongData, HelperRequest, HELPER_PROTOCOL_VERSION,
+        MAX_IPC_LINE_BYTES,
+    };
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{UnixListener, UnixStream};
+    use tokio::sync::{mpsc, Mutex as AsyncMutex, Notify};
+
+    #[derive(Debug, Clone)]
+    pub struct HelperServerConfig {
+        pub pipe_name: String,
+        pub cores_dir: PathBuf,
+        pub runtime_dir: PathBuf,
+        pub policy: HelperPolicy,
+        pub apply_admin_acl: bool,
+    }
+
+    struct ActiveSession {
+        id: u64,
+        core: CoreType,
+        pid: u32,
+        preempt: Arc<Notify>,
+    }
+
+    struct ServerState {
+        cfg: HelperServerConfig,
+        installed_cores: Vec<HelperCoreDigest>,
+        active: AsyncMutex<Option<ActiveSession>>,
+        next_session_id: std::sync::atomic::AtomicU64,
+        shutdown: Arc<Notify>,
+    }
+
+    fn scan_installed_cores(cores_dir: &Path) -> Vec<HelperCoreDigest> {
+        let mut out = Vec::new();
+        for core in [CoreType::SingBox, CoreType::Mihomo] {
+            let Ok(name) = validate_helper_core(core) else {
+                continue;
+            };
+            let path = cores_dir.join(name);
+            if path.is_file() {
+                if let Ok(sha256) = compute_file_sha256_sync(&path) {
+                    out.push(HelperCoreDigest { core, sha256 });
+                }
+            }
+        }
+        out
+    }
+
+    fn scrub_runtime_dir(runtime_dir: &Path) {
+        let Ok(entries) = std::fs::read_dir(runtime_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                if let Ok(meta) = std::fs::symlink_metadata(&p) {
+                    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&p) {
+                        let zeros = vec![0u8; (meta.len() as usize).min(64 * 1024)];
+                        let _ = f.write_all(&zeros);
+                    }
+                }
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+
+    async fn read_bounded_line<R: AsyncRead + Unpin>(
+        reader: &mut BufReader<R>,
+        max_bytes: usize,
+    ) -> std::io::Result<Option<String>> {
+        let mut buf = Vec::new();
+        let mut limited = reader.take((max_bytes + 1) as u64);
+        let n = limited.read_until(b'\n', &mut buf).await?;
+        if n == 0 {
+            return Ok(None);
+        }
+        if buf.len() > max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("IPC message exceeds maximum size of {max_bytes} bytes"),
+            ));
+        }
+        let text = String::from_utf8(buf)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        Ok(Some(text))
+    }
+
+    async fn write_event(
+        writer: &mut tokio::net::unix::OwnedWriteHalf,
+        event: &HelperEvent,
+    ) -> std::io::Result<()> {
+        let mut line = serde_json::to_vec(event)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        line.push(b'\n');
+        writer.write_all(&line).await?;
+        writer.flush().await
+    }
+
+    async fn preempt_active_session(state: &Arc<ServerState>) {
+        let preempt = {
+            let guard = state.active.lock().await;
+            guard.as_ref().map(|s| (s.id, s.preempt.clone()))
+        };
+        if let Some((old_id, notify)) = preempt {
+            notify.notify_waiters();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while tokio::time::Instant::now() < deadline {
+                let still_same = state
+                    .active
+                    .lock()
+                    .await
+                    .as_ref()
+                    .is_some_and(|s| s.id == old_id);
+                if !still_same {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }
+    }
+
+    fn kill_process_group(pid: u32, force: bool) {
+        let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
+        unsafe {
+            let _ = libc::kill(-(pid as i32), sig);
+            let _ = libc::kill(pid as i32, sig);
+        }
+    }
+
+    async fn build_pong(state: &Arc<ServerState>) -> HelperPongData {
+        let (running_core, running_pid) = {
+            let guard = state.active.lock().await;
+            match guard.as_ref() {
+                Some(s) => (Some(s.core), Some(s.pid)),
+                None => (None, None),
+            }
+        };
+        HelperPongData {
+            protocol_version: HELPER_PROTOCOL_VERSION,
+            helper_version: state.cfg.policy.helper_version.clone(),
+            installed_cores: state.installed_cores.clone(),
+            allowed_work_dir: state.cfg.policy.allowed_work_dir.clone(),
+            running_core,
+            running_pid,
+        }
+    }
+
+    async fn handle_client(stream: UnixStream, state: Arc<ServerState>) {
+        let cred = match stream.peer_cred() {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        if let Err(err) = verify_unix_peer_uid(cred.uid(), state.cfg.policy.owner_uid) {
+            eprintln!("novaproxy-helper rejected Unix socket client: {err}");
+            return;
+        }
+
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = BufReader::with_capacity(64 * 1024, read_half);
+
+        let first_line = match read_bounded_line(&mut reader, MAX_IPC_LINE_BYTES).await {
+            Ok(Some(l)) => l,
+            _ => return,
+        };
+        let req = match serde_json::from_str::<HelperRequest>(first_line.trim()) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = write_event(
+                    &mut write_half,
+                    &HelperEvent::Error {
+                        message: format!("Invalid helper IPC request: {e}"),
+                    },
+                )
+                .await;
+                return;
+            }
+        };
+
+        match req {
+            HelperRequest::Ping | HelperRequest::Status => {
+                let pong = build_pong(&state).await;
+                let _ = write_event(&mut write_half, &HelperEvent::Pong(pong)).await;
+            }
+            HelperRequest::Stop => {
+                preempt_active_session(&state).await;
+                scrub_runtime_dir(&state.cfg.runtime_dir);
+                let _ = write_event(&mut write_half, &HelperEvent::Stopped).await;
+            }
+            HelperRequest::Start {
+                core,
+                config_content,
+                work_dir,
+            } => {
+                let bin_name = match validate_helper_core(core) {
+                    Ok(n) => n,
+                    Err(msg) => {
+                        let _ = write_event(&mut write_half, &HelperEvent::Error { message: msg })
+                            .await;
+                        return;
+                    }
+                };
+                if let Err(msg) = validate_helper_config(core, &config_content) {
+                    let _ =
+                        write_event(&mut write_half, &HelperEvent::Error { message: msg }).await;
+                    return;
+                }
+                let validated_work_dir = match validate_work_dir_against_policy(
+                    Path::new(&work_dir),
+                    Path::new(&state.cfg.policy.allowed_work_dir),
+                ) {
+                    Ok(p) => p,
+                    Err(msg) => {
+                        let _ = write_event(&mut write_half, &HelperEvent::Error { message: msg })
+                            .await;
+                        return;
+                    }
+                };
+                let core_bin = state.cfg.cores_dir.join(bin_name);
+                if !core_bin.is_file() {
+                    let _ = write_event(
+                        &mut write_half,
+                        &HelperEvent::Error {
+                            message: format!(
+                                "Core binary '{bin_name}' is not installed in helper store"
+                            ),
+                        },
+                    )
+                    .await;
+                    return;
+                }
+
+                preempt_active_session(&state).await;
+
+                let _ = std::fs::create_dir_all(&state.cfg.runtime_dir);
+                let cfg_filename = match core {
+                    CoreType::SingBox => "runtime_sing-box.json",
+                    CoreType::Mihomo => "runtime_mihomo.yaml",
+                    CoreType::Xray => unreachable!(),
+                };
+                let cfg_path = state.cfg.runtime_dir.join(cfg_filename);
+                if let Err(e) = atomic_write_private_file(&cfg_path, config_content.as_bytes()) {
+                    let _ = write_event(
+                        &mut write_half,
+                        &HelperEvent::Error {
+                            message: format!("Failed to write helper runtime config: {e}"),
+                        },
+                    )
+                    .await;
+                    return;
+                }
+
+                let mut cmd = build_core_run_command_with_role(
+                    core,
+                    &core_bin,
+                    &cfg_path,
+                    &validated_work_dir,
+                    false,
+                );
+                cmd.stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .env("NOVAPROXY_CORES_DIR", &state.cfg.cores_dir);
+                unsafe {
+                    cmd.pre_exec(|| {
+                        let _ = libc::setpgid(0, 0);
+                        Ok(())
+                    });
+                }
+
+                let mut child = match cmd.spawn() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&cfg_path);
+                        let _ = write_event(
+                            &mut write_half,
+                            &HelperEvent::Error {
+                                message: format!("Failed to spawn {bin_name}: {e}"),
+                            },
+                        )
+                        .await;
+                        return;
+                    }
+                };
+                let pid = child.id().unwrap_or(0);
+                let session_id = state
+                    .next_session_id
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let preempt = Arc::new(Notify::new());
+                {
+                    let mut guard = state.active.lock().await;
+                    *guard = Some(ActiveSession {
+                        id: session_id,
+                        core,
+                        pid,
+                        preempt: preempt.clone(),
+                    });
+                }
+
+                if write_event(&mut write_half, &HelperEvent::Started { pid })
+                    .await
+                    .is_err()
+                {
+                    kill_process_group(pid, true);
+                    let _ = child.wait().await;
+                    let _ = std::fs::remove_file(&cfg_path);
+                    let mut guard = state.active.lock().await;
+                    if guard.as_ref().is_some_and(|s| s.id == session_id) {
+                        *guard = None;
+                    }
+                    return;
+                }
+
+                let (log_tx, mut log_rx) = mpsc::channel::<(HelperLogStream, String)>(256);
+                if let Some(stdout) = child.stdout.take() {
+                    let tx = log_tx.clone();
+                    tokio::spawn(async move {
+                        let mut lines = BufReader::new(stdout).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            if tx.send((HelperLogStream::Stdout, line)).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+                if let Some(stderr) = child.stderr.take() {
+                    let tx = log_tx.clone();
+                    tokio::spawn(async move {
+                        let mut lines = BufReader::new(stderr).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            if tx.send((HelperLogStream::Stderr, line)).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+                drop(log_tx);
+
+                let mut logs_open = true;
+                let mut exit_code: Option<i32> = None;
+
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = preempt.notified() => {
+                            kill_process_group(pid, false);
+                            let waited = tokio::time::timeout(Duration::from_millis(1200), child.wait()).await;
+                            if waited.is_err() {
+                                kill_process_group(pid, true);
+                                let _ = child.wait().await;
+                            }
+                            let _ = write_event(&mut write_half, &HelperEvent::Stopped).await;
+                            break;
+                        }
+                        _ = state.shutdown.notified() => {
+                            kill_process_group(pid, true);
+                            let _ = child.wait().await;
+                            break;
+                        }
+                        status = child.wait() => {
+                            exit_code = status.ok().and_then(|s| s.code());
+                            let drain_deadline = tokio::time::Instant::now() + Duration::from_millis(200);
+                            while logs_open && tokio::time::Instant::now() < drain_deadline {
+                                match tokio::time::timeout(Duration::from_millis(50), log_rx.recv()).await {
+                                    Ok(Some((stream, line))) => {
+                                        let _ = write_event(&mut write_half, &HelperEvent::Log { stream, line }).await;
+                                    }
+                                    _ => {
+                                        logs_open = false;
+                                    }
+                                }
+                            }
+                            let _ = write_event(&mut write_half, &HelperEvent::Exited { exit_code }).await;
+                            break;
+                        }
+                        maybe_log = log_rx.recv(), if logs_open => {
+                            match maybe_log {
+                                Some((stream, line)) => {
+                                    if write_event(&mut write_half, &HelperEvent::Log { stream, line }).await.is_err() {
+                                        kill_process_group(pid, true);
+                                        let _ = child.wait().await;
+                                        break;
+                                    }
+                                }
+                                None => logs_open = false,
+                            }
+                        }
+                        next_cmd = read_bounded_line(&mut reader, 64 * 1024) => {
+                            match next_cmd {
+                                Ok(Some(line)) => {
+                                    if let Ok(HelperRequest::Stop) = serde_json::from_str::<HelperRequest>(line.trim()) {
+                                        kill_process_group(pid, false);
+                                        let waited = tokio::time::timeout(Duration::from_millis(1200), child.wait()).await;
+                                        if waited.is_err() {
+                                            kill_process_group(pid, true);
+                                            let _ = child.wait().await;
+                                        }
+                                        let _ = write_event(&mut write_half, &HelperEvent::Stopped).await;
+                                        break;
+                                    }
+                                }
+                                _ => {
+                                    kill_process_group(pid, true);
+                                    let _ = child.wait().await;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let _ = exit_code;
+                let _ = std::fs::remove_file(&cfg_path);
+                let mut guard = state.active.lock().await;
+                if guard.as_ref().is_some_and(|s| s.id == session_id) {
+                    *guard = None;
+                }
+            }
+        }
+    }
+
+    pub async fn run_helper_pipe_server(
+        cfg: HelperServerConfig,
+        shutdown: Arc<Notify>,
+    ) -> std::io::Result<()> {
+        let _ = std::fs::create_dir_all(&cfg.runtime_dir);
+        scrub_runtime_dir(&cfg.runtime_dir);
+        let sock_path = PathBuf::from(&cfg.pipe_name);
+        if sock_path.exists() {
+            let _ = std::fs::remove_file(&sock_path);
+        }
+        let listener = UnixListener::bind(&sock_path)?;
+        let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o666));
+
+        let installed_cores = scan_installed_cores(&cfg.cores_dir);
+        let state = Arc::new(ServerState {
+            cfg,
+            installed_cores,
+            active: AsyncMutex::new(None),
+            next_session_id: std::sync::atomic::AtomicU64::new(1),
+            shutdown: shutdown.clone(),
+        });
+
+        loop {
+            tokio::select! {
+                biased;
+                _ = shutdown.notified() => {
+                    preempt_active_session(&state).await;
+                    scrub_runtime_dir(&state.cfg.runtime_dir);
+                    let _ = std::fs::remove_file(&sock_path);
+                    break;
+                }
+                res = listener.accept() => {
+                    let (stream, _) = res?;
+                    let st = state.clone();
+                    tokio::spawn(async move {
+                        handle_client(stream, st).await;
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub use imp_macos::{run_helper_pipe_server, HelperServerConfig};

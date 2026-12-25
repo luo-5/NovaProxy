@@ -1154,8 +1154,91 @@ async fn test_checksum_mirror_fallback_requires_valid_minisig_and_rejects_tamper
 fn test_version_tag_comparison_and_metadata_client_construction() {
     assert!(!is_newer_version_tag("0.1.29", "v0.1.29"));
     assert!(!is_newer_version_tag("0.1.29", "0.1.28"));
+    assert!(!is_newer_version_tag("0.2.0", "v0.1.99"));
+    assert!(!is_newer_version_tag("0.1.31", "not-a-semver"));
     assert!(is_newer_version_tag("0.1.28", "v0.1.29"));
     assert!(is_newer_version_tag("0.1.29", "v0.2.0"));
+    assert!(is_newer_version_tag("0.1.31-beta.1", "v0.1.31"));
     assert!(build_metadata_http_client(None).is_ok());
     assert!(build_metadata_http_client(Some("http://127.0.0.1:7890")).is_ok());
+}
+
+#[test]
+fn test_cross_platform_asset_matching_and_minisig_fail_closed() {
+    let mk = |name: &str| GithubAsset {
+        name: name.to_string(),
+        browser_download_url: format!("https://example.invalid/{name}"),
+        size: Some(1024),
+        digest: None,
+    };
+    let assets = vec![
+        mk("NovaProxy_0.1.31_x64-setup.exe"),
+        mk("NovaProxy_0.1.31_arm64-setup.exe"),
+        mk("NovaProxy_0.1.31_aarch64.dmg"),
+        mk("NovaProxy_0.1.31_x64.dmg"),
+        mk("NovaProxy-0.1.31-android-arm64-v8a.apk"),
+        mk("NovaProxy-0.1.31-android-armeabi-v7a.apk"),
+        mk("NovaProxy-0.1.31-android-x86_64.apk"),
+        mk("NovaProxy-0.1.31-android-universal.apk"),
+        mk("SHA256SUMS.txt"),
+        mk("SHA256SUMS.txt.minisig"),
+    ];
+
+    assert_eq!(
+        select_app_release_asset_for("windows", "x86_64", None, &assets)
+            .unwrap()
+            .name,
+        "NovaProxy_0.1.31_x64-setup.exe"
+    );
+    assert_eq!(
+        select_app_release_asset_for("windows", "aarch64", None, &assets)
+            .unwrap()
+            .name,
+        "NovaProxy_0.1.31_arm64-setup.exe"
+    );
+    assert_eq!(
+        select_app_release_asset_for("macos", "aarch64", None, &assets)
+            .unwrap()
+            .name,
+        "NovaProxy_0.1.31_aarch64.dmg"
+    );
+    assert_eq!(
+        select_app_release_asset_for("macos", "x86_64", None, &assets)
+            .unwrap()
+            .name,
+        "NovaProxy_0.1.31_x64.dmg"
+    );
+    assert_eq!(
+        select_app_release_asset_for("android", "aarch64", None, &assets)
+            .unwrap()
+            .name,
+        "NovaProxy-0.1.31-android-arm64-v8a.apk"
+    );
+    assert_eq!(
+        select_checksum_asset(&assets, "NovaProxy_0.1.31_x64-setup.exe")
+            .unwrap()
+            .name,
+        "SHA256SUMS.txt"
+    );
+    assert_eq!(
+        select_checksum_signature_asset(&assets).unwrap().name,
+        "SHA256SUMS.txt.minisig"
+    );
+
+    // Tampered manifest or missing signature must always fail closed
+    let tampered = format!("{}  NovaProxy_0.1.31_x64-setup.exe\n", "f".repeat(64));
+    assert!(verify_signed_checksums_for_asset(
+        tampered.as_bytes(),
+        "untrusted comment: fake\nAAAA\ntrusted comment: fake\nBBBB\n",
+        "NovaProxy_0.1.31_x64-setup.exe",
+        UPDATER_MINISIGN_PUBLIC_KEY
+    )
+    .is_err());
+    assert!(verify_signed_checksums_for_asset(
+        tampered.as_bytes(),
+        "",
+        "NovaProxy_0.1.31_x64-setup.exe",
+        UPDATER_MINISIGN_PUBLIC_KEY
+    )
+    .is_err());
 }

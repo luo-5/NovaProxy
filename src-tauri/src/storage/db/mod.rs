@@ -7,6 +7,9 @@ mod settings;
 mod subscriptions;
 #[cfg(test)]
 mod tests;
+mod traffic;
+
+pub use traffic::{TrafficDailyRecord, TrafficDelta, TrafficStatsSummary};
 
 use crate::storage::secrets::{init_or_load_master_key, is_encrypted, SecretBox};
 use parking_lot::Mutex;

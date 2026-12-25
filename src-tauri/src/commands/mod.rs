@@ -23,6 +23,7 @@ pub use self::system::*;
 pub use self::update::*;
 
 use crate::core::{default_minimal_singbox_config, CoreManager};
+use crate::monitor::TrafficStatsRecorder;
 use crate::storage::Database;
 use crate::system::{detect_platform_info, PlatformInfo, SystemProxyManager};
 use std::path::PathBuf;
@@ -34,6 +35,7 @@ pub struct AppState {
     pub db: Database,
     pub core_manager: CoreManager,
     pub sysproxy_manager: SystemProxyManager,
+    pub traffic_stats: TrafficStatsRecorder,
     pub app_data_dir: PathBuf,
     pub app_update_cancel: Arc<AtomicBool>,
     pub app_update_in_progress: Arc<AtomicBool>,

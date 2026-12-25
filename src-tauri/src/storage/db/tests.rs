@@ -51,7 +51,7 @@ fn sample_node(id: &str, sub_id: Option<&str>) -> ProxyNode {
 #[test]
 fn test_migrations_and_settings_crud() {
     let db = Database::open_in_memory().expect("open in-memory db");
-    assert_eq!(db.applied_migrations().unwrap(), vec![1, 2]);
+    assert_eq!(db.applied_migrations().unwrap(), vec![1, 2, 3]);
 
     let default_settings = db.get_app_settings().unwrap();
     assert_eq!(default_settings.mixed_port, 7890);

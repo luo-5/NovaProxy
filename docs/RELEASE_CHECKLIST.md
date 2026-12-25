@@ -32,7 +32,8 @@ Use this checklist before tagging and publishing a formal release (e.g., `v0.1.2
   - Windows Authenticode (RFC 3161 HTTPS timestamp `https://timestamp.digicert.com`): `WINDOWS_SIGN_CERT_BASE64`, `WINDOWS_SIGN_CERT_PASSWORD`
   - macOS Developer ID & notarization: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`
   - GitHub Actions repository variable: `REQUIRE_DESKTOP_SIGNING=true`
-- [ ] **[Manual / Owner]** After configuring signing secrets, verify a tagged release run produces signed Windows binaries (`signtool verify /pa`) and notarized macOS `.app`/`.dmg` (`spctl -a -t exec -vv`, `spctl -a -t open --context context:primary-signature -vv`, `xcrun stapler validate`).
+- [ ] **[Manual / Owner]** After configuring signing secrets, verify a tagged release run produces signed Windows binaries (`signtool verify /pa` including `novaproxy-helper.exe`) and notarized macOS `.app`/`.dmg` (`codesign --verify` including `novaproxy-helper`, `spctl -a -t exec -vv`, `spctl -a -t open --context context:primary-signature -vv`, `xcrun stapler validate`).
+- [ ] **[Manual / Owner]** Verify macOS LaunchDaemon helper (`com.novaproxy.helper`) bundles inside `NovaProxy.app/Contents/Resources/resources/cores/novaproxy-helper`, installs once via password prompt, runs as root with peer UID check on `/var/run/novaproxy-helper.sock`, and enables passwordless `utun` TUN mode.
 
 ## 4. Security & Behavioral Smoke Tests **[Manual / Owner]**
 

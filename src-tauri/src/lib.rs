@@ -13,6 +13,7 @@ use commands::AppState;
 use core::{CoreEventSink, CoreManager, CoreStatusInfo};
 use monitor::{
     set_verbose_logging, CoreLogEntry, HealthMonitor, NovaTracingLayer, PersistentLogWriter,
+    TrafficStatsRecorder,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -114,6 +115,7 @@ impl CoreEventSink for TauriEventSink {
 struct RuntimeHandles {
     health_monitor: Arc<HealthMonitor>,
     net_listener: Arc<NetworkChangeListener>,
+    traffic_stats: TrafficStatsRecorder,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     single_instance: parking_lot::Mutex<Option<SingleInstanceGuard>>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -235,6 +237,7 @@ fn perform_graceful_shutdown(app: &AppHandle) {
         }
         handles.health_monitor.stop();
         handles.net_listener.stop();
+        handles.traffic_stats.stop();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Some(ref guard) = *handles.single_instance.lock() {
             guard.shutdown();
@@ -730,12 +733,16 @@ pub fn run() {
                 }
             }
 
+            let traffic_stats = TrafficStatsRecorder::new(db.clone());
+            traffic_stats.start_loop(core_manager.clone());
+
             let app_data_dir_for_handles = app_data_dir.clone();
             let _ = &app_data_dir_for_handles;
             app.manage(AppState {
                 db,
                 core_manager,
                 sysproxy_manager: sysproxy_manager.clone(),
+                traffic_stats: traffic_stats.clone(),
                 app_data_dir,
                 app_update_cancel: Arc::new(AtomicBool::new(false)),
                 app_update_in_progress: Arc::new(AtomicBool::new(false)),
@@ -745,6 +752,7 @@ pub fn run() {
             app.manage(RuntimeHandles {
                 health_monitor,
                 net_listener,
+                traffic_stats,
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 single_instance: parking_lot::Mutex::new(guard_slot.take()),
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -848,6 +856,8 @@ pub fn run() {
             commands::test_all_nodes_latency,
             commands::select_active_node,
             commands::get_core_traffic,
+            commands::get_traffic_stats,
+            commands::clear_traffic_stats,
             commands::get_core_connections,
             commands::close_core_connection,
             commands::get_service_status,

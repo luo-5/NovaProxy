@@ -63,6 +63,7 @@ import {
 import { writeClipboardText } from "../lib/clipboard";
 import { toast } from "../lib/toastStore";
 import { SpeedChart } from "../components/SpeedChart";
+import { TrafficStatsCard } from "../components/TrafficStatsCard";
 import { QuickNodeSheet } from "../components/QuickNodeSheet";
 import { MobileSheet } from "../components/MobileSheet";
 import { AppUpdatePanel } from "../components/AppUpdatePanel";
@@ -219,7 +220,7 @@ export const Dashboard: React.FC = () => {
         if (wintunRes.status === "fulfilled") {
           setTunReady(wintunRes.value.ready);
         }
-        if (includeEnvChecks && platformInfo?.os === "windows") {
+        if (includeEnvChecks && (platformInfo?.os === "windows" || platformInfo?.os === "macos")) {
           const hInfo = await getHelperServiceInfo().catch(() => null);
           if (active && seq === syncSeqRef.current && hInfo) setHelperInfo(hInfo);
         }
@@ -406,6 +407,8 @@ export const Dashboard: React.FC = () => {
   const isAndroidRootTun =
     isAndroid && Boolean(appSettings?.android_root_mode) && Boolean(appSettings?.tun_mode);
   const isWindows = !platformInfo || platformInfo.os === "windows";
+  const isMacos = platformInfo?.os === "macos";
+  const canInstallTunHelper = Boolean(helperInfo?.supported && helperInfo?.bundled_helper_present);
   const isLinux = platformInfo?.os === "linux";
 
   const runSingleFlightOp = async (
@@ -564,7 +567,7 @@ export const Dashboard: React.FC = () => {
             return;
           }
         } else if (!isLinux && !readyNow) {
-          if (isWindows) {
+          if (isWindows || isMacos) {
             const hInfo = await getHelperServiceInfo().catch(() => null);
             if (hInfo) setHelperInfo(hInfo);
           }
@@ -1884,6 +1887,12 @@ export const Dashboard: React.FC = () => {
               </div>
             </div>
           )}
+
+          <TrafficStatsCard
+            isConnected={isConnected}
+            supportsClashApi={!isNoClashApi}
+            activeSubscriptionId={activeNode?.subscription_id ?? null}
+          />
         </div>
       </div>
 
@@ -1991,7 +2000,7 @@ export const Dashboard: React.FC = () => {
           }
         }}
         title={
-          isWindows && helperInfo?.bundled_helper_present
+          canInstallTunHelper
             ? t("dashboard.tunServiceModalTitle")
             : t("dashboard.elevationModalTitle")
         }
@@ -2027,7 +2036,7 @@ export const Dashboard: React.FC = () => {
               >
                 {t("common.cancel")}
               </button>
-              {isWindows && helperInfo?.bundled_helper_present && (
+              {canInstallTunHelper && (
                 <button
                   type="button"
                   disabled={installingHelper}
@@ -2043,7 +2052,7 @@ export const Dashboard: React.FC = () => {
                   {t("dashboard.tunServiceRelaunchFallback")}
                 </button>
               )}
-              {isWindows && helperInfo?.bundled_helper_present ? (
+              {canInstallTunHelper ? (
                 <button
                   type="button"
                   disabled={installingHelper}
@@ -2107,7 +2116,7 @@ export const Dashboard: React.FC = () => {
         }
       >
         <p className="text-xs text-muted-foreground leading-relaxed">
-          {isWindows && helperInfo?.bundled_helper_present
+          {canInstallTunHelper
             ? t("dashboard.tunServiceModalDesc")
             : t("dashboard.elevationModalDesc")}
         </p>
