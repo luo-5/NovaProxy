@@ -728,7 +728,14 @@
     "qsTileTitle": "下拉快捷磁贴",
     "qsTileDesc": "下拉系统控制中心 → 编辑瓷贴 → 添加「NovaProxy」，即可一键开关代理并在副标题查看当前节点（支持后台静默切换）。",
     "widgetAndNotifTitle": "桌面小组件与通知栏实时网速",
-    "widgetAndNotifDesc": "可在系统桌面长按添加「NovaProxy」2×1/3×1 小组件一键启停；连接后前台通知栏实时显示当前节点、上下行速率与快捷「断开」按钮（息屏自动省电降频，独立 Xray 主核仅显示状态）。"
+    "widgetAndNotifDesc": "可在系统桌面长按添加「NovaProxy」2×1/3×1 小组件一键启停；连接后前台通知栏实时显示当前节点、上下行速率与快捷「断开」按钮（息屏自动省电降频，独立 Xray 主核仅显示状态）。",
+    "optInToolsTitle": "进阶诊断工具（默认关闭）",
+    "optInToolsDesc": "默认保持界面简洁且零后台请求；按需开启后，节点列表或分流规则页会展现对应入口。",
+    "optInToolSaved": "进阶工具开关已保存",
+    "exitCheckSwitchTitle": "节点一键真实出口体检",
+    "exitCheckSwitchDesc": "在节点操作栏显示「出口体检」按钮，手动探测出口 IP、ASN 与 AI/流媒体可达性（不落盘）。",
+    "ruleSimulatorSwitchTitle": "分流规则模拟器",
+    "ruleSimulatorSwitchDesc": "在分流规则页显示「查域名走哪条线」纯本地模拟工具（零网络依赖）。"
   },
   "trafficStats": {
     "title": "每日 / 每月流量统计",
@@ -764,5 +771,34 @@
     "xrayHint": "当前独立 Xray 主核不支持运行中热切场景组，更改目标需重启内核后生效。",
     "ruleActionSceneLabel": "或路由至独立场景策略组",
     "ruleActionNone": "（不使用场景组）"
+  },
+  "exitCheck": {
+    "actionBtn": "出口体检",
+    "modalTitle": "真实出口体检 · {{name}}",
+    "privacyHint": "仅在您点击时通过该节点按需探测（HTTPS），出口 IP 与地区不会写入数据库或日志文件。",
+    "includeSpeedTest": "附带 3 MB 下载吞吐测试",
+    "startBtn": "开始体检",
+    "checking": "体检中…",
+    "exitIpLabel": "真实出口信息",
+    "servicesTitle": "主流 AI 与流媒体可达性",
+    "throughputTitle": "轻量下载吞吐（上限 3 MB）",
+    "statusReachable": "可达",
+    "statusRestricted": "地区受限",
+    "statusBlocked": "被拦截",
+    "statusTimeout": "超时",
+    "statusError": "异常"
+  },
+  "ruleSimulator": {
+    "title": "分流规则模拟器（「查域名走哪条线」）",
+    "offlineBadge": "纯本地 · 零网络",
+    "desc": "输入域名、URL、IPv4/IPv6 或进程名，按真实路由优先级模拟最终出口与命中规则。",
+    "placeholder": "例如：https://api.openai.com/v1 或 223.5.5.5",
+    "advancedToggle": "展开进程名与端口",
+    "processPlaceholder": "可选进程名（例如 chrome.exe）",
+    "portPlaceholder": "可选端口（1–65535）",
+    "checkBtn": "模拟匹配",
+    "invalidPort": "端口必须是 1 到 65535 之间的整数",
+    "showTrace": "查看逐步匹配轨迹",
+    "hideTrace": "收起匹配轨迹"
   }
 }

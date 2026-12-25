@@ -182,6 +182,8 @@ describe("appStore verbose_diagnostics & appUpdate integration", () => {
     language: "zh-CN",
     theme: "dark",
     ui_theme: "architectural-sketch",
+    exit_check_enabled: false,
+    rule_simulator_enabled: false,
   };
 
   beforeEach(() => {

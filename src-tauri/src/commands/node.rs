@@ -166,3 +166,49 @@ pub async fn delete_node(state: State<'_, AppState>, id: String) -> Result<bool,
     })
     .await
 }
+
+#[tauri::command]
+pub async fn check_node_exit_health(
+    state: State<'_, AppState>,
+    node_id: String,
+    include_speed_test: Option<bool>,
+) -> Result<crate::monitor::NodeExitCheckReport, String> {
+    use std::sync::atomic::Ordering;
+
+    state.exit_check_cancel.store(false, Ordering::SeqCst);
+    let cancel = state.exit_check_cancel.clone();
+
+    let db = state.db.clone();
+    let id_lookup = node_id.clone();
+    let (node, all_nodes, settings, dns_settings) = run_blocking(move || {
+        let all_nodes = db.list_nodes().map_err(|e| e.to_string())?;
+        let node = all_nodes
+            .iter()
+            .find(|n| n.id == id_lookup)
+            .cloned()
+            .ok_or_else(|| format!("Node not found: {id_lookup}"))?;
+        let settings = db.get_app_settings().map_err(|e| e.to_string())?;
+        let dns_settings = db.get_dns_settings().ok();
+        Ok((node, all_nodes, settings, dns_settings))
+    })
+    .await?;
+
+    crate::monitor::check_node_exit_health_impl(
+        &state.core_manager,
+        &node,
+        &all_nodes,
+        &settings,
+        dns_settings.as_ref(),
+        include_speed_test.unwrap_or(false),
+        cancel,
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn cancel_node_exit_check(state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .exit_check_cancel
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}

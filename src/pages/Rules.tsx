@@ -33,6 +33,7 @@ import { ConfirmSheet } from "../components/MobileSheet";
 import { LazyModalBoundary } from "../components/LazyModalBoundary";
 import { useAppStore } from "../stores/appStore";
 import { SceneRoutingPanel } from "../components/SceneRoutingPanel";
+import { RuleSimulatorPanel } from "../components/RuleSimulatorPanel";
 import { toast } from "../lib/toastStore";
 import { isImeComposing } from "../lib/shortcuts";
 import {
@@ -52,7 +53,8 @@ const AddRuleModal = lazy(() =>
 
 export const Rules: React.FC = () => {
   const { t } = useTranslation();
-  const { isConnected, coreStatus } = useAppStore();
+  const { isConnected, coreStatus, appSettings } = useAppStore();
+  const ruleSimulatorEnabled = Boolean(appSettings?.rule_simulator_enabled);
   const supportsClashApi = !isConnected || (coreStatus?.supports_clash_api ?? true);
   const isMoonlit = useIsMoonlitSketch();
   const pageKicker = useDraftingKicker("FIG. 04 / FLOW CHART", "PLATE — 04 · ROUTING RULES");
@@ -526,6 +528,7 @@ export const Rules: React.FC = () => {
               supportsClashApi={supportsClashApi}
             />
           )}
+          {ruleSimulatorEnabled && <RuleSimulatorPanel />}
           {/* Custom Rules List */}
           <div className="sketch-card relative isolate p-4 md:p-6 space-y-3 md:space-y-4">
             <SkinCornerOrnaments variant="lace" positions="diagonal" />

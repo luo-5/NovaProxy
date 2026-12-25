@@ -19,10 +19,15 @@ use crate::core::{
     SelectionReason,
 };
 #[cfg(test)]
+use crate::generator::rule_simulator::{
+    RuleEvaluationStep, RuleSimulationInput, RuleSimulationResult,
+};
+#[cfg(test)]
 use crate::monitor::{
     CoreLogEntry, CoreStartSample, CrashSample, DiagnosticBundleResult, FailoverEvent,
     FrontendErrorSample, HealthAlertEvent, InsightSeverity, LatencyTestMode, LogFileInfo,
-    LogStream, OptimizationInsight, ProtocolLatencyStats, TelemetrySummary, TrafficSnapshot,
+    LogStream, NodeExitCheckReport, OptimizationInsight, ProtocolLatencyStats, ServiceCheckStatus,
+    ServiceReachabilityItem, TelemetrySummary, ThroughputCheckResult, TrafficSnapshot,
 };
 #[cfg(test)]
 use crate::parser::{
@@ -116,6 +121,13 @@ pub fn generate_typescript_bindings() -> String {
         TrafficDelta::decl(),
         TrafficDailyRecord::decl(),
         TrafficStatsSummary::decl(),
+        ServiceCheckStatus::decl(),
+        ServiceReachabilityItem::decl(),
+        ThroughputCheckResult::decl(),
+        NodeExitCheckReport::decl(),
+        RuleSimulationInput::decl(),
+        RuleEvaluationStep::decl(),
+        RuleSimulationResult::decl(),
         SubscriptionFormat::decl(),
         SubscriptionParseReport::decl(),
         SubscriptionUserInfo::decl(),

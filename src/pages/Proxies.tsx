@@ -75,6 +75,9 @@ const AddNodeModal = lazy(() =>
 const QrCodeModal = lazy(() =>
   import("../components/QrCodeModal").then((m) => ({ default: m.QrCodeModal }))
 );
+const NodeExitCheckModal = lazy(() =>
+  import("../components/NodeExitCheckModal").then((m) => ({ default: m.NodeExitCheckModal }))
+);
 
 const CARD_ROW_HEIGHT = 108; // h-[96px] card + 12px gap-3
 const MOBILE_CARD_ROW_HEIGHT = 72; // min-h-[64px] card + 8px gap
@@ -84,7 +87,8 @@ const SORT_CYCLE: SortOrderMode[] = ["order", "latency", "name"];
 
 export const Proxies: React.FC = () => {
   const { t } = useTranslation();
-  const { activeNode, setActiveNode, isConnected, coreStatus, platformInfo, setCurrentTab } = useAppStore();
+  const { activeNode, setActiveNode, isConnected, coreStatus, platformInfo, setCurrentTab, appSettings } = useAppStore();
+  const exitCheckEnabled = Boolean(appSettings?.exit_check_enabled);
   const isNoClashApi = isConnected && coreStatus !== null && !coreStatus.supports_clash_api;
   const isMoonlit = useIsMoonlitSketch();
   const pageKicker = useDraftingKicker("FIG. 02 / NODE STUDIES", "PLATE — 02 · PROXY NODES");
@@ -116,6 +120,7 @@ export const Proxies: React.FC = () => {
   const [batchDeleteOpen, setBatchDeleteOpen] = useState<boolean>(false);
   const [editNode, setEditNode] = useState<ProxyNode | null>(null);
   const [qrNode, setQrNode] = useState<ProxyNode | null>(null);
+  const [exitCheckNode, setExitCheckNode] = useState<ProxyNode | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Desktop & Mobile Virtual Scroll State
@@ -1751,6 +1756,20 @@ export const Proxies: React.FC = () => {
                                 className="h-3.5 w-3.5"
                               />
                             </button>
+                            {exitCheckEnabled && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setExitCheckNode(node);
+                                }}
+                                title={t("exitCheck.actionBtn")}
+                                aria-label={t("exitCheck.actionBtn")}
+                                className="p-1 rounded-sketch-control text-muted-foreground hover:text-foreground hover:bg-secondary"
+                              >
+                                <Crosshair className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1955,6 +1974,21 @@ export const Proxies: React.FC = () => {
               <span>{t("proxies.editNode")}</span>
             </button>
 
+            {exitCheckEnabled && (
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionNode;
+                  setActionNode(null);
+                  setExitCheckNode(target);
+                }}
+                className="w-full min-h-[46px] px-3.5 rounded-sketch-control flex items-center gap-3 text-xs font-medium text-foreground hover:bg-secondary/70 active:bg-secondary transition-colors"
+              >
+                <Crosshair className="w-4 h-4 text-muted-foreground" />
+                <span>{t("exitCheck.actionBtn")}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -2091,6 +2125,17 @@ export const Proxies: React.FC = () => {
             node={qrNode}
             isOpen={Boolean(qrNode)}
             onClose={() => setQrNode(null)}
+          />
+        </LazyModalBoundary>
+      )}
+
+      {/* Opt-in Node Exit Health Check Modal (lazy-loaded) */}
+      {Boolean(exitCheckNode) && (
+        <LazyModalBoundary onClose={() => setExitCheckNode(null)}>
+          <NodeExitCheckModal
+            node={exitCheckNode}
+            isOpen={Boolean(exitCheckNode)}
+            onClose={() => setExitCheckNode(null)}
           />
         </LazyModalBoundary>
       )}

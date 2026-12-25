@@ -23,12 +23,15 @@ import type {
   LocalConfigImportResult,
   LogFileInfo,
   LogLevel,
+  NodeExitCheckReport,
   NodeGroup,
   PendingDeepLink,
   PlatformInfo,
   ProxyNode,
   RoutingSettings,
   RuleItem,
+  RuleSimulationInput,
+  RuleSimulationResult,
   SceneGroup,
   SceneSwitchResult,
   SceneTargetMode,
@@ -85,6 +88,7 @@ export type {
   MieruConfig,
   MultiplexConfig,
   NaiveConfig,
+  NodeExitCheckReport,
   NodeGroup,
   OptimizationInsight,
   PendingDeepLink,
@@ -97,11 +101,16 @@ export type {
   RoutingMode,
   RoutingSettings,
   RuleAction,
+  RuleEvaluationStep,
   RuleItem,
+  RuleSimulationInput,
+  RuleSimulationResult,
   RuleType,
   SceneGroup,
   SceneSwitchResult,
   SceneTargetMode,
+  ServiceCheckStatus,
+  ServiceReachabilityItem,
   ServiceState,
   ShadowTlsConfig,
   ShadowsocksConfig,
@@ -117,6 +126,7 @@ export type {
   SysProxySnapshot,
   TailscaleConfig,
   TelemetrySummary,
+  ThroughputCheckResult,
   TlsConfig,
   TorConfig,
   TrafficDailyRecord,
@@ -887,6 +897,26 @@ export async function getTrafficStats(days?: number): Promise<TrafficStatsSummar
 
 export async function clearTrafficStats(): Promise<void> {
   return await trackedInvoke<void>("clear_traffic_stats");
+}
+
+export async function checkNodeExitHealth(
+  nodeId: string,
+  includeSpeedTest?: boolean
+): Promise<NodeExitCheckReport> {
+  return await trackedInvoke<NodeExitCheckReport>("check_node_exit_health", {
+    nodeId,
+    includeSpeedTest: includeSpeedTest ?? false,
+  });
+}
+
+export async function cancelNodeExitCheck(): Promise<void> {
+  return await trackedInvoke<void>("cancel_node_exit_check");
+}
+
+export async function simulateRoutingRule(
+  input: RuleSimulationInput
+): Promise<RuleSimulationResult> {
+  return await trackedInvoke<RuleSimulationResult>("simulate_routing_rule", { input });
 }
 
 export function onDeepLinkImport(

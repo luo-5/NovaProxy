@@ -140,6 +140,10 @@ pub struct AppSettings {
     pub theme: String,
     #[serde(default = "default_ui_theme")]
     pub ui_theme: String,
+    #[serde(default)]
+    pub exit_check_enabled: bool,
+    #[serde(default)]
+    pub rule_simulator_enabled: bool,
 }
 
 fn default_ui_theme() -> String {
@@ -179,6 +183,8 @@ impl Default for AppSettings {
             language: "zh-CN".to_string(),
             theme: "light".to_string(),
             ui_theme: default_ui_theme(),
+            exit_check_enabled: false,
+            rule_simulator_enabled: false,
         }
     }
 }

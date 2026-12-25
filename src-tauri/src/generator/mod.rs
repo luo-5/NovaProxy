@@ -5,6 +5,7 @@ pub mod cn_ip;
 pub mod dns;
 pub mod mihomo;
 pub mod routing;
+pub mod rule_simulator;
 pub mod singbox;
 pub mod xray;
 

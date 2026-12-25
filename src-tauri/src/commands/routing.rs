@@ -396,3 +396,34 @@ pub async fn switch_scene_group_target(
         target_label,
     })
 }
+
+#[tauri::command]
+pub async fn simulate_routing_rule(
+    state: State<'_, AppState>,
+    input: crate::generator::rule_simulator::RuleSimulationInput,
+) -> Result<crate::generator::rule_simulator::RuleSimulationResult, String> {
+    let db = state.db.clone();
+    let core_manager = state.core_manager.clone();
+    run_blocking(move || {
+        let app_settings = db.get_app_settings().map_err(|e| e.to_string())?;
+        let nodes = db.list_nodes().map_err(|e| e.to_string())?;
+        let mut routing = db.get_routing_settings().map_err(|e| e.to_string())?;
+        routing.mode = app_settings.routing_mode;
+        let active_id = core_manager
+            .status()
+            .runtime_active_node_id
+            .or(app_settings.active_node_id);
+        let ipv4_only = active_id
+            .as_deref()
+            .and_then(|id| nodes.iter().find(|n| n.id == id || n.name == id))
+            .is_some_and(|n| n.ipv4_only_egress.unwrap_or(false));
+        crate::generator::rule_simulator::simulate_routing_rule(
+            &input,
+            &routing,
+            &nodes,
+            active_id.as_deref(),
+            ipv4_only,
+        )
+    })
+    .await
+}

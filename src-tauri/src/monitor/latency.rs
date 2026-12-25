@@ -931,6 +931,86 @@ pub async fn test_single_node_latency_with_context(
     res
 }
 
+/// Owned handle to a single-node ephemeral SOCKS5 proxy spawned for on-demand diagnostics
+/// (e.g., node exit IP & service reachability checks). Automatically stops the process and
+/// deletes its temporary directory on `shutdown()` or `Drop`.
+pub(crate) struct EphemeralSocksProxy {
+    proc: EphemeralCoreProcess,
+}
+
+impl EphemeralSocksProxy {
+    pub(crate) fn mixed_port(&self) -> u16 {
+        self.proc.mixed_port
+    }
+
+    pub(crate) async fn shutdown(self) {
+        self.proc.shutdown().await;
+    }
+}
+
+/// Spawns an isolated single-node proxy core exposing an unauthenticated local SOCKS5 port.
+pub(crate) async fn spawn_single_node_ephemeral_socks(
+    core_manager: &CoreManager,
+    node: &ProxyNode,
+    all_nodes: &[ProxyNode],
+    settings: &AppSettings,
+    base_dns: Option<&DnsSettings>,
+) -> Result<EphemeralSocksProxy, String> {
+    let resolved_ips = resolve_node_ips_for_probe(node).await;
+    let fallback_dns = DnsSettings::default();
+    let dns_ref = base_dns.unwrap_or(&fallback_dns);
+    let (mut effective_dns, _region, _) =
+        resolve_effective_dns_for_node(dns_ref, Some(node), &resolved_ips);
+    effective_dns.fake_ip = false;
+
+    let (probe_nodes, broken) =
+        collect_dialer_closure_fail_closed(std::slice::from_ref(node), all_nodes);
+    if let Some((_, reason)) = broken.into_iter().next() {
+        return Err(reason);
+    }
+
+    let available = core_manager.available_cores();
+    let sel = core_manager
+        .capabilities()
+        .select_core_for_node(
+            node,
+            node.preferred_core.or(settings.preferred_core),
+            &available,
+        )
+        .map_err(|e| e.to_string())?;
+
+    let (mixed_port, api_port, port_lease) = ProbePortLease::acquire_pair()?;
+    let (probe_settings, _probe_dns, probe_routing) =
+        build_ephemeral_probe_settings(settings, Some(&effective_dns), mixed_port, api_port);
+
+    let mut cfg = generate_core_config_with_resolved_ips(
+        sel.core,
+        &probe_nodes,
+        &[],
+        &probe_settings,
+        &effective_dns,
+        &probe_routing,
+        Some(&node.id),
+        &resolved_ips,
+    )
+    .map_err(|e| e.to_string())?;
+    if sel.core == CoreType::SingBox {
+        cfg = prepare_ephemeral_singbox_probe_config(cfg, false);
+    }
+
+    let proc = spawn_ephemeral_probe_core(
+        core_manager,
+        sel.core,
+        &cfg,
+        mixed_port,
+        api_port,
+        port_lease,
+    )
+    .await?;
+
+    Ok(EphemeralSocksProxy { proc })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn batch_probe_with_clash_api(
     engine: CoreType,

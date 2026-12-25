@@ -2,6 +2,7 @@
 //! Implemented in Phases P1-P8+.
 
 pub mod connections;
+pub mod exit_check;
 pub mod health;
 pub mod latency;
 pub mod logs;
@@ -10,6 +11,10 @@ pub mod traffic;
 pub mod traffic_stats;
 
 pub use connections::{close_clash_connection, fetch_clash_connections};
+pub use exit_check::{
+    check_node_exit_health_impl, NodeExitCheckReport, ServiceCheckStatus, ServiceReachabilityItem,
+    ThroughputCheckResult,
+};
 pub use health::{FailoverEvent, HealthAlertEvent, HealthCheckResult, HealthError, HealthMonitor};
 pub use latency::{
     tcp_ping, test_nodes_batch, test_nodes_batch_with_dns, test_single_node_latency,

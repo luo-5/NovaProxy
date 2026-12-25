@@ -94,6 +94,8 @@ pub fn merge_app_settings_patch(
                 | "register_clash_scheme"
                 | "auto_failover_enabled"
                 | "failover_failure_threshold"
+                | "exit_check_enabled"
+                | "rule_simulator_enabled"
         ) {
             affects_core_config = true;
         }
@@ -184,6 +186,25 @@ mod tests {
                 .expect("patch empty ui_theme");
         assert!(!affects_core_empty);
         assert_eq!(fallback.ui_theme, "architectural-sketch");
+    }
+
+    #[test]
+    fn test_patch_opt_in_diagnostic_tools_do_not_mark_core_dirty() {
+        let base = AppSettings::default();
+        assert!(!base.exit_check_enabled);
+        assert!(!base.rule_simulator_enabled);
+
+        let (updated, affects_core) = merge_app_settings_patch(
+            &base,
+            &serde_json::json!({
+                "exit_check_enabled": true,
+                "rule_simulator_enabled": true
+            }),
+        )
+        .expect("patch opt-in diagnostic tools");
+        assert!(!affects_core);
+        assert!(updated.exit_check_enabled);
+        assert!(updated.rule_simulator_enabled);
     }
 
     #[test]

@@ -80,7 +80,7 @@ export type AndroidProxyAppMode = "all" | "bypass" | "only";
 
 export type AndroidInstalledApp = { packageName: string, label: string, isSystem: boolean, uid: number, };
 
-export type AppSettings = { mixed_port: number, socks_port: number | null, http_port: number | null, clash_api_port: number, clash_api_secret: string | null, allow_lan: boolean, allow_lan_username: string, allow_lan_password: string, ipv6: boolean, log_level: LogLevel, routing_mode: RoutingMode, preferred_core: CoreType | null, tun_mode: boolean, android_root_mode: boolean, android_per_app_mode: AndroidProxyAppMode, android_per_app_packages: Array<string>, system_proxy: boolean, active_node_id: string | null, auto_port_fallback: boolean, register_clash_scheme: boolean, verbose_diagnostics: boolean, auto_failover_enabled: boolean, failover_failure_threshold: number, language: string, theme: string, ui_theme: string, };
+export type AppSettings = { mixed_port: number, socks_port: number | null, http_port: number | null, clash_api_port: number, clash_api_secret: string | null, allow_lan: boolean, allow_lan_username: string, allow_lan_password: string, ipv6: boolean, log_level: LogLevel, routing_mode: RoutingMode, preferred_core: CoreType | null, tun_mode: boolean, android_root_mode: boolean, android_per_app_mode: AndroidProxyAppMode, android_per_app_packages: Array<string>, system_proxy: boolean, active_node_id: string | null, auto_port_fallback: boolean, register_clash_scheme: boolean, verbose_diagnostics: boolean, auto_failover_enabled: boolean, failover_failure_threshold: number, language: string, theme: string, ui_theme: string, exit_check_enabled: boolean, rule_simulator_enabled: boolean, };
 
 export type LogStream = "stdout" | "stderr" | "system" | "app" | "frontend";
 
@@ -153,6 +153,20 @@ export type TrafficDelta = { proxy_up: number, proxy_down: number, direct_up: nu
 export type TrafficDailyRecord = { date: string, proxy_up: number, proxy_down: number, direct_up: number, direct_down: number, };
 
 export type TrafficStatsSummary = { days: Array<TrafficDailyRecord>, month_key: string, month_totals: TrafficDelta, all_time_totals: TrafficDelta, };
+
+export type ServiceCheckStatus = "reachable" | "region_restricted" | "blocked" | "timeout" | "error";
+
+export type ServiceReachabilityItem = { id: string, label: string, status: ServiceCheckStatus, http_status: number | null, latency_ms: number | null, region: string | null, note: string | null, };
+
+export type ThroughputCheckResult = { bytes_downloaded: number, duration_ms: number, mbps: number | null, error: string | null, };
+
+export type NodeExitCheckReport = { node_id: string, node_name: string, checked_at: number, duration_ms: number, exit_ip: string | null, country: string | null, country_code: string | null, city: string | null, asn: string | null, org: string | null, ip_error: string | null, services: Array<ServiceReachabilityItem>, throughput: ThroughputCheckResult | null, };
+
+export type RuleSimulationInput = { query: string, process_name: string | null, port: number | null, };
+
+export type RuleEvaluationStep = { stage: string, matched: boolean, detail: string, };
+
+export type RuleSimulationResult = { normalized_host: string, detected_kind: string, resolved_port: number | null, final_action: string, resolved_target_label: string, matched_rule_source: string, matched_rule_summary: string, matched_rule_id: string | null, ruleset_caveats: Array<string>, trace: Array<RuleEvaluationStep>, };
 
 export type SubscriptionFormat = "plain_links" | "base64_links" | "clash_yaml" | "sing_box_or_sip008_json" | "wire_guard_conf";
 

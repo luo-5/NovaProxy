@@ -746,6 +746,7 @@ pub fn run() {
                 app_data_dir,
                 app_update_cancel: Arc::new(AtomicBool::new(false)),
                 app_update_in_progress: Arc::new(AtomicBool::new(false)),
+                exit_check_cancel: Arc::new(AtomicBool::new(false)),
                 deep_link_tickets: commands::DeepLinkTicketStore::default(),
             });
 
@@ -834,6 +835,7 @@ pub fn run() {
             commands::save_routing_settings,
             commands::get_default_scene_groups,
             commands::switch_scene_group_target,
+            commands::simulate_routing_rule,
             commands::list_routing_rules,
             commands::upsert_routing_rule,
             commands::delete_routing_rule,
@@ -856,6 +858,8 @@ pub fn run() {
             commands::patch_app_settings,
             commands::test_node_latency,
             commands::test_all_nodes_latency,
+            commands::check_node_exit_health,
+            commands::cancel_node_exit_check,
             commands::select_active_node,
             commands::get_core_traffic,
             commands::get_traffic_stats,

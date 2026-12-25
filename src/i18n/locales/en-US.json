@@ -728,7 +728,14 @@
     "qsTileTitle": "Quick Settings Tile",
     "qsTileDesc": "Pull down Quick Settings, tap Edit, and add the 'NovaProxy' tile to toggle the proxy in one tap with the active node subtitle.",
     "widgetAndNotifTitle": "Home Widget & Live Speed Notification",
-    "widgetAndNotifDesc": "Add the NovaProxy 2×1/3×1 home-screen widget for one-tap toggle. The foreground notification shows live upload/download speed, active node, and a Disconnect action (paused when screen is off; Xray shows status only)."
+    "widgetAndNotifDesc": "Add the NovaProxy 2×1/3×1 home-screen widget for one-tap toggle. The foreground notification shows live upload/download speed, active node, and a Disconnect action (paused when screen is off; Xray shows status only).",
+    "optInToolsTitle": "Advanced Diagnostic Tools (Off by Default)",
+    "optInToolsDesc": "Keep the UI clean with zero background requests. Enable on demand to reveal tool entries in Nodes or Rules.",
+    "optInToolSaved": "Diagnostic tool preference saved",
+    "exitCheckSwitchTitle": "Node Exit Health Check",
+    "exitCheckSwitchDesc": "Show the Exit Check action on nodes to manually inspect exit IP, ASN, and AI/streaming reachability (not persisted).",
+    "ruleSimulatorSwitchTitle": "Routing Rule Simulator",
+    "ruleSimulatorSwitchDesc": "Show the local zero-network rule simulator panel on the Rules page."
   },
   "trafficStats": {
     "title": "Daily / Monthly Traffic",
@@ -764,5 +771,34 @@
     "xrayHint": "Standalone Xray does not support live hot-switching scene groups. Restart core after changing targets.",
     "ruleActionSceneLabel": "Or route to a scene group",
     "ruleActionNone": "(None)"
+  },
+  "exitCheck": {
+    "actionBtn": "Exit Check",
+    "modalTitle": "Exit Health Check · {{name}}",
+    "privacyHint": "Runs strictly on demand via HTTPS through this node. Exit IP and location are never persisted to SQLite or logs.",
+    "includeSpeedTest": "Include 3 MB download test",
+    "startBtn": "Run Check",
+    "checking": "Checking…",
+    "exitIpLabel": "Exit IP & Network",
+    "servicesTitle": "AI & Streaming Reachability",
+    "throughputTitle": "Capped Download Throughput (max 3 MB)",
+    "statusReachable": "Reachable",
+    "statusRestricted": "Restricted",
+    "statusBlocked": "Blocked",
+    "statusTimeout": "Timeout",
+    "statusError": "Error"
+  },
+  "ruleSimulator": {
+    "title": "Routing Rule Simulator",
+    "offlineBadge": "Local · Zero Network",
+    "desc": "Enter a domain, URL, IPv4/IPv6, or process name to trace which rule and outbound match.",
+    "placeholder": "e.g. https://api.openai.com/v1 or 223.5.5.5",
+    "advancedToggle": "Toggle process & port",
+    "processPlaceholder": "Optional process name (e.g. chrome.exe)",
+    "portPlaceholder": "Optional port (1–65535)",
+    "checkBtn": "Simulate",
+    "invalidPort": "Port must be an integer between 1 and 65535",
+    "showTrace": "Show evaluation trace",
+    "hideTrace": "Hide trace"
   }
 }

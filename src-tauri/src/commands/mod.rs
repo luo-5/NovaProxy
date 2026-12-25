@@ -39,6 +39,7 @@ pub struct AppState {
     pub app_data_dir: PathBuf,
     pub app_update_cancel: Arc<AtomicBool>,
     pub app_update_in_progress: Arc<AtomicBool>,
+    pub exit_check_cancel: Arc<AtomicBool>,
     pub deep_link_tickets: DeepLinkTicketStore,
 }
 
