@@ -12,9 +12,9 @@
 - **系统代理模式**：Windows / macOS / Linux 均只需普通用户权限即可正常使用。
 - **TUN 虚拟网卡 / 全局接管模式**：
   - **Windows（`x64` / `ARM64`）**：推荐通过弹窗或「系统设置」一次性授权安装独立的 **`NovaProxyHelper`** 服务（部署于仅 `SYSTEM` 与管理员可写的 `%ProgramData%\NovaProxy\helper\`，主程序全程保持普通用户权限，免 UAC 切换 TUN 且不阻塞后续无感升级）；未安装服务时仍保留「仅本次以管理员重启」回退方案。
-  - **macOS（`arm64` / `x64`）**：同上，当前通过 `osascript` 管理员提权重启**完整主程序**以创建 `utun` 虚拟网卡，尚未拆出独立 LaunchDaemon Helper。
+  - **macOS（`arm64` / `x64`）**：支持在弹窗或「系统设置」一次性授权安装独立的 **`com.novaproxy.helper` LaunchDaemon**（部署于 `/Library/PrivilegedHelperTools/novaproxy-helper` 与 `/Library/Application Support/NovaProxy/helper/`，经 `/var/run/novaproxy-helper.sock` 校验 peer UID，主程序全程普通权限免弹窗切换 `utun`）；未安装时平滑回退 `osascript` 管理员重启方案。
   - **Linux（Ubuntu / Debian / Fedora / Rocky Linux）**：支持在「系统设置」一键通过 `pkexec setcap` 为内核及主程序授予 `CAP_NET_ADMIN`，授权后普通用户即可免密码启用 TUN。
-  - **Android**：默认使用免 Root 的系统 `VpnService` + `hev-socks5-tunnel`（首次连接需授权系统 VPN 弹窗；应用清单显式声明 `android:allowBackup="false"` 禁止系统云备份/ADB 备份带出敏感数据）；若设备具备 Magisk / KernelSU / APatch Root 授权，可在「系统设置」中切换至 **Root 透明代理模式**。两种模式均支持**分应用代理**（全部应用 / 绕过所选 / 仅代理所选），并可在系统控制中心添加 **NovaProxy 下拉快捷磁贴**一键开关代理。
+  - **Android**：默认使用免 Root 的系统 `VpnService` + `hev-socks5-tunnel`（首次连接需授权系统 VPN 弹窗；应用清单显式声明 `android:allowBackup="false"` 禁止系统云备份/ADB 备份带出敏感数据）；若设备具备 Magisk / KernelSU / APatch Root 授权，可在「系统设置」中切换至 **Root 透明代理模式**。两种模式均支持**分应用代理**（全部应用 / 绕过所选 / 仅代理所选），支持在控制中心添加 **NovaProxy 下拉快捷磁贴**与在桌面添加 **2×1 / 3×1 桌面小组件**一键启停，且连接后前台常驻通知栏会实时显示当前节点、上下行速率与一键「断开」按钮（息屏自动省电降频，独立 Xray 主核仅显示状态）。
 
 ### 1.3 安装方式（当前版本 `0.1.30`）
 - **Windows 标准安装包 (`NovaProxy_0.1.30_x64-setup.exe` / `arm64-setup.exe`)**：
@@ -94,6 +94,10 @@ NovaProxy 提供多种导入方式：
 
 ## 5. 分流规则、DNS 与隐私说明
 - 支持「绕过大陆与局域网」「全局代理」「全局直连」三种路由模式，以及自定义域名/IP/GeoSite/GeoIP/端口/进程名规则拖拽排序。
+- **每日 / 每月本地流量统计**：仪表盘提供可折叠的本地流量统计卡片（按日记录代理/直连流量，内存聚合每 30 秒及停核/退出前批量刷盘至 SQLite，支持 7/30 天堆叠柱状图、订阅配额对照与一键清空）。
+- **按需进阶功能（均默认关闭，零额外开销）**：
+  - **按场景分流（独立策略组）**：在「分流规则」页开启总开关后，可为 AI 服务、流媒体、常规代理及自定义场景绑定独立出口节点，支持 Clash API 运行中热切（`sing-box`/`mihomo`）与独立 `Xray` 静态解析。
+  - **节点一键「真实出口体检」与分流规则模拟器**：在「系统设置 -> 进阶诊断工具」中分别按需开启；出口体检仅手动触发、HTTPS 有界读取、不持久化出口 IP，可选附带 3 MB 下载吞吐；规则模拟器纯本地零网络，按真实优先级追踪命中规则并诚实提示 GeoSite/GeoIP 规则集局限。
 - 默认规则集与 Geo 数据已在 `rulesets.lock.json` 中锁定具体 commit、字节大小与 SHA-256 哈希。内核启动前会由客户端先行下载并校验通过（命中本地缓存亦会复验，篡改或损坏即删除），随后仅将已校验的本地文件路径交给 `sing-box` / `mihomo`（`mihomo` 不再注入未钉扎的远程 `geox-url`）。如填写自定义镜像 `ruleset_mirror_base`，下载内容同样必须通过 `rulesets.lock.json` 校验；任何大小或 SHA-256 不匹配（含过期镜像或未钉扎格式如 `.mrs`）都会 Fail-Closed 直接报错且不写入磁盘。用户自定义 GeoSite / GeoIP 标签同样由客户端从 commit 钉扎 URL 下载，写入仅所有者可读写的本地缓存，并用 SHA-256 sidecar 复验；内核不再自行远程拉取这些规则集。规则集下载与订阅路径一样拒绝私网 / 回环 / 链路本地地址，并对解析结果做 DNS 钉扎。
 - SQLite 中的节点 JSON、订阅 URL 及敏感设置字段（`allow_lan_password`、`clash_api_secret`）采用 AES-256-GCM 加密存储，迁移完成后会自动清理明文预加密备份。生产（Release）构建中加密主密钥强制由系统凭据库托管并严格 **Fail-Closed**：Windows 使用 DPAPI，macOS 使用 Keychain（经 `security -i` stdin 传入，密钥不出现在命令行参数中），Linux 使用 Secret Service（当 `DBUS_SESSION_BUS_ADDRESS` 存在时经 `secret-tool` 调用）；系统凭据库不可用时将拒绝启动，不会静默回退或创建明文主密钥文件。仅在 **debug / test 构建** 且显式设置 `NOVAPROXY_ALLOW_INSECURE_FILE_KEY=1` 时才允许使用本地文件回退密钥。
 - 日志与「有效运行时配置」均经过结构化 JSON/YAML + 文本脱敏。
