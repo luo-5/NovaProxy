@@ -29,6 +29,9 @@ import type {
   ProxyNode,
   RoutingSettings,
   RuleItem,
+  SceneGroup,
+  SceneSwitchResult,
+  SceneTargetMode,
   ServiceState,
   Subscription,
   SubscriptionParseReport,
@@ -96,6 +99,9 @@ export type {
   RuleAction,
   RuleItem,
   RuleType,
+  SceneGroup,
+  SceneSwitchResult,
+  SceneTargetMode,
   ServiceState,
   ShadowTlsConfig,
   ShadowsocksConfig,
@@ -470,6 +476,22 @@ export async function saveRoutingSettings(
   settings: RoutingSettings
 ): Promise<RoutingSettings> {
   return await trackedInvoke<RoutingSettings>("save_routing_settings", { settings });
+}
+
+export async function getDefaultSceneGroups(): Promise<SceneGroup[]> {
+  return await trackedInvoke<SceneGroup[]>("get_default_scene_groups");
+}
+
+export async function switchSceneGroupTarget(
+  sceneId: string,
+  targetMode: SceneTargetMode,
+  targetNodeId?: string | null
+): Promise<SceneSwitchResult> {
+  return await trackedInvoke<SceneSwitchResult>("switch_scene_group_target", {
+    sceneId,
+    targetMode,
+    targetNodeId: targetNodeId ?? null,
+  });
 }
 
 export async function listRoutingRules(): Promise<RuleItem[]> {

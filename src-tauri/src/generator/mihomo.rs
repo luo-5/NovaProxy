@@ -468,6 +468,44 @@ pub fn generate_mihomo_config_with_verified_rulesets(
         }
     }
 
+    // Opt-in scene-based policy groups (disabled by default)
+    let mut scene_group_names = Vec::new();
+    if routing.scene_routing_enabled {
+        for scene in routing.scene_groups.iter().filter(|g| g.enabled) {
+            if !group_used.insert(scene.id.clone()) {
+                continue;
+            }
+            let preferred = match scene.target_mode {
+                crate::model::routing::SceneTargetMode::Direct => "DIRECT".to_string(),
+                crate::model::routing::SceneTargetMode::Block => "REJECT".to_string(),
+                crate::model::routing::SceneTargetMode::Auto => "AUTO".to_string(),
+                crate::model::routing::SceneTargetMode::Node => scene
+                    .target_node_id
+                    .as_deref()
+                    .and_then(|nid| valid_id_to_name.get(nid).cloned())
+                    .unwrap_or_else(|| "AUTO".to_string()),
+            };
+            let mut proxies = vec![preferred.clone()];
+            for builtin in ["AUTO", "DIRECT", "REJECT"] {
+                if builtin != preferred {
+                    proxies.push(builtin.to_string());
+                }
+            }
+            for name in &valid_proxy_names {
+                if !proxies.contains(name) {
+                    proxies.push(name.clone());
+                }
+            }
+            out.push_str(&format!("  - name: \"{}\"\n", escape_yaml(&scene.id)));
+            out.push_str("    type: select\n");
+            out.push_str("    proxies:\n");
+            for p in proxies {
+                out.push_str(&format!("      - \"{}\"\n", escape_yaml(&p)));
+            }
+            scene_group_names.push(scene.id.clone());
+        }
+    }
+
     // In Global mode, explicitly define `GLOBAL` selector with the active node first so
     // traffic immediately uses the selected node (and hot-switching `GLOBAL` works reliably).
     if routing.mode == RoutingMode::Global {
@@ -492,6 +530,9 @@ pub fn generate_mihomo_config_with_verified_rulesets(
     for (grp, g_name) in &resolved_groups {
         valid_rule_targets.insert(g_name.clone());
         valid_id_to_name.insert(grp.id.clone(), g_name.clone());
+    }
+    for s_name in scene_group_names {
+        valid_rule_targets.insert(s_name);
     }
     let rules_yaml = generate_mihomo_rules_yaml_with_verified_rulesets(
         routing,

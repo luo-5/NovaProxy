@@ -832,6 +832,8 @@ pub fn run() {
             commands::pick_mobile_qr_image,
             commands::get_routing_settings,
             commands::save_routing_settings,
+            commands::get_default_scene_groups,
+            commands::switch_scene_group_target,
             commands::list_routing_rules,
             commands::upsert_routing_rule,
             commands::delete_routing_rule,

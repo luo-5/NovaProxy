@@ -256,6 +256,12 @@ pub fn generate_singbox_route_with_verified_rulesets(
             }
 
             // Custom user-defined rules
+            let active_scenes: Vec<&crate::model::routing::SceneGroup> =
+                if routing.scene_routing_enabled {
+                    routing.scene_groups.iter().filter(|g| g.enabled).collect()
+                } else {
+                    Vec::new()
+                };
             for item in &routing.custom_rules {
                 if !item.enabled || item.pattern.trim().is_empty() {
                     continue;
@@ -270,8 +276,38 @@ pub fn generate_singbox_route_with_verified_rulesets(
                     }
                     _ => {}
                 }
-                if let Some(rule_val) = compile_singbox_rule_item(item, proxy_tag, valid_tags) {
+                if let Some(rule_val) =
+                    compile_singbox_rule_item(item, proxy_tag, valid_tags, &active_scenes)
+                {
                     rules.push(rule_val);
+                }
+            }
+
+            // Opt-in scene-based policy groups (placed after custom rules, before preset CN/Ads)
+            for scene in &active_scenes {
+                let domains: Vec<String> = scene
+                    .builtin_domains
+                    .iter()
+                    .map(|d| d.trim().trim_start_matches('.').to_ascii_lowercase())
+                    .filter(|d| !d.is_empty())
+                    .collect();
+                if domains.is_empty() {
+                    continue;
+                }
+                if scene.target_mode == crate::model::routing::SceneTargetMode::Block {
+                    rules.push(json!({
+                        "domain_suffix": domains,
+                        "action": "reject"
+                    }));
+                } else {
+                    let target = match valid_tags {
+                        Some(allowed) if !allowed.contains(scene.id.as_str()) => proxy_tag,
+                        _ => scene.id.as_str(),
+                    };
+                    rules.push(json!({
+                        "domain_suffix": domains,
+                        "outbound": target
+                    }));
                 }
             }
 
@@ -416,6 +452,7 @@ fn compile_singbox_rule_item(
     item: &RuleItem,
     default_proxy_tag: &str,
     valid_tags: Option<&HashSet<String>>,
+    active_scenes: &[&crate::model::routing::SceneGroup],
 ) -> Option<Value> {
     let clean_pat = item.pattern.trim();
     if clean_pat.is_empty() {
@@ -424,7 +461,15 @@ fn compile_singbox_rule_item(
 
     let mut map = serde_json::Map::new();
 
-    if item.action == RuleAction::Block {
+    let scene_is_block = match &item.action {
+        RuleAction::Tag(tag) => active_scenes
+            .iter()
+            .find(|s| s.id == *tag)
+            .is_some_and(|s| s.target_mode == crate::model::routing::SceneTargetMode::Block),
+        _ => false,
+    };
+
+    if item.action == RuleAction::Block || scene_is_block {
         map.insert("action".to_string(), json!("reject"));
     } else {
         let raw_target = item.action.target_tag(default_proxy_tag);
@@ -993,6 +1038,42 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
                 out.push_str(&line);
             }
 
+            if routing.scene_routing_enabled {
+                for scene in routing.scene_groups.iter().filter(|g| g.enabled) {
+                    let target = match scene.target_mode {
+                        crate::model::routing::SceneTargetMode::Direct => "DIRECT",
+                        crate::model::routing::SceneTargetMode::Block => "REJECT",
+                        crate::model::routing::SceneTargetMode::Auto
+                        | crate::model::routing::SceneTargetMode::Node => {
+                            if valid_targets.is_some_and(|vt| !vt.contains(scene.id.as_str())) {
+                                proxy_tag
+                            } else {
+                                scene.id.as_str()
+                            }
+                        }
+                    };
+                    for d in &scene.builtin_domains {
+                        let cleaned = d
+                            .trim()
+                            .trim_start_matches('.')
+                            .trim_end_matches('.')
+                            .to_ascii_lowercase();
+                        if cleaned.is_empty()
+                            || cleaned
+                                .chars()
+                                .any(|c| c.is_whitespace() || c.is_control() || c == ',')
+                        {
+                            continue;
+                        }
+                        out.push_str(&format!(
+                            "  - \"DOMAIN-SUFFIX,{},{}\"\n",
+                            escape_yaml_rule_scalar(&cleaned),
+                            escape_yaml_rule_scalar(target)
+                        ));
+                    }
+                }
+            }
+
             if routing.ads_block {
                 out.push_str("  - RULE-SET,ads-domain,REJECT\n");
             }
@@ -1010,6 +1091,26 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
     }
 
     Ok(out)
+}
+
+fn resolve_xray_scene_target<'a>(
+    scene: &'a crate::model::routing::SceneGroup,
+    proxy_tag: &'a str,
+    valid_tags: Option<&HashSet<String>>,
+) -> &'a str {
+    match scene.target_mode {
+        crate::model::routing::SceneTargetMode::Direct => "direct",
+        crate::model::routing::SceneTargetMode::Block => "block",
+        crate::model::routing::SceneTargetMode::Auto => proxy_tag,
+        crate::model::routing::SceneTargetMode::Node => {
+            if let Some(nid) = scene.target_node_id.as_deref() {
+                if valid_tags.is_none_or(|vt| vt.contains(nid)) {
+                    return nid;
+                }
+            }
+            proxy_tag
+        }
+    }
 }
 
 /// Generates Xray-core routing configuration block
@@ -1068,15 +1169,37 @@ pub fn generate_xray_routing_with_targets(
                     RuleAction::Proxy => proxy_tag,
                     RuleAction::Direct => "direct",
                     RuleAction::Block => "block",
-                    RuleAction::Tag(t) => match valid_tags {
-                        Some(allowed)
-                            if !allowed.contains(t.as_str())
-                                && !matches!(t.as_str(), "direct" | "block") =>
-                        {
-                            proxy_tag
+                    RuleAction::Tag(t) => {
+                        if routing.scene_routing_enabled {
+                            if let Some(scene) = routing
+                                .scene_groups
+                                .iter()
+                                .find(|g| g.enabled && g.id == *t)
+                            {
+                                resolve_xray_scene_target(scene, proxy_tag, valid_tags)
+                            } else {
+                                match valid_tags {
+                                    Some(allowed)
+                                        if !allowed.contains(t.as_str())
+                                            && !matches!(t.as_str(), "direct" | "block") =>
+                                    {
+                                        proxy_tag
+                                    }
+                                    _ => t.as_str(),
+                                }
+                            }
+                        } else {
+                            match valid_tags {
+                                Some(allowed)
+                                    if !allowed.contains(t.as_str())
+                                        && !matches!(t.as_str(), "direct" | "block") =>
+                                {
+                                    proxy_tag
+                                }
+                                _ => t.as_str(),
+                            }
                         }
-                        _ => t.as_str(),
-                    },
+                    }
                 };
 
                 match item.rule_type {
@@ -1143,6 +1266,27 @@ pub fn generate_xray_routing_with_targets(
                         }
                     }
                     _ => {}
+                }
+            }
+
+            // Built-in scene groups statically resolved for standalone Xray
+            if routing.scene_routing_enabled {
+                for scene in routing.scene_groups.iter().filter(|g| g.enabled) {
+                    let resolved_target = resolve_xray_scene_target(scene, proxy_tag, valid_tags);
+                    let domains: Vec<String> = scene
+                        .builtin_domains
+                        .iter()
+                        .map(|d| d.trim().trim_start_matches('.').to_ascii_lowercase())
+                        .filter(|d| !d.is_empty())
+                        .map(|d| format!("domain:{d}"))
+                        .collect();
+                    if !domains.is_empty() {
+                        rules.push(json!({
+                            "type": "field",
+                            "domain": domains,
+                            "outboundTag": resolved_target
+                        }));
+                    }
                 }
             }
 
@@ -1607,5 +1751,111 @@ mod tests {
                 Some(verified[key].to_string_lossy().as_ref())
             );
         }
+    }
+
+    #[test]
+    fn test_scene_routing_default_off_and_enabled_across_cores() {
+        use crate::model::routing::{
+            default_scene_groups, normalize_scene_groups, SceneGroup, SceneTargetMode,
+        };
+
+        let mut routing = RoutingSettings::default();
+        assert!(!routing.scene_routing_enabled);
+        assert!(routing.scene_groups.is_empty());
+
+        // Disabled state emits zero scene rules
+        let sb_off = generate_singbox_route(&routing, "proxy");
+        assert!(!sb_off.to_string().contains("scene-ai"));
+        let mh_off = generate_mihomo_rules_yaml(&routing, "PROXY");
+        assert!(!mh_off.contains("scene-ai"));
+        let xr_off = generate_xray_routing(&routing, "proxy");
+        assert!(!xr_off.to_string().contains("openai.com"));
+
+        // Sanitizer strips invalid chars, leading dots, duplicates, and enforces scene- prefix
+        let cleaned = normalize_scene_groups(&[SceneGroup {
+            id: "AI;Evil!".to_string(),
+            name: "AI\nTest".to_string(),
+            enabled: true,
+            preset: false,
+            target_mode: SceneTargetMode::Auto,
+            target_node_id: None,
+            builtin_domains: vec![
+                ".OpenAI.COM.".to_string(),
+                "openai.com".to_string(),
+                "bad,domain.com".to_string(),
+            ],
+        }]);
+        assert_eq!(cleaned.len(), 1);
+        assert_eq!(cleaned[0].id, "scene-aievil");
+        assert_eq!(cleaned[0].name, "AITest");
+        assert_eq!(cleaned[0].builtin_domains, vec!["openai.com".to_string()]);
+
+        // Enabled state: AI -> node-us, Streaming -> Block (sing-box must use action: reject)
+        let mut scenes = default_scene_groups();
+        scenes[0].target_mode = SceneTargetMode::Node;
+        scenes[0].target_node_id = Some("node-us".to_string());
+        scenes[1].target_mode = SceneTargetMode::Block;
+        routing.scene_routing_enabled = true;
+        routing.scene_groups = scenes;
+        routing.custom_rules.push(RuleItem {
+            id: "r-scene".to_string(),
+            enabled: true,
+            rule_type: RuleType::DomainSuffix,
+            pattern: "my-ai.example.com".to_string(),
+            action: RuleAction::Tag("scene-streaming".to_string()),
+            description: None,
+            sort_order: 0,
+        });
+
+        let mut valid_tags = HashSet::new();
+        valid_tags.insert("scene-ai".to_string());
+        valid_tags.insert("scene-general".to_string());
+        valid_tags.insert("node-us".to_string());
+        valid_tags.insert("direct".to_string());
+        valid_tags.insert("proxy".to_string());
+
+        let sb_on =
+            generate_singbox_route_with_targets(&routing, "proxy", false, Some(&valid_tags));
+        let sb_rules = sb_on["rules"].as_array().unwrap();
+        assert!(sb_rules.iter().any(|r| {
+            r["domain_suffix"] == json!(["my-ai.example.com"]) && r["action"] == "reject"
+        }));
+        assert!(sb_rules.iter().any(|r| {
+            r["outbound"] == "scene-ai"
+                && r["domain_suffix"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|d| d == "openai.com"))
+        }));
+        assert!(sb_rules.iter().any(|r| {
+            r["action"] == "reject"
+                && r["domain_suffix"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|d| d == "netflix.com"))
+        }));
+
+        let mh_on = generate_mihomo_rules_yaml_with_targets(
+            &routing,
+            "PROXY",
+            false,
+            None,
+            Some(&valid_tags),
+        );
+        assert!(mh_on.contains("DOMAIN-SUFFIX,openai.com,scene-ai"));
+        assert!(mh_on.contains("DOMAIN-SUFFIX,netflix.com,REJECT"));
+
+        let xr_on = generate_xray_routing_with_targets(&routing, "proxy", Some(&valid_tags));
+        let xr_rules = xr_on["rules"].as_array().unwrap();
+        assert!(xr_rules.iter().any(|r| {
+            r["outboundTag"] == "node-us"
+                && r["domain"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|d| d == "domain:openai.com"))
+        }));
+        assert!(xr_rules.iter().any(|r| {
+            r["outboundTag"] == "block"
+                && r["domain"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|d| d == "domain:netflix.com"))
+        }));
     }
 }

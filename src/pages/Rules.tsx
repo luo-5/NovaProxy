@@ -32,6 +32,7 @@ import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet } from "../components/MobileSheet";
 import { LazyModalBoundary } from "../components/LazyModalBoundary";
 import { useAppStore } from "../stores/appStore";
+import { SceneRoutingPanel } from "../components/SceneRoutingPanel";
 import { toast } from "../lib/toastStore";
 import { isImeComposing } from "../lib/shortcuts";
 import {
@@ -51,7 +52,8 @@ const AddRuleModal = lazy(() =>
 
 export const Rules: React.FC = () => {
   const { t } = useTranslation();
-  const { isConnected } = useAppStore();
+  const { isConnected, coreStatus } = useAppStore();
+  const supportsClashApi = !isConnected || (coreStatus?.supports_clash_api ?? true);
   const isMoonlit = useIsMoonlitSketch();
   const pageKicker = useDraftingKicker("FIG. 04 / FLOW CHART", "PLATE — 04 · ROUTING RULES");
 
@@ -516,6 +518,14 @@ export const Rules: React.FC = () => {
 
           {/* Moonlit Sketch only: ribbon-bow divider between the two rule sections. */}
           {isMoonlit && <SkinDivider variant="bow" className="h-5 -my-1 md:-my-2" />}
+          {routingSettings && (
+            <SceneRoutingPanel
+              routingSettings={routingSettings}
+              onChange={setRoutingSettings}
+              isConnected={isConnected}
+              supportsClashApi={supportsClashApi}
+            />
+          )}
           {/* Custom Rules List */}
           <div className="sketch-card relative isolate p-4 md:p-6 space-y-3 md:space-y-4">
             <SkinCornerOrnaments variant="lace" positions="diagonal" />
@@ -1037,6 +1047,9 @@ export const Rules: React.FC = () => {
           <AddRuleModal
             isOpen={isAddOpen}
             initialRule={editingRule}
+            sceneGroups={
+              routingSettings?.scene_routing_enabled ? routingSettings.scene_groups : []
+            }
             onClose={() => {
               setIsAddOpen(false);
               setEditingRule(null);

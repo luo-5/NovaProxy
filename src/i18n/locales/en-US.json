@@ -748,5 +748,21 @@
     "clearConfirmTitle": "Clear Local Traffic Stats",
     "clearConfirmDesc": "This deletes all stored daily usage records permanently. Subscription quotas are unaffected.",
     "clearedToast": "Local traffic statistics cleared"
+  },
+  "sceneRouting": {
+    "title": "Scene-Based Routing (Policy Groups)",
+    "desc": "Bind independent exit nodes for AI services, streaming, and general proxy. Disabled by default with zero overhead.",
+    "enabledBadge": "Enabled",
+    "disabledBadge": "Off by default",
+    "targetAuto": "Auto (best node)",
+    "domainCount": "{{count}} domains",
+    "editDomains": "Edit domains",
+    "addCustomScene": "Add custom scene",
+    "newScenePlaceholder": "e.g. Work / Gaming",
+    "savedToast": "Scene routing settings saved",
+    "hotSwitchedToast": "Hot-switched to {{target}}",
+    "xrayHint": "Standalone Xray does not support live hot-switching scene groups. Restart core after changing targets.",
+    "ruleActionSceneLabel": "Or route to a scene group",
+    "ruleActionNone": "(None)"
   }
 }

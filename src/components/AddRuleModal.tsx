@@ -1,7 +1,13 @@
 import React, { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Network, AlertCircle } from "./icons/SketchIcons";
-import { upsertRoutingRule, type RuleItem, type RuleType, type RuleAction } from "../lib/ipc";
+import {
+  upsertRoutingRule,
+  type RuleItem,
+  type RuleType,
+  type RuleAction,
+  type SceneGroup,
+} from "../lib/ipc";
 import { MobileSheet } from "./MobileSheet";
 
 interface AddRuleModalProps {
@@ -10,6 +16,7 @@ interface AddRuleModalProps {
   onSuccess: (rule: RuleItem, isEdit: boolean) => void;
   nextSortOrder?: number;
   initialRule?: RuleItem | null;
+  sceneGroups?: SceneGroup[];
 }
 
 export const AddRuleModal: React.FC<AddRuleModalProps> = ({
@@ -18,13 +25,14 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
   onSuccess,
   nextSortOrder = 0,
   initialRule = null,
+  sceneGroups = [],
 }) => {
   const { t } = useTranslation();
   const formId = useId();
   const isEditing = Boolean(initialRule);
   const [ruleType, setRuleType] = useState<RuleType>("domain_suffix");
   const [rulePattern, setRulePattern] = useState<string>("");
-  const [action, setAction] = useState<"Proxy" | "Direct" | "Block">("Proxy");
+  const [action, setAction] = useState<string>("Proxy");
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -33,13 +41,15 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
     if (initialRule) {
       setRuleType(initialRule.rule_type);
       setRulePattern(initialRule.pattern);
-      setAction(
-        initialRule.action.type === "direct"
-          ? "Direct"
-          : initialRule.action.type === "block"
-          ? "Block"
-          : "Proxy"
-      );
+      if (initialRule.action.type === "direct") {
+        setAction("Direct");
+      } else if (initialRule.action.type === "block") {
+        setAction("Block");
+      } else if (initialRule.action.type === "tag" && initialRule.action.target) {
+        setAction(`tag:${initialRule.action.target}`);
+      } else {
+        setAction("Proxy");
+      }
     } else {
       setRuleType("domain_suffix");
       setRulePattern("");
@@ -63,7 +73,11 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
           ? { type: "proxy" }
           : action === "Direct"
           ? { type: "direct" }
-          : { type: "block" };
+          : action === "Block"
+          ? { type: "block" }
+          : action.startsWith("tag:")
+          ? { type: "tag", target: action.slice(4) }
+          : { type: "proxy" };
 
       const item: RuleItem = initialRule
         ? {
@@ -199,6 +213,30 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
               <span className="truncate">{t("rules.actionBlock")}</span>
             </button>
           </div>
+          {sceneGroups.filter((g) => g.enabled).length > 0 && (
+            <div className="mt-2.5">
+              <label className="block text-[11px] text-muted-foreground mb-1">
+                {t("sceneRouting.ruleActionSceneLabel")}
+              </label>
+              <select
+                value={action.startsWith("tag:") ? action : ""}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setAction(v || "Proxy");
+                }}
+                className="sketch-input w-full min-h-[40px] md:min-h-[34px] text-xs"
+              >
+                <option value="">{t("sceneRouting.ruleActionNone")}</option>
+                {sceneGroups
+                  .filter((g) => g.enabled)
+                  .map((g) => (
+                    <option key={g.id} value={`tag:${g.id}`}>
+                      {g.name} ({g.id})
+                    </option>
+                  ))}
+              </select>
+            </div>
+          )}
         </div>
       </form>
     </MobileSheet>

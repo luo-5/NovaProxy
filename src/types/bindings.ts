@@ -168,7 +168,13 @@ export type RuleAction = { "type": "proxy" } | { "type": "direct" } | { "type": 
 
 export type RuleItem = { id: string, enabled: boolean, rule_type: RuleType, pattern: string, action: RuleAction, description: string | null, sort_order: number, };
 
-export type RoutingSettings = { mode: RoutingMode, cn_direct: boolean, private_direct: boolean, ads_block: boolean, custom_rules: Array<RuleItem>, default_outbound: string, ruleset_mirror_base: string | null, };
+export type SceneTargetMode = "auto" | "node" | "direct" | "block";
+
+export type SceneGroup = { id: string, name: string, enabled: boolean, preset: boolean, target_mode: SceneTargetMode, target_node_id: string | null, builtin_domains: Array<string>, };
+
+export type SceneSwitchResult = { hot_switched: boolean, requires_restart: boolean, target_label: string, };
+
+export type RoutingSettings = { mode: RoutingMode, cn_direct: boolean, private_direct: boolean, ads_block: boolean, custom_rules: Array<RuleItem>, default_outbound: string, ruleset_mirror_base: string | null, scene_routing_enabled: boolean, scene_groups: Array<SceneGroup>, };
 
 export type DnsStrategy = "prefer_ipv4" | "prefer_ipv6" | "ipv4_only" | "ipv6_only";
 

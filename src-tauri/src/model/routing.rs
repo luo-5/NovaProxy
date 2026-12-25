@@ -101,6 +101,175 @@ fn default_true() -> bool {
     true
 }
 
+/// Target mode for a scene-based routing policy group.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SceneTargetMode {
+    #[default]
+    Auto,
+    Node,
+    Direct,
+    Block,
+}
+
+/// Independent scene-based proxy policy group (opt-in, disabled by default).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct SceneGroup {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub preset: bool,
+    #[serde(default)]
+    pub target_mode: SceneTargetMode,
+    #[serde(default)]
+    pub target_node_id: Option<String>,
+    #[serde(default)]
+    pub builtin_domains: Vec<String>,
+}
+
+/// Outcome of switching a single scene policy group's target node/mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct SceneSwitchResult {
+    pub hot_switched: bool,
+    pub requires_restart: bool,
+    pub target_label: String,
+}
+
+/// Returns the default preset scene groups (AI, Streaming, General Proxy).
+pub fn default_scene_groups() -> Vec<SceneGroup> {
+    vec![
+        SceneGroup {
+            id: "scene-ai".to_string(),
+            name: "AI Services".to_string(),
+            enabled: true,
+            preset: true,
+            target_mode: SceneTargetMode::Auto,
+            target_node_id: None,
+            builtin_domains: vec![
+                "openai.com".to_string(),
+                "chatgpt.com".to_string(),
+                "oaistatic.com".to_string(),
+                "anthropic.com".to_string(),
+                "claude.ai".to_string(),
+                "gemini.google.com".to_string(),
+                "generativelanguage.googleapis.com".to_string(),
+                "aistudio.google.com".to_string(),
+                "perplexity.ai".to_string(),
+            ],
+        },
+        SceneGroup {
+            id: "scene-streaming".to_string(),
+            name: "Streaming".to_string(),
+            enabled: true,
+            preset: true,
+            target_mode: SceneTargetMode::Auto,
+            target_node_id: None,
+            builtin_domains: vec![
+                "youtube.com".to_string(),
+                "youtu.be".to_string(),
+                "googlevideo.com".to_string(),
+                "netflix.com".to_string(),
+                "nflxvideo.net".to_string(),
+                "disneyplus.com".to_string(),
+                "spotify.com".to_string(),
+                "twitch.tv".to_string(),
+            ],
+        },
+        SceneGroup {
+            id: "scene-general".to_string(),
+            name: "General Proxy".to_string(),
+            enabled: true,
+            preset: true,
+            target_mode: SceneTargetMode::Auto,
+            target_node_id: None,
+            builtin_domains: vec![
+                "github.com".to_string(),
+                "githubusercontent.com".to_string(),
+                "wikipedia.org".to_string(),
+                "reddit.com".to_string(),
+                "x.com".to_string(),
+                "twitter.com".to_string(),
+            ],
+        },
+    ]
+}
+
+/// Validates and canonicalizes scene group IDs (`scene-[a-z0-9_-]{1,32}`), names, and domains.
+/// Caps total scene groups at 32 and deduplicates IDs and domain suffixes.
+pub fn normalize_scene_groups(groups: &[SceneGroup]) -> Vec<SceneGroup> {
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for g in groups {
+        if out.len() >= 32 {
+            break;
+        }
+        let raw_id = g.id.trim().to_ascii_lowercase();
+        let slug: String = raw_id
+            .strip_prefix("scene-")
+            .unwrap_or(raw_id.as_str())
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(32)
+            .collect();
+        if slug.is_empty() {
+            continue;
+        }
+        let id = format!("scene-{slug}");
+        if !seen_ids.insert(id.clone()) {
+            continue;
+        }
+        let name = g
+            .name
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(48)
+            .collect::<String>();
+        let clean_name = if name.is_empty() { id.clone() } else { name };
+
+        let mut seen_domains = std::collections::BTreeSet::new();
+        for d in &g.builtin_domains {
+            let cleaned = d
+                .trim()
+                .trim_start_matches('.')
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
+            if cleaned.is_empty()
+                || cleaned.len() > 253
+                || cleaned
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || c == ',' || c == '/')
+            {
+                continue;
+            }
+            seen_domains.insert(cleaned);
+        }
+
+        let target_node_id = g
+            .target_node_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        out.push(SceneGroup {
+            id,
+            name: clean_name,
+            enabled: g.enabled,
+            preset: g.preset,
+            target_mode: g.target_mode,
+            target_node_id,
+            builtin_domains: seen_domains.into_iter().collect(),
+        });
+    }
+    out
+}
+
 /// Application-wide routing settings
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(TS))]
@@ -119,6 +288,10 @@ pub struct RoutingSettings {
     pub default_outbound: String,
     #[serde(default)]
     pub ruleset_mirror_base: Option<String>,
+    #[serde(default)]
+    pub scene_routing_enabled: bool,
+    #[serde(default)]
+    pub scene_groups: Vec<SceneGroup>,
 }
 
 fn default_outbound_proxy() -> String {
@@ -135,6 +308,8 @@ impl Default for RoutingSettings {
             custom_rules: Vec::new(),
             default_outbound: "proxy".to_string(),
             ruleset_mirror_base: None,
+            scene_routing_enabled: false,
+            scene_groups: Vec::new(),
         }
     }
 }

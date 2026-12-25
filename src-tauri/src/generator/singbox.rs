@@ -508,6 +508,43 @@ pub fn generate_singbox_config_with_resolved_ips(
     final_outbounds.push(proxy_selector);
     final_outbounds.extend(outbounds);
 
+    let mut scene_tags = Vec::new();
+    if routing.scene_routing_enabled {
+        for scene in routing.scene_groups.iter().filter(|g| g.enabled) {
+            if scene.target_mode == crate::model::routing::SceneTargetMode::Block {
+                // Never emit deprecated `type: "block"` outbound in sing-box 1.14;
+                // routing rules pointing to Block scenes emit `action: "reject"` directly.
+                continue;
+            }
+            let mut scene_outbounds = vec!["auto".to_string()];
+            for pt in &all_proxy_tags {
+                if !scene_outbounds.contains(pt) {
+                    scene_outbounds.push(pt.clone());
+                }
+            }
+            scene_outbounds.push("direct".to_string());
+            let default_target = match scene.target_mode {
+                crate::model::routing::SceneTargetMode::Direct => "direct".to_string(),
+                crate::model::routing::SceneTargetMode::Node => scene
+                    .target_node_id
+                    .as_deref()
+                    .filter(|nid| all_proxy_tags.iter().any(|t| t == nid))
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "auto".to_string()),
+                crate::model::routing::SceneTargetMode::Auto
+                | crate::model::routing::SceneTargetMode::Block => "auto".to_string(),
+            };
+            final_outbounds.push(json!({
+                "type": "selector",
+                "tag": scene.id,
+                "outbounds": scene_outbounds,
+                "default": default_target,
+                "interrupt_exist_connections": false
+            }));
+            scene_tags.push(scene.id.clone());
+        }
+    }
+
     // Standard built-ins
     final_outbounds.push(json!({
         "type": "direct",
@@ -523,6 +560,7 @@ pub fn generate_singbox_config_with_resolved_ips(
     // 6. Route section (validate custom `RuleAction::Tag` targets against emitted tags)
     let mut valid_route_tags: HashSet<String> = all_proxy_tags.into_iter().collect();
     valid_route_tags.extend(group_tags);
+    valid_route_tags.extend(scene_tags);
     valid_route_tags.insert("proxy".to_string());
     valid_route_tags.insert("direct".to_string());
     valid_route_tags.insert("block".to_string());
