@@ -55,6 +55,36 @@ pub fn parse_sc_query_output(stdout: &str, stderr: &str, exit_code: Option<i32>)
     }
 }
 
+/// Parses `launchctl print system/com.novaproxy.helper` output into `ServiceState`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn parse_launchctl_print_output(stdout: &str, exit_code: Option<i32>) -> ServiceState {
+    if exit_code != Some(0) {
+        return ServiceState::Stopped;
+    }
+    let lower = stdout.to_ascii_lowercase();
+    for line in lower.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("state =") {
+            let state_val = rest.trim();
+            if state_val == "running" {
+                return ServiceState::Running;
+            }
+            if state_val == "waiting"
+                || state_val == "not running"
+                || state_val == "spawn scheduled"
+            {
+                return ServiceState::Stopped;
+            }
+        }
+        if let Some(rest) = trimmed.strip_prefix("pid =") {
+            if rest.trim().parse::<u32>().is_ok_and(|pid| pid > 0) {
+                return ServiceState::Running;
+            }
+        }
+    }
+    ServiceState::Stopped
+}
+
 /// Checks the live state of `NovaProxyHelper` across OS service managers.
 pub fn query_service_state() -> Result<ServiceState, SystemError> {
     #[cfg(target_os = "windows")]
@@ -98,13 +128,18 @@ pub fn query_service_state() -> Result<ServiceState, SystemError> {
         if !plist.exists() {
             return Ok(ServiceState::NotInstalled);
         }
-        let Ok(out) = std::process::Command::new("launchctl")
-            .args(["list", "com.novaproxy.helper"])
+        if let Ok(out) = std::process::Command::new("launchctl")
+            .args(["print", "system/com.novaproxy.helper"])
             .output()
-        else {
-            return Ok(ServiceState::Stopped);
-        };
-        if out.status.success() {
+        {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let parsed = parse_launchctl_print_output(&stdout, out.status.code());
+            if parsed == ServiceState::Running {
+                return Ok(ServiceState::Running);
+            }
+        }
+        // Fallback when `launchctl print` is restricted or omits state: check socket presence.
+        if std::path::Path::new(crate::system::helper_protocol::MACOS_HELPER_SOCKET_PATH).exists() {
             Ok(ServiceState::Running)
         } else {
             Ok(ServiceState::Stopped)
@@ -149,6 +184,39 @@ SERVICE_NAME: NovaProxyHelper
         assert_eq!(
             parse_sc_query_output(missing_out, "", Some(1060)),
             ServiceState::NotInstalled
+        );
+    }
+
+    #[test]
+    fn test_parse_launchctl_print_output_variants() {
+        let running = r#"
+system/com.novaproxy.helper = {
+    active count = 1
+    state = running
+    pid = 1482
+}
+"#;
+        assert_eq!(
+            parse_launchctl_print_output(running, Some(0)),
+            ServiceState::Running
+        );
+
+        let running_pid_only = "    pid = 42\n";
+        assert_eq!(
+            parse_launchctl_print_output(running_pid_only, Some(0)),
+            ServiceState::Running
+        );
+
+        let waiting = "    state = waiting\n";
+        assert_eq!(
+            parse_launchctl_print_output(waiting, Some(0)),
+            ServiceState::Stopped
+        );
+
+        let failed = "Could not find service \"com.novaproxy.helper\" in domain for system";
+        assert_eq!(
+            parse_launchctl_print_output(failed, Some(113)),
+            ServiceState::Stopped
         );
     }
 

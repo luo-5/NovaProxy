@@ -690,7 +690,6 @@ mod imp_macos {
         pub cores_dir: PathBuf,
         pub runtime_dir: PathBuf,
         pub policy: HelperPolicy,
-        pub apply_admin_acl: bool,
     }
 
     struct ActiveSession {
@@ -1013,7 +1012,6 @@ mod imp_macos {
                 drop(log_tx);
 
                 let mut logs_open = true;
-                let mut exit_code: Option<i32> = None;
 
                 loop {
                     tokio::select! {
@@ -1034,7 +1032,7 @@ mod imp_macos {
                             break;
                         }
                         status = child.wait() => {
-                            exit_code = status.ok().and_then(|s| s.code());
+                            let exit_code = status.ok().and_then(|s| s.code());
                             let drain_deadline = tokio::time::Instant::now() + Duration::from_millis(200);
                             while logs_open && tokio::time::Instant::now() < drain_deadline {
                                 match tokio::time::timeout(Duration::from_millis(50), log_rx.recv()).await {
@@ -1085,7 +1083,6 @@ mod imp_macos {
                     }
                 }
 
-                let _ = exit_code;
                 let _ = std::fs::remove_file(&cfg_path);
                 let mut guard = state.active.lock().await;
                 if guard.as_ref().is_some_and(|s| s.id == session_id) {

@@ -177,6 +177,7 @@ class NovaProxyWidgetActionReceiver : BroadcastReceiver() {
                 force = true,
                 overrideSubtitle = if (zh) "正在断开…" else "Stopping…"
             )
+            val expectedEpochs = NovaProxyTileService.currentTunnelEpochs()
             val dispatched = AndroidVpnPlugin.dispatchTileToggle(NovaProxyTileService.TILE_ACTION_STOP)
             val pendingResult = goAsync()
             Thread({
@@ -187,7 +188,9 @@ class NovaProxyWidgetActionReceiver : BroadcastReceiver() {
                         } catch (_: InterruptedException) {
                             return@Thread
                         }
-                        if (NovaProxyTileService.isProxyRunning()) {
+                        if (NovaProxyTileService.currentTunnelEpochs() == expectedEpochs &&
+                            NovaProxyTileService.isProxyRunning()
+                        ) {
                             NovaProxyTileService.stopAllActiveTunnelsDirect(appCtx)
                         }
                     } else {

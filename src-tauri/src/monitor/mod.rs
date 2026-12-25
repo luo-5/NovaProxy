@@ -12,8 +12,8 @@ pub mod traffic_stats;
 
 pub use connections::{close_clash_connection, fetch_clash_connections};
 pub use exit_check::{
-    check_node_exit_health_impl, NodeExitCheckReport, ServiceCheckStatus, ServiceReachabilityItem,
-    ThroughputCheckResult,
+    check_node_exit_health_impl, ExitCheckCancelStore, ExitCheckCancelToken, NodeExitCheckReport,
+    ServiceCheckStatus, ServiceReachabilityItem, ThroughputCheckResult,
 };
 pub use health::{FailoverEvent, HealthAlertEvent, HealthCheckResult, HealthError, HealthMonitor};
 pub use latency::{

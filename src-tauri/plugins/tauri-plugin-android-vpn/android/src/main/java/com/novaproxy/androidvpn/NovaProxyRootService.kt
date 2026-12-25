@@ -165,6 +165,8 @@ class NovaProxyRootService : Service() {
             return finishedCleanly
         }
 
+        internal fun currentControlEpoch(): Long = controlEpoch.get()
+
         fun getTrafficStats(): Pair<Long, Long> {
             return if (!isRunningFlag.get()) {
                 0L to 0L
@@ -191,6 +193,7 @@ class NovaProxyRootService : Service() {
         // otherwise stale iptables rules could blackhole device connectivity.
         if (intent == null || intent.action != ACTION_START) {
             if (intent?.action == ACTION_STOP) {
+                val expectedEpoch = controlEpoch.get()
                 val dispatched = AndroidVpnPlugin.dispatchTileToggle(NovaProxyTileService.TILE_ACTION_STOP)
                 if (dispatched) {
                     val appCtx = applicationContext
@@ -200,7 +203,7 @@ class NovaProxyRootService : Service() {
                         } catch (_: InterruptedException) {
                             return@Thread
                         }
-                        if (isRunningFlag.get()) {
+                        if (controlEpoch.get() == expectedEpoch && isRunningFlag.get()) {
                             synchronized(startSyncLock) {
                                 controlEpoch.incrementAndGet()
                             }
@@ -319,7 +322,7 @@ class NovaProxyRootService : Service() {
             .setOngoing(true)
             .addAction(
                 Notification.Action.Builder(
-                    null,
+                    null as android.graphics.drawable.Icon?,
                     disconnectLabel,
                     stopPi
                 ).build()

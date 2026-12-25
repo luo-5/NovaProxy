@@ -86,7 +86,6 @@ mod macos_service {
             cores_dir: root.join("cores"),
             runtime_dir: root.join("runtime"),
             policy,
-            apply_admin_acl: true,
         };
 
         STOP_REQUESTED.store(false, Ordering::SeqCst);

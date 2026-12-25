@@ -661,6 +661,9 @@ mod imp {
         std::fs::create_dir_all(work_dir)
             .map_err(|e| format!("Failed to prepare runtime directory: {e}"))?;
 
+        std::fs::create_dir_all(work_dir)
+            .map_err(|e| format!("Failed to prepare runtime directory: {e}"))?;
+
         let mut args = vec![
             "install".to_string(),
             "--owner-sid".to_string(),
@@ -1077,20 +1080,11 @@ mod imp_macos {
         let service_state = query_service_state().unwrap_or(ServiceState::NotInstalled);
         let local_hashes = collect_local_core_hashes(cores_dir, override_cores_dir);
 
-        if service_state != ServiceState::Running {
-            let detail = match service_state {
-                ServiceState::NotInstalled => {
-                    if bundled_helper_present {
-                        "com.novaproxy.helper LaunchDaemon is not installed. Install once for passwordless utun TUN mode.".to_string()
-                    } else {
-                        "novaproxy-helper binary is not bundled in this build; relaunch with admin rights for TUN.".to_string()
-                    }
-                }
-                ServiceState::Stopped => {
-                    "com.novaproxy.helper LaunchDaemon is installed but stopped.".to_string()
-                }
-                ServiceState::Paused => "com.novaproxy.helper LaunchDaemon is paused.".to_string(),
-                ServiceState::Running => unreachable!(),
+        if service_state == ServiceState::NotInstalled {
+            let detail = if bundled_helper_present {
+                "com.novaproxy.helper LaunchDaemon is not installed. Install once for passwordless utun TUN mode.".to_string()
+            } else {
+                "novaproxy-helper binary is not bundled in this build; relaunch with admin rights for TUN.".to_string()
             };
             return HelperServiceInfo {
                 supported: true,
@@ -1108,6 +1102,8 @@ mod imp_macos {
             };
         }
 
+        // Probe the Unix socket even if `launchctl` reported `Stopped`, because non-root GUI
+        // contexts may still reach an active LaunchDaemon socket cleanly.
         match ping_helper_blocking(Duration::from_millis(350)) {
             Ok(pong) => {
                 let needs_sync = helper_needs_sync(&app_version, work_dir, &local_hashes, &pong);
@@ -1125,7 +1121,7 @@ mod imp_macos {
                 };
                 HelperServiceInfo {
                     supported: true,
-                    service_state,
+                    service_state: ServiceState::Running,
                     reachable: true,
                     needs_sync,
                     helper_version: Some(pong.helper_version),
@@ -1138,22 +1134,50 @@ mod imp_macos {
                     detail,
                 }
             }
-            Err(err) => HelperServiceInfo {
-                supported: true,
-                service_state,
-                reachable: false,
-                needs_sync: true,
-                helper_version: None,
-                app_version,
-                protocol_version: None,
-                installed_cores: Vec::new(),
-                bundled_helper_present,
-                active_core: None,
-                active_pid: None,
-                detail: format!(
-                    "com.novaproxy.helper is listed by launchctl but socket is unreachable: {err}"
-                ),
-            },
+            Err(err) => {
+                if service_state != ServiceState::Running {
+                    let detail = match service_state {
+                        ServiceState::Stopped => {
+                            "com.novaproxy.helper LaunchDaemon is installed but stopped."
+                                .to_string()
+                        }
+                        ServiceState::Paused => {
+                            "com.novaproxy.helper LaunchDaemon is paused.".to_string()
+                        }
+                        _ => format!("com.novaproxy.helper socket is unreachable: {err}"),
+                    };
+                    return HelperServiceInfo {
+                        supported: true,
+                        service_state,
+                        reachable: false,
+                        needs_sync: false,
+                        helper_version: None,
+                        app_version,
+                        protocol_version: None,
+                        installed_cores: Vec::new(),
+                        bundled_helper_present,
+                        active_core: None,
+                        active_pid: None,
+                        detail,
+                    };
+                }
+                HelperServiceInfo {
+                    supported: true,
+                    service_state,
+                    reachable: false,
+                    needs_sync: true,
+                    helper_version: None,
+                    app_version,
+                    protocol_version: None,
+                    installed_cores: Vec::new(),
+                    bundled_helper_present,
+                    active_core: None,
+                    active_pid: None,
+                    detail: format!(
+                        "com.novaproxy.helper is listed by launchctl but socket is unreachable: {err}"
+                    ),
+                }
+            }
         }
     }
 
@@ -1174,6 +1198,9 @@ mod imp_macos {
                     p.is_file().then_some(p)
                 })
         };
+        std::fs::create_dir_all(work_dir)
+            .map_err(|e| format!("Failed to prepare runtime directory: {e}"))?;
+
         let mut args = vec![
             "install".to_string(),
             "--owner-uid".to_string(),

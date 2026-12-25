@@ -371,11 +371,13 @@ pub fn check_wintun_status_with_context(
     #[cfg(target_os = "macos")]
     {
         let _ = (bundled_cores_dir, override_cores_dir);
-        let helper_ready_detail = if !elevated && service_state == ServiceState::Running {
+        let mut effective_service_state = service_state;
+        let helper_ready_detail = if !elevated && service_state != ServiceState::NotInstalled {
             match crate::system::helper_client::ping_helper_blocking(
                 std::time::Duration::from_millis(350),
             ) {
                 Ok(pong) => {
+                    effective_service_state = ServiceState::Running;
                     let has_tun_core = pong.installed_cores.iter().any(|c| {
                         matches!(
                             c.core,
@@ -397,13 +399,15 @@ pub fn check_wintun_status_with_context(
                         Err("com.novaproxy.helper authorized runtime directory does not match this app instance; click Sync/Upgrade.".to_string())
                     }
                 }
-                Err(err) => Err(format!(
+                Err(err) if service_state == ServiceState::Running => Err(format!(
                     "com.novaproxy.helper is running but socket is unreachable: {err}"
                 )),
+                Err(_) => Err(String::new()),
             }
         } else {
             Err(String::new())
         };
+        let service_state = effective_service_state;
         let can_privilege = elevated || helper_ready_detail.is_ok();
         let message = if let Ok(ref ver) = helper_ready_detail {
             format!("macOS utun ready via com.novaproxy.helper v{ver} (no password needed)")

@@ -1,5 +1,8 @@
 use crate::core::capabilities::{CapabilityError, CoreCapabilitiesRegistry};
-use crate::core::hot_reload::{fetch_clash_group_selected_timeout, reconcile_startup_selector};
+use crate::core::hot_reload::{
+    fetch_clash_group_selected_timeout, reconcile_scene_group_selectors,
+    reconcile_startup_selector, SceneReconcileTarget,
+};
 use crate::core::process::{
     build_core_run_command_with_role, check_core_config, default_minimal_singbox_config,
     extract_clash_api_port, find_available_port, patch_relay_outbound_port,
@@ -205,6 +208,9 @@ pub struct CoreStartRequest {
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
     pub expected_proxy_tags: Vec<String>,
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub scene_reconcile_targets: Vec<SceneReconcileTarget>,
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
     pub preferred_node_id: Option<String>,
@@ -1068,6 +1074,7 @@ impl CoreManager {
                 runtime_active_node_id: Some(node.id.clone()),
                 is_failover_active: false,
                 failover_reason: None,
+                ..Default::default()
             });
         }
 
@@ -1099,6 +1106,59 @@ impl CoreManager {
             }
             CoreType::Xray => Vec::new(),
         };
+        let scene_reconcile_targets =
+            if selection.core != CoreType::Xray && routing.scene_routing_enabled {
+                let mihomo_names = if selection.core == CoreType::Mihomo {
+                    Some(crate::generator::mihomo::resolve_mihomo_proxy_names(nodes))
+                } else {
+                    None
+                };
+                routing
+                    .scene_groups
+                    .iter()
+                    .filter(|g| {
+                        g.enabled && g.target_mode != crate::model::routing::SceneTargetMode::Block
+                    })
+                    .map(|g| {
+                        let expected_candidates = match g.target_mode {
+                            crate::model::routing::SceneTargetMode::Direct => {
+                                vec!["direct".to_string(), "DIRECT".to_string()]
+                            }
+                            crate::model::routing::SceneTargetMode::Auto => {
+                                vec!["auto".to_string(), "AUTO".to_string()]
+                            }
+                            crate::model::routing::SceneTargetMode::Node => {
+                                let mut cands = Vec::new();
+                                if let Some(ref tid) = g.target_node_id {
+                                    if let Some(ref names) = mihomo_names {
+                                        if let Some(mn) = names.get(tid) {
+                                            cands.push(mn.clone());
+                                        }
+                                    }
+                                    cands.push(tid.clone());
+                                    if let Some(n) = nodes.iter().find(|n| &n.id == tid) {
+                                        if !n.name.trim().is_empty() && !cands.contains(&n.name) {
+                                            cands.push(n.name.clone());
+                                        }
+                                    }
+                                }
+                                if cands.is_empty() {
+                                    cands.push("auto".to_string());
+                                    cands.push("AUTO".to_string());
+                                }
+                                cands
+                            }
+                            crate::model::routing::SceneTargetMode::Block => Vec::new(),
+                        };
+                        SceneReconcileTarget {
+                            group_tag: g.id.clone(),
+                            expected_candidates,
+                        }
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
         Ok(CoreStartRequest {
             core_type: Some(selection.core),
             config_json: Some(config_json),
@@ -1115,6 +1175,7 @@ impl CoreManager {
             tun_excluded_ips: cached_tun_ips,
             config_gen_ms: plan_timer.elapsed().as_millis() as u64,
             expected_proxy_tags,
+            scene_reconcile_targets,
             preferred_node_id: Some(node.id.clone()),
             runtime_active_node_id: Some(node.id.clone()),
             is_failover_active: false,
@@ -2067,6 +2128,26 @@ impl CoreManager {
                             std::io::Error::other(reason),
                         )));
                     }
+                }
+            }
+            if !req.scene_reconcile_targets.is_empty() {
+                let healed = reconcile_scene_group_selectors(
+                    core,
+                    clash_port,
+                    req.clash_api_secret.as_deref(),
+                    &req.scene_reconcile_targets,
+                    Duration::from_millis(400),
+                )
+                .await;
+                for (group_tag, prev, selected) in healed {
+                    self.emit_log(
+                        Some(core),
+                        LogStream::System,
+                        LogLevel::Warn,
+                        format!(
+                            "[Scene Guard] Scene selector '{group_tag}' drifted (was '{prev}'); reconciled to '{selected}'"
+                        ),
+                    );
                 }
             }
         }

@@ -131,6 +131,9 @@ class NovaProxyTileService : TileService() {
             resetTrafficMeta()
         }
 
+        internal fun currentTunnelEpochs(): Pair<Long, Long> =
+            NovaProxyVpnService.currentControlEpoch() to NovaProxyRootService.currentControlEpoch()
+
         internal fun isProxyRunning(): Boolean {
             return NovaProxyVpnService.isRunningFlag.get() ||
                 NovaProxyRootService.isRunningFlag.get()
@@ -180,17 +183,19 @@ class NovaProxyTileService : TileService() {
         val zh = isZhLocale()
         if (isProxyRunning()) {
             updateTileUi(Tile.STATE_UNAVAILABLE, if (zh) "正在断开…" else "Stopping…")
+            val expectedEpochs = currentTunnelEpochs()
             val dispatched = AndroidVpnPlugin.dispatchTileToggle(TILE_ACTION_STOP)
             val appCtx = applicationContext
             if (dispatched) {
-                // Watchdog fallback: if WebView is frozen/killed, tear down tunnel directly after 3.5s.
+                // Watchdog fallback: if WebView is frozen/killed, tear down tunnel directly after 3.5s
+                // only if no newer start/stop transition superseded this request.
                 Thread({
                     try {
                         Thread.sleep(3500L)
                     } catch (_: InterruptedException) {
                         return@Thread
                     }
-                    if (isProxyRunning()) {
+                    if (currentTunnelEpochs() == expectedEpochs && isProxyRunning()) {
                         NovaProxyVpnService.stopActiveInstanceAndAwait(3000L)
                         if (NovaProxyRootService.isRunningFlag.get()) {
                             NovaProxyRootService.stopActiveInstanceAndAwait(5000L)

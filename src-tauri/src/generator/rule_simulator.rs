@@ -195,11 +195,11 @@ fn resolve_action_outcome(
     routing: &RoutingSettings,
     nodes: &[ProxyNode],
     active_node_name: &str,
-) -> (String, String) {
+) -> (String, String, Option<String>) {
     match action {
-        RuleAction::Proxy => ("proxy".to_string(), active_node_name.to_string()),
-        RuleAction::Direct => ("direct".to_string(), "DIRECT".to_string()),
-        RuleAction::Block => ("block".to_string(), "REJECT".to_string()),
+        RuleAction::Proxy => ("proxy".to_string(), active_node_name.to_string(), None),
+        RuleAction::Direct => ("direct".to_string(), "DIRECT".to_string(), None),
+        RuleAction::Block => ("block".to_string(), "REJECT".to_string(), None),
         RuleAction::Tag(tag) => {
             if routing.scene_routing_enabled {
                 if let Some(scene) = routing
@@ -220,10 +220,22 @@ fn resolve_action_outcome(
                             format!("{} -> {n}", scene.name)
                         }
                     };
-                    return ("scene".to_string(), label);
+                    return ("scene".to_string(), label, None);
                 }
             }
-            ("tag".to_string(), tag.clone())
+            match tag.trim().to_ascii_lowercase().as_str() {
+                "direct" => ("direct".to_string(), "DIRECT".to_string(), None),
+                "block" | "reject" => ("block".to_string(), "REJECT".to_string(), None),
+                "auto" => ("proxy".to_string(), "AUTO".to_string(), None),
+                "proxy" => ("proxy".to_string(), active_node_name.to_string(), None),
+                _ => (
+                    "proxy".to_string(),
+                    active_node_name.to_string(),
+                    Some(format!(
+                        "Scene group '{tag}' is inactive; fell back to default proxy '{active_node_name}'"
+                    )),
+                ),
+            }
         }
     }
 }
@@ -266,18 +278,32 @@ pub fn simulate_routing_rule(
     active_node_id: Option<&str>,
     ipv4_only_egress: bool,
 ) -> Result<RuleSimulationResult, String> {
-    let (host, parsed_port, ip_opt) = parse_query_host_and_port(&input.query)?;
-    let resolved_port = input.port.filter(|&p| p > 0).or(parsed_port);
     let process = input
         .process_name
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let query_empty = input.query.trim().is_empty();
+    let (host, parsed_port, ip_opt, is_process_only) = if query_empty {
+        if let Some(proc_name) = process {
+            (proc_name.to_string(), None, None, true)
+        } else {
+            return Err("Query or process name cannot be empty".to_string());
+        }
+    } else {
+        let (h, p, ip) = parse_query_host_and_port(&input.query)?;
+        (h, p, ip, false)
+    };
+    let resolved_port = input.port.filter(|&p| p > 0).or(parsed_port);
 
-    let detected_kind = match ip_opt {
-        Some(IpAddr::V4(_)) => "ipv4",
-        Some(IpAddr::V6(_)) => "ipv6",
-        None => "domain",
+    let detected_kind = if is_process_only {
+        "process"
+    } else {
+        match ip_opt {
+            Some(IpAddr::V4(_)) => "ipv4",
+            Some(IpAddr::V6(_)) => "ipv6",
+            None => "domain",
+        }
     }
     .to_string();
 
@@ -384,13 +410,16 @@ pub fn simulate_routing_rule(
         }
         match rule_matches_locally(rule, &host, ip_opt, resolved_port, process) {
             Some(true) => {
-                let (action, target_label) =
+                let (action, target_label, fallback_note) =
                     resolve_action_outcome(&rule.action, routing, nodes, &active_node_name);
                 let summary = format!("{} {} -> {}", rule.rule_type.as_str(), rule.pattern, action);
                 trace.push(RuleEvaluationStep {
                     stage: "custom_rule".to_string(),
                     matched: true,
-                    detail: summary.clone(),
+                    detail: match fallback_note {
+                        Some(note) => format!("{summary} ({note})"),
+                        None => summary.clone(),
+                    },
                 });
                 return Ok(RuleSimulationResult {
                     normalized_host: host,
@@ -423,7 +452,7 @@ pub fn simulate_routing_rule(
     }
 
     // 4. Opt-in scene policy groups
-    if routing.scene_routing_enabled && ip_opt.is_none() {
+    if routing.scene_routing_enabled && ip_opt.is_none() && !is_process_only {
         for scene in routing.scene_groups.iter().filter(|g| g.enabled) {
             if let Some(matched_suffix) = scene
                 .builtin_domains
@@ -472,14 +501,14 @@ pub fn simulate_routing_rule(
     }
 
     // 5. Preset Ads Block & CN Direct
-    if routing.ads_block && ip_opt.is_none() {
+    if routing.ads_block && ip_opt.is_none() && !is_process_only {
         caveats.push(
             "geosite-ads membership is evaluated at runtime using the pinned binary ruleset"
                 .to_string(),
         );
     }
 
-    if routing.cn_direct {
+    if routing.cn_direct && !is_process_only {
         if let Some(ip) = ip_opt {
             let cn = is_cn_ip(ip);
             trace.push(RuleEvaluationStep {
@@ -748,5 +777,70 @@ mod tests {
         assert_eq!(res_on.final_action, "scene");
         assert_eq!(res_on.matched_rule_source, "scene_group");
         assert!(res_on.resolved_target_label.contains("US-West"));
+    }
+
+    #[test]
+    fn test_process_only_query_and_inactive_scene_fallback() {
+        let nodes = sample_nodes();
+        let routing = RoutingSettings {
+            mode: RoutingMode::Rule,
+            scene_routing_enabled: false,
+            custom_rules: vec![
+                RuleItem {
+                    id: "r-proc".to_string(),
+                    enabled: true,
+                    rule_type: RuleType::ProcessName,
+                    pattern: "chrome.exe".to_string(),
+                    action: RuleAction::Direct,
+                    description: None,
+                    sort_order: 1,
+                },
+                RuleItem {
+                    id: "r-inactive-scene".to_string(),
+                    enabled: true,
+                    rule_type: RuleType::DomainSuffix,
+                    pattern: "example.org".to_string(),
+                    action: RuleAction::Tag("scene-ai".to_string()),
+                    description: None,
+                    sort_order: 2,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let proc_res = simulate_routing_rule(
+            &RuleSimulationInput {
+                query: "   ".to_string(),
+                process_name: Some("Chrome.exe".to_string()),
+                port: None,
+            },
+            &routing,
+            &nodes,
+            Some("node-us"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(proc_res.detected_kind, "process");
+        assert_eq!(proc_res.final_action, "direct");
+        assert_eq!(proc_res.matched_rule_id.as_deref(), Some("r-proc"));
+
+        let fallback_res = simulate_routing_rule(
+            &RuleSimulationInput {
+                query: "sub.example.org".to_string(),
+                process_name: None,
+                port: None,
+            },
+            &routing,
+            &nodes,
+            Some("node-us"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(fallback_res.final_action, "proxy");
+        assert_eq!(fallback_res.resolved_target_label, "US-West");
+        assert!(fallback_res
+            .trace
+            .iter()
+            .any(|s| s.detail.contains("inactive")));
     }
 }

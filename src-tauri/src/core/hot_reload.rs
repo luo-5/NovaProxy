@@ -30,6 +30,73 @@ pub struct StartupReconcileOutcome {
     pub previous: Option<String>,
 }
 
+/// Desired initial selection for an opt-in scene policy group after core startup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneReconcileTarget {
+    pub group_tag: String,
+    pub expected_candidates: Vec<String>,
+}
+
+/// Reconciles enabled non-Block scene policy groups after core startup so stale `cache.db`
+/// selections never override user-configured targets. Returns `(group_tag, previous, selected)`
+/// for every group that was actively switched.
+pub async fn reconcile_scene_group_selectors(
+    core: CoreType,
+    clash_api_port: u16,
+    clash_api_secret: Option<&str>,
+    targets: &[SceneReconcileTarget],
+    per_group_timeout: Duration,
+) -> Vec<(String, String, String)> {
+    if core == CoreType::Xray || targets.is_empty() {
+        return Vec::new();
+    }
+    let mut reconciled = Vec::new();
+    for target in targets {
+        let mut unique: Vec<&str> = Vec::new();
+        for c in &target.expected_candidates {
+            let trimmed = c.trim();
+            if !trimmed.is_empty() && !unique.contains(&trimmed) {
+                unique.push(trimmed);
+            }
+        }
+        if unique.is_empty() {
+            continue;
+        }
+        let Ok(actual) = fetch_clash_group_selected_timeout(
+            clash_api_port,
+            clash_api_secret,
+            &target.group_tag,
+            per_group_timeout,
+        )
+        .await
+        else {
+            continue;
+        };
+        if unique.iter().any(|c| *c == actual) {
+            continue;
+        }
+        for candidate in &unique {
+            if try_hot_switch_proxy(
+                clash_api_port,
+                clash_api_secret,
+                &target.group_tag,
+                candidate,
+            )
+            .await
+            .is_ok()
+            {
+                reconciled.push((
+                    target.group_tag.clone(),
+                    actual.clone(),
+                    (*candidate).to_string(),
+                ));
+                break;
+            }
+        }
+    }
+    reconciled
+}
+
 /// Queries the currently active proxy tag (`"now"`) of a Clash API selector group.
 pub async fn fetch_clash_group_selected_timeout(
     clash_api_port: u16,
@@ -598,5 +665,40 @@ mod tests {
             Some("US Node")
         );
         assert_eq!(puts_mh.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn test_reconcile_scene_group_selectors_heals_drift() {
+        use std::sync::atomic::Ordering;
+
+        let (port, groups, puts) =
+            spawn_mock_clash_api(vec![("scene-ai", "node-jp"), ("scene-streaming", "auto")]).await;
+        let targets = vec![
+            SceneReconcileTarget {
+                group_tag: "scene-ai".to_string(),
+                expected_candidates: vec!["node-us".to_string()],
+            },
+            SceneReconcileTarget {
+                group_tag: "scene-streaming".to_string(),
+                expected_candidates: vec!["auto".to_string(), "AUTO".to_string()],
+            },
+        ];
+        let healed = reconcile_scene_group_selectors(
+            CoreType::SingBox,
+            port,
+            None,
+            &targets,
+            Duration::from_millis(500),
+        )
+        .await;
+        assert_eq!(healed.len(), 1);
+        assert_eq!(healed[0].0, "scene-ai");
+        assert_eq!(healed[0].1, "node-jp");
+        assert_eq!(healed[0].2, "node-us");
+        assert_eq!(
+            groups.lock().get("scene-ai").map(String::as_str),
+            Some("node-us")
+        );
+        assert_eq!(puts.load(Ordering::SeqCst), 1);
     }
 }

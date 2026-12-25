@@ -746,7 +746,7 @@ pub fn run() {
                 app_data_dir,
                 app_update_cancel: Arc::new(AtomicBool::new(false)),
                 app_update_in_progress: Arc::new(AtomicBool::new(false)),
-                exit_check_cancel: Arc::new(AtomicBool::new(false)),
+                exit_check_cancel: crate::monitor::ExitCheckCancelStore::default(),
                 deep_link_tickets: commands::DeepLinkTicketStore::default(),
             });
 

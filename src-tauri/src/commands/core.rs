@@ -100,6 +100,17 @@ fn sync_android_tile_node_name(app: &AppHandle, state: &AppState, node_id: &str)
         .ok()
         .and_then(|nodes| nodes.into_iter().find(|n| n.id == node_id).map(|n| n.name));
     let _ = app.android_vpn().update_tile_state(node_name.as_deref());
+    let status = state.core_manager.status();
+    if matches!(status.lifecycle, CoreLifecycleState::Running) {
+        let _ = app.android_vpn().update_traffic_notification(
+            tauri_plugin_android_vpn::TrafficNotificationUpdate {
+                active_node_name: node_name,
+                up_bps: 0,
+                down_bps: 0,
+                supports_speed: status.supports_clash_api,
+            },
+        );
+    }
 }
 
 #[cfg(not(target_os = "android"))]

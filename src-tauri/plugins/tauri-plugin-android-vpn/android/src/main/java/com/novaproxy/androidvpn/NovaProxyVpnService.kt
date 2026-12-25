@@ -162,6 +162,8 @@ class NovaProxyVpnService : VpnService() {
             return finishedCleanly
         }
 
+        internal fun currentControlEpoch(): Long = controlEpoch.get()
+
         fun getTrafficStats(): Pair<Long, Long> {
             return try {
                 if (!isRunningFlag.get() || !TProxyService.TProxyIsRunning()) {
@@ -195,6 +197,7 @@ class NovaProxyVpnService : VpnService() {
         if (intent == null || intent.action != ACTION_START) {
             val isUserStopAction = intent?.action == ACTION_STOP
             if (isUserStopAction) {
+                val expectedEpoch = controlEpoch.get()
                 val dispatched = AndroidVpnPlugin.dispatchTileToggle(NovaProxyTileService.TILE_ACTION_STOP)
                 if (dispatched) {
                     val appCtx = applicationContext
@@ -204,7 +207,7 @@ class NovaProxyVpnService : VpnService() {
                         } catch (_: InterruptedException) {
                             return@Thread
                         }
-                        if (isRunningFlag.get()) {
+                        if (controlEpoch.get() == expectedEpoch && isRunningFlag.get()) {
                             controlEpoch.incrementAndGet()
                             stopRequested = true
                             isRunningFlag.set(false)
@@ -369,7 +372,7 @@ class NovaProxyVpnService : VpnService() {
             .setOngoing(true)
             .addAction(
                 Notification.Action.Builder(
-                    null,
+                    null as android.graphics.drawable.Icon?,
                     disconnectLabel,
                     stopPi
                 ).build()

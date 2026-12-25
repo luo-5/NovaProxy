@@ -173,10 +173,7 @@ pub async fn check_node_exit_health(
     node_id: String,
     include_speed_test: Option<bool>,
 ) -> Result<crate::monitor::NodeExitCheckReport, String> {
-    use std::sync::atomic::Ordering;
-
-    state.exit_check_cancel.store(false, Ordering::SeqCst);
-    let cancel = state.exit_check_cancel.clone();
+    let cancel = state.exit_check_cancel.start_new();
 
     let db = state.db.clone();
     let id_lookup = node_id.clone();
@@ -207,8 +204,6 @@ pub async fn check_node_exit_health(
 
 #[tauri::command]
 pub fn cancel_node_exit_check(state: State<'_, AppState>) -> Result<(), String> {
-    state
-        .exit_check_cancel
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    state.exit_check_cancel.cancel_current();
     Ok(())
 }

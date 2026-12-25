@@ -16,8 +16,62 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 #[cfg(test)]
 use ts_rs::TS;
+
+/// Per-run cooperative cancellation token that immediately wakes waiting `tokio::select!` branches.
+#[derive(Debug, Default)]
+pub struct ExitCheckCancelToken {
+    cancelled: AtomicBool,
+    notify: Notify,
+}
+
+impl ExitCheckCancelToken {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub async fn cancelled(&self) {
+        let notified = self.notify.notified();
+        if self.is_cancelled() {
+            return;
+        }
+        notified.await;
+    }
+}
+
+/// Manages active exit-check run tokens so a new run cancels any previous run cleanly.
+#[derive(Debug, Clone, Default)]
+pub struct ExitCheckCancelStore {
+    current: Arc<parking_lot::Mutex<Option<Arc<ExitCheckCancelToken>>>>,
+}
+
+impl ExitCheckCancelStore {
+    pub fn start_new(&self) -> Arc<ExitCheckCancelToken> {
+        let next = ExitCheckCancelToken::new();
+        let prev = self.current.lock().replace(next.clone());
+        if let Some(old) = prev {
+            old.cancel();
+        }
+        next
+    }
+
+    pub fn cancel_current(&self) {
+        if let Some(cur) = self.current.lock().as_ref() {
+            cur.cancel();
+        }
+    }
+}
 
 const MAX_META_BODY_BYTES: usize = 64 * 1024;
 const MAX_SPEEDTEST_BYTES: u64 = 3 * 1024 * 1024;
@@ -94,9 +148,21 @@ fn build_proxied_client(proxy_url: &str) -> Result<reqwest::Client, String> {
 async fn read_bounded_text(
     mut resp: reqwest::Response,
     max_bytes: usize,
+    cancel: &ExitCheckCancelToken,
 ) -> Result<String, String> {
     let mut buf = Vec::with_capacity(max_bytes.min(8192));
-    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+    loop {
+        if cancel.is_cancelled() {
+            return Err("Cancelled".to_string());
+        }
+        let next = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err("Cancelled".to_string()),
+            c = resp.chunk() => c.map_err(|e| e.to_string())?,
+        };
+        let Some(chunk) = next else {
+            break;
+        };
         let remaining = max_bytes.saturating_sub(buf.len());
         if remaining == 0 {
             break;
@@ -301,29 +367,36 @@ fn classify_service_response(
 
 async fn probe_exit_ip(
     client: &reqwest::Client,
-    cancel: &AtomicBool,
+    cancel: &ExitCheckCancelToken,
 ) -> Result<ParsedExitIp, String> {
-    if cancel.load(Ordering::SeqCst) {
+    if cancel.is_cancelled() {
         return Err("Cancelled".to_string());
     }
-    let primary = tokio::time::timeout(IP_TIMEOUT, client.get("https://ipwho.is/").send()).await;
+    let primary = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err("Cancelled".to_string()),
+        res = tokio::time::timeout(IP_TIMEOUT, client.get("https://ipwho.is/").send()) => res,
+    };
     if let Ok(Ok(resp)) = primary {
         if resp.status().is_success() {
-            if let Ok(body) = read_bounded_text(resp, MAX_META_BODY_BYTES).await {
+            if let Ok(body) = read_bounded_text(resp, MAX_META_BODY_BYTES, cancel).await {
                 if let Ok(parsed) = parse_ipwhois_json(&body) {
                     return Ok(parsed);
                 }
             }
         }
     }
-    if cancel.load(Ordering::SeqCst) {
+    if cancel.is_cancelled() {
         return Err("Cancelled".to_string());
     }
-    let fallback =
-        tokio::time::timeout(IP_TIMEOUT, client.get("https://ipapi.co/json/").send()).await;
+    let fallback = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err("Cancelled".to_string()),
+        res = tokio::time::timeout(IP_TIMEOUT, client.get("https://ipapi.co/json/").send()) => res,
+    };
     match fallback {
         Ok(Ok(resp)) if resp.status().is_success() => {
-            let body = read_bounded_text(resp, MAX_META_BODY_BYTES).await?;
+            let body = read_bounded_text(resp, MAX_META_BODY_BYTES, cancel).await?;
             parse_ipapi_json(&body)
         }
         Ok(Ok(resp)) => Err(format!("HTTP {}", resp.status().as_u16())),
@@ -334,12 +407,12 @@ async fn probe_exit_ip(
 
 async fn probe_single_service(
     client: &reqwest::Client,
-    cancel: &AtomicBool,
+    cancel: &ExitCheckCancelToken,
     id: &'static str,
     label: &'static str,
     url: &'static str,
 ) -> ServiceReachabilityItem {
-    if cancel.load(Ordering::SeqCst) {
+    if cancel.is_cancelled() {
         return ServiceReachabilityItem {
             id: id.to_string(),
             label: label.to_string(),
@@ -351,16 +424,43 @@ async fn probe_single_service(
         };
     }
     let started = Instant::now();
-    match tokio::time::timeout(SERVICE_TIMEOUT, client.get(url).send()).await {
+    let sent = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            return ServiceReachabilityItem {
+                id: id.to_string(),
+                label: label.to_string(),
+                status: ServiceCheckStatus::Error,
+                http_status: None,
+                latency_ms: Some(started.elapsed().as_millis() as u64),
+                region: None,
+                note: Some("Cancelled".to_string()),
+            };
+        }
+        res = tokio::time::timeout(SERVICE_TIMEOUT, client.get(url).send()) => res,
+    };
+    match sent {
         Ok(Ok(resp)) => {
             let code = resp.status().as_u16();
             let ms = started.elapsed().as_millis() as u64;
             let body = if id == "youtube" {
                 String::new()
             } else {
-                read_bounded_text(resp, MAX_META_BODY_BYTES)
-                    .await
-                    .unwrap_or_default()
+                match read_bounded_text(resp, MAX_META_BODY_BYTES, cancel).await {
+                    Ok(text) => text,
+                    Err(err) if err == "Cancelled" => {
+                        return ServiceReachabilityItem {
+                            id: id.to_string(),
+                            label: label.to_string(),
+                            status: ServiceCheckStatus::Error,
+                            http_status: Some(code),
+                            latency_ms: Some(ms),
+                            region: None,
+                            note: Some("Cancelled".to_string()),
+                        };
+                    }
+                    Err(_) => String::new(),
+                }
             };
             let (status, region, note) = classify_service_response(id, code, &body);
             ServiceReachabilityItem {
@@ -399,28 +499,39 @@ async fn run_capped_throughput_probe(
     url: &str,
     max_bytes: u64,
     total_timeout: Duration,
-    cancel: &AtomicBool,
+    cancel: &ExitCheckCancelToken,
 ) -> ThroughputCheckResult {
     let started = Instant::now();
-    let res = tokio::time::timeout(total_timeout, async {
-        let mut resp = client.get(url).send().await.map_err(|e| e.to_string())?;
-        if !resp.status().is_success() {
-            return Err(format!("HTTP {}", resp.status().as_u16()));
-        }
-        let mut total: u64 = 0;
-        while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
-            if cancel.load(Ordering::SeqCst) {
-                return Err("Cancelled".to_string());
+    let res = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Ok(Err("Cancelled".to_string())),
+        out = tokio::time::timeout(total_timeout, async {
+            let mut resp = client.get(url).send().await.map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("HTTP {}", resp.status().as_u16()));
             }
-            let remain = max_bytes.saturating_sub(total);
-            total = total.saturating_add((chunk.len() as u64).min(remain));
-            if total >= max_bytes {
-                break;
+            let mut total: u64 = 0;
+            loop {
+                if cancel.is_cancelled() {
+                    return Err("Cancelled".to_string());
+                }
+                let next = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err("Cancelled".to_string()),
+                    c = resp.chunk() => c.map_err(|e| e.to_string())?,
+                };
+                let Some(chunk) = next else {
+                    break;
+                };
+                let remain = max_bytes.saturating_sub(total);
+                total = total.saturating_add((chunk.len() as u64).min(remain));
+                if total >= max_bytes {
+                    break;
+                }
             }
-        }
-        Ok::<u64, String>(total)
-    })
-    .await;
+            Ok::<u64, String>(total)
+        }) => out,
+    };
 
     let elapsed_ms = started.elapsed().as_millis().max(1) as u64;
     match res {
@@ -458,8 +569,11 @@ pub async fn check_node_exit_health_impl(
     settings: &AppSettings,
     base_dns: Option<&DnsSettings>,
     include_speed_test: bool,
-    cancel: Arc<AtomicBool>,
+    cancel: Arc<ExitCheckCancelToken>,
 ) -> Result<NodeExitCheckReport, String> {
+    if cancel.is_cancelled() {
+        return Err("Cancelled".to_string());
+    }
     let started = Instant::now();
     let status = core_manager.status();
     let reuse_running = matches!(status.lifecycle, CoreLifecycleState::Running)
@@ -488,6 +602,10 @@ pub async fn check_node_exit_health_impl(
         let spawned =
             spawn_single_node_ephemeral_socks(core_manager, node, all_nodes, settings, base_dns)
                 .await?;
+        if cancel.is_cancelled() {
+            spawned.shutdown().await;
+            return Err("Cancelled".to_string());
+        }
         let url = format!("socks5h://127.0.0.1:{}", spawned.mixed_port());
         ephemeral = Some(spawned);
         url
@@ -542,7 +660,7 @@ pub async fn check_node_exit_health_impl(
         ),
     );
 
-    let throughput = if include_speed_test && !cancel.load(Ordering::SeqCst) {
+    let throughput = if include_speed_test && !cancel.is_cancelled() {
         Some(
             run_capped_throughput_probe(
                 &client,
@@ -652,10 +770,13 @@ mod tests {
             .send()
             .await
             .unwrap();
-        let bounded = read_bounded_text(resp, MAX_META_BODY_BYTES).await.unwrap();
+        let bounded = read_bounded_text(resp, MAX_META_BODY_BYTES, &ExitCheckCancelToken::new())
+            .await
+            .unwrap();
         assert_eq!(bounded.len(), MAX_META_BODY_BYTES);
 
-        let cancel = AtomicBool::new(true);
+        let cancel = ExitCheckCancelToken::new();
+        cancel.cancel();
         let res = run_capped_throughput_probe(
             &client,
             &format!("http://{addr}/big"),
@@ -665,6 +786,43 @@ mod tests {
         )
         .await;
         assert!(res.error.is_some());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_exit_check_cancel_aborts_stalled_probe_immediately() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            if let Ok((_stream, _)) = listener.accept().await {
+                // Intentionally hold connection open with no response bytes.
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let cancel = ExitCheckCancelToken::new();
+        let cancel_bg = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            cancel_bg.cancel();
+        });
+
+        let started = Instant::now();
+        let res = run_capped_throughput_probe(
+            &client,
+            &format!("http://{addr}/stalled"),
+            MAX_SPEEDTEST_BYTES,
+            Duration::from_secs(8),
+            &cancel,
+        )
+        .await;
+        let elapsed = started.elapsed();
+        assert_eq!(res.error.as_deref(), Some("Cancelled"));
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "expected instant cancel, took {elapsed:?}"
+        );
         server.abort();
     }
 }
