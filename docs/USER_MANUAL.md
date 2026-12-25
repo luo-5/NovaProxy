@@ -11,7 +11,7 @@
 ### 1.2 四平台权限模型与已知架构限制
 - **系统代理模式**：Windows / macOS / Linux 均只需普通用户权限即可正常使用。
 - **TUN 虚拟网卡 / 全局接管模式**：
-  - **Windows（`x64` / `ARM64`）**：**已知架构限制**——当前尚未内置独立的最小权限 `NovaProxyHelper` 提权服务，开启 TUN 需通过设置页或提示框以管理员权限（UAC）重启**完整主程序**；若希望保持普通用户权限运行，请选择系统代理模式。
+  - **Windows（`x64` / `ARM64`）**：推荐通过弹窗或「系统设置」一次性授权安装独立的 **`NovaProxyHelper`** 服务（部署于仅 `SYSTEM` 与管理员可写的 `%ProgramData%\NovaProxy\helper\`，主程序全程保持普通用户权限，免 UAC 切换 TUN 且不阻塞后续无感升级）；未安装服务时仍保留「仅本次以管理员重启」回退方案。
   - **macOS（`arm64` / `x64`）**：同上，当前通过 `osascript` 管理员提权重启**完整主程序**以创建 `utun` 虚拟网卡，尚未拆出独立 LaunchDaemon Helper。
   - **Linux（Ubuntu / Debian / Fedora / Rocky Linux）**：支持在「系统设置」一键通过 `pkexec setcap` 为内核及主程序授予 `CAP_NET_ADMIN`，授权后普通用户即可免密码启用 TUN。
   - **Android**：默认使用免 Root 的系统 `VpnService` + `hev-socks5-tunnel`（首次连接需授权系统 VPN 弹窗；应用清单显式声明 `android:allowBackup="false"` 禁止系统云备份/ADB 备份带出敏感数据）；若设备具备 Magisk / KernelSU / APatch Root 授权，可在「系统设置」中切换至 **Root 透明代理模式**。

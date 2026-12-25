@@ -211,7 +211,7 @@ pub fn format_windows_ipv4_forwarding_warning() -> Option<String> {
 
 /// Inspects OS privilege / TUN driver readiness for the active platform.
 pub fn check_wintun_status(cores_dir: &Path) -> WintunStatus {
-    check_wintun_status_with_dirs(cores_dir, None)
+    check_wintun_status_with_context(cores_dir, None, None)
 }
 
 /// Inspects OS privilege / TUN driver readiness across both `override_cores_dir` and `bundled_cores_dir`.
@@ -219,12 +219,58 @@ pub fn check_wintun_status_with_dirs(
     bundled_cores_dir: &Path,
     override_cores_dir: Option<&Path>,
 ) -> WintunStatus {
+    check_wintun_status_with_context(bundled_cores_dir, override_cores_dir, None)
+}
+
+/// Inspects OS privilege / TUN driver readiness including live verification of `NovaProxyHelper`
+/// against `work_dir` when running unprivileged on Windows.
+pub fn check_wintun_status_with_context(
+    bundled_cores_dir: &Path,
+    override_cores_dir: Option<&Path>,
+    work_dir: Option<&Path>,
+) -> WintunStatus {
     let elevated = is_elevated();
     let service_state = query_service_state().unwrap_or(ServiceState::NotInstalled);
 
     #[cfg(target_os = "windows")]
     {
-        let can_privilege = elevated || service_state == ServiceState::Running;
+        let helper_ready_detail = if !elevated && service_state == ServiceState::Running {
+            match crate::system::helper_client::ping_helper_blocking(
+                std::time::Duration::from_millis(350),
+            ) {
+                Ok(pong) => {
+                    let has_tun_core = pong.installed_cores.iter().any(|c| {
+                        matches!(
+                            c.core,
+                            crate::model::CoreType::SingBox | crate::model::CoreType::Mihomo
+                        )
+                    });
+                    let dir_matches = work_dir.is_none_or(|expected| {
+                        let expected_canon = std::fs::canonicalize(expected)
+                            .unwrap_or_else(|_| expected.to_path_buf());
+                        crate::system::helper_protocol::normalize_windows_path_for_compare(
+                            &expected_canon,
+                        ) == crate::system::helper_protocol::normalize_windows_path_for_compare(
+                            Path::new(&pong.allowed_work_dir),
+                        )
+                    });
+                    if has_tun_core && dir_matches {
+                        Ok(pong.helper_version)
+                    } else if !has_tun_core {
+                        Err("NovaProxyHelper service is running but missing sing-box/mihomo; click Sync/Upgrade.".to_string())
+                    } else {
+                        Err("NovaProxyHelper authorized runtime directory does not match this app instance; click Sync/Upgrade.".to_string())
+                    }
+                }
+                Err(err) => Err(format!(
+                    "NovaProxyHelper service is running but pipe is unreachable: {err}"
+                )),
+            }
+        } else {
+            Err(String::new())
+        };
+        let helper_ready = helper_ready_detail.is_ok();
+        let can_privilege = elevated || helper_ready;
         let mut candidates = Vec::new();
         if let Some(override_dir) = override_cores_dir {
             candidates.push(override_dir.join("wintun.dll"));
@@ -249,14 +295,24 @@ pub fn check_wintun_status_with_dirs(
                 "Windows TUN ready, but IPv4 forwarding is enabled on {} (may cause TUN loops; consider System Proxy)",
                 forwarding_interfaces.join(", ")
             ),
-            (true, true, true) => "Windows TUN prerequisites satisfied (Wintun ready)".to_string(),
+            (true, true, true) => {
+                if let Ok(ref ver) = helper_ready_detail {
+                    format!("Windows TUN ready via NovaProxyHelper v{ver} (no UAC needed)")
+                } else {
+                    "Windows TUN prerequisites satisfied (Wintun ready)".to_string()
+                }
+            }
             (true, false, _) => {
-                "Elevated privileges ready; sing-box/mihomo will load or unpack Wintun on TUN start"
-                    .to_string()
+                if let Ok(ref ver) = helper_ready_detail {
+                    format!("NovaProxyHelper v{ver} ready; sing-box/mihomo will load or unpack Wintun on TUN start")
+                } else {
+                    "Elevated privileges ready; sing-box/mihomo will load or unpack Wintun on TUN start".to_string()
+                }
             }
-            (false, _, _) => {
-                "Administrator privileges required for TUN adapter creation on Windows".to_string()
-            }
+            (false, _, _) => match &helper_ready_detail {
+                Err(msg) if !msg.is_empty() => msg.clone(),
+                _ => "Install NovaProxyHelper service once (recommended) or relaunch as Administrator for TUN on Windows".to_string(),
+            },
         };
 
         WintunStatus {
@@ -272,6 +328,7 @@ pub fn check_wintun_status_with_dirs(
 
     #[cfg(target_os = "linux")]
     {
+        let _ = work_dir;
         let tun_dev = Path::new("/dev/net/tun");
         let wintun_present = tun_dev.exists();
         // B-09: Resolve the actual effective binary for each TUN-capable core (override takes precedence over bundled)
@@ -313,7 +370,7 @@ pub fn check_wintun_status_with_dirs(
 
     #[cfg(target_os = "macos")]
     {
-        let _ = (bundled_cores_dir, override_cores_dir);
+        let _ = (bundled_cores_dir, override_cores_dir, work_dir);
         let can_privilege = elevated || service_state == ServiceState::Running;
         let message = if can_privilege {
             "macOS utun prerequisites satisfied".to_string()
@@ -333,7 +390,7 @@ pub fn check_wintun_status_with_dirs(
 
     #[cfg(target_os = "android")]
     {
-        let _ = (bundled_cores_dir, override_cores_dir, elevated);
+        let _ = (bundled_cores_dir, override_cores_dir, work_dir, elevated);
         WintunStatus {
             elevated: true,
             wintun_present: true,
@@ -354,7 +411,7 @@ pub fn check_wintun_status_with_dirs(
         target_os = "android"
     )))]
     {
-        let _ = (bundled_cores_dir, override_cores_dir);
+        let _ = (bundled_cores_dir, override_cores_dir, work_dir);
         WintunStatus {
             elevated,
             wintun_present: false,
@@ -376,7 +433,16 @@ pub fn verify_tun_prerequisites() -> Result<(), SystemError> {
 pub fn verify_tun_prerequisites_with_cores(cores_dir: &Path) -> Result<(), SystemError> {
     #[cfg(target_os = "linux")]
     let ok = can_use_tun_on_host(cores_dir);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    let ok = {
+        let _ = cores_dir;
+        is_elevated()
+            || crate::system::helper_client::ping_helper_blocking(std::time::Duration::from_millis(
+                350,
+            ))
+            .is_ok()
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let ok = {
         let _ = cores_dir;
         is_elevated()

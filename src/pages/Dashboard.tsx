@@ -30,6 +30,8 @@ import {
   setSysproxy,
   isProcessElevated,
   checkWintunStatus,
+  getHelperServiceInfo,
+  installTunService,
   requestAdminRelaunch,
   listNodes,
   selectActiveNode,
@@ -48,6 +50,7 @@ import {
   type AndroidVpnStatus,
   type ComponentsHealth,
   type CoreStatusInfo,
+  type HelperServiceInfo,
   type ProxyNode,
 } from "../lib/ipc";
 import { formatBytes, formatLatency, getProtocolBadge } from "../lib/utils";
@@ -123,6 +126,8 @@ export const Dashboard: React.FC = () => {
     open: boolean;
     autoConnect: boolean;
   }>({ open: false, autoConnect: false });
+  const [helperInfo, setHelperInfo] = useState<HelperServiceInfo | null>(null);
+  const [installingHelper, setInstallingHelper] = useState<boolean>(false);
   const [currentSpeed, setCurrentSpeed] = useState<{ up: number; down: number }>({
     up: 0,
     down: 0,
@@ -213,6 +218,10 @@ export const Dashboard: React.FC = () => {
         }
         if (wintunRes.status === "fulfilled") {
           setTunReady(wintunRes.value.ready);
+        }
+        if (includeEnvChecks && platformInfo?.os === "windows") {
+          const hInfo = await getHelperServiceInfo().catch(() => null);
+          if (active && seq === syncSeqRef.current && hInfo) setHelperInfo(hInfo);
         }
 
         if (platformInfo?.os === "android") {
@@ -555,6 +564,10 @@ export const Dashboard: React.FC = () => {
             return;
           }
         } else if (!isLinux && !readyNow) {
+          if (isWindows) {
+            const hInfo = await getHelperServiceInfo().catch(() => null);
+            if (hInfo) setHelperInfo(hInfo);
+          }
           setElevationPrompt({
             open: true,
             autoConnect: autoConnectAfter || isConnected,
@@ -1972,8 +1985,16 @@ export const Dashboard: React.FC = () => {
       {/* Elevation Prompt Confirmation Sheet (Windows/macOS) */}
       <MobileSheet
         isOpen={elevationPrompt.open}
-        onClose={() => setElevationPrompt({ open: false, autoConnect: false })}
-        title={t("dashboard.elevationModalTitle")}
+        onClose={() => {
+          if (!installingHelper) {
+            setElevationPrompt({ open: false, autoConnect: false });
+          }
+        }}
+        title={
+          isWindows && helperInfo?.bundled_helper_present
+            ? t("dashboard.tunServiceModalTitle")
+            : t("dashboard.elevationModalTitle")
+        }
         icon={
           <span className="w-7 h-7 rounded-sketch-control border border-[color:var(--sketch-amber)] bg-[color:var(--sketch-amber-soft)] text-[color:var(--sketch-amber-ink)] flex items-center justify-center">
             <Shield className="w-4 h-4" aria-hidden="true" />
@@ -1985,44 +2006,110 @@ export const Dashboard: React.FC = () => {
             {!isAndroid ? (
               <button
                 type="button"
+                disabled={installingHelper}
                 onClick={() => {
                   setElevationPrompt({ open: false, autoConnect: false });
                   void switchToSysproxyAndStart();
                 }}
-                className="sketch-btn sketch-btn-ghost min-h-[36px] text-xs text-muted-foreground hover:text-foreground underline underline-offset-4"
+                className="sketch-btn sketch-btn-ghost min-h-[36px] text-xs text-muted-foreground hover:text-foreground underline underline-offset-4 disabled:opacity-50"
               >
                 {t("dashboard.elevationModalUseSysproxy")}
               </button>
             ) : (
               <span />
             )}
-            <div className="flex items-center justify-end gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
+                disabled={installingHelper}
                 onClick={() => setElevationPrompt({ open: false, autoConnect: false })}
-                className="sketch-btn min-h-[44px] md:min-h-[36px] text-xs"
+                className="sketch-btn min-h-[44px] md:min-h-[36px] text-xs disabled:opacity-50"
               >
                 {t("common.cancel")}
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const autoConnect = elevationPrompt.autoConnect;
-                  setElevationPrompt({ open: false, autoConnect: false });
-                  requestAdminRelaunch(true, autoConnect).catch((err) => {
-                    setErrorMsg(String(err));
-                  });
-                }}
-                className="sketch-btn sketch-btn-primary min-h-[44px] md:min-h-[36px] text-xs"
-              >
-                {t("dashboard.elevationModalConfirm")}
-              </button>
+              {isWindows && helperInfo?.bundled_helper_present && (
+                <button
+                  type="button"
+                  disabled={installingHelper}
+                  onClick={() => {
+                    const autoConnect = elevationPrompt.autoConnect;
+                    setElevationPrompt({ open: false, autoConnect: false });
+                    requestAdminRelaunch(true, autoConnect).catch((err) => {
+                      setErrorMsg(String(err));
+                    });
+                  }}
+                  className="sketch-btn min-h-[44px] md:min-h-[36px] text-xs disabled:opacity-50"
+                >
+                  {t("dashboard.tunServiceRelaunchFallback")}
+                </button>
+              )}
+              {isWindows && helperInfo?.bundled_helper_present ? (
+                <button
+                  type="button"
+                  disabled={installingHelper}
+                  onClick={async () => {
+                    const autoConnect = elevationPrompt.autoConnect;
+                    setInstallingHelper(true);
+                    setErrorMsg(null);
+                    try {
+                      const nextStatus = await installTunService();
+                      setTunReady(nextStatus.ready);
+                      const refreshed = await getHelperServiceInfo().catch(() => null);
+                      if (refreshed) setHelperInfo(refreshed);
+                      if (!nextStatus.ready) {
+                        setErrorMsg(nextStatus.message);
+                        return;
+                      }
+                      setElevationPrompt({ open: false, autoConnect: false });
+                      toast.success(t("dashboard.tunServiceInstalledToast"));
+                      await runSingleFlightOp(
+                        autoConnect ? "starting" : "updating",
+                        async () => {
+                          await setSysproxy(false).catch(() => {});
+                          await patchSettings({ tun_mode: true, system_proxy: false });
+                          setTunMode(true);
+                          setSystemProxy(false);
+                          if (autoConnect) {
+                            await startCoreInner();
+                          }
+                        }
+                      );
+                    } catch (err) {
+                      setErrorMsg(String(err));
+                      void logFrontendEvent("error", "Dashboard.installTunService", String(err));
+                    } finally {
+                      setInstallingHelper(false);
+                    }
+                  }}
+                  className="sketch-btn sketch-btn-primary min-h-[44px] md:min-h-[36px] text-xs disabled:opacity-50"
+                >
+                  {installingHelper
+                    ? t("dashboard.tunServiceInstalling")
+                    : t("dashboard.tunServiceInstallConfirm")}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const autoConnect = elevationPrompt.autoConnect;
+                    setElevationPrompt({ open: false, autoConnect: false });
+                    requestAdminRelaunch(true, autoConnect).catch((err) => {
+                      setErrorMsg(String(err));
+                    });
+                  }}
+                  className="sketch-btn sketch-btn-primary min-h-[44px] md:min-h-[36px] text-xs"
+                >
+                  {t("dashboard.elevationModalConfirm")}
+                </button>
+              )}
             </div>
           </div>
         }
       >
         <p className="text-xs text-muted-foreground leading-relaxed">
-          {t("dashboard.elevationModalDesc")}
+          {isWindows && helperInfo?.bundled_helper_present
+            ? t("dashboard.tunServiceModalDesc")
+            : t("dashboard.elevationModalDesc")}
         </p>
       </MobileSheet>
     </div>

@@ -17,6 +17,7 @@ import type {
   DnsSettings,
   FailoverEvent,
   HealthAlertEvent,
+  HelperServiceInfo,
   LatencyTestMode,
   LocalConfigImportResult,
   LogFileInfo,
@@ -62,6 +63,7 @@ export type {
   DnsStrategy,
   FrontendErrorSample,
   GroupType,
+  HelperServiceInfo,
   HttpConfig,
   Hysteria2Config,
   HysteriaConfig,
@@ -728,6 +730,18 @@ export async function cleanupAndroidRootRules(): Promise<boolean> {
 
 export async function getServiceStatus(): Promise<ServiceState> {
   return await trackedInvoke<ServiceState>("get_service_status");
+}
+
+export async function getHelperServiceInfo(): Promise<HelperServiceInfo> {
+  return await trackedInvoke<HelperServiceInfo>("get_helper_service_info");
+}
+
+export async function installTunService(): Promise<WintunStatus> {
+  return await trackedInvoke<WintunStatus>("install_tun_service");
+}
+
+export async function uninstallTunService(): Promise<WintunStatus> {
+  return await trackedInvoke<WintunStatus>("uninstall_tun_service");
 }
 
 export async function checkWintunStatus(): Promise<WintunStatus> {

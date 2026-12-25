@@ -1,9 +1,10 @@
 use crate::core::CoreLifecycleState;
 use crate::system::{
-    check_wintun_status_with_dirs, get_url_scheme_status as probe_url_scheme_status,
-    is_autostart_enabled, is_elevated, query_service_state, relaunch_as_admin, set_autostart,
-    set_clash_url_scheme as apply_clash_url_scheme, ServiceState, SysProxySnapshot,
-    SystemProxyManager, UrlSchemeStatus, WintunStatus,
+    check_wintun_status_with_context, get_url_scheme_status as probe_url_scheme_status,
+    inspect_helper_service, install_or_sync_helper_service, is_autostart_enabled, is_elevated,
+    query_service_state, relaunch_as_admin, set_autostart,
+    set_clash_url_scheme as apply_clash_url_scheme, uninstall_helper_service, HelperServiceInfo,
+    ServiceState, SysProxySnapshot, SystemProxyManager, UrlSchemeStatus, WintunStatus,
 };
 use std::time::Duration;
 use tauri::{AppHandle, State};
@@ -151,10 +152,60 @@ pub async fn set_autostart_status(enabled: bool) -> Result<bool, String> {
 pub(super) fn current_wintun_status(state: &AppState) -> WintunStatus {
     let bundled = state.core_manager.cores_dir();
     let override_dir = state.core_manager.effective_updater_cores_dir();
-    check_wintun_status_with_dirs(
+    check_wintun_status_with_context(
         &bundled,
         (override_dir != bundled).then_some(override_dir.as_path()),
+        Some(state.core_manager.work_dir()),
     )
+}
+
+#[tauri::command]
+pub async fn get_helper_service_info(
+    state: State<'_, AppState>,
+) -> Result<HelperServiceInfo, String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let bundled = state.core_manager.cores_dir();
+        let override_dir = state.core_manager.effective_updater_cores_dir();
+        Ok(inspect_helper_service(
+            &bundled,
+            (override_dir != bundled).then_some(override_dir.as_path()),
+            state.core_manager.work_dir(),
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn install_tun_service(state: State<'_, AppState>) -> Result<WintunStatus, String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let bundled = state.core_manager.cores_dir();
+        let override_dir = state.core_manager.effective_updater_cores_dir();
+        let _ = install_or_sync_helper_service(
+            &bundled,
+            (override_dir != bundled).then_some(override_dir.as_path()),
+            state.core_manager.work_dir(),
+        )?;
+        Ok(current_wintun_status(&state))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn uninstall_tun_service(state: State<'_, AppState>) -> Result<WintunStatus, String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let bundled = state.core_manager.cores_dir();
+        let override_dir = state.core_manager.effective_updater_cores_dir();
+        let _ = uninstall_helper_service(
+            &bundled,
+            (override_dir != bundled).then_some(override_dir.as_path()),
+            state.core_manager.work_dir(),
+        )?;
+        Ok(current_wintun_status(&state))
+    })
+    .await
 }
 
 #[tauri::command]

@@ -30,8 +30,8 @@ use crate::parser::{
 };
 #[cfg(test)]
 use crate::system::{
-    PendingDeepLink, PlatformInfo, ServiceState, SysProxySnapshot, TunSettings, UrlSchemeStatus,
-    WintunStatus,
+    HelperServiceInfo, PendingDeepLink, PlatformInfo, ServiceState, SysProxySnapshot, TunSettings,
+    UrlSchemeStatus, WintunStatus,
 };
 #[cfg(test)]
 use ts_rs::TS;
@@ -122,6 +122,7 @@ pub fn generate_typescript_bindings() -> String {
         PlatformInfo::decl(),
         SysProxySnapshot::decl(),
         ServiceState::decl(),
+        HelperServiceInfo::decl(),
         WintunStatus::decl(),
         UrlSchemeStatus::decl(),
         PendingDeepLink::decl(),

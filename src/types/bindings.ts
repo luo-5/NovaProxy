@@ -170,6 +170,8 @@ export type SysProxySnapshot = { enabled: boolean, server: string | null, bypass
 
 export type ServiceState = "not_installed" | "stopped" | "running" | "paused";
 
+export type HelperServiceInfo = { supported: boolean, service_state: ServiceState, reachable: boolean, needs_sync: boolean, helper_version: string | null, app_version: string, protocol_version: number | null, installed_cores: Array<CoreType>, bundled_helper_present: boolean, active_core: CoreType | null, active_pid: number | null, detail: string, };
+
 export type WintunStatus = { elevated: boolean, wintun_present: boolean, wintun_path: string | null, service_state: ServiceState, ready: boolean, message: string, forwarding_interfaces: Array<string>, };
 
 export type UrlSchemeStatus = { novaproxy_registered: boolean, clash_registered_to_us: boolean, };

@@ -41,6 +41,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/fetch-cores.ps1 -Platform windows -Arch ${{ matrix.core_arch }}
+      - name: Build Windows TUN Helper Service
+        shell: pwsh
+        run: |
+          cargo build --manifest-path src-tauri/Cargo.toml --release --target ${{ matrix.rust_target }} --bin novaproxy-helper
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "src-tauri\target\${{ matrix.rust_target }}\release\novaproxy-helper.exe" "src-tauri\resources\cores\novaproxy-helper.exe" -Force
       - name: Build Release NSIS & Binary
         run: pnpm tauri build --target ${{ matrix.rust_target }} --bundles nsis
       - name: Authenticode Sign Windows Binaries & Installer (Conditional)
@@ -73,7 +79,11 @@ jobs:
             if (-not $signtool) {
               throw "signtool.exe not found on runner."
             }
-            $targets = @("src-tauri\target\${{ matrix.rust_target }}\release\novaproxy.exe")
+            $targets = @(
+              "src-tauri\target\${{ matrix.rust_target }}\release\novaproxy.exe",
+              "src-tauri\target\${{ matrix.rust_target }}\release\novaproxy-helper.exe",
+              "src-tauri\resources\cores\novaproxy-helper.exe"
+            )
             $nsisExes = Get-ChildItem "src-tauri\target\${{ matrix.rust_target }}\release\bundle\nsis\*.exe" | ForEach-Object { $_.FullName }
             $targets += $nsisExes
             foreach ($file in $targets) {

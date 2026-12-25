@@ -62,7 +62,10 @@ import {
   checkWintunStatus,
   installWintunDriver,
   grantTunCapabilities,
+  getHelperServiceInfo,
   getServiceStatus,
+  installTunService,
+  uninstallTunService,
   getUrlSchemeStatus,
   setClashUrlScheme,
   checkAndroidRootAvailable,
@@ -71,6 +74,7 @@ import {
   type CoreBinaryStatus,
   type CoreType,
   type CoreUpdateCheckResult,
+  type HelperServiceInfo,
   type ServiceState,
   type UrlSchemeStatus,
   type WintunStatus,
@@ -144,6 +148,8 @@ export const Settings: React.FC = () => {
   const [installingWintun, setInstallingWintun] = useState<boolean>(false);
   const [checkingAllCores, setCheckingAllCores] = useState<boolean>(false);
   const [grantingSetcap, setGrantingSetcap] = useState<boolean>(false);
+  const [helperBusy, setHelperBusy] = useState<boolean>(false);
+  const [helperInfo, setHelperInfo] = useState<HelperServiceInfo | null>(null);
   const [serviceState, setServiceState] = useState<ServiceState>("not_installed");
   const [urlSchemeStatus, setUrlSchemeStatus] = useState<UrlSchemeStatus | null>(null);
 
@@ -154,11 +160,12 @@ export const Settings: React.FC = () => {
       if (cores) setCoreStatuses(cores);
       return;
     }
-    const [coresRes, wintunRes, svcRes, schemeRes] = await Promise.allSettled([
+    const [coresRes, wintunRes, svcRes, schemeRes, helperRes] = await Promise.allSettled([
       getCoreVersions(),
       checkWintunStatus(),
       getServiceStatus(),
       getUrlSchemeStatus(),
+      getHelperServiceInfo(),
     ]);
     if (coresRes.status === "fulfilled" && Array.isArray(coresRes.value)) {
       setCoreStatuses(coresRes.value);
@@ -166,6 +173,7 @@ export const Settings: React.FC = () => {
     if (wintunRes.status === "fulfilled") setWintunStatus(wintunRes.value);
     if (svcRes.status === "fulfilled") setServiceState(svcRes.value);
     if (schemeRes.status === "fulfilled") setUrlSchemeStatus(schemeRes.value);
+    if (helperRes.status === "fulfilled") setHelperInfo(helperRes.value);
   };
 
   useEffect(() => {
@@ -827,6 +835,36 @@ export const Settings: React.FC = () => {
       showToast(String(err));
     } finally {
       setGrantingSetcap(false);
+    }
+  };
+
+  const handleInstallTunService = async () => {
+    if (helperBusy) return;
+    setHelperBusy(true);
+    try {
+      const status = await installTunService();
+      setWintunStatus(status);
+      showToast(status.message || t("dashboard.tunServiceInstalledToast"));
+      await refreshSystemReadiness();
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setHelperBusy(false);
+    }
+  };
+
+  const handleUninstallTunService = async () => {
+    if (helperBusy) return;
+    setHelperBusy(true);
+    try {
+      const status = await uninstallTunService();
+      setWintunStatus(status);
+      showToast(t("settings.tunServiceUninstalledToast"));
+      await refreshSystemReadiness();
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setHelperBusy(false);
     }
   };
 
@@ -1653,7 +1691,9 @@ export const Settings: React.FC = () => {
                 </p>
                 {platformInfo?.os !== "linux" && (
                   <p className="text-[11px] text-muted-foreground/90 mt-1 max-w-2xl leading-relaxed">
-                    {t("settings.tunFullAppElevationHint")}
+                    {!platformInfo || platformInfo.os === "windows"
+                      ? t("settings.tunWindowsServiceHint")
+                      : t("settings.tunFullAppElevationHint")}
                   </p>
                 )}
               </div>
@@ -1698,12 +1738,56 @@ export const Settings: React.FC = () => {
                   <span className="sketch-badge text-[10px] font-mono text-muted-foreground">
                     {t("settings.serviceLabel")}: {serviceState}
                   </span>
+                  {helperInfo?.supported && helperInfo.helper_version && (
+                    <span className="sketch-badge text-[10px] font-mono text-muted-foreground">
+                      v{helperInfo.helper_version}
+                    </span>
+                  )}
+                  {helperInfo?.supported && helperInfo.needs_sync && (
+                    <span className="sketch-badge sketch-badge-amber text-[10px]">
+                      {t("settings.tunServiceNeedsSync")}
+                    </span>
+                  )}
                 </div>
                 <p className="text-[11px] text-muted-foreground">
-                  {wintunStatus?.message ?? t("common.loading")}
+                  {helperInfo?.supported && helperInfo.needs_sync
+                    ? helperInfo.detail
+                    : wintunStatus?.message ?? t("common.loading")}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {(!platformInfo || platformInfo.os === "windows") &&
+                  helperInfo?.supported &&
+                  helperInfo.bundled_helper_present &&
+                  (serviceState !== "running" || helperInfo.needs_sync) && (
+                    <button
+                      type="button"
+                      disabled={helperBusy}
+                      onClick={handleInstallTunService}
+                      className="sketch-btn sketch-btn-primary gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
+                    >
+                      <Shield className="w-3.5 h-3.5" />
+                      <span>
+                        {helperBusy
+                          ? t("dashboard.tunServiceInstalling")
+                          : serviceState === "running" && helperInfo.needs_sync
+                          ? t("settings.tunServiceSync")
+                          : t("settings.tunServiceInstall")}
+                      </span>
+                    </button>
+                  )}
+                {(!platformInfo || platformInfo.os === "windows") &&
+                  helperInfo?.supported &&
+                  serviceState !== "not_installed" && (
+                    <button
+                      type="button"
+                      disabled={helperBusy}
+                      onClick={handleUninstallTunService}
+                      className="sketch-btn gap-1.5 px-3 py-1.5 text-xs text-muted-foreground disabled:opacity-50"
+                    >
+                      <span>{t("settings.tunServiceUninstall")}</span>
+                    </button>
+                  )}
                 {(!platformInfo || platformInfo.os === "windows") &&
                   wintunStatus &&
                   !wintunStatus.wintun_present && (

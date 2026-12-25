@@ -396,9 +396,74 @@ impl CoreEventSink for NoopEventSink {
     fn on_status_change(&self, _status: &CoreStatusInfo) {}
 }
 
+enum PrimaryChild {
+    Local(Box<tokio::process::Child>),
+    #[cfg(target_os = "windows")]
+    Helper(crate::system::helper_client::HelperProcessHandle),
+}
+
+impl PrimaryChild {
+    fn id(&self) -> Option<u32> {
+        match self {
+            PrimaryChild::Local(c) => c.id(),
+            #[cfg(target_os = "windows")]
+            PrimaryChild::Helper(h) => Some(h.pid()),
+        }
+    }
+
+    fn try_wait(&mut self) -> std::io::Result<Option<Option<i32>>> {
+        match self {
+            PrimaryChild::Local(c) => c.try_wait().map(|opt| opt.map(|s| s.code())),
+            #[cfg(target_os = "windows")]
+            PrimaryChild::Helper(h) => Ok(h.try_wait()),
+        }
+    }
+
+    fn start_kill(&mut self) {
+        match self {
+            PrimaryChild::Local(c) => {
+                let _ = c.start_kill();
+            }
+            #[cfg(target_os = "windows")]
+            PrimaryChild::Helper(h) => h.start_kill(),
+        }
+    }
+
+    async fn kill_and_wait(&mut self) {
+        match self {
+            PrimaryChild::Local(c) => {
+                let _ = c.kill().await;
+                let _ = tokio::time::timeout(Duration::from_secs(1), c.wait()).await;
+            }
+            #[cfg(target_os = "windows")]
+            PrimaryChild::Helper(h) => {
+                h.kill_and_wait(Duration::from_secs(3)).await;
+            }
+        }
+    }
+
+    async fn gracefully_stop(&mut self) {
+        match self {
+            PrimaryChild::Local(c) => gracefully_stop_child(c).await,
+            #[cfg(target_os = "windows")]
+            PrimaryChild::Helper(h) => h.kill_and_wait(Duration::from_secs(3)).await,
+        }
+    }
+
+    async fn drain_startup_logs(&self) {
+        match self {
+            PrimaryChild::Local(_) => {}
+            #[cfg(target_os = "windows")]
+            PrimaryChild::Helper(h) => {
+                h.drain_logs_timeout(Duration::from_millis(250)).await;
+            }
+        }
+    }
+}
+
 struct RunningChild {
     instance_id: u64,
-    child: tokio::process::Child,
+    child: PrimaryChild,
     upstream_child: Option<tokio::process::Child>,
     upstream_core: Option<CoreType>,
     _job: JobObject,
@@ -408,7 +473,7 @@ impl Drop for RunningChild {
     fn drop(&mut self) {
         // Safeguard against orphaned core processes if shutdown times out or manager drops early.
         // Calling `start_kill()` on an already-exited `tokio::process::Child` is a safe no-op.
-        let _ = self.child.start_kill();
+        self.child.start_kill();
         if let Some(ref mut up) = self.upstream_child {
             let _ = up.start_kill();
         }
@@ -1704,55 +1769,125 @@ impl CoreManager {
             );
         }
 
-        let mut cmd = build_core_run_command_with_role(
-            core,
-            &binary_path,
-            &config_path,
-            &self.work_dir,
-            false,
-        );
-        self.inject_cores_env(&mut cmd);
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                if let Some(mut up) = upstream_child {
-                    let _ = up.kill().await;
-                }
-                job.terminate();
-                let reason = format!("Failed to spawn {}: {}", core, e);
-                self.mark_crashed(Some(core), None, &reason);
-                record_start_err(
-                    port_resolve_ms,
-                    spawn_timer.elapsed().as_millis() as u64,
-                    port_res.reassigned,
-                    &reason,
+        let use_windows_helper = cfg!(target_os = "windows")
+            && req.tun_mode == Some(true)
+            && !crate::system::is_elevated()
+            && matches!(core, CoreType::SingBox | CoreType::Mihomo);
+
+        let primary_log_seq = self.logs.latest_seq();
+        let mut primary_pipe_handles: Option<Vec<tokio::task::JoinHandle<()>>> = None;
+
+        let mut child: PrimaryChild = if use_windows_helper {
+            #[cfg(target_os = "windows")]
+            {
+                let mgr_for_log = self.clone();
+                let handle = match crate::system::helper_client::HelperProcessHandle::spawn(
+                    core,
+                    port_res.config_content.clone(),
+                    self.work_dir.clone(),
+                    move |stream, line| {
+                        let mapped = match stream {
+                            crate::system::helper_protocol::HelperLogStream::Stdout => {
+                                LogStream::Stdout
+                            }
+                            crate::system::helper_protocol::HelperLogStream::Stderr => {
+                                LogStream::Stderr
+                            }
+                        };
+                        mgr_for_log.inspect_core_output_line(&line);
+                        let _ = mgr_for_log.logs.push(Some(core), mapped, line);
+                    },
+                )
+                .await
+                {
+                    Ok(h) => h,
+                    Err(reason) => {
+                        if let Some(mut up) = upstream_child {
+                            let _ = up.kill().await;
+                        }
+                        job.terminate();
+                        let msg = format!("Failed to start {core} via NovaProxyHelper: {reason}");
+                        self.mark_crashed(Some(core), None, &msg);
+                        record_start_err(
+                            port_resolve_ms,
+                            spawn_timer.elapsed().as_millis() as u64,
+                            port_res.reassigned,
+                            &msg,
+                        );
+                        return Err(ManagerError::Process(ProcessError::SpawnFailed(
+                            std::io::Error::other(msg),
+                        )));
+                    }
+                };
+                self.emit_log(
+                    Some(core),
+                    LogStream::System,
+                    LogLevel::Info,
+                    format!(
+                        "Delegated privileged TUN core {} to NovaProxyHelper service (PID: {})",
+                        core,
+                        handle.pid()
+                    ),
                 );
-                return Err(ManagerError::Io(e));
+                PrimaryChild::Helper(handle)
             }
+            #[cfg(not(target_os = "windows"))]
+            {
+                unreachable!()
+            }
+        } else {
+            let mut cmd = build_core_run_command_with_role(
+                core,
+                &binary_path,
+                &config_path,
+                &self.work_dir,
+                false,
+            );
+            self.inject_cores_env(&mut cmd);
+            let mut local_child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => {
+                    if let Some(mut up) = upstream_child {
+                        let _ = up.kill().await;
+                    }
+                    job.terminate();
+                    let reason = format!("Failed to spawn {}: {}", core, e);
+                    self.mark_crashed(Some(core), None, &reason);
+                    record_start_err(
+                        port_resolve_ms,
+                        spawn_timer.elapsed().as_millis() as u64,
+                        port_res.reassigned,
+                        &reason,
+                    );
+                    return Err(ManagerError::Io(e));
+                }
+            };
+
+            let local_pid = local_child.id().unwrap_or(0);
+            if local_pid > 0 {
+                if let Err(e) = job.assign_pid(local_pid) {
+                    let _ = local_child.kill().await;
+                    if let Some(mut up) = upstream_child {
+                        let _ = up.kill().await;
+                    }
+                    job.terminate();
+                    self.mark_crashed(Some(core), None, &e.to_string());
+                    record_start_err(
+                        port_resolve_ms,
+                        spawn_timer.elapsed().as_millis() as u64,
+                        port_res.reassigned,
+                        &e.to_string(),
+                    );
+                    return Err(ManagerError::Process(e));
+                }
+            }
+
+            // 5. Attach primary stdout and stderr readers to ring buffer + event sink
+            primary_pipe_handles = Some(self.attach_pipe_readers(core, &mut local_child));
+            PrimaryChild::Local(Box::new(local_child))
         };
 
         let pid = child.id().unwrap_or(0);
-        if pid > 0 {
-            if let Err(e) = job.assign_pid(pid) {
-                let _ = child.kill().await;
-                if let Some(mut up) = upstream_child {
-                    let _ = up.kill().await;
-                }
-                job.terminate();
-                self.mark_crashed(Some(core), None, &e.to_string());
-                record_start_err(
-                    port_resolve_ms,
-                    spawn_timer.elapsed().as_millis() as u64,
-                    port_res.reassigned,
-                    &e.to_string(),
-                );
-                return Err(ManagerError::Process(e));
-            }
-        }
-
-        // 5. Attach primary stdout and stderr readers to ring buffer + event sink
-        let primary_log_seq = self.logs.latest_seq();
-        let mut primary_pipe_handles = Some(self.attach_pipe_readers(core, &mut child));
 
         // 5.5 Verify primary core does not exit immediately (e.g. missing TUN privilege / bind failure)
         // and wait until its local mixed inbound starts accepting connections (fail closed on timeout).
@@ -1760,7 +1895,7 @@ impl CoreManager {
         let primary_ready_deadline = Instant::now() + Duration::from_millis(15000);
         let mut primary_ready = false;
         loop {
-            if let Ok(Some(early_exit)) = child.try_wait() {
+            if let Ok(Some(early_exit_code)) = child.try_wait() {
                 if let Some(mut up) = upstream_child {
                     let _ = up.kill().await;
                     let _ = tokio::time::timeout(Duration::from_secs(1), up.wait()).await;
@@ -1768,18 +1903,18 @@ impl CoreManager {
                 job.terminate();
                 let base = format!(
                     "Core {} exited prematurely during startup (exit code: {:?})",
-                    core,
-                    early_exit.code()
+                    core, early_exit_code
                 );
-                let detail = self
-                    .collect_startup_exit_detail(
-                        core,
-                        primary_log_seq,
-                        primary_pipe_handles.take().unwrap_or_default(),
-                    )
-                    .await;
+                let detail = if let Some(handles) = primary_pipe_handles.take() {
+                    self.collect_startup_exit_detail(core, primary_log_seq, handles)
+                        .await
+                } else {
+                    child.drain_startup_logs().await;
+                    let entries = self.logs.list(Some(primary_log_seq), Some(64));
+                    extract_startup_failure_detail(&entries, core)
+                };
                 let reason = format_startup_exit_reason(base, detail);
-                self.mark_crashed(Some(core), early_exit.code(), &reason);
+                self.mark_crashed(Some(core), early_exit_code, &reason);
                 record_start_err(
                     port_resolve_ms,
                     spawn_timer.elapsed().as_millis() as u64,
@@ -1792,8 +1927,7 @@ impl CoreManager {
             }
             if let Some(ref mut up) = upstream_child {
                 if let Ok(Some(up_exit)) = up.try_wait() {
-                    let _ = child.kill().await;
-                    let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+                    child.kill_and_wait().await;
                     job.terminate();
                     let base = format!(
                         "Upstream core {:?} exited while primary {} was starting (exit code: {:?})",
@@ -1834,8 +1968,7 @@ impl CoreManager {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         if !primary_ready {
-            let _ = child.kill().await;
-            let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+            child.kill_and_wait().await;
             if let Some(mut up) = upstream_child {
                 let _ = up.kill().await;
                 let _ = tokio::time::timeout(Duration::from_secs(1), up.wait()).await;
@@ -1913,8 +2046,7 @@ impl CoreManager {
                     }
                     Ok(None) => {}
                     Err(err) => {
-                        let _ = child.kill().await;
-                        let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+                        child.kill_and_wait().await;
                         if let Some(mut up) = upstream_child {
                             let _ = up.kill().await;
                             let _ = tokio::time::timeout(Duration::from_secs(1), up.wait()).await;
@@ -1979,7 +2111,7 @@ impl CoreManager {
             Ok(status) => status,
             Err(err) => {
                 if let Some(mut running) = self.child_holder.lock().await.take() {
-                    let _ = running.child.kill().await;
+                    running.child.kill_and_wait().await;
                     if let Some(mut up) = running.upstream_child.take() {
                         let _ = up.kill().await;
                     }
@@ -2044,22 +2176,21 @@ impl CoreManager {
             let primary_poll = running.child.try_wait();
             let upstream_poll = match running.upstream_child.as_mut() {
                 Some(up) => match up.try_wait() {
-                    Ok(opt) => Ok((running.upstream_core, opt)),
+                    Ok(opt) => Ok((running.upstream_core, opt.map(|s| s.code()))),
                     Err(e) => Err(e),
                 },
                 None => Ok((None, None)),
             };
 
             let crashed_info = match (primary_poll, upstream_poll) {
-                (Ok(Some(exit_status)), _) => Ok(Some((core, exit_status))),
-                (_, Ok((Some(up_core), Some(exit_status)))) => Ok(Some((up_core, exit_status))),
+                (Ok(Some(code)), _) => Ok(Some((core, code))),
+                (_, Ok((Some(up_core), Some(code)))) => Ok(Some((up_core, code))),
                 (Err(e), _) | (_, Err(e)) => Err(e),
                 _ => Ok(None),
             };
 
             match crashed_info {
-                Ok(Some((exited_core, exit_status))) => {
-                    let code = exit_status.code();
+                Ok(Some((exited_core, code))) => {
                     if let Some(finished) = holder.take() {
                         finished._job.terminate();
                     }
@@ -2338,7 +2469,7 @@ impl CoreManager {
 
         if let Some(mut running) = self.child_holder.lock().await.take() {
             let main_pid = running.child.id();
-            gracefully_stop_child(&mut running.child).await;
+            running.child.gracefully_stop().await;
             if let Some(pid) = main_pid {
                 running._job.remove_pid(pid);
             }
@@ -3214,7 +3345,7 @@ mod tests {
         {
             let _guard = RunningChild {
                 instance_id: 1,
-                child,
+                child: PrimaryChild::Local(Box::new(child)),
                 upstream_child: None,
                 upstream_core: None,
                 _job: job,

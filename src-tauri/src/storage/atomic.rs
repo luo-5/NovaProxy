@@ -40,6 +40,18 @@ pub fn set_owner_only_file_perms(path: &Path) {
     }
 }
 
+/// Returns the current process user's Windows SID (`S-1-...`) on Windows.
+#[cfg(target_os = "windows")]
+pub fn current_windows_user_sid() -> Option<String> {
+    windows_acl::current_user_sid_string()
+}
+
+/// Applies an explicit protected SDDL DACL to `path` on Windows.
+#[cfg(target_os = "windows")]
+pub fn apply_windows_sddl_dacl(path: &Path, sddl: &str) -> std::io::Result<()> {
+    windows_acl::apply_sddl_dacl(path, sddl)
+}
+
 /// Best-effort Windows ACL restriction: replaces the DACL of `path` with a protected one granting
 /// Full Access to the current user and LOCAL_SYSTEM only. Missing paths are skipped silently and
 /// failures are logged instead of aborting the caller (mirrors the lenient Unix behaviour).
@@ -293,7 +305,7 @@ mod windows_acl {
     }
 
     /// Returns the current process user's SID as an `S-1-...` string.
-    fn current_user_sid_string() -> Option<String> {
+    pub(super) fn current_user_sid_string() -> Option<String> {
         // SAFETY: every return value is checked before its output is used. `token` is closed by
         // `WinHandle` and the `LocalAlloc`ated SID text is released by `LocalMem`, so neither
         // resource leaks on any path below.
@@ -366,7 +378,11 @@ mod windows_acl {
         };
         let inherit = if container { "OICI" } else { "" };
         let sddl = format!("D:P(A;{inherit};FA;;;{sid})(A;{inherit};FA;;;SY)");
-        let sddl_wide = wide_null_terminated(&sddl);
+        apply_sddl_dacl(path, &sddl)
+    }
+
+    pub(super) fn apply_sddl_dacl(path: &Path, sddl: &str) -> std::io::Result<()> {
+        let sddl_wide = wide_null_terminated(sddl);
         let path_wide: Vec<u16> = path
             .as_os_str()
             .encode_wide()
