@@ -59,7 +59,7 @@ const AddSubscriptionModal = lazy(() =>
 
 export const Subscriptions: React.FC = () => {
   const { t } = useTranslation();
-  const { activeNode, setActiveNode, setAppSettings, platformInfo } = useAppStore();
+  const { setActiveNode, setAppSettings, platformInfo } = useAppStore();
   const isMoonlit = useIsMoonlitSketch();
   const isV10Clean = useIsV10Clean();
   const pageKicker = useDraftingKicker("FIG. 03 / FEED REGISTRY", "PLATE — 03 · SUBSCRIPTIONS");
@@ -79,26 +79,38 @@ export const Subscriptions: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [loadError, setLoadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const fetchSeqRef = useRef<number>(0);
+  const mountedRef = useRef<boolean>(true);
 
   const fetchSubs = async () => {
+    const seq = ++fetchSeqRef.current;
     try {
       setLoadError(null);
       const list = await listSubscriptions();
-      setSubscriptions(list);
+      if (mountedRef.current && fetchSeqRef.current === seq) {
+        setSubscriptions(list);
+      }
     } catch (err) {
-      setLoadError(String(err));
+      if (mountedRef.current && fetchSeqRef.current === seq) {
+        setLoadError(String(err));
+      }
     } finally {
-      setLoading(false);
+      if (mountedRef.current && fetchSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    fetchSubs();
+    mountedRef.current = true;
+    void fetchSubs();
     const onUpdated = () => {
-      fetchSubs();
+      void fetchSubs();
     };
     window.addEventListener("novaproxy:subscriptions-updated", onUpdated);
     return () => {
+      mountedRef.current = false;
+      fetchSeqRef.current += 1;
       window.removeEventListener("novaproxy:subscriptions-updated", onUpdated);
     };
   }, []);
@@ -214,21 +226,11 @@ export const Subscriptions: React.FC = () => {
     try {
       await deleteSubscription(id);
       setSubscriptions((prev) => prev.filter((s) => s.id !== id));
-      if (activeNode?.subscription_id === id) {
-        const [freshSettings, remainingNodes] = await Promise.all([
-          getAppSettings().catch(() => null),
-          listNodes().catch(() => []),
-        ]);
-        if (freshSettings) setAppSettings(freshSettings);
-        const replacement =
-          freshSettings?.active_node_id
-            ? remainingNodes.find((n) => n.id === freshSettings.active_node_id) ?? null
-            : null;
-        setActiveNode(replacement);
-      }
+      await syncActiveNodeFromDb();
+      window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       showToast(t("subscriptions.subDeleted"));
     } catch (err) {
-      showToast(String(err));
+      showToast(String(err), "error");
     } finally {
       setPendingDeleteId(null);
     }
@@ -247,13 +249,13 @@ export const Subscriptions: React.FC = () => {
         showToast(t("deepLink.pendingConfirmation"));
         return;
       }
-      await fetchSubs();
+      await syncActiveNodeFromDb();
       window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
       window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       showToast(
         outcome.kind === "subscription"
           ? t("subscriptions.subImportedCount", {
-              name: outcome.subscriptionName ?? "Subscription",
+              name: outcome.subscriptionName ?? t("proxies.defaultSubscriptionName"),
               count: outcome.count,
             })
           : t("subscriptions.importSuccess", { count: outcome.count })
@@ -275,13 +277,13 @@ export const Subscriptions: React.FC = () => {
         showToast(t("deepLink.pendingConfirmation"));
         return;
       }
-      await fetchSubs();
+      await syncActiveNodeFromDb();
       window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
       window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       showToast(
         outcome.kind === "subscription"
           ? t("subscriptions.subImportedCount", {
-              name: outcome.subscriptionName ?? "Subscription",
+              name: outcome.subscriptionName ?? t("proxies.defaultSubscriptionName"),
               count: outcome.count,
             })
           : t("subscriptions.importSuccess", { count: outcome.count })
@@ -303,13 +305,13 @@ export const Subscriptions: React.FC = () => {
         showToast(t("deepLink.pendingConfirmation"));
         return;
       }
-      await fetchSubs();
+      await syncActiveNodeFromDb();
       window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
       window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       showToast(
         outcome.kind === "subscription"
           ? t("subscriptions.subImportedCount", {
-              name: outcome.subscriptionName ?? "Subscription",
+              name: outcome.subscriptionName ?? t("proxies.defaultSubscriptionName"),
               count: outcome.count,
             })
           : t("subscriptions.importSuccess", { count: outcome.count })
@@ -336,7 +338,7 @@ export const Subscriptions: React.FC = () => {
         else count += outcome.count;
       }
       if (count > 0) {
-        await fetchSubs();
+        await syncActiveNodeFromDb();
         window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
         window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       }
@@ -357,6 +359,7 @@ export const Subscriptions: React.FC = () => {
     if (files.length === 0) return;
     let totalNodes = 0;
     let importedFiles = 0;
+    let failedErr: unknown = null;
     try {
       for (const file of files) {
         const text = await file.text();
@@ -364,13 +367,18 @@ export const Subscriptions: React.FC = () => {
         totalNodes += res.report.nodes.length;
         importedFiles += 1;
       }
+    } catch (err) {
+      failedErr = err;
+    } finally {
       if (importedFiles > 0) {
         await Promise.all([fetchSubs(), syncActiveNodeFromDb()]);
         window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
-        showToast(t("subscriptions.importSuccess", { count: totalNodes }));
       }
-    } catch (err) {
-      showToast(t("subscriptions.importFailed", { err: String(err) }));
+    }
+    if (failedErr) {
+      showToast(t("subscriptions.importFailed", { err: String(failedErr) }), "error");
+    } else if (importedFiles > 0) {
+      showToast(t("subscriptions.importSuccess", { count: totalNodes }));
     }
   };
 
@@ -680,7 +688,7 @@ export const Subscriptions: React.FC = () => {
           <div className="sketch-skeleton h-36" />
           <div className="sketch-skeleton h-36" />
         </div>
-      ) : subscriptions.length === 0 ? (
+      ) : loadError && subscriptions.length === 0 ? null : subscriptions.length === 0 ? (
         <div className="sketch-card sketch-hatch-soft p-12 text-center text-muted-foreground flex flex-col items-center justify-center gap-3">
           {isMoonlit ? (
             <SkinEmptyIllustration src={MOONLIT_ASSETS.heroes.empty} className="mb-1 max-w-[260px]" />

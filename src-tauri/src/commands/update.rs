@@ -107,11 +107,13 @@ pub async fn install_wintun_driver(
     let proxy_url = resolve_updater_proxy_url(&state, use_proxy);
     let prev_status = state.core_manager.status();
     let app_settings = state.db.get_app_settings().unwrap_or_default();
-    let tun_running = app_settings.tun_mode
-        && matches!(
-            prev_status.lifecycle,
-            CoreLifecycleState::Running | CoreLifecycleState::Starting
-        );
+    let runtime_tun_active = state.core_manager.is_tun_or_helper_session_active().await;
+    let tun_running = runtime_tun_active
+        || (app_settings.tun_mode
+            && matches!(
+                prev_status.lifecycle,
+                CoreLifecycleState::Running | CoreLifecycleState::Starting
+            ));
 
     // B-10 + NP-P1-04: Stop active TUN core cleanly (propagating stop error) and restore sysproxy
     // before replacing wintun.dll so Windows does not reject overwrite with sharing violation.

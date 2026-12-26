@@ -320,6 +320,78 @@ mod wave1_tests {
             Some("wg1")
         ));
     }
+
+    #[test]
+    fn test_clear_stale_active_node_after_subscription_delete_does_not_deadlock() {
+        let make_node = |id: &str, name: &str, sub_id: Option<String>| ProxyNode {
+            id: id.to_string(),
+            name: name.to_string(),
+            server: "198.51.100.1".to_string(),
+            port: 443,
+            protocol: crate::model::ProtocolType::Trojan,
+            tls: None,
+            transport: None,
+            settings: crate::model::ProtocolConfig::Trojan(crate::model::TrojanConfig {
+                password: "pw".to_string(),
+            }),
+            subscription_id: sub_id,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+
+        let db = crate::storage::Database::open_in_memory().expect("open in-memory db");
+        let sub = crate::model::Subscription {
+            id: "sub-1".to_string(),
+            name: "Sub1".to_string(),
+            url: "https://example.com/sub1".to_string(),
+            enabled: true,
+            user_agent: None,
+            update_interval_mins: None,
+            use_proxy: false,
+            updated_at: None,
+            upload: None,
+            download: None,
+            total: None,
+            expire: None,
+            home_url: None,
+            sort_order: 0,
+            allow_insecure_http: false,
+        };
+        db.upsert_subscription(&sub).expect("insert subscription");
+
+        let node = make_node("sub-node-1", "SubNode1", Some(sub.id.clone()));
+        db.upsert_node(&node).expect("insert subscription node");
+
+        let keep_node = make_node("manual-keep", "ManualKeep", None);
+        db.upsert_node(&keep_node).expect("insert manual node");
+
+        // Case 1: Active node belonged to the deleted subscription -> must clear without deadlocking
+        db.modify_app_settings_atomic(false, false, |s| {
+            s.active_node_id = Some("sub-node-1".to_string());
+            Ok((true, ()))
+        })
+        .unwrap();
+        assert!(db.delete_subscription(&sub.id).unwrap());
+        super::core::clear_stale_active_node_in_db(&db, None);
+        assert_eq!(db.get_app_settings().unwrap().active_node_id, None);
+
+        // Case 2: Active node is a surviving node -> must remain intact without deadlocking
+        db.modify_app_settings_atomic(false, false, |s| {
+            s.active_node_id = Some("manual-keep".to_string());
+            Ok((true, ()))
+        })
+        .unwrap();
+        super::core::clear_stale_active_node_in_db(&db, None);
+        assert_eq!(
+            db.get_app_settings().unwrap().active_node_id.as_deref(),
+            Some("manual-keep")
+        );
+    }
 }
 
 #[cfg(test)]

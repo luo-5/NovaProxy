@@ -412,16 +412,37 @@ fn validate_singbox_recursive_forbidden_fields(val: &serde_json::Value) -> Resul
         "client_certificate_path",
         "client_key_path",
         "data_directory",
+        "temp_directory",
+        "executable_path",
+        "extra_args",
         "acme",
     ];
     match val {
         serde_json::Value::Object(map) => {
+            let is_ss_outbound = map
+                .get("type")
+                .and_then(|v| v.as_str())
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("shadowsocks"));
             for (k, v) in map {
                 let lower = k.to_ascii_lowercase();
                 if FORBIDDEN_PATH_KEYS.contains(&lower.as_str()) {
                     return Err(format!(
                         "sing-box '{k}' field is disallowed in privileged helper mode"
                     ));
+                }
+                if is_ss_outbound && lower == "plugin" {
+                    let allowed_builtin = v.as_str().is_some_and(|raw| {
+                        let t = raw.trim();
+                        t.is_empty()
+                            || t.eq_ignore_ascii_case("obfs-local")
+                            || t.eq_ignore_ascii_case("v2ray-plugin")
+                    });
+                    if !allowed_builtin {
+                        return Err(
+                            "sing-box shadowsocks external 'plugin' binary is disallowed in privileged helper mode"
+                                .to_string(),
+                        );
+                    }
                 }
                 if lower == "state_directory" {
                     let Some(s) = v.as_str() else {
@@ -495,6 +516,12 @@ pub fn validate_helper_config_for_work_dir(
                 }
             }
             if let Some(exp) = root.get("experimental").and_then(|v| v.as_object()) {
+                if exp.contains_key("debug") {
+                    return Err(
+                        "sing-box 'experimental.debug' is disallowed in privileged helper mode"
+                            .to_string(),
+                    );
+                }
                 if let Some(cache_file) = exp.get("cache_file").and_then(|v| v.as_object()) {
                     if cache_file.contains_key("path") {
                         return Err(
@@ -538,23 +565,32 @@ pub fn validate_helper_config_for_work_dir(
                     }
                 }
             }
-            if let Some(rule_sets) = root
-                .get("route")
-                .and_then(|r| r.get("rule_set"))
-                .and_then(|rs| rs.as_array())
-            {
-                for rs in rule_sets {
-                    if let Some(path_val) = rs.get("path") {
-                        let Some(path_str) = path_val.as_str() else {
-                            return Err(
-                                "sing-box 'route.rule_set[].path' must be a string".to_string()
-                            );
-                        };
-                        validate_helper_config_file_path(
-                            path_str,
-                            "route.rule_set[].path",
-                            allowed_work_dir,
-                        )?;
+            if let Some(route_obj) = root.get("route").and_then(|r| r.as_object()) {
+                for legacy_geo in ["geoip", "geosite"] {
+                    if route_obj
+                        .get(legacy_geo)
+                        .and_then(|g| g.as_object())
+                        .is_some_and(|g| g.contains_key("path"))
+                    {
+                        return Err(format!(
+                            "sing-box 'route.{legacy_geo}.path' is disallowed in privileged helper mode"
+                        ));
+                    }
+                }
+                if let Some(rule_sets) = route_obj.get("rule_set").and_then(|rs| rs.as_array()) {
+                    for rs in rule_sets {
+                        if let Some(path_val) = rs.get("path") {
+                            let Some(path_str) = path_val.as_str() else {
+                                return Err(
+                                    "sing-box 'route.rule_set[].path' must be a string".to_string()
+                                );
+                            };
+                            validate_helper_config_file_path(
+                                path_str,
+                                "route.rule_set[].path",
+                                allowed_work_dir,
+                            )?;
+                        }
                     }
                 }
             }
@@ -562,8 +598,36 @@ pub fn validate_helper_config_for_work_dir(
             Ok(())
         }
         CoreType::Mihomo => {
-            let val: serde_yaml::Value = serde_yaml::from_str(clean)
+            let mut val: serde_yaml::Value = serde_yaml::from_str(clean)
                 .map_err(|e| format!("Invalid mihomo YAML configuration: {e}"))?;
+            // Expand all YAML `<<` merge anchors before inspecting keys so Go `yaml.v3` merge
+            // semantics cannot smuggle disallowed top-level keys past `serde_yaml` inspection.
+            val.apply_merge()
+                .map_err(|e| format!("Invalid mihomo YAML merge anchor: {e}"))?;
+            fn reject_residual_yaml_merge(node: &serde_yaml::Value) -> Result<(), String> {
+                match node {
+                    serde_yaml::Value::Mapping(m) => {
+                        for (k, v) in m {
+                            if k.as_str() == Some("<<") {
+                                return Err(
+                                    "Unresolved YAML merge key '<<' is disallowed in privileged helper mode"
+                                        .to_string(),
+                                );
+                            }
+                            reject_residual_yaml_merge(v)?;
+                        }
+                        Ok(())
+                    }
+                    serde_yaml::Value::Sequence(seq) => {
+                        for item in seq {
+                            reject_residual_yaml_merge(item)?;
+                        }
+                        Ok(())
+                    }
+                    _ => Ok(()),
+                }
+            }
+            reject_residual_yaml_merge(&val)?;
             let Some(map) = val.as_mapping() else {
                 return Err("mihomo configuration root must be a YAML mapping".to_string());
             };
@@ -734,6 +798,28 @@ pub fn validate_work_dir_against_policy(
             requested.display()
         ));
     }
+
+    // Reject symlinks/reparse points on mutable runtime files inside the user-owned `work_dir`
+    // so privileged cores (`SYSTEM`/`root`) cannot be tricked into clobbering arbitrary files.
+    for mutable_entry in [
+        "cache.db",
+        "geoip.dat",
+        "geosite.dat",
+        "country.mmdb",
+        ".singbox_selector_state.json",
+        "rulesets",
+    ] {
+        let target = canon_req.join(mutable_entry);
+        if let Ok(meta) = std::fs::symlink_metadata(&target) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "Refusing to run privileged helper with symlinked runtime artifact '{}'",
+                    mutable_entry
+                ));
+            }
+        }
+    }
+
     Ok(canon_req)
 }
 
@@ -1200,5 +1286,62 @@ mod tests {
             .expect("real mihomo TUN config must pass helper validation");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_helper_validator_blocks_yaml_merge_smuggling_and_external_exec_fields() {
+        // 1. Mihomo YAML `<<` merge anchor smuggling `external-ui` / `script` must be rejected
+        let smuggled_mihomo = concat!(
+            "_hidden: &evil\n",
+            "  external-ui: /etc/cron.d\n",
+            "<<: *evil\n",
+            "mixed-port: 7890\n",
+        );
+        let err = validate_helper_config(CoreType::Mihomo, smuggled_mihomo).unwrap_err();
+        assert!(
+            err.contains("external-ui"),
+            "expected smuggled external-ui rejection, got: {err}"
+        );
+
+        // 2. sing-box Tor `executable_path` / `extra_args` / `experimental.debug` must be rejected
+        let tor_exec_cfg = r#"{
+            "outbounds": [
+                { "type": "tor", "tag": "tor-out", "executable_path": "C:\\evil.exe" }
+            ]
+        }"#;
+        assert!(validate_helper_config(CoreType::SingBox, tor_exec_cfg).is_err());
+
+        let debug_cfg = r#"{
+            "experimental": { "debug": { "listen": "127.0.0.1:6060" } },
+            "outbounds": [{ "type": "direct", "tag": "direct" }]
+        }"#;
+        assert!(validate_helper_config(CoreType::SingBox, debug_cfg).is_err());
+
+        // 3. sing-box Shadowsocks external SIP003 plugin binary rejected, built-in plugins allowed
+        let ss_evil_plugin = r#"{
+            "outbounds": [{
+                "type": "shadowsocks",
+                "tag": "ss-1",
+                "server": "1.2.3.4",
+                "server_port": 8388,
+                "method": "aes-256-gcm",
+                "password": "pw",
+                "plugin": "cmd.exe"
+            }]
+        }"#;
+        assert!(validate_helper_config(CoreType::SingBox, ss_evil_plugin).is_err());
+
+        let ss_builtin_plugin = r#"{
+            "outbounds": [{
+                "type": "shadowsocks",
+                "tag": "ss-1",
+                "server": "1.2.3.4",
+                "server_port": 8388,
+                "method": "aes-256-gcm",
+                "password": "pw",
+                "plugin": "obfs-local"
+            }]
+        }"#;
+        assert!(validate_helper_config(CoreType::SingBox, ss_builtin_plugin).is_ok());
     }
 }

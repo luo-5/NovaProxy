@@ -223,6 +223,8 @@ class NovaProxyRootService : Service() {
                             isRunningFlag.set(false)
                             stopRootAsync {
                                 NovaProxyTileService.resetTrafficMeta()
+                                NovaProxyTileService.setPendingTileAction(NovaProxyTileService.TILE_ACTION_STOP)
+                                onRootStateLost?.invoke("Disconnected from Android Root TUN notification")
                                 NovaProxyTileService.requestSync(appCtx)
                                 stopSelf(startId)
                             }
@@ -230,6 +232,8 @@ class NovaProxyRootService : Service() {
                     }, "novaproxy-root-notif-stop-guard").apply { isDaemon = true }.start()
                     return START_NOT_STICKY
                 }
+                NovaProxyTileService.setPendingTileAction(NovaProxyTileService.TILE_ACTION_STOP)
+                onRootStateLost?.invoke("Disconnected from Android Root TUN notification")
             }
             synchronized(startSyncLock) {
                 controlEpoch.incrementAndGet()

@@ -263,12 +263,27 @@ pub(crate) fn pick_fallback_node<'a>(
     rank_slice(nodes.iter().collect())
 }
 
-pub(super) fn clear_stale_active_node(state: &AppState, deleted_node_id: Option<&str>) {
-    let db = &state.db;
+pub(crate) fn clear_stale_active_node_in_db(
+    db: &crate::storage::Database,
+    deleted_node_id: Option<&str>,
+) {
+    // Snapshot existing node IDs BEFORE acquiring `modify_app_settings_atomic` because
+    // `Database` wraps `rusqlite::Connection` in a non-reentrant `parking_lot::Mutex`;
+    // querying `db.get_node(...)` inside the closure would deadlock the calling thread.
+    let existing_ids: Option<std::collections::HashSet<String>> = if deleted_node_id.is_none() {
+        db.list_nodes()
+            .ok()
+            .map(|nodes| nodes.into_iter().map(|n| n.id).collect())
+    } else {
+        None
+    };
+
     let _ = db.modify_app_settings_atomic(false, false, |settings| {
         let should_clear = match (deleted_node_id, settings.active_node_id.as_deref()) {
             (Some(target), Some(active)) => target == active,
-            (None, Some(active)) => matches!(db.get_node(active), Ok(None)),
+            (None, Some(active)) => existing_ids
+                .as_ref()
+                .is_some_and(|ids| !ids.contains(active)),
             _ => false,
         };
         if should_clear {
@@ -277,6 +292,10 @@ pub(super) fn clear_stale_active_node(state: &AppState, deleted_node_id: Option<
         }
         Ok((false, ()))
     });
+}
+
+pub(super) fn clear_stale_active_node(state: &AppState, deleted_node_id: Option<&str>) {
+    clear_stale_active_node_in_db(&state.db, deleted_node_id);
 }
 
 fn stored_active_node_is_valid(nodes: &[ProxyNode], stored: Option<&str>) -> bool {

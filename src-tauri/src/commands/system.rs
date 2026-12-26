@@ -178,19 +178,21 @@ pub async fn get_helper_service_info(
 
 async fn stop_running_tun_core_before_helper_op(state: &AppState) {
     let status = state.core_manager.status();
-    let tun_enabled = state
+    let tun_in_db = state
         .db
         .get_app_settings()
         .map(|s| s.tun_mode)
         .unwrap_or(false);
-    if tun_enabled
-        && matches!(
-            status.lifecycle,
-            CoreLifecycleState::Running | CoreLifecycleState::Starting
-        )
+    let runtime_tun_or_helper = state.core_manager.is_tun_or_helper_session_active().await;
+    if runtime_tun_or_helper
+        || (tun_in_db
+            && matches!(
+                status.lifecycle,
+                CoreLifecycleState::Running | CoreLifecycleState::Starting
+            ))
     {
         tracing::info!(
-            "Stopping active TUN core cleanly before NovaProxyHelper install/sync/uninstall to avoid crash/auto-heal race"
+            "Stopping active TUN/helper core cleanly before NovaProxyHelper install/sync/uninstall to avoid crash/auto-heal race"
         );
         let _ = state.core_manager.stop().await;
         if state.sysproxy_manager.is_active() {

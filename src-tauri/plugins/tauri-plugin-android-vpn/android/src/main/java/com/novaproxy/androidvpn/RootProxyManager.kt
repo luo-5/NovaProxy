@@ -358,8 +358,19 @@ object RootProxyManager {
               _out="${'$'}_base_uid"
               if [ -n "${'$'}_pkg" ]; then
                 for _u in ${'$'}USER_IDS; do
-                  if [ -d "/data/user/${'$'}_u/${'$'}_pkg" ]; then
-                    _cand=${'$'}((_u * 100000 + _app_id))
+                  _pdir="/data/user/${'$'}_u/${'$'}_pkg"
+                  if [ -d "${'$'}_pdir" ]; then
+                    _st_uid=${'$'}(stat -c '%u' "${'$'}_pdir" 2>/dev/null || true)
+                    case "${'$'}_st_uid" in
+                      ''|*[!0-9]*) _cand=${'$'}((_u * 100000 + _app_id)) ;;
+                      *)
+                        if [ "${'$'}_st_uid" -ge 10000 ]; then
+                          _cand="${'$'}_st_uid"
+                        else
+                          _cand=${'$'}((_u * 100000 + _app_id))
+                        fi
+                        ;;
+                    esac
                     case " ${'$'}_out " in
                       *" ${'$'}_cand "*) ;;
                       *) _out="${'$'}_out ${'$'}_cand" ;;

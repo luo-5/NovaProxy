@@ -786,6 +786,27 @@ mod imp_macos {
         }
     }
 
+    /// Returns ownership of `cache.db` inside the user's `work_dir` to `owner_uid` via `lchown`
+    /// (never following symlinks) so switching back from root Helper TUN mode to unprivileged
+    /// system-proxy mode never fails with `open cache.db: permission denied` (root 0600).
+    fn restore_work_dir_cache_ownership(work_dir: &Path, owner_uid: Option<u32>) {
+        let Some(uid) = owner_uid else {
+            return;
+        };
+        let cache_path = work_dir.join("cache.db");
+        let Ok(meta) = std::fs::symlink_metadata(&cache_path) else {
+            return;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return;
+        }
+        if let Ok(c_path) = CString::new(cache_path.as_os_str().as_bytes()) {
+            unsafe {
+                let _ = libc::lchown(c_path.as_ptr(), uid, !0 as libc::gid_t);
+            }
+        }
+    }
+
     async fn read_bounded_line<R: AsyncRead + Unpin>(
         reader: &mut BufReader<R>,
         max_bytes: usize,
@@ -1169,6 +1190,7 @@ mod imp_macos {
                     }
                 }
 
+                restore_work_dir_cache_ownership(&validated_work_dir, state.cfg.policy.owner_uid);
                 scrub_runtime_dir(&state.cfg.runtime_dir);
                 let mut guard = state.active.lock().await;
                 if guard.as_ref().is_some_and(|s| s.id == session_id) {

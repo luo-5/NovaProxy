@@ -122,13 +122,24 @@ class NovaProxyTileService : TileService() {
             NovaProxyWidgetProvider.requestUpdate(appCtx, force = true)
         }
 
-        internal fun stopAllActiveTunnelsDirect(appCtx: Context) {
+        internal fun stopAllActiveTunnelsDirect(appCtx: Context, reason: String = "Stopped from Quick Settings / Widget") {
+            val hadVpn = NovaProxyVpnService.isRunningFlag.get() || NovaProxyVpnService.activeInstance != null
+            val hadRoot = NovaProxyRootService.isRunningFlag.get() || RootProxyManager.hasStateFiles(appCtx)
             NovaProxyVpnService.stopActiveInstanceAndAwait(3000L)
-            if (NovaProxyRootService.isRunningFlag.get() || RootProxyManager.hasStateFiles(appCtx)) {
+            if (hadRoot) {
                 NovaProxyRootService.stopActiveInstanceAndAwait(5000L)
                 RootProxyManager.teardown(appCtx)
             }
             resetTrafficMeta()
+            // Ensure Rust CoreManager stops too even when WebView was Doze-frozen during the 3.5s watchdog.
+            if (hadVpn || hadRoot) {
+                setPendingTileAction(TILE_ACTION_STOP)
+                if (hadRoot) {
+                    NovaProxyRootService.onRootStateLost?.invoke(reason)
+                } else {
+                    NovaProxyVpnService.onVpnStateLost?.invoke(reason)
+                }
+            }
         }
 
         internal fun currentTunnelEpochs(): Pair<Long, Long> =

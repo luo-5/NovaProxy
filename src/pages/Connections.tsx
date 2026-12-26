@@ -481,7 +481,8 @@ export const Connections: React.FC = () => {
           <div className="md:hidden sketch-card relative isolate divide-y divide-border/60">
             <SkinCornerOrnaments variant="dotted" positions="diagonal" />
             {filtered.map((c) => {
-              const targetHost = c.metadata.host || c.metadata.destinationIP || "unknown";
+              const targetHost =
+                c.metadata.host || c.metadata.destinationIP || t("settings.versionUnknown");
               const targetPort = c.metadata.destinationPort || "";
               const net = (c.metadata.network || "tcp").toUpperCase();
               const chain = formatConnectionChains(c.chains, nodeNameById);
@@ -561,7 +562,8 @@ export const Connections: React.FC = () => {
                 </thead>
                 <tbody className="divide-y divide-border/60">
                   {filtered.map((c) => {
-                    const targetHost = c.metadata.host || c.metadata.destinationIP || "unknown";
+                    const targetHost =
+                      c.metadata.host || c.metadata.destinationIP || t("settings.versionUnknown");
                     const targetPort = c.metadata.destinationPort || "";
                     const net = (c.metadata.network || "tcp").toUpperCase();
                     const chain = formatConnectionChains(c.chains, nodeNameById);

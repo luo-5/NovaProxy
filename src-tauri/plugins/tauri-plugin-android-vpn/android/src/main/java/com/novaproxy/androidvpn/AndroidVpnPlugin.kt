@@ -357,6 +357,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                             RootProxyManager.teardown(activity)
                             invoke.reject("Timed out waiting for Android root TUN service to start")
                         } else {
+                            NovaProxyTileService.consumePendingTileAction()
                             invoke.resolve(JSObject().put("started", true))
                         }
                     } catch (ex: Exception) {
@@ -397,6 +398,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                         } else if (!completed && !hasResult) {
                             invoke.reject("Timed out waiting for Android VpnService to establish tunnel")
                         } else {
+                            NovaProxyTileService.consumePendingTileAction()
                             invoke.resolve(JSObject().put("started", true))
                         }
                     } catch (ex: Exception) {

@@ -225,6 +225,8 @@ class NovaProxyVpnService : VpnService() {
                             isRunningFlag.set(false)
                             stopTunnelAsync {
                                 NovaProxyTileService.resetTrafficMeta()
+                                NovaProxyTileService.setPendingTileAction(NovaProxyTileService.TILE_ACTION_STOP)
+                                onVpnStateLost?.invoke("Disconnected from Android VPN notification")
                                 NovaProxyTileService.requestSync(appCtx)
                                 stopSelf()
                             }
@@ -232,6 +234,8 @@ class NovaProxyVpnService : VpnService() {
                     }, "novaproxy-notif-stop-guard").apply { isDaemon = true }.start()
                     return START_NOT_STICKY
                 }
+                NovaProxyTileService.setPendingTileAction(NovaProxyTileService.TILE_ACTION_STOP)
+                onVpnStateLost?.invoke("Disconnected from Android VPN notification")
             }
             controlEpoch.incrementAndGet()
             stopRequested = true

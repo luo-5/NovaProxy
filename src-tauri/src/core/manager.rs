@@ -590,6 +590,40 @@ impl CoreManager {
         self.state.lock().active_tun_excluded_ips.clone()
     }
 
+    /// Returns `true` when the currently starting/running core session was launched in TUN mode
+    /// or delegated to the privileged `NovaProxyHelper` service (regardless of whether the user
+    /// subsequently toggled `settings.tun_mode` in SQLite without restarting yet).
+    pub async fn is_tun_or_helper_session_active(&self) -> bool {
+        let tun_in_state = {
+            let guard = self.state.lock();
+            if !matches!(
+                guard.status.lifecycle,
+                CoreLifecycleState::Running | CoreLifecycleState::Starting
+            ) {
+                return false;
+            }
+            guard
+                .last_start_request
+                .as_ref()
+                .and_then(|r| r.tun_mode)
+                .unwrap_or(false)
+        };
+        if tun_in_state {
+            return true;
+        }
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        {
+            let holder = self.child_holder.lock().await;
+            if holder
+                .as_ref()
+                .is_some_and(|rc| matches!(rc.child, PrimaryChild::Helper(_)))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn update_last_start_request_after_hot_switch(&self, req: CoreStartRequest) {
         let mut guard = self.state.lock();
         guard.last_start_request = Some(req);

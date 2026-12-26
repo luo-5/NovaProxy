@@ -538,7 +538,7 @@ export const Logs: React.FC = () => {
         const cfg = await getEffectiveRuntimeConfig();
         setEffectiveConfigText(cfg);
       } catch (err) {
-        setEffectiveConfigText(`Error: ${String(err)}`);
+        setEffectiveConfigText(String(err));
       } finally {
         setLoadingEffectiveConfig(false);
       }
