@@ -1,0 +1,25 @@
+services:
+  novaproxy:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7890:7890"
+    environment:
+      NOVAPROXY_KEY_MODE: file
+      NOVAPROXY_NODE_URI_FILE: /run/secrets/node_uri
+      NOVAPROXY_LAN_PASSWORD_FILE: /run/secrets/lan_password
+      NOVAPROXY_LAN_USERNAME: novaproxy
+    volumes:
+      - data:/var/lib/novaproxy
+    secrets: [node_uri, lan_password]
+    # LAN users must retain authentication and explicitly publish the host LAN IP.
+    # Optional TUN also needs a compatible host and explicit config set tun true.
+    # cap_add: [NET_ADMIN]
+    # devices: ["/dev/net/tun:/dev/net/tun"]
+secrets:
+  node_uri:
+    file: ./secrets/node_uri
+  lan_password:
+    file: ./secrets/lan_password
+volumes:
+  data:

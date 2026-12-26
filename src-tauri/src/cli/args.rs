@@ -107,6 +107,26 @@ pub enum Cmd {
     /// 交互式仪表盘
     #[command(visible_aliases=["ui","dashboard"])]
     Tui,
+    /// 加密备份与迁移
+    #[command(subcommand)]
+    Backup(super::commands::backup::Backup),
+    /// 策略组
+    #[command(subcommand, visible_alias = "groups")]
+    Group(super::commands::group::Group),
+    /// 规则集缓存
+    #[command(subcommand, visible_alias = "rulesets")]
+    Ruleset(Ruleset),
+    /// 验签并更新当前 Linux CLI
+    SelfUpdate {
+        #[arg(long)]
+        check: bool,
+        #[arg(short, long)]
+        yes: bool,
+        #[arg(long, conflicts_with = "no_proxy")]
+        proxy: bool,
+        #[arg(long)]
+        no_proxy: bool,
+    },
     /// 节点、测速与分享
     #[command(subcommand,visible_aliases=["n","nodes"])]
     Node(Node),
@@ -204,7 +224,49 @@ pub enum Cmd {
     Shutdown,
 }
 #[derive(Clone, Subcommand, Serialize, Deserialize)]
+pub enum Ruleset {
+    #[command(alias = "list")]
+    Ls,
+    Update {
+        #[arg(conflicts_with = "all", required_unless_present = "all")]
+        key: Option<String>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long, conflicts_with = "no_proxy")]
+        proxy: bool,
+        #[arg(long)]
+        no_proxy: bool,
+    },
+    Clear {
+        #[arg(short, long)]
+        yes: bool,
+    },
+}
+#[derive(Clone, Subcommand, Serialize, Deserialize)]
 pub enum Node {
+    Rename {
+        node: String,
+        new_name: String,
+    },
+    Chain {
+        node: String,
+        #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
+        via: Option<String>,
+        #[arg(long)]
+        clear: bool,
+    },
+    Speed {
+        node: Option<String>,
+        #[arg(
+            long,
+            default_value = "https://speed.cloudflare.com/__down?bytes=10485760"
+        )]
+        url: String,
+        #[arg(long, default_value_t = 10_485_760)]
+        bytes: u64,
+        #[arg(long, default_value_t = 15)]
+        timeout: u64,
+    },
     #[command(alias = "list")]
     Ls {
         #[arg(long)]
@@ -272,6 +334,21 @@ pub enum Node {
 }
 #[derive(Clone, Subcommand, Serialize, Deserialize)]
 pub enum Sub {
+    Edit {
+        sub: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        interval: Option<u32>,
+        #[arg(long)]
+        proxy: Option<bool>,
+        #[arg(long, conflicts_with = "disable")]
+        enable: bool,
+        #[arg(long)]
+        disable: bool,
+        #[arg(long)]
+        allow_http: Option<bool>,
+    },
     #[command(alias = "list")]
     Ls,
     Add {
@@ -334,6 +411,10 @@ pub enum Scene {
     Disable,
     Set {
         scene_id: String,
+        #[arg(long, conflicts_with = "node")]
+        #[serde(default)]
+        group: Option<String>,
+        #[arg(default_value = "auto")]
         #[arg(value_parser=["auto","direct","block","node"])]
         target: String,
         #[arg(long)]

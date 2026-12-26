@@ -138,7 +138,7 @@ impl Envelope {
     }
 }
 
-fn prompt() -> Result<Zeroizing<String>> {
+pub(super) fn prompt(label: &str) -> Result<Zeroizing<String>> {
     use crossterm::{
         event::{read, Event, KeyCode, KeyEventKind, KeyModifiers},
         terminal,
@@ -150,7 +150,7 @@ fn prompt() -> Result<Zeroizing<String>> {
             eprintln!()
         }
     }
-    eprint!("主口令 > ");
+    eprint!("{label} > ");
     terminal::enable_raw_mode()?;
     let _guard = Guard;
     let mut s = Zeroizing::new(String::with_capacity(4096));
@@ -179,10 +179,10 @@ fn password(ctx: &Context, new: bool) -> Result<Zeroizing<String>> {
     let pass = if let Some(v) = &ctx.pass {
         v.clone()
     } else if ctx.interactive() {
-        let p = prompt()?;
+        let p = prompt("主口令")?;
         if new {
             eprintln!("请再次输入");
-            if !bool::from(p.as_bytes().ct_eq(prompt()?.as_bytes())) {
+            if !bool::from(p.as_bytes().ct_eq(prompt("主口令")?.as_bytes())) {
                 return Err(auth());
             }
         }

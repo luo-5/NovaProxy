@@ -89,11 +89,22 @@ pub fn logs(
 }
 
 pub async fn connections(s: &AppState, c: Conn) -> Result<Value> {
+    if running(s) && !s.core_manager.status().supports_clash_api && matches!(c, Conn::Ls { .. }) {
+        return Ok(json!([]));
+    }
     let (port, secret) = runtime::resolve_running_clash_api(s).ok_or_else(offline)?;
     let sec = secret.as_deref();
     let mut v = monitor::try_fetch_clash_connections(port, sec)
         .await
         .ok_or_else(offline)?;
+    // Mihomo encodes an idle connection list as null. An absent key or
+    // failed API call must still surface as an error.
+    if v.get("connections").is_some_and(Value::is_null)
+        && v["uploadTotal"].is_u64()
+        && v["downloadTotal"].is_u64()
+    {
+        v["connections"] = json!([]);
+    }
     let rows = v["connections"].as_array_mut().ok_or_else(offline)?;
     match c {
         Conn::Close { id_prefix, all } => {

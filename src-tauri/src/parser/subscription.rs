@@ -533,7 +533,7 @@ pub fn merge_subscription_nodes(
                 incoming.preferred_core = prev.preferred_core;
             }
         } else {
-            max_sort_order += 1;
+            max_sort_order = max_sort_order.saturating_add(1);
             incoming.sort_order = max_sort_order;
         }
 

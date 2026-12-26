@@ -5,9 +5,12 @@ use crate::{
     service::{routing as shared, settings, subscription},
 };
 use daemon::Runtime;
+pub mod backup;
+pub(crate) mod group;
 pub(super) mod lifecycle;
 mod node;
 mod routing;
+mod ruleset;
 pub(super) mod system;
 mod telemetry;
 fn running(s: &AppState) -> bool {
@@ -67,6 +70,8 @@ pub async fn execute(rt: &Runtime, cmd: Cmd) -> Result<Value> {
         Cmd::Use(p) | Cmd::Node(Node::Use(p)) => lifecycle::pick(rt, p).await,
         Cmd::Mode { mode } => lifecycle::mode(s, mode).await,
         Cmd::Env { unset, shell } => lifecycle::env(s, unset, &shell),
+        Cmd::Group(g) => group::group(s, g).await,
+        Cmd::Ruleset(r) => ruleset::execute(s, r).await,
         Cmd::Node(n) => node::nodes(s, n).await,
         Cmd::Sub(sub) => node::subs(s, sub).await,
         Cmd::Rule(r) => routing::rule(s, r).await,

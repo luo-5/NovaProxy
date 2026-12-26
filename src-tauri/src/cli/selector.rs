@@ -56,6 +56,8 @@ pub fn retarget(cmd: &mut Cmd, key: String) -> Result<()> {
         | Cmd::Up(Up { node: Some(k), .. })
         | Cmd::Node(
             Node::Show { node: k, .. }
+            | Node::Rename { node: k, .. }
+            | Node::Speed { node: Some(k), .. }
             | Node::Export { node: k, .. }
             | Node::Rm { node: k, .. }
             | Node::Check { node: Some(k), .. }
@@ -63,7 +65,9 @@ pub fn retarget(cmd: &mut Cmd, key: String) -> Result<()> {
             | Node::Test { sub: Some(k), .. }
             | Node::Ls { sub: Some(k), .. },
         )
-        | Cmd::Sub(Sub::Rm { sub: k, .. } | Sub::Update { sub: Some(k), .. })
+        | Cmd::Sub(
+            Sub::Edit { sub: k, .. } | Sub::Rm { sub: k, .. } | Sub::Update { sub: Some(k), .. },
+        )
         | Cmd::Scene(Scene::Set { node: Some(k), .. })
         | Cmd::Rule(Rule::Rm { index_or_id: k }) => k,
         _ => return Err(invalid("无法选择目标")),

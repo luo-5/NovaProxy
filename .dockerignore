@@ -1,0 +1,19 @@
+# Only pass files needed to build the headless executable to the Docker daemon.
+**
+!Dockerfile
+!cores.lock.json
+!LICENSE
+!docs/CORE_SOURCE_OFFER.md
+!docs/THIRD_PARTY_LICENSES.md
+!scripts/fetch-cores.sh
+!scripts/check-cli.sh
+!scripts/docker-entrypoint.sh
+!src-tauri/Cargo.toml
+!src-tauri/Cargo.lock
+!src-tauri/build.rs
+!src-tauri/src/**/*.rs
+!src-tauri/src/storage/migrations/*.sql
+!src-tauri/resources/rulesets.lock.json
+!src-tauri/plugins/tauri-plugin-android-vpn/Cargo.toml
+!src-tauri/plugins/tauri-plugin-android-vpn/build.rs
+!src-tauri/plugins/tauri-plugin-android-vpn/src/lib.rs

@@ -319,7 +319,8 @@ fn method(c: &Cmd) -> &'static str {
 pub async fn call(mut c: Client, cmd: &Cmd) -> Result<Value> {
     let long = matches!(
         cmd,
-        Cmd::Node(Node::Test { .. } | Node::Check { .. })
+        Cmd::Ruleset(_)
+            | Cmd::Node(Node::Test { .. } | Node::Check { .. } | Node::Speed { .. })
             | Cmd::Sub(_)
             | Cmd::Core(_)
             | Cmd::Up(_)
@@ -546,6 +547,7 @@ mod tests {
             dir,
             socket,
             pass: None,
+            backup: None,
             local: Default::default(),
         }
     }

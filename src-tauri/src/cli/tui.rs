@@ -9,7 +9,7 @@ use ratatui::{
     backend::CrosstermBackend,
     layout::{Constraint, Layout},
     style::{Modifier, Style},
-    widgets::{Block, List, ListState, Paragraph},
+    widgets::{Block, List, ListState, Paragraph, Sparkline},
     Terminal,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,6 +52,7 @@ fn rows_cmd(tab: usize, sort: usize, level: usize, filter: String) -> Cmd {
             sort: "time".into(),
             limit: 500,
         }),
+        4 => Cmd::Scene(Scene::Ls),
         _ => Cmd::Logs {
             lines: 500,
             follow: false,
@@ -92,6 +93,17 @@ fn row(tab: usize, v: &Value) -> String {
             v["up"],
             v["down"]
         ),
+        4 => format!(
+            "{}  {}   {}  {}",
+            if v["enabled"] == true { "●" } else { "○" },
+            text(&v["name"]),
+            text(&v["target"]),
+            text(if v["group"].is_null() {
+                &v["node"]
+            } else {
+                &v["group"]
+            })
+        ),
         _ => text(v),
     }
 }
@@ -106,6 +118,43 @@ fn test(id: Option<String>) -> Cmd {
         best: false,
         top: Some(1),
     })
+}
+
+async fn detail(ctx: &Context, row: &Value, items: &[Value]) -> Result<String> {
+    use output::text;
+    let id = row["id"].as_str().ok_or_else(|| invalid("未选中节点"))?;
+    let n = ctx
+        .request(Cmd::Node(Node::Show {
+            node: id.to_owned(),
+            reveal: false,
+        }))
+        .await?;
+    let via = if let Some(via) = n["dialer_proxy"].as_str() {
+        if let Some(up) = items.iter().find(|v| v["id"] == via) {
+            text(&up["name"])
+        } else {
+            let upstream = ctx
+                .request(Cmd::Node(Node::Show {
+                    node: via.to_owned(),
+                    reveal: false,
+                }))
+                .await?;
+            output::clean(&text(&upstream["name"]))
+        }
+    } else {
+        "–".into()
+    };
+    Ok(format!(
+        "{}  {}\n地址  {}\nTLS  {}    传输  {}\n前置代理  {}\n延迟  {} ms    订阅  {}\n\nEsc 返回",
+        text(&row["name"]),
+        text(&row["protocol"]),
+        output::clean(&text(&row["address"])),
+        n["tls"]["enabled"] == true,
+        text(&n["transport"]["type"]),
+        via,
+        text(&row["latency"]),
+        text(&row["subscription"])
+    ))
 }
 
 pub async fn run(ctx: &Context, cmd: &Cmd) -> Result<u8> {
@@ -123,6 +172,9 @@ pub async fn run(ctx: &Context, cmd: &Cmd) -> Result<u8> {
     let mut query = String::new();
     let mut message = String::new();
     let mut selection = ListState::default();
+    let mut details: Option<String> = None;
+    let mut speeds = Vec::with_capacity(60);
+    let mut sampled = std::time::Instant::now();
     loop {
         let rows = ctx
             .request(rows_cmd(tab, sort, level, query.clone()))
@@ -135,7 +187,7 @@ pub async fn run(ctx: &Context, cmd: &Cmd) -> Result<u8> {
         pos = pos.min(items.len().saturating_sub(1));
         selection.select(Some(pos));
         let title = format!(
-            " NovaProxy {}   [1] 节点  [2] 订阅  [3] 连接  [4] 日志 ",
+            " NovaProxy {}   [1] 节点  [2] 订阅  [3] 连接  [4] 日志  [5] 场景 ",
             env!("CARGO_PKG_VERSION")
         );
         let stats = ctx
@@ -145,29 +197,47 @@ pub async fn run(ctx: &Context, cmd: &Cmd) -> Result<u8> {
                 yes: false,
             })
             .await?;
+        if speeds.is_empty() || sampled.elapsed() >= Duration::from_millis(750) {
+            if speeds.len() == 60 {
+                speeds.remove(0);
+            }
+            speeds.push(status["speed"]["down"].as_u64().unwrap_or(0));
+            sampled = std::time::Instant::now();
+        }
         let head = output::status(&status);
         let list = List::new(items.iter().map(|r| row(tab, r)))
             .highlight_symbol("▶ ")
             .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
         let info = format!(
             " {}  {} 项  /{}{}  今日 {} B ",
-            ["节点", "订阅", "连接", "日志"][tab],
+            if tab == 4 {
+                if items.first().is_some_and(|r| r["routing"] == true) {
+                    "场景 · 已开启  e 开关  Enter 切换"
+                } else {
+                    "场景 · 已关闭  e 开关  Enter 切换"
+                }
+            } else {
+                ["节点", "订阅", "连接", "日志"][tab]
+            },
             items.len(),
             query,
             if editing { "_" } else { "" },
             stats["today"]["total"]
         );
-        let hint = format!("{message}\nEnter 选择  s 启停  m 模式  t 测速  / 搜索  ? 帮助  q 退出");
+        let hint = format!(
+            "{message}\nEnter 选择  i 详情  s 启停  m 模式  t 测速  / 搜索  ? 帮助  q 退出"
+        );
         const HELP: &str = concat!(
             "Tab 切页   ↑↓ / j k 移动   / 搜索   Esc 返回\n",
             "Enter 选节点   s 启停   m 切模式   t 测速   T 测全部   o 排序\n",
             "u 刷新订阅   U 更新全部   x 关闭连接   X 关闭全部\n",
-            "日志 f 跟随   c 清屏   1~4 级别   0 全部   Tab 返回节点\n",
+            "日志 f 跟随   c 清屏   1~4 级别   0 全部   5 场景   e 开关   i 详情\n",
             "q 退出   Q 停止并退出"
         );
         term.draw(|f| {
-            let [header, body, footer] = Layout::vertical([
+            let [header, plot, body, footer] = Layout::vertical([
                 Constraint::Length(5),
+                Constraint::Length(if f.area().height >= 20 { 2 } else { 0 }),
                 Constraint::Min(1),
                 Constraint::Length(2),
             ])
@@ -176,7 +246,15 @@ pub async fn run(ctx: &Context, cmd: &Cmd) -> Result<u8> {
                 Paragraph::new(head).block(Block::bordered().title(title)),
                 header,
             );
-            if help {
+            if plot.height > 0 {
+                f.render_widget(Sparkline::default().data(&speeds), plot);
+            }
+            if let Some(ref detail) = details {
+                f.render_widget(
+                    Paragraph::new(detail.as_str()).block(Block::bordered().title(" 节点详情 ")),
+                    body,
+                );
+            } else if help {
                 f.render_widget(
                     Paragraph::new(HELP).block(Block::bordered().title(" 帮助 ")),
                     body,
@@ -202,6 +280,12 @@ pub async fn run(ctx: &Context, cmd: &Cmd) -> Result<u8> {
         }
         if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == K::Char('c') {
             return Ok(130);
+        }
+        if details.is_some() {
+            details = None;
+            if k.code != K::Char('q') {
+                continue;
+            }
         }
         if editing {
             match k.code {
@@ -247,15 +331,15 @@ pub async fn run(ctx: &Context, cmd: &Cmd) -> Result<u8> {
                 query.clear();
                 continue;
             }
-            K::Tab | K::Char('1'..='4') if !picker => {
+            K::Tab | K::Char('1'..='5') if !picker => {
                 if let K::Char(n) = k.code {
-                    if tab == 3 {
+                    if tab == 3 && n != '5' {
                         level = n as usize - '0' as usize;
                         continue;
                     }
                     tab = n as usize - '1' as usize;
                 } else {
-                    tab = (tab + 1) % 4
+                    tab = (tab + 1) % 5
                 }
                 pos = 0;
                 query.clear();
@@ -278,6 +362,43 @@ pub async fn run(ctx: &Context, cmd: &Cmd) -> Result<u8> {
                     .into(),
                 ),
             },
+            K::Char('i') if tab == 0 && id.is_some() => {
+                match detail(ctx, &items[pos], items).await {
+                    Ok(text) => details = Some(text),
+                    Err(e) => message = e.1,
+                }
+                continue;
+            }
+            K::Char('e') if tab == 4 => {
+                Cmd::Scene(if items.first().is_some_and(|r| r["routing"] == true) {
+                    Scene::Disable
+                } else {
+                    Scene::Enable
+                })
+            }
+            K::Enter if tab == 4 && id.is_some() => {
+                let target = match items[pos]["target"].as_str() {
+                    Some("auto") => "direct",
+                    Some("direct") => "block",
+                    Some("block") if !status["node"].is_null() => "node",
+                    _ => "auto",
+                };
+                let node = if target == "node" {
+                    let rows = ctx.request(rows_cmd(0, 0, 0, String::new())).await?;
+                    rows.as_array()
+                        .and_then(|a| a.iter().find(|v| v["current"] == true))
+                        .and_then(|v| v["id"].as_str())
+                        .map(str::to_owned)
+                } else {
+                    None
+                };
+                Cmd::Scene(Scene::Set {
+                    scene_id: id.unwrap_or_default(),
+                    target: target.into(),
+                    node,
+                    group: None,
+                })
+            }
             K::Enter if tab == 0 && id.is_some() => Cmd::Use(Pick {
                 node: id,
                 up: start,
@@ -333,6 +454,8 @@ pub async fn run(ctx: &Context, cmd: &Cmd) -> Result<u8> {
                     "测速超时".into()
                 }
             }
+            Ok(v) if v["requires_restart"] == true => "已保存，请重启核心生效".into(),
+            Ok(v) if v["hot_switched"] == true => "已热切换".into(),
             Ok(_) => "已完成".to_string(),
             Err(e) => e.1,
         };

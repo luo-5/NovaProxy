@@ -130,6 +130,9 @@ pub async fn status(rt: &Runtime) -> Result<Value> {
         "latency": n.and_then(|n|n.latency),
         "core": st.active_core,
         "pid": st.pid,
+        "upstream_core":st.upstream_core,
+        "upstream_pid":st.upstream_pid,
+        "supports_clash_api":st.supports_clash_api,
         "mode": a.routing_mode,
         "port": port,
         "mixed_port": st.actual_mixed_port.unwrap_or(a.mixed_port),
@@ -213,6 +216,8 @@ fn variables(s: &AppState) -> Result<Vec<(String, String)>> {
     } else {
         String::new()
     };
+    let socks_only =
+        st.active_core == Some(CoreType::Xray) && (!a.system_proxy || a.http_port.is_some());
     Ok(VARS
         .iter()
         .map(|k| {
@@ -220,6 +225,7 @@ fn variables(s: &AppState) -> Result<Vec<(String, String)>> {
                 k.to_string(),
                 match k.to_ascii_lowercase().as_str() {
                     "no_proxy" => "localhost,127.0.0.1,::1".to_string(),
+                    _ if socks_only => format!("socks5h://{auth}127.0.0.1:{port}"),
                     "all_proxy" => format!("socks5h://{auth}127.0.0.1:{port}"),
                     _ => format!("http://{auth}127.0.0.1:{port}"),
                 },

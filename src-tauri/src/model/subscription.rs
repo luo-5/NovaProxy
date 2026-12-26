@@ -51,10 +51,11 @@ fn default_enabled() -> bool {
 }
 
 /// Outbound proxy group strategy
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "lowercase")]
 pub enum GroupType {
+    #[default]
     Selector,
     UrlTest,
     Fallback,
@@ -82,7 +83,7 @@ impl GroupType {
 }
 
 /// User-defined or subscription-generated proxy group
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(TS))]
 pub struct NodeGroup {
     pub id: String,
@@ -96,6 +97,16 @@ pub struct NodeGroup {
     pub interval_secs: Option<u32>,
     #[serde(default)]
     pub sort_order: i32,
+    #[serde(default)]
+    pub filter_regex: Option<String>,
+    #[serde(default)]
+    pub exclude_regex: Option<String>,
+    #[serde(default)]
+    pub subscription_id: Option<String>,
+    #[serde(default)]
+    pub tolerance_ms: Option<u32>,
+    #[serde(default)]
+    pub is_user_defined: bool,
 }
 
 /// Historical latency measurement record for a node

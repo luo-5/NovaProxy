@@ -7,6 +7,7 @@ mod keyring;
 mod output;
 mod selector;
 mod tui;
+mod update;
 use crate::service::{runtime, AppState};
 use args::*;
 use clap::{CommandFactory, Parser};
@@ -65,6 +66,7 @@ struct Context {
     dir: PathBuf,
     socket: PathBuf,
     pass: Option<Zeroizing<String>>,
+    backup: Option<Zeroizing<String>>,
     local: tokio::sync::OnceCell<daemon::Runtime>,
 }
 
@@ -114,7 +116,7 @@ fn error(e: Error, json: bool) -> u8 {
     e.0
 }
 
-pub async fn main(pass: Option<Zeroizing<String>>) -> u8 {
+pub async fn main(pass: Option<Zeroizing<String>>, backup: Option<Zeroizing<String>>) -> u8 {
     let json = std::env::args_os()
         .take_while(|s| s != "--")
         .any(|s| s == "--json")
@@ -138,6 +140,12 @@ pub async fn main(pass: Option<Zeroizing<String>>) -> u8 {
         Err(_) => return error(invalid("参数错误，请用 --help 查看用法"), json),
     };
     let cmd = args.cmd.take();
+    // Only the backup commands need this key. In particular do not retain it in the daemon.
+    let backup = if matches!(cmd, Some(Cmd::Backup(_))) {
+        backup
+    } else {
+        None
+    };
     if matches!(cmd, Some(Cmd::Daemon { .. })) {
         args.cmd = cmd.clone();
     }
@@ -155,6 +163,7 @@ pub async fn main(pass: Option<Zeroizing<String>>) -> u8 {
         dir,
         socket,
         pass,
+        backup,
         local: Default::default(),
     };
     match run(&mut ctx, cmd).await {
@@ -250,6 +259,16 @@ async fn run(ctx: &mut Context, cmd: Option<Cmd>) -> Result<u8> {
             show(commands::system::grant(&installed, *print_only)?);
             return Ok(0);
         }
+        Cmd::Backup(b) => {
+            show(commands::backup::execute(ctx, b).await?);
+            return Ok(0);
+        }
+        Cmd::SelfUpdate {
+            check, yes, proxy, ..
+        } => {
+            show(update::run(ctx, *check, *yes, *proxy).await?);
+            return Ok(0);
+        }
         Cmd::Service { .. } => {
             show(commands::system::service(ctx, &cmd)?);
             return Ok(0);
@@ -264,6 +283,21 @@ async fn run(ctx: &mut Context, cmd: Option<Cmd>) -> Result<u8> {
         }
         Cmd::Run { auto_up, command } => {
             return commands::lifecycle::child(ctx, *auto_up, command).await
+        }
+        Cmd::Sub(Sub::Add { url, .. })
+        | Cmd::Node(Node::Add { uri: url, .. })
+        | Cmd::Config(Config::Set { key: _, value: url })
+            if url == "-" =>
+        {
+            let mut data = String::new();
+            std::io::stdin()
+                .take(65537)
+                .read_to_string(&mut data)
+                .safe("输入读取失败")?;
+            if data.len() > 65536 || data.trim().is_empty() {
+                return Err(invalid("输入为空或超过 64 KiB"));
+            }
+            *url = data.trim_end_matches(['\r', '\n']).to_owned();
         }
         Cmd::Node(Node::Import { file, content }) => {
             let mut data = String::new();
@@ -280,7 +314,8 @@ async fn run(ctx: &mut Context, cmd: Option<Cmd>) -> Result<u8> {
                 *file = std::path::absolute(&file)?.to_string_lossy().into_owned()
             }
         }
-        Cmd::Sub(Sub::Rm { yes, .. })
+        Cmd::Ruleset(Ruleset::Clear { yes })
+        | Cmd::Sub(Sub::Rm { yes, .. })
         | Cmd::Node(Node::Rm { yes, .. })
         | Cmd::Traffic {
             clear: true, yes, ..

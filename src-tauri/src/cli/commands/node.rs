@@ -1,4 +1,15 @@
 use super::*;
+fn name(raw: &str) -> Result<String> {
+    let v = raw.trim();
+    if v.is_empty() || v.chars().any(char::is_control) || v.len() > 512 {
+        return Err(invalid("名称为空、过长或含控制字符"));
+    }
+    Ok(v.to_string())
+}
+fn interval_ok(v: u32) -> bool {
+    v <= 1 || v >= SUBSCRIPTION_REFRESH_MIN_PERIODIC_MINS
+}
+
 fn selected<'a>(s: &AppState, nodes: &'a [ProxyNode], key: Option<&str>) -> Result<&'a ProxyNode> {
     if let Some(q) = key {
         return selector::select(nodes, q, |v| (&v.id, &v.name));
@@ -79,6 +90,49 @@ pub async fn nodes(s: &AppState, cmd: Node) -> Result<Value> {
                 "latency": n.latency,
                 "subscription": subs.iter().find(|v|Some(&v.id)==n.subscription_id.as_ref()).map(|v|output::clean(&v.name)),
             })).collect::<Vec<_>>()))
+        }
+        Node::Rename { node, new_name } => {
+            let id = &selected(s, &nodes, Some(&node))?.id;
+            let new_name = name(&new_name)?;
+            crate::service::nodes::edit(db, id, |n| n.name = new_name.clone())
+                .safe("修改节点失败")?;
+            s.core_manager.mark_config_dirty();
+            Ok(json!({"name":output::clean(&new_name),"saved":true}))
+        }
+        Node::Chain { node, via, clear } => {
+            if via.is_some() == clear {
+                return Err(invalid("请使用 --via 或 --clear"));
+            }
+            let id = &selected(s, &nodes, Some(&node))?.id;
+            let via = via
+                .map(|v| selected(s, &nodes, Some(&v)).map(|n| n.id.clone()))
+                .transpose()?;
+            crate::service::nodes::edit(db, id, |n| n.dialer_proxy = via)
+                .map_err(|_| invalid("前置代理无效或存在循环引用"))?;
+            s.core_manager.mark_config_dirty();
+            Ok(json!({"saved":true,"requires_restart":running(s)}))
+        }
+        Node::Speed {
+            node,
+            url,
+            bytes,
+            timeout,
+        } => {
+            if !(1..=50_000_000).contains(&bytes) || !(1..=120).contains(&timeout) {
+                return Err(invalid("字节上限 50000000，超时范围 1 至 120 秒"));
+            }
+            let url = parser::validate_public_http_url(&url, false)
+                .map_err(|_| invalid("仅允许公网 HTTPS 测速地址"))?;
+            let n = selected(s, &nodes, node.as_deref())?;
+            let r = monitor::exit_check::speed(s, n, &nodes, &url, bytes, timeout)
+                .await
+                .safe("独立测速通道失败")?;
+            if r.error.is_some() || r.bytes_downloaded == 0 {
+                return Err(failed("测速下载失败或超时"));
+            }
+            Ok(
+                json!({"name":output::clean(&n.name),"bytes":r.bytes_downloaded,"duration_ms":r.duration_ms,"mbps":r.mbps,"MB/s":r.bytes_downloaded as f64/(1000.0*r.duration_ms as f64)}),
+            )
         }
         Node::Add { uri, select } => {
             let n = parser::parse_share_link(&uri).map_err(|_| invalid("节点分享链接无效"))?;
@@ -244,6 +298,7 @@ fn summary(i: usize, sub: &Subscription, count: usize) -> Value {
         "id": sub.id,
         "name": output::clean(&sub.name),
         "nodes": count,
+        "enabled":sub.enabled,"interval":sub.update_interval_mins,"proxy":sub.use_proxy,"allow_http":sub.allow_insecure_http,
         "used": used,
         "total": sub.total,
         "expire": sub.expire,
@@ -286,6 +341,62 @@ pub async fn subs(s: &AppState, cmd: Sub) -> Result<Value> {
                 ))
                 .collect::<Vec<_>>()))
         }
+        Sub::Edit {
+            sub,
+            name: raw,
+            interval,
+            proxy,
+            enable,
+            disable,
+            allow_http,
+        } => {
+            if interval.is_some_and(|i| !interval_ok(i))
+                || enable && disable
+                || (raw.is_none()
+                    && interval.is_none()
+                    && proxy.is_none()
+                    && !enable
+                    && !disable
+                    && allow_http.is_none())
+            {
+                return Err(invalid("请提供有效修改，间隔须为 0、1 或至少 10 分钟"));
+            }
+            let id = sub_id(s, &sub)?;
+            let new_name = raw.as_deref().map(name).transpose()?;
+            let edited = db
+                .edit_subscription(&id, |v| {
+                    if let Some(n) = new_name {
+                        v.name = n;
+                    }
+                    if let Some(i) = interval {
+                        v.update_interval_mins = Some(i)
+                    }
+                    if let Some(p) = proxy {
+                        v.use_proxy = p
+                    }
+                    if enable || disable {
+                        v.enabled = enable
+                    }
+                    if let Some(a) = allow_http {
+                        v.allow_insecure_http = a
+                    }
+                    subscription::normalize_subscription_for_save(v)?;
+                    if !v.url.starts_with(parser::LOCAL_CONFIG_URL_PREFIX) {
+                        parser::validate_subscription_url_with_options(
+                            &v.url,
+                            v.allow_insecure_http,
+                        )?;
+                    }
+                    Ok(())
+                })
+                .map_err(|_| invalid("订阅编辑失败，请检查地址与 HTTP 许可"))?;
+            s.core_manager.mark_config_dirty();
+            Ok(summary(
+                subs.iter().position(|v| v.id == id).unwrap_or(0),
+                &edited,
+                db.list_nodes_by_subscription(&id)?.len(),
+            ))
+        }
         Sub::Add {
             url,
             name,
@@ -294,14 +405,14 @@ pub async fn subs(s: &AppState, cmd: Sub) -> Result<Value> {
             allow_http,
             no_refresh,
         } => {
-            if (2..60).contains(&interval) {
-                return Err(invalid("间隔须为 0、1 或至少 60 分钟"));
+            if !interval_ok(interval) {
+                return Err(invalid("间隔须为 0、1 或至少 10 分钟"));
             }
             let u = parser::validate_subscription_url_with_options(&url, allow_http)
                 .map_err(|_| invalid("订阅地址无效，HTTP 需 --allow-http，不允许内网地址"))?;
             let mut sub: Subscription = parse(json!({
                 "id": uuid::Uuid::new_v4(),
-                "name": name.unwrap_or_else(||u.host_str().unwrap_or("订阅").to_owned()),
+                "name": name.as_deref().map(self::name).transpose()?.unwrap_or_else(||u.host_str().unwrap_or("订阅").to_owned()),
                 "url": url,
                 "update_interval_mins": interval,
                 "allow_insecure_http": allow_http,

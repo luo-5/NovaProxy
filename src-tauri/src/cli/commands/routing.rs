@@ -91,12 +91,14 @@ pub async fn rule(s: &AppState, r: Rule) -> Result<Value> {
 
 pub async fn scene(s: &AppState, c: Scene) -> Result<Value> {
     let mut r = s.db.get_routing_settings()?;
+    let before = r.clone();
     if r.scene_groups.is_empty() {
         r.scene_groups = default_scene_groups();
     }
     r.scene_groups = crate::model::routing::normalize_scene_groups(&r.scene_groups);
     match c {
         Scene::Ls => {
+            let groups = s.db.list_groups()?;
             let nodes = s.db.list_nodes()?;
             Ok(json!(r.scene_groups.iter().map(|g|json!({
                 "id": g.id,
@@ -104,26 +106,36 @@ pub async fn scene(s: &AppState, c: Scene) -> Result<Value> {
                 "enabled": g.enabled,
                 "routing": r.scene_routing_enabled,
                 "target": g.target_mode,
+                "group_id": g.target_group_id,
+                "node_id": g.target_node_id,
+                "group":groups.iter().find(|v|Some(&v.id)==g.target_group_id.as_ref()).map(|v|output::clean(&v.name)),
                 "node": nodes.iter().find(|v|Some(&v.id)==g.target_node_id.as_ref()).map(|v|&v.name),
             })).collect::<Vec<_>>()))
         }
         Scene::Enable | Scene::Disable => {
             r.scene_routing_enabled = matches!(c, Scene::Enable);
-            s.db.save_routing_settings(&r)?;
+            s.db.save_scene_changes(before, r.clone())?;
             s.core_manager.mark_config_dirty();
             Ok(json!({"enabled":r.scene_routing_enabled,"requires_restart":running(s)}))
         }
         Scene::Set {
             scene_id,
+            group,
             target,
             node,
         } => {
             let id = node.map(|q| node_id(s, &q)).transpose()?;
+            let group_id = if let Some(q) = group {
+                Some(super::group::find(&s.db.list_groups()?, &q)?.id.clone())
+            } else {
+                None
+            };
             Ok(json!(shared::switch_scene_group_target_impl(
                 s,
                 scene_id,
                 parse(json!(target))?,
-                id
+                id,
+                group_id
             )
             .await
             .map_err(|_| invalid("场景或目标无效"))?))
