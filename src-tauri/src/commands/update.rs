@@ -126,6 +126,9 @@ pub async fn check_app_update(
     state: State<'_, AppState>,
     use_proxy: Option<bool>,
 ) -> Result<AppReleaseCheckResult, String> {
+    if !crate::system::supports_in_app_update() {
+        return Err("Updates are managed by the distribution channel".into());
+    }
     if use_proxy != Some(false) {
         wait_for_starting_core_briefly(&state).await;
     }
@@ -176,6 +179,9 @@ pub async fn download_and_install_app_update(
     state: State<'_, AppState>,
     use_proxy: Option<bool>,
 ) -> Result<AppUpdateInstallResult, String> {
+    if !crate::system::supports_in_app_update() {
+        return Err("Updates are managed by the distribution channel".into());
+    }
     if state
         .app_update_in_progress
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)

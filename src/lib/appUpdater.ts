@@ -1,3 +1,10 @@
+/** Wait for platform detection so a store build never starts a background GitHub check. */
+export function supportsInAppUpdate(
+  platform: { supports_in_app_update: boolean; distribution_channel: string } | null | undefined
+): boolean {
+  return platform?.supports_in_app_update === true && platform.distribution_channel === "standard";
+}
+
 export type AppUpdateStage =
   | "idle"
   | "checking"

@@ -384,6 +384,8 @@ pub fn run() {
 
             #[cfg(target_os = "android")]
             {
+                let channel = app.android_vpn().distribution_channel().ok();
+                crate::system::initialize_android_channel(channel.as_deref());
                 let key_b64 = app
                     .android_vpn()
                     .get_or_create_master_key()

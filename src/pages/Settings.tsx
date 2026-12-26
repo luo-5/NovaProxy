@@ -32,6 +32,7 @@ import {
 } from "../lib/lanAuth";
 import {
   deriveVerboseDiagnosticsUiSummary,
+  supportsInAppUpdate,
   normalizeVersionDisplay,
 } from "../lib/appUpdater";
 import {
@@ -142,6 +143,10 @@ export const Settings: React.FC = () => {
   // Android Root Mode state
   const isAndroid = platformInfo?.os === "android";
   const [androidRootMode, setAndroidRootMode] = useState<boolean>(
+  const canUpdate = supportsInAppUpdate(platformInfo);
+  const storeUpdateHint = platformInfo && !canUpdate && (
+    <p className="text-xs text-muted-foreground">{t("settings.storeManagedUpdates")}</p>
+  );
     appSettings?.android_root_mode ?? false
   );
   const [rootAvailable, setRootAvailable] = useState<boolean | null>(null);
@@ -695,7 +700,7 @@ export const Settings: React.FC = () => {
   };
 
   const handleCheckAppUpdate = async () => {
-    if (checkingAppUpdate) return;
+    if (!canUpdate || checkingAppUpdate) return;
     setCheckingAppUpdate(true);
     try {
       const res = await checkAppUpdate(updateViaProxy);
@@ -1621,40 +1626,45 @@ export const Settings: React.FC = () => {
               </span>
             </div>
             <div className="px-3.5 py-2.5 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground">
-                  {appUpdateInfo && !appUpdateInfo.has_update
-                    ? t("settings.appUpToDate", {
-                        version: normalizeVersionDisplay(appUpdateInfo.latest_version),
-                      })
-                    : t("settings.version")}
-                </span>
-                <button
-                  type="button"
-                  disabled={checkingAppUpdate}
-                  onClick={() => void handleCheckAppUpdate()}
-                  className="sketch-btn gap-1.5 px-3 py-1.5 min-h-[36px] text-xs disabled:opacity-50"
-                >
-                  <SkinIcon
-                    asset={MOONLIT_ASSETS.utils.cloudUpdate}
-                    fallback={<RefreshCw className={`w-3.5 h-3.5 ${checkingAppUpdate ? "animate-spin" : ""}`} />}
-                    className="h-3.5 w-3.5"
-                    imgClassName={checkingAppUpdate ? "moonlit-spin-slow" : ""}
-                  />
-                  <span>
-                    {checkingAppUpdate
-                      ? t("settings.checkingAppUpdate")
-                      : t("settings.checkAppUpdate")}
-                  </span>
-                </button>
-              </div>
-              {appUpdateInfo?.has_update && (
-                <AppUpdatePanel
-                  compact
-                  release={appUpdateInfo}
-                  useProxy={updateViaProxy}
-                  onMessage={showToast}
-                />
+              {storeUpdateHint}
+              {canUpdate && (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-muted-foreground">
+                      {appUpdateInfo && !appUpdateInfo.has_update
+                        ? t("settings.appUpToDate", {
+                            version: normalizeVersionDisplay(appUpdateInfo.latest_version),
+                          })
+                        : t("settings.version")}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={checkingAppUpdate}
+                      onClick={() => void handleCheckAppUpdate()}
+                      className="sketch-btn gap-1.5 px-3 py-1.5 min-h-[36px] text-xs disabled:opacity-50"
+                    >
+                      <SkinIcon
+                        asset={MOONLIT_ASSETS.utils.cloudUpdate}
+                        fallback={<RefreshCw className={`w-3.5 h-3.5 ${checkingAppUpdate ? "animate-spin" : ""}`} />}
+                        className="h-3.5 w-3.5"
+                        imgClassName={checkingAppUpdate ? "moonlit-spin-slow" : ""}
+                      />
+                      <span>
+                        {checkingAppUpdate
+                          ? t("settings.checkingAppUpdate")
+                          : t("settings.checkAppUpdate")}
+                      </span>
+                    </button>
+                  </div>
+                  {appUpdateInfo?.has_update && (
+                    <AppUpdatePanel
+                      compact
+                      release={appUpdateInfo}
+                      useProxy={updateViaProxy}
+                      onMessage={showToast}
+                    />
+                  )}
+                </>
               )}
             </div>
             <div className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
@@ -2459,36 +2469,39 @@ export const Settings: React.FC = () => {
             <Info className="w-4 h-4 text-primary" />
             <span>{t("settings.aboutAndUpdates")}</span>
           </h3>
-          <div className="flex items-center gap-2">
-            {appUpdateInfo && !appUpdateInfo.has_update && (
-              <span className="sketch-badge sketch-badge-green text-[11px]">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>
-                  {t("settings.appUpToDate", {
-                    version: normalizeVersionDisplay(appUpdateInfo.latest_version),
-                  })}
+          {storeUpdateHint}
+          {canUpdate && (
+            <div className="flex items-center gap-2">
+              {appUpdateInfo && !appUpdateInfo.has_update && (
+                <span className="sketch-badge sketch-badge-green text-[11px]">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>
+                    {t("settings.appUpToDate", {
+                      version: normalizeVersionDisplay(appUpdateInfo.latest_version),
+                    })}
+                  </span>
                 </span>
-              </span>
-            )}
-            <button
-              type="button"
-              disabled={checkingAppUpdate}
-              onClick={() => void handleCheckAppUpdate()}
-              className="sketch-btn gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
-            >
-              <SkinIcon
-                asset={MOONLIT_ASSETS.utils.cloudUpdate}
-                fallback={<RefreshCw className={`w-3.5 h-3.5 ${checkingAppUpdate ? "animate-spin" : ""}`} />}
-                className="h-3.5 w-3.5"
-                imgClassName={checkingAppUpdate ? "moonlit-spin-slow" : ""}
-              />
-              <span>
-                {checkingAppUpdate
-                  ? t("settings.checkingAppUpdate")
-                  : t("settings.checkAppUpdate")}
-              </span>
-            </button>
-          </div>
+              )}
+              <button
+                type="button"
+                disabled={checkingAppUpdate}
+                onClick={() => void handleCheckAppUpdate()}
+                className="sketch-btn gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
+              >
+                <SkinIcon
+                  asset={MOONLIT_ASSETS.utils.cloudUpdate}
+                  fallback={<RefreshCw className={`w-3.5 h-3.5 ${checkingAppUpdate ? "animate-spin" : ""}`} />}
+                  className="h-3.5 w-3.5"
+                  imgClassName={checkingAppUpdate ? "moonlit-spin-slow" : ""}
+                />
+                <span>
+                  {checkingAppUpdate
+                    ? t("settings.checkingAppUpdate")
+                    : t("settings.checkAppUpdate")}
+                </span>
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -2535,7 +2548,7 @@ export const Settings: React.FC = () => {
           </button>
         </div>
 
-        {appUpdateInfo?.has_update && (
+        {canUpdate && appUpdateInfo?.has_update && (
           <AppUpdatePanel
             release={appUpdateInfo}
             useProxy={updateViaProxy}

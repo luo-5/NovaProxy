@@ -78,6 +78,7 @@ import {
   } from "../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
 import {
+  supportsInAppUpdate,
   createDashboardUpdateCheck,
   shouldRetryAppUpdateOnConnect,
 } from "../lib/appUpdater";
@@ -269,6 +270,7 @@ export const Dashboard: React.FC = () => {
       .catch(() => {});
 
     const triggerAppUpdateCheck = (force: boolean) => {
+      if (!supportsInAppUpdate(useAppStore.getState().platformInfo)) return;
       const previous = useAppStore.getState().appUpdateInfo;
       requestUpdate(force, previous !== null)
         ?.then((result) => {
@@ -967,7 +969,7 @@ export const Dashboard: React.FC = () => {
             </span>
           </button>
         </div>
-      ) : appUpdateInfo?.has_update ? (
+      ) : supportsInAppUpdate(platformInfo) && appUpdateInfo?.has_update ? (
         <AppUpdatePanel
           release={appUpdateInfo}
           useProxy={isConnected}
@@ -1843,7 +1845,7 @@ export const Dashboard: React.FC = () => {
                       className={`sketch-badge font-sans text-[10px] transition-colors md:text-[11px] ${
                         health.missing_components.length > 0
                           ? "sketch-badge-amber hover:opacity-80"
-                          : appUpdateInfo?.has_update
+                          : supportsInAppUpdate(platformInfo) && appUpdateInfo?.has_update
                           ? "sketch-badge-blue hover:opacity-80"
                           : "sketch-badge-green hover:opacity-80"
                       }`}
@@ -1857,7 +1859,7 @@ export const Dashboard: React.FC = () => {
                             })}
                           </span>
                         </>
-                      ) : appUpdateInfo?.has_update ? (
+                      ) : supportsInAppUpdate(platformInfo) && appUpdateInfo?.has_update ? (
                         <>
                           <Sparkles className="h-3 w-3" aria-hidden="true" />
                           <span>{t("dashboard.checkUpdatesPill")}</span>

@@ -505,8 +505,29 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(obj)
     }
 
+    // The standard manifest has no marker. An unreadable manifest must not
+    // enable package installation on a store-managed build.
+    private val distributionChannel: String by lazy {
+        try {
+            @Suppress("DEPRECATION")
+            val appInfo = activity.packageManager.getApplicationInfo(activity.packageName, PackageManager.GET_META_DATA)
+            appInfo.metaData?.getString("novaproxy.distribution_channel") ?: "standard"
+        } catch (_: Exception) {
+            "unknown"
+        }
+    }
+
+    @Command
+    fun getDistributionChannel(invoke: Invoke) {
+        invoke.resolve(JSObject().put("channel", distributionChannel))
+    }
+
     @Command
     fun canRequestPackageInstalls(invoke: Invoke) {
+        if (distributionChannel != "standard") {
+            invoke.resolve(JSObject().put("allowed", false))
+            return
+        }
         val allowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             activity.packageManager.canRequestPackageInstalls()
         } else {
@@ -544,6 +565,10 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun installApk(invoke: Invoke) {
+        if (distributionChannel != "standard") {
+            invoke.reject("Updates are managed by the distribution channel")
+            return
+        }
         try {
             val args = invoke.parseArgs(InstallApkArgs::class.java)
             val rawPath = args.path.trim()

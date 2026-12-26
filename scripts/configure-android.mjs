@@ -11,6 +11,8 @@ const buildGradlePath = path.join(androidAppDir, "build.gradle.kts");
 const stringsXmlPath = path.join(androidAppDir, "src", "main", "res", "values", "strings.xml");
 
 const localDebugSignRelease = process.argv.includes("--local-debug-sign-release");
+const fdroid = process.argv.includes("--fdroid");
+const singboxOnly = process.argv.includes("--singbox-only");
 const targetAppId = "com.novaproxy.app";
 const targetAppName = "NovaProxy";
 const targetActivityTitle = "NovaProxy";
@@ -24,7 +26,24 @@ if (!fs.existsSync(manifestPath) || !fs.existsSync(buildGradlePath)) {
 //    execution of bundled core .so binaries inside nativeLibraryDir), declares REQUEST_INSTALL_PACKAGES
 //    + FileProvider for in-app APK updates, and handles novaproxy:// / clash:// links.
 let manifest = fs.readFileSync(manifestPath, "utf8");
-if (!manifest.includes("android.permission.REQUEST_INSTALL_PACKAGES")) {
+// Re-running on an already configured project must also remove our old variant markers.
+manifest = manifest.replace(
+  /[ \t]*<meta-data\b[^>]*android:name\s*=\s*["']novaproxy\.distribution_channel["'][^>]*\/>[ \t]*\r?\n?/g,
+  ""
+);
+if (fdroid) {
+  manifest = manifest.replace(
+    /[ \t]*<uses-permission(?:-sdk-23)?\b[^>]*android:name\s*=\s*["']android\.permission\.REQUEST_INSTALL_PACKAGES["'][^>]*(?:\/>|>\s*<\/uses-permission(?:-sdk-23)?>)[ \t]*\r?\n?/g,
+    ""
+  );
+  manifest = manifest.replace(
+    /<application\b[^>]*>/,
+    '$&\n        <meta-data android:name="novaproxy.distribution_channel" android:value="fdroid" />'
+  );
+  if (manifest.includes("REQUEST_INSTALL_PACKAGES") || !manifest.includes('android:value="fdroid"')) {
+    throw new Error("Cannot verify the F-Droid manifest");
+  }
+} else if (!manifest.includes("android.permission.REQUEST_INSTALL_PACKAGES")) {
   manifest = manifest.replace(
     /<uses-permission\s+android:name="android\.permission\.INTERNET"\s*\/>/,
     '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />'
@@ -359,6 +378,17 @@ if (!gradle.includes('useLegacyPackaging = true') || !gradle.includes('excludes 
   throw new Error(
     "Failed to inject required jniLibs packaging rules (useLegacyPackaging + excludes lib/x86/**) into build.gradle.kts"
   );
+}
+
+// Keep user-defined exclusions intact. Only remove the generated Lite block.
+const litePackaging = `
+            // NovaProxy Lite begin
+            excludes += "lib/**/libmihomo.so"
+            excludes += "lib/**/libxray.so"
+            // NovaProxy Lite end`;
+gradle = gradle.replace(litePackaging, "");
+if (singboxOnly) {
+  gradle = gradle.replace('excludes += "lib/x86/**"', `$&${litePackaging}`);
 }
 
 fs.writeFileSync(buildGradlePath, gradle, "utf8");

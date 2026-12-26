@@ -46,6 +46,47 @@ pub struct PlatformInfo {
     pub is_debug_build: bool,
     #[serde(default)]
     pub build_channel: String,
+    #[serde(default = "standard_channel")]
+    pub distribution_channel: String,
+    #[serde(default = "allow_in_app_update")]
+    pub supports_in_app_update: bool,
+}
+
+fn standard_channel() -> String {
+    "standard".to_owned()
+}
+
+fn allow_in_app_update() -> bool {
+    true
+}
+
+// Both APK variants use the same Rust library. Read the installed manifest
+// once, before any webview-driven update checks.
+#[cfg(all(target_os = "android", feature = "gui"))]
+static ANDROID_CHANNEL: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+#[cfg(all(target_os = "android", feature = "gui"))]
+pub(crate) fn initialize_android_channel(channel: Option<&str>) {
+    let _ = ANDROID_CHANNEL.set(match channel {
+        Some("fdroid") => "fdroid",
+        Some("standard") => "standard",
+        _ => "unknown",
+    });
+}
+
+fn distribution_channel() -> &'static str {
+    #[cfg(all(target_os = "android", feature = "gui"))]
+    {
+        ANDROID_CHANNEL.get().copied().unwrap_or("unknown")
+    }
+    #[cfg(not(all(target_os = "android", feature = "gui")))]
+    {
+        "standard"
+    }
+}
+
+pub fn supports_in_app_update() -> bool {
+    distribution_channel() == "standard"
 }
 
 fn detect_distro() -> Option<String> {
@@ -87,6 +128,8 @@ pub fn detect_platform_info() -> PlatformInfo {
         distro: detect_distro(),
         supports_linux_setcap: cfg!(target_os = "linux"),
         is_debug_build,
+        distribution_channel: distribution_channel().to_owned(),
+        supports_in_app_update: supports_in_app_update(),
         build_channel: if is_debug_build {
             "debug".to_string()
         } else {

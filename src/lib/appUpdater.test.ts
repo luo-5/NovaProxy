@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import {
+  supportsInAppUpdate,
   createDashboardUpdateCheck,
   INITIAL_APP_UPDATE_UI_STATE,
   deriveVerboseDiagnosticsUiSummary,
@@ -25,6 +26,16 @@ import {
 } from "./ipc";
 import { useAppStore } from "../stores/appStore";
 import type { AppSettings } from "../types/bindings";
+
+describe("distribution policy", () => {
+  it("requires a known standard channel before starting update checks", () => {
+    expect(supportsInAppUpdate(null)).toBe(false);
+    const standard = { distribution_channel: "standard", supports_in_app_update: true };
+    expect(supportsInAppUpdate(standard)).toBe(true);
+    expect(supportsInAppUpdate({ ...standard, distribution_channel: "fdroid" })).toBe(false);
+    expect(supportsInAppUpdate({ ...standard, supports_in_app_update: false })).toBe(false);
+  });
+});
 
 describe("appUpdater pure state machine & formatters", () => {
   it("normalizes version labels without duplicating v prefix", () => {

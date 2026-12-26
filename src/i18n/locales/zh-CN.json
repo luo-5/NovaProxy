@@ -707,6 +707,7 @@
     "checkAppUpdate": "检查更新",
     "checkingAppUpdate": "检查中...",
     "appUpToDate": "当前已是最新版本 ({{version}})",
+    "storeManagedUpdates": "请通过安装此版本的应用商店更新 NovaProxy。",
     "appUpdateFound": "发现新版本 {{version}}",
     "appUpdateManualOnly": "当前系统未匹配到自动安装包，请前往 Release 页面手动下载",
     "autoFailoverTitle": "自动故障转移（Auto-Failover）",

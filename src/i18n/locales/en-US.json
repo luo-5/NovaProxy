@@ -707,6 +707,7 @@
     "checkAppUpdate": "Check for Updates",
     "checkingAppUpdate": "Checking...",
     "appUpToDate": "NovaProxy is up to date ({{version}})",
+    "storeManagedUpdates": "Use the app store that provided this build to update NovaProxy.",
     "appUpdateFound": "New version {{version}} available",
     "appUpdateManualOnly": "No automatic installer matched this platform; please download from GitHub Releases.",
     "autoFailoverTitle": "Auto-Failover",

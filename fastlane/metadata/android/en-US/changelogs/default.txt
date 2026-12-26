@@ -1,0 +1,1 @@
+Move configuration between devices with an encrypted backup. Create policy groups using name filters and choose a group for each routing scene. The arm64 store variant uses sing-box and receives updates through the store.

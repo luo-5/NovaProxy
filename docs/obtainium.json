@@ -1,0 +1,11 @@
+{
+  "apps": [
+    {
+      "id": "com.novaproxy.app",
+      "url": "https://github.com/luo-5/NovaProxy",
+      "author": "luo-5",
+      "name": "NovaProxy",
+      "additionalSettings": "{\"apkFilterRegEx\":\"-android-(arm64-v8a|armeabi-v7a|x86_64)\\\\.apk$\",\"autoApkFilterByArch\":true,\"includePrereleases\":false}"
+    }
+  ]
+}
