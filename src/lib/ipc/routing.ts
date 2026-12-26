@@ -84,6 +84,7 @@ export interface TargetDiagnosis {
     enabled: boolean;
     fake_ip: boolean;
     adapted: boolean;
+    remote_source?: "runtime" | "prediction";
     domestic: string[];
     remote: string[];
     aaaa_suppressed: boolean;

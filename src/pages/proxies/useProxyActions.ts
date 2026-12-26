@@ -11,7 +11,7 @@ import {
   pickMobileQrImage, type LatencyTestMode, type NodeGroup, type ProxyNode,
   type Subscription,
 } from "../../lib/ipc";
-import { resolveActiveNode } from "../../lib/listHelpers";
+import { clearDeletedSelection, resolveActiveNode } from "../../lib/listHelpers";
 import { useDraftingKicker, useIsMoonlitSketch } from "../../components/SkinDecor";
 import { type SortOrderMode } from "./grid";
 
@@ -99,8 +99,6 @@ export function useProxyActions() {
       if (current === previous && freshSettings) {
         useAppStore.getState().setAppSettings(freshSettings);
       }
-      const settings = useAppStore.getState().appSettings;
-      if (settings) setActiveNode(resolveActiveNode(nList, settings.active_node_id));
     } catch (err) {
       if (!mountedRef.current || fetchSeqRef.current !== seq) return;
       setLoadError(String(err));
@@ -109,7 +107,19 @@ export function useProxyActions() {
         setLoading(false);
       }
     }
-  }, [setActiveNode, cancelQueuedRefresh]);
+  }, [cancelQueuedRefresh]);
+
+  // Status events can arrive independently of list refreshes, including when
+  // switching succeeded but persisting the preference failed.
+  useEffect(() => {
+    if (!isPageVisible || loading || loadError) return;
+    const latest = useAppStore.getState();
+    const selected = resolveActiveNode(nodes, latest.appSettings?.active_node_id, latest.coreStatus);
+    if (selected !== latest.activeNode) setActiveNode(selected);
+  }, [
+    isPageVisible, loading, loadError, nodes, appSettings?.active_node_id,
+    coreStatus?.lifecycle.state, coreStatus?.runtime_active_node_id, setActiveNode,
+  ]);
 
   useEffect(() => {
     if (!isPageVisible) return;
@@ -398,27 +408,27 @@ export function useProxyActions() {
     await copyShareLink(node);
   };
 
+  const applyDeletedNodes = (deleted: ReadonlySet<string>) => {
+    setNodes((current) => current.filter((node) => !deleted.has(node.id)));
+    const { appSettings: settings, setAppSettings } = useAppStore.getState();
+    if (settings) {
+      const next = clearDeletedSelection(settings, deleted);
+      if (next !== settings) setAppSettings(next);
+    }
+    listGroups(true).then(setGroups).catch(() => {});
+  };
+
   // Delete single node (confirmed via ConfirmSheet)
   const executeDeleteNode = async (id: string) => {
     try {
       await deleteNode(id);
-      const remaining = nodes.filter((n) => n.id !== id);
-      setNodes(remaining);
+      applyDeletedNodes(new Set([id]));
       setSelectedIds((prev) => {
         if (!prev.has(id)) return prev;
         const next = new Set(prev);
         next.delete(id);
         return next;
       });
-      const latestActive = useAppStore.getState().activeNode;
-      if (latestActive?.id === id) {
-        setActiveNode(resolveActiveNode(remaining, null));
-        const curSettings = useAppStore.getState().appSettings;
-        if (curSettings?.active_node_id === id) {
-          useAppStore.getState().setAppSettings({ ...curSettings, active_node_id: null });
-        }
-      }
-      listGroups(true).then(setGroups).catch(() => {});
       showToast(t("proxies.nodeDeleted"));
     } catch (err) {
       showToast(String(err), "error");
@@ -441,6 +451,6 @@ export function useProxyActions() {
     setScrollTop, mobileScrollTop, setMobileScrollTop, viewportHeight, gridColumns,
     jumpTimerRef, fetchAll, switchingNodeId, showToast, handleLocalFileChange,
     handleImportClipboard, handleScanMobileQr, handlePickMobileQrImage, handleSelectActive,
-    handleTestLatency, handleTestAll, copyShareLink, handleCopyLink, executeDeleteNode,
+    handleTestLatency, handleTestAll, copyShareLink, handleCopyLink, executeDeleteNode, applyDeletedNodes,
   } as const;
 }

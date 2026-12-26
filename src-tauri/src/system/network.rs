@@ -294,6 +294,36 @@ impl NetworkChangeListener {
         })
     }
 
+    #[cfg(any(target_os = "windows", test))]
+    fn windows_route_notification(
+        &self,
+        previous: &mut Option<OutboundRouteSnapshot>,
+        current: Option<OutboundRouteSnapshot>,
+    ) -> bool {
+        // A skipped notification invalidates the baseline. The first live event may
+        // return to the old address after the core started on a different network.
+        let Some(current) = current else {
+            *previous = None;
+            return false;
+        };
+        if previous
+            .as_ref()
+            .is_some_and(|prev| !has_meaningful_route_change(prev, &current))
+        {
+            tracing::debug!(prev = ?previous, next = ?current, "Ignored non-routing network notification");
+            return false;
+        }
+        tracing::info!(prev = ?previous, next = ?current, "Network interface or address change detected");
+        *previous = Some(current);
+        if let Some(ref t) = self.telemetry {
+            t.record_network_change();
+        }
+        if let Some(ref cb) = self.on_change {
+            cb();
+        }
+        true
+    }
+
     #[cfg(not(target_os = "windows"))]
     async fn watch_routes(&self) {
         let mut changes = self
@@ -446,7 +476,7 @@ impl NetworkChangeListener {
                         events.address = std::ptr::null_mut();
                     }
 
-                    let mut last_snapshot = probe_outbound_route_snapshot();
+                    let mut last_snapshot = listener.core_active().then(probe_outbound_route_snapshot);
                     let handles = [stop_h, change_h];
                     while listener.running.load(Ordering::SeqCst) {
                         // SAFETY: handles contains exactly two live event handles
@@ -457,6 +487,10 @@ impl NetworkChangeListener {
                         if wait_res == WAIT_OBJECT_0 {
                             break;
                         } else if wait_res == WAIT_OBJECT_0 + 1 {
+                            // The core may start while this burst is being coalesced.
+                            if !listener.core_active() {
+                                last_snapshot = None;
+                            }
                             // Coalesce burst IP/interface events over 1200ms while remaining stoppable
                             // SAFETY: the single stop handle remains live during this wait.
                             let stop_during_debounce =
@@ -468,29 +502,9 @@ impl NetworkChangeListener {
                             unsafe {
                                 ResetEvent(change_h);
                             }
-                            if !listener.core_active() {
+                            let current = listener.core_active().then(probe_outbound_route_snapshot);
+                            if !listener.windows_route_notification(&mut last_snapshot, current) {
                                 continue;
-                            }
-                            let current_snapshot = probe_outbound_route_snapshot();
-                            if !has_meaningful_route_change(&last_snapshot, &current_snapshot) {
-                                tracing::debug!(
-                                    prev = ?last_snapshot,
-                                    next = ?current_snapshot,
-                                    "Ignored non-routing network notification (e.g., temporary IPv6 refresh)"
-                                );
-                                continue;
-                            }
-                            tracing::info!(
-                                prev = ?last_snapshot,
-                                next = ?current_snapshot,
-                                "Network interface or address change detected"
-                            );
-                            last_snapshot = current_snapshot;
-                            if let Some(ref t) = listener.telemetry {
-                                t.record_network_change();
-                            }
-                            if let Some(ref cb) = listener.on_change {
-                                cb();
                             }
                             if listener.sysproxy.is_active() {
                                 let _ = SystemProxyManager::refresh_wininet();
@@ -583,6 +597,37 @@ mod tests {
         });
         drop(listener);
         let _ = std::fs::remove_dir_all(work);
+    }
+
+    #[test]
+    fn windows_route_resumes_once_after_skipping_an_idle_change() {
+        use std::sync::atomic::AtomicUsize;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let listener =
+            NetworkChangeListener::new(SystemProxyManager::new()).with_change_callback(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+            });
+        let original = OutboundRouteSnapshot {
+            ipv4: Some("192.168.1.4".parse().unwrap()),
+            ipv6: None,
+        };
+        let mut previous = Some(original.clone());
+        assert!(!listener.windows_route_notification(&mut previous, None));
+        assert!(previous.is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert!(listener.windows_route_notification(&mut previous, Some(original.clone())));
+        assert!(!listener.windows_route_notification(&mut previous, Some(original)));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+        // An actual disconnect is a measured route, distinct from a skipped probe.
+        let offline = OutboundRouteSnapshot {
+            ipv4: None,
+            ipv6: None,
+        };
+        assert!(listener.windows_route_notification(&mut previous, Some(offline.clone())));
+        assert!(!listener.windows_route_notification(&mut previous, Some(offline)));
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 
     #[test]

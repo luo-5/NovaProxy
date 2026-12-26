@@ -10,6 +10,28 @@ pub fn simulate_routing_rule(
     active_node_id: Option<&str>,
     ipv4_only_egress: bool,
 ) -> Result<RuleSimulationResult, String> {
+    simulate_for_core(
+        input,
+        routing,
+        nodes,
+        active_node_id,
+        ipv4_only_egress,
+        None,
+    )
+}
+
+pub(crate) fn simulate_for_core(
+    input: &RuleSimulationInput,
+    routing: &RoutingSettings,
+    nodes: &[ProxyNode],
+    active_node_id: Option<&str>,
+    ipv4_only_egress: bool,
+    primary: Option<crate::model::CoreType>,
+) -> Result<RuleSimulationResult, String> {
+    use crate::generator::routing::xray::{XRAY_ADS, XRAY_CN, XRAY_PRIVATE};
+    let xray = primary == Some(crate::model::CoreType::Xray);
+    // Standalone Xray applies IPv4 preference to DNS only.
+    let ipv4_only_egress = ipv4_only_egress && !xray;
     let process = input
         .process_name
         .as_deref()
@@ -106,7 +128,13 @@ pub fn simulate_routing_rule(
     // 2. Private network bypass
     if routing.private_direct {
         if let Some(ip) = ip_opt {
-            let is_priv = is_non_public_ip(ip);
+            let is_priv = if xray {
+                XRAY_PRIVATE
+                    .iter()
+                    .any(|cidr| matching::ip_matches_cidr(ip, cidr))
+            } else {
+                is_non_public_ip(ip)
+            };
             trace.push(RuleEvaluationStep {
                 stage: "private_direct".to_string(),
                 matched: is_priv,
@@ -133,17 +161,44 @@ pub fn simulate_routing_rule(
         }
     }
 
+    let xray_tags = xray.then(|| crate::generator::xray::outbound_tags(nodes));
+    let xray_proxy = active_node_id.unwrap_or("proxy");
+    let xray_outcome = |tag: &str| match tag {
+        "direct" => ("direct".to_owned(), "DIRECT".to_owned()),
+        "block" => ("block".to_owned(), "REJECT".to_owned()),
+        _ => (
+            "proxy".to_owned(),
+            resolve_node_label(nodes, Some(tag), &active_node_name),
+        ),
+    };
+
     // 3. Custom rules ordered by sort_order
     let mut sorted_rules: Vec<&RuleItem> = routing.custom_rules.iter().collect();
     sorted_rules.sort_by_key(|r| r.sort_order);
     for rule in sorted_rules {
-        if !rule.enabled {
+        if !rule.enabled
+            || (xray
+                && matches!(
+                    rule.rule_type,
+                    RuleType::GeoSite | RuleType::GeoIp | RuleType::ProcessName
+                ))
+        {
             continue;
         }
         match rule_matches_locally(rule, &host, ip_opt, resolved_port, process, is_process_only) {
             Some(true) => {
-                let (action, target_label, fallback_note) =
-                    resolve_action_outcome(&rule.action, routing, nodes, &active_node_name);
+                let (action, target_label, fallback_note) = if let Some(tags) = &xray_tags {
+                    let target = crate::generator::routing::xray::resolve_target(
+                        &rule.action,
+                        routing,
+                        xray_proxy,
+                        Some(tags),
+                    );
+                    let (action, label) = xray_outcome(target);
+                    (action, label, None)
+                } else {
+                    resolve_action_outcome(&rule.action, routing, nodes, &active_node_name)
+                };
                 let summary = format!("{} {} -> {}", rule.rule_type.as_str(), rule.pattern, action);
                 trace.push(RuleEvaluationStep {
                     stage: "custom_rule".to_string(),
@@ -205,32 +260,42 @@ pub fn simulate_routing_rule(
                 .iter()
                 .find(|d| domain_suffix_matches(&host, d))
             {
-                let (action, target_label) = match scene.target_mode {
-                    SceneTargetMode::Direct => {
-                        ("direct".to_string(), format!("{} -> DIRECT", scene.name))
-                    }
-                    SceneTargetMode::Block => {
-                        ("block".to_string(), format!("{} -> REJECT", scene.name))
-                    }
-                    SceneTargetMode::Auto => (
-                        "scene".to_string(),
-                        format!(
-                            "{} -> {}",
-                            scene.name,
-                            scene
-                                .target_group_id
-                                .as_deref()
-                                .map(crate::service::groups::tag)
-                                .unwrap_or_else(|| "AUTO".into())
+                let (action, target_label) = if let Some(tags) = &xray_tags {
+                    let target = crate::generator::routing::xray::resolve_xray_scene_target(
+                        scene,
+                        xray_proxy,
+                        Some(tags),
+                    );
+                    let (action, label) = xray_outcome(target);
+                    (action, format!("{} -> {label}", scene.name))
+                } else {
+                    match scene.target_mode {
+                        SceneTargetMode::Direct => {
+                            ("direct".to_string(), format!("{} -> DIRECT", scene.name))
+                        }
+                        SceneTargetMode::Block => {
+                            ("block".to_string(), format!("{} -> REJECT", scene.name))
+                        }
+                        SceneTargetMode::Auto => (
+                            "scene".to_string(),
+                            format!(
+                                "{} -> {}",
+                                scene.name,
+                                scene
+                                    .target_group_id
+                                    .as_deref()
+                                    .map(crate::service::groups::tag)
+                                    .unwrap_or_else(|| "AUTO".into())
+                            ),
                         ),
-                    ),
-                    SceneTargetMode::Node => {
-                        let n = resolve_node_label(
-                            nodes,
-                            scene.target_node_id.as_deref(),
-                            &active_node_name,
-                        );
-                        ("scene".to_string(), format!("{} -> {n}", scene.name))
+                        SceneTargetMode::Node => {
+                            let n = resolve_node_label(
+                                nodes,
+                                scene.target_node_id.as_deref(),
+                                &active_node_name,
+                            );
+                            ("scene".to_string(), format!("{} -> {n}", scene.name))
+                        }
                     }
                 };
                 let summary = format!("scene {} ({matched_suffix})", scene.name);
@@ -256,14 +321,46 @@ pub fn simulate_routing_rule(
     }
 
     // 5. Preset Ads Block & CN Direct
-    if routing.ads_block && ip_opt.is_none() && !is_process_only {
+    if xray && ip_opt.is_none() && !is_process_only {
+        for (enabled, domains, source, action, label) in [
+            (routing.ads_block, XRAY_ADS, "xray_ads", "block", "REJECT"),
+            (routing.cn_direct, XRAY_CN, "xray_cn", "direct", "DIRECT"),
+        ] {
+            if enabled
+                && domains
+                    .iter()
+                    .filter_map(|s| s.strip_prefix("domain:"))
+                    .any(|d| domain_suffix_matches(&host, d))
+            {
+                let summary = format!("{source} -> {label}");
+                trace.push(RuleEvaluationStep {
+                    stage: source.into(),
+                    matched: true,
+                    detail: summary.clone(),
+                });
+                return Ok(RuleSimulationResult {
+                    normalized_host: host,
+                    detected_kind,
+                    resolved_port,
+                    final_action: action.into(),
+                    resolved_target_label: label.into(),
+                    matched_rule_source: source.into(),
+                    matched_rule_summary: summary,
+                    matched_rule_id: None,
+                    ruleset_caveats: caveats,
+                    trace,
+                });
+            }
+        }
+    }
+    if !xray && routing.ads_block && ip_opt.is_none() && !is_process_only {
         caveats.push(
             "geosite-ads membership is evaluated at runtime using the pinned binary ruleset"
                 .to_string(),
         );
     }
 
-    if routing.cn_direct && !is_process_only {
+    if !xray && routing.cn_direct && !is_process_only {
         if let Some(ip) = ip_opt {
             let cn = is_cn_ip(ip);
             trace.push(RuleEvaluationStep {

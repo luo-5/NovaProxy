@@ -49,6 +49,7 @@ use matching::{
     rule_matches_locally,
 };
 mod evaluation;
+pub(crate) use evaluation::simulate_for_core;
 pub use evaluation::simulate_routing_rule;
 #[cfg(test)]
 mod tests;

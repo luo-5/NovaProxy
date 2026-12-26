@@ -1,6 +1,40 @@
 //! Pick a compatible fallback and return to the preferred node after recovery.
 
 use super::*;
+use crate::core::manager::SwitchSnapshot;
+
+// A network change invalidates the entire probe, even if it takes longer
+// than the suppression window. Stopping the monitor sends the same signal.
+struct SwitchProbe {
+    session: SwitchSnapshot,
+    wake: tokio::sync::watch::Receiver<()>,
+}
+
+impl SwitchProbe {
+    fn interrupted(&self) -> bool {
+        self.wake.has_changed().unwrap_or(true)
+    }
+}
+
+// The running core knows canonical IDs. SQLite may still hold a legacy name
+// or a replacement picked by subscription refresh after the old ID vanished.
+fn failover_preference<'a>(
+    nodes: &'a [ProxyNode],
+    settings: &crate::model::AppSettings,
+    status: &CoreStatusInfo,
+    chosen: &'a ProxyNode,
+) -> &'a ProxyNode {
+    settings
+        .active_node_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+        .and_then(|id| crate::service::runtime::find_target_node(nodes, settings, Some(id)))
+        .or_else(|| {
+            let id = status.preferred_node_id.as_deref()?;
+            nodes.iter().find(|n| n.id == id)
+        })
+        .unwrap_or(chosen)
+}
 
 // A successful hot switch has no restart snapshot. Keep that distinct from
 // abandoning a stale probe after a manual switch, stop or restart.
@@ -8,38 +42,37 @@ struct AppliedSwitch {
     restarted: Option<CoreStatusInfo>,
 }
 
-fn same_runtime(expected: &CoreStatusInfo, current: &CoreStatusInfo) -> bool {
-    current.lifecycle == CoreLifecycleState::Running
-        && current.started_at == expected.started_at
-        && current.pid == expected.pid
-        && current.runtime_active_node_id == expected.runtime_active_node_id
-        && current.preferred_node_id == expected.preferred_node_id
-}
-
 impl HealthMonitor {
+    fn switch_probe(&self) -> SwitchProbe {
+        SwitchProbe {
+            wake: self.wake.subscribe(),
+            session: self.core_manager.switch_snapshot(),
+        }
+    }
+
     async fn apply_runtime_node_switch(
         &self,
         target: &ProxyNode,
         all_nodes: &[ProxyNode],
         settings: &crate::model::AppSettings,
         preferred_id: &str,
-        expected: &CoreStatusInfo,
+        probe: &SwitchProbe,
         failover_reason: Option<&str>,
     ) -> Result<Option<AppliedSwitch>, HealthError> {
-        let resolved_ips = resolve_node_ips_for_probe(target).await;
-        let _hot_switch_guard = self.core_manager.lock_hot_switch().await;
-        let live_status = self.core_manager.status();
-        if !same_runtime(expected, &live_status) {
-            return Ok(None);
-        }
-        // Abort if the user manually selected a different node while we were probing.
+        let mut wake = probe.wake.clone();
+        let (resolved_ips, _hot_switch_guard) = tokio::select! {
+            biased;
+            _ = wake.changed() => return Ok(None),
+            ready = async {
+                let ips = resolve_node_ips_for_probe(target).await;
+                (ips, self.core_manager.lock_hot_switch().await)
+            } => ready,
+        };
+        let live_status = &probe.session.status;
+        // Compare SQLite with the original SQLite snapshot. The manager
+        // separately validates the live session under the lifecycle lock.
         let latest_settings = self.db.get_app_settings()?;
-        if &latest_settings != settings
-            || latest_settings
-                .active_node_id
-                .as_deref()
-                .is_some_and(|latest| !preferred_id.is_empty() && latest != preferred_id)
-        {
+        if probe.interrupted() || &latest_settings != settings {
             tracing::debug!(target: "monitor::health", "Skipping switch after a preference change");
             return Ok(None);
         }
@@ -98,57 +131,52 @@ impl HealthMonitor {
             && req.upstream_core_type.is_none()
             && live_status.actual_clash_api_port.is_some();
 
+        let mut candidates = Vec::with_capacity(3);
         if topology_matches {
-            if let (Some(active_core), Some(clash_port)) =
-                (live_status.active_core, live_status.actual_clash_api_port)
-            {
-                let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(
+            if live_status.active_core == Some(CoreType::Mihomo) {
+                let names = crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(
                     all_nodes, &routing,
                 );
-                let mut candidate_storage: Vec<String> = Vec::with_capacity(3);
-                if matches!(active_core, CoreType::Mihomo) {
-                    if let Some(mname) = mihomo_names.get(&target.id) {
-                        candidate_storage.push(mname.clone());
-                    }
-                }
-                candidate_storage.push(target.id.clone());
-                candidate_storage.push(target.name.clone());
-                let candidate_refs: Vec<&str> =
-                    candidate_storage.iter().map(String::as_str).collect();
-                let runtime_secret = self.core_manager.active_clash_api_secret();
-
-                let switched = crate::core::try_hot_switch_for_core(
-                    active_core,
-                    effective_mode,
-                    clash_port,
-                    runtime_secret.as_deref(),
-                    &candidate_refs,
-                )
-                .await
-                .is_ok();
-                if !same_runtime(expected, &self.core_manager.status()) {
-                    return Ok(None);
-                }
-                if switched {
-                    if let Some(reason) = failover_reason {
-                        self.core_manager.record_failover_hot_switch(
-                            active_core,
-                            preferred_id,
-                            &target.id,
-                            reason,
-                            req,
-                        );
-                    } else {
-                        self.core_manager
-                            .record_hot_switch(active_core, &target.id, req);
-                    }
-                    return Ok(Some(AppliedSwitch { restarted: None }));
+                if let Some(name) = names.get(&target.id) {
+                    candidates.push(name.clone());
                 }
             }
+            candidates.push(target.id.clone());
+            candidates.push(target.name.clone());
+        }
+        let tags: Vec<_> = candidates.iter().map(String::as_str).collect();
+        if probe.interrupted() {
+            return Ok(None);
+        }
+        let Some(switch) = self
+            .core_manager
+            .begin_node_switch(&probe.session, effective_mode, &tags)
+            .await
+        else {
+            return Ok(None);
+        };
+        if let Some(active_core) = switch.hot_switched {
+            if let Some(reason) = failover_reason {
+                self.core_manager.record_failover_hot_switch(
+                    active_core,
+                    preferred_id,
+                    &target.id,
+                    reason,
+                    req,
+                );
+            } else {
+                self.core_manager
+                    .record_hot_switch(active_core, &target.id, req);
+            }
+            return Ok(Some(AppliedSwitch { restarted: None }));
         }
 
-        let new_status = self
-            .core_manager
+        // The selector may have failed while a stop or a network change
+        // arrived. Once a restart begins it must run to completion.
+        if probe.interrupted() {
+            return Ok(None);
+        }
+        let new_status = switch
             .restart(req)
             .await
             .map_err(|e| HealthError::General(e.to_string()))?;
@@ -160,6 +188,7 @@ impl HealthMonitor {
     /// Evaluates if failover is required and temporarily switches to a safe, healthy node
     /// WITHOUT mutating the user's persisted `app_settings.active_node_id`.
     pub async fn evaluate_failover(&self) -> Result<Option<FailoverEvent>, HealthError> {
+        let probe = self.switch_probe();
         if self.is_suppressed() {
             return Ok(None);
         }
@@ -180,12 +209,7 @@ impl HealthMonitor {
             return Ok(None);
         }
 
-        let status = self.core_manager.status();
-        let preferred_id = status
-            .preferred_node_id
-            .clone()
-            .or_else(|| settings.active_node_id.clone())
-            .unwrap_or_default();
+        let status = &probe.session.status;
         let runtime_id = status
             .runtime_active_node_id
             .clone()
@@ -197,15 +221,15 @@ impl HealthMonitor {
             let runtime_name = self
                 .db
                 .node_display_name(Some(&runtime_id))?
-                .unwrap_or_else(|| runtime_id.clone());
+                .unwrap_or_else(|| "PROXY".into());
             let now_ts = Utc::now().timestamp_millis();
             let last_alert = self.last_alert_at.load(Ordering::SeqCst);
             let alert_cd_ms = self.alert_cooldown.as_millis() as i64;
             if last_alert == 0 || now_ts.saturating_sub(last_alert) >= alert_cd_ms {
                 self.last_alert_at.store(now_ts, Ordering::SeqCst);
                 let reason = format!(
-                    "Node '{}' failed {} consecutive dual-target health checks (auto-failover is off)",
-                    runtime_name, failures
+                    "Active node failed {} consecutive dual-target health checks (auto-failover is off)",
+                    failures
                 );
                 tracing::warn!(target: "monitor::health", "{}", reason);
                 if let Some(ref cb) = self.on_health_alert {
@@ -232,13 +256,9 @@ impl HealthMonitor {
 
         let all_nodes = self.db.list_nodes()?;
         let runtime_node = all_nodes.iter().find(|n| n.id == runtime_id);
-        let preferred_node = all_nodes.iter().find(|n| n.id == preferred_id);
         let runtime_name = runtime_node
             .map(|n| n.name.clone())
-            .unwrap_or_else(|| runtime_id.clone());
-        let preferred_name = preferred_node
-            .map(|n| n.name.clone())
-            .unwrap_or_else(|| preferred_id.clone());
+            .unwrap_or_else(|| "PROXY".into());
 
         if all_nodes.is_empty() {
             return Err(HealthError::NoHealthyNode);
@@ -317,6 +337,9 @@ impl HealthMonitor {
                 Default::default()
             };
             for (cand, _, _) in candidates.iter().take(5) {
+                if probe.interrupted() {
+                    return Ok(None);
+                }
                 let cand_ips = resolve_node_ips_for_probe(cand).await;
                 let cand_region = detect_node_region(&cand.server, &cand_ips);
                 if !is_failover_region_compatible(current_region, cand_region) {
@@ -361,21 +384,21 @@ impl HealthMonitor {
             chosen = candidates.into_iter().next().map(|(n, _, _)| n);
         }
 
+        if probe.interrupted() {
+            return Ok(None);
+        }
         let Some(chosen) = chosen else {
             return Err(HealthError::NoHealthyNode);
         };
+        let preferred = failover_preference(&all_nodes, &settings, status, &chosen);
+        let preferred_id = preferred.id.clone();
+        let preferred_name = preferred.name.clone();
 
         let reason = format!(
             "Active node failed {} consecutive dual-target health checks",
             failures
         );
-        tracing::info!(
-            "Auto-failover triggered: temporarily switching '{}' -> '{}' ({}) while preserving preferred '{}'",
-            runtime_name,
-            chosen.name,
-            chosen.id,
-            preferred_name
-        );
+        tracing::info!("Auto-failover triggered after {failures} failures");
 
         let restarted_status = if core_was_running {
             let Some(applied) = self
@@ -384,8 +407,8 @@ impl HealthMonitor {
                     &all_nodes,
                     &settings,
                     &preferred_id,
-                    &status,
-                    Some(&reason),
+                    &probe,
+                    (chosen.id != preferred_id).then_some(reason.as_str()),
                 )
                 .await?
             else {
@@ -428,16 +451,21 @@ impl HealthMonitor {
     /// Periodically probes the user's original preferred node during temporary failover and
     /// switches back automatically after 3 consecutive healthy checks.
     pub async fn evaluate_failback(&self) -> Result<Option<FailoverEvent>, HealthError> {
+        let probe = self.switch_probe();
         if self.is_suppressed() {
             return Ok(None);
         }
-        let status = self.core_manager.status();
+        let status = &probe.session.status;
         if !status.is_failover_active || !matches!(status.lifecycle, CoreLifecycleState::Running) {
             self.preferred_recovery_streak.store(0, Ordering::SeqCst);
             return Ok(None);
         }
 
         let settings = self.db.get_app_settings()?;
+        if !settings.auto_failover_enabled {
+            self.preferred_recovery_streak.store(0, Ordering::SeqCst);
+            return Ok(None);
+        }
         let preferred_id = status
             .preferred_node_id
             .clone()
@@ -454,9 +482,7 @@ impl HealthMonitor {
             if !runtime_id.is_empty() && self.db.get_node(&runtime_id)?.is_some() {
                 tracing::info!(
                     target: "monitor::health",
-                    "Preferred node '{}' no longer exists; promoting healthy runtime node '{}'",
-                    preferred_id,
-                    runtime_id
+                    "Preferred node no longer exists, promoting the healthy runtime node"
                 );
                 self.core_manager
                     .clear_deleted_preferred_failover(&runtime_id);
@@ -510,7 +536,7 @@ impl HealthMonitor {
             false
         };
 
-        if !recovered_now {
+        if probe.interrupted() || !recovered_now {
             self.preferred_recovery_streak.store(0, Ordering::SeqCst);
             return Ok(None);
         }
@@ -529,18 +555,15 @@ impl HealthMonitor {
             .iter()
             .find(|n| n.id == runtime_id)
             .map(|n| n.name.clone())
-            .unwrap_or_else(|| runtime_id.clone());
-        let reason = format!(
-            "Preferred node '{}' recovered ({} consecutive checks)",
-            pref_node.name, streak
-        );
+            .unwrap_or_else(|| "PROXY".into());
+        let reason = format!("Preferred node recovered ({} consecutive checks)", streak);
         let Some(applied) = self
             .apply_runtime_node_switch(
                 &pref_node,
                 &all_nodes,
                 &settings,
                 &preferred_id,
-                &status,
+                &probe,
                 None,
             )
             .await?
@@ -557,10 +580,7 @@ impl HealthMonitor {
 
         tracing::info!(
             target: "monitor::health",
-            "Auto-failback triggered: restored preferred node '{}' ({}) from '{}'",
-            pref_node.name,
-            pref_node.id,
-            runtime_name
+            "Auto-failback restored the preferred node"
         );
 
         let event = FailoverEvent {
@@ -586,23 +606,83 @@ mod tests {
     use super::*;
 
     #[test]
-    fn runtime_snapshot_expires_after_switch_restart_or_stop() {
-        let expected = CoreStatusInfo {
-            lifecycle: CoreLifecycleState::Running,
-            started_at: Some(17),
-            pid: Some(77),
-            runtime_active_node_id: Some("original".into()),
+    fn failover_resolves_legacy_names_and_replaced_preferences() {
+        let first = crate::parser::parse_share_link("socks5://127.0.0.1:1080#first").unwrap();
+        let second = crate::parser::parse_share_link("socks5://127.0.0.1:1081#second").unwrap();
+        let fallback = crate::parser::parse_share_link("socks5://127.0.0.1:1082#third").unwrap();
+        let status = CoreStatusInfo {
+            preferred_node_id: Some(first.id.clone()),
             ..Default::default()
         };
-        assert!(same_runtime(&expected, &expected));
-        let mut current = expected.clone();
-        current.runtime_active_node_id = Some("manual".into());
-        assert!(!same_runtime(&expected, &current));
-        current = expected.clone();
-        current.pid = Some(78);
-        assert!(!same_runtime(&expected, &current));
-        current = expected.clone();
-        current.lifecycle = CoreLifecycleState::Stopped;
-        assert!(!same_runtime(&expected, &current));
+        let mut settings = crate::model::AppSettings {
+            active_node_id: Some(" first ".into()),
+            ..Default::default()
+        };
+        let nodes = [first, second, fallback];
+        let chosen = &nodes[1];
+        assert_eq!(
+            failover_preference(&nodes, &settings, &CoreStatusInfo::default(), chosen).id,
+            nodes[0].id
+        );
+
+        // Refresh replaced the old preference. Selecting the replacement
+        // should not leave an active failover pointing at the deleted ID.
+        settings.active_node_id = Some(chosen.id.clone());
+        let remaining = &nodes[1..];
+        assert_eq!(
+            failover_preference(remaining, &settings, &status, &nodes[2]).id,
+            chosen.id
+        );
+        assert_eq!(
+            failover_preference(remaining, &settings, &status, chosen).id,
+            chosen.id
+        );
+        settings.active_node_id = None;
+        assert_eq!(
+            failover_preference(remaining, &settings, &status, chosen).id,
+            chosen.id
+        );
+    }
+
+    #[tokio::test]
+    async fn network_change_or_stop_discards_a_queued_switch() {
+        let work = crate::test_support::WorkDir::new();
+        let manager = CoreManager::new(&work.0, &work.0);
+        let db = Database::open_in_memory().unwrap();
+        let settings = db.get_app_settings().unwrap();
+        let monitor = HealthMonitor::new(db, manager.clone());
+        let node = crate::parser::parse_share_link("socks5://127.0.0.1:1080#target").unwrap();
+        let _busy = manager.lock_hot_switch().await;
+        for stop in [false, true] {
+            let probe = monitor.switch_probe();
+            let pending = monitor.apply_runtime_node_switch(
+                &node,
+                std::slice::from_ref(&node),
+                &settings,
+                &node.id,
+                &probe,
+                None,
+            );
+            tokio::pin!(pending);
+            tokio::select! {
+                biased;
+                _ = &mut pending => panic!("switch did not wait for the lock"),
+                _ = tokio::task::yield_now() => {}
+            }
+            if stop {
+                monitor.stop();
+            } else {
+                monitor.notify_network_or_resume_event("test");
+                monitor
+                    .suppress_failover_until_ms
+                    .store(0, Ordering::SeqCst);
+            }
+            assert!(probe.interrupted());
+            tokio::select! {
+                biased;
+                result = pending => assert!(result.unwrap().is_none()),
+                _ = tokio::task::yield_now() => panic!("stale switch kept waiting"),
+            }
+        }
     }
 }

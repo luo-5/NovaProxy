@@ -49,6 +49,37 @@ fn sample_node(id: &str, sub_id: Option<&str>) -> ProxyNode {
 }
 
 #[test]
+fn node_metadata_changes_only_after_successful_edits() {
+    let db = Database::open_in_memory().unwrap();
+    let node = sample_node("active", None);
+    db.upsert_node(&node).unwrap();
+    let mut edits = db.node_edits();
+    db.record_latency(&node.id, Some(10), "tcp", None).unwrap();
+    let failed = db.edit_nodes_checked(|nodes| {
+        nodes[0].name = "discarded".into();
+        // Fail after the first write so this transaction must roll back.
+        Ok(vec![0, 1])
+    });
+    assert!(failed.is_err());
+    assert!(!edits.has_changed().unwrap());
+    assert_eq!(
+        db.node_display_name(Some("active")).unwrap(),
+        Some(node.name)
+    );
+
+    crate::service::nodes::edit(&db, "active", |n| n.name = "重命名".into()).unwrap();
+    assert!(edits.has_changed().unwrap());
+    edits.borrow_and_update();
+    assert_eq!(
+        db.node_display_name(Some("active")).unwrap().as_deref(),
+        Some("重命名")
+    );
+    db.delete_node("active").unwrap();
+    assert!(edits.has_changed().unwrap());
+    assert_eq!(db.node_display_name(Some("active")).unwrap(), None);
+}
+
+#[test]
 fn test_migrations_and_settings_crud() {
     let db = Database::open_in_memory().expect("open in-memory db");
     assert_eq!(db.applied_migrations().unwrap(), vec![1, 2, 3, 4]);
@@ -431,6 +462,9 @@ fn test_subscription_allow_insecure_http_roundtrip_and_idempotent_upgrade() {
     let db = Database {
         settings_tx: tokio::sync::watch::channel(()).0,
         subscriptions_tx: tokio::sync::watch::channel(()).0,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        subscription_daemon: Default::default(),
+        node_edits_tx: tokio::sync::watch::channel(()).0,
         conn: Arc::new(Mutex::new(conn)),
         db_path: None,
         secrets,

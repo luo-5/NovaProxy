@@ -8,9 +8,11 @@ use crate::{
     generator::{
         cn_ip::is_cn_ip,
         dns::{resolve_effective_dns_for_node, resolve_effective_ipv4_only_dns},
-        rule_simulator::{simulate_routing_rule, RuleSimulationInput},
+        rule_simulator::{simulate_for_core, RuleSimulationInput},
     },
-    model::{DnsStrategy, ProxyNode, RuleAction, SceneTargetMode},
+    model::{
+        CoreType, DnsSettings, DnsStrategy, ProxyNode, RoutingMode, RuleAction, SceneTargetMode,
+    },
     storage::Database,
 };
 use serde_json::{json, Value};
@@ -75,6 +77,7 @@ fn resolver_types(entries: &[String]) -> Vec<&'static str> {
 fn chain<'a>(
     mut node: Option<&'a ProxyNode>,
     nodes: &'a [ProxyNode],
+    engine: Option<CoreType>,
 ) -> (Vec<&'static str>, &'static str) {
     let mut protocols = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -90,6 +93,9 @@ fn chain<'a>(
         else {
             break;
         };
+        if hop == "direct" && engine == Some(CoreType::Xray) {
+            break;
+        }
         node = nodes
             .iter()
             .find(|n| n.id == hop)
@@ -103,6 +109,28 @@ fn chain<'a>(
         protocols.push(next.protocol.as_str());
     }
     (protocols, "ok")
+}
+
+fn dns_flags(
+    core: Option<CoreType>,
+    mode: RoutingMode,
+    dns: &DnsSettings,
+    tun: bool,
+    android_root: bool,
+) -> (bool, bool) {
+    // sing-box always emits its internal DNS section. Mihomo forces it on
+    // for a TUN inbound. Xray has no Fake-IP server in this generator.
+    let enabled = match core {
+        Some(CoreType::SingBox) => true,
+        Some(CoreType::Mihomo) => dns.enabled || tun,
+        _ => dns.enabled,
+    };
+    let fake_ip = enabled
+        && dns.fake_ip
+        && mode != RoutingMode::Direct
+        && !android_root
+        && matches!(core, Some(CoreType::Mihomo | CoreType::SingBox));
+    (enabled, fake_ip)
 }
 
 fn predict(
@@ -121,23 +149,55 @@ fn predict(
     let dns = db.get_dns_settings().map_err(|_| UNAVAILABLE)?;
     let nodes = db.list_nodes().map_err(|_| UNAVAILABLE)?;
     let policies = db.list_groups().map_err(|_| UNAVAILABLE)?;
-    let status = core.status();
+    let (status, live_dns) = core.diagnostic_snapshot();
     let running = matches!(status.lifecycle, CoreLifecycleState::Running);
     let runtime_id = running
         .then_some(status.runtime_active_node_id.as_deref())
         .flatten();
     let active = runtime::find_target_node(&nodes, &settings, runtime_id);
-    let (dns, _, adapted) = resolve_effective_dns_for_node(&dns, active, &[]);
-    let (effective, v4) = resolve_effective_ipv4_only_dns(&settings, &dns, active);
-    let reason = if !settings.ipv6 {
+    if let Some(mode) = live_dns.as_ref().and_then(|d| d.mode) {
+        routing.mode = mode;
+    }
+    let configured = &dns;
+    let (dns, _, mut adapted) = resolve_effective_dns_for_node(configured, active, &[]);
+    let (mut effective, predicted_v4) = resolve_effective_ipv4_only_dns(&settings, &dns, active);
+    let v4 = if let Some(runtime) = &live_dns {
+        if runtime.remote != effective.remote_dns {
+            adapted = configured.auto_adapt_node_dns && runtime.remote != configured.remote_dns;
+            effective.remote_dns.clone_from(&runtime.remote);
+        }
+        !runtime.ipv6
+    } else {
+        predicted_v4
+    };
+    let reason = if !v4 || !predicted_v4 {
+        None
+    } else if !settings.ipv6 {
         Some("ipv6_disabled")
     } else if dns.disable_ipv6 || dns.strategy == DnsStrategy::Ipv4Only {
         Some("dns_ipv4_only")
     } else {
         v4.then_some("node_ipv4_only")
     };
-    let result = simulate_routing_rule(input, &routing, &nodes, active.map(|n| n.id.as_str()), v4)
-        .map_err(|_| INVALID)?;
+    let (primary, upstream) = if running {
+        (status.active_core, status.upstream_core)
+    } else {
+        core.plan_start_request(
+            None, None, None, None, &nodes, &policies, &settings, &dns, &routing, None,
+        )
+        .map(|r| (r.core_type, r.upstream_core_type))
+        .unwrap_or_default()
+    };
+    let xray = primary == Some(CoreType::Xray);
+    let result = simulate_for_core(
+        input,
+        &routing,
+        &nodes,
+        active.map(|n| n.id.as_str()),
+        v4,
+        primary,
+    )
+    .map_err(|_| INVALID)?;
     let id = result.matched_rule_id.as_deref();
     let custom = routing.custom_rules.iter().enumerate().find(|(_, r)| {
         result.matched_rule_source.starts_with("custom_rule") && Some(r.id.as_str()) == id
@@ -158,6 +218,9 @@ fn predict(
         routing.scene_routing_enabled && g.enabled && Some(g.id.as_str()) == scene_key
     });
     let group = policies.iter().enumerate().find(|(_, g)| {
+        if xray {
+            return false;
+        }
         if let Some((_, scene)) = scene {
             scene.target_mode == SceneTargetMode::Auto
                 && scene.target_group_id.as_deref() == Some(g.id.as_str())
@@ -172,30 +235,52 @@ fn predict(
     });
     let destination = if matches!(result.final_action.as_str(), "direct" | "block" | "unknown")
         || group.is_some()
-        || scene.is_some_and(|(_, g)| g.target_mode != SceneTargetMode::Node)
-        || tag.is_some_and(|t| t.eq_ignore_ascii_case("auto"))
+        || scene.is_some_and(|(_, g)| {
+            g.target_mode != SceneTargetMode::Node
+                && !(xray && g.target_mode == SceneTargetMode::Auto)
+        })
+        || (!xray && tag.is_some_and(|t| t.eq_ignore_ascii_case("auto")))
     {
         None
+    } else if xray {
+        // The simulator uses the same supported outbound set as Xray.
+        // Resolve the exact selected ID, including disabled or unavailable scene targets.
+        let valid_tags = crate::generator::xray::outbound_tags(&nodes);
+        let proxy = active.map_or("proxy", |n| n.id.as_str());
+        let resolved = if let Some((_, rule)) = custom {
+            crate::generator::routing::xray::resolve_target(
+                &rule.action,
+                &routing,
+                proxy,
+                Some(&valid_tags),
+            )
+        } else if let Some((_, g)) = scene {
+            crate::generator::routing::xray::resolve_xray_scene_target(g, proxy, Some(&valid_tags))
+        } else {
+            proxy
+        };
+        nodes.iter().find(|n| n.id == resolved)
     } else if let Some(k) = explicit {
         nodes.iter().find(|n| n.id == k)
     } else {
-        active
+        tag.and_then(|t| nodes.iter().find(|n| n.id == t))
+            .or(active)
     };
-    let (dialers, chain_state) = chain(destination, &nodes);
-    let (primary, upstream) = if running {
-        (status.active_core, status.upstream_core)
-    } else {
-        core.plan_start_request(
-            None, None, None, None, &nodes, &policies, &settings, &dns, &routing, None,
-        )
-        .map(|r| (r.core_type, r.upstream_core_type))
-        .unwrap_or_default()
-    };
+    let (dialers, chain_state) = chain(destination, &nodes, upstream.or(primary));
+    let (enabled, fake_ip) = dns_flags(
+        primary,
+        routing.mode,
+        &effective,
+        // Android's VPN/root service owns the tunnel outside the engine.
+        !cfg!(target_os = "android") && live_dns.as_ref().map_or(settings.tun_mode, |d| d.tun),
+        cfg!(target_os = "android") && settings.android_root_mode,
+    );
     let ip = input.query.parse::<IpAddr>().ok();
     Ok(json!({
         "target":input.query, "kind":result.detected_kind,"port":input.port,"proto":proto,
         "non_public":ip.map(|ip| !online::public(ip)),"cn_ip":ip.map(is_cn_ip),
-        "dns":{"enabled":effective.enabled,"fake_ip":effective.enabled && effective.fake_ip && !(cfg!(target_os="android") && settings.android_root_mode),
+        "dns":{"enabled":enabled,"fake_ip":fake_ip,
+            "remote_source":if live_dns.is_some() {"runtime"} else {"prediction"},
             "domestic":resolver_types(&effective.domestic_dns),"remote":resolver_types(&effective.remote_dns),
             "adapted":adapted, "aaaa_suppressed":v4,"reason":reason},
         "route":{"source":result.matched_rule_source,"action":result.final_action,
@@ -245,6 +330,160 @@ pub async fn diagnose(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dns_mode_tracks_generated_engine_configuration() {
+        let dns = DnsSettings {
+            enabled: false,
+            fake_ip: true,
+            ..Default::default()
+        };
+        for (core, mode, tun, root, expected) in [
+            (
+                CoreType::Mihomo,
+                RoutingMode::Rule,
+                true,
+                false,
+                (true, true),
+            ),
+            (
+                CoreType::Mihomo,
+                RoutingMode::Rule,
+                false,
+                false,
+                (false, false),
+            ),
+            (
+                CoreType::Mihomo,
+                RoutingMode::Direct,
+                true,
+                false,
+                (true, false),
+            ),
+            (
+                CoreType::SingBox,
+                RoutingMode::Direct,
+                false,
+                false,
+                (true, false),
+            ),
+            (
+                CoreType::SingBox,
+                RoutingMode::Rule,
+                false,
+                true,
+                (true, false),
+            ),
+            (
+                CoreType::SingBox,
+                RoutingMode::Rule,
+                false,
+                false,
+                (true, true),
+            ),
+            (
+                CoreType::Xray,
+                RoutingMode::Rule,
+                false,
+                false,
+                (false, false),
+            ),
+        ] {
+            assert_eq!(dns_flags(Some(core), mode, &dns, tun, root), expected);
+        }
+        let dns = DnsSettings {
+            enabled: true,
+            ..dns
+        };
+        assert_eq!(
+            dns_flags(
+                Some(CoreType::Xray),
+                RoutingMode::Global,
+                &dns,
+                false,
+                false
+            ),
+            (true, false)
+        );
+    }
+
+    #[test]
+    fn standalone_xray_uses_static_domains_and_dns_only_ipv4_preference() {
+        let mut routing = crate::model::RoutingSettings {
+            cn_direct: true,
+            ads_block: true,
+            private_direct: true,
+            default_outbound: "proxy".into(),
+            ..Default::default()
+        };
+        for (query, mode, expected) in [
+            ("2001:db8::1", RoutingMode::Global, "proxy"),
+            ("223.5.5.5", RoutingMode::Rule, "proxy"),
+            ("10.1.2.3", RoutingMode::Rule, "direct"),
+            ("www.qq.com", RoutingMode::Rule, "direct"),
+            ("ads.doubleclick.net", RoutingMode::Rule, "block"),
+            ("notqq.com", RoutingMode::Rule, "proxy"),
+        ] {
+            routing.mode = mode;
+            let input = RuleSimulationInput {
+                query: query.into(),
+                process_name: None,
+                port: Some(443),
+            };
+            let result =
+                simulate_for_core(&input, &routing, &[], None, true, Some(CoreType::Xray)).unwrap();
+            assert_eq!(result.final_action, expected, "{query}");
+            assert!(result.ruleset_caveats.is_empty());
+        }
+        let mut a = crate::parser::parse_share_link("socks5://a.example.org:1080#first").unwrap();
+        a.dialer_proxy = Some("direct".into());
+        assert_eq!(chain(Some(&a), &[], Some(CoreType::Xray)).1, "ok");
+    }
+
+    #[test]
+    fn explicit_node_tag_reports_its_own_protocol_and_dialers() {
+        let tmp = crate::test_support::WorkDir::new();
+        let db = Database::open_in_memory().unwrap();
+        let core = CoreManager::new(&tmp.0, &tmp.0);
+        let a = crate::parser::parse_share_link("socks5://a.example.org:1080#first").unwrap();
+        let mut b = crate::parser::parse_share_link("http://b.example.org:8080#second").unwrap();
+        b.dialer_proxy = Some(a.id.clone());
+        db.upsert_node(&a).unwrap();
+        db.upsert_node(&b).unwrap();
+        let mut settings = db.get_app_settings().unwrap();
+        settings.active_node_id = Some(a.id.clone());
+        db.save_app_settings(&settings).unwrap();
+        let mut routing = db.get_routing_settings().unwrap();
+        routing.custom_rules.push(crate::model::RuleItem {
+            id: "test".into(),
+            enabled: true,
+            rule_type: crate::model::RuleType::DomainSuffix,
+            pattern: "example.net".into(),
+            action: RuleAction::Tag(b.id.clone()),
+            description: None,
+            sort_order: 0,
+        });
+        db.upsert_routing_rule(&routing.custom_rules[0]).unwrap();
+        let query = RuleSimulationInput {
+            query: "service.example.net".into(),
+            port: Some(443),
+            process_name: None,
+        };
+        let simulation = crate::generator::rule_simulator::simulate_routing_rule(
+            &query,
+            &routing,
+            &[a.clone(), b.clone()],
+            Some(&a.id),
+            false,
+        )
+        .unwrap();
+        assert_eq!(simulation.resolved_target_label, "second");
+        let report = predict(&db, &core, &query, "tcp", true).unwrap();
+        assert_eq!(report["engines"]["protocol"], "http");
+        assert_eq!(report["engines"]["dialers"], json!(["socks5"]));
+        let text = report.to_string();
+        assert!(!text.contains(&b.id) && !text.contains(&a.id));
+    }
+
     #[test]
     fn domain_ip_and_error_contract() {
         assert_eq!(normalize_target("GitHub.com.").unwrap(), "github.com");

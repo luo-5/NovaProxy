@@ -7,11 +7,15 @@ use rusqlite::{params, OptionalExtension};
 use super::{Database, StorageError, StorageResult};
 
 impl Database {
-    // ==================== Subscriptions CRUD ====================
+    pub(super) fn notify_subscription_change(&self) {
+        self.subscriptions_tx.send_replace(());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.wake_subscription_peer();
+    }
 
     pub fn upsert_subscription(&self, sub: &Subscription) -> StorageResult<()> {
         self.upsert_subscription_conn(&self.conn.lock(), sub)?;
-        self.subscriptions_tx.send_replace(());
+        self.notify_subscription_change();
         Ok(())
     }
 
@@ -33,7 +37,8 @@ impl Database {
         self.upsert_subscription_conn(&tx, &sub)
             .map_err(|_| "Write failed")?;
         tx.commit().map_err(|_| "Commit failed")?;
-        self.subscriptions_tx.send_replace(());
+        drop(conn);
+        self.notify_subscription_change();
         Ok(sub)
     }
 
@@ -150,7 +155,8 @@ impl Database {
         report.groups =
             Self::sync_groups_tx(&tx, Some(&source.id), keys, &report.nodes, report.groups)?;
         tx.commit()?;
-        self.subscriptions_tx.send_replace(());
+        drop(conn);
+        self.notify_subscription_change();
         Ok(report)
     }
 
@@ -206,7 +212,8 @@ impl Database {
         )?;
         let affected = tx.execute("DELETE FROM subscriptions WHERE id = ?1", params![id])?;
         tx.commit()?;
-        self.subscriptions_tx.send_replace(());
+        drop(conn);
+        self.notify_subscription_change();
         Ok(affected > 0)
     }
 

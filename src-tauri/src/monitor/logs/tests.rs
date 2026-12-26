@@ -720,3 +720,23 @@ fn redact_unlabelled_identifiers_and_subscription_paths() {
         assert!(!url.contains(text));
     }
 }
+
+#[test]
+fn passive_health_hints_exclude_app_logs_and_coalesce_core_warnings() {
+    let ring = LogRingBuffer::new(16);
+    let mut hints = ring.core_warnings();
+    let core = Some(CoreType::Mihomo);
+    ring.push_with_level(core, LogStream::App, LogLevel::Error, "health result");
+    ring.push_with_level(core, LogStream::Stdout, LogLevel::Info, "ready");
+    assert!(!hints.has_changed().unwrap());
+    ring.push_with_level(core, LogStream::Stderr, LogLevel::Warn, "connection failed");
+    assert!(hints.has_changed().unwrap());
+    hints.borrow_and_update();
+    ring.push_with_level(
+        core,
+        LogStream::Stderr,
+        LogLevel::Error,
+        "connection refused",
+    );
+    assert!(!hints.has_changed().unwrap());
+}

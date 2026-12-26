@@ -95,13 +95,17 @@ export function useSubscriptions() {
 
   const syncActiveNodeFromDb = async () => {
     try {
+      const previous = useAppStore.getState().appSettings;
       const [freshSettings, allNodes] = await Promise.all([
         getAppSettings().catch(() => null),
         listNodes().catch(() => null),
       ]);
-      if (freshSettings) setAppSettings(freshSettings);
+      if (freshSettings && useAppStore.getState().appSettings === previous) {
+        setAppSettings(freshSettings);
+      }
       if (allNodes) {
-        setActiveNode(resolveActiveNode(allNodes, freshSettings?.active_node_id));
+        const { appSettings, coreStatus } = useAppStore.getState();
+        setActiveNode(resolveActiveNode(allNodes, appSettings?.active_node_id, coreStatus));
       }
     } catch {
       // ignore transient store sync failure

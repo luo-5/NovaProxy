@@ -1,4 +1,4 @@
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 use crate::core::CoreLifecycleState;
 use crate::core::{CoreStartRequest, CoreStatusInfo};
 use crate::model::DnsSettings;
@@ -12,12 +12,12 @@ use tauri::{AppHandle, State};
 use tauri_plugin_android_vpn::{AndroidVpnExt, AndroidVpnStatus};
 
 #[cfg(target_os = "android")]
-static ANDROID_TRAFFIC_NOTIFY_GEN: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+static ANDROID_TRAFFIC_NOTIFIER: parking_lot::Mutex<Option<tokio::sync::watch::Sender<()>>> =
+    parking_lot::Mutex::new(None);
 
 #[cfg(target_os = "android")]
 pub(crate) fn stop_android_traffic_notifier() {
-    ANDROID_TRAFFIC_NOTIFY_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    *ANDROID_TRAFFIC_NOTIFIER.lock() = None;
 }
 
 #[cfg(not(target_os = "android"))]
@@ -30,76 +30,102 @@ pub(crate) fn start_android_traffic_notifier(
     state: &AppState,
     status: &CoreStatusInfo,
 ) {
-    let gen = ANDROID_TRAFFIC_NOTIFY_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    // Replacing or dropping this sender wakes even a notifier with no speed timer.
+    let (owner, stopped) = tokio::sync::watch::channel(());
+    *ANDROID_TRAFFIC_NOTIFIER.lock() = Some(owner);
     let app_handle = app.clone();
     let core_manager = state.core_manager.clone();
     let db = state.db.clone();
-    let supports_speed = status.supports_clash_api;
-    let clash_port = status.actual_clash_api_port;
-    let clash_secret = core_manager.active_clash_api_secret();
-    let mut last_node_id = status.runtime_active_node_id.clone();
-    let initial_node_name = android_node_name(&db, last_node_id.as_deref());
+    let port = status
+        .actual_clash_api_port
+        .filter(|_| status.supports_clash_api);
+    let secret = core_manager.active_clash_api_secret();
 
-    tauri::async_runtime::spawn(async move {
-        if !supports_speed {
-            let _ = app_handle.android_vpn().update_traffic_notification(
-                tauri_plugin_android_vpn::TrafficNotificationUpdate {
-                    active_node_name: initial_node_name,
-                    up_bps: 0,
-                    down_bps: 0,
-                    supports_speed: false,
-                    preserve_rates: false,
-                },
-            );
-            return;
-        }
-        let Some(port) = clash_port else {
-            return;
-        };
-        let mut last_node = initial_node_name;
-        loop {
-            if ANDROID_TRAFFIC_NOTIFY_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen {
-                break;
-            }
-            let cur = core_manager.status();
-            if !matches!(cur.lifecycle, CoreLifecycleState::Running) {
-                break;
-            }
-            if last_node_id != cur.runtime_active_node_id {
-                last_node_id = cur.runtime_active_node_id;
-                last_node = android_node_name(&db, last_node_id.as_deref());
-            }
-            let snap = fetch_clash_traffic(port, clash_secret.as_deref()).await;
-            if ANDROID_TRAFFIC_NOTIFY_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen {
-                break;
-            }
-            let _ = app_handle.android_vpn().update_traffic_notification(
-                tauri_plugin_android_vpn::TrafficNotificationUpdate {
-                    active_node_name: last_node.clone(),
-                    up_bps: snap.up,
-                    down_bps: snap.down,
-                    supports_speed: true,
-                    preserve_rates: false,
-                },
-            );
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-    });
+    tauri::async_runtime::spawn(android_notification_loop(
+        db,
+        stopped,
+        core_manager.status_changes(),
+        move || core_manager.status(),
+        port,
+        secret,
+        move |update| {
+            let _ = app_handle.android_vpn().update_traffic_notification(update);
+        },
+    ));
 }
 
-#[cfg(target_os = "android")]
-fn android_node_name(db: &crate::storage::Database, runtime_id: Option<&str>) -> Option<String> {
-    let fallback = if runtime_id.is_none() {
-        db.get_app_settings().ok()?.active_node_id
-    } else {
-        None
-    };
-    let id = runtime_id.or(fallback.as_deref()).map(str::trim);
-    if let Some(node) = id.and_then(|id| db.get_node(id).ok().flatten()) {
-        return Some(node.name);
+#[cfg(any(target_os = "android", test))]
+async fn android_notification_loop(
+    db: crate::storage::Database,
+    mut stopped: tokio::sync::watch::Receiver<()>,
+    mut status: tokio::sync::watch::Receiver<()>,
+    current: impl Fn() -> CoreStatusInfo,
+    port: Option<u16>,
+    secret: Option<String>,
+    notify: impl Fn(tauri_plugin_android_vpn::TrafficNotificationUpdate),
+) {
+    let mut nodes = db.node_edits();
+    let mut subscriptions = db.subscription_changes();
+    let mut settings = db.settings_changes();
+    let mut label = None;
+    let mut reload = true;
+    let mut sample = true;
+    let mut next_sample = tokio::time::Instant::now();
+    loop {
+        let cur = current();
+        if stopped.has_changed().is_err() || cur.lifecycle != CoreLifecycleState::Running {
+            break;
+        }
+        let mut renamed = false;
+        if reload {
+            // Subscribe before reading. A concurrent edit remains pending on the watch.
+            if let Ok(name) = android_node_name(&db, cur.runtime_active_node_id.as_deref()) {
+                renamed = label != name;
+                label = name;
+                reload = false;
+            }
+        }
+        if sample || renamed {
+            let snap = match port {
+                Some(port) if sample => fetch_clash_traffic(port, secret.as_deref()).await,
+                _ => Default::default(),
+            };
+            if stopped.has_changed().is_err() {
+                break;
+            }
+            notify(tauri_plugin_android_vpn::TrafficNotificationUpdate {
+                active_node_name: label.clone(),
+                up_bps: snap.up,
+                down_bps: snap.down,
+                supports_speed: port.is_some(),
+                preserve_rates: !sample,
+            });
+            if sample {
+                next_sample = tokio::time::Instant::now() + Duration::from_secs(2);
+            }
+        }
+        sample = false;
+        tokio::select! {
+            _ = stopped.changed() => break,
+            _ = nodes.changed() => reload = true,
+            _ = subscriptions.changed() => reload = true,
+            _ = settings.changed(), if cur.runtime_active_node_id.is_none() => reload = true,
+            _ = status.changed() => reload = true,
+            _ = async { tokio::time::sleep_until(next_sample).await }, if port.is_some() => sample = true,
+            _ = async { tokio::time::sleep(Duration::from_secs(30)).await }, if reload && port.is_none() => (),
+        }
     }
-    // Legacy selections used display names, and an empty selection uses the first row.
-    db.node_display_name(id).ok().flatten()
+}
+
+#[cfg(any(target_os = "android", test))]
+fn android_node_name(
+    db: &crate::storage::Database,
+    runtime_id: Option<&str>,
+) -> crate::storage::StorageResult<Option<String>> {
+    if let Some(id) = runtime_id {
+        return db.node_display_name(Some(id));
+    }
+    db.node_display_name(db.get_app_settings()?.active_node_id.as_deref())
 }
 
 #[cfg(target_os = "android")]
@@ -118,6 +144,62 @@ fn sync_android_tile_node_name(app: &AppHandle, state: &AppState, node_id: &str)
             },
         );
     }
+}
+
+#[test]
+fn android_notification_prefers_runtime_id_and_tracks_same_id_renames() {
+    let db = crate::storage::Database::open_in_memory().unwrap();
+    let preferred = crate::parser::parse_share_link("socks5://127.0.0.1:1080#preferred").unwrap();
+    let runtime = crate::parser::parse_share_link("socks5://127.0.0.1:1081#runtime").unwrap();
+    db.upsert_node(&preferred).unwrap();
+    db.upsert_node(&runtime).unwrap();
+    let mut settings = db.get_app_settings().unwrap();
+    settings.active_node_id = Some(preferred.name.clone());
+    db.save_app_settings(&settings).unwrap();
+    assert_eq!(android_node_name(&db, None).unwrap(), Some(preferred.name));
+    let (owner, stopped) = tokio::sync::watch::channel(());
+    let (_live, status) = tokio::sync::watch::channel(());
+    let (updates, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let listener = android_notification_loop(
+        db.clone(),
+        stopped,
+        status,
+        || CoreStatusInfo {
+            lifecycle: CoreLifecycleState::Running,
+            runtime_active_node_id: Some(runtime.id.clone()),
+            ..Default::default()
+        },
+        None,
+        None,
+        |update| updates.send(update).unwrap(),
+    );
+    // A core with no traffic API should only wake on events. No timer driver is available.
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::pin!(listener);
+            for expected in ["runtime", "renamed"] {
+                if expected == "renamed" {
+                    crate::service::nodes::edit(&db, &runtime.id, |n| n.name = "renamed".into())
+                        .unwrap();
+                }
+                tokio::select! {
+                    biased;
+                    _ = &mut listener => panic!("notifier stopped unexpectedly"),
+                    _ = tokio::task::yield_now() => (),
+                }
+                let update = rx.try_recv().unwrap();
+                assert_eq!(update.active_node_name.as_deref(), Some(expected));
+                assert_eq!(update.preserve_rates, expected == "renamed");
+            }
+            drop(owner);
+            tokio::select! {
+                biased;
+                _ = listener => (),
+                _ = tokio::task::yield_now() => panic!("notifier stayed alive after stop"),
+            }
+        });
 }
 
 #[cfg(not(target_os = "android"))]
@@ -269,7 +351,9 @@ pub(crate) fn sync_android_vpn_after_start(
         );
         let effective_log_level = settings.effective_log_level().as_str().to_string();
         let active_node_name =
-            android_node_name(&state.db, status.runtime_active_node_id.as_deref());
+            android_node_name(&state.db, status.runtime_active_node_id.as_deref())
+                .ok()
+                .flatten();
         vpn.start_vpn(tauri_plugin_android_vpn::StartVpnOptions {
             mixed_port: port,
             ipv6: effective_ipv6,

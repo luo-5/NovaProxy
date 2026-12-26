@@ -1,8 +1,7 @@
 import { useEffect, useMemo } from "react";
-import { useAppStore } from "../../stores/appStore";
-import { listGroups, deleteNode } from "../../lib/ipc";
+import { deleteNode } from "../../lib/ipc";
 import {
-  computeVirtualGridWindow, pickFastestNode, resolveActiveNode,
+  computeVirtualGridWindow, pickFastestNode,
 } from "../../lib/listHelpers";
 import { ALL_PROTOCOLS, countNodesByProtocol } from "../../lib/protocols";
 import { CARD_ROW_HEIGHT, MOBILE_CARD_ROW_HEIGHT, SORT_CYCLE } from "./grid";
@@ -11,7 +10,7 @@ import { useProxyActions } from "./useProxyActions";
 export function useProxies() {
   const base = useProxyActions();
   const {
-    t, activeNode, setActiveNode, isNoClashApi, nodes, setNodes, groups, setGroups,
+    t, activeNode, applyDeletedNodes, isNoClashApi, nodes, groups,
     testingAll, searchQuery, setSearchQuery, selectedSubId, setSelectedSubId,
     selectedGroupId, setSelectedGroupId, selectedProtocol, setSelectedProtocol, sortBy,
     setSortBy, selectedIds, setSelectedIds, setMobileBatchMode, setBatchDeleteOpen,
@@ -34,19 +33,7 @@ export function useProxies() {
       if (ok) deleted.add(id);
     }
     const failedCount = targetIds.length - deleted.size;
-    if (deleted.size > 0) {
-      const remaining = nodes.filter((n) => !deleted.has(n.id));
-      setNodes(remaining);
-      const latestActive = useAppStore.getState().activeNode;
-      if (latestActive && deleted.has(latestActive.id)) {
-        setActiveNode(resolveActiveNode(remaining, null));
-        const curSettings = useAppStore.getState().appSettings;
-        if (curSettings?.active_node_id && deleted.has(curSettings.active_node_id)) {
-          useAppStore.getState().setAppSettings({ ...curSettings, active_node_id: null });
-        }
-      }
-      listGroups(true).then(setGroups).catch(() => {});
-    }
+    if (deleted.size > 0) applyDeletedNodes(deleted);
     setSelectedIds(new Set());
     setMobileBatchMode(false);
     setBatchDeleteOpen(false);

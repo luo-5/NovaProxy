@@ -46,7 +46,10 @@ impl CoreManager {
         })
     }
 
-    async fn start_locked(&self, req: CoreStartRequest) -> Result<CoreStatusInfo, ManagerError> {
+    pub(super) async fn start_locked(
+        &self,
+        req: CoreStartRequest,
+    ) -> Result<CoreStatusInfo, ManagerError> {
         let result = self.start_locked_impl(req).await;
         if result.is_err() {
             // The start attempt failed: scrub every runtime config written during it so node
@@ -596,7 +599,7 @@ impl CoreManager {
         self.stop_locked().await
     }
 
-    async fn stop_locked(&self) -> Result<CoreStatusInfo, ManagerError> {
+    pub(super) async fn stop_locked(&self) -> Result<CoreStatusInfo, ManagerError> {
         let (current_core, pre_stop_clash_api) = {
             let mut guard = self.state.lock();
             match guard.status.lifecycle {

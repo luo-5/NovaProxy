@@ -150,7 +150,7 @@ pub use mihomo::{
     generate_mihomo_rules_yaml_with_options, generate_mihomo_rules_yaml_with_targets,
     generate_mihomo_rules_yaml_with_verified_rulesets,
 };
-mod xray;
+pub(crate) mod xray;
 pub use xray::{generate_xray_routing, generate_xray_routing_with_targets};
 #[cfg(test)]
 mod tests;

@@ -18,7 +18,8 @@ pub async fn hot_switch_or_restart_node(
 ) -> Result<(), String> {
     let _hot_switch_guard = state.core_manager.lock_hot_switch().await;
     let settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
-    let status = state.core_manager.status();
+    let snapshot = state.core_manager.switch_snapshot();
+    let status = &snapshot.status;
 
     // If core is running, plan/switch/restart BEFORE persisting active_node_id so a failed
     // switch never corrupts DB state; also use on-demand core download for Lite builds (D-14).
@@ -49,59 +50,37 @@ pub async fn hot_switch_or_restart_node(
             && planned.upstream_core_type.is_none()
             && status.actual_clash_api_port.is_some();
 
+        let mut candidates = Vec::new();
         if topology_matches {
-            if let (Some(active_core), Some(clash_port), Some(node)) = (
-                status.active_core,
-                status.actual_clash_api_port,
-                state.db.get_node(&id).map_err(|e| e.to_string())?,
-            ) {
-                let mut candidate_storage = planned.expected_proxy_tags.clone();
-                if !candidate_storage.contains(&node.id) {
-                    candidate_storage.push(node.id.clone());
+            if let Some(node) = state.db.get_node(&id).map_err(|e| e.to_string())? {
+                candidates = planned.expected_proxy_tags.clone();
+                for tag in [node.id, node.name] {
+                    if !candidates.contains(&tag) {
+                        candidates.push(tag);
+                    }
                 }
-                if !candidate_storage.contains(&node.name) {
-                    candidate_storage.push(node.name.clone());
-                }
-                let candidate_refs: Vec<&str> =
-                    candidate_storage.iter().map(String::as_str).collect();
-
-                let runtime_secret = state.core_manager.active_clash_api_secret();
-                let runtime_mode = state
-                    .core_manager
-                    .active_routing_mode()
-                    .unwrap_or(settings.routing_mode);
-                let hot_res = crate::core::try_hot_switch_for_core(
-                    active_core,
-                    runtime_mode,
-                    clash_port,
-                    runtime_secret.as_deref(),
-                    &candidate_refs,
-                )
-                .await;
-
-                if hot_res.is_ok() {
-                    // NP-P1-04: Reload latest settings before saving active_node_id so concurrent edits aren't clobbered.
-                    save_selection(&state.db, &id)?;
-                    state
-                        .core_manager
-                        .record_hot_switch(active_core, &id, planned);
-                    platform.tile(state, &id);
-                    tracing::info!(
-                        "Successfully hot-switched active proxy node to {} ({:?}/{:?})",
-                        node.name,
-                        active_core,
-                        runtime_mode
-                    );
-                    return Ok(());
-                }
-                tracing::debug!(
-                    "Hot-switch not supported or failed ({:?}), falling back to core restart",
-                    hot_res
-                );
             }
         }
+        let tags: Vec<_> = candidates.iter().map(String::as_str).collect();
+        let mode = state
+            .core_manager
+            .active_routing_mode()
+            .unwrap_or(settings.routing_mode);
+        let switch = state
+            .core_manager
+            .begin_node_switch(&snapshot, mode, &tags)
+            .await
+            .ok_or("Core session or configuration changed while switching nodes")?;
+        if let Some(core) = switch.hot_switched {
+            // The selector already changed. Even a failed preference write
+            // must leave runtime state and the Android tile on the live node.
+            let saved = save_selection(&state.db, &id);
+            state.core_manager.record_hot_switch(core, &id, planned);
+            platform.tile(state, &id);
+            return saved;
+        }
 
-        let new_status = match state.core_manager.restart(planned).await {
+        let new_status = match switch.restart(planned).await {
             Ok(s) => s,
             Err(e) => {
                 platform.rollback(state);
@@ -111,7 +90,7 @@ pub async fn hot_switch_or_restart_node(
         // NP-P1-04: Sync OS proxy & Android VPN regardless of DB write outcome, and reload latest settings first.
         sync_sysproxy_after_start(state, &new_status);
         if let Err(err) = platform.sync_vpn(state, &new_status) {
-            let _ = state.core_manager.stop().await;
+            let _ = switch.stop().await;
             platform.rollback(state);
             return Err(err);
         }

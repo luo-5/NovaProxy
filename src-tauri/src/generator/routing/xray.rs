@@ -1,6 +1,48 @@
 use super::*;
 
-fn resolve_xray_scene_target<'a>(
+pub(crate) const XRAY_CN: &[&str] = &[
+    "domain:cn",
+    "domain:qq.com",
+    "domain:weixin.qq.com",
+    "domain:wechat.com",
+    "domain:baidu.com",
+    "domain:taobao.com",
+    "domain:tmall.com",
+    "domain:alipay.com",
+    "domain:alicdn.com",
+    "domain:aliyun.com",
+    "domain:jd.com",
+    "domain:bilibili.com",
+    "domain:163.com",
+    "domain:zhihu.com",
+    "domain:douyin.com",
+    "domain:bytedance.com",
+    "domain:miui.com",
+    "domain:xiaomi.com",
+    "domain:huawei.com",
+    "domain:tencent.com",
+    "domain:weibo.com",
+];
+
+pub(crate) const XRAY_ADS: &[&str] = &[
+    "domain:doubleclick.net",
+    "domain:googlesyndication.com",
+    "domain:googleadservices.com",
+    "domain:adservice.google.com",
+    "domain:umeng.com",
+];
+
+pub(crate) const XRAY_PRIVATE: &[&str] = &[
+    "127.0.0.0/8",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "::1/128",
+    "fc00::/7",
+    "fe80::/10",
+];
+
+pub(crate) fn resolve_xray_scene_target<'a>(
     scene: &'a crate::model::routing::SceneGroup,
     proxy_tag: &'a str,
     valid_tags: Option<&HashSet<String>>,
@@ -16,6 +58,37 @@ fn resolve_xray_scene_target<'a>(
                 }
             }
             proxy_tag
+        }
+    }
+}
+
+pub(crate) fn resolve_target<'a>(
+    action: &'a RuleAction,
+    routing: &'a RoutingSettings,
+    proxy_tag: &'a str,
+    valid_tags: Option<&HashSet<String>>,
+) -> &'a str {
+    match action {
+        RuleAction::Proxy => proxy_tag,
+        RuleAction::Direct => "direct",
+        RuleAction::Block => "block",
+        RuleAction::Tag(t) => {
+            if routing.scene_routing_enabled {
+                if let Some(scene) = routing
+                    .scene_groups
+                    .iter()
+                    .find(|g| g.enabled && g.id == *t)
+                {
+                    return resolve_xray_scene_target(scene, proxy_tag, valid_tags);
+                }
+            }
+            if matches!(t.as_str(), "direct" | "block")
+                || valid_tags.is_none_or(|allowed| allowed.contains(t))
+            {
+                t
+            } else {
+                proxy_tag
+            }
         }
     }
 }
@@ -54,15 +127,7 @@ pub fn generate_xray_routing_with_targets(
             if routing.private_direct {
                 rules.push(json!({
                     "type": "field",
-                    "ip": [
-                        "127.0.0.0/8",
-                        "10.0.0.0/8",
-                        "172.16.0.0/12",
-                        "192.168.0.0/16",
-                        "::1/128",
-                        "fc00::/7",
-                        "fe80::/10"
-                    ],
+                    "ip": XRAY_PRIVATE,
                     "outboundTag": "direct"
                 }));
             }
@@ -72,42 +137,7 @@ pub fn generate_xray_routing_with_targets(
                 if !item.enabled || clean_pat.is_empty() {
                     continue;
                 }
-                let target = match &item.action {
-                    RuleAction::Proxy => proxy_tag,
-                    RuleAction::Direct => "direct",
-                    RuleAction::Block => "block",
-                    RuleAction::Tag(t) => {
-                        if routing.scene_routing_enabled {
-                            if let Some(scene) = routing
-                                .scene_groups
-                                .iter()
-                                .find(|g| g.enabled && g.id == *t)
-                            {
-                                resolve_xray_scene_target(scene, proxy_tag, valid_tags)
-                            } else {
-                                match valid_tags {
-                                    Some(allowed)
-                                        if !allowed.contains(t.as_str())
-                                            && !matches!(t.as_str(), "direct" | "block") =>
-                                    {
-                                        proxy_tag
-                                    }
-                                    _ => t.as_str(),
-                                }
-                            }
-                        } else {
-                            match valid_tags {
-                                Some(allowed)
-                                    if !allowed.contains(t.as_str())
-                                        && !matches!(t.as_str(), "direct" | "block") =>
-                                {
-                                    proxy_tag
-                                }
-                                _ => t.as_str(),
-                            }
-                        }
-                    }
-                };
+                let target = resolve_target(&item.action, routing, proxy_tag, valid_tags);
 
                 match item.rule_type {
                     RuleType::Domain => {
@@ -201,42 +231,14 @@ pub fn generate_xray_routing_with_targets(
             if routing.ads_block {
                 rules.push(json!({
                     "type": "field",
-                    "domain": [
-                        "domain:doubleclick.net",
-                        "domain:googlesyndication.com",
-                        "domain:googleadservices.com",
-                        "domain:adservice.google.com",
-                        "domain:umeng.com"
-                    ],
+                    "domain": XRAY_ADS,
                     "outboundTag": "block"
                 }));
             }
             if routing.cn_direct {
                 rules.push(json!({
                     "type": "field",
-                    "domain": [
-                        "domain:cn",
-                        "domain:qq.com",
-                        "domain:weixin.qq.com",
-                        "domain:wechat.com",
-                        "domain:baidu.com",
-                        "domain:taobao.com",
-                        "domain:tmall.com",
-                        "domain:alipay.com",
-                        "domain:alicdn.com",
-                        "domain:aliyun.com",
-                        "domain:jd.com",
-                        "domain:bilibili.com",
-                        "domain:163.com",
-                        "domain:zhihu.com",
-                        "domain:douyin.com",
-                        "domain:bytedance.com",
-                        "domain:miui.com",
-                        "domain:xiaomi.com",
-                        "domain:huawei.com",
-                        "domain:tencent.com",
-                        "domain:weibo.com"
-                    ],
+                    "domain": XRAY_CN,
                     "outboundTag": "direct"
                 }));
             }

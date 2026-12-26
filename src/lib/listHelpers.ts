@@ -1,14 +1,31 @@
-import type { CoreLifecycleState, ProxyNode } from "../types/bindings";
+import type { AppSettings, CoreLifecycleState, CoreStatusInfo, ProxyNode } from "../types/bindings";
+
+/** A deleted preference may differ from the node currently serving traffic. */
+export function clearDeletedSelection<T extends Pick<AppSettings, "active_node_id">>(
+  settings: T,
+  deleted: ReadonlySet<string>
+) {
+  return settings.active_node_id && deleted.has(settings.active_node_id)
+    ? { ...settings, active_node_id: null }
+    : settings;
+}
 
 /**
  * Resolves the node the UI should treat as selected.
+ * Failover and a successful switch followed by a failed save can both leave the
+ * running node different from the preference for the next start.
  * An unset or stale stored id falls back to the first listed node, matching auto-planned start.
  */
 export function resolveActiveNode(
   nodes: ProxyNode[],
-  activeNodeId: string | null | undefined
+  activeNodeId: string | null | undefined,
+  status?: Pick<CoreStatusInfo, "lifecycle" | "is_failover_active" | "runtime_active_node_id"> | null
 ): ProxyNode | null {
   if (nodes.length === 0) return null;
+  if (status?.lifecycle.state === "running" && status.runtime_active_node_id) {
+    const runtime = nodes.find((node) => node.id === status.runtime_active_node_id);
+    if (runtime) return runtime;
+  }
   const trimmed = activeNodeId?.trim() || "";
   if (!trimmed) return nodes[0] ?? null;
   return (

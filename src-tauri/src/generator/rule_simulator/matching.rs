@@ -65,7 +65,7 @@ pub(super) fn parse_query_host_and_port(
     Ok((norm, None, ip))
 }
 
-fn ip_matches_cidr(ip: IpAddr, raw_cidr: &str) -> bool {
+pub(super) fn ip_matches_cidr(ip: IpAddr, raw_cidr: &str) -> bool {
     let trimmed = raw_cidr.trim();
     let (ip_str, prefix_opt) = match trimmed.split_once('/') {
         Some((a, b)) => (a.trim(), Some(b.trim())),
@@ -199,13 +199,16 @@ pub(super) fn resolve_action_outcome(
                 "block" | "reject" => ("block".to_string(), "REJECT".to_string(), None),
                 "auto" => ("proxy".to_string(), "AUTO".to_string(), None),
                 "proxy" => ("proxy".to_string(), active_node_name.to_string(), None),
-                _ => (
-                    "proxy".to_string(),
-                    active_node_name.to_string(),
-                    Some(format!(
-                        "Scene group '{tag}' is inactive; fell back to default proxy '{active_node_name}'"
-                    )),
-                ),
+                _ => match nodes.iter().find(|node| node.id == *tag) {
+                    Some(node) => ("proxy".to_string(),node.name.clone(),None),
+                    None => (
+                        "proxy".to_string(),
+                        active_node_name.to_string(),
+                        Some(format!(
+                            "Scene group '{tag}' is inactive; fell back to default proxy '{active_node_name}'"
+                        )),
+                    ),
+                },
             }
         }
     }

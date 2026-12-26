@@ -195,6 +195,7 @@ impl HealthMonitor {
         self.suppress_failover_until_ms
             .store(until, Ordering::SeqCst);
         self.consecutive_failures.store(0, Ordering::SeqCst);
+        self.preferred_recovery_streak.store(0, Ordering::SeqCst);
         self.wake.send_replace(());
         tracing::info!(
             target: "monitor::health",
@@ -272,16 +273,22 @@ impl HealthMonitor {
         );
 
         while self.is_running() {
-            let active = self.core_manager.status().lifecycle == CoreLifecycleState::Running
-                && self.db.get_app_settings().is_ok_and(|s| {
-                    s.auto_failover_enabled
-                        && self
-                            .core_manager
-                            .active_routing_mode()
-                            .unwrap_or(s.routing_mode)
-                            != RoutingMode::Direct
+            let monitoring = (self.core_manager.status().lifecycle == CoreLifecycleState::Running)
+                .then(|| self.db.get_app_settings().ok())
+                .flatten()
+                .filter(|s| {
+                    self.core_manager
+                        .active_routing_mode()
+                        .unwrap_or(s.routing_mode)
+                        != RoutingMode::Direct
                 });
-            if !active {
+            let periodic = monitoring.as_ref().is_some_and(|s| s.auto_failover_enabled);
+            // Without automatic switching, preserve the GUI alert path only in
+            // response to an engine warning. Never arm a timer or count a log
+            // line as a failed probe. Drop the listener while probing so the
+            // probe cannot trigger itself or leave stale signals for a restart.
+            let passive = !periodic && monitoring.is_some() && self.on_health_alert.is_some();
+            if !periodic && !passive {
                 self.consecutive_failures.store(0, Ordering::SeqCst);
                 self.preferred_recovery_streak.store(0, Ordering::SeqCst);
             }
@@ -291,7 +298,8 @@ impl HealthMonitor {
                 _ = wake.changed() => continue,
                 _ = core_changed.changed() => continue,
                 _ = settings_changed.changed() => continue,
-                _ = tokio::time::sleep(self.check_interval), if active => {}
+                _ = tokio::time::sleep(self.check_interval), if periodic => {},
+                _ = async { let _ = self.core_manager.logs_buffer().core_warnings().changed().await; }, if passive => {}
             }
             if !self.is_running() {
                 break;
@@ -300,7 +308,7 @@ impl HealthMonitor {
                 .timestamp_millis()
                 .saturating_sub(before_sleep_ms);
             let resume_threshold_ms = (self.check_interval.as_millis() as i64) + 15_000;
-            if elapsed_wall_ms > resume_threshold_ms {
+            if periodic && elapsed_wall_ms > resume_threshold_ms {
                 self.notify_network_or_resume_event("system_sleep_resume");
             }
 
@@ -318,6 +326,9 @@ impl HealthMonitor {
                     tracing::warn!(target: "monitor::health", "Health check failed: {}", crate::monitor::logs::sanitize_log_message(&err.to_string()));
                     continue;
                 }
+                if !self.is_running() || wake.has_changed().unwrap_or(true) {
+                    continue;
+                }
                 match self.evaluate_failover().await {
                     Ok(_) => {}
                     Err(HealthError::NoHealthyNode) => {
@@ -333,6 +344,9 @@ impl HealthMonitor {
                             err
                         );
                     }
+                }
+                if !self.is_running() || wake.has_changed().unwrap_or(true) {
+                    continue;
                 }
                 if let Err(err) = self.evaluate_failback().await {
                     tracing::warn!(

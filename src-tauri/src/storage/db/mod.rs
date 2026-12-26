@@ -5,6 +5,8 @@ mod migrations;
 mod nodes;
 mod routing;
 mod settings;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod subscription_peer;
 mod subscriptions;
 #[cfg(test)]
 mod tests;
@@ -115,6 +117,9 @@ pub struct Database {
     pub(super) conn: Arc<Mutex<Connection>>,
     settings_tx: tokio::sync::watch::Sender<()>,
     subscriptions_tx: tokio::sync::watch::Sender<()>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    subscription_daemon: Arc<std::sync::OnceLock<bool>>,
+    node_edits_tx: tokio::sync::watch::Sender<()>,
     db_path: Option<PathBuf>,
     secrets: Arc<SecretBox>,
 }
@@ -125,6 +130,11 @@ impl Database {
     }
     pub fn subscription_changes(&self) -> tokio::sync::watch::Receiver<()> {
         self.subscriptions_tx.subscribe()
+    }
+    /// Direct node edits only. Subscription transactions and backup restores
+    /// publish through subscription_changes after committing their full snapshot.
+    pub fn node_edits(&self) -> tokio::sync::watch::Receiver<()> {
+        self.node_edits_tx.subscribe()
     }
     pub fn inventory_counts(&self) -> StorageResult<(usize, usize)> {
         Ok(self.conn.lock().query_row(
@@ -165,6 +175,9 @@ impl Database {
             conn: Arc::new(Mutex::new(conn)),
             settings_tx: tokio::sync::watch::channel(()).0,
             subscriptions_tx: tokio::sync::watch::channel(()).0,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            subscription_daemon: Default::default(),
+            node_edits_tx: tokio::sync::watch::channel(()).0,
             db_path: Some(path_ref.to_path_buf()),
             secrets,
         };
@@ -192,6 +205,9 @@ impl Database {
             conn: Arc::new(Mutex::new(conn)),
             settings_tx: tokio::sync::watch::channel(()).0,
             subscriptions_tx: tokio::sync::watch::channel(()).0,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            subscription_daemon: Default::default(),
+            node_edits_tx: tokio::sync::watch::channel(()).0,
             db_path: None,
             secrets,
         };

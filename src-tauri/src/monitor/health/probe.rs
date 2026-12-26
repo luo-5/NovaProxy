@@ -85,13 +85,13 @@ impl HealthMonitor {
             let count = self.consecutive_failures.fetch_add(1, Ordering::SeqCst) + 1;
             let threshold = self.effective_failure_threshold(&settings);
             let err_msg = format!(
-                "Active runtime node '{}' was removed from database (failure {}/{})",
-                runtime_id, count, threshold
+                "Active runtime node was removed from database (failure {}/{})",
+                count, threshold
             );
             tracing::warn!(target: "monitor::health", "{}", err_msg);
             let res = HealthCheckResult {
                 node_id: runtime_id.clone(),
-                node_name: runtime_id,
+                node_name: "PROXY".into(),
                 latency_ms: None,
                 success: false,
                 error: Some(err_msg),
@@ -203,13 +203,7 @@ impl HealthMonitor {
             self.consecutive_failures.store(0, Ordering::SeqCst);
         } else {
             let count = self.consecutive_failures.fetch_add(1, Ordering::SeqCst) + 1;
-            tracing::warn!(
-                "Active node '{}' ({}) probe failed (failure {}/{})",
-                node.name,
-                node.id,
-                count,
-                threshold
-            );
+            tracing::warn!("Active node probe failed (failure {}/{})", count, threshold);
         }
 
         Ok(res)

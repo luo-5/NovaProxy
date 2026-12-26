@@ -305,6 +305,9 @@ pub async fn run_scheduler(
 ) {
     use tokio::time::{sleep, Duration};
     let mut changed = db.subscription_changes();
+    // Only the CLI daemon supplies a command serialization lock.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let _peer = db.listen_for_subscription_changes(serial.is_some());
     let start = chrono::Utc::now().timestamp() + 15;
     let mut startup_pending = None;
     let mut retry: HashMap<String, i64> = HashMap::new();

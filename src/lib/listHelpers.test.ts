@@ -3,6 +3,7 @@ import zhCn from "../i18n/locales/zh-CN.json";
 import enUs from "../i18n/locales/en-US.json";
 import type { ProxyNode } from "../types/bindings";
 import {
+  clearDeletedSelection,
   computeVirtualGridWindow,
   formatConnectionChains,
   formatUptime,
@@ -178,6 +179,75 @@ describe("Virtual Grid Window & Rule Reorder Helpers", () => {
     expect(resolveActiveNode([first, second], "n-2")?.id).toBe("n-2");
     expect(resolveActiveNode([first, second], "Second")?.id).toBe("n-2");
     expect(resolveActiveNode([], "n-1")).toBeNull();
+  });
+
+  it("keeps the live failover node when a page resumes or reloads subscriptions", () => {
+    const preferred = makeBaseNode({ id: "primary", name: "Preferred" });
+    const backup = makeBaseNode({ id: "backup", name: "Fallback" });
+    const refreshed = { ...backup, name: "Renamed fallback" };
+    const status = {
+      lifecycle: { state: "running" },
+      is_failover_active: true,
+      runtime_active_node_id: backup.id,
+    } as const;
+    expect(resolveActiveNode([preferred, backup], preferred.id, status)).toBe(backup);
+    expect(resolveActiveNode([preferred, refreshed], preferred.id, status)).toBe(refreshed);
+    expect(resolveActiveNode([preferred, refreshed], null, status)).toBe(refreshed);
+    expect(resolveActiveNode([], preferred.id, status)).toBeNull();
+  });
+
+  it("uses the saved selection again after failback, shutdown or removal of the fallback", () => {
+    const preferred = makeBaseNode({ id: "primary", name: "Preferred" });
+    const backup = makeBaseNode({ id: "backup", name: "Fallback" });
+    const status = {
+      lifecycle: { state: "running" },
+      is_failover_active: true,
+      runtime_active_node_id: backup.id,
+    } as const;
+    const nodes = [backup, preferred];
+    expect(resolveActiveNode(nodes, preferred.id, {
+      ...status, is_failover_active: false, runtime_active_node_id: preferred.id,
+    })).toBe(preferred);
+    expect(resolveActiveNode(nodes, preferred.id, { ...status, lifecycle: { state: "stopped" } })).toBe(preferred);
+    expect(resolveActiveNode(nodes, preferred.id, { ...status, runtime_active_node_id: null })).toBe(preferred);
+    expect(resolveActiveNode([makeBaseNode({}), preferred], preferred.id, status)).toBe(preferred);
+  });
+
+  it("shows a manual hot switch even when saving the new preference failed", () => {
+    const saved = makeBaseNode({ id: "old" });
+    const live = makeBaseNode({ id: "new" });
+    const status = {
+      lifecycle: { state: "running" },
+      is_failover_active: false,
+      runtime_active_node_id: live.id,
+    } as const;
+    expect(resolveActiveNode([saved, live], saved.id, status)).toBe(live);
+    expect(resolveActiveNode([saved, live], saved.id, {
+      ...status, lifecycle: { state: "stopped" },
+    })).toBe(saved);
+  });
+
+  it("reconciles single and batch deletion independently of which node is live", () => {
+    const first = makeBaseNode({ id: "other" });
+    const primary = makeBaseNode({ id: "primary" });
+    const fallback = makeBaseNode({ id: "fallback" });
+    const status = {
+      lifecycle: { state: "running" },
+      is_failover_active: true,
+      runtime_active_node_id: fallback.id,
+    } as const;
+    const settings = { active_node_id: primary.id };
+    const keep = clearDeletedSelection(settings, new Set([fallback.id]));
+    expect(keep).toBe(settings);
+    expect(resolveActiveNode([first, primary], keep.active_node_id, status)).toBe(primary);
+    const clear = clearDeletedSelection(settings, new Set([primary.id]));
+    expect(clear.active_node_id).toBeNull();
+    expect(resolveActiveNode([first, fallback], clear.active_node_id, status)).toBe(fallback);
+    const both = clearDeletedSelection(settings, new Set([primary.id, fallback.id]));
+    expect(both.active_node_id).toBeNull();
+    expect(resolveActiveNode([first], both.active_node_id, status)).toBe(first);
+    expect(resolveActiveNode([], both.active_node_id, status)).toBeNull();
+    expect(settings.active_node_id).toBe(primary.id);
   });
 
   it("maintains 100% key parity between zh-CN and en-US locales", () => {

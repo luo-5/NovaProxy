@@ -280,19 +280,56 @@ pub async fn simulate_routing_rule_impl(
         let nodes = db.list_nodes().map_err(|e| e.to_string())?;
         let dns = db.get_dns_settings().map_err(|e| e.to_string())?;
         let mut routing = db.get_routing_settings().map_err(|e| e.to_string())?;
-        routing.mode = app_settings.routing_mode;
-        let active_id = core_manager
-            .status()
-            .runtime_active_node_id
-            .or(app_settings.active_node_id.clone());
-        let ipv4_only =
-            resolve_simulator_ipv4_only(&app_settings, &dns, &nodes, active_id.as_deref());
-        crate::generator::rule_simulator::simulate_routing_rule(
-            &input,
-            &routing,
+        let (status, live_dns) = core_manager.diagnostic_snapshot();
+        routing.mode = live_dns
+            .as_ref()
+            .and_then(|d| d.mode)
+            .unwrap_or(app_settings.routing_mode);
+        let running = status.lifecycle == CoreLifecycleState::Running;
+        let active_id = super::runtime::find_target_node(
             &nodes,
-            active_id.as_deref(),
-            ipv4_only,
+            &app_settings,
+            if running {
+                status.runtime_active_node_id.as_deref()
+            } else {
+                None
+            },
+        )
+        .map(|n| n.id.as_str());
+        let ipv4_only = live_dns.map_or_else(
+            || resolve_simulator_ipv4_only(&app_settings, &dns, &nodes, active_id),
+            |d| !d.ipv6,
+        );
+        let primary = if running {
+            status.active_core
+        } else {
+            // Avoid building a configuration on the common non-Xray path.
+            let installed = core_manager.available_cores();
+            if installed.is_empty() || installed.contains(&CoreType::Xray) {
+                let groups = db
+                    .list_groups()
+                    .map_err(|_| "Could not read routing groups".to_owned())?;
+                core_manager
+                    .plan_start_request(
+                        None,
+                        None,
+                        None,
+                        None,
+                        &nodes,
+                        &groups,
+                        &app_settings,
+                        &dns,
+                        &routing,
+                        None,
+                    )
+                    .ok()
+                    .and_then(|r| r.core_type)
+            } else {
+                None
+            }
+        };
+        crate::generator::rule_simulator::simulate_for_core(
+            &input, &routing, &nodes, active_id, ipv4_only, primary,
         )
     })
     .await

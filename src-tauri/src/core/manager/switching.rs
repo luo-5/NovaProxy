@@ -1,0 +1,165 @@
+//! Bind a node change to the session that was current before probing or planning.
+use super::*;
+
+pub(crate) struct SwitchSnapshot {
+    pub(crate) status: CoreStatusInfo,
+    instance_id: u64,
+    generation: u64,
+}
+
+pub(crate) struct NodeSwitch<'a> {
+    manager: &'a CoreManager,
+    _lifecycle: tokio::sync::MutexGuard<'a, ()>,
+    pub(crate) hot_switched: Option<CoreType>,
+}
+
+impl CoreManager {
+    pub(crate) fn switch_snapshot(&self) -> SwitchSnapshot {
+        let state = self.state.lock();
+        SwitchSnapshot {
+            status: state.status.clone(),
+            instance_id: state.active_instance_id,
+            generation: state.config_generation,
+        }
+    }
+
+    fn switch_is_current(&self, expected: &SwitchSnapshot, switched: bool) -> bool {
+        let state = self.state.lock();
+        let current = &state.status;
+        // A successful selector PUT already changed the running core. Record
+        // the selection and leave concurrent configuration edits marked dirty.
+        (switched || expected.generation == state.config_generation)
+            && expected.instance_id == state.active_instance_id
+            && expected.status.lifecycle == CoreLifecycleState::Running
+            && current.lifecycle == CoreLifecycleState::Running
+            && current.runtime_active_node_id == expected.status.runtime_active_node_id
+            && current.preferred_node_id == expected.status.preferred_node_id
+    }
+
+    /// The caller holds hot_switch_lock. Keep the lifecycle lock free during
+    /// asynchronous selector requests so a stop can interrupt a slow API.
+    /// Revalidate under that lock before publishing or doing a fallback restart.
+    pub(crate) async fn begin_node_switch(
+        &self,
+        expected: &SwitchSnapshot,
+        mode: RoutingMode,
+        candidates: &[&str],
+    ) -> Option<NodeSwitch<'_>> {
+        let mut changes = self.status_changes();
+        if !self.switch_is_current(expected, false) {
+            return None;
+        }
+        let hot_switched = match (
+            expected.status.active_core,
+            expected.status.actual_clash_api_port,
+        ) {
+            (Some(core), Some(port)) if !candidates.is_empty() => {
+                let secret = self.active_clash_api_secret();
+                let session_ended = async {
+                    while changes.changed().await.is_ok() {
+                        if !self.switch_is_current(expected, true) {
+                            break;
+                        }
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    _ = session_ended => return None,
+                    result = crate::core::try_hot_switch_for_core(
+                        core, mode, port, secret.as_deref(), candidates
+                    ) => result.ok().map(|()| core),
+                }
+            }
+            _ => None,
+        };
+        let lifecycle = self.lifecycle_lock.lock().await;
+        self.switch_is_current(expected, hot_switched.is_some())
+            .then_some(NodeSwitch {
+                manager: self,
+                _lifecycle: lifecycle,
+                hot_switched,
+            })
+    }
+}
+
+impl NodeSwitch<'_> {
+    pub(crate) async fn restart(
+        &self,
+        req: CoreStartRequest,
+    ) -> Result<CoreStatusInfo, ManagerError> {
+        self.manager.stop_locked().await?;
+        self.manager.start_locked(req).await
+    }
+
+    pub(crate) async fn stop(&self) -> Result<CoreStatusInfo, ManagerError> {
+        self.manager.stop_locked().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn queued_switch_cannot_restart_a_stopped_session() {
+        let work = crate::test_support::WorkDir::new();
+        let manager = CoreManager::new(&work.0, &work.0);
+        manager
+            .update_lifecycle(CoreLifecycleState::Starting)
+            .unwrap();
+        manager
+            .update_lifecycle(CoreLifecycleState::Running)
+            .unwrap();
+        let expected = manager.switch_snapshot();
+        let lifecycle = manager.lifecycle_lock.lock().await;
+        let switch = manager.begin_node_switch(&expected, RoutingMode::Rule, &[]);
+        tokio::pin!(switch);
+        tokio::select! {
+            biased;
+            _ = &mut switch => panic!("switch must wait for the lifecycle lock"),
+            _ = tokio::task::yield_now() => {}
+        }
+        manager.stop_locked().await.unwrap();
+        drop(lifecycle);
+        assert!(switch.await.is_none());
+        assert_eq!(manager.status().lifecycle, CoreLifecycleState::Stopped);
+    }
+
+    #[tokio::test]
+    async fn switch_snapshot_expires_after_switch_restart_or_edit() {
+        let work = crate::test_support::WorkDir::new();
+        let manager = CoreManager::new(&work.0, &work.0);
+        {
+            let mut state = manager.state.lock();
+            state.active_instance_id = 1;
+            state.status.lifecycle = CoreLifecycleState::Running;
+            state.status.runtime_active_node_id = Some("original".into());
+        }
+        let expected = manager.switch_snapshot();
+        let switch = manager
+            .begin_node_switch(&expected, RoutingMode::Rule, &[])
+            .await
+            .unwrap();
+        assert!(switch.hot_switched.is_none());
+        assert!(manager.try_lock_lifecycle().is_none());
+        drop(switch);
+
+        manager.state.lock().status.runtime_active_node_id = Some("manual".into());
+        assert!(manager
+            .begin_node_switch(&expected, RoutingMode::Rule, &[])
+            .await
+            .is_none());
+        let expected = manager.switch_snapshot();
+        manager.state.lock().active_instance_id = 2;
+        assert!(manager
+            .begin_node_switch(&expected, RoutingMode::Rule, &[])
+            .await
+            .is_none());
+        let expected = manager.switch_snapshot();
+        manager.mark_config_dirty();
+        assert!(manager
+            .begin_node_switch(&expected, RoutingMode::Rule, &[])
+            .await
+            .is_none());
+    }
+}

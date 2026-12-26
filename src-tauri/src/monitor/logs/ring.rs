@@ -25,6 +25,7 @@ struct LogThrottleState {
     rate_window_start: Instant,
     rate_count: u32,
     rate_dropped: u64,
+    last_health_hint: Option<Instant>,
 }
 
 impl Default for LogThrottleState {
@@ -41,6 +42,7 @@ impl Default for LogThrottleState {
             rate_window_start: now,
             rate_count: 0,
             rate_dropped: 0,
+            last_health_hint: None,
         }
     }
 }
@@ -144,6 +146,7 @@ struct RingInner {
 pub struct LogRingBuffer {
     inner: Arc<RwLock<RingInner>>,
     updates: tokio::sync::watch::Sender<()>,
+    core_warnings: tokio::sync::watch::Sender<()>,
 }
 
 impl Default for LogRingBuffer {
@@ -157,6 +160,7 @@ impl LogRingBuffer {
         let cap = capacity.max(16);
         Self {
             updates: tokio::sync::watch::channel(()).0,
+            core_warnings: tokio::sync::watch::channel(()).0,
             inner: Arc::new(RwLock::new(RingInner {
                 capacity: cap,
                 next_seq: 1,
@@ -170,6 +174,10 @@ impl LogRingBuffer {
 
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<()> {
         self.updates.subscribe()
+    }
+
+    pub(crate) fn core_warnings(&self) -> tokio::sync::watch::Receiver<()> {
+        self.core_warnings.subscribe()
     }
 
     pub fn attach_file_writer(&self, writer: PersistentLogWriter) {
@@ -266,6 +274,19 @@ impl LogRingBuffer {
 
             if is_core_stream {
                 let now = Instant::now();
+                // A diagnostic hint only. The health monitor still confirms with
+                // its own probes. Exclude app logs and coalesce warning bursts.
+                if core.is_some()
+                    && matches!(level, LogLevel::Warn | LogLevel::Error)
+                    && self.core_warnings.receiver_count() > 0
+                    && guard
+                        .throttle
+                        .last_health_hint
+                        .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(30))
+                {
+                    guard.throttle.last_health_hint = Some(now);
+                    self.core_warnings.send_replace(());
+                }
                 // 1. Per-second core stream rate guard
                 if now.duration_since(guard.throttle.rate_window_start) >= Duration::from_secs(1) {
                     let prev_dropped = guard.throttle.rate_dropped;

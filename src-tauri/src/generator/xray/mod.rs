@@ -21,6 +21,15 @@ pub enum XrayGeneratorError {
     Json(#[from] serde_json::Error),
 }
 
+pub(crate) fn outbound_tags(nodes: &[ProxyNode]) -> HashSet<String> {
+    nodes
+        .iter()
+        .filter(|n| is_xray_supported(n))
+        .map(|n| n.id.clone())
+        .chain(std::iter::once("direct".to_string()))
+        .collect()
+}
+
 pub fn generate_xray_config(
     nodes: &[ProxyNode],
     settings: &AppSettings,
@@ -205,12 +214,7 @@ pub fn generate_xray_config_with_dns(
 
     // 3. Outbounds section
     let mut outbounds = Vec::with_capacity(nodes.len() + 2);
-    let valid_tags: HashSet<String> = nodes
-        .iter()
-        .filter(|n| is_xray_supported(n))
-        .map(|n| n.id.clone())
-        .chain(std::iter::once("direct".to_string()))
-        .collect();
+    let valid_tags = outbound_tags(nodes);
     // NP-P0-04: Fail closed if the active node's dialer_proxy chain is broken, cyclic, or unsupported.
     if routing.mode != crate::model::settings::RoutingMode::Direct {
         if let Err((node_name, reason)) = crate::generator::validate_active_dialer_chain(

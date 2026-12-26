@@ -9,7 +9,9 @@ impl Database {
     // ==================== Nodes CRUD ====================
 
     pub fn upsert_node(&self, node: &ProxyNode) -> StorageResult<()> {
-        self.upsert_node_conn(&self.conn.lock(), node)
+        self.upsert_node_conn(&self.conn.lock(), node)?;
+        self.node_edits_tx.send_replace(());
+        Ok(())
     }
 
     pub(super) fn upsert_node_conn(
@@ -61,7 +63,8 @@ impl Database {
         let conn = self.conn.lock();
         if let Some(key) = id {
             if let Some(name) = conn
-                .query_row("SELECT name FROM nodes WHERE id=?1", [key], |r| r.get(0))
+                .prepare_cached("SELECT name FROM nodes WHERE id=?1")?
+                .query_row([key], |r| r.get(0))
                 .optional()?
             {
                 return Ok(Some(name));
@@ -113,7 +116,9 @@ impl Database {
             self.upsert_node_conn(&tx, nodes.get(index).ok_or("Unknown node")?)
                 .map_err(|_| "Cannot save node")?;
         }
-        tx.commit().map_err(|_| "Cannot commit node".into())
+        tx.commit().map_err(|_| "Cannot commit node")?;
+        self.node_edits_tx.send_replace(());
+        Ok(())
     }
 
     pub fn list_nodes(&self) -> StorageResult<Vec<ProxyNode>> {
@@ -274,6 +279,9 @@ impl Database {
             }
         }
         tx.commit()?;
+        if affected > 0 {
+            self.node_edits_tx.send_replace(());
+        }
         Ok(affected > 0)
     }
 
@@ -290,6 +298,7 @@ impl Database {
         let tx = conn.transaction()?;
         let merged = self.sync_subscription_nodes_tx(&tx, subscription_id, incoming_nodes)?;
         tx.commit()?;
+        self.node_edits_tx.send_replace(());
         Ok(merged)
     }
 
@@ -467,7 +476,9 @@ impl Database {
             saved.push(node);
         }
         tx.commit()?;
-
+        if !saved.is_empty() {
+            self.node_edits_tx.send_replace(());
+        }
         Ok(saved)
     }
 }

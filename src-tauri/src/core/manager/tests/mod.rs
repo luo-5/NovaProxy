@@ -318,3 +318,79 @@ async fn stopping_crashed_relay_resets_session_and_pending_recovery() {
     assert_eq!(state.active_instance_id, 0);
     assert!(state.last_start_request.is_none() && state.crash_timestamps.is_empty());
 }
+
+#[test]
+fn diagnostic_dns_snapshot_belongs_to_the_running_session() {
+    let temp = crate::test_support::WorkDir::new();
+    let manager = CoreManager::new(&temp.0, &temp.0);
+    let remote = vec!["tls://resolver.example.org".to_owned()];
+    {
+        let mut state = manager.state.lock();
+        state.active_effective_remote_dns = Some(remote.clone());
+        state.active_effective_ipv6 = false;
+        state.active_routing_mode = Some(RoutingMode::Direct);
+        state.status.lifecycle = CoreLifecycleState::Running;
+        state.last_start_request = Some(CoreStartRequest {
+            tun_mode: Some(true),
+            ..Default::default()
+        });
+    }
+    let (status, dns) = manager.diagnostic_snapshot();
+    assert_eq!(status.lifecycle, CoreLifecycleState::Running);
+    let dns = dns.unwrap();
+    assert!(dns.remote == remote && dns.tun && !dns.ipv6);
+    assert_eq!(dns.mode, Some(RoutingMode::Direct));
+    manager.state.lock().status.lifecycle = CoreLifecycleState::Stopped;
+    assert!(manager.diagnostic_snapshot().1.is_none());
+}
+
+#[tokio::test]
+async fn health_alert_listener_waits_for_core_warning_without_auto_failover() {
+    let work = crate::test_support::WorkDir::new();
+    let manager = CoreManager::new(&work.0, &work.0);
+    let db = crate::storage::Database::open_in_memory().unwrap();
+    let mut settings = db.get_app_settings().unwrap();
+    assert!(!settings.auto_failover_enabled);
+    settings.active_node_id = Some("deleted".into());
+    settings.routing_mode = RoutingMode::Direct;
+    db.save_app_settings(&settings).unwrap();
+    let alert = Arc::new(Notify::new());
+    let signal = alert.clone();
+    let monitor = Arc::new(
+        crate::monitor::health::HealthMonitor::new(db.clone(), manager.clone())
+            .with_config(Duration::from_millis(1), Duration::from_millis(10), 1)
+            .with_health_alert_callback(move |_| signal.notify_one()),
+    );
+    manager
+        .update_lifecycle(CoreLifecycleState::Starting)
+        .unwrap();
+    manager
+        .update_lifecycle(CoreLifecycleState::Running)
+        .unwrap();
+    let task = monitor.clone().start();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(monitor.get_last_result().is_none());
+    settings.routing_mode = RoutingMode::Rule;
+    db.save_app_settings(&settings).unwrap();
+    // Twenty probe periods without user traffic must stay idle. Only the
+    // actual engine stream can trigger the independent confirmation probe.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(monitor.get_last_result().is_none());
+    manager.logs_buffer().push_with_level(
+        Some(CoreType::SingBox),
+        LogStream::Stderr,
+        LogLevel::Warn,
+        "connection failed",
+    );
+    tokio::time::timeout(Duration::from_secs(2), alert.notified())
+        .await
+        .expect("an alert subscriber should receive a failed health check");
+    monitor.stop();
+    task.await.unwrap();
+    assert!(!monitor.get_last_result().unwrap().success);
+    assert!(!manager.status().is_failover_active);
+    assert_eq!(
+        db.get_app_settings().unwrap().active_node_id,
+        settings.active_node_id
+    );
+}

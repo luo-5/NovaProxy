@@ -109,7 +109,8 @@ def exercise(core, a, b, target, relay=False):
         cli("config", "set", "clash-api-port", str(port()))
         cli("config", "set", "dns.enabled", "false")
         # Supply a local scene and disable external rule providers in this fixture DB.
-        route = dict(mode="rule", private_direct=False, ads_block=False, cn_direct=False,
+        route = dict(mode="rule", private_direct=False,
+                     ads_block=core == "xray", cn_direct=core == "xray",
                      scene_routing_enabled=core == "mihomo",
                      scene_groups=[dict(id="scene-local", name="Local", target_mode="direct",
                                         builtin_domains=["localhost"])])
@@ -134,11 +135,25 @@ def exercise(core, a, b, target, relay=False):
             assert not status["tun"] and not status["system_proxy"]
             if relay:
                 assert status["upstream_core"] == "xray" and len(pids) == 2, status
+                chain = cli("diagnose", "example.org")
+                assert chain["engines"]["primary"] == "sing-box"
+                assert chain["engines"]["upstream"] == "xray"
                 for pid in pids:
                     assert Path(f"/proc/{pid}").exists()
                 assert cli("status")["running"]
                 print("OK Xray upstream + sing-box primary, both running", flush=True)
                 return
+            if core == "xray":
+                # Offline predictions must agree with standalone Xray's built-in
+                # domain lists. No lookup or connection to these targets.
+                for query, action in [("223.5.5.5", "proxy"), ("2001:db8::1", "proxy"),
+                                      ("www.qq.com", "direct"), ("ads.doubleclick.net", "block")]:
+                    report = cli("diagnose", query)
+                    rule = cli("rule", "test", query)
+                    assert report["online"] is None and report["engines"]["primary"] == "xray"
+                    assert rule["final_action"] == report["route"]["action"] == action
+                    assert rule["matched_rule_source"] == report["route"]["source"]
+                print("OK standalone Xray rule and diagnostic agreement", flush=True)
             forward(a)
             switched = cli("use", "beta")
             pids.add(switched["pid"])

@@ -60,6 +60,7 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
   }, [isOpen]);
 
   const filteredNodes = useMemo(() => {
+    if (!isOpen) return [];
     const query = searchQuery.trim().toLowerCase();
     const base = !query
       ? nodes
@@ -86,7 +87,7 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
       if (latA !== latB) return latA - latB;
       return a.sort_order - b.sort_order;
     });
-  }, [nodes, searchQuery, sortByLatency]);
+  }, [isOpen, nodes, searchQuery, sortByLatency]);
 
   useEffect(() => {
     if (!isOpen || !activeNodeId) return;
@@ -99,11 +100,16 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
     return () => window.cancelAnimationFrame(raf);
   }, [isOpen, activeNodeId]);
 
+  const fastestNode = useMemo(() => pickFastestNode(filteredNodes), [filteredNodes]);
+
+  // Dashboard traffic updates continue while the sheet is closed. Skip the
+  // active-node scan and row construction, keeping sort state for reopening.
+  if (!isOpen) return null;
+
   const isSwitching = switchingId !== null;
   const activeNode = activeNodeId
     ? nodes.find((node) => node.id === activeNodeId) ?? null
     : null;
-  const fastestNode = useMemo(() => pickFastestNode(filteredNodes), [filteredNodes]);
 
   const handleSelectFastest = () => {
     if (isSwitching) return;

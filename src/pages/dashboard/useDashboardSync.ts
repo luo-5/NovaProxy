@@ -169,15 +169,8 @@ export function useDashboardSync() {
         if (nodesRes.status === "fulfilled") {
           const nodes = nodesRes.value;
           setAllNodes(nodes);
-          if (nodes.length === 0) {
-            setActiveNode(null);
-          } else {
-            const activeId =
-              running && currentStatus?.is_failover_active && currentStatus.runtime_active_node_id
-                ? currentStatus.runtime_active_node_id
-                : loadedSettings?.active_node_id;
-            setActiveNode(resolveActiveNode(nodes, activeId));
-          }
+          const latest = useAppStore.getState();
+          setActiveNode(resolveActiveNode(nodes, latest.appSettings?.active_node_id, latest.coreStatus));
         }
       } catch {
         // ignore transient fetch errors

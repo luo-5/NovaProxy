@@ -43,6 +43,8 @@ mod preflight;
 mod runtime_io;
 mod selector_cache;
 mod supervisor;
+mod switching;
+pub(crate) use switching::SwitchSnapshot;
 #[cfg(test)]
 mod tests;
 
@@ -126,6 +128,14 @@ impl CoreLifecycleState {
         *self = next;
         Ok(())
     }
+}
+
+/// Small internal snapshot for diagnostics. Never clone or expose the full startup request.
+pub(crate) struct RunningDns {
+    pub remote: Vec<String>,
+    pub ipv6: bool,
+    pub mode: Option<crate::model::RoutingMode>,
+    pub tun: bool,
 }
 
 /// Snapshot of current core runtime status
@@ -575,6 +585,26 @@ impl CoreManager {
             Some(started) => started != guard.config_generation,
             None => true,
         }
+    }
+
+    pub(crate) fn diagnostic_snapshot(&self) -> (CoreStatusInfo, Option<RunningDns>) {
+        let guard = self.state.lock();
+        let running = matches!(guard.status.lifecycle, CoreLifecycleState::Running);
+        let dns = guard
+            .active_effective_remote_dns
+            .as_ref()
+            .filter(|_| running)
+            .map(|remote| RunningDns {
+                remote: remote.clone(),
+                ipv6: guard.active_effective_ipv6,
+                mode: guard.active_routing_mode,
+                tun: guard.using_tun_helper
+                    || guard
+                        .last_start_request
+                        .as_ref()
+                        .is_some_and(|r| r.tun_mode == Some(true)),
+            });
+        (guard.status.clone(), dns)
     }
 
     pub fn active_effective_remote_dns(&self) -> Option<Vec<String>> {

@@ -333,6 +333,22 @@ def exercise():
     cli("mode", "rule")
     cli("rule", "add", "domain", "example.org", "block")
     assert cli("rule", "test", "example.org", "--json")["final_action"] == "block"
+    # Route through the live daemon without making any external network requests.
+    before_pid = cli("status", "--json")["pid"]
+    assert before_pid
+    report = cli("diagnose", "example.org", "--proto", "udp", "--port", "53", "--json")
+    assert report["engines"]["running"] and report["online"] is None
+    assert report["route"]["action"] == "block" and report["route"]["source"] == "custom_rule"
+    assert (report["proto"], report["port"]) == ("udp", 53)
+    before = cli("rule", "ls", "--json")
+    preview = cli("rule", "preset", "preview", "dev", "--json")
+    assert preview == cli("rule", "preset", "apply", "dev", "--dry-run", "--json")
+    assert before == cli("rule", "ls", "--json")
+    for count in (8, 0):
+        assert cli("rule", "preset", "apply", "dev", "--json")["added"] == count
+    assert cli("diagnose", "api.github.com", "--json")["route"]["source"] == "custom_rule"
+    assert cli("status", "--json")["pid"] == before_pid
+    print("OK live diagnosis, preview and idempotent preset merge without implicit restart")
     cli("scene", "ls")
     cli("conn", "ls")
     cli("logs", "-n", "20")
