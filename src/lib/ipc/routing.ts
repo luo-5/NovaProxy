@@ -70,3 +70,58 @@ export async function simulateRoutingRule(
 ): Promise<RuleSimulationResult> {
   return await trackedInvoke<RuleSimulationResult>("simulate_routing_rule", { input });
 }
+
+export type DiagnosticProtocol = "tcp" | "udp";
+
+export interface TargetDiagnosis {
+  target: string;
+  kind: string;
+  non_public: boolean | null;
+  cn_ip: boolean | null;
+  port: number;
+  proto: DiagnosticProtocol;
+  dns: {
+    enabled: boolean;
+    fake_ip: boolean;
+    adapted: boolean;
+    domestic: string[];
+    remote: string[];
+    aaaa_suppressed: boolean;
+    reason: "ipv6_disabled" | "dns_ipv4_only" | "node_ipv4_only" | null;
+  };
+  route: {
+    source: string;
+    action: string;
+    rule_index: number | null;
+    rule_type: string | null;
+    scene_index: number | null;
+    scene_mode: SceneTargetMode | null;
+    group_index: number | null;
+    group_members: number | null;
+    requires_runtime_ruleset: boolean;
+    trace: Array<{ stage: string; matched: boolean }>;
+  };
+  engines: {
+    running: boolean;
+    primary: CoreType | null;
+    upstream: CoreType | null;
+    protocol: string | null;
+    dialers: string[];
+    chain_state: "cycle" | "unresolved" | "depth_limit" | "ok";
+    dirty: boolean;
+  };
+  online: {
+    resolved: boolean;
+    consistent: boolean | null;
+    tcp_connected: boolean | null;
+    status: "blocked" | "dns_failed" | "dns_inconsistent" | "udp_unverified" | "tcp_connected" | "tcp_failed";
+  } | null;
+}
+
+export function diagnoseTarget(
+  input: RuleSimulationInput,
+  proto: DiagnosticProtocol = "tcp",
+  online = false
+): Promise<TargetDiagnosis> {
+  return trackedInvoke<TargetDiagnosis>("diagnose_target", { input, proto, online });
+}

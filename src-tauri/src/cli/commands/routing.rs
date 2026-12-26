@@ -1,10 +1,54 @@
 use super::*;
+fn rule_preset(s: &AppState, command: RulePreset) -> Result<Value> {
+    use crate::service::routing_presets::{RoutingPreset, PRESETS};
+    let (name, dry_run) = match command {
+        RulePreset::Ls => {
+            return Ok(Value::Array(
+                PRESETS
+                    .iter()
+                    .map(|p| {
+                        json!({
+                            "name": p.name,
+                            "rule": p.rule_count(),
+                            "action": p.action.as_str(),
+                            "note": p.note,
+                        })
+                    })
+                    .collect(),
+            ))
+        }
+        RulePreset::Preview { name } => (name, true),
+        RulePreset::Apply { name, dry_run } => (name, dry_run),
+    };
+    let preset =
+        RoutingPreset::find(&name).ok_or_else(|| invalid("未知规则模板，请运行 rule preset ls"))?;
+    let rules = preset.merge(&s.db, dry_run)?;
+    let added = if dry_run { 0 } else { rules.len() };
+    if added > 0 {
+        s.core_manager.mark_config_dirty();
+    }
+    Ok(json!({
+        "name": preset.name,
+        "dry_run": dry_run,
+        "added": added,
+        "skipped": preset.rule_count() - rules.len(),
+        "rules": rules.iter().map(|r| json!({
+            "type": r.rule_type.as_str(),
+            "pattern": r.pattern,
+            "action": r.action.as_str(),
+            "sort_order": r.sort_order,
+        })).collect::<Vec<_>>(),
+        "requires_restart": added > 0 && running(s),
+    }))
+}
+
 pub async fn rule(s: &AppState, r: Rule) -> Result<Value> {
     let db = &s.db;
-    let rules = db.list_routing_rules()?;
     match r {
+        Rule::Preset(cmd) => rule_preset(s, cmd),
         Rule::Ls => {
-            let rows = rules
+            let rows = db
+                .list_routing_rules()?
                 .iter()
                 .enumerate()
                 .map(|(i, r)| {
@@ -54,13 +98,17 @@ pub async fn rule(s: &AppState, r: Rule) -> Result<Value> {
                 pattern: value,
                 action: parse(json!({"type":action}))?,
                 description: note,
-                sort_order: rules.last().map_or(0, |r| r.sort_order.saturating_add(1)),
+                sort_order: db
+                    .list_routing_rules()?
+                    .last()
+                    .map_or(0, |r| r.sort_order.saturating_add(1)),
             };
             db.upsert_routing_rule(&item)?;
             s.core_manager.mark_config_dirty();
             Ok(json!(item))
         }
         Rule::Rm { index_or_id: q } => {
+            let rules = db.list_routing_rules()?;
             let r = selector::select(&rules, &q, |r| (&r.id, ""))?;
             db.delete_routing_rule(&r.id)?;
             s.core_manager.mark_config_dirty();
@@ -263,5 +311,57 @@ pub async fn config(rt: &Runtime, c: Config) -> Result<Value> {
                 json!({"saved":true,"requires_restart":running(s)&&s.core_manager.is_config_dirty()}),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preset_command_preview_apply_and_json_agree() {
+        let root = crate::test_support::WorkDir::new();
+        let db = crate::storage::Database::open_in_memory().unwrap();
+        let state = AppState {
+            core_manager: crate::core::CoreManager::new(&root.0, root.0.join("runtime")),
+            sysproxy_manager: crate::system::SystemProxyManager::new(),
+            traffic_stats: monitor::TrafficStatsRecorder::new(db.clone()),
+            db,
+            app_data_dir: root.0.clone(),
+            app_update_cancel: Default::default(),
+            app_update_in_progress: Default::default(),
+            exit_check_cancel: Default::default(),
+            #[cfg(feature = "gui")]
+            deep_link_tickets: Default::default(),
+        };
+        let execute = |args: &[&str]| {
+            let parsed = Cli::try_parse_from(
+                ["novaproxy-cli", "--json", "rule", "preset"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+            .unwrap();
+            assert!(parsed.json);
+            let Some(Cmd::Rule(Rule::Preset(preset))) = parsed.cmd else {
+                panic!("expected rule preset command");
+            };
+            rule_preset(&state, preset)
+        };
+        let listed = execute(&["ls"]).unwrap();
+        assert!(listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["name"] == "dev"));
+        let preview = execute(&["preview", "dev"]).unwrap();
+        assert_eq!(execute(&["apply", "dev", "--dry-run"]).unwrap(), preview);
+        assert_eq!(preview["dry_run"], true);
+        assert_eq!(preview["added"], 0);
+        assert!(state.db.list_routing_rules().unwrap().is_empty());
+        let applied = execute(&["apply", "dev"]).unwrap();
+        assert_eq!(applied["rules"], preview["rules"]);
+        assert_eq!(applied["added"], applied["rules"].as_array().unwrap().len());
+        assert_eq!(execute(&["apply", "dev"]).unwrap()["added"], 0);
+        assert!(execute(&["apply", "unknown"]).is_err());
     }
 }

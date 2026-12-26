@@ -583,6 +583,7 @@ pub fn run() {
             commands::get_default_scene_groups,
             commands::switch_scene_group_target,
             commands::simulate_routing_rule,
+            commands::diagnose_target,
             commands::list_routing_rules,
             commands::upsert_routing_rule,
             commands::delete_routing_rule,

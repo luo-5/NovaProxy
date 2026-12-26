@@ -130,16 +130,7 @@ impl CoreManager {
         let (effective_dns, detected_region, dns_adapted) =
             resolve_effective_dns_for_node(dns, active_node, resolved_node_ips);
         if dns_adapted {
-            if let Some(node) = active_node {
-                tracing::info!(
-                    "Auto-adapted DNS for {:?} node '{}' ({}): remote_dns -> {:?}, fallback_dns -> {:?}",
-                    detected_region,
-                    node.name,
-                    node.server,
-                    effective_dns.remote_dns,
-                    effective_dns.fallback_dns
-                );
-            }
+            tracing::info!(region = ?detected_region, "Auto-adapted DNS policy");
         }
 
         // Enforce IPv4-only DNS & egress whenever settings.ipv6 is false, dns.disable_ipv6/Ipv4Only is set,

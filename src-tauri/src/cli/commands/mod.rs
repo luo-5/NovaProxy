@@ -74,6 +74,22 @@ pub async fn execute(rt: &Runtime, cmd: Cmd) -> Result<Value> {
         Cmd::Ruleset(r) => ruleset::execute(s, r).await,
         Cmd::Node(n) => node::nodes(s, n).await,
         Cmd::Sub(sub) => node::subs(s, sub).await,
+        Cmd::Diagnose {
+            target,
+            port,
+            proto,
+            process,
+            online,
+        } => {
+            let input = crate::generator::rule_simulator::RuleSimulationInput {
+                query: target,
+                port: Some(port),
+                process_name: process,
+            };
+            crate::service::diagnose::diagnose(s, input, &proto, online, true)
+                .await
+                .map_err(|e| invalid(&e))
+        }
         Cmd::Rule(r) => routing::rule(s, r).await,
         Cmd::Scene(sc) => routing::scene(s, sc).await,
         Cmd::Config(c) => routing::config(rt, c).await,

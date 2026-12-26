@@ -193,3 +193,13 @@ pub async fn simulate_routing_rule(
 ) -> Result<crate::generator::rule_simulator::RuleSimulationResult, String> {
     simulate_routing_rule_impl(false, &state, input).await
 }
+
+#[tauri::command]
+pub async fn diagnose_target(
+    state: State<'_, AppState>,
+    input: crate::generator::rule_simulator::RuleSimulationInput,
+    proto: String,
+    online: bool,
+) -> Result<serde_json::Value, String> {
+    crate::service::diagnose::diagnose(&state, input, &proto, online, false).await
+}

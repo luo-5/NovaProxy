@@ -266,6 +266,63 @@ pub fn print(v: Value, json: bool, color: bool) {
         println!("{}", table(rows, color));
         return;
     }
+    if v.get("engines").is_some() && v.get("route").is_some() {
+        let dns = &v["dns"];
+        let route = &v["route"];
+        let engines = &v["engines"];
+        println!(
+            "目标  {}  {} / {} / {}",
+            text(&v["target"]),
+            text(&v["kind"]),
+            text(&v["proto"]),
+            text(&v["port"])
+        );
+        println!(
+            "地址  非公网 {}  中国大陆 {}",
+            text(&v["non_public"]),
+            text(&v["cn_ip"])
+        );
+        println!(
+            "DNS   国内 {}  远程 {}  Fake-IP {}  AAAA 抑制 {}  {}",
+            text(&dns["domestic"]),
+            text(&dns["remote"]),
+            text(&dns["fake_ip"]),
+            text(&dns["aaaa_suppressed"]),
+            text(&dns["reason"])
+        );
+        println!(
+            "路由  {} → {}  规则 {} {}  场景 {}  策略组 {}  成员数 {}",
+            text(&route["source"]),
+            text(&route["action"]),
+            text(&route["rule_index"]),
+            text(&route["rule_type"]),
+            text(&route["scene_index"]),
+            text(&route["group_index"]),
+            text(&route["group_members"])
+        );
+        if route["requires_runtime_ruleset"] == true {
+            println!("部分规则集须由运行中的核心判定");
+        }
+        println!(
+            "核心  主核 {}  中继 {}  协议 {}  前置链 {}  {}",
+            text(&engines["primary"]),
+            text(&engines["upstream"]),
+            text(&engines["protocol"]),
+            text(&engines["dialers"]),
+            text(&engines["chain_state"])
+        );
+        if engines["dirty"] == true {
+            println!("当前配置尚未全部生效");
+        }
+        if !v["online"].is_null() {
+            println!(
+                "本机直连  {}  两次系统解析有交集 {}",
+                text(&v["online"]["status"]),
+                text(&v["online"]["consistent"])
+            );
+        }
+        return;
+    }
     if v.get("running").is_some() {
         println!("{}", status(&v));
         return;

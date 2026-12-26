@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Search, ChevronDown, ChevronUp, AlertTriangle } from "./icons/SketchIcons";
 import { simulateRoutingRule, type RuleSimulationResult } from "../lib/ipc";
 import { isImeComposing } from "../lib/shortcuts";
+import { TargetDiagnostics } from "./TargetDiagnostics";
 import { toast } from "../lib/toastStore";
 
 /** Strictly parses an optional TCP/UDP port input (`1..=65535`), rejecting trailing junk like `"443abc"`. */
@@ -23,7 +24,12 @@ export const RuleSimulatorPanel: React.FC = () => {
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
   const [processName, setProcessName] = useState<string>("");
   const [portInput, setPortInput] = useState<string>("");
-  const [result, setResult] = useState<RuleSimulationResult | null>(null);
+  const [simulation, setSimulation] = useState<{
+    result: RuleSimulationResult;
+    process: string | null;
+    seq: number;
+  } | null>(null);
+  const result = simulation?.result;
   const [running, setRunning] = useState<boolean>(false);
   const [showTrace, setShowTrace] = useState<boolean>(false);
   const reqSeqRef = useRef<number>(0);
@@ -55,11 +61,11 @@ export const RuleSimulatorPanel: React.FC = () => {
         port: parsedPort,
       });
       if (mountedRef.current && reqSeqRef.current === seq) {
-        setResult(res);
+        setSimulation({ result: res, process: trimmedProcess || null, seq });
       }
-    } catch (err) {
+    } catch {
       if (mountedRef.current && reqSeqRef.current === seq) {
-        toast.error(String(err));
+        toast.error(t("ruleSimulator.failed"));
       }
     } finally {
       if (mountedRef.current && reqSeqRef.current === seq) {
@@ -218,6 +224,16 @@ export const RuleSimulatorPanel: React.FC = () => {
               </ul>
             )}
           </div>
+          {simulation && !running && result.detected_kind !== "process" && (
+            <TargetDiagnostics
+              key={simulation.seq}
+              input={{
+                query: result.normalized_host,
+                process_name: simulation.process,
+                port: result.resolved_port,
+              }}
+            />
+          )}
         </div>
       )}
     </div>

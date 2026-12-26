@@ -133,6 +133,18 @@ pub enum Cmd {
     /// 管理订阅
     #[command(subcommand,visible_aliases=["subscription","subs"])]
     Sub(Sub),
+    /// 推演域名或 IP 的 DNS、路由与出站链路。--online 会直接解析并检查公网目标
+    Diagnose {
+        target: String,
+        #[arg(long, default_value_t = 443, value_parser = clap::value_parser!(u16).range(1..))]
+        port: u16,
+        #[arg(long,default_value="tcp",value_parser=["tcp","udp"])]
+        proto: String,
+        #[arg(long)]
+        process: Option<String>,
+        #[arg(long)]
+        online: bool,
+    },
     /// 自定义规则与模拟
     #[command(subcommand, visible_alias = "rules")]
     Rule(Rule),
@@ -380,6 +392,9 @@ pub enum Sub {
 #[derive(Clone, Subcommand, Serialize, Deserialize)]
 pub enum Rule {
     Ls,
+    /// 预览或增量追加内置规则，不修改已有规则或分流模式
+    #[command(subcommand)]
+    Preset(RulePreset),
     Add {
         #[arg(value_parser=["domain","domain-suffix","domain-keyword","ip-cidr","process","port"])]
         kind: String,
@@ -402,6 +417,21 @@ pub enum Rule {
         proto: String,
         #[arg(long)]
         process: Option<String>,
+    },
+}
+#[derive(Clone, Subcommand, Serialize, Deserialize)]
+pub enum RulePreset {
+    /// 列出可用的规则模板
+    #[command(alias = "list")]
+    Ls,
+    /// 查看将要追加的规则
+    Preview { name: String },
+    /// 在已有规则末尾追加缺失的规则
+    Apply {
+        name: String,
+        /// 仅预览更改，不写入数据库
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 #[derive(Clone, Subcommand, Serialize, Deserialize)]

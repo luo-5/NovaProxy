@@ -89,6 +89,55 @@ impl Database {
         Ok(list)
     }
 
+    /// Append in candidate order without replacing an existing ID or match,
+    /// even when the user has disabled a rule or chosen another action.
+    pub(crate) fn append_missing_routing_rules(
+        &self,
+        candidates: Vec<RuleItem>,
+        dry_run: bool,
+    ) -> StorageResult<Vec<RuleItem>> {
+        use rusqlite::TransactionBehavior;
+        use std::collections::HashSet;
+
+        fn match_key(rule: &RuleItem) -> (RuleType, String) {
+            let pattern = match rule.rule_type {
+                RuleType::DomainSuffix => {
+                    rule.pattern.trim().trim_matches('.').to_ascii_lowercase()
+                }
+                _ => rule.pattern.clone(),
+            };
+            (rule.rule_type, pattern)
+        }
+
+        let mut conn = self.conn.lock();
+        let behavior = if dry_run {
+            TransactionBehavior::Deferred
+        } else {
+            TransactionBehavior::Immediate
+        };
+        let tx = conn.transaction_with_behavior(behavior)?;
+        let existing = Self::list_routing_rules_conn(&tx)?;
+        let mut ids: HashSet<_> = existing.iter().map(|r| r.id.clone()).collect();
+        let mut matches: HashSet<_> = existing.iter().map(match_key).collect();
+        let mut next = existing.last().map_or(0, |r| i64::from(r.sort_order) + 1);
+        let mut additions = Vec::with_capacity(candidates.len());
+        for mut rule in candidates {
+            if ids.contains(&rule.id) || !matches.insert(match_key(&rule)) {
+                continue;
+            }
+            ids.insert(rule.id.clone());
+            rule.sort_order = i32::try_from(next)
+                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(7, next))?;
+            next += 1;
+            if !dry_run {
+                Self::upsert_routing_rule_conn(&tx, &rule)?;
+            }
+            additions.push(rule);
+        }
+        tx.commit()?;
+        Ok(additions)
+    }
+
     pub fn delete_routing_rule(&self, id: &str) -> StorageResult<bool> {
         let conn = self.conn.lock();
         let affected = conn.execute("DELETE FROM routing_rules WHERE id = ?1", params![id])?;

@@ -1,7 +1,9 @@
 pub mod backup;
+pub mod diagnose;
 pub mod groups;
 pub mod nodes;
 pub mod routing;
+pub mod routing_presets;
 pub mod runtime;
 pub mod settings;
 pub mod subscription;
