@@ -599,9 +599,15 @@ pub async fn check_node_exit_health_impl(
             }
         }
     } else {
-        let spawned =
-            spawn_single_node_ephemeral_socks(core_manager, node, all_nodes, settings, base_dns)
-                .await?;
+        let spawned = spawn_single_node_ephemeral_socks(
+            core_manager,
+            node,
+            all_nodes,
+            settings,
+            base_dns,
+            Some(cancel.as_ref()),
+        )
+        .await?;
         if cancel.is_cancelled() {
             spawned.shutdown().await;
             return Err("Cancelled".to_string());

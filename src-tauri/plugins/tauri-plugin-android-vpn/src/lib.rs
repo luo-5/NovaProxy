@@ -57,6 +57,9 @@ pub struct TrafficNotificationUpdate {
     pub down_bps: u64,
     #[serde(default = "default_true")]
     pub supports_speed: bool,
+    /// When true, keep the last sampled up/down rates and only refresh the node title.
+    #[serde(default)]
+    pub preserve_rates: bool,
 }
 
 fn default_true() -> bool {

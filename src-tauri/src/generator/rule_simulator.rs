@@ -34,7 +34,7 @@ pub struct RuleSimulationResult {
     pub normalized_host: String,
     pub detected_kind: String, // "domain" | "ipv4" | "ipv6"
     pub resolved_port: Option<u16>,
-    pub final_action: String, // "proxy" | "direct" | "block" | "scene" | "tag"
+    pub final_action: String, // "proxy" | "direct" | "block" | "scene" | "tag" | "unknown"
     pub resolved_target_label: String,
     pub matched_rule_source: String,
     pub matched_rule_summary: String,
@@ -445,7 +445,21 @@ pub fn simulate_routing_rule(
                 trace.push(RuleEvaluationStep {
                     stage: "custom_rule_ruleset".to_string(),
                     matched: false,
-                    detail: msg,
+                    detail: msg.clone(),
+                });
+                // An earlier GeoSite/GeoIP rule may still win in the real core. Stop here
+                // instead of reporting a later local match as definitive.
+                return Ok(RuleSimulationResult {
+                    normalized_host: host,
+                    detected_kind,
+                    resolved_port,
+                    final_action: "unknown".to_string(),
+                    resolved_target_label: "RULESET".to_string(),
+                    matched_rule_source: "custom_rule_ruleset".to_string(),
+                    matched_rule_summary: msg,
+                    matched_rule_id: Some(rule.id.clone()),
+                    ruleset_caveats: caveats,
+                    trace,
                 });
             }
         }
@@ -735,7 +749,7 @@ mod tests {
         assert_eq!(res_regex.final_action, "block");
         assert_eq!(res_regex.matched_rule_id.as_deref(), Some("r-high"));
 
-        // Scene routing OFF: claude.ai falls through to default outbound with ruleset caveats
+        // Scene routing OFF: unresolved GeoSite stops evaluation instead of guessing later stages
         let res_off = simulate_routing_rule(
             &RuleSimulationInput {
                 query: "claude.ai".to_string(),
@@ -748,20 +762,35 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(res_off.matched_rule_source, "default_outbound");
-        assert!(res_off
-            .ruleset_caveats
-            .iter()
-            .any(|c| c.contains("geosite-cn")));
+        assert_eq!(res_off.matched_rule_source, "custom_rule_ruleset");
+        assert_eq!(res_off.final_action, "unknown");
+        assert_eq!(res_off.matched_rule_id.as_deref(), Some("r-geo"));
         assert!(res_off
             .ruleset_caveats
             .iter()
             .any(|c| c.contains("geosite:google")));
 
-        // Scene routing ON: claude.ai matches AI scene group -> US-West
+        // Scene routing ON: unresolved GeoSite still stops before scene matching
         let mut routing_on = routing;
         routing_on.scene_routing_enabled = true;
         routing_on.scene_groups = scenes;
+        let res_on = simulate_routing_rule(
+            &RuleSimulationInput {
+                query: "claude.ai".to_string(),
+                process_name: None,
+                port: None,
+            },
+            &routing_on,
+            &nodes,
+            Some("node-us"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(res_on.matched_rule_source, "custom_rule_ruleset");
+        assert_eq!(res_on.final_action, "unknown");
+
+        // Scene routing ON without the blocking GeoSite rule: claude.ai matches AI scene group
+        routing_on.custom_rules.retain(|r| r.id != "r-geo");
         let res_on = simulate_routing_rule(
             &RuleSimulationInput {
                 query: "claude.ai".to_string(),

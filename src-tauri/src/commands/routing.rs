@@ -406,6 +406,9 @@ pub async fn simulate_routing_rule(
     let core_manager = state.core_manager.clone();
     run_blocking(move || {
         let app_settings = db.get_app_settings().map_err(|e| e.to_string())?;
+        if !app_settings.rule_simulator_enabled {
+            return Err("Routing rule simulator is disabled".to_string());
+        }
         let nodes = db.list_nodes().map_err(|e| e.to_string())?;
         let mut routing = db.get_routing_settings().map_err(|e| e.to_string())?;
         routing.mode = app_settings.routing_mode;

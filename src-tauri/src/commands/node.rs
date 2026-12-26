@@ -185,6 +185,9 @@ pub async fn check_node_exit_health(
             .cloned()
             .ok_or_else(|| format!("Node not found: {id_lookup}"))?;
         let settings = db.get_app_settings().map_err(|e| e.to_string())?;
+        if !settings.exit_check_enabled {
+            return Err("Node exit health check is disabled".to_string());
+        }
         let dns_settings = db.get_dns_settings().ok();
         Ok((node, all_nodes, settings, dns_settings))
     })

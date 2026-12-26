@@ -26,14 +26,15 @@ fn empty_connections_json() -> serde_json::Value {
 }
 
 /// Fetches active connection snapshots from Clash API `/connections`.
-pub async fn fetch_clash_connections(
+/// Returns `None` when the API is unreachable or the payload cannot be parsed, so callers
+/// that accumulate counters can skip the sample instead of treating a synthetic zero snapshot
+/// as a core counter reset.
+pub async fn try_fetch_clash_connections(
     clash_api_port: u16,
     clash_api_secret: Option<&str>,
-) -> serde_json::Value {
+) -> Option<serde_json::Value> {
     let url = format!("http://127.0.0.1:{clash_api_port}/connections");
-    let Ok(client) = shared_connections_client() else {
-        return empty_connections_json();
-    };
+    let client = shared_connections_client().ok()?;
 
     let mut req = client.get(&url);
     if let Some(secret) = clash_api_secret.filter(|s| !s.is_empty()) {
@@ -41,12 +42,20 @@ pub async fn fetch_clash_connections(
     }
 
     match req.send().await {
-        Ok(resp) if resp.status().is_success() => resp
-            .json::<serde_json::Value>()
-            .await
-            .unwrap_or_else(|_| empty_connections_json()),
-        _ => empty_connections_json(),
+        Ok(resp) if resp.status().is_success() => resp.json::<serde_json::Value>().await.ok(),
+        _ => None,
     }
+}
+
+/// Fetches active connection snapshots from Clash API `/connections`.
+/// UI callers receive an empty snapshot when the API is temporarily unavailable.
+pub async fn fetch_clash_connections(
+    clash_api_port: u16,
+    clash_api_secret: Option<&str>,
+) -> serde_json::Value {
+    try_fetch_clash_connections(clash_api_port, clash_api_secret)
+        .await
+        .unwrap_or_else(empty_connections_json)
 }
 
 /// Closes a single connection (`id = Some(...)`) or all connections (`id = None`).
@@ -116,6 +125,7 @@ mod tests {
         let conns = fetch_clash_connections(port, Some("test-secret")).await;
         assert_eq!(conns["downloadTotal"], 100);
         assert_eq!(conns["connections"].as_array().unwrap().len(), 1);
+        assert!(try_fetch_clash_connections(1, None).await.is_none());
 
         close_clash_connection(port, Some("test-secret"), Some("c1"))
             .await

@@ -616,7 +616,7 @@ mod win_service {
         Ok(())
     }
 
-    fn stop_existing_service(svc: Handle) {
+    fn stop_existing_service(svc: Handle) -> Result<(), String> {
         let mut status = ServiceStatus {
             dw_service_type: 0,
             dw_current_state: 0,
@@ -630,7 +630,7 @@ mod win_service {
             if QueryServiceStatus(svc, &mut status) == 0
                 || status.dw_current_state == SERVICE_STOPPED
             {
-                return;
+                return Ok(());
             }
             let _ = ControlService(svc, SERVICE_CONTROL_STOP, &mut status);
         }
@@ -641,10 +641,11 @@ mod win_service {
                 if QueryServiceStatus(svc, &mut status) != 0
                     && status.dw_current_state == SERVICE_STOPPED
                 {
-                    return;
+                    return Ok(());
                 }
             }
         }
+        Err("Timed out waiting for NovaProxyHelper service to stop before upgrade".to_string())
     }
 
     fn ensure_regular_source_file(path: &Path, label: &str) -> Result<PathBuf, String> {
@@ -742,7 +743,7 @@ mod win_service {
             Some(ScHandle(existing_raw))
         };
         if let Some(ref svc) = existing {
-            stop_existing_service(svc.0);
+            stop_existing_service(svc.0)?;
         }
 
         // Create admin-only protected directories.
@@ -878,7 +879,10 @@ mod win_service {
         let started = unsafe { StartServiceW(svc.0, 0, std::ptr::null()) };
         if started == 0 {
             let err = unsafe { GetLastError() };
-            return Err(format!("StartServiceW failed (error {err})"));
+            const ERROR_SERVICE_ALREADY_RUNNING: u32 = 1056;
+            if err != ERROR_SERVICE_ALREADY_RUNNING {
+                return Err(format!("StartServiceW failed (error {err})"));
+            }
         }
 
         let mut status = ServiceStatus {
@@ -928,7 +932,7 @@ mod win_service {
             }
         } else {
             let svc = ScHandle(svc_raw);
-            stop_existing_service(svc.0);
+            stop_existing_service(svc.0)?;
             let ok = unsafe { DeleteService(svc.0) };
             if ok == 0 {
                 let err = unsafe { GetLastError() };

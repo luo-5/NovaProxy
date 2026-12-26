@@ -49,6 +49,7 @@ pub(crate) fn start_android_traffic_notifier(
                     up_bps: 0,
                     down_bps: 0,
                     supports_speed: false,
+                    preserve_rates: false,
                 },
             );
             return;
@@ -85,6 +86,7 @@ pub(crate) fn start_android_traffic_notifier(
                     up_bps: snap.up,
                     down_bps: snap.down,
                     supports_speed: true,
+                    preserve_rates: false,
                 },
             );
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -108,6 +110,7 @@ fn sync_android_tile_node_name(app: &AppHandle, state: &AppState, node_id: &str)
                 up_bps: 0,
                 down_bps: 0,
                 supports_speed: status.supports_clash_api,
+                preserve_rates: true,
             },
         );
     }
