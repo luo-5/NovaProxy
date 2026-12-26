@@ -171,8 +171,13 @@ pub async fn nodes(s: &AppState, cmd: Node) -> Result<Value> {
             Ok(json!({"nodes":count,"groups":groups}))
         }
         Node::Show { node, reveal } => {
-            let mut v = json!(selected(s, &nodes, Some(&node))?);
+            let node = selected(s, &nodes, Some(&node))?;
+            let mut v = json!(node);
             if !reveal {
+                v["dialer_chain"] = match crate::service::nodes::upstream_names(&nodes, node) {
+                    Ok(names) => json!(names.into_iter().map(output::clean).collect::<Vec<_>>()),
+                    Err(_) => Value::Null,
+                };
                 output::redact(&mut v)
             }
             Ok(v)

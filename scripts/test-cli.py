@@ -206,6 +206,7 @@ def roadmap():
     cli("node", "rename", "1", "香港一")
     cli("node", "chain", "香港一", "--via", "1", code=2)
     cli("node", "chain", "1", "--via", "2")
+    assert cli("node", "show", "1", "--json")["dialer_chain"] == ["香港乙"]
     cli("node", "chain", "2", "--via", "1", code=2)
     cli("node", "chain", "1", "--clear")
     cli("node", "rename", "1", "香港甲")
@@ -260,8 +261,9 @@ def exercise():
     assert cli("--json", "status", code=4)["code"] == 4
     cli("init", "--key-mode", "file")
     cli("config", "set", "clash-api-port", str(api))
-    cli("config", "set", "clash-api-secret", secret)
-    cli("config", "set", "allow-lan-password", secret)
+    cli("config", "set", "clash-api-secret", "-", data=secret + "\n")
+    cli("config", "set", "allow-lan-password", "-", data=secret + "\nextra", code=2)
+    cli("config", "set", "allow-lan-password", "-", data=secret)
     cli("node", "add", "invalid" + secret, code=2)
     cli("config", "set", "mixed-port", "0", code=2)
     cli("node", "import", "-", data="x" * (10 * 1024 * 1024 + 1), code=2)

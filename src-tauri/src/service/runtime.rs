@@ -85,7 +85,14 @@ pub fn build_updater_proxy_url(
         return Some(format!("http://127.0.0.1:{local_port}"));
     }
     let port = status.actual_mixed_port.or(status.requested_port)?;
-    let mut url = url::Url::parse(&format!("http://127.0.0.1:{port}")).ok()?;
+    let scheme = if status.active_core == Some(model::CoreType::Xray)
+        && app_settings.is_none_or(|a| !a.system_proxy || a.http_port.is_some())
+    {
+        "socks5h"
+    } else {
+        "http"
+    };
+    let mut url = url::Url::parse(&format!("{scheme}://127.0.0.1:{port}")).ok()?;
     if let Some(settings) = app_settings {
         if settings.allow_lan
             && !settings.allow_lan_username.trim().is_empty()

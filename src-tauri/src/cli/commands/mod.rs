@@ -41,7 +41,7 @@ fn patch(s: &AppState, v: Value) -> Result<AppSettings> {
         .map_err(|_| invalid("设置无效，请检查键、类型、端口和 LAN 认证"))
 }
 
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> Result<T> {
+pub(super) fn parse<T: serde::de::DeserializeOwned>(v: Value) -> Result<T> {
     serde_json::from_value(v).map_err(|_| invalid("参数值不支持"))
 }
 

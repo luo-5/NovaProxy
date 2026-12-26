@@ -172,6 +172,19 @@ pub async fn main(pass: Option<Zeroizing<String>>, backup: Option<Zeroizing<Stri
     }
 }
 
+fn read_setting() -> Result<String> {
+    let mut data = Zeroizing::new(String::new());
+    std::io::stdin()
+        .take(65537)
+        .read_to_string(&mut data)
+        .safe("输入读取失败")?;
+    let value = data.trim_end_matches(['\r', '\n']);
+    if data.len() > 65536 || value.trim().is_empty() || value.chars().any(char::is_control) {
+        return Err(invalid("需要不超过 64 KiB 的单行输入"));
+    }
+    Ok(value.to_owned())
+}
+
 async fn run(ctx: &mut Context, cmd: Option<Cmd>) -> Result<u8> {
     // A long-running daemon has no further need for the passphrase after opening SQLite.
     match &cmd {
@@ -284,20 +297,17 @@ async fn run(ctx: &mut Context, cmd: Option<Cmd>) -> Result<u8> {
         Cmd::Run { auto_up, command } => {
             return commands::lifecycle::child(ctx, *auto_up, command).await
         }
-        Cmd::Sub(Sub::Add { url, .. })
-        | Cmd::Node(Node::Add { uri: url, .. })
-        | Cmd::Config(Config::Set { key: _, value: url })
-            if url == "-" =>
+        Cmd::Sub(Sub::Add { url, .. }) | Cmd::Node(Node::Add { uri: url, .. }) if url == "-" => {
+            *url = read_setting()?;
+        }
+        Cmd::Config(Config::Set { key, value })
+            if value == "-"
+                && matches!(
+                    key.replace('-', "_").as_str(),
+                    "allow_lan_password" | "clash_api_secret"
+                ) =>
         {
-            let mut data = String::new();
-            std::io::stdin()
-                .take(65537)
-                .read_to_string(&mut data)
-                .safe("输入读取失败")?;
-            if data.len() > 65536 || data.trim().is_empty() {
-                return Err(invalid("输入为空或超过 64 KiB"));
-            }
-            *url = data.trim_end_matches(['\r', '\n']).to_owned();
+            *value = read_setting()?;
         }
         Cmd::Node(Node::Import { file, content }) => {
             let mut data = String::new();

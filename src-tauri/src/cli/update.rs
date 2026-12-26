@@ -115,7 +115,12 @@ async fn probe(path: &Path, version: &str) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-async fn install(path: &Path, bytes: &[u8], version: &str) -> Result<()> {
+async fn install(
+    path: &Path,
+    bytes: &[u8],
+    version: &str,
+    original: &std::fs::Metadata,
+) -> Result<()> {
     use std::{
         fs,
         io::Write,
@@ -124,11 +129,14 @@ async fn install(path: &Path, bytes: &[u8], version: &str) -> Result<()> {
     let dir = path.parent().ok_or_else(|| failed("安装目录无效"))?;
     let _guard = fs::File::open(dir)?;
     _guard.try_lock().safe("已有更新任务")?;
-    if !path.symlink_metadata()?.is_file()
-        || fs::metadata("/proc/self/exe")?.ino() != path.metadata()?.ino()
-    {
-        return Err(failed("程序位置已变化"));
-    }
+    let check_original = || -> Result<()> {
+        let file = path.symlink_metadata()?;
+        if !file.is_file() || (file.dev(), file.ino()) != (original.dev(), original.ino()) {
+            return Err(failed("程序位置已变化"));
+        }
+        Ok(())
+    };
+    check_original()?;
     let tmp = dir.join(format!(".nvp-{}", uuid::Uuid::new_v4()));
     let bak = path.with_extension("bak");
     let mut file = fs::OpenOptions::new()
@@ -147,6 +155,7 @@ async fn install(path: &Path, bytes: &[u8], version: &str) -> Result<()> {
     file.sync_all()?;
     drop(file);
     probe(&tmp, version).await?;
+    check_original()?;
     let old = dir.join(format!(".old-{}", uuid::Uuid::new_v4()));
     fs::hard_link(path, &old)?;
     let _old = Temp(old.clone());
@@ -177,9 +186,19 @@ pub(super) async fn run(ctx: &Context, check: bool, yes: bool, proxy: bool) -> R
         if st["running"] != true {
             return Err(offline());
         }
-        let port = st["port"].as_u64().ok_or_else(offline)?;
-        builder = builder
-            .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).safe("代理配置无效")?);
+        // Match `run` for SOCKS-only Xray and authenticated LAN inbounds.
+        let variables: Vec<(String, String)> = commands::parse(
+            ctx.request(Cmd::Env {
+                unset: false,
+                shell: "internal".into(),
+            })
+            .await?,
+        )?;
+        let (_, url) = variables
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("https_proxy"))
+            .ok_or_else(offline)?;
+        builder = builder.proxy(reqwest::Proxy::all(url).safe("代理配置无效")?);
     }
     let client = builder.build().safe("下载器初始化失败")?;
     let metadata = get(
@@ -214,7 +233,13 @@ pub(super) async fn run(ctx: &Context, check: bool, yes: bool, proxy: bool) -> R
         }
         let data = get(&client, &format!("{base}/{name}"), 128 * 1024 * 1024).await?;
         let bytes = binary(&data, &hash)?;
-        install(&std::env::current_exe()?, &bytes, version).await?;
+        install(
+            &std::env::current_exe()?,
+            &bytes,
+            version,
+            &std::fs::metadata("/proc/self/exe")?,
+        )
+        .await?;
         report["installed"] = json!(true);
     }
     Ok(report)
@@ -267,6 +292,32 @@ UDY9BXaLqX1cOinDZUWJGrb209tAoBtj3IS/UoewiVhOMVCueB+4Bv/G7P+oBzSuLSaBD1pu/mFTMdoh
             assert_eq!(r.is_ok(), case == 0);
         }
     }
+    #[tokio::test]
+    async fn install_probes_before_replacing_and_rolls_back_failed_activation() {
+        use std::fs;
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let path = dir.join("novaproxy-cli");
+        fs::write(&path, b"original").unwrap();
+        let original = path.metadata().unwrap();
+        let good = b"#!/bin/sh\necho 'novaproxy-cli 1.2.3 linux-amd64 headless'\n";
+        let fail_live = br#"#!/bin/sh
+case "$0" in */novaproxy-cli) exit 1;; esac
+echo "novaproxy-cli 1.2.3 linux-amd64 headless"
+"#;
+        for candidate in [&b"invalid"[..], fail_live] {
+            assert!(install(&path, candidate, "1.2.3", &original).await.is_err());
+            assert_eq!(fs::read(&path).unwrap(), b"original");
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        }
+        install(&path, good, "1.2.3", &original).await.unwrap();
+        assert_eq!(fs::read(&path).unwrap(), good);
+        assert_eq!(fs::read(path.with_extension("bak")).unwrap(), b"original");
+        assert!(install(&path, good, "1.2.3", &original).await.is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn archive_rejects_paths_links_and_wrong_digest() {
         for (path, kind, ok) in [

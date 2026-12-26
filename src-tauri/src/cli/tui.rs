@@ -120,7 +120,7 @@ fn test(id: Option<String>) -> Cmd {
     })
 }
 
-async fn detail(ctx: &Context, row: &Value, items: &[Value]) -> Result<String> {
+async fn detail(ctx: &Context, row: &Value) -> Result<String> {
     use output::text;
     let id = row["id"].as_str().ok_or_else(|| invalid("未选中节点"))?;
     let n = ctx
@@ -129,20 +129,10 @@ async fn detail(ctx: &Context, row: &Value, items: &[Value]) -> Result<String> {
             reveal: false,
         }))
         .await?;
-    let via = if let Some(via) = n["dialer_proxy"].as_str() {
-        if let Some(up) = items.iter().find(|v| v["id"] == via) {
-            text(&up["name"])
-        } else {
-            let upstream = ctx
-                .request(Cmd::Node(Node::Show {
-                    node: via.to_owned(),
-                    reveal: false,
-                }))
-                .await?;
-            output::clean(&text(&upstream["name"]))
-        }
-    } else {
-        "–".into()
+    let via = match n["dialer_chain"].as_array() {
+        Some(chain) if chain.is_empty() => "–".to_string(),
+        Some(chain) => chain.iter().map(text).collect::<Vec<_>>().join(" → "),
+        None => "前置链失效".to_string(),
     };
     Ok(format!(
         "{}  {}\n地址  {}\nTLS  {}    传输  {}\n前置代理  {}\n延迟  {} ms    订阅  {}\n\nEsc 返回",
@@ -251,7 +241,9 @@ pub async fn run(ctx: &Context, cmd: &Cmd) -> Result<u8> {
             }
             if let Some(ref detail) = details {
                 f.render_widget(
-                    Paragraph::new(detail.as_str()).block(Block::bordered().title(" 节点详情 ")),
+                    Paragraph::new(detail.as_str())
+                        .wrap(ratatui::widgets::Wrap { trim: false })
+                        .block(Block::bordered().title(" 节点详情 ")),
                     body,
                 );
             } else if help {
@@ -363,7 +355,7 @@ pub async fn run(ctx: &Context, cmd: &Cmd) -> Result<u8> {
                 ),
             },
             K::Char('i') if tab == 0 && id.is_some() => {
-                match detail(ctx, &items[pos], items).await {
+                match detail(ctx, &items[pos]).await {
                     Ok(text) => details = Some(text),
                     Err(e) => message = e.1,
                 }
