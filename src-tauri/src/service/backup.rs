@@ -1,6 +1,6 @@
 //! Portable configuration only. The authenticated envelope never carries a device key,
 //! core runtime state, local file names or latency history.
-use super::{groups::validate_group, nodes::validate_chains};
+use super::{groups::validate_group, nodes::normalize_chains};
 use crate::{
     core::{CoreLifecycleState, CoreManager},
     model::*,
@@ -10,10 +10,7 @@ use crate::{
         Database,
     },
 };
-use aes_gcm::{
-    aead::{Aead, Payload},
-    Aes256Gcm, KeyInit, Nonce,
-};
+use aes_gcm::{aead::AeadInPlace, Aes256Gcm, KeyInit, Nonce};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fs, io::Read, path::Path};
@@ -82,6 +79,38 @@ fn valid_text(s: &str) -> bool {
     !s.trim().is_empty() && !s.chars().any(char::is_control)
 }
 
+fn valid_server(server: &str) -> bool {
+    if server.len() > 255 || !valid_text(server) || server.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if server.contains(':') {
+        let address = server
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(server);
+        return address.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    if server.contains('%') {
+        return false;
+    }
+    match url::Host::parse(server) {
+        Ok(url::Host::Ipv4(_)) => true,
+        Ok(url::Host::Domain(name)) => {
+            name.strip_suffix('.')
+                .unwrap_or(&name)
+                .split('.')
+                .all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                })
+        }
+        _ => false,
+    }
+}
+
 fn check_pass(pass: &str) -> Result<(), String> {
     if !(8..=4096).contains(&pass.len()) || pass.chars().count() < 8 {
         return Err("Use a passphrase with at least eight characters".into());
@@ -115,9 +144,10 @@ pub fn export_backup(db: &Database, passphrase: &str) -> Result<Vec<u8>, String>
     check_pass(passphrase)?;
     let mut data = db.backup_snapshot().map_err(|_| STORAGE_ERROR)?;
     data.validate_and_clean()?;
-    let plain = Zeroizing::new(serde_json::to_vec(&data).map_err(|_| INVALID)?);
+    let mut buffer = Zeroizing::new(Vec::new());
+    serde_json::to_writer(&mut *buffer, &data).map_err(|_| INVALID)?;
     drop(data);
-    if plain.len() > MAX_BYTES * 3 / 4 {
+    if buffer.len() > MAX_BYTES * 3 / 4 {
         return Err(IO_ERROR.into());
     }
     let mut salt = [0u8; 16];
@@ -136,16 +166,11 @@ pub fn export_backup(db: &Database, passphrase: &str) -> Result<Vec<u8>, String>
         ciphertext_b64: String::new(),
     };
     let aad = envelope.aad()?;
-    let encrypted = cipher(passphrase, &salt)?
-        .encrypt(
-            Nonce::from_slice(&nonce),
-            Payload {
-                msg: &plain,
-                aad: &aad,
-            },
-        )
+    cipher(passphrase, &salt)?
+        .encrypt_in_place(Nonce::from_slice(&nonce), &aad, &mut *buffer)
         .map_err(|_| INVALID)?;
-    envelope.ciphertext_b64 = B64.encode(encrypted);
+    envelope.ciphertext_b64 = B64.encode(&*buffer);
+    drop(buffer);
     let bytes = serde_json::to_vec(&envelope).map_err(|_| INVALID)?;
     if bytes.len() > MAX_BYTES {
         return Err(IO_ERROR.into());
@@ -173,23 +198,17 @@ fn open(bytes: &[u8], passphrase: &str) -> Result<(BackupPayload, BackupPreview)
     }
     let salt = B64.decode(&envelope.salt_b64).map_err(|_| INVALID)?;
     let nonce = B64.decode(&envelope.nonce_b64).map_err(|_| INVALID)?;
-    let encrypted = B64.decode(&envelope.ciphertext_b64).map_err(|_| INVALID)?;
-    if salt.len() != 16 || nonce.len() != 12 || encrypted.len() <= 16 {
+    let mut buffer = Zeroizing::new(B64.decode(&envelope.ciphertext_b64).map_err(|_| INVALID)?);
+    if salt.len() != 16 || nonce.len() != 12 || buffer.len() <= 16 {
         return Err(INVALID.into());
     }
     let aad = envelope.aad()?;
-    let plain = Zeroizing::new(
-        cipher(passphrase, &salt)?
-            .decrypt(
-                Nonce::from_slice(&nonce),
-                Payload {
-                    msg: &encrypted,
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| INVALID)?,
-    );
-    let mut data: BackupPayload = serde_json::from_slice(&plain).map_err(|_| INVALID)?;
+    drop(envelope);
+    cipher(passphrase, &salt)?
+        .decrypt_in_place(Nonce::from_slice(&nonce), &aad, &mut *buffer)
+        .map_err(|_| INVALID)?;
+    let mut data: BackupPayload = serde_json::from_slice(&buffer).map_err(|_| INVALID)?;
+    drop(buffer);
     let preview = data.validate_and_clean()?;
     Ok((data, preview))
 }
@@ -281,24 +300,14 @@ impl BackupPayload {
             {
                 node.group_id = None;
             }
-            if !valid_text(&node.name)
-                || !valid_text(&node.server)
-                || node.server.len() > 255
-                || node.port == 0
-                || node.server.contains(['/', '\\', '@', '?', '#'])
-                || node.server.chars().any(char::is_whitespace)
-                || (node.server.contains(':')
-                    && node
-                        .server
-                        .trim_matches(['[', ']'])
-                        .parse::<std::net::Ipv6Addr>()
-                        .is_err())
-            {
+            if !valid_text(&node.name) || !valid_server(&node.server) || node.port == 0 {
                 return Err(INVALID.into());
             }
             check_node_config(node)?;
         }
-        validate_chains(&self.nodes).map_err(|_| INVALID)?;
+        // Resolve names in the source namespace. Once imported, a same-name
+        // destination node must never change which proxy a chain uses.
+        normalize_chains(&mut self.nodes).map_err(|_| INVALID)?;
         let nodes = unique_ids(self.nodes.iter().map(|n| &n.id))?;
         for group in &self.groups {
             // Keep stale explicit IDs and scopes, just like the live resolver.
@@ -314,7 +323,6 @@ impl BackupPayload {
             }
             validate_group(group).map_err(|_| INVALID)?;
         }
-        let groups = unique_ids(self.groups.iter().map(|g| &g.id))?;
         let routing = &mut self.routing_settings;
         unique_ids(routing.custom_rules.iter().map(|r| &r.id))?;
         unique_ids(routing.scene_groups.iter().map(|s| &s.id))?;
@@ -352,6 +360,7 @@ impl BackupPayload {
         // Privileged actions and private local listener settings must be explicitly
         // configured on the new device. Never export Clash or LAN secrets.
         app.clash_api_secret.zeroize();
+        app.failover_failure_threshold = app.failover_failure_threshold.max(1);
         app.allow_lan = false;
         app.allow_lan_username.zeroize();
         app.allow_lan_password.zeroize();
@@ -417,6 +426,13 @@ fn check_path(path: &Path) -> Result<(), String> {
     if path.file_name().is_none() {
         return Err(IO_ERROR.into());
     }
+    #[cfg(windows)]
+    if path.components().any(|part| {
+        matches!(part, std::path::Component::Normal(name) if name.as_encoded_bytes().contains(&b':'))
+    }) {
+        // Refuse NTFS alternate data streams. The drive prefix is separate.
+        return Err(IO_ERROR.into());
+    }
     for ancestor in path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
         match ancestor.symlink_metadata() {
             Ok(m) => {
@@ -462,6 +478,9 @@ pub fn read_backup_file(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 pub fn write_backup_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() > MAX_BYTES {
+        return Err(IO_ERROR.into());
+    }
     check_path(path)?;
     // Never replace a database or key if the user selects the wrong file.
     if path.exists() && fs::metadata(path).map_err(|_| IO_ERROR)?.len() != 0 {
@@ -567,6 +586,26 @@ mod tests {
     }
 
     #[test]
+    fn backup_pins_legacy_dialers_and_rejects_ambiguous_names() {
+        let mut data = seed().backup_snapshot().unwrap();
+        let upstream = data.nodes[0].id.clone();
+        data.nodes[0].dialer_proxy = Some("DIRECT".into());
+        let mut child = crate::parser::parse_share_link("socks5://127.0.0.1:1080#child").unwrap();
+        child.dialer_proxy = Some("test".into());
+        data.nodes.push(child);
+        data.validate_and_clean().unwrap();
+        assert_eq!(data.nodes[0].dialer_proxy, None);
+        assert_eq!(data.nodes[1].dialer_proxy, Some(upstream));
+        // Opening the same payload again must accept the normalized form.
+        data.validate_and_clean().unwrap();
+        data.nodes[1].dialer_proxy = Some("test".into());
+        let mut other = data.nodes[0].clone();
+        other.id = "other".into();
+        data.nodes.push(other);
+        assert_eq!(data.validate_and_clean().unwrap_err(), INVALID);
+    }
+
+    #[test]
     fn rejects_invalid_urls_nodes_and_cycles_before_writes() {
         for url in [
             "file:///var/config",
@@ -592,9 +631,27 @@ mod tests {
         data.nodes[0].dialer_proxy = Some(data.nodes[0].id.clone());
         assert!(data.validate_and_clean().is_err());
         data.nodes[0].dialer_proxy = None;
-        data.nodes[0].server = "file:///tmp/file".into();
-        assert!(data.validate_and_clean().is_err());
-        data.nodes[0].server = "example.org".into();
+        for server in [
+            "file:///tmp/file",
+            "[::1",
+            "::1]",
+            "a..example",
+            "x%2fy",
+            "[]",
+        ] {
+            data.nodes[0].server = server.into();
+            assert!(data.validate_and_clean().is_err());
+        }
+        for server in [
+            "::1",
+            "[::1]",
+            "example.org",
+            "127.0.0.1",
+            "节点.example.org",
+        ] {
+            data.nodes[0].server = server.into();
+            data.validate_and_clean().unwrap();
+        }
         data.nodes[0].protocol = ProtocolType::Http;
         assert!(data.validate_and_clean().is_err());
     }
@@ -617,6 +674,11 @@ mod tests {
         symlink(&file, &alias).unwrap();
         assert!(read_backup_file(&alias).is_err());
         assert!(write_backup_file(&alias, b"bad").is_err());
+        let linked_dir = root.join("linked-dir");
+        symlink(&root, &linked_dir).unwrap();
+        assert!(read_backup_file(&linked_dir.join("snapshot.nvpbackup")).is_err());
+        assert!(write_backup_file(&linked_dir.join("new"), b"bad").is_err());
+        assert!(!root.join("new").exists());
         assert_eq!(read_backup_file(&file).unwrap(), b"encrypted");
         fs::remove_dir_all(root).unwrap();
     }

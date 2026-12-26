@@ -79,7 +79,7 @@ impl Database {
 
     pub(crate) fn edit_nodes_checked(
         &self,
-        f: impl FnOnce(&mut Vec<ProxyNode>) -> Result<usize, String>,
+        f: impl FnOnce(&mut Vec<ProxyNode>) -> Result<Vec<usize>, String>,
     ) -> Result<(), String> {
         let mut conn = self.conn.lock();
         let tx = conn
@@ -88,9 +88,10 @@ impl Database {
         let mut nodes = self
             .list_nodes_conn(&tx, true)
             .map_err(|_| "Cannot read nodes")?;
-        let index = f(&mut nodes)?;
-        self.upsert_node_conn(&tx, nodes.get(index).ok_or("Unknown node")?)
-            .map_err(|_| "Cannot save node")?;
+        for index in f(&mut nodes)? {
+            self.upsert_node_conn(&tx, nodes.get(index).ok_or("Unknown node")?)
+                .map_err(|_| "Cannot save node")?;
+        }
         tx.commit().map_err(|_| "Cannot commit node".into())
     }
 

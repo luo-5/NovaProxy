@@ -104,7 +104,10 @@ function TransferSheet({ close }: { close: () => void }) {
   async function submit() {
     if (busy || exported || (preview && mode === "replace" && !ack)) return;
     const passphrase = pass.current?.value ?? "";
-    if (Array.from(passphrase).length < 8 || new TextEncoder().encode(passphrase).length > 4096) {
+    const encoded = new TextEncoder().encode(passphrase);
+    const validLength = encoded.byteLength <= 4096 && Array.from(passphrase).length >= 8;
+    encoded.fill(0);
+    if (!validLength) {
       setMessage(t("backup.length"));
       return;
     }
@@ -131,6 +134,8 @@ function TransferSheet({ close }: { close: () => void }) {
       }
     } catch (error) {
       // Never render backend exception text or the submitted input.
+      clearPasswords();
+      invalidate();
       setMessage(error === "Stop the core before restoring a backup" ? t("backup.stop") : t("backup.error"));
     } finally {
       setBusy(false);
@@ -139,6 +144,7 @@ function TransferSheet({ close }: { close: () => void }) {
 
   function dismiss() {
     if (busy) return;
+    clearPasswords();
     if (result) window.location.reload();
     else close();
   }
@@ -198,13 +204,13 @@ function TransferSheet({ close }: { close: () => void }) {
             <>
               <label className="block space-y-1">
                 <span>{t("backup.pass")}</span>
-                <input ref={pass} type="password" autoComplete="new-password"
+                <input ref={pass} type="password" autoComplete="new-password" maxLength={4097}
                   onChange={invalidate} className={inputStyle} />
               </label>
               {exporting && (
                 <label className="block space-y-1">
                   <span>{t("backup.confirm")}</span>
-                  <input ref={confirm} type="password" autoComplete="new-password" onChange={invalidate} className={inputStyle} />
+                  <input ref={confirm} type="password" autoComplete="new-password" maxLength={4097} onChange={invalidate} className={inputStyle} />
                 </label>
               )}
               {preview && (

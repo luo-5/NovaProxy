@@ -82,6 +82,21 @@ impl Database {
             |s| s.url.clone(),
         );
         let mut nodes = self.list_nodes_conn(tx, true)?;
+        // Pin legacy name-based chains before merging additional names. Record
+        // changes in the same transaction, so a failed merge leaves no edits.
+        let previous: Vec<_> = nodes.iter().map(|n| n.dialer_proxy.clone()).collect();
+        crate::service::nodes::normalize_chains(&mut nodes)
+            .map_err(|_| StorageError::NotFound("Invalid local chain".into()))?;
+        for (node, old) in nodes.iter().zip(previous) {
+            if node.dialer_proxy != old {
+                self.upsert_node_conn(tx, node)?;
+            }
+        }
+        let source_edges: HashMap<_, _> = data
+            .nodes
+            .iter()
+            .filter_map(|n| Some((n.id.clone(), n.dialer_proxy.clone()?)))
+            .collect();
         let mut node_map = reconcile(
             &nodes,
             &mut data.nodes,
@@ -89,23 +104,26 @@ impl Database {
             |n| &mut n.id,
             ProxyNode::compute_fingerprint,
         );
+        check_merged_upstreams(&source_edges, &node_map, &nodes, &data.nodes)?;
         let local_nodes: HashSet<_> = nodes.iter().map(|n| n.id.as_str()).collect();
         let local_subs: HashSet<_> = subs.iter().map(|s| s.id.as_str()).collect();
         // Rewrite only a stale reference that aliases a real ID on this device.
         // Retain the explicit constraint even when no referenced member remains.
         let scoped_id =
-            |mapping: &mut HashMap<String, String>, existing: &HashSet<&str>, id: &String| {
+            |mapping: &mut HashMap<String, String>, existing: &HashSet<&str>, id: &str| {
                 mapping
-                    .entry(id.clone())
+                    .entry(id.to_owned())
                     .or_insert_with(|| {
-                        if existing.contains(id.as_str()) {
+                        if existing.contains(id) {
                             uuid::Uuid::new_v4().to_string()
                         } else {
-                            id.clone()
+                            id.to_owned()
                         }
                     })
                     .clone()
             };
+        let groups = Self::list_groups_conn(tx)?;
+        let mut occupied: HashSet<_> = groups.iter().map(|g| g.id.clone()).collect();
         let mut renamed_groups = HashMap::new();
         for group in &mut data.groups {
             if let Some(s) = &mut group.subscription_id {
@@ -113,19 +131,27 @@ impl Database {
             }
             // Imported groups use a scoped key. Keep refresh/deletion associated
             // with the destination subscription after a cross-device merge.
+            let original = group.id.clone();
             if !group.is_user_defined {
                 if let Some((id, suffix)) = group
                     .id
                     .strip_prefix("sub:")
                     .and_then(|s| s.split_once(':'))
                 {
-                    if let Some(new) = sub_map.get(id) {
-                        let mapped = format!("sub:{new}:{suffix}");
-                        renamed_groups.insert(group.id.clone(), mapped.clone());
-                        group.id = mapped;
+                    let new = scoped_id(&mut sub_map, &local_subs, id);
+                    let mut mapped = format!("sub:{new}:{suffix}");
+                    // Distinct source subscriptions may merge by URL. Preserve
+                    // the prefix as well as each group's individual identity.
+                    while occupied.contains(&mapped) {
+                        mapped = format!("sub:{new}:{}", uuid::Uuid::new_v4());
                     }
+                    group.id = mapped;
                 }
             }
+            while !occupied.insert(group.id.clone()) {
+                group.id = uuid::Uuid::new_v4().to_string();
+            }
+            renamed_groups.insert(original, group.id.clone());
             let mut seen = HashSet::new();
             group.node_ids = group
                 .node_ids
@@ -134,14 +160,19 @@ impl Database {
                 .filter(|id| seen.insert(id.clone()))
                 .collect();
         }
-        let groups = Self::list_groups_conn(tx)?;
-        let group_map = reconcile(
+        let deduped = reconcile(
             &groups,
             &mut data.groups,
             |g| &g.id,
             |g| &mut g.id,
             |g| g.name.trim().to_owned(),
         );
+        // Compose the two maps from original identifiers, including the
+        // source-specific prefixes used to derive routing rule target tags.
+        let mut group_map = renamed_groups;
+        for id in group_map.values_mut() {
+            *id = remap(&deduped, id)?;
+        }
         for node in &mut data.nodes {
             if let Some(id) = &mut node.subscription_id {
                 *id = remap(&sub_map, id)?;
@@ -150,7 +181,7 @@ impl Database {
                 *id = remap(&node_map, id)?;
             }
             if let Some(id) = &mut node.group_id {
-                *id = remap(&group_map, renamed_groups.get(id).unwrap_or(id))?;
+                *id = remap(&group_map, id)?;
             }
         }
         // Deduplication can collapse a chain onto itself, even for a valid input.
@@ -192,6 +223,44 @@ impl Database {
         );
         Ok(())
     }
+}
+
+// Fingerprints describe endpoints, not their dialer chains. If a new node's
+// upstream deduplicates to a local proxy with a different route, fail the
+// transaction instead of silently losing or adding a hop. Standalone local
+// duplicates still win, and shared tails are only checked once.
+fn check_merged_upstreams(
+    edges: &HashMap<String, String>,
+    ids: &HashMap<String, String>,
+    local: &[ProxyNode],
+    incoming: &[ProxyNode],
+) -> StorageResult<()> {
+    if edges.is_empty() {
+        return Ok(());
+    }
+    let mut merged: HashMap<_, _> = local
+        .iter()
+        .map(|n| (&n.id, n.dialer_proxy.as_ref()))
+        .collect();
+    for node in incoming {
+        merged.insert(
+            &node.id,
+            node.dialer_proxy.as_ref().and_then(|id| ids.get(id)),
+        );
+    }
+    let mut checked = HashSet::new();
+    for mut id in incoming.iter().filter_map(|n| n.dialer_proxy.as_ref()) {
+        while checked.insert(id) {
+            let expected = edges.get(id);
+            let actual = ids.get(id).and_then(|dest| merged.get(dest));
+            if actual.copied() != Some(expected.and_then(|next| ids.get(next))) {
+                return Err(StorageError::NotFound("Conflicting merged chain".into()));
+            }
+            let Some(next) = expected else { break };
+            id = next;
+        }
+    }
+    Ok(())
 }
 
 fn remap(map: &HashMap<String, String>, id: &str) -> StorageResult<String> {
@@ -288,6 +357,100 @@ mod tests {
         assert!(
             crate::service::groups::resolve_group_member_node_ids(&merged, &[local]).is_empty()
         );
+    }
+
+    #[test]
+    fn merge_pins_destination_names_and_rolls_back_if_a_hop_would_be_dropped() {
+        let source = Database::open_in_memory().unwrap();
+        let dest = Database::open_in_memory().unwrap();
+        let mut upstream = crate::parser::parse_share_link("socks5://127.0.0.1:1080#up").unwrap();
+        upstream.id = "local".into();
+        upstream.dialer_proxy = Some("direct".into());
+        dest.upsert_node(&upstream).unwrap();
+        let mut legacy = upstream.clone();
+        legacy.id = "legacy".into();
+        legacy.name = "legacy".into();
+        legacy.port = 1081;
+        legacy.dialer_proxy = Some("up".into());
+        dest.upsert_node(&legacy).unwrap();
+        let mut extra = upstream.clone();
+        extra.id = "extra".into();
+        extra.port = 1082;
+        extra.dialer_proxy = None;
+        source.upsert_node(&extra).unwrap();
+        upstream.id = "remote".into();
+        upstream.dialer_proxy = Some(extra.id.clone());
+        source.upsert_node(&upstream).unwrap();
+        let mut child = extra.clone();
+        child.id = "child".into();
+        child.port = 1083;
+        child.dialer_proxy = Some(upstream.id.clone());
+        source.upsert_node(&child).unwrap();
+        assert!(dest
+            .apply_backup(source.backup_snapshot().unwrap(), BackupRestoreMode::Merge)
+            .is_err());
+        assert!(dest.get_node("extra").unwrap().is_none());
+        assert_eq!(dest.get_node("legacy").unwrap().unwrap(), legacy);
+        upstream.dialer_proxy = None;
+        source.upsert_node(&upstream).unwrap();
+        dest.apply_backup(source.backup_snapshot().unwrap(), BackupRestoreMode::Merge)
+            .unwrap();
+        for id in ["legacy", "child"] {
+            assert_eq!(
+                dest.get_node(id).unwrap().unwrap().dialer_proxy.as_deref(),
+                Some("local")
+            );
+        }
+        assert!(dest
+            .get_node("local")
+            .unwrap()
+            .unwrap()
+            .dialer_proxy
+            .is_none());
+    }
+
+    #[test]
+    fn scoped_group_merge_preserves_each_rule_target_when_urls_collide() {
+        let source = Database::open_in_memory().unwrap();
+        let dest = Database::open_in_memory().unwrap();
+        dest.upsert_subscription(&sub("local")).unwrap();
+        for name in ["a", "b"] {
+            source.upsert_subscription(&sub(name)).unwrap();
+            let id = format!("sub:{name}:group");
+            source
+                .upsert_group(&NodeGroup {
+                    id: id.clone(),
+                    name: name.into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            source
+                .upsert_routing_rule(&RuleItem {
+                    id: name.into(),
+                    enabled: true,
+                    rule_type: RuleType::Domain,
+                    pattern: format!("{name}.example.org"),
+                    action: RuleAction::Tag(crate::service::groups::tag(&id)),
+                    description: None,
+                    sort_order: 0,
+                })
+                .unwrap();
+        }
+        for expected in [2, 0] {
+            let added = dest
+                .apply_backup(source.backup_snapshot().unwrap(), BackupRestoreMode::Merge)
+                .unwrap();
+            assert_eq!((added.groups, added.rules), (expected, expected));
+        }
+        let groups = dest.list_groups().unwrap();
+        for rule in dest.list_routing_rules().unwrap() {
+            let group = groups.iter().find(|g| g.name == rule.id).unwrap();
+            assert!(group.id.starts_with("sub:local:"));
+            assert_eq!(
+                rule.action,
+                RuleAction::Tag(crate::service::groups::tag(&group.id))
+            );
+        }
     }
 
     #[test]
