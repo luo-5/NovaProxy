@@ -290,31 +290,33 @@ impl Database {
         // so read and write paths remain symmetrical.
         let mut without_rules = settings.clone();
         without_rules.custom_rules.clear();
-        self.save_json_setting(ROUTING_SETTINGS_KEY, &without_rules)
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::write_routing_settings_tx(&tx, &without_rules)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Update the GUI routing selection and its app-level mirror in one transaction.
     pub fn save_routing_settings_with_mode(&self, settings: &RoutingSettings) -> StorageResult<()> {
         let mut routing = settings.clone();
         routing.custom_rules.clear();
-        self.save_with_app_mirror(ROUTING_SETTINGS_KEY, &routing, |app| {
-            app.routing_mode = routing.mode
+        self.save_with_app_mirror(|app, tx| {
+            app.routing_mode = routing.mode;
+            Self::write_routing_settings_tx(tx, &routing)
         })
     }
 
-    fn save_with_app_mirror<T: Serialize>(
+    fn save_with_app_mirror(
         &self,
-        key: &str,
-        value: &T,
-        update: impl FnOnce(&mut AppSettings),
+        update: impl FnOnce(&mut AppSettings, &Transaction<'_>) -> StorageResult<()>,
     ) -> StorageResult<()> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut app: AppSettings = read_json_setting_conn(&tx, APP_SETTINGS_KEY, true)?;
         decrypt_app_settings_from_storage(&self.secrets, &mut app)?;
         let before = app.clone();
-        update(&mut app);
-        write_json_setting_tx(&tx, key, value)?;
+        update(&mut app, &tx)?;
         if before != app {
             let stored = encrypt_app_settings_for_storage(&self.secrets, &app)?;
             write_json_setting_tx(&tx, APP_SETTINGS_KEY, &stored)?;
@@ -328,8 +330,9 @@ impl Database {
     }
 
     pub fn save_dns_settings(&self, settings: &DnsSettings) -> StorageResult<()> {
-        self.save_with_app_mirror(DNS_SETTINGS_KEY, settings, |app| {
+        self.save_with_app_mirror(|app, tx| {
             app.ipv6 = !(settings.disable_ipv6 || settings.strategy == DnsStrategy::Ipv4Only);
+            write_json_setting_tx(tx, DNS_SETTINGS_KEY, settings)
         })
     }
 }

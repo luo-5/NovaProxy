@@ -102,14 +102,14 @@ pub async fn scene(s: &AppState, c: Scene) -> Result<Value> {
             let nodes = s.db.list_nodes()?;
             Ok(json!(r.scene_groups.iter().map(|g|json!({
                 "id": g.id,
-                "name": g.name,
+                "name": output::clean(&g.name),
                 "enabled": g.enabled,
                 "routing": r.scene_routing_enabled,
                 "target": g.target_mode,
                 "group_id": g.target_group_id,
                 "node_id": g.target_node_id,
                 "group":groups.iter().find(|v|Some(&v.id)==g.target_group_id.as_ref()).map(|v|output::clean(&v.name)),
-                "node": nodes.iter().find(|v|Some(&v.id)==g.target_node_id.as_ref()).map(|v|&v.name),
+                "node": nodes.iter().find(|v|Some(&v.id)==g.target_node_id.as_ref()).map(|v|output::clean(&v.name)),
             })).collect::<Vec<_>>()))
         }
         Scene::Enable | Scene::Disable => {
@@ -130,15 +130,17 @@ pub async fn scene(s: &AppState, c: Scene) -> Result<Value> {
             } else {
                 None
             };
-            Ok(json!(shared::switch_scene_group_target_impl(
+            let mut result = shared::switch_scene_group_target_impl(
                 s,
                 scene_id,
                 parse(json!(target))?,
                 id,
-                group_id
+                group_id,
             )
             .await
-            .map_err(|_| invalid("场景或目标无效"))?))
+            .map_err(|_| invalid("场景或目标无效"))?;
+            result.target_label = output::clean(&result.target_label);
+            Ok(json!(result))
         }
     }
 }

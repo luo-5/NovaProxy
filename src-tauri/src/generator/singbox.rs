@@ -487,6 +487,10 @@ pub fn generate_singbox_config_with_resolved_ips(
             g_obj["url"] = json!(effective_url);
             let int_secs = g.interval_secs.unwrap_or(300).max(10);
             g_obj["interval"] = json!(format!("{}s", int_secs));
+            // sing-box rejects intervals longer than its default 30-minute idle timeout at startup.
+            if int_secs > 1800 {
+                g_obj["idle_timeout"] = json!(format!("{int_secs}s"));
+            }
             g_obj["tolerance"] = json!(g.tolerance_ms.unwrap_or(50));
             g_obj["interrupt_exist_connections"] = json!(false);
         }

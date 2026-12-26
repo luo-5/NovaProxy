@@ -14,6 +14,7 @@ import {
 import { toast } from "../lib/toastStore";
 import { MobileSheet } from "./MobileSheet";
 
+const PAGE_SIZE = 60;
 const initial = (): NodeGroup => ({
   id: "", name: "", group_type: "urltest", is_user_defined: true,
   node_ids: [], filter_regex: null, exclude_regex: null, subscription_id: null,
@@ -33,6 +34,7 @@ export default function PolicyGroupSheet({ nodes, subscriptions, onClose, onChan
   const [status, setStatus] = useState<PolicySelections>({});
   const [draft, setDraft] = useState(initial);
   const [query, setQuery] = useState("");
+  const [page, setPage] = useState(0);
   const [busy, setBusy] = useState(true);
   const [preview, setPreview] = useState<string[] | null>(null);
   const [confirm, setConfirm] = useState(false);
@@ -52,8 +54,11 @@ export default function PolicyGroupSheet({ nodes, subscriptions, onClose, onChan
   const selected = useMemo(() => new Set(draft.node_ids), [draft.node_ids]);
   const candidates = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return nodes.filter((n) => !q || n.name.toLowerCase().includes(q)).slice(0, 60);
+    return q ? nodes.filter((n) => n.name.toLowerCase().includes(q)) : nodes;
   }, [nodes, query]);
+  const pages = Math.max(1, Math.ceil(candidates.length / PAGE_SIZE));
+  const current = Math.min(page, pages - 1);
+  const missingSource = draft.subscription_id && !subscriptions.some((s) => s.id === draft.subscription_id);
   const selection = status[draft.id];
 
   function change(fields: Partial<NodeGroup>) {
@@ -93,7 +98,7 @@ export default function PolicyGroupSheet({ nodes, subscriptions, onClose, onChan
       <form onSubmit={(event) => { event.preventDefault(); void act("save"); }}>
         <fieldset disabled={busy} className="space-y-3 text-xs min-w-0">
           <select className="sketch-input w-full" value={draft.id} aria-label={t("policy.title")}
-            onChange={(e) => { change(groups.find((g) => g.id === e.target.value) ?? initial()); setQuery(""); }}>
+            onChange={(e) => { change(groups.find((g) => g.id === e.target.value) ?? initial()); setQuery(""); setPage(0); }}>
             <option value="">{t("policy.create")}</option>
             {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
           </select>
@@ -121,7 +126,7 @@ export default function PolicyGroupSheet({ nodes, subscriptions, onClose, onChan
                 onChange={(e) => change({ exclude_regex: e.target.value || null })} />
             </label>
             {draft.group_type !== "selector" && <label>{t("policy.interval")}
-              <input type="number" min={10} max={4294967295} required className="sketch-input w-full"
+              <input type="number" min={10} max={4294967295} className="sketch-input w-full"
                 value={draft.interval_secs ?? ""} placeholder="300"
                 onChange={(e) => change({ interval_secs: e.target.value ? Number(e.target.value) : null })} />
             </label>}
@@ -138,25 +143,35 @@ export default function PolicyGroupSheet({ nodes, subscriptions, onClose, onChan
             aria-label={t("policy.anySource")}
             onChange={(e) => change({ subscription_id: e.target.value || null })}>
             <option value="">{t("policy.anySource")}</option>
+            {missingSource && <option value={draft.subscription_id ?? ""} disabled>{t("policy.missingSource")}</option>}
             {subscriptions.map((sub) => <option key={sub.id} value={sub.id}>{sub.name}</option>)}
           </select>
           <details>
             <summary className="cursor-pointer">{t("policy.manual", { count: selected.size })}</summary>
             <p className="my-2 text-muted-foreground">{t("policy.priority")}</p>
             <div className="flex gap-2">
-              <input type="search" value={query} onChange={(e) => setQuery(e.target.value)}
+              <input type="search" value={query} onChange={(e) => { setQuery(e.target.value); setPage(0); }}
                 placeholder={t("policy.search")} className="sketch-input w-full" />
               <button type="button" className="sketch-btn shrink-0" onClick={() => change({ node_ids: [] })}>
                 {t("policy.clear")}
               </button>
             </div>
-            <div className="max-h-32 overflow-auto mt-1">
-              {candidates.map((n) => (
+            {pages > 1 && (
+              <div className="flex justify-between items-center mt-2">
+                <button type="button" className="sketch-btn" disabled={current === 0}
+                  onClick={() => setPage(current - 1)}>{t("policy.previous")}</button>
+                <span>{current + 1} / {pages}</span>
+                <button type="button" className="sketch-btn" disabled={current + 1 >= pages}
+                  onClick={() => setPage(current + 1)}>{t("policy.next")}</button>
+              </div>
+            )}
+            <div key={current} className="max-h-32 overflow-auto mt-1">
+              {candidates.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE).map((n, index) => (
                 <label key={n.id} className="flex items-center gap-2 py-1">
                   <input type="checkbox" checked={selected.has(n.id)}
                     onChange={(e) => change({ node_ids: e.target.checked
                       ? [...draft.node_ids, n.id] : draft.node_ids.filter((id) => id !== n.id) })} />
-                  <span className="truncate">{n.name}</span>
+                  <span className="truncate">{current * PAGE_SIZE + index + 1}. {n.name}</span>
                 </label>
               ))}
             </div>

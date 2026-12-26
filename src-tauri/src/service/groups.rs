@@ -260,6 +260,7 @@ mod tests {
     #[test]
     fn policy_tags_and_scene_targets_are_shared_between_engines() {
         let (mut g, mut nodes) = fixture();
+        g.interval_secs = Some(3600);
         let expected = tag(&g.id);
         nodes[4].name = expected.clone();
         let mut routing = RoutingSettings {
@@ -299,6 +300,7 @@ mod tests {
             assert_eq!(mh_g["proxies"], serde_json::json!(["HK", "香港"]));
             if kind == GroupType::UrlTest {
                 assert_eq!(sb_g["tolerance"], 36);
+                assert_eq!(sb_g["idle_timeout"], "3600s");
                 assert_eq!(mh_g["tolerance"], 36);
             }
             assert_eq!(

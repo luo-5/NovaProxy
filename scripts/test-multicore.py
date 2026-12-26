@@ -125,7 +125,7 @@ def exercise(core, a, b, target, relay=False):
                 cli("node", "add", f"socks5://{HOST}:{proxy.server_address[1]}#{name}")
             cli("use", "alpha")
             if core in ("mihomo", "sing-box"):
-                for kind in ("urltest", "fallback"):
+                for kind in ("urltest", "fallback", "selector"):
                     cli("group", "add", kind, "--type", kind, "--filter", "alpha|beta")
         try:
             status = cli("up", "--core", "auto" if relay else core, "--port", str(port()))
@@ -151,7 +151,7 @@ def exercise(core, a, b, target, relay=False):
                 assert rows == [] and not status["supports_clash_api"]
             else:
                 pools = cli("group", "ls")
-                assert len(pools) == 2 and all(g["nodes"] == 2 and g["now"] in ("alpha", "beta")
+                assert len(pools) == 3 and all(g["nodes"] == 2 and g["now"] in ("alpha", "beta")
                                                for g in pools), pools
             if core == "mihomo":
                 forward(None, "localhost")
@@ -160,6 +160,10 @@ def exercise(core, a, b, target, relay=False):
                     change = cli("scene", "set", "scene-local", mode, *arg)
                     assert change["hot_switched"] and not change["requires_restart"], change
                     forward(expected, "localhost")
+                change = cli("scene", "set", "scene-local", "auto", "--group", "selector")
+                assert change["hot_switched"] and not change["requires_restart"], change
+                selected = next(g["now"] for g in pools if g["name"] == "selector")
+                forward(a if selected == "alpha" else b, "localhost")
                 assert cli("status")["pid"] == status["pid"]
             print(f"OK {core} real forwarding, switching and telemetry", flush=True)
         finally:

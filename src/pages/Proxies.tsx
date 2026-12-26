@@ -153,6 +153,7 @@ export const Proxies: React.FC = () => {
       setNodes(nList);
       setSubscriptions(sList);
       setGroups(gList);
+      setSelectedGroupId((id) => gList.some((g) => g.id === id) ? id : "all");
       if (freshSettings) {
         useAppStore.getState().setAppSettings(freshSettings);
         setActiveNode(resolveActiveNode(nList, freshSettings.active_node_id));

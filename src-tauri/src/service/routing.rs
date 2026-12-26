@@ -118,6 +118,7 @@ pub async fn switch_scene_group_target_impl(
 ) -> Result<crate::model::SceneSwitchResult, String> {
     let db = state.db.clone();
     let core_manager = state.core_manager.clone();
+    let planned_core = core_manager.status().active_core;
     let clean_scene_id = scene_id.trim().to_string();
     let clean_node_id = target_node_id
         .as_deref()
@@ -139,7 +140,7 @@ pub async fn switch_scene_group_target_impl(
                 .iter_mut()
                 .find(|g| g.id == clean_scene_id)
             else {
-                return Err(format!("Scene group '{clean_scene_id}' not found"));
+                return Err("Scene group not found".to_string());
             };
             let prev = scene.target_mode;
             let scene_enabled = scene.enabled;
@@ -157,7 +158,7 @@ pub async fn switch_scene_group_target_impl(
             };
             routing.scene_groups =
                 crate::model::routing::normalize_scene_groups(&routing.scene_groups);
-            let (label, candidates) = match target_mode {
+            let label = match target_mode {
                 crate::model::SceneTargetMode::Auto if target_group_id.is_some() => {
                     let id = target_group_id.as_deref().unwrap_or_default();
                     let g = db
@@ -168,37 +169,27 @@ pub async fn switch_scene_group_target_impl(
                     if super::groups::resolve_group_member_node_ids(&g, &nodes).is_empty() {
                         return Err("Empty policy group".into());
                     }
-                    (g.name, vec![super::groups::tag(id)])
+                    g.name
                 }
-                crate::model::SceneTargetMode::Auto => (
-                    "AUTO".to_string(),
-                    vec!["auto".to_string(), "AUTO".to_string()],
-                ),
-                crate::model::SceneTargetMode::Direct => (
-                    "DIRECT".to_string(),
-                    vec!["direct".to_string(), "DIRECT".to_string()],
-                ),
-                crate::model::SceneTargetMode::Block => {
-                    ("REJECT".to_string(), vec!["REJECT".to_string()])
-                }
+                crate::model::SceneTargetMode::Auto => "AUTO".to_owned(),
+                crate::model::SceneTargetMode::Direct => "DIRECT".to_owned(),
+                crate::model::SceneTargetMode::Block => "REJECT".to_owned(),
                 crate::model::SceneTargetMode::Node => {
                     let node = clean_node_id
                         .as_deref()
                         .and_then(|nid| nodes.iter().find(|n| n.id == nid))
                         .ok_or_else(|| "Selected target node not found".to_string())?;
-                    let mut mihomo_names =
-                        crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(
-                            &nodes, &routing,
-                        );
-                    let mut cands = Vec::with_capacity(3);
-                    if let Some(mname) = mihomo_names.remove(&node.id) {
-                        cands.push(mname);
-                    }
-                    cands.push(node.id.clone());
-                    cands.push(node.name.clone());
-                    (node.name.clone(), cands)
+                    node.name.clone()
                 }
             };
+            let candidates = planned_core
+                .and_then(|core| {
+                    crate::core::CoreManager::build_scene_reconcile_targets(core, &routing, &nodes)
+                        .into_iter()
+                        .find(|target| target.group_tag == clean_scene_id)
+                })
+                .map(|target| target.expected_candidates)
+                .unwrap_or_default();
             db.save_scene_changes(before, routing)
                 .map_err(|e| e.to_string())?;
             Ok((
@@ -222,6 +213,8 @@ pub async fn switch_scene_group_target_impl(
 
     if is_running
         && status.supports_clash_api
+        && status.active_core == planned_core
+        && !core_manager.is_config_dirty()
         && scene_routing_enabled
         && scene_enabled
         && active_in_rule_mode
@@ -229,15 +222,7 @@ pub async fn switch_scene_group_target_impl(
     {
         if let Some(port) = status.actual_clash_api_port {
             let secret = core_manager.active_clash_api_secret();
-            let ordered: Vec<&str> = match status.active_core {
-                Some(CoreType::SingBox) => clash_target_candidates
-                    .iter()
-                    .map(String::as_str)
-                    .filter(|s| *s != "AUTO" && *s != "DIRECT" && *s != "REJECT")
-                    .collect(),
-                _ => clash_target_candidates.iter().map(String::as_str).collect(),
-            };
-            for candidate in ordered {
+            for candidate in &clash_target_candidates {
                 if crate::core::hot_reload::try_hot_switch_proxy(
                     port,
                     secret.as_deref(),

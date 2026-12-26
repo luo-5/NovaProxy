@@ -168,19 +168,15 @@ impl Database {
     fn map_group_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NodeGroup> {
         let group_type_str: String = row.get(2)?;
         let node_ids_json: String = row.get(3)?;
-        let node_ids: Vec<String> = match serde_json::from_str(&node_ids_json) {
-            Ok(ids) => ids,
-            Err(err) => {
-                let gid: String = row.get(0).unwrap_or_default();
-                tracing::warn!(
-                    target: "novaproxy::storage",
-                    group_id = %gid,
-                    error = %err,
-                    "Failed to deserialize group node_ids_json; treating group as empty"
-                );
-                Vec::new()
-            }
-        };
+        // An empty vector opts a filtered policy into dynamic membership.
+        // Corrupt explicit IDs must never broaden the candidate pool.
+        let node_ids = serde_json::from_str(&node_ids_json).map_err(|_| {
+            rusqlite::Error::FromSqlConversionFailure(
+                3,
+                rusqlite::types::Type::Text,
+                "Invalid policy group membership".into(),
+            )
+        })?;
 
         Ok(NodeGroup {
             id: row.get(0)?,
@@ -237,6 +233,16 @@ impl Database {
                 "Routing settings changed during edit".into(),
             ));
         }
+        Self::write_routing_settings_tx(&tx, &updated)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Validate references and write in the same transaction across all routing editors.
+    pub(super) fn write_routing_settings_tx(
+        tx: &rusqlite::Transaction<'_>,
+        updated: &RoutingSettings,
+    ) -> StorageResult<()> {
         for group in updated
             .scene_groups
             .iter()
@@ -248,9 +254,7 @@ impl Database {
                 |_| Ok(()),
             )?;
         }
-        write_json_setting_tx(&tx, ROUTING_SETTINGS_KEY, &updated)?;
-        tx.commit()?;
-        Ok(())
+        write_json_setting_tx(tx, ROUTING_SETTINGS_KEY, updated)
     }
 
     pub(crate) fn delete_user_group(&self, id: &str) -> StorageResult<()> {

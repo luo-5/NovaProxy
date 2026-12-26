@@ -1114,6 +1114,11 @@ fn concurrent_scene_changes_preserve_other_settings_and_reject_deleted_groups() 
     let mut target = new.clone();
     target.scene_groups = crate::model::default_scene_groups();
     target.scene_groups[0].target_group_id = Some("deleted".into());
+    let app = db.get_app_settings().unwrap();
+    target.mode = crate::model::RoutingMode::Global;
+    assert!(db.save_routing_settings(&target).is_err());
+    assert!(db.save_routing_settings_with_mode(&target).is_err());
+    assert_eq!(db.get_app_settings().unwrap(), app);
     assert!(db.save_scene_changes(new.clone(), target).is_err());
     assert_eq!(db.get_routing_settings().unwrap(), new);
 }
@@ -1142,4 +1147,24 @@ fn deleting_last_explicit_member_does_not_expand_a_filtered_policy() {
         &db.list_nodes().unwrap()
     )
     .is_empty());
+}
+
+#[test]
+fn corrupt_policy_group_members_do_not_become_unrestricted_filters() {
+    let db = Database::open_in_memory().unwrap();
+    let group = NodeGroup {
+        id: "policy".into(),
+        name: "restricted".into(),
+        node_ids: vec!["explicit".into()],
+        filter_regex: Some(".*".into()),
+        is_user_defined: true,
+        ..Default::default()
+    };
+    db.save_user_group(&group, true).unwrap();
+    db.conn
+        .lock()
+        .execute("UPDATE groups SET node_ids_json='['", [])
+        .unwrap();
+    assert!(db.get_group(&group.id).is_err());
+    assert!(db.list_groups().is_err());
 }
