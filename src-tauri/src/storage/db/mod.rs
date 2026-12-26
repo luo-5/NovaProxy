@@ -91,6 +91,24 @@ fn run_integrity_check_on_conn(conn: &Connection) -> StorageResult<bool> {
     Ok(messages.len() == 1 && messages[0].eq_ignore_ascii_case("ok"))
 }
 
+fn open_integrity_connection(path: &Path) -> StorageResult<Connection> {
+    // SQLite can skip CHECK constraints on a file opened SQLITE_OPEN_READ_ONLY.
+    // Open an existing file without CREATE, then forbid SQL mutations before
+    // inspecting it. This connection is private to this call.
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    // SQLite may silently fall back to read-only access on read-only media.
+    if conn.is_readonly(rusqlite::DatabaseName::Main)? {
+        return Err(StorageError::Io(
+            std::io::ErrorKind::PermissionDenied.into(),
+        ));
+    }
+    conn.execute_batch("PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;")?;
+    Ok(conn)
+}
+
 /// Thread-safe SQLite storage manager
 #[derive(Clone)]
 pub struct Database {
@@ -447,12 +465,14 @@ impl Database {
         Ok(versions)
     }
 
-    /// Runs SQLite `PRAGMA integrity_check` (using a detached read-only WAL connection when
-    /// available so foreground IPC calls are never stalled by full-database scanning).
+    /// Uses a detached query-only WAL connection for the on-disk integrity check.
     pub fn check_integrity(&self) -> StorageResult<bool> {
-        if let Some(ro_conn) = self.open_readonly_connection() {
-            return run_integrity_check_on_conn(&ro_conn);
+        if let Some(path) = &self.db_path {
+            if let Ok(conn) = open_integrity_connection(path) {
+                return run_integrity_check_on_conn(&conn);
+            }
         }
+        // Use the already-open handle for in-memory or now read-only profiles.
         let conn = self.conn.lock();
         run_integrity_check_on_conn(&conn)
     }
@@ -493,8 +513,17 @@ impl Database {
             conn.execute("VACUUM INTO ?1", params![temp_str])?;
         }
 
-        // Enforce owner-only permissions before publishing the snapshot
+        // Always verify the exact file about to be published, including manual
+        // backups and writes made after an earlier source integrity check.
         crate::storage::atomic::set_owner_only_file_perms(&temp_path);
+        let snapshot = open_integrity_connection(&temp_path)?;
+        if !has_settings_table(&snapshot) || !run_integrity_check_on_conn(&snapshot)? {
+            return Err(StorageError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "SQLite snapshot failed integrity check",
+            )));
+        }
+        drop(snapshot);
         crate::storage::atomic::replace_file_safely(&temp_path, target)?;
         temp_guard.disarm();
         crate::storage::atomic::set_owner_only_file_perms(target);

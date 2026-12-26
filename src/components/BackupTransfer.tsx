@@ -4,8 +4,10 @@ import { useTranslation } from "react-i18next";
 import { MobileSheet } from "./MobileSheet";
 import { Database } from "./icons/SketchIcons";
 import { writeClipboardText } from "../lib/clipboard";
+import {
+  backupValidationError, canSubmitBackup, MAX_BACKUP_BYTES as maxBytes, type RestoreMode,
+} from "../lib/backupTransfer";
 
-const maxBytes = 16 * 1024 * 1024;
 const inputStyle = "sketch-input w-full px-3 py-2 text-sm";
 const buttonStyle = "sketch-btn px-3 py-2 text-xs disabled:opacity-50";
 
@@ -44,7 +46,7 @@ function TransferSheet({ close }: { close: () => void }) {
   const pass = useRef<HTMLInputElement>(null);
   const confirm = useRef<HTMLInputElement>(null);
   const [action, setAction] = useState<"export" | "import">("export");
-  const [mode, setMode] = useState<"merge" | "replace">("merge");
+  const [mode, setMode] = useState<RestoreMode>("merge");
   const [ack, setAck] = useState(false);
   const [busy, setBusy] = useState(false);
   const [content, setContent] = useState("");
@@ -53,6 +55,9 @@ function TransferSheet({ close }: { close: () => void }) {
   const [message, setMessage] = useState("");
   const exporting = action === "export";
   const exported = exporting && !!content;
+  const canSubmit = canSubmitBackup({
+    busy, action, content, previewed: !!preview, mode, acknowledged: ack,
+  });
 
   function invalidate() {
     setPreview(null);
@@ -102,21 +107,11 @@ function TransferSheet({ close }: { close: () => void }) {
   }
 
   async function submit() {
-    if (busy || exported || (preview && mode === "replace" && !ack)) return;
+    if (!canSubmit) return;
     const passphrase = pass.current?.value ?? "";
-    const encoded = new TextEncoder().encode(passphrase);
-    const validLength = encoded.byteLength <= 4096 && Array.from(passphrase).length >= 8;
-    encoded.fill(0);
-    if (!validLength) {
-      setMessage(t("backup.length"));
-      return;
-    }
-    if (exporting && passphrase !== confirm.current?.value) {
-      setMessage(t("backup.mismatch"));
-      return;
-    }
-    if (!exporting && new Blob([content]).size > maxBytes) {
-      setMessage(t("backup.tooLarge"));
+    const issue = backupValidationError(passphrase, exporting ? confirm.current?.value ?? "" : null, content);
+    if (issue) {
+      setMessage(t(issue));
       return;
     }
     setBusy(true);
@@ -238,7 +233,7 @@ function TransferSheet({ close }: { close: () => void }) {
                 </div>
               )}
               <button type="button" className={buttonStyle + " sketch-btn-primary"}
-                disabled={busy || (!exporting && !content.trim()) || (!!preview && mode === "replace" && !ack)}
+                disabled={!canSubmit}
                 onClick={() => void submit()}>
                 {busy ? t("common.loading") : exporting ? t("backup.encrypt") : preview ? t("backup.restore") : t("backup.inspect")}
               </button>

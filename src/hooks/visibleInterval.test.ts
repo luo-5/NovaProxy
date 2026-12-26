@@ -91,6 +91,29 @@ describe("foreground polling", () => {
     expect(poll).not.toHaveBeenCalled();
   });
 
+  it("uses document visibility on Android without desktop IPC", () => {
+    Object.assign(window, { __TAURI_INTERNALS__: {}, NovaAndroidTheme: {} });
+    disposers.push(visibleInterval(poll, 1000));
+    expect(native.listen).not.toHaveBeenCalled();
+    setDocumentState("hidden");
+    vi.advanceTimersByTime(5000);
+    expect(poll).not.toHaveBeenCalled();
+    setDocumentState("visible");
+    vi.advanceTimersByTime(1000);
+    expect(poll).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to document visibility if native subscription is unavailable", async () => {
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    native.listen.mockRejectedValueOnce(new Error("window unavailable"));
+    disposers.push(visibleInterval(poll, 1000));
+    await vi.advanceTimersByTimeAsync(1000);
+    setDocumentState("hidden");
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(poll).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("releases late native subscriptions after unmount", async () => {
     Object.assign(window, { __TAURI_INTERNALS__: {} });
     native.listen.mockResolvedValue(native.stop);

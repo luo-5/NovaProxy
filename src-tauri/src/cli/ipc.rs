@@ -539,6 +539,88 @@ pub async fn follow(ctx: &Context, cmd: &Cmd) -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn serialized_commands_keep_daemon_methods_and_arguments() {
+        for (args, expected) in [
+            (&["status"][..], "core.status"),
+            (&["node", "ls", "--limit", "3"], "node.list"),
+            (&["logs", "--follow"], "logs.follow"),
+            (
+                &[
+                    "diagnose",
+                    "example.org",
+                    "--port",
+                    "1234",
+                    "--proto",
+                    "udp",
+                ],
+                "cli.execute",
+            ),
+            (&["rule", "preset", "preview", "dev"], "cli.execute"),
+            (&["down", "--keep-daemon"], "core.stop"),
+        ] {
+            let command =
+                Cli::try_parse_from(std::iter::once("novaproxy-cli").chain(args.iter().copied()))
+                    .unwrap()
+                    .cmd
+                    .unwrap();
+            assert_eq!(method(&command), expected);
+            let mut request = json!({"id":42,"method":expected,"params":command});
+            let received = decode(&mut request).unwrap();
+            assert_eq!(json!(received), json!(command));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn concurrent_local_requests_preserve_segmented_utf8_and_frame_boundaries() {
+        let mut tasks = tokio::task::JoinSet::new();
+        for id in 1..=20 {
+            tasks.spawn(async move {
+                let (mut writer, mut reader) = Stream::pair().unwrap();
+                let request = json!({"id":id,"method":"core.status","label":"测试线路"});
+                let frame = format!("{request}\n");
+                let limit = frame.len();
+                let split = frame.find('测').unwrap() + 1;
+                let send = async {
+                    writer.write_all(&frame.as_bytes()[..split]).await.unwrap();
+                    tokio::task::yield_now().await;
+                    writer.write_all(&frame.as_bytes()[split..]).await.unwrap();
+                    writer.shutdown().await.unwrap();
+                };
+                let ((), result) = tokio::join!(send, read(&mut reader, limit));
+                let mut received = result.unwrap();
+                assert_eq!(received, request);
+                assert!(matches!(
+                    decode(&mut received),
+                    Ok(Cmd::Status { watch: false })
+                ));
+            });
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(outcome) = tasks.join_next().await {
+                outcome.unwrap();
+            }
+        })
+        .await
+        .expect("all local requests must finish");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelled_client_closes_without_dispatching_a_command() {
+        let (mut client, mut server) = Stream::pair().unwrap();
+        client
+            .write_all(br#"{"id":1,"method":"ping"}"#)
+            .await
+            .unwrap();
+        drop(client);
+        let error = read(&mut server, LIMIT)
+            .await
+            .expect_err("no newline before disconnect");
+        assert_eq!(error.0, 2);
+    }
+
     fn fixture() -> Context {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let args = Cli::try_parse_from(["novaproxy-cli", "-d", dir.to_str().unwrap()]).unwrap();
