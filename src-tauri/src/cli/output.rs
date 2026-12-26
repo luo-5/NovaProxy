@@ -2,11 +2,13 @@ use super::*;
 use unicode_width::UnicodeWidthStr;
 
 pub fn clean(v: &str) -> String {
-    static URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"(?i)[a-z][a-z0-9+.-]*://[^\s"']+"#).unwrap()
-    });
+    static URL: std::sync::LazyLock<Option<regex::Regex>> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"(?i)[a-z][a-z0-9+.-]*://[^\s"']+"#).ok());
     let masked = crate::monitor::sanitize_log_message(v);
-    URL.replace_all(&masked, "[URL]")
+    let Some(url) = URL.as_ref() else {
+        return "[redacted]".into();
+    };
+    url.replace_all(&masked, "[URL]")
         .chars()
         .filter(|c| !c.is_control())
         .collect()
@@ -80,6 +82,21 @@ fn bytes(v: &Value) -> String {
         n /= 1024.0
     }
     format!("{n:.1} PiB")
+}
+
+fn usage(used: &Value, total: &Value) -> String {
+    let Some(quota) = total.as_u64().filter(|&n| n != 0) else {
+        return bytes(used);
+    };
+    let pct =
+        (u128::from(used.as_u64().unwrap_or_default()) * 100 / u128::from(quota)).min(100) as usize;
+    format!(
+        "{} / {} [{}{}] {pct}%",
+        bytes(used),
+        bytes(total),
+        "█".repeat(pct / 10),
+        "░".repeat(10 - pct / 10)
+    )
 }
 
 fn table(rows: &[Value], color: bool) -> String {
@@ -169,24 +186,13 @@ fn table(rows: &[Value], color: bool) -> String {
                         }
                         "latency" if v.is_null() && row.get("index").is_none() => "超时".into(),
                         "latency" => v.as_i64().map(|n| format!("{n}ms")).unwrap_or("–".into()),
-                        "used" if row["total"].as_u64().unwrap_or_default() > 0 => {
-                            let pct = (v.as_u64().unwrap_or_default().saturating_mul(100)
-                                / row["total"].as_u64().unwrap())
-                            .min(100);
-                            format!(
-                                "{} / {} [{}{}] {pct}%",
-                                bytes(v),
-                                bytes(&row["total"]),
-                                "█".repeat(pct as usize / 10),
-                                "░".repeat(10 - pct as usize / 10)
-                            )
-                        }
+                        "used" => usage(v, &row["total"]),
                         "expire" | "updated" => v
                             .as_i64()
                             .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
                             .map(|t| t.format("%Y-%m-%d").to_string())
                             .unwrap_or("–".into()),
-                        "up" | "down" | "used" => bytes(v),
+                        "up" | "down" => bytes(v),
                         "id" if row.get("host").is_some() => text(v).chars().take(8).collect(),
                         _ => text(v),
                     }
@@ -377,6 +383,17 @@ pub fn print(v: Value, json: bool, color: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn usage_percentage_handles_large_and_missing_quotas() {
+        let huge = json!(u64::MAX);
+        assert!(usage(&huge, &huge).ends_with("100%"));
+        assert!(usage(&json!(1u64 << 63), &huge).ends_with("50%"));
+        assert!(usage(&huge, &json!(123)).ends_with("100%"));
+        for total in [json!(0), Value::Null] {
+            assert_eq!(usage(&json!(42), &total), "42.0 B");
+        }
+    }
+
     #[test]
     fn width() {
         let rows = vec![

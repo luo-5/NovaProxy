@@ -459,7 +459,7 @@ pub async fn test_nodes_batch_with_dns(
     }
     let db_clone = db.clone();
     let cm_clone = core_manager.clone();
-    let _ = tokio::task::spawn_blocking(move || {
+    if tokio::task::spawn_blocking(move || {
         if let Err(err) = db_clone.record_latencies_batch(&db_batch) {
             tracing::warn!(
                 target: "novaproxy::latency",
@@ -470,6 +470,10 @@ pub async fn test_nodes_batch_with_dns(
         }
         cm_clone.telemetry().persist_snapshot();
     })
-    .await;
+    .await
+    .is_err()
+    {
+        tracing::warn!(target: "novaproxy::latency", "Latency persistence task did not complete");
+    }
     ordered_results
 }

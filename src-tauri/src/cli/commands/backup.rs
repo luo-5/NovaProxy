@@ -52,43 +52,30 @@ fn error(msg: String) -> Error {
 
 pub async fn execute(ctx: &Context, cmd: &Backup) -> Result<Value> {
     let pass = passphrase(ctx, matches!(cmd, Backup::Export { .. }))?;
-    if let Backup::Inspect { file } = cmd {
-        let bytes = read_backup_file(file).map_err(error)?;
-        return Ok(json!(inspect_backup(&bytes, &pass).map_err(error)?));
-    }
-    if let Backup::Import {
-        mode, yes: false, ..
-    } = cmd
-    {
-        if mode == "replace" {
-            return Err(invalid("覆盖导入需使用 -y 确认"));
-        }
-    }
-    // Coordinate with daemon startup through the same process lock. Read-only
-    // exports remain available while the proxy is running.
-    let _guard = if matches!(cmd, Backup::Import { .. }) {
-        ipc::directory(&ctx.dir)?;
-        Some(
-            ipc::lock(&ctx.dir.join(".daemon.lock"))
-                .map_err(|_| Error(5, "请先停止守护进程再导入".into()))?,
-        )
-    } else {
-        None
-    };
-    let rt = daemon::open(ctx, &Cmd::Backup(cmd.clone()), false)?;
-    let s = rt.state;
+    let open = || daemon::open(ctx, &Cmd::Backup(cmd.clone()), false);
     match cmd {
+        Backup::Inspect { file } => {
+            let bytes = read_backup_file(file).map_err(error)?;
+            Ok(json!(inspect_backup(&bytes, &pass).map_err(error)?))
+        }
         Backup::Export { file } => {
+            let s = open()?.state;
             let bytes = export_backup(&s.db, &pass).map_err(error)?;
             write_backup_file(file, &bytes).map_err(error)?;
             Ok(json!({"exported":true,"bytes":bytes.len()}))
         }
-        Backup::Import { file, mode, .. } => {
-            let mode = if mode == "merge" {
-                BackupRestoreMode::Merge
-            } else {
-                BackupRestoreMode::Replace
+        Backup::Import { file, mode, yes } => {
+            let mode = match mode.as_str() {
+                "merge" => BackupRestoreMode::Merge,
+                "replace" if *yes => BackupRestoreMode::Replace,
+                "replace" => return Err(invalid("覆盖导入需使用 -y 确认")),
+                _ => return Err(invalid("不支持的备份导入模式")),
             };
+            // Coordinate imports with daemon startup while keeping exports available.
+            ipc::directory(&ctx.dir)?;
+            let _guard = ipc::lock(&ctx.dir.join(".daemon.lock"))
+                .map_err(|_| Error(5, "请先停止守护进程再导入".into()))?;
+            let s = open()?.state;
             let bytes = read_backup_file(file).map_err(error)?;
             Ok(json!(restore_backup(
                 &s.db,
@@ -99,6 +86,5 @@ pub async fn execute(ctx: &Context, cmd: &Backup) -> Result<Value> {
             )
             .map_err(error)?))
         }
-        Backup::Inspect { .. } => unreachable!(),
     }
 }

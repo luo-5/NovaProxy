@@ -31,10 +31,13 @@ struct Profile {
 impl Profile {
     fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("nvp-storage-{}", uuid::Uuid::new_v4()));
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&dir).unwrap();
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        }
+        #[cfg(not(unix))]
+        fs::create_dir(&dir).unwrap();
         Self {
             dir,
             key: Arc::new(SecretBox::generate().unwrap()),

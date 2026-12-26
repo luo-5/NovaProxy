@@ -29,7 +29,8 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
   const [expanded, setExpanded] = useState<boolean>(false);
   const [windowDays, setWindowDays] = useState<7 | 30>(7);
   const [summary, setSummary] = useState<TrafficStatsSummary | null>(null);
-  const [activeSub, setActiveSub] = useState<SubscriptionQuota | null>(null);
+  const [subscription, setSubscription] = useState<{ id: string; quota: SubscriptionQuota | null } | null>(null);
+  const activeSub = subscription?.id === activeSubscriptionId ? subscription?.quota : null;
   const [loading, setLoading] = useState<boolean>(false);
   const [clearing, setClearing] = useState<boolean>(false);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
@@ -50,13 +51,13 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
   const refreshActiveSubscription = useCallback(async (subId: string | null | undefined) => {
     const seq = ++quotaSeqRef.current;
     if (!subId) {
-      setActiveSub(null);
+      setSubscription(null);
       return;
     }
     try {
       const quota = await getSubscriptionQuota(subId);
       if (mountedRef.current && seq === quotaSeqRef.current) {
-        setActiveSub(quota);
+        setSubscription({ id: subId, quota });
       }
     } catch {
       // Ignore silent quota refresh failure

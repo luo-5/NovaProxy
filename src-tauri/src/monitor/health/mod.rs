@@ -315,7 +315,8 @@ impl HealthMonitor {
                     check = self.check_once() => check,
                 };
                 if let Err(err) = check {
-                    tracing::warn!(target: "monitor::health", "Health check failed: {}", err);
+                    tracing::warn!(target: "monitor::health", "Health check failed: {}", crate::monitor::logs::sanitize_log_message(&err.to_string()));
+                    continue;
                 }
                 match self.evaluate_failover().await {
                     Ok(_) => {}

@@ -177,7 +177,11 @@ where
                 .open(part_path)
                 .await?;
             let total = range_total
-                .or_else(|| response.content_length().map(|rem| resume_offset + rem))
+                .or_else(|| {
+                    response
+                        .content_length()
+                        .map(|rem| resume_offset.saturating_add(rem))
+                })
                 .or(fallback_total);
             (f, resume_offset, total)
         } else {

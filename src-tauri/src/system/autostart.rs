@@ -45,24 +45,15 @@ fn linux_desktop_entry_path() -> Result<PathBuf, SystemError> {
 pub fn is_autostart_enabled() -> Result<bool, SystemError> {
     #[cfg(target_os = "windows")]
     {
-        match RegistryKey::open(RUN_KEY, KEY_READ) {
-            Ok(key) => Ok(key.string(RUN_KEY_NAME)?.is_some_and(|s| !s.is_empty())),
-            Err(SystemError::Registry(_, 2)) => Ok(false),
-            Err(err) => Err(err),
-        }
+        windows_enabled(RUN_KEY, RUN_KEY_NAME)
     }
     #[cfg(target_os = "macos")]
     {
-        Ok(macos_plist_path()?.exists())
+        Ok(macos_plist_path()?.try_exists()?)
     }
     #[cfg(target_os = "linux")]
     {
-        let path = linux_desktop_entry_path()?;
-        if !path.exists() {
-            return Ok(false);
-        }
-        let raw = std::fs::read_to_string(&path).unwrap_or_default();
-        Ok(!raw.contains("X-GNOME-Autostart-enabled=false") && !raw.contains("Hidden=true"))
+        linux_entry_enabled(&linux_desktop_entry_path()?)
     }
     #[cfg(target_os = "android")]
     {
@@ -83,85 +74,15 @@ pub fn is_autostart_enabled() -> Result<bool, SystemError> {
 pub fn set_autostart(enabled: bool) -> Result<bool, SystemError> {
     #[cfg(target_os = "windows")]
     {
-        if enabled {
-            let exe = std::env::current_exe()?;
-            let path = exe
-                .to_str()
-                .ok_or_else(|| SystemError::General("Invalid executable path".into()))?;
-            RegistryKey::create(RUN_KEY)?
-                .set_string(RUN_KEY_NAME, &format!("\"{path}\" --minimized"))?;
-        } else {
-            match RegistryKey::open(RUN_KEY, KEY_SET_VALUE) {
-                Ok(key) => key.delete(RUN_KEY_NAME)?,
-                Err(SystemError::Registry(_, 2)) => (),
-                Err(err) => return Err(err),
-            }
-        }
-        Ok(enabled)
+        set_windows_entry(RUN_KEY, RUN_KEY_NAME, enabled)
     }
     #[cfg(target_os = "macos")]
     {
-        let plist_path = macos_plist_path()?;
-        if enabled {
-            if let Some(parent) = plist_path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let current_exe = std::env::current_exe()?;
-            let exe_escaped = current_exe
-                .to_string_lossy()
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;");
-            let plist = format!(
-                r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>{MACOS_PLIST_LABEL}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>{exe_escaped}</string>
-    <string>--minimized</string>
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-</dict>
-</plist>
-"#
-            );
-            std::fs::write(&plist_path, plist)?;
-        } else if plist_path.exists() {
-            std::fs::remove_file(&plist_path)?;
-        }
-        Ok(enabled)
+        set_macos_entry(&macos_plist_path()?, enabled)
     }
     #[cfg(target_os = "linux")]
     {
-        let entry_path = linux_desktop_entry_path()?;
-        if enabled {
-            if let Some(parent) = entry_path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let current_exe = std::env::current_exe()?;
-            let escaped_exe = escape_xdg_exec_arg(&current_exe.to_string_lossy());
-            let desktop = format!(
-                "[Desktop Entry]\n\
-                 Type=Application\n\
-                 Version=1.0\n\
-                 Name={}\n\
-                 Comment=High-performance multi-core VPN client\n\
-                 Exec=\"{}\" --minimized\n\
-                 Terminal=false\n\
-                 StartupNotify=false\n\
-                 X-GNOME-Autostart-enabled=true\n",
-                LINUX_AUTOSTART_NAME, escaped_exe
-            );
-            std::fs::write(&entry_path, desktop)?;
-        } else if entry_path.exists() {
-            std::fs::remove_file(&entry_path)?;
-        }
-        Ok(enabled)
+        set_linux_entry(&linux_desktop_entry_path()?, enabled)
     }
     #[cfg(target_os = "android")]
     {
@@ -184,8 +105,129 @@ pub fn set_autostart(enabled: bool) -> Result<bool, SystemError> {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn windows_enabled(run_key: &str, name: &str) -> Result<bool, SystemError> {
+    match RegistryKey::open(run_key, KEY_READ) {
+        Ok(key) => Ok(key.string(name)?.is_some_and(|s| !s.is_empty())),
+        Err(SystemError::Registry(_, 2)) => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn set_windows_entry(run_key: &str, name: &str, enabled: bool) -> Result<bool, SystemError> {
+    if enabled {
+        let exe = std::env::current_exe()?;
+        let path = exe
+            .to_str()
+            .ok_or_else(|| SystemError::General("Invalid executable path".into()))?;
+        RegistryKey::create(run_key)?.set_string(name, &format!("\"{path}\" --minimized"))?;
+    } else {
+        match RegistryKey::open(run_key, KEY_SET_VALUE) {
+            Ok(key) => key.delete(name)?,
+            Err(SystemError::Registry(_, 2)) => (),
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(enabled)
+}
+
+#[cfg(target_os = "macos")]
+fn set_macos_entry(plist_path: &std::path::Path, enabled: bool) -> Result<bool, SystemError> {
+    if enabled {
+        let current_exe = std::env::current_exe()?;
+        let exe_escaped = current_exe
+            .to_string_lossy()
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{MACOS_PLIST_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{exe_escaped}</string>
+    <string>--minimized</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+"#
+        );
+        crate::storage::atomic_write_file(plist_path, plist.as_bytes())?;
+    } else {
+        remove_autostart_file(plist_path)?;
+    }
+    Ok(enabled)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn remove_autostart_file(path: &std::path::Path) -> Result<(), SystemError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_entry_enabled(path: &std::path::Path) -> Result<bool, SystemError> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    let mut in_entry = false;
+    let mut has_exec = false;
+    for line in raw.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+        } else if in_entry {
+            if let Some((key, value)) = line.split_once('=') {
+                match (key.trim(), value.trim()) {
+                    ("Hidden", "true") | ("X-GNOME-Autostart-enabled", "false") => {
+                        return Ok(false)
+                    }
+                    ("Exec", cmd) => has_exec = !cmd.is_empty(),
+                    _ => (),
+                }
+            }
+        }
+    }
+    Ok(has_exec)
+}
+
+#[cfg(target_os = "linux")]
+fn set_linux_entry(entry_path: &std::path::Path, enabled: bool) -> Result<bool, SystemError> {
+    if enabled {
+        let current_exe = std::env::current_exe()?;
+        let escaped_exe = escape_xdg_exec_arg(&current_exe.to_string_lossy());
+        let desktop = format!(
+            "[Desktop Entry]\n\
+                 Type=Application\n\
+                 Version=1.0\n\
+                 Name={}\n\
+                 Comment=High-performance multi-core VPN client\n\
+                 Exec=\"{}\" --minimized\n\
+                 Terminal=false\n\
+                 StartupNotify=false\n\
+                 X-GNOME-Autostart-enabled=true\n",
+            LINUX_AUTOSTART_NAME, escaped_exe
+        );
+        crate::storage::atomic_write_file(entry_path, desktop.as_bytes())?;
+    } else {
+        remove_autostart_file(entry_path)?;
+    }
+    Ok(enabled)
+}
+
 /// Escapes an executable path for a quoted XDG `.desktop` `Exec="..."` argument (NP-P2-01).
-#[allow(dead_code)]
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn escape_xdg_exec_arg(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -212,16 +254,50 @@ mod tests {
         assert_eq!(escaped, "/opt/my \\\"app\\\"/\\$HOME/%%u\\`id\\`\\\\bin");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_autostart_toggle() {
-        let initial = is_autostart_enabled().unwrap();
+        let root = crate::test_support::WorkDir::new();
+        let path = root.0.join(LINUX_AUTOSTART_FILENAME);
+        assert!(!linux_entry_enabled(&path).unwrap());
+        set_linux_entry(&path, true).unwrap();
+        assert!(linux_entry_enabled(&path).unwrap());
+        std::fs::write(&path, "[Desktop Entry]\nExec=app\n# Hidden=true\n").unwrap();
+        assert!(linux_entry_enabled(&path).unwrap());
+        std::fs::write(&path, "[Desktop Entry]\nExec=app\nHidden = true\n").unwrap();
+        assert!(!linux_entry_enabled(&path).unwrap());
+        set_linux_entry(&path, false).unwrap();
+        assert!(!linux_entry_enabled(&path).unwrap());
+        assert!(linux_entry_enabled(&root.0).is_err());
+    }
 
-        set_autostart(true).unwrap();
-        assert!(is_autostart_enabled().unwrap());
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_autostart_toggle() {
+        let root = crate::test_support::WorkDir::new();
+        let path = root.0.join("test.plist");
+        set_macos_entry(&path, true).unwrap();
+        assert!(path.is_file());
+        set_macos_entry(&path, false).unwrap();
+        assert!(!path.try_exists().unwrap());
+    }
 
-        set_autostart(false).unwrap();
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_autostart_toggle() {
+        // The Run key must not be changed by a test.
+        let path = r"Software\NovaProxy";
+        let name = format!("test-{}", uuid::Uuid::new_v4());
+        set_windows_entry(path, &name, true).unwrap();
+        assert!(windows_enabled(path, &name).unwrap());
+        set_windows_entry(path, &name, false).unwrap();
+        assert!(!windows_enabled(path, &name).unwrap());
+    }
+
+    #[cfg(target_os = "android")]
+    #[test]
+    fn android_login_startup_is_unavailable() {
+        assert!(set_autostart(true).is_err());
         assert!(!is_autostart_enabled().unwrap());
-
-        set_autostart(initial).unwrap();
     }
 }

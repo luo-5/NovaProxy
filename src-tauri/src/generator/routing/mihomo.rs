@@ -33,7 +33,7 @@ pub fn generate_mihomo_rules_yaml_with_targets(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn push_mihomo_provider(
+fn push_mihomo_provider<E>(
     out: &mut String,
     provider_name: &str,
     behavior: &str,
@@ -41,18 +41,10 @@ fn push_mihomo_provider(
     remote_url: &str,
     relative_path: &str,
     quote_url: bool,
-    verified_rulesets: Option<&BTreeMap<String, PathBuf>>,
-) -> Result<(), String> {
+    resolve: &RulesetSource<'_, E>,
+) -> Result<(), E> {
     out.push_str(&format!("  {provider_name}:\n"));
-    // When verified local paths are supplied, default locked providers MUST use `type: file`
-    // and never fall back to `type: http` (fail closed if a required key is missing).
-    if let Some(paths) = verified_rulesets {
-        let lookup_key = mihomo_lock_key_for_provider(provider_name).unwrap_or(provider_name);
-        let verified_path = paths.get(lookup_key).ok_or_else(|| {
-            format!(
-                "Missing verified local ruleset '{lookup_key}' required for provider '{provider_name}'"
-            )
-        })?;
+    if let Some(verified_path) = resolve(provider_name)? {
         let path_str = verified_path.to_string_lossy();
         out.push_str("    type: file\n");
         out.push_str(&format!("    behavior: {behavior}\n"));
@@ -93,16 +85,16 @@ pub fn generate_mihomo_rules_yaml_with_egress(
     valid_targets: Option<&HashSet<String>>,
     ipv4_only_egress: bool,
 ) -> String {
-    generate_mihomo_rules_yaml_with_verified_rulesets(
+    let Ok(rendered) = render_mihomo_rules(
         routing,
         proxy_tag,
         tun_mode,
         id_to_yaml_name,
         valid_targets,
         ipv4_only_egress,
-        None,
-    )
-    .expect("mihomo rules planning without verified map is infallible")
+        &remote_ruleset,
+    );
+    rendered
 }
 
 /// Generates Mihomo (Clash.Meta) YAML rule-providers and rules using verified local file paths
@@ -117,6 +109,44 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
     ipv4_only_egress: bool,
     verified_rulesets: Option<&BTreeMap<String, PathBuf>>,
 ) -> Result<String, String> {
+    let Some(paths) = verified_rulesets else {
+        return Ok(generate_mihomo_rules_yaml_with_egress(
+            routing,
+            proxy_tag,
+            tun_mode,
+            id_to_yaml_name,
+            valid_targets,
+            ipv4_only_egress,
+        ));
+    };
+    render_mihomo_rules(
+        routing,
+        proxy_tag,
+        tun_mode,
+        id_to_yaml_name,
+        valid_targets,
+        ipv4_only_egress,
+        &|provider_name| {
+            let lookup_key = mihomo_lock_key_for_provider(provider_name).unwrap_or(provider_name);
+            let path = paths.get(lookup_key).ok_or_else(|| {
+                format!(
+                    "Missing verified local ruleset '{lookup_key}' required for provider '{provider_name}'"
+                )
+            })?;
+            Ok(Some(path.as_path()))
+        },
+    )
+}
+
+fn render_mihomo_rules<E>(
+    routing: &RoutingSettings,
+    proxy_tag: &str,
+    tun_mode: bool,
+    id_to_yaml_name: Option<&HashMap<String, String>>,
+    valid_targets: Option<&HashSet<String>>,
+    ipv4_only_egress: bool,
+    resolve: &RulesetSource<'_, E>,
+) -> Result<String, E> {
     let mut out = String::new();
 
     let mut extra_geosite_tags = BTreeSet::new();
@@ -162,7 +192,7 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
                 ads_url,
                 "./ruleset/ads-domain.yaml",
                 false,
-                verified_rulesets,
+                resolve,
             )?;
         }
         if routing.cn_direct {
@@ -182,7 +212,7 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
                     &mirror_url,
                     "./ruleset/cn-domain.mrs",
                     true,
-                    verified_rulesets,
+                    resolve,
                 )?;
             } else {
                 let cn_domain_url = pinned_url("clash-direct-txt").unwrap_or(
@@ -196,7 +226,7 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
                     cn_domain_url,
                     "./ruleset/cn-domain.yaml",
                     false,
-                    verified_rulesets,
+                    resolve,
                 )?;
             }
             emitted_providers.insert("cn-ip".to_string());
@@ -210,7 +240,7 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
                     &mirror_url,
                     "./ruleset/cn-ip.mrs",
                     true,
-                    verified_rulesets,
+                    resolve,
                 )?;
             } else {
                 let cn_ip_url = pinned_url("clash-cncidr-txt").unwrap_or(
@@ -224,7 +254,7 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
                     cn_ip_url,
                     "./ruleset/cn-ip.yaml",
                     false,
-                    verified_rulesets,
+                    resolve,
                 )?;
             }
         }
@@ -247,14 +277,7 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
             );
             let rel_path = format!("./ruleset/{tag}.yaml");
             push_mihomo_provider(
-                &mut out,
-                tag,
-                "domain",
-                "yaml",
-                &url,
-                &rel_path,
-                false,
-                verified_rulesets,
+                &mut out, tag, "domain", "yaml", &url, &rel_path, false, resolve,
             )?;
         }
         for tag in &extra_geoip_tags {
@@ -271,14 +294,7 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
             );
             let rel_path = format!("./ruleset/{tag}.yaml");
             push_mihomo_provider(
-                &mut out,
-                tag,
-                "ipcidr",
-                "yaml",
-                &url,
-                &rel_path,
-                false,
-                verified_rulesets,
+                &mut out, tag, "ipcidr", "yaml", &url, &rel_path, false, resolve,
             )?;
         }
     }

@@ -246,7 +246,7 @@ mod win32 {
 type ChangeCallback = Arc<dyn Fn() + Send + Sync>;
 
 pub struct NetworkChangeListener {
-    #[cfg_attr(target_os = "android", allow(dead_code))]
+    #[cfg(not(target_os = "android"))]
     sysproxy: SystemProxyManager,
     telemetry: Option<TelemetryTracker>,
     on_change: Option<ChangeCallback>,
@@ -260,7 +260,10 @@ pub struct NetworkChangeListener {
 
 impl NetworkChangeListener {
     pub fn new(sysproxy: SystemProxyManager) -> Self {
+        #[cfg(target_os = "android")]
+        let _ = sysproxy;
         Self {
+            #[cfg(not(target_os = "android"))]
             sysproxy,
             telemetry: None,
             on_change: None,

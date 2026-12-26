@@ -22,6 +22,7 @@ pub(super) fn shared_clash_delay_client() -> Result<reqwest::Client, String> {
     }
     let built = reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| e.to_string())?;
     Ok(CLIENT.get_or_init(|| built).clone())
@@ -87,36 +88,34 @@ pub async fn probe_clash_api_delay(
             req = req.bearer_auth(secret);
         }
 
-        match req.send().await {
-            Ok(resp) if resp.status().is_success() => {
-                if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    if let Some(delay) = json.get("delay").and_then(|v| v.as_i64()) {
-                        return Ok(delay.max(1));
-                    }
-                    if let Some(msg) = json.get("message").and_then(|v| v.as_str()) {
-                        last_err = msg.to_string();
-                    }
-                }
-            }
-            Ok(resp) => {
-                let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
-                let err_msg = format!("Clash API delay {} ({}): {}", trimmed, status, body.trim());
-                if status != reqwest::StatusCode::NOT_FOUND {
-                    // Proxy exists in the running core (or controller rejected the request);
-                    // stop immediately rather than waiting full timeout on remaining aliases.
-                    return Err(err_msg);
-                }
-                if last_err == "No matching proxy tag found in Clash API"
-                    || last_err.contains("404 Not Found")
-                {
-                    last_err = err_msg;
-                }
-            }
-            Err(e) => {
-                return Err(e.to_string());
-            }
+        let mut response = req.send().await.map_err(|e| e.without_url().to_string())?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            last_err = format!("Clash API delay ({status})");
+            continue;
         }
+        if !status.is_success() {
+            return Err(format!("Clash API delay ({status})"));
+        }
+        // A delay response is a small JSON object. Avoid embedding the node
+        // identifier, target URL or an arbitrary response body in errors.
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| e.without_url().to_string())?
+        {
+            if body.len().saturating_add(chunk.len()) > 16 * 1024 {
+                return Err("Clash API delay response exceeded 16 KiB".into());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let json: serde_json::Value =
+            serde_json::from_slice(&body).map_err(|_| "Invalid Clash API delay response")?;
+        if let Some(delay) = json.get("delay").and_then(|v| v.as_i64()) {
+            return Ok(delay.max(1));
+        }
+        last_err = "Clash API returned no delay measurement".into();
     }
 
     Err(last_err)
@@ -180,7 +179,7 @@ pub async fn probe_url_via_socks_proxy(
         .timeout(timeout_duration)
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.without_url().to_string())?;
     let status = resp.status();
     if status.is_success() || status.is_redirection() {
         Ok(start.elapsed().as_millis().max(1) as i64)
@@ -213,14 +212,17 @@ pub async fn probe_url_via_socks_proxy_warmed(
         .timeout(timeout_duration)
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.without_url().to_string())?;
     let status1 = resp1.status();
     if !status1.is_success() && !status1.is_redirection() {
         return Err(format!("Proxy URL test returned HTTP {}", status1));
     }
     let cold_ms = start1.elapsed().as_millis().max(1) as i64;
-    if resp1.content_length().unwrap_or(0) <= 4096 {
-        let _ = resp1.bytes().await;
+    if resp1.content_length().is_some_and(|len| len <= 4096) {
+        resp1
+            .bytes()
+            .await
+            .map_err(|e| e.without_url().to_string())?;
     }
 
     // Step 2: measure steady-state RTT reusing the warmed keep-alive tunnel.

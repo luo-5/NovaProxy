@@ -274,9 +274,15 @@ async fn handle_client(stream: UnixStream, state: Arc<ServerState>) {
         }
         HelperRequest::Stop => {
             let _gate = state.lifecycle.lock().await;
-            let _ = preempt_active_session(&state).await;
-            scrub_runtime_dir(&state.cfg.runtime_dir);
-            let _ = write_event(&mut write_half, &HelperEvent::Stopped).await;
+            let event = if preempt_active_session(&state).await {
+                scrub_runtime_dir(&state.cfg.runtime_dir);
+                HelperEvent::Stopped
+            } else {
+                HelperEvent::Error {
+                    message: "Previous helper core is still stopping".into(),
+                }
+            };
+            let _ = write_event(&mut write_half, &event).await;
         }
         HelperRequest::Start {
             core,
@@ -339,13 +345,16 @@ async fn handle_client(stream: UnixStream, state: Arc<ServerState>) {
                 return;
             }
 
-            let _ = std::fs::create_dir_all(&state.cfg.runtime_dir);
-            let cfg_filename = match core {
-                CoreType::SingBox => "runtime_sing-box.json",
-                CoreType::Mihomo => "runtime_mihomo.yaml",
-                CoreType::Xray => unreachable!(),
+            // validate_helper_core above admits only sing-box and mihomo.
+            let ext = if core == CoreType::Mihomo {
+                "yaml"
+            } else {
+                "json"
             };
-            let cfg_path = state.cfg.runtime_dir.join(cfg_filename);
+            let cfg_path = state
+                .cfg
+                .runtime_dir
+                .join(format!("runtime_{}.{}", core.as_str(), ext));
             if let Err(e) = atomic_write_private_file(&cfg_path, config_content.as_bytes()) {
                 let _ = write_event(
                     &mut write_half,

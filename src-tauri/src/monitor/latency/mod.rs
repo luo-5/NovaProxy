@@ -369,14 +369,7 @@ pub async fn test_single_node_latency_with_context(
         probe_url_via_socks_proxy_warmed(proc.mixed_port, effective_url, timeout_duration).await
     };
 
-    let res = raw_res.map_err(|err| {
-        let stderr_tail = proc.recent_stderr.lock().trim().to_string();
-        if stderr_tail.is_empty() {
-            err
-        } else {
-            format!("{err} | stderr: {stderr_tail}")
-        }
-    });
+    let res = raw_res.map_err(|err| proc.error_with_detail(err));
 
     proc.shutdown().await;
     res

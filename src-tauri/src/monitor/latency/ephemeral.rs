@@ -111,30 +111,82 @@ fn remove_dir_with_retry(path: &std::path::Path) {
             Err(_) if attempt < 3 => {
                 std::thread::sleep(Duration::from_millis(30 * (attempt + 1) as u64));
             }
-            Err(_) => return,
+            Err(error) => {
+                tracing::warn!(kind = ?error.kind(), "Temporary probe directory cleanup failed");
+                return;
+            }
         }
     }
 }
 
 pub(super) struct EphemeralCoreProcess {
     child: tokio::process::Child,
-    _job: JobObject,
+    job: JobObject,
     _port_lease: ProbePortLease,
     temp_dir: PathBuf,
     pub(super) mixed_port: u16,
     pub(super) clash_api_port: u16,
-    pub(super) recent_stderr: Arc<parking_lot::Mutex<String>>,
+    recent_stderr: Arc<parking_lot::Mutex<Vec<u8>>>,
     cleaned_up: bool,
 }
 
+const STDERR_CAP: usize = 4096;
+
+// Drain immediately during startup. Decode the bounded byte prefix only when
+// reporting an error so multibyte characters may straddle pipe reads.
+async fn drain_stderr(
+    mut reader: impl tokio::io::AsyncRead + Unpin,
+    prefix: Arc<parking_lot::Mutex<Vec<u8>>>,
+) {
+    use tokio::io::AsyncReadExt;
+    let mut chunk = [0; STDERR_CAP];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(n) => {
+                let mut bytes = prefix.lock();
+                let keep = n.min(STDERR_CAP.saturating_sub(bytes.len()));
+                bytes.extend_from_slice(&chunk[..keep]);
+            }
+            Err(error) => {
+                tracing::debug!(kind = ?error.kind(), "Probe stderr stream closed");
+                break;
+            }
+        }
+    }
+}
+
 impl EphemeralCoreProcess {
+    pub(super) fn error_with_detail(&self, error: String) -> String {
+        let bytes = self.recent_stderr.lock().clone();
+        let detail = String::from_utf8_lossy(&bytes);
+        let error = crate::monitor::logs::sanitize_log_message(&error);
+        if detail.trim().is_empty() {
+            error
+        } else {
+            let detail = crate::monitor::logs::sanitize_config_text(detail.trim());
+            format!("{error} | stderr: {detail}")
+        }
+    }
+
     pub(super) async fn shutdown(mut self) {
-        let _ = self.child.kill().await;
-        let _ = tokio::time::timeout(Duration::from_secs(2), self.child.wait()).await;
-        self._job.terminate();
+        let pid = self.child.id();
+        if matches!(
+            tokio::time::timeout(Duration::from_secs(2), self.child.kill()).await,
+            Ok(Ok(()))
+        ) {
+            if let Some(pid) = pid {
+                self.job.remove_pid(pid);
+            }
+        } else {
+            tracing::debug!("Probe child did not confirm exit before job cleanup");
+        }
+        self.job.terminate();
         let dir = self.temp_dir.clone();
-        let _ = tokio::task::spawn_blocking(move || remove_dir_with_retry(&dir)).await;
-        self.cleaned_up = true;
+        // Keep the Drop fallback armed if the blocking task is cancelled.
+        self.cleaned_up = tokio::task::spawn_blocking(move || remove_dir_with_retry(&dir))
+            .await
+            .is_ok();
     }
 }
 
@@ -142,11 +194,15 @@ impl Drop for EphemeralCoreProcess {
     fn drop(&mut self) {
         if !self.cleaned_up {
             let _ = self.child.start_kill();
-            self._job.terminate();
+            self.job.terminate();
             let dir = self.temp_dir.clone();
-            let _ = std::thread::Builder::new()
+            if std::thread::Builder::new()
                 .name("novaproxy-probe-cleanup".to_string())
-                .spawn(move || remove_dir_with_retry(&dir));
+                .spawn(move || remove_dir_with_retry(&dir))
+                .is_err()
+            {
+                remove_dir_with_retry(&self.temp_dir);
+            }
             self.cleaned_up = true;
         }
     }
@@ -210,34 +266,42 @@ pub(super) async fn spawn_ephemeral_probe_core(
         e.to_string()
     })?;
     let mut cmd = build_core_run_command(core, &bin_path, &cfg_path, &temp_dir);
-    cmd.stdout(std::process::Stdio::piped());
+    cmd.stdout(std::process::Stdio::null());
     cmd.stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| {
         remove_dir_with_retry(&temp_dir);
         format!("Failed to spawn ephemeral {core}: {e}")
     })?;
 
-    if let Some(pid) = child.id() {
-        let _ = job.assign_pid(pid);
+    let recent_stderr = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    if let Some(stderr) = child.stderr.take() {
+        tokio::spawn(drain_stderr(stderr, recent_stderr.clone()));
     }
+    // Own all resources before the first await, including during readiness.
+    let mut process = EphemeralCoreProcess {
+        child,
+        job,
+        _port_lease: port_lease,
+        temp_dir,
+        mixed_port,
+        clash_api_port,
+        recent_stderr,
+        cleaned_up: false,
+    };
+    let pid = process.child.id().ok_or("Probe process has no PID")?;
+    process.job.assign_pid(pid).map_err(|e| e.to_string())?;
 
     // Wait briefly until mixed_port (and clash_api_port for non-Xray cores) starts listening
     let mut ready = false;
     let deadline = tokio::time::Instant::now() + Duration::from_millis(3600);
     let mut retry = Duration::from_millis(30);
     while tokio::time::Instant::now() < deadline {
-        if let Ok(Some(exit)) = child.try_wait() {
-            let mut err_buf = Vec::new();
-            if let Some(mut se) = child.stderr.take() {
-                let _ = tokio::io::AsyncReadExt::read_to_end(&mut se, &mut err_buf).await;
-            }
-            job.terminate();
-            remove_dir_with_retry(&temp_dir);
-            let stderr_txt = String::from_utf8_lossy(&err_buf);
-            return Err(format!(
-                "Ephemeral {core} exited prematurely ({exit}): {}",
-                stderr_txt.trim()
-            ));
+        if let Some(exit) = process.child.try_wait().map_err(|e| e.to_string())? {
+            process.job.remove_pid(pid);
+            let error =
+                process.error_with_detail(format!("Ephemeral {core} exited prematurely ({exit})"));
+            process.shutdown().await;
+            return Err(error);
         }
         // Use non-binding connect probes so polling never steals a port mid-bind from the child core.
         let mixed_ready = is_loopback_tcp_listening(mixed_port).await;
@@ -267,10 +331,7 @@ pub(super) async fn spawn_ephemeral_probe_core(
             tokio::select! {
                 biased;
                 _ = token.cancelled() => {
-                    let _ = child.kill().await;
-                    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-                    job.terminate();
-                    remove_dir_with_retry(&temp_dir);
+                    process.shutdown().await;
                     return Err("Cancelled".to_string());
                 }
                 _ = pause => {}
@@ -281,59 +342,13 @@ pub(super) async fn spawn_ephemeral_probe_core(
     }
 
     if !ready {
-        let _ = child.kill().await;
-        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-        job.terminate();
-        remove_dir_with_retry(&temp_dir);
+        process.shutdown().await;
         return Err(format!(
             "Ephemeral {core} failed to bind readiness ports (mixed={mixed_port}, api={clash_api_port})"
         ));
     }
 
-    let recent_stderr = Arc::new(parking_lot::Mutex::new(String::new()));
-
-    // Drain stdout/stderr pipes asynchronously so child output buffers can never deadlock
-    if let Some(mut so) = child.stdout.take() {
-        let log_buf = recent_stderr.clone();
-        tokio::spawn(async move {
-            let mut sink = [0u8; 4096];
-            while let Ok(n) = tokio::io::AsyncReadExt::read(&mut so, &mut sink).await {
-                if n == 0 {
-                    break;
-                }
-                let mut g = log_buf.lock();
-                if g.len() < 4096 {
-                    g.push_str(&String::from_utf8_lossy(&sink[..n]));
-                }
-            }
-        });
-    }
-    if let Some(mut se) = child.stderr.take() {
-        let log_buf = recent_stderr.clone();
-        tokio::spawn(async move {
-            let mut sink = [0u8; 4096];
-            while let Ok(n) = tokio::io::AsyncReadExt::read(&mut se, &mut sink).await {
-                if n == 0 {
-                    break;
-                }
-                let mut g = log_buf.lock();
-                if g.len() < 4096 {
-                    g.push_str(&String::from_utf8_lossy(&sink[..n]));
-                }
-            }
-        });
-    }
-
-    Ok(EphemeralCoreProcess {
-        child,
-        _job: job,
-        _port_lease: port_lease,
-        temp_dir,
-        mixed_port,
-        clash_api_port,
-        recent_stderr,
-        cleaned_up: false,
-    })
+    Ok(process)
 }
 
 pub(super) fn build_ephemeral_probe_settings(
@@ -425,4 +440,32 @@ pub(crate) async fn spawn_single_node_ephemeral_socks(
     .await?;
 
     Ok(EphemeralSocksProxy { proc })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn pipe_drains_after_the_prefix_and_keeps_split_utf8() {
+        // Two-byte pipe forces each emoji to span multiple reads.
+        let (mut writer, reader) = tokio::io::duplex(2);
+        let bytes = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let task = tokio::spawn(drain_stderr(reader, bytes.clone()));
+        let sample = "🚀".repeat(STDERR_CAP / 2);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            writer.write_all(sample.as_bytes()).await.unwrap();
+            drop(writer);
+            task.await.unwrap();
+        })
+        .await
+        .expect("stderr pipe drain");
+        let prefix = bytes.lock();
+        assert_eq!(prefix.len(), STDERR_CAP);
+        assert_eq!(
+            std::str::from_utf8(&prefix).unwrap(),
+            "🚀".repeat(STDERR_CAP / 4)
+        );
+    }
 }

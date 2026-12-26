@@ -1,7 +1,6 @@
 import {
   Copy, Check, Search, Pause, ArrowDownCircle, AlertTriangle, FileText, X,
 } from "../../components/icons/SketchIcons";
-import { readLogFile } from "../../lib/ipc";
 import { formatBytes } from "../../lib/utils";
 import { SkinDivider } from "../../components/SkinDecor";
 import type { LogsState } from "./useLogs";
@@ -10,7 +9,7 @@ export function LogFilters({ state }: { state: LogsState }) {
   const {
     t, viewMode, setViewMode, searchQuery, setSearchQuery, levelFilter, setLevelFilter,
     sourceFilter, setSourceFilter, autoScroll, setAutoScroll, copied, reportCopied,
-    logFiles, selectedLogFile, setSelectedLogFile, setDiskFileContent, handleCopyBugReport,
+    logFiles, selectedLogFile, setSelectedLogFile, refreshLogFile, handleCopyBugReport,
     handleCopyLogs, warnErrorCount, mobileLevelChips, mobileSourceChips,
   } = state;
   return (
@@ -180,11 +179,7 @@ export function LogFilters({ state }: { state: LogsState }) {
               </select>
               <button
                 type="button"
-                onClick={() => {
-                  if (selectedLogFile) {
-                    void readLogFile(selectedLogFile, 500).then(setDiskFileContent);
-                  }
-                }}
+                onClick={refreshLogFile}
                 className="sketch-btn text-xs min-h-[38px] md:min-h-0"
               >
                 {t("common.refresh")}

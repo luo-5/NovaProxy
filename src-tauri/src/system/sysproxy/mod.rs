@@ -39,7 +39,7 @@ pub struct SysProxySnapshot {
 }
 
 /// Splits `"host:port"` cleanly, supporting IPv6 bracket notation `"[::1]:7890"`.
-#[cfg_attr(any(target_os = "windows", target_os = "android"), allow(dead_code))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn split_host_port(server: &str) -> (String, u16) {
     let trimmed = server.trim();
     if let Some(rest) = trimmed.strip_prefix('[') {
@@ -56,16 +56,25 @@ fn split_host_port(server: &str) -> (String, u16) {
     (trimmed.to_string(), 7890)
 }
 
-#[cfg_attr(any(target_os = "windows", target_os = "android"), allow(dead_code))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn normalize_bypass_domains(bypass: &str) -> Vec<String> {
     let tokens: Vec<&str> = bypass
         .split([';', ','])
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("<local>"))
         .collect();
-    let has_172_slash12 = tokens
-        .iter()
-        .any(|s| *s == "172.16.*" || *s == "172.16.0.0/12");
+    // Only collapse a complete set of /16 ranges. A user's 172.16.* entry
+    // alone must not also bypass the proxy for 172.17.* through 172.31.*.
+    fn private_172_range(token: &str) -> Option<u8> {
+        token.strip_prefix("172.")?.strip_suffix(".*")?.parse().ok()
+    }
+    let mut private_ranges = 0u16;
+    for token in &tokens {
+        if let Some(n @ 16..=31) = private_172_range(token) {
+            private_ranges |= 1 << (n - 16);
+        }
+    }
+    let has_172_slash12 = private_ranges == u16::MAX || tokens.contains(&"172.16.0.0/12");
 
     let mut out = Vec::with_capacity(tokens.len());
     for s in tokens {
@@ -74,12 +83,7 @@ fn normalize_bypass_domains(bypass: &str) -> Vec<String> {
             "10.*" => Some("10.0.0.0/8".to_string()),
             "192.168.*" => Some("192.168.0.0/16".to_string()),
             other => {
-                if let Some(n) = other
-                    .strip_prefix("172.")
-                    .and_then(|r| r.strip_suffix(".*"))
-                    .and_then(|v| v.parse::<u8>().ok())
-                    .filter(|n| (16..=31).contains(n))
-                {
+                if let Some(n @ 16..=31) = private_172_range(other) {
                     if has_172_slash12 {
                         (n == 16).then(|| "172.16.0.0/12".to_string())
                     } else {
@@ -253,7 +257,7 @@ impl SystemProxyManager {
                 .baseline
                 .lock()
                 .as_ref()
-                .expect("baseline captured")
+                .ok_or_else(|| SystemError::General("Missing system proxy baseline".into()))?
                 .apply(Some((server, bypass_str)));
             if let Err(err) = result {
                 // Keep ownership if rollback fails, so shutdown can retry it.

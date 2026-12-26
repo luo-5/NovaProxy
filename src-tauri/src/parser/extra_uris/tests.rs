@@ -17,3 +17,22 @@ fn test_snell_and_shadowtls_secret_and_version_bounds() {
     assert!(parse_shadowtls("shadowtls://pw@example.com:443?version=4#Bad").is_err());
     assert!(parse_shadowtls("shadowtls://pw@example.com:443?version=256#Bad").is_err());
 }
+
+#[test]
+fn http_default_proxy_port_preserves_explicit_80_and_unicode_remarks() {
+    for (uri, expected) in [
+        ("http://example.org#测试🚀", 8080),
+        ("http://example.org:80#测试🚀", 80),
+        ("http://[2001:db8::80]#测试🚀", 8080),
+        ("http://[2001:db8::1]:80#测试🚀", 80),
+        ("https://example.org:443#测试🚀", 443),
+    ] {
+        let node = parse_http(uri).unwrap();
+        assert_eq!(node.port, expected);
+        assert_eq!(node.name, "测试🚀");
+        let reparsed = parse_http(&to_uri_http(&node).unwrap()).unwrap();
+        assert_eq!(reparsed.port, expected);
+        assert_eq!(reparsed.server, node.server);
+        assert_eq!(reparsed.name, node.name);
+    }
+}

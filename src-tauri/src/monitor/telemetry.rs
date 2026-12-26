@@ -1,6 +1,6 @@
 use crate::model::{CoreType, LogLevel, ProtocolType};
 use chrono::Utc;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
@@ -9,7 +9,6 @@ use std::sync::Arc;
 use ts_rs::TS;
 
 const MAX_START_SAMPLES: usize = 64;
-const MAX_FAILOVER_SAMPLES: usize = 32;
 const MAX_CRASH_SAMPLES: usize = 32;
 const MAX_FRONTEND_ERRORS: usize = 64;
 
@@ -154,7 +153,9 @@ struct TelemetryInner {
 #[derive(Clone, Default)]
 pub struct TelemetryTracker {
     inner: Arc<RwLock<TelemetryInner>>,
-    storage_path: Arc<RwLock<Option<std::path::PathBuf>>>,
+    // Serialize snapshot capture and publication across cloned trackers.
+    // Never hold the counters lock while performing filesystem I/O.
+    storage_path: Arc<Mutex<Option<std::path::PathBuf>>>,
 }
 
 impl TelemetryTracker {
@@ -164,6 +165,7 @@ impl TelemetryTracker {
 
     /// Attaches a persistent JSON file to restore previous session metrics across restarts/elevations.
     pub fn attach_storage_file(&self, path: std::path::PathBuf) {
+        let mut storage = self.storage_path.lock();
         if let Ok(raw) = std::fs::read_to_string(&path) {
             if let Ok(loaded) = serde_json::from_str::<TelemetryInner>(&raw) {
                 let mut g = self.inner.write();
@@ -196,29 +198,34 @@ impl TelemetryTracker {
                 }
             }
         }
-        *self.storage_path.write() = Some(path);
+        *storage = Some(path);
     }
 
     /// Persists current telemetry counters atomically to the attached storage file (if configured).
     pub fn persist_snapshot(&self) {
-        let Some(path) = self.storage_path.read().clone() else {
+        let storage = self.storage_path.lock();
+        let Some(path) = storage.as_ref() else {
             return;
         };
-        let payload = {
-            let g = self.inner.read();
-            serde_json::to_vec(&*g).ok()
+        let Ok(bytes) = serde_json::to_vec(&*self.inner.read()) else {
+            tracing::warn!("Could not serialize the telemetry snapshot");
+            return;
         };
-        if let Some(bytes) = payload {
-            let _ = crate::storage::atomic::atomic_write_file(&path, &bytes);
+        if let Err(error) = crate::storage::atomic::atomic_write_file(path, &bytes) {
+            tracing::warn!(kind = ?error.kind(), "Could not persist the telemetry snapshot");
         }
     }
 
-    pub fn record_core_start(&self, sample: CoreStartSample) {
+    pub fn record_core_start(&self, mut sample: CoreStartSample) {
+        sample.error = sample
+            .error
+            .as_deref()
+            .map(crate::monitor::logs::sanitize_log_message);
         {
             let mut g = self.inner.write();
-            g.total_core_starts += 1;
+            g.total_core_starts = g.total_core_starts.saturating_add(1);
             if sample.port_reassigned {
-                g.port_reassigned_count += 1;
+                g.port_reassigned_count = g.port_reassigned_count.saturating_add(1);
             }
             if g.starts.len() >= MAX_START_SAMPLES {
                 g.starts.pop_front();
@@ -237,16 +244,16 @@ impl TelemetryTracker {
         let key = format!("{:?}", protocol).to_ascii_lowercase();
         let mut g = self.inner.write();
         let entry = g.latency_stats.entry(key).or_default();
-        entry.total += 1;
+        entry.total = entry.total.saturating_add(1);
         match latency_ms {
             Some(ms) if ms >= 0 => {
                 let u_ms = ms as u64;
-                entry.successes += 1;
+                entry.successes = entry.successes.saturating_add(1);
                 entry.sum_ms = entry.sum_ms.saturating_add(u_ms);
                 entry.max_ms = entry.max_ms.max(u_ms);
             }
             _ => {
-                entry.timeouts += 1;
+                entry.timeouts = entry.timeouts.saturating_add(1);
                 if let Some(err) = error {
                     entry.last_error = Some(crate::monitor::logs::sanitize_log_message(err));
                 }
@@ -257,8 +264,7 @@ impl TelemetryTracker {
     pub fn record_failover(&self) {
         {
             let mut g = self.inner.write();
-            g.failover_count += 1;
-            let _ = MAX_FAILOVER_SAMPLES;
+            g.failover_count = g.failover_count.saturating_add(1);
         }
         self.persist_snapshot();
     }
@@ -266,7 +272,7 @@ impl TelemetryTracker {
     pub fn record_crash(&self, core: CoreType, exit_code: Option<i32>, reason: &str) {
         {
             let mut g = self.inner.write();
-            g.crash_count += 1;
+            g.crash_count = g.crash_count.saturating_add(1);
             if g.crashes.len() >= MAX_CRASH_SAMPLES {
                 g.crashes.pop_front();
             }
@@ -283,7 +289,7 @@ impl TelemetryTracker {
     pub fn record_network_change(&self) {
         {
             let mut g = self.inner.write();
-            g.network_change_count += 1;
+            g.network_change_count = g.network_change_count.saturating_add(1);
         }
         self.persist_snapshot();
     }
@@ -291,9 +297,9 @@ impl TelemetryTracker {
     pub fn record_subscription_refresh(&self, success: bool) {
         {
             let mut g = self.inner.write();
-            g.subscription_refresh_count += 1;
+            g.subscription_refresh_count = g.subscription_refresh_count.saturating_add(1);
             if !success {
-                g.subscription_fail_count += 1;
+                g.subscription_fail_count = g.subscription_fail_count.saturating_add(1);
             }
         }
         self.persist_snapshot();
@@ -313,7 +319,7 @@ impl TelemetryTracker {
             g.frontend_errors.push_back(FrontendErrorSample {
                 timestamp: Utc::now().timestamp_millis(),
                 level,
-                component: component.into(),
+                component: crate::monitor::logs::sanitize_log_message(&component.into()),
                 message: crate::monitor::logs::sanitize_log_message(&message.into()),
             });
         }
@@ -443,7 +449,7 @@ fn build_optimization_insights(
     }
 
     for stat in latency_by_protocol {
-        if stat.total >= 3 && stat.timeouts * 2 > stat.total {
+        if stat.total >= 3 && stat.timeouts > stat.total / 2 {
             insights.push(OptimizationInsight {
                 code: format!("HIGH_TIMEOUT_{}", stat.protocol.to_ascii_uppercase()),
                 severity: InsightSeverity::Warn,
@@ -504,6 +510,26 @@ fn build_optimization_insights(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_snapshot_writers_publish_the_latest_counts() {
+        let path = std::env::temp_dir().join(format!("telemetry-{}.json", uuid::Uuid::new_v4()));
+        let tracker = TelemetryTracker::new();
+        tracker.attach_storage_file(path.clone());
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..4 {
+                        tracker.record_network_change();
+                    }
+                });
+            }
+        });
+        let restored = TelemetryTracker::new();
+        restored.attach_storage_file(path.clone());
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(restored.summarize(None).network_change_count, 16);
+    }
 
     #[test]
     fn test_telemetry_insights_generation() {

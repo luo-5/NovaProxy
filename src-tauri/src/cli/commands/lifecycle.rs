@@ -1,5 +1,34 @@
 use super::*;
 use crate::core::CoreStartRequest;
+
+// An asynchronous start can finish after a concurrent settings update.
+// Only revert requested fields whose values still match the failed attempt.
+fn rollback_start(
+    current: &mut AppSettings,
+    changes: &Value,
+    before: &AppSettings,
+    attempted: &AppSettings,
+) -> std::result::Result<(bool, bool), String> {
+    let fields = changes
+        .as_object()
+        .ok_or("Expected an object for startup options")?;
+    let snapshot = json!(current);
+    let attempted = json!(attempted);
+    let before = json!(before);
+    let mut rollback = serde_json::Map::new();
+    for key in fields.keys() {
+        if snapshot[key] == attempted[key] && snapshot[key] != before[key] {
+            rollback.insert(key.clone(), before[key].clone());
+        }
+    }
+    if rollback.is_empty() {
+        return Ok((false, false));
+    }
+    let (merged, dirty) = settings::merge_app_settings_patch(current, &Value::Object(rollback))?;
+    *current = merged;
+    Ok((true, dirty))
+}
+
 pub async fn start(rt: &Runtime, up: Up, restart: bool) -> Result<Value> {
     let s = &rt.state;
     if !rt.online {
@@ -61,12 +90,16 @@ pub async fn start(rt: &Runtime, up: Up, restart: bool) -> Result<Value> {
     };
     if result.is_err() {
         if changed {
-            let mut rollback = changes;
-            let old = json!(before);
-            for (k, v) in rollback.as_object_mut().unwrap() {
-                *v = old[k].clone()
+            let dirty =
+                s.db.modify_app_settings_atomic(
+                    changes.get("routing_mode").is_some(),
+                    false,
+                    |current| rollback_start(current, &changes, &before, &next),
+                )
+                .map_err(|_| failed("启动失败且无法恢复启动前设置，请检查数据库状态"))?;
+            if dirty {
+                s.core_manager.mark_config_dirty();
             }
-            let _ = patch(s, rollback);
         }
         return Err(Error(
             if !s
@@ -270,6 +303,9 @@ pub fn env(s: &AppState, unset: bool, shell: &str) -> Result<Value> {
 }
 
 pub async fn child(ctx: &Context, auto: bool, cmd: &[String]) -> Result<u8> {
+    let (program, arguments) = cmd
+        .split_first()
+        .ok_or_else(|| invalid("请指定要运行的命令"))?;
     if ctx.request(Cmd::Status { watch: false }).await?["running"] != true {
         if !auto {
             return Err(offline());
@@ -283,8 +319,8 @@ pub async fn child(ctx: &Context, auto: bool, cmd: &[String]) -> Result<u8> {
         })
         .await?,
     )?;
-    let mut child = tokio::process::Command::new(&cmd[0]);
-    child.args(&cmd[1..]).envs(vars);
+    let mut child = tokio::process::Command::new(program);
+    child.args(arguments).envs(vars);
     let status = if ctx.args.json {
         let out = child.output().await?;
         println!(
@@ -319,4 +355,27 @@ mod tests {
             "Remove-Item Env:X -ErrorAction SilentlyContinue"
         )
     }
+}
+
+#[test]
+fn failed_start_only_reverts_fields_owned_by_the_attempt() {
+    let before = AppSettings::default();
+    let changes = json!({"mixed_port": 12345,"tun_mode":true});
+    let (attempt, _) = settings::merge_app_settings_patch(&before, &changes).unwrap();
+    let mut edited = AppSettings {
+        mixed_port: 12346,
+        exit_check_enabled: true,
+        ..attempt.clone()
+    };
+    assert_eq!(
+        rollback_start(&mut edited, &changes, &before, &attempt).unwrap(),
+        (true, true)
+    );
+    assert_eq!(edited.mixed_port, 12346);
+    assert!(edited.exit_check_enabled);
+    assert!(!edited.tun_mode);
+    assert_eq!(
+        rollback_start(&mut edited, &changes, &before, &attempt).unwrap(),
+        (false, false)
+    );
 }

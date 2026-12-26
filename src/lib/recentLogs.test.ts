@@ -24,4 +24,29 @@ describe("RecentLogs", () => {
     buffer.merge([{ seq: 1 }]);
     expect(buffer.snapshot()?.map((row) => row.seq)).toEqual([3, 4, 5]);
   });
+
+  it("keeps late events in sequence order before the first snapshot", () => {
+    const buffer = new RecentLogs(3);
+    for (const seq of [3, 1, 2]) buffer.push({ seq });
+    expect(buffer.snapshot()?.map((entry) => entry.seq)).toEqual([1, 2, 3]);
+    expect(buffer.cursor).toBe(3);
+  });
+
+  it("preserves the most recent window when a wrapped queue receives late events", () => {
+    const buffer = new RecentLogs(3);
+    for (const seq of [1, 2, 3, 5]) buffer.push({ seq });
+    buffer.snapshot();
+    expect(buffer.push({ seq: 1 })).toBe(false);
+    expect(buffer.snapshot()).toBeUndefined();
+    expect(buffer.push({ seq: 4 })).toBe(true);
+    expect(buffer.snapshot()?.map((entry) => entry.seq)).toEqual([3, 4, 5]);
+  });
+
+  it("retains concurrent live lines when resuming after a gap larger than the window", () => {
+    const buffer = new RecentLogs(3);
+    buffer.push({ seq: 1 });
+    buffer.push({ seq: 10000 });
+    buffer.merge([{ seq: 9997 }, { seq: 9998 }, { seq: 9999 }]);
+    expect(buffer.snapshot()?.map((entry) => entry.seq)).toEqual([9998, 9999, 10000]);
+  });
 });

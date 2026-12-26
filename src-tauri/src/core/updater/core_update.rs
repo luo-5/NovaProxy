@@ -1,5 +1,6 @@
 use crate::core::process::{configure_command_no_window, ensure_executable};
 use crate::model::CoreType;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use flate2::read::GzDecoder;
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap};
@@ -390,7 +391,14 @@ impl CoreUpdater {
             ))
         }
 
-        #[cfg(not(target_os = "android"))]
+        #[cfg(target_os = "ios")]
+        {
+            let _ = (core, proxy_url);
+            Err(UpdaterError::UnsupportedOnPlatform(
+                "In-app binary replacement is unavailable on iOS".to_owned(),
+            ))
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let client = build_http_client(proxy_url)?;
             let api_url = format!(
@@ -618,7 +626,7 @@ impl CoreUpdater {
     }
 }
 
-#[cfg_attr(target_os = "android", allow(dead_code))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(super) fn copy_bounded<R: Read, W: std::io::Write>(
     reader: &mut R,
     writer: &mut W,
@@ -635,7 +643,7 @@ pub(super) fn copy_bounded<R: Read, W: std::io::Write>(
     Ok(written)
 }
 
-#[cfg_attr(target_os = "android", allow(dead_code))]
+#[cfg(any(test, not(any(target_os = "android", target_os = "ios"))))]
 pub(super) fn is_allowed_windows_core_exe(
     fname: &str,
     expected_name: &str,
@@ -646,7 +654,7 @@ pub(super) fn is_allowed_windows_core_exe(
         || (fname.starts_with(&format!("{expected_stem}-")) && fname.ends_with(".exe"))
 }
 
-#[cfg_attr(target_os = "android", allow(dead_code))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn extract_binary_from_archive(
     archive_path: &Path,
     core: CoreType,

@@ -278,3 +278,43 @@ fn test_android_root_disables_runtime_fake_ip() {
     settings.android_root_mode = false;
     assert!(!should_disable_fake_ip_for_android_root(&settings, true));
 }
+
+#[tokio::test]
+async fn listener_readiness_distinguishes_closed_and_listening_sockets() {
+    use super::lifecycle::listener_ready;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    assert!(listener_ready(port, Duration::from_secs(2)).await);
+    // TCP port zero cannot be a listening port. No race with another test's bind.
+    assert!(!listener_ready(0, Duration::from_millis(40)).await);
+}
+
+#[tokio::test]
+async fn stopping_crashed_relay_resets_session_and_pending_recovery() {
+    let root = crate::test_support::WorkDir::new();
+    let mgr = CoreManager::new(&root.0, root.0.join("runtime"));
+    {
+        let mut state = mgr.state.lock();
+        state.status.lifecycle = CoreLifecycleState::Crashed {
+            exit_code: None,
+            reason: "fixture".into(),
+        };
+        state.status.started_at = Some(100);
+        state.status.upstream_core = Some(CoreType::Xray);
+        state.status.relay_port = Some(9988);
+        state.status.runtime_active_node_id = Some("fixture".into());
+        state.status.actual_clash_api_port = Some(9999);
+        state.active_instance_id = 45;
+        state.last_start_request = Some(CoreStartRequest::default());
+        state.active_clash_api_secret = Some("fixture-only".into());
+        state.crash_timestamps.push_back(100);
+    }
+    let status = mgr.stop().await.unwrap();
+    assert_eq!(status.lifecycle, CoreLifecycleState::Stopped);
+    assert!(status.started_at.is_none() && status.runtime_active_node_id.is_none());
+    assert!(status.relay_port.is_none() && status.upstream_core.is_none());
+    assert!(status.actual_clash_api_port.is_none() && mgr.active_clash_api_secret().is_none());
+    let state = mgr.state.lock();
+    assert_eq!(state.active_instance_id, 0);
+    assert!(state.last_start_request.is_none() && state.crash_timestamps.is_empty());
+}

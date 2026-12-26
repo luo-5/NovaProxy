@@ -10,6 +10,15 @@ pub(super) const APP_SETTINGS_KEY: &str = "app_settings";
 pub(super) const ROUTING_SETTINGS_KEY: &str = "routing_settings";
 pub(super) const DNS_SETTINGS_KEY: &str = "dns_settings";
 
+fn node_id_exists(tx: &Transaction<'_>, id: &str) -> Result<bool, String> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM nodes WHERE id=?1)",
+        [id],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
 fn encrypt_secret_field(secrets: &SecretBox, value: &str) -> StorageResult<String> {
     if value.is_empty() || is_encrypted(value) {
         return Ok(value.to_string());
@@ -257,6 +266,20 @@ impl Database {
     where
         F: FnOnce(&mut AppSettings) -> Result<(bool, R), String>,
     {
+        self.update_settings_in_tx(sync_routing, sync_ipv6, |_, current| f(current))
+    }
+
+    // Transaction-local queries must use the provided handle. Calling a Database
+    // method here would re-enter the connection mutex.
+    fn update_settings_in_tx<F, R>(
+        &self,
+        sync_routing: bool,
+        sync_ipv6: bool,
+        f: F,
+    ) -> Result<R, String>
+    where
+        F: FnOnce(&Transaction<'_>, &mut AppSettings) -> Result<(bool, R), String>,
+    {
         let mut conn = self.conn.lock();
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -265,7 +288,7 @@ impl Database {
             read_json_setting_conn(&tx, APP_SETTINGS_KEY, true).map_err(|e| e.to_string())?;
         decrypt_app_settings_from_storage(&self.secrets, &mut current)
             .map_err(|e| e.to_string())?;
-        let (should_save, result) = f(&mut current)?;
+        let (should_save, result) = f(&tx, &mut current)?;
         if should_save {
             let stored = encrypt_app_settings_for_storage(&self.secrets, &current)
                 .map_err(|e| e.to_string())?;
@@ -282,6 +305,66 @@ impl Database {
             self.settings_tx.send_replace(());
         }
         Ok(result)
+    }
+
+    /// Recheck the selected ID in the same transaction as the settings write.
+    /// A concurrent refresh may already have reintroduced a deleted ID.
+    pub(crate) fn clear_deleted_selection(&self, deleted: Option<&str>) -> Result<(), String> {
+        self.update_settings_in_tx(false, false, |tx, settings| {
+            let Some(id) = settings.active_node_id.as_deref() else {
+                return Ok((false, ()));
+            };
+            if deleted.is_some_and(|target| target != id) || node_id_exists(tx, id)? {
+                return Ok((false, ()));
+            }
+            settings.active_node_id = None;
+            Ok((true, ()))
+        })
+    }
+
+    /// Keep valid IDs and legacy display names. Before launch, clear an obsolete
+    /// selection. After launch, persist the chosen ID only if it is still available.
+    /// Returns false when a fallback still needs to be selected.
+    pub(crate) fn reconcile_start_selection(
+        &self,
+        candidate: Option<&str>,
+        clear_stale: bool,
+    ) -> Result<bool, String> {
+        self.update_settings_in_tx(false, false, |tx, settings| {
+            let stored = settings
+                .active_node_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(id) = stored {
+                if node_id_exists(tx, id)? {
+                    return Ok((false, true));
+                }
+                // Legacy names are infrequent and Rust trim handles Unicode spaces.
+                let mut stmt = tx
+                    .prepare_cached("SELECT name FROM nodes")
+                    .map_err(|e| e.to_string())?;
+                let names = stmt
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(|e| e.to_string())?;
+                for name in names {
+                    if name.map_err(|e| e.to_string())?.trim() == id {
+                        return Ok((false, true));
+                    }
+                }
+            }
+            if let Some(id) = candidate.map(str::trim).filter(|v| !v.is_empty()) {
+                if node_id_exists(tx, id)? {
+                    settings.active_node_id = Some(id.to_owned());
+                    return Ok((true, true));
+                }
+            }
+            if clear_stale && stored.is_some() {
+                settings.active_node_id = None;
+                return Ok((true, false));
+            }
+            Ok((false, false))
+        })
     }
 
     pub fn get_routing_settings(&self) -> StorageResult<RoutingSettings> {

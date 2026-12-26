@@ -56,7 +56,6 @@ pub fn parse_sc_query_output(stdout: &str, stderr: &str, exit_code: Option<i32>)
 }
 
 /// Parses `launchctl print system/com.novaproxy.helper` output into `ServiceState`.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn parse_launchctl_print_output(stdout: &str, exit_code: Option<i32>) -> ServiceState {
     if exit_code != Some(0) {
         return ServiceState::Stopped;

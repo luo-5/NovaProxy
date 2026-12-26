@@ -156,11 +156,11 @@ impl HealthMonitor {
 
         // Re-verify node/run instance did not change while awaiting the probe
         let post_status = self.core_manager.status();
-        let post_settings = self.db.get_app_settings().ok();
+        let post_settings = self.db.get_app_settings()?;
         let post_runtime_id = post_status
             .runtime_active_node_id
             .clone()
-            .or_else(|| post_settings.and_then(|s| s.active_node_id));
+            .or(post_settings.active_node_id);
         if post_runtime_id.as_deref() != Some(runtime_id.as_str())
             || post_status.started_at != core_status.started_at
         {
@@ -187,9 +187,14 @@ impl HealthMonitor {
             error: err_msg.clone(),
         };
 
-        let _ = self
+        if self
             .db
-            .record_latency(&node.id, latency_ms, "health_probe", err_msg.as_deref());
+            .record_latency(&node.id, latency_ms, "health_probe", err_msg.as_deref())
+            .is_err()
+        {
+            // A failed history write must not change a successful probe into a failover.
+            tracing::warn!(target: "monitor::health", "Could not persist health probe latency");
+        }
 
         *self.last_result.write() = Some(res.clone());
 

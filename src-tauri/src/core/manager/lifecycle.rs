@@ -5,6 +5,23 @@ use super::preflight::PreparedStart;
 use super::runtime_io::{extract_startup_failure_detail, format_startup_exit_reason};
 use super::*;
 
+/// Bound the entire readiness probe, including a connect that stalls. The
+/// caller watches process exit concurrently to wake immediately on failure.
+pub(super) async fn listener_ready(port: u16, budget: Duration) -> bool {
+    tokio::time::timeout(budget, async {
+        let mut retry = Duration::from_millis(15);
+        while tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+            .await
+            .is_err()
+        {
+            tokio::time::sleep(retry).await;
+            retry = (retry * 2).min(Duration::from_millis(160));
+        }
+    })
+    .await
+    .is_ok()
+}
+
 impl CoreManager {
     pub(super) fn start_locked_boxed(
         &self,
@@ -147,51 +164,35 @@ impl CoreManager {
                 }
                 upstream_pid = Some(up_pid);
             }
-            let mut up_pipe_handles = Some(self.attach_pipe_readers(up_core, &mut up_proc));
-            // Poll upstream TCP listener readiness instead of fixed blind sleep
-            let mut retry = Duration::from_millis(15);
-            let ready_deadline = Instant::now() + Duration::from_millis(1200);
-            loop {
-                if let Ok(Some(early_exit)) = up_proc.try_wait() {
-                    job.terminate();
-                    let base = format!(
-                        "Upstream {} exited prematurely with code {:?}",
-                        up_core,
-                        early_exit.code()
-                    );
-                    let detail = self
-                        .collect_startup_exit_detail(
-                            up_core,
-                            up_log_seq,
-                            up_pipe_handles.take().unwrap_or_default(),
-                        )
-                        .await;
-                    let reason = format_startup_exit_reason(base, detail);
-                    self.mark_crashed(Some(up_core), early_exit.code(), &reason);
-                    record_start_err(
-                        port_resolve_ms,
-                        spawn_timer.elapsed().as_millis() as u64,
-                        port_res.reassigned,
-                        &reason,
-                    );
-                    return Err(ManagerError::Process(ProcessError::SpawnFailed(
-                        std::io::Error::other(reason),
-                    )));
+            let up_pipe_handles = self.attach_pipe_readers(up_core, &mut up_proc);
+            let failure = tokio::select! {
+                biased;
+                result = up_proc.wait() => match result {
+                    Ok(status) => {
+                        job.remove_pid(up_pid);
+                        let detail = self.collect_startup_exit_detail(up_core, up_log_seq, up_pipe_handles).await;
+                        let base = format!("Upstream {} exited prematurely with code {:?}", up_core, status.code());
+                        Some((status.code(), format_startup_exit_reason(base, detail)))
+                    }
+                    Err(e) => Some((None, format!("Cannot wait for upstream {up_core}: {e}"))),
+                },
+                ready = listener_ready(relay_p, Duration::from_secs(15)) => {
+                    (!ready).then(|| (None, format!("Upstream {up_core} failed to open relay port {relay_p} within startup deadline")))
                 }
-                if tokio::net::TcpStream::connect(("127.0.0.1", relay_p))
-                    .await
-                    .is_ok()
-                {
-                    break;
-                }
-                if Instant::now() >= ready_deadline {
-                    break;
-                }
-                tokio::time::sleep(
-                    retry.min(ready_deadline.saturating_duration_since(Instant::now())),
-                )
-                .await;
-                retry = (retry * 2).min(Duration::from_millis(160));
+            };
+            if let Some((code, reason)) = failure {
+                job.terminate();
+                let _ = up_proc.kill().await;
+                self.mark_crashed(Some(up_core), code, &reason);
+                record_start_err(
+                    port_resolve_ms,
+                    spawn_timer.elapsed().as_millis() as u64,
+                    port_res.reassigned,
+                    &reason,
+                );
+                return Err(ManagerError::Process(ProcessError::SpawnFailed(
+                    std::io::Error::other(reason),
+                )));
             }
             upstream_child = Some(up_proc);
             upstream_core_out = Some(up_core);
@@ -214,7 +215,7 @@ impl CoreManager {
 
         let primary_log_seq = self.logs.latest_seq();
 
-        let (mut child, mut primary_pipe_handles): (
+        let (mut child, primary_pipe_handles): (
             PrimaryChild,
             Option<Vec<tokio::task::JoinHandle<()>>>,
         ) = if use_tun_helper {
@@ -273,7 +274,9 @@ impl CoreManager {
             }
             #[cfg(not(any(target_os = "windows", target_os = "macos")))]
             {
-                unreachable!()
+                return Err(ManagerError::InvalidConfig(
+                    "Privileged TUN helper is unavailable on this platform".into(),
+                ));
             }
         } else {
             let mut cmd = build_core_run_command_with_role(
@@ -335,50 +338,35 @@ impl CoreManager {
         // 5.5 Verify primary core does not exit immediately (e.g. missing TUN privilege / bind failure)
         // and wait until its local mixed inbound starts accepting connections (fail closed on timeout).
         // Keep headroom for initial remote rule-set fetches on cold start; ready polling returns immediately.
-        let mut retry = Duration::from_millis(20);
-        let primary_ready_deadline = Instant::now() + Duration::from_millis(15000);
-        let mut primary_ready = false;
-        loop {
-            if let Ok(Some(early_exit_code)) = child.try_wait() {
-                if let Some(mut up) = upstream_child {
-                    let _ = up.kill().await;
-                    let _ = tokio::time::timeout(Duration::from_secs(1), up.wait()).await;
+        let startup_failure = tokio::select! {
+            biased;
+            result = child.wait() => match result {
+                Ok(code) => {
+                    job.remove_pid(pid);
+                    let base = format!("Core {} exited prematurely during startup (exit code: {:?})", core, code);
+                    let detail = if let Some(handles) = primary_pipe_handles {
+                        self.collect_startup_exit_detail(core, primary_log_seq, handles).await
+                    } else {
+                        child.drain_startup_logs().await;
+                        let entries = self.logs.list(Some(primary_log_seq), Some(64));
+                        extract_startup_failure_detail(&entries, core)
+                    };
+                    Some((Some(core), code, format_startup_exit_reason(base, detail)))
                 }
-                job.terminate();
-                let base = format!(
-                    "Core {} exited prematurely during startup (exit code: {:?})",
-                    core, early_exit_code
-                );
-                let detail = if let Some(handles) = primary_pipe_handles.take() {
-                    self.collect_startup_exit_detail(core, primary_log_seq, handles)
-                        .await
-                } else {
-                    child.drain_startup_logs().await;
-                    let entries = self.logs.list(Some(primary_log_seq), Some(64));
-                    extract_startup_failure_detail(&entries, core)
-                };
-                let reason = format_startup_exit_reason(base, detail);
-                self.mark_crashed(Some(core), early_exit_code, &reason);
-                record_start_err(
-                    port_resolve_ms,
-                    spawn_timer.elapsed().as_millis() as u64,
-                    port_res.reassigned,
-                    &reason,
-                );
-                return Err(ManagerError::Process(ProcessError::SpawnFailed(
-                    std::io::Error::other(reason),
-                )));
-            }
-            if let Some(ref mut up) = upstream_child {
-                if let Ok(Some(up_exit)) = up.try_wait() {
-                    child.kill_and_wait().await;
-                    job.terminate();
-                    let base = format!(
-                        "Upstream core {:?} exited while primary {} was starting (exit code: {:?})",
-                        upstream_core_out,
-                        core,
-                        up_exit.code()
-                    );
+                Err(e) => Some((Some(core), None, format!("Cannot wait for core {core}: {e}"))),
+            },
+            result = async {
+                match upstream_child.as_mut() {
+                    Some(up) => up.wait().await,
+                    None => std::future::pending().await,
+                }
+            } => match result {
+                Ok(status) => {
+                    if let Some(pid) = upstream_pid {
+                        job.remove_pid(pid);
+                    }
+                    let base = format!("Upstream core {:?} exited while primary {} was starting (exit code: {:?})",
+                        upstream_core_out, core, status.code());
                     let detail = match (upstream_core_out, upstream_log_seq) {
                         (Some(up_core), Some(seq)) => {
                             let entries = self.logs.list(Some(seq), Some(64));
@@ -386,47 +374,24 @@ impl CoreManager {
                         }
                         _ => None,
                     };
-                    let reason = format_startup_exit_reason(base, detail);
-                    self.mark_crashed(upstream_core_out, up_exit.code(), &reason);
-                    record_start_err(
-                        port_resolve_ms,
-                        spawn_timer.elapsed().as_millis() as u64,
-                        port_res.reassigned,
-                        &reason,
-                    );
-                    return Err(ManagerError::Process(ProcessError::SpawnFailed(
-                        std::io::Error::other(reason),
-                    )));
+                    Some((upstream_core_out, status.code(), format_startup_exit_reason(base, detail)))
                 }
+                Err(e) => Some((upstream_core_out, None, format!("Cannot wait for upstream core: {e}"))),
+            },
+            ready = listener_ready(port_res.actual_port, Duration::from_secs(15)) => {
+                (!ready).then(|| (Some(core), None, format!(
+                    "Core {} failed to open local mixed port {} within startup deadline",
+                    core, port_res.actual_port
+                )))
             }
-            if tokio::net::TcpStream::connect(("127.0.0.1", port_res.actual_port))
-                .await
-                .is_ok()
-            {
-                primary_ready = true;
-                break;
-            }
-            if Instant::now() >= primary_ready_deadline {
-                break;
-            }
-            tokio::time::sleep(
-                retry.min(primary_ready_deadline.saturating_duration_since(Instant::now())),
-            )
-            .await;
-            retry = (retry * 2).min(Duration::from_millis(160));
-        }
-        if !primary_ready {
+        };
+        if let Some((failed_core, code, reason)) = startup_failure {
+            job.terminate();
             child.kill_and_wait().await;
             if let Some(mut up) = upstream_child {
                 let _ = up.kill().await;
-                let _ = tokio::time::timeout(Duration::from_secs(1), up.wait()).await;
             }
-            job.terminate();
-            let reason = format!(
-                "Core {} failed to open local mixed port {} within startup deadline",
-                core, port_res.actual_port
-            );
-            self.mark_crashed(Some(core), None, &reason);
+            self.mark_crashed(failed_core, code, &reason);
             record_start_err(
                 port_resolve_ms,
                 spawn_timer.elapsed().as_millis() as u64,
@@ -638,18 +603,10 @@ impl CoreManager {
                 CoreLifecycleState::Stopped => return Ok(guard.status.clone()),
                 CoreLifecycleState::Crashed { .. } => {
                     guard.stopping_intentionally = true;
-                    guard
-                        .status
-                        .lifecycle
-                        .transition_to(CoreLifecycleState::Stopped)?;
-                    guard.status.pid = None;
-                    guard.status.upstream_pid = None;
-                    let snap = guard.status.clone();
-                    drop(guard);
-                    // The crashed core process has already exited; drop its leftover config.
-                    self.cleanup_runtime_configs();
-                    self.emit_status(&snap);
-                    return Ok(snap);
+                    guard.crash_timestamps.clear();
+                    // Already exited. Skip the Clash API query but perform the
+                    // same state reset and file cleanup as a normal stop.
+                    (guard.status.active_core, None)
                 }
                 _ => {
                     guard.stopping_intentionally = true;
@@ -711,10 +668,17 @@ impl CoreManager {
 
         let stopped_status = {
             let mut guard = self.state.lock();
-            let _ = guard
+            guard
                 .status
                 .lifecycle
-                .transition_to(CoreLifecycleState::Stopped);
+                .transition_to(CoreLifecycleState::Stopped)?;
+            guard.active_instance_id = 0;
+            guard.last_start_request = None;
+            guard.active_clash_api_secret = None;
+            guard.active_effective_remote_dns = None;
+            guard.active_effective_ipv6 = true;
+            guard.active_routing_mode = None;
+            guard.active_tun_excluded_ips = None;
             guard.status.pid = None;
             guard.status.started_at = None;
             guard.status.upstream_core = None;

@@ -14,21 +14,26 @@ impl CoreManager {
         if running.instance_id != watched_instance_id || self.state.lock().stopping_intentionally {
             return;
         }
+        let main_pid = running.child.id();
+        let upstream_pid = running.upstream_child.as_ref().and_then(|up| up.id());
         let upstream = async {
             match (running.upstream_child.as_mut(), running.upstream_core) {
-                (Some(up), Some(kind)) => up.wait().await.map(|s| (kind, s.code())),
+                (Some(up), Some(kind)) => up.wait().await.map(|s| (kind, s.code(), upstream_pid)),
                 _ => std::future::pending().await,
             }
         };
         let crashed_info = tokio::select! {
             biased;
             _ = stopping => return,
-            result = running.child.wait() => result.map(|code| (core, code)),
+            result = running.child.wait() => result.map(|code| (core, code, main_pid)),
             result = upstream => result,
         };
         match crashed_info {
-            Ok((exited_core, code)) => {
+            Ok((exited_core, code, reaped_pid)) => {
                 if let Some(finished) = holder.take() {
+                    if let Some(pid) = reaped_pid {
+                        finished._job.remove_pid(pid);
+                    }
                     finished._job.terminate();
                 }
                 drop(holder);
@@ -121,6 +126,7 @@ impl CoreManager {
                                 let can_recover = {
                                     let g = mgr.state.lock();
                                     g.active_instance_id == watched_instance_id
+                                        && g.auto_heal
                                         && !g.stopping_intentionally
                                         && matches!(
                                             g.status.lifecycle,
@@ -128,6 +134,19 @@ impl CoreManager {
                                         )
                                 };
                                 if !can_recover {
+                                    // Recovery may have been disabled during backoff.
+                                    // Never scrub files owned by a newer session.
+                                    let cleanup = {
+                                        let g = mgr.state.lock();
+                                        g.active_instance_id == watched_instance_id
+                                            && matches!(
+                                                g.status.lifecycle,
+                                                CoreLifecycleState::Crashed { .. }
+                                            )
+                                    };
+                                    if cleanup {
+                                        mgr.cleanup_runtime_configs();
+                                    }
                                     break;
                                 }
                                 match mgr.start_locked_boxed(req.clone()).await {

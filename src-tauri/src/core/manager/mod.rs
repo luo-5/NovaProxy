@@ -272,14 +272,6 @@ impl PrimaryChild {
         }
     }
 
-    fn try_wait(&mut self) -> std::io::Result<Option<Option<i32>>> {
-        match self {
-            PrimaryChild::Local(c) => c.try_wait().map(|opt| opt.map(|s| s.code())),
-            #[cfg(any(target_os = "windows", target_os = "macos"))]
-            PrimaryChild::Helper(h) => Ok(h.try_wait()),
-        }
-    }
-
     async fn wait(&mut self) -> std::io::Result<Option<i32>> {
         match self {
             PrimaryChild::Local(c) => c.wait().await.map(|status| status.code()),
@@ -711,6 +703,7 @@ impl CoreManager {
                 CoreLifecycleState::Stopped | CoreLifecycleState::Crashed { .. }
             ) {
                 guard.status.pid = None;
+                guard.status.upstream_pid = None;
             }
             guard.status.clone()
         };

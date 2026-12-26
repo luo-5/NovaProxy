@@ -38,9 +38,10 @@ export function useSubscriptions() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const fetchSeqRef = useRef<number>(0);
-  const mountedRef = useRef<boolean>(true);
+  const mountedRef = useRef(false);
 
   const fetchSubs = async () => {
+    if (!mountedRef.current) return;
     const seq = ++fetchSeqRef.current;
     try {
       setLoadError(null);

@@ -167,69 +167,43 @@ fn resolve_and_patch_config_port_with_reserved(
         (new_port, true)
     };
 
-    // Check secondary JSON socket inbounds (excluding primary_idx) against conflict or collision
-    if auto_fallback {
-        let mut used_ports = reserved_ports.to_vec();
-        used_ports.push(actual_port);
-        if let Some(inbounds) = json_val.get_mut("inbounds").and_then(|v| v.as_array_mut()) {
-            for (idx, inb) in inbounds.iter_mut().enumerate() {
-                if Some(idx) == primary_idx {
-                    continue;
-                }
-                let key = if inb.get("listen_port").is_some() {
-                    "listen_port"
-                } else if inb.get("port").is_some() {
-                    "port"
-                } else {
-                    continue;
-                };
-                if let Some(p) = inb
-                    .get(key)
-                    .and_then(|v| v.as_u64())
-                    .and_then(|p| u16::try_from(p).ok())
-                {
-                    let inb_allow_lan = inb
-                        .get("listen")
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|h| h != "127.0.0.1" && h != "::1");
-                    let mut chosen = p;
-                    if used_ports.contains(&p) || !is_port_available(p, inb_allow_lan) {
-                        let start = p.max(actual_port).saturating_add(1);
-                        if let Ok(free) =
-                            find_available_port_excluding(start, inb_allow_lan, &used_ports)
-                        {
-                            chosen = free;
-                            inb[key] = Value::from(free);
-                        }
-                    }
-                    used_ports.push(chosen);
-                }
+    // All sockets share the same set of reserved ports, even when automatic
+    // reassignment is off. Never defer known conflicts until after spawning.
+    let mut used_ports = reserved_ports.to_vec();
+    used_ports.push(actual_port);
+    if let Some(inbounds) = json_val.get_mut("inbounds").and_then(|v| v.as_array_mut()) {
+        for (idx, inb) in inbounds.iter_mut().enumerate() {
+            if Some(idx) == primary_idx {
+                continue;
             }
+            let key = if inb.get("listen_port").is_some() {
+                "listen_port"
+            } else {
+                "port"
+            };
+            let Some(p) = inb
+                .get(key)
+                .and_then(Value::as_u64)
+                .and_then(|p| u16::try_from(p).ok())
+            else {
+                continue;
+            };
+            let inb_allow_lan = inb
+                .get("listen")
+                .and_then(Value::as_str)
+                .is_some_and(|h| h != "127.0.0.1" && h != "::1");
+            let chosen = auxiliary_port(p, actual_port, inb_allow_lan, auto_fallback, &used_ports)?;
+            if chosen != p {
+                inb[key] = Value::from(chosen);
+            }
+            used_ports.push(chosen);
         }
-
-        // Check sing-box experimental.clash_api.external_controller port against ALL used_ports
-        if let Some(ctrl) = json_val
-            .pointer("/experimental/clash_api/external_controller")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-        {
-            if let Some((host, api_port)) = parse_host_port(&ctrl) {
-                let mut chosen_api = api_port;
-                if used_ports.contains(&api_port) || !is_port_available(api_port, false) {
-                    if let Ok(free) = find_available_port_excluding(
-                        api_port.max(actual_port).saturating_add(1),
-                        false,
-                        &used_ports,
-                    ) {
-                        chosen_api = free;
-                        if let Some(slot) =
-                            json_val.pointer_mut("/experimental/clash_api/external_controller")
-                        {
-                            *slot = Value::String(format!("{host}:{free}"));
-                        }
-                    }
-                }
-                used_ports.push(chosen_api);
+    }
+    if let Some(slot) = json_val.pointer_mut("/experimental/clash_api/external_controller") {
+        if let Some((host, port)) = slot.as_str().and_then(parse_host_port) {
+            let chosen = auxiliary_port(port, actual_port, false, auto_fallback, &used_ports)?;
+            if chosen != port {
+                *slot = Value::String(format!("{host}:{chosen}"));
             }
         }
     }
@@ -243,6 +217,26 @@ fn resolve_and_patch_config_port_with_reserved(
         reassigned,
         config_content: formatted,
     })
+}
+
+fn auxiliary_port(
+    requested: u16,
+    primary: u16,
+    allow_lan: bool,
+    auto_fallback: bool,
+    used_ports: &[u16],
+) -> Result<u16, ProcessError> {
+    if !used_ports.contains(&requested) && is_port_available(requested, allow_lan) {
+        return Ok(requested);
+    }
+    if !auto_fallback {
+        return Err(ProcessError::PortInUse(requested));
+    }
+    find_available_port_excluding(
+        requested.max(primary).saturating_add(1),
+        allow_lan,
+        used_ports,
+    )
 }
 
 fn parse_host_port(addr: &str) -> Option<(&str, u16)> {
@@ -297,27 +291,10 @@ fn resolve_and_patch_mihomo_yaml_ports_with_reserved(
     let mut used_ports = reserved_ports.to_vec();
     used_ports.push(actual_port);
 
-    let new_ctrl = if auto_fallback {
-        detected_ctrl.as_ref().and_then(|(host, api_port)| {
-            if used_ports.contains(api_port) || !is_port_available(*api_port, false) {
-                find_available_port_excluding(
-                    (*api_port).max(actual_port).saturating_add(1),
-                    false,
-                    &used_ports,
-                )
-                .ok()
-                .map(|p| format!("{host}:{p}"))
-            } else {
-                None
-            }
-        })
+    let new_ctrl = if let Some((host, port)) = detected_ctrl {
+        let chosen = auxiliary_port(port, actual_port, false, auto_fallback, &used_ports)?;
+        (chosen != port).then(|| format!("{host}:{chosen}"))
     } else {
-        // NP-P2-01: Still detect auxiliary port self-conflict against mixed_port even when auto_fallback is disabled.
-        if let Some((_, api_port)) = &detected_ctrl {
-            if used_ports.contains(api_port) {
-                return Err(ProcessError::PortInUse(*api_port));
-            }
-        }
         None
     };
 

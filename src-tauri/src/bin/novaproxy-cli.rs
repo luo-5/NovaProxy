@@ -17,10 +17,14 @@ fn main() -> std::process::ExitCode {
         novaproxy_lib::cli::restore_terminal();
         eprintln!("NovaProxy 内部错误");
     }));
-    tokio::runtime::Builder::new_multi_thread()
+    let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .expect("Tokio")
+    else {
+        eprintln!("无法启动异步运行时");
+        return std::process::ExitCode::FAILURE;
+    };
+    runtime
         .block_on(novaproxy_lib::cli::main(pass, backup))
         .into()
 }

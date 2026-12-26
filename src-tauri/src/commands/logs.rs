@@ -1,3 +1,4 @@
+mod archive;
 use crate::core::{CoreLifecycleState, CoreStatusInfo};
 use crate::model::{AppSettings, LogLevel, RoutingMode};
 use crate::monitor::{
@@ -393,8 +394,6 @@ pub(crate) fn build_bug_report_summary_markdown(
 pub async fn export_diagnostic_bundle(
     state: State<'_, AppState>,
 ) -> Result<DiagnosticBundleResult, String> {
-    use std::io::{BufRead, Seek, SeekFrom};
-
     let state_clone = state.inner().clone();
     // Flush async log writer, snapshot diagnostics & DB inputs off the Tokio worker thread
     let (diag_json, bug_report_md, disk_log_files, plan_inputs, log_dir, exports_dir) =
@@ -494,14 +493,20 @@ pub async fn export_diagnostic_bundle(
 
         std::fs::create_dir_all(&exports_dir).map_err(|e| e.to_string())?;
         let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
-        let uniq = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let uniq = format!("{:08x}", uuid::Uuid::new_v4().as_fields().0);
         let filename = format!("novaproxy-diag-{stamp}-{uniq}.zip");
         let zip_path = exports_dir.join(&filename);
         let tmp_path = exports_dir.join(format!("{filename}.tmp.{uniq}"));
-        let mut tmp_guard = TempFileGuard(Some(tmp_path.clone()));
-
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
         {
-            let file = std::fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(&tmp_path).map_err(|e| e.to_string())?;
+        let mut tmp_guard = TempFileGuard(Some(tmp_path.clone()));
+        {
             set_owner_only_file_perms(&tmp_path);
             let mut zip = zip::ZipWriter::new(file);
             let opts = zip::write::SimpleFileOptions::default()
@@ -517,77 +522,41 @@ pub async fn export_diagnostic_bundle(
             zip.write_all(bug_report_md.as_bytes())
                 .map_err(|e| e.to_string())?;
 
-            if let Some(cfg) = effective_cfg_opt {
-                if zip.start_file("effective_config.txt", opts).is_ok() {
-                    let _ = zip.write_all(cfg.as_bytes());
+            for (name, config) in [
+                ("effective_config.txt", effective_cfg_opt),
+                ("effective_upstream_config.txt", upstream_cfg_opt),
+            ] {
+                if let Some(text) = config {
+                    zip.start_file(name, opts).map_err(|e| e.to_string())?;
+                    zip.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
                 }
             }
-            if let Some(up_cfg) = upstream_cfg_opt {
-                if zip.start_file("effective_upstream_config.txt", opts).is_ok() {
-                    let _ = zip.write_all(up_cfg.as_bytes());
-                }
-            }
-
-            // Stream each log file line-by-line (capped to trailing 8 MiB per file) to avoid OOM
             for lf in disk_log_files {
-                let src = log_dir.join(&lf.name);
-                let Ok(mut f) = std::fs::File::open(&src) else {
-                    continue;
+                let file = match std::fs::File::open(log_dir.join(&lf.name)) {
+                    Ok(file) => file,
+                    // The writer may rotate away a listed log before we open it.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e.to_string()),
                 };
-                let file_len = f.metadata().map(|m| m.len()).unwrap_or(0);
-                let truncated = file_len > MAX_EXPORT_BYTES_PER_LOG;
-                if truncated {
-                    let _ = f.seek(SeekFrom::Start(file_len - MAX_EXPORT_BYTES_PER_LOG));
-                }
-                let archive_name = format!("logs/{}", lf.name);
-                if zip.start_file(&archive_name, opts).is_err() {
-                    continue;
-                }
-                let mut reader = std::io::BufReader::with_capacity(64 * 1024, f);
-                let mut line_buf = Vec::with_capacity(4096);
-                if truncated {
-                    // Discard partial first line after seek
-                    let _ = reader.read_until(b'\n', &mut line_buf);
-                    let _ = zip.write_all(
-                        format!(
-                            "[diagnostic export truncated: showing trailing {} bytes of {} bytes]\n",
-                            MAX_EXPORT_BYTES_PER_LOG, file_len
-                        )
-                        .as_bytes(),
-                    );
-                }
-                loop {
-                    line_buf.clear();
-                    match reader.read_until(b'\n', &mut line_buf) {
-                        Ok(0) => break,
-                        Ok(_) => {
-                            let line_str = String::from_utf8_lossy(&line_buf);
-                            let clean = sanitize_log_message(&line_str);
-                            if zip.write_all(clean.as_bytes()).is_err() {
-                                break;
-                            }
-                        }
-                        Err(_) => break,
-                    }
-                }
+                let size = file.metadata().map_err(|e| e.to_string())?.len();
+                zip.start_file(format!("logs/{}", lf.name), opts)
+                    .map_err(|e| e.to_string())?;
+                archive::copy_tail(file, size, MAX_EXPORT_BYTES_PER_LOG, &mut zip)
+                    .map_err(|e| e.to_string())?;
             }
-
-            zip.finish().map_err(|e| e.to_string())?;
+            let file = zip.finish().map_err(|e| e.to_string())?;
+            file.sync_all().map_err(|e| e.to_string())?;
         }
-
-        if zip_path.exists() {
-            let _ = std::fs::remove_file(&zip_path);
-        }
-        std::fs::rename(&tmp_path, &zip_path).map_err(|e| e.to_string())?;
+        let size_bytes = std::fs::metadata(&tmp_path)
+            .map_err(|e| e.to_string())?
+            .len();
+        crate::storage::atomic::replace_file_safely(&tmp_path, &zip_path)
+            .map_err(|e| e.to_string())?;
         tmp_guard.disarm();
         set_owner_only_file_perms(&zip_path);
-        let size_bytes = std::fs::metadata(&zip_path).map(|m| m.len()).unwrap_or(0);
-
         tracing::info!(
             target: "novaproxy::diagnostics",
-            "Exported redacted diagnostic bundle to {} ({} bytes)",
-            zip_path.display(),
-            size_bytes
+            "Exported redacted diagnostic bundle ({} bytes)", size_bytes
         );
 
         Ok(DiagnosticBundleResult {

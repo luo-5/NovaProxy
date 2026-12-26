@@ -82,6 +82,49 @@ describe("foreground polling", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("waits for the first desktop snapshot before starting a foreground timer", async () => {
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    native.listen.mockResolvedValue(native.stop);
+    let resolve!: (value: boolean) => void;
+    native.isVisible.mockReturnValueOnce(new Promise<boolean>((done) => { resolve = done; }));
+    disposers.push(visibleInterval(poll, 1000));
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(poll).not.toHaveBeenCalled();
+    resolve(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(poll).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a late startup error after a native tray event", async () => {
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    native.listen.mockResolvedValue(native.stop);
+    native.isVisible.mockRejectedValueOnce(new Error("window unavailable"));
+    disposers.push(visibleInterval(poll, 1000));
+    await Promise.resolve();
+    native.listen.mock.calls[0][1]({ payload: false });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(readIsVisible()).toBe(false);
+    expect(poll).not.toHaveBeenCalled();
+  });
+
+  it("discards startup results from a previous mount", async () => {
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    native.listen.mockResolvedValue(native.stop);
+    let resolve!: (value: boolean) => void;
+    native.isVisible
+      .mockReturnValueOnce(new Promise<boolean>((done) => { resolve = done; }))
+      .mockResolvedValueOnce(false);
+    const stop = visibleInterval(poll, 1000);
+    await Promise.resolve();
+    stop();
+    disposers.push(visibleInterval(poll, 1000));
+    await vi.advanceTimersByTimeAsync(0);
+    resolve(true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(poll).not.toHaveBeenCalled();
+  });
+
   it("stops timers on start-to-tray even if the document is visible", async () => {
     Object.assign(window, { __TAURI_INTERNALS__: {} });
     native.listen.mockResolvedValue(native.stop);

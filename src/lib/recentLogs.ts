@@ -16,6 +16,15 @@ export class RecentLogs<T extends { seq: number }> {
 
   push(entry: T): boolean {
     if (this.ids.has(entry.seq)) return false;
+    // Concurrent producers can deliver an event after its successor. Avoid evicting
+    // a newer line for an old event that has already fallen outside the window.
+    if (entry.seq < this.newest) {
+      if (this.entries.length === this.capacity && entry.seq < this.entries[this.head].seq) {
+        return false;
+      }
+      this.merge([entry]);
+      return true;
+    }
     if (this.entries.length === this.capacity) {
       this.ids.delete(this.entries[this.head].seq);
       this.entries[this.head] = entry;

@@ -182,3 +182,54 @@ fn test_singbox_tun_first_inbound_does_not_block_mixed_port_fallback() {
         Some(u64::from(res.actual_port))
     );
 }
+
+#[test]
+fn disabled_fallback_rejects_secondary_inbound_and_controller_conflicts() {
+    let occupied = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let busy = occupied.local_addr().unwrap().port();
+    let mixed = find_available_port(23000, false).unwrap();
+    let sb = serde_json::json!({
+        "inbounds":[{"listen_port":mixed}],
+        "experimental":{"clash_api":{"external_controller": format!("127.0.0.1:{busy}")}}
+    });
+    let yaml = format!("mixed-port: {mixed}\nexternal-controller: 127.0.0.1:{busy}\n");
+    let xr = serde_json::json!({"inbounds":[{"port":mixed},{"port":busy}]});
+    for (core, cfg) in [
+        (CoreType::SingBox, sb.to_string()),
+        (CoreType::Mihomo, yaml),
+        (CoreType::Xray, xr.to_string()),
+    ] {
+        assert!(
+            matches!(resolve_and_patch_core_ports(core, &cfg,mixed,false,false),
+            Err(ProcessError::PortInUse(p)) if p == busy)
+        );
+    }
+}
+
+#[test]
+fn secondary_ports_avoid_reserved_upstream_and_each_other() {
+    let mixed = find_available_port(24000, false).unwrap();
+    let relay = mixed.wrapping_add(1);
+    let cfg = serde_json::json!({
+        "inbounds":[{"listen_port":mixed},{"listen_port":relay}],
+        "experimental":{"clash_api":{"external_controller":format!("127.0.0.1:{relay}")}}
+    })
+    .to_string();
+    let resolve = |fallback| {
+        resolve_and_patch_core_ports_with_reserved(
+            CoreType::SingBox,
+            &cfg,
+            mixed,
+            false,
+            fallback,
+            &[relay],
+        )
+    };
+    assert!(matches!(resolve(false), Err(ProcessError::PortInUse(p)) if p == relay));
+    let patched = resolve(true).unwrap();
+    let parsed: Value = serde_json::from_str(&patched.config_content).unwrap();
+    let second = parsed["inbounds"][1]["listen_port"].as_u64().unwrap();
+    let api = extract_clash_api_port(CoreType::SingBox, &patched.config_content).unwrap();
+    assert!(![u64::from(relay), u64::from(mixed), u64::from(api)].contains(&second));
+    assert!(![mixed, relay].contains(&api));
+}

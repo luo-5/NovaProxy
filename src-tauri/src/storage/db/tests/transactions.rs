@@ -273,3 +273,28 @@ fn corrupt_policy_group_members_do_not_become_unrestricted_filters() {
     assert!(db.get_group(&group.id).is_err());
     assert!(db.list_groups().is_err());
 }
+
+#[test]
+fn selection_cleanup_rechecks_reimported_ids_and_legacy_names() {
+    let db = Database::open_in_memory().unwrap();
+    let mut node = crate::parser::parse_share_link("socks5://example.org:1080#sample").unwrap();
+    node.name = "　测试线路　".into();
+    db.upsert_node(&node).unwrap();
+    let select = |value: &str| {
+        db.modify_app_settings_atomic(false, false, |s| {
+            s.active_node_id = Some(value.to_owned());
+            Ok((true, ()))
+        })
+        .unwrap()
+    };
+    select("测试线路");
+    assert!(db.reconcile_start_selection(None, true).unwrap());
+    assert!(db.reconcile_start_selection(Some(&node.id), false).unwrap());
+    assert!(db.get_app_settings().unwrap().active_node_id.as_deref() == Some("测试线路"));
+    select("obsolete");
+    assert!(!db.reconcile_start_selection(None, true).unwrap());
+    assert!(db.get_app_settings().unwrap().active_node_id.is_none());
+    assert!(db.reconcile_start_selection(Some(&node.id), false).unwrap());
+    db.clear_deleted_selection(Some(&node.id)).unwrap();
+    assert!(db.get_app_settings().unwrap().active_node_id.as_deref() == Some(node.id.as_str()));
+}

@@ -160,11 +160,22 @@ pub fn to_uri_socks5(node: &ProxyNode) -> ParseResult<String> {
 /// Parses `http://` or `https://` proxy share links
 pub fn parse_http(uri: &str) -> ParseResult<ProxyNode> {
     let trimmed = uri.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    let is_https = lower.starts_with("https://");
-
     let url = Url::parse(trimmed).map_err(|e| ParseError::InvalidUri(e.to_string()))?;
-    let (server, port) = extract_url_host_port(&url, Some(if is_https { 443 } else { 8080 }))?;
+    let is_https = url.scheme() == "https";
+    // Url elides explicit :80 for HTTP, but our omitted-port proxy default is
+    // 8080. Recover just the port from the original authority, before path/query.
+    let default_port = if is_https {
+        443
+    } else {
+        trimmed
+            .split_once("://")
+            .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+            .and_then(|authority| authority.rsplit_once(':'))
+            .and_then(|(_, port)| port.parse::<u16>().ok())
+            .filter(|&port| port == 80)
+            .unwrap_or(8080)
+    };
+    let (server, port) = extract_url_host_port(&url, Some(default_port))?;
     let params = parse_query_map(&url);
     let name = extract_remarks(&url, &server, port);
     let (username, password) = extract_user_pass(&url);

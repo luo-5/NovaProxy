@@ -264,31 +264,9 @@ pub(crate) fn clear_stale_active_node_in_db(
     db: &crate::storage::Database,
     deleted_node_id: Option<&str>,
 ) {
-    // Snapshot existing node IDs BEFORE acquiring `modify_app_settings_atomic` because
-    // `Database` wraps `rusqlite::Connection` in a non-reentrant `parking_lot::Mutex`;
-    // querying `db.get_node(...)` inside the closure would deadlock the calling thread.
-    let existing_ids: Option<std::collections::HashSet<String>> = if deleted_node_id.is_none() {
-        db.list_nodes()
-            .ok()
-            .map(|nodes| nodes.into_iter().map(|n| n.id).collect())
-    } else {
-        None
-    };
-
-    let _ = db.modify_app_settings_atomic(false, false, |settings| {
-        let should_clear = match (deleted_node_id, settings.active_node_id.as_deref()) {
-            (Some(target), Some(active)) => target == active,
-            (None, Some(active)) => existing_ids
-                .as_ref()
-                .is_some_and(|ids| !ids.contains(active)),
-            _ => false,
-        };
-        if should_clear {
-            settings.active_node_id = None;
-            return Ok((true, ()));
-        }
-        Ok((false, ()))
-    });
+    if db.clear_deleted_selection(deleted_node_id).is_err() {
+        tracing::warn!("Could not reconcile the selection after node deletion");
+    }
 }
 
 pub fn clear_stale_active_node(state: &AppState, deleted_node_id: Option<&str>) {
@@ -327,49 +305,40 @@ pub fn resolve_persisted_active_node_id(
 /// Clears a stored `active_node_id` that matches neither a node id nor a node name.
 /// Name matches stay selected, unlike `clear_stale_active_node(None)` which only looks up by id.
 fn clear_unresolvable_active_node(state: &AppState) {
-    let Ok(nodes) = state.db.list_nodes() else {
-        return;
-    };
-    let _ = state
-        .db
-        .modify_app_settings_atomic(false, false, |settings| {
-            let has_stored = settings
-                .active_node_id
-                .as_deref()
-                .map(str::trim)
-                .is_some_and(|id| !id.is_empty());
-            if has_stored
-                && !stored_active_node_is_valid(&nodes, settings.active_node_id.as_deref())
-            {
-                settings.active_node_id = None;
-                return Ok((true, ()));
-            }
-            Ok((false, ()))
-        });
+    if state.db.reconcile_start_selection(None, true).is_err() {
+        tracing::warn!("Could not verify the selected node before startup");
+    }
 }
 
 /// Keeps SQLite `active_node_id` aligned with the node that actually started when the
 /// stored selection was unset or stale.
 fn persist_started_active_node(state: &AppState, runtime_active_node_id: Option<&str>) {
+    match state
+        .db
+        .reconcile_start_selection(runtime_active_node_id, false)
+    {
+        Ok(true) => return,
+        Err(_) => {
+            tracing::warn!("Could not persist the selected node after startup");
+            return;
+        }
+        Ok(false) => {}
+    }
+    // Only rank full nodes if neither the saved nor the runtime ID can be used.
+    // Read outside the write transaction, then recheck the choice before persisting.
     let Ok(nodes) = state.db.list_nodes() else {
+        tracing::warn!("Could not load fallback candidates after startup");
         return;
     };
-    let _ = state
-        .db
-        .modify_app_settings_atomic(false, false, |settings| {
-            if stored_active_node_is_valid(&nodes, settings.active_node_id.as_deref()) {
-                return Ok((false, ()));
-            }
-            if let Some(chosen) = resolve_persisted_active_node_id(
-                &nodes,
-                settings.active_node_id.as_deref(),
-                runtime_active_node_id,
-            ) {
-                settings.active_node_id = Some(chosen);
-                return Ok((true, ()));
-            }
-            Ok((false, ()))
-        });
+    if let Some(node) = pick_fallback_node(&nodes, None, None) {
+        if state
+            .db
+            .reconcile_start_selection(Some(&node.id), false)
+            .is_err()
+        {
+            tracing::warn!("Could not persist fallback selection after startup");
+        }
+    }
 }
 
 /// On desktop platforms (Windows/Linux/macOS), if a lean install lacks an optional secondary core

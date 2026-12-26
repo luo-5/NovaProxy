@@ -76,7 +76,11 @@ export function useLogs() {
   const [telemetry, setTelemetry] = useState<TelemetrySummary | null>(null);
   const [logFiles, setLogFiles] = useState<LogFileInfo[]>([]);
   const [selectedLogFile, setSelectedLogFile] = useState<string>("");
-  const [diskFileContent, setDiskFileContent] = useState<string>("");
+  const [diskFile, setDiskFile] = useState<{ name: string; content: string } | null>(null);
+  const diskFileContent = diskFile?.name === selectedLogFile ? diskFile.content : "";
+  const [diskRevision, setDiskRevision] = useState(0);
+  const refreshLogFile = () => setDiskRevision((revision) => revision + 1);
+  const diagnosticsSeq = useRef(0);
   const [loadingDiagnostics, setLoadingDiagnostics] = useState<boolean>(false);
   const [exportingBundle, setExportingBundle] = useState<boolean>(false);
   const [showAllLogs, setShowAllLogs] = useState<boolean>(false);
@@ -94,13 +98,12 @@ export function useLogs() {
 
   const isPageVisible = usePageVisibility();
   const isPageVisibleRef = useRef<boolean>(isPageVisible);
-  isPageVisibleRef.current = isPageVisible;
 
   const logContainerRef = useRef<HTMLDivElement | null>(null);
   const bufferRef = useRef<RecentLogs<CoreLogEntry> | null>(null);
   if (!bufferRef.current) bufferRef.current = new RecentLogs(1000);
   const flushTimerRef = useRef<number | null>(null);
-  const wasHiddenRef = useRef<boolean>(false);
+  const [logListenerReady, setLogListenerReady] = useState(false);
 
   const flushPendingLogs = useCallback(() => {
     if (flushTimerRef.current !== null) {
@@ -111,55 +114,46 @@ export function useLogs() {
     if (snapshot) setLogs(snapshot);
   }, []);
 
-  // F-08 / M-09: When returning from tray/background, paginate cursor-based backfill cleanly
+  // Subscribe before the first snapshot. On resume fetch the latest window directly:
+  // a long tray session can produce more lines than a bounded cursor walk would reach.
   useEffect(() => {
-    if (!isPageVisible) {
+    if (!isPageVisible || !logListenerReady) {
       if (flushTimerRef.current !== null) {
         window.clearTimeout(flushTimerRef.current);
         flushTimerRef.current = null;
       }
-      wasHiddenRef.current = true;
       return;
     }
     flushPendingLogs();
-    if (wasHiddenRef.current) {
-      wasHiddenRef.current = false;
-      let cancelled = false;
-      void (async () => {
-        const PAGE_SIZE = 500;
-        const MAX_PAGES = 6;
-        const buffer = bufferRef.current;
-        if (!buffer) return;
-        let cursor = buffer.cursor;
-        for (let page = 0; page < MAX_PAGES && !cancelled; page++) {
-          const entries = await coreLogs(cursor, PAGE_SIZE).catch(() => null);
-          if (cancelled || buffer !== bufferRef.current || !entries?.length) break;
-          buffer.merge(entries);
-          if (cursor === undefined || entries.length < PAGE_SIZE) break;
-          // Advance by this page alone, independent of any simultaneous live events.
-          const next = entries.reduce((max, item) => Math.max(max, item.seq), cursor);
-          if (next <= cursor) break;
-          cursor = next;
-        }
-        if (!cancelled) flushPendingLogs();
-      })();
-      return () => {
-        cancelled = true;
-      };
-    }
-  }, [isPageVisible, flushPendingLogs]);
+    const buffer = bufferRef.current;
+    if (!buffer) return;
+    let cancelled = false;
+    void coreLogs(undefined, buffer.cursor === undefined ? 500 : 1000)
+      .then((entries) => {
+        if (cancelled || buffer !== bufferRef.current) return;
+        buffer.merge(entries);
+        flushPendingLogs();
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isPageVisible, logListenerReady, flushPendingLogs]);
 
   const showToast = useCallback((msg: string, tone: "info" | "success" | "warn" | "error" = "info") => {
     toast.show({ message: msg, tone });
   }, []);
 
   const refreshDiagnostics = useCallback(async () => {
+    if (!isPageVisibleRef.current) return;
+    const seq = ++diagnosticsSeq.current;
     setLoadingDiagnostics(true);
     try {
       const [telRes, filesRes] = await Promise.allSettled([
         getTelemetrySummary(),
         getLogFiles(),
       ]);
+      if (seq !== diagnosticsSeq.current) return;
       if (telRes.status === "fulfilled") {
         setTelemetry(telRes.value);
       }
@@ -172,25 +166,37 @@ export function useLogs() {
         );
       }
     } finally {
-      setLoadingDiagnostics(false);
+      if (seq === diagnosticsSeq.current) setLoadingDiagnostics(false);
     }
   }, []);
 
   useEffect(() => {
-    if (isPageVisible) void refreshDiagnostics();
+    isPageVisibleRef.current = isPageVisible;
+    if (!isPageVisible) return;
+    void refreshDiagnostics();
+    return () => {
+      isPageVisibleRef.current = false;
+      diagnosticsSeq.current += 1;
+    };
   }, [isPageVisible, refreshDiagnostics]);
 
   useEffect(() => {
     let disposed = false;
 
+    const before = useAppStore.getState();
     Promise.allSettled([coreStatus(), getAppSettings()])
       .then(([statusRes, settingsRes]) => {
         if (disposed) return;
-        const s = statusRes.status === "fulfilled" ? statusRes.value : null;
-        const settings = settingsRes.status === "fulfilled" ? settingsRes.value : null;
+        const current = useAppStore.getState();
+        const s = current.coreStatus !== before.coreStatus
+          ? current.coreStatus
+          : statusRes.status === "fulfilled" ? statusRes.value : null;
+        const settings = current.appSettings !== before.appSettings
+          ? current.appSettings
+          : settingsRes.status === "fulfilled" ? settingsRes.value : null;
         if (s) {
           setStatus(s);
-          setCoreStatus(s);
+          if (s !== current.coreStatus) setCoreStatus(s);
         }
         const preferred = s?.active_core ?? settings?.preferred_core;
         if (preferred) setSelectedCore(preferred);
@@ -199,7 +205,7 @@ export function useLogs() {
           setMixedPort(port);
           setMixedPortInput(String(port));
         }
-        if (settings) {
+        if (settings && settings !== current.appSettings) {
           setAppSettings(settings);
           setLogLevel(settings.log_level);
           setVerboseDiagnostics(Boolean(settings.verbose_diagnostics));
@@ -241,15 +247,7 @@ export function useLogs() {
       })
       .catch(() => {})
       .finally(() => {
-        if (disposed) return;
-        const buffer = bufferRef.current;
-        coreLogs(undefined, 500)
-          .then((entries) => {
-            if (disposed || !buffer || buffer !== bufferRef.current) return;
-            buffer.merge(entries);
-            if (isPageVisibleRef.current) flushPendingLogs();
-          })
-          .catch(() => {});
+        if (!disposed) setLogListenerReady(true);
       });
 
     onCoreStatusChange((newStatus) => {
@@ -281,12 +279,17 @@ export function useLogs() {
   }, [refreshDiagnostics, setAppSettings, setCoreStatus, flushPendingLogs]);
 
   useEffect(() => {
-    if (viewMode === "files" && selectedLogFile) {
-      readLogFile(selectedLogFile, 500)
-        .then(setDiskFileContent)
-        .catch((err) => setDiskFileContent(`Failed to read log file: ${String(err)}`));
-    }
-  }, [viewMode, selectedLogFile]);
+    if (!isPageVisible || viewMode !== "files" || !selectedLogFile) return;
+    let cancelled = false;
+    void readLogFile(selectedLogFile, 500)
+      .catch((err) => `Failed to read log file: ${String(err)}`)
+      .then((content) => {
+        if (!cancelled) setDiskFile({ name: selectedLogFile, content });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isPageVisible, viewMode, selectedLogFile, diskRevision]);
 
   useEffect(() => {
     if (autoScroll && viewMode === "live" && isPageVisible && logContainerRef.current) {
@@ -657,7 +660,7 @@ export function useLogs() {
     setConfigEdited, showConfigEditor, setShowConfigEditor, busy, errorMsg, viewMode,
     setViewMode, searchQuery, setSearchQuery, levelFilter, setLevelFilter, sourceFilter,
     setSourceFilter, autoScroll, setAutoScroll, copied, reportCopied, telemetry, logFiles,
-    selectedLogFile, setSelectedLogFile, diskFileContent, setDiskFileContent,
+    selectedLogFile, setSelectedLogFile, diskFileContent, refreshLogFile,
     loadingDiagnostics, exportingBundle, setShowAllLogs, logContainerRef, showToast,
     refreshDiagnostics, handleStart, handleStop, handleRestart, handleClearLogs,
     handleExportBundle, handlePersistLogSettings, handleOpenLogDirectory,

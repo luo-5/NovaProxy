@@ -568,21 +568,14 @@ pub fn inspect_helper_service(
     let service_state = query_service_state().unwrap_or(ServiceState::NotInstalled);
     let local_hashes = collect_local_core_hashes(cores_dir, override_cores_dir);
 
-    if service_state != ServiceState::Running {
-        let detail = match service_state {
-            ServiceState::NotInstalled => {
-                if bundled_helper_present {
-                    "NovaProxyHelper service is not installed. Install once to enable UAC-free TUN switching.".to_string()
-                } else {
-                    "NovaProxyHelper binary is not bundled in this build; relaunch as Administrator for TUN.".to_string()
-                }
-            }
-            ServiceState::Stopped => {
-                "NovaProxyHelper service is installed but stopped.".to_string()
-            }
-            ServiceState::Paused => "NovaProxyHelper service is paused.".to_string(),
-            ServiceState::Running => unreachable!(),
-        };
+    let inactive_detail = match service_state {
+        ServiceState::Running => None,
+        ServiceState::NotInstalled if bundled_helper_present => Some("NovaProxyHelper service is not installed. Install once to enable UAC-free TUN switching."),
+        ServiceState::NotInstalled => Some("NovaProxyHelper binary is not bundled in this build; relaunch as Administrator for TUN."),
+        ServiceState::Stopped => Some("NovaProxyHelper service is installed but stopped."),
+        ServiceState::Paused => Some("NovaProxyHelper service is paused."),
+    };
+    if let Some(detail) = inactive_detail {
         return HelperServiceInfo {
             supported: true,
             service_state,
@@ -595,7 +588,7 @@ pub fn inspect_helper_service(
             bundled_helper_present,
             active_core: None,
             active_pid: None,
-            detail,
+            detail: detail.to_owned(),
         };
     }
 

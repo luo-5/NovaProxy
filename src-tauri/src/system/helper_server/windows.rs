@@ -324,9 +324,15 @@ async fn handle_client(pipe: NamedPipeServer, state: Arc<ServerState>) {
         }
         HelperRequest::Stop => {
             let _gate = state.lifecycle.lock().await;
-            let _ = preempt_active_session(&state).await;
-            scrub_runtime_dir(&state.cfg.runtime_dir);
-            let _ = send_event(&mut write_half, &HelperEvent::Stopped).await;
+            let event = if preempt_active_session(&state).await {
+                scrub_runtime_dir(&state.cfg.runtime_dir);
+                HelperEvent::Stopped
+            } else {
+                HelperEvent::Error {
+                    message: "Previous helper core is still stopping".into(),
+                }
+            };
+            let _ = send_event(&mut write_half, &event).await;
         }
         HelperRequest::Start {
             core,

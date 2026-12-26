@@ -3,12 +3,18 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauriRuntime } from "../lib/runtime";
 
-let nativeVisible = true;
+let nativeVisible: boolean | undefined;
 const listeners = new Set<() => void>();
 let stopListening: (() => void) | undefined;
 
+function usesNativeVisibility() {
+  return isTauriRuntime() && !window.NovaAndroidTheme;
+}
+
 export function readIsVisible(): boolean {
-  return nativeVisible && (typeof document === "undefined" || document.visibilityState !== "hidden");
+  // At desktop startup the document can be "visible" while the window opens in the tray.
+  const visible = nativeVisible ?? !usesNativeVisibility();
+  return visible && (typeof document === "undefined" || document.visibilityState !== "hidden");
 }
 
 function listenForVisibility() {
@@ -22,7 +28,7 @@ function listenForVisibility() {
   let disposed = false;
   let receivedEvent = false;
   let unlisten: (() => void) | undefined;
-  if (isTauriRuntime() && !window.NovaAndroidTheme) {
+  if (usesNativeVisibility()) {
     void listen<boolean>("app://window-visible", ({ payload }) => {
       if (disposed) return;
       receivedEvent = true;
@@ -38,6 +44,10 @@ function listenForVisibility() {
       }
     }).catch(() => {
       // Fall back to the Page Visibility API on platforms without window IPC.
+      if (!disposed && !receivedEvent) {
+        nativeVisible = true;
+        notify();
+      }
     });
   }
 
@@ -47,7 +57,7 @@ function listenForVisibility() {
     window.removeEventListener("blur", notify);
     window.removeEventListener("focus", notify);
     unlisten?.();
-    nativeVisible = true;
+    nativeVisible = undefined;
   };
 }
 

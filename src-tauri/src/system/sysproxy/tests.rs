@@ -33,6 +33,18 @@ fn test_host_port_and_bypass_normalization() {
 }
 
 #[test]
+fn partial_private_ranges_keep_the_requested_scope() {
+    assert_eq!(
+        normalize_bypass_domains("172.16.*;172.22.*"),
+        ["172.16.0.0/16", "172.22.0.0/16"]
+    );
+    assert_eq!(
+        normalize_bypass_domains("172.16.0.0/12;172.23.*"),
+        ["172.16.0.0/12"]
+    );
+}
+
+#[test]
 fn test_clone_drop_does_not_clear_active_proxy_and_restore_resets_active() {
     let manager = SystemProxyManager::new();
     *manager.inner.baseline.lock() = Some(Baseline::default());

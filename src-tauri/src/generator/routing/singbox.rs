@@ -24,20 +24,14 @@ pub fn generate_singbox_route_with_targets(
     generate_singbox_route_with_egress(routing, proxy_tag, tun_mode, valid_tags, false)
 }
 
-fn push_singbox_rule_set(
+fn push_singbox_rule_set<E>(
     rule_sets: &mut Vec<Value>,
     has_remote_rule_set: &mut bool,
     tag: &str,
     remote_url: String,
-    verified_rulesets: Option<&BTreeMap<String, PathBuf>>,
-) -> Result<(), String> {
-    // When verified local paths are supplied, default locked tags MUST reference local files
-    // and never fall back to remote URLs (fail closed if a required key is missing).
-    if let Some(paths) = verified_rulesets {
-        let lookup_key = singbox_lock_key_for_tag(tag).unwrap_or(tag);
-        let verified_path = paths.get(lookup_key).ok_or_else(|| {
-            format!("Missing verified local ruleset '{lookup_key}' required for tag '{tag}'")
-        })?;
+    resolve: &RulesetSource<'_, E>,
+) -> Result<(), E> {
+    if let Some(verified_path) = resolve(tag)? {
         rule_sets.push(json!({
             "type": "local",
             "tag": tag,
@@ -70,15 +64,15 @@ pub fn generate_singbox_route_with_egress(
     valid_tags: Option<&HashSet<String>>,
     ipv4_only_egress: bool,
 ) -> Value {
-    generate_singbox_route_with_verified_rulesets(
+    let Ok(rendered) = render_singbox_route(
         routing,
         proxy_tag,
         tun_mode,
         valid_tags,
         ipv4_only_egress,
-        None,
-    )
-    .expect("sing-box route planning without verified map is infallible")
+        &remote_ruleset,
+    );
+    rendered
 }
 
 /// Builds the Android virtual-TUN-DNS DoT rejection rule so Android 9+ Opportunistic Private DNS
@@ -106,6 +100,39 @@ pub fn generate_singbox_route_with_verified_rulesets(
     ipv4_only_egress: bool,
     verified_rulesets: Option<&BTreeMap<String, PathBuf>>,
 ) -> Result<Value, String> {
+    let Some(paths) = verified_rulesets else {
+        return Ok(generate_singbox_route_with_egress(
+            routing,
+            proxy_tag,
+            tun_mode,
+            valid_tags,
+            ipv4_only_egress,
+        ));
+    };
+    render_singbox_route(
+        routing,
+        proxy_tag,
+        tun_mode,
+        valid_tags,
+        ipv4_only_egress,
+        &|tag| {
+            let lookup_key = singbox_lock_key_for_tag(tag).unwrap_or(tag);
+            let path = paths.get(lookup_key).ok_or_else(|| {
+                format!("Missing verified local ruleset '{lookup_key}' required for tag '{tag}'")
+            })?;
+            Ok(Some(path.as_path()))
+        },
+    )
+}
+
+fn render_singbox_route<E>(
+    routing: &RoutingSettings,
+    proxy_tag: &str,
+    tun_mode: bool,
+    valid_tags: Option<&HashSet<String>>,
+    ipv4_only_egress: bool,
+    resolve: &RulesetSource<'_, E>,
+) -> Result<Value, E> {
     let mut rules = Vec::new();
 
     // 1. Sniff and hijack DNS
@@ -225,7 +252,7 @@ pub fn generate_singbox_route_with_verified_rulesets(
                     &mut has_remote_rule_set,
                     "geosite-ads",
                     ads_url,
-                    verified_rulesets,
+                    resolve,
                 )?;
             }
 
@@ -262,7 +289,7 @@ pub fn generate_singbox_route_with_verified_rulesets(
                     &mut has_remote_rule_set,
                     "geosite-cn",
                     geosite_cn_url,
-                    verified_rulesets,
+                    resolve,
                 )?;
                 registered_tags.insert("geoip-cn".to_string());
                 push_singbox_rule_set(
@@ -270,7 +297,7 @@ pub fn generate_singbox_route_with_verified_rulesets(
                     &mut has_remote_rule_set,
                     "geoip-cn",
                     geoip_cn_url,
-                    verified_rulesets,
+                    resolve,
                 )?;
             }
 
@@ -290,7 +317,7 @@ pub fn generate_singbox_route_with_verified_rulesets(
                     &mut has_remote_rule_set,
                     &tag,
                     url,
-                    verified_rulesets,
+                    resolve,
                 )?;
             }
             for tag in extra_geoip_tags {
@@ -309,7 +336,7 @@ pub fn generate_singbox_route_with_verified_rulesets(
                     &mut has_remote_rule_set,
                     &tag,
                     url,
-                    verified_rulesets,
+                    resolve,
                 )?;
             }
 

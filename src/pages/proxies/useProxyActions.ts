@@ -66,13 +66,24 @@ export function useProxyActions() {
   );
 
   const fetchSeqRef = useRef<number>(0);
-  const mountedRef = useRef<boolean>(true);
+  const mountedRef = useRef(false);
   const jumpTimerRef = useRef<number | null>(null);
+  const coalesceTimer = useRef<number | null>(null);
+  const cancelQueuedRefresh = useCallback(() => {
+    if (coalesceTimer.current !== null) {
+      window.clearTimeout(coalesceTimer.current);
+      coalesceTimer.current = null;
+    }
+  }, []);
 
   const fetchAll = useCallback(async () => {
+    if (!mountedRef.current) return;
+    // Imports also broadcast node/subscription events. An immediate reload covers both.
+    cancelQueuedRefresh();
     const seq = ++fetchSeqRef.current;
     try {
       setLoadError(null);
+      const previous = useAppStore.getState().appSettings;
       const [nList, sList, gList, freshSettings] = await Promise.all([
         listNodes(),
         listSubscriptions(),
@@ -84,10 +95,12 @@ export function useProxyActions() {
       setSubscriptions(sList);
       setGroups(gList);
       setSelectedGroupId((id) => gList.some((g) => g.id === id) ? id : "all");
-      if (freshSettings) {
+      const current = useAppStore.getState().appSettings;
+      if (current === previous && freshSettings) {
         useAppStore.getState().setAppSettings(freshSettings);
-        setActiveNode(resolveActiveNode(nList, freshSettings.active_node_id));
       }
+      const settings = useAppStore.getState().appSettings;
+      if (settings) setActiveNode(resolveActiveNode(nList, settings.active_node_id));
     } catch (err) {
       if (!mountedRef.current || fetchSeqRef.current !== seq) return;
       setLoadError(String(err));
@@ -96,19 +109,16 @@ export function useProxyActions() {
         setLoading(false);
       }
     }
-  }, [setActiveNode]);
+  }, [setActiveNode, cancelQueuedRefresh]);
 
   useEffect(() => {
     if (!isPageVisible) return;
     mountedRef.current = true;
     void fetchAll();
-    let coalesceTimer: number | null = null;
     const onUpdated = () => {
-      if (coalesceTimer !== null) {
-        window.clearTimeout(coalesceTimer);
-      }
-      coalesceTimer = window.setTimeout(() => {
-        coalesceTimer = null;
+      cancelQueuedRefresh();
+      coalesceTimer.current = window.setTimeout(() => {
+        coalesceTimer.current = null;
         void fetchAll();
       }, 50);
     };
@@ -117,9 +127,7 @@ export function useProxyActions() {
     return () => {
       mountedRef.current = false;
       fetchSeqRef.current += 1;
-      if (coalesceTimer !== null) {
-        window.clearTimeout(coalesceTimer);
-      }
+      cancelQueuedRefresh();
       if (jumpTimerRef.current !== null) {
         window.clearTimeout(jumpTimerRef.current);
         jumpTimerRef.current = null;
@@ -127,7 +135,7 @@ export function useProxyActions() {
       window.removeEventListener("novaproxy:subscriptions-updated", onUpdated);
       window.removeEventListener("novaproxy:nodes-updated", onUpdated);
     };
-  }, [isPageVisible, fetchAll]);
+  }, [isPageVisible, fetchAll, cancelQueuedRefresh]);
 
   const [switchingNodeId, setSwitchingNodeId] = useState<string | null>(null);
 

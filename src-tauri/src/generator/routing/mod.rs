@@ -9,9 +9,17 @@ use crate::model::settings::RoutingMode;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const SINGBOX_DIRECT_HTTP_CLIENT_TAG: &str = "rule-set-direct";
+
+// The planning API has no local file lookup and cannot fail. A verified
+// resolver must return a local path or an error for each requested tag.
+type RulesetSource<'a, E> = dyn Fn(&str) -> Result<Option<&'a Path>, E> + 'a;
+
+fn remote_ruleset(_: &str) -> Result<Option<&'static Path>, std::convert::Infallible> {
+    Ok(None)
+}
 
 /// Normalizes a bare IP (`1.2.3.4`, `2001:db8::1`) or CIDR (`1.2.3.0/24`) into a valid CIDR string,
 /// returning `None` if malformed so invalid user input never breaks core config validation.

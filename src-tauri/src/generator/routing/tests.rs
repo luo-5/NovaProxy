@@ -577,3 +577,20 @@ fn test_android_virtual_dns_dot_reject_rule() {
         json!(["172.19.0.2/32", "fdfe:dcba:9876::2/128"])
     );
 }
+
+#[test]
+fn planning_without_local_rulesets_uses_the_same_pinned_sources() {
+    let routing = RoutingSettings::default();
+    assert_eq!(
+        generate_singbox_route_with_verified_rulesets(&routing, "proxy", false, None, false, None)
+            .unwrap(),
+        generate_singbox_route(&routing, "proxy")
+    );
+    assert_eq!(
+        generate_mihomo_rules_yaml_with_verified_rulesets(
+            &routing, "PROXY", false, None, None, false, None
+        )
+        .unwrap(),
+        generate_mihomo_rules_yaml(&routing, "PROXY")
+    );
+}
