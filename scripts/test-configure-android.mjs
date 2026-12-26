@@ -55,6 +55,15 @@ try {
   const store = run("--fdroid", "--singbox-only");
   assert.deepEqual(run("--fdroid", "--singbox-only"), store);
   assert.deepEqual(run(), standard);
+  // An IDE on Windows can rewrite both generated files with CRLF line endings.
+  const customRule = 'excludes += "lib/x86_64/libxray.so"';
+  const editedKts = store.kts
+    .replace("// NovaProxy Lite end", `// NovaProxy Lite end\n            ${customRule}`)
+    .replaceAll("            ", "      ")
+    .replaceAll("\n", "\r\n");
+  writeFileSync(gradle, editedKts);
+  writeFileSync(manifest, store.xml.replaceAll("\n", "\r\n"));
+  assert.ok(run().kts.includes(customRule));
   run("--singbox-only");
   run("--fdroid");
   run("--local-debug-sign-release");

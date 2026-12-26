@@ -386,7 +386,14 @@ const litePackaging = `
             excludes += "lib/**/libmihomo.so"
             excludes += "lib/**/libxray.so"
             // NovaProxy Lite end`;
-gradle = gradle.replace(litePackaging, "");
+// Match only generated lines, including files rewritten with CRLF or re-indented by an IDE.
+const litePattern = litePackaging
+  .split("\n")
+  .slice(1)
+  .map((line) => line.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+  .map((line) => String.raw`\r?\n[ \t]*${line}[ \t]*`)
+  .join("");
+gradle = gradle.replace(new RegExp(litePattern, "g"), "");
 if (singboxOnly) {
   gradle = gradle.replace('excludes += "lib/x86/**"', `$&${litePackaging}`);
 }
