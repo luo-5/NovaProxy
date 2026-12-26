@@ -51,6 +51,13 @@ def cli(*args, data="", code=0, more=None, directory=None, raw=False):
     return p.stdout
 
 
+def container_health(healthy):
+    script = Path(__file__).with_name("docker-entrypoint.sh")
+    probe = sp.run(["bash", script, "--healthcheck"], timeout=10, capture_output=True,
+                   env=env | {"PATH": f"{binary.parent}:{env['PATH']}", "NOVAPROXY_DATA_DIR": str(root)})
+    assert probe.returncode == (0 if healthy else 1) and not probe.stdout and not probe.stderr
+
+
 def terminal():
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
@@ -297,6 +304,7 @@ def exercise():
     print("OK offline CRUD, selectors, redaction, QR, latency")
     with socket.socket(socket.AF_UNIX) as stale:
         stale.bind(str(root / "cli.sock"))
+    container_health(False)
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         statuses = list(pool.map(lambda _: cli("up", "--port", str(port), "--json"), range(3)))
     state = statuses[0]
@@ -304,6 +312,7 @@ def exercise():
     assert state["port"] == port and len({s["pid"] for s in statuses}) == 1
     assert root.stat().st_mode & 0o777 == 0o700
     assert (root / "cli.sock").stat().st_mode & 0o777 == 0o600
+    container_health(True)
     assert rpc("ping")["result"] == "pong"
     assert rpc("core.status")["result"]["running"]
     assert len(rpc("node.list")["result"]) == 2
@@ -335,6 +344,7 @@ def exercise():
     terminal()
     cli("down", "--keep-daemon")
     assert rpc("core.status")["result"]["running"] is False
+    container_health(False)
     cli("up")
     state = cli("status", "--json")
     assert state["running"]

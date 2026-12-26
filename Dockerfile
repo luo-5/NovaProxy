@@ -27,7 +27,5 @@ COPY --chmod=755 scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.s
 ENV NOVAPROXY_DATA_DIR=/var/lib/novaproxy PATH="/opt/novaproxy:${PATH}"
 USER novaproxy
 EXPOSE 7890/tcp
-HEALTHCHECK --interval=30s --start-period=60s --timeout=10s CMD state="$(novaproxy-cli status --json)" \
-    && printf '%s' "$state" | grep -q '"daemon":true' \
-    && printf '%s' "$state" | grep -q '"running":true'
+HEALTHCHECK --interval=30s --start-period=60s --timeout=10s CMD ["/usr/local/bin/docker-entrypoint.sh", "--healthcheck"]
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

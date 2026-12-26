@@ -2,6 +2,16 @@
 set -euo pipefail
 umask 077
 export NOVAPROXY_DATA_DIR="${NOVAPROXY_DATA_DIR:-/var/lib/novaproxy}"
+# An offline status call opens the DB and takes the same key lock as init.
+# Check the Linux socket table first, including on restart with a stale inode.
+if [[ "${1:-}" == --healthcheck ]]; then
+    sock="${NOVAPROXY_CLI_SOCKET:-$NOVAPROXY_DATA_DIR/cli.sock}"
+    [[ -S "$sock" ]] && grep -Fq -- " $sock" /proc/net/unix || exit 1
+    state=$(novaproxy-cli status --json)
+    [[ "$state" == *'"daemon":true'* && "$state" == *'"running":true'* ]] || exit 1
+    exit 0
+fi
+
 if [[ -e /run/secrets/novaproxy_master_key || -L /run/secrets/novaproxy_master_key ]]; then
     # The CLI validates ownership, file type and private permissions before use.
     export NOVAPROXY_MASTER_KEY_FILE=/run/secrets/novaproxy_master_key
