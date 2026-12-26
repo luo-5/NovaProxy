@@ -3,9 +3,7 @@ use novaproxy_lib::model::{
     TransportConfig, VmessConfig,
 };
 use novaproxy_lib::parser::base64::encode_base64_standard;
-use novaproxy_lib::parser::qrcode::{
-    decode_qr_from_image_bytes, encode_node_qr_svg, encode_qr_png_bytes,
-};
+use novaproxy_lib::parser::qrcode::encode_node_qr_svg;
 use novaproxy_lib::parser::{
     node_to_share_link, parse_share_link, parse_subscription_content, parse_subscription_userinfo,
     SubscriptionFormat,
@@ -496,9 +494,18 @@ fn test_qrcode_encode_and_decode_roundtrip() {
     let svg = encode_node_qr_svg(&node).expect("encode SVG QR");
     assert!(svg.contains("<svg"));
 
-    let png_bytes = encode_qr_png_bytes(uri).expect("encode PNG QR");
-    let decoded_list = decode_qr_from_image_bytes(&png_bytes).expect("decode PNG QR");
-    assert_eq!(decoded_list, vec![uri.to_string()]);
+    #[cfg(all(feature = "gui", not(any(target_os = "android", target_os = "ios"))))]
+    {
+        use novaproxy_lib::parser::qrcode::{decode_qr_from_image_bytes, encode_qr_png_bytes};
+        let png_bytes = encode_qr_png_bytes(uri).expect("encode PNG QR");
+        let decoded_list = decode_qr_from_image_bytes(&png_bytes).expect("decode PNG QR");
+        assert_eq!(decoded_list, vec![uri.to_string()]);
+    }
+    #[cfg(feature = "cli")]
+    {
+        let qr = novaproxy_lib::parser::qrcode::encode_qr_terminal(uri).unwrap();
+        assert!(qr.contains('█') && !qr.contains(uri));
+    }
 }
 
 #[tokio::test]

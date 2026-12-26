@@ -27,20 +27,25 @@ type Result<T> = std::result::Result<T, Error>;
 fn invalid(s: &str) -> Error {
     Error(2, s.into())
 }
+
 fn failed(s: &str) -> Error {
     Error(1, s.into())
 }
+
 fn offline() -> Error {
     Error(5, "守护进程或核心未运行，请先执行 novaproxy-cli up".into())
 }
+
 fn cancel() -> Error {
     Error(130, "操作已取消".into())
 }
+
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
         Error(1, format!("I/O 操作失败 ({:?})", e.kind()))
     }
 }
+
 impl From<crate::storage::StorageError> for Error {
     fn from(_: crate::storage::StorageError) -> Self {
         failed("数据库读写失败，请检查主密钥及目录权限")
@@ -62,6 +67,7 @@ struct Context {
     pass: Option<Zeroizing<String>>,
     local: tokio::sync::OnceCell<daemon::Runtime>,
 }
+
 impl Context {
     fn interactive(&self) -> bool {
         !self.args.json && std::io::stdout().is_terminal() && std::io::stdin().is_terminal()
@@ -98,6 +104,7 @@ impl Context {
         commands::execute(rt, cmd).await
     }
 }
+
 fn error(e: Error, json: bool) -> u8 {
     if json {
         println!("{}", json!({"ok":false,"error":e.1,"code":e.0}))
@@ -106,6 +113,7 @@ fn error(e: Error, json: bool) -> u8 {
     }
     e.0
 }
+
 pub async fn main(pass: Option<Zeroizing<String>>) -> u8 {
     let json = std::env::args_os()
         .take_while(|s| s != "--")
@@ -137,20 +145,36 @@ pub async fn main(pass: Option<Zeroizing<String>>) -> u8 {
         .data_dir
         .clone()
         .unwrap_or_else(runtime::resolve_default_data_dir);
+    let dir = match std::path::absolute(dir) {
+        Ok(path) => path,
+        Err(e) => return error(e.into(), json),
+    };
     let socket = ipc::path(&args, &dir);
-    let ctx = Context {
+    let mut ctx = Context {
         args,
         dir,
         socket,
         pass,
         local: Default::default(),
     };
-    match run(&ctx, cmd).await {
+    match run(&mut ctx, cmd).await {
         Ok(code) => code,
         Err(e) => error(e, ctx.args.json),
     }
 }
-async fn run(ctx: &Context, cmd: Option<Cmd>) -> Result<u8> {
+
+async fn run(ctx: &mut Context, cmd: Option<Cmd>) -> Result<u8> {
+    // A long-running daemon has no further need for the passphrase after opening SQLite.
+    match &cmd {
+        Some(Cmd::Daemon {
+            auto_connect,
+            auto_spawned,
+        }) => return daemon::serve(ctx, *auto_spawned, auto_connect.then(Up::default)).await,
+        Some(Cmd::Up(up)) if up.foreground => {
+            return daemon::serve(ctx, false, Some(up.clone())).await
+        }
+        _ => {}
+    }
     let show = |v| {
         output::print(
             v,
@@ -173,6 +197,12 @@ async fn run(ctx: &Context, cmd: Option<Cmd>) -> Result<u8> {
         return Ok(0);
     };
     match &mut cmd {
+        Cmd::Logs {
+            follow: true,
+            file: false,
+            clear: false,
+            ..
+        } => return ipc::follow(ctx, &cmd).await,
         Cmd::Completion { shell } => {
             let mut buf = Vec::new();
             clap_complete::generate(
@@ -186,15 +216,44 @@ async fn run(ctx: &Context, cmd: Option<Cmd>) -> Result<u8> {
             show(json!(String::from_utf8_lossy(&buf)));
             return Ok(0);
         }
+        Cmd::Node(Node::Check { force, .. }) if !*force && ctx.interactive() => {
+            if ctx
+                .request(Cmd::Config(Config::Get {
+                    key: "exit-check".into(),
+                }))
+                .await?
+                == false
+            {
+                eprintln!("出口体检将通过选定节点连接外部服务，仅本次执行？[y/N]");
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                if !answer.trim().eq_ignore_ascii_case("y") {
+                    return Err(cancel());
+                }
+                *force = true;
+            }
+        }
+        Cmd::Env { shell, .. } if shell == "auto" => {
+            let login = std::env::var("SHELL").unwrap_or_default();
+            *shell = if login.ends_with("fish") {
+                "fish"
+            } else if cfg!(windows) || login.ends_with("pwsh") {
+                "powershell"
+            } else {
+                "sh"
+            }
+            .into();
+        }
+        Cmd::Tun(Tun::Grant { print_only }) => {
+            // Keep sudo and any password prompt on the controlling terminal.
+            let installed = ctx.request(Cmd::Core(Core::Ls)).await?;
+            show(commands::system::grant(&installed, *print_only)?);
+            return Ok(0);
+        }
         Cmd::Service { .. } => {
             show(commands::system::service(ctx, &cmd)?);
             return Ok(0);
         }
-        Cmd::Daemon {
-            auto_connect,
-            auto_spawned,
-        } => return daemon::serve(ctx, *auto_spawned, auto_connect.then(Up::default)).await,
-        Cmd::Up(up) if up.foreground => return daemon::serve(ctx, false, Some(up.clone())).await,
         Cmd::Tui
         | Cmd::Use(Pick { node: None, .. })
         | Cmd::Node(Node::Use(Pick { node: None, .. })) => {
@@ -245,7 +304,29 @@ async fn run(ctx: &Context, cmd: Option<Cmd>) -> Result<u8> {
     );
     let mut last = Value::Null;
     loop {
-        let v = ctx.request(cmd.clone()).await?;
+        let result = if matches!(cmd, Cmd::Node(Node::Test { .. }))
+            && ctx.interactive()
+            && !ctx.args.quiet
+        {
+            let request = ctx.request(cmd.clone());
+            tokio::pin!(request);
+            let started = std::time::Instant::now();
+            loop {
+                tokio::select! {
+                    v=&mut request=>{eprintln!();break v}
+                    _=tokio::time::sleep(Duration::from_millis(500))=>eprint!("\r正在测速… {} 秒",started.elapsed().as_secs())
+                }
+            }
+        } else {
+            ctx.request(cmd.clone()).await
+        };
+        let v = match result {
+            Err(Error(2, msg)) if ctx.interactive() && msg.starts_with("多个匹配") => {
+                selector::retarget(&mut cmd, tui::choose(&msg)?)?;
+                continue;
+            }
+            v => v?,
+        };
         if !ctx.args.quiet
             || ctx.args.json
             || matches!(cmd, Cmd::Env { .. } | Cmd::Node(Node::Export { .. }))

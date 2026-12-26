@@ -28,10 +28,15 @@ pub fn traffic(s: &AppState, days: &str, clear: bool, yes: bool) -> Result<Value
             json!({"date":d.date,"up":up,"down":down,"total":up+down})
         })
         .collect();
-    Ok(
-        json!({"today":today,"proxy":proxy,"direct":direct,"proxy_percent":proxy*100/(proxy+direct).max(1),"days":rows}),
-    )
+    Ok(json!({
+        "today": today,
+        "proxy": proxy,
+        "direct": direct,
+        "proxy_percent": proxy*100/(proxy+direct).max(1),
+        "days": rows,
+    }))
 }
+
 pub fn logs(
     s: &AppState,
     lines: usize,
@@ -60,7 +65,7 @@ pub fn logs(
             .unwrap_or_default()
             .lines()
             .filter(|l| level.as_ref().is_none_or(|q| l.to_lowercase().contains(q)))
-            .map(monitor::sanitize_log_message)
+            .map(output::clean)
             .collect()
     } else {
         s.core_manager
@@ -72,13 +77,14 @@ pub fn logs(
                     "{} [{}] {}",
                     l.timestamp,
                     l.level.as_str(),
-                    monitor::sanitize_log_message(&l.message)
+                    output::clean(&l.message)
                 )
             })
             .collect()
     };
     Ok(json!(rows))
 }
+
 pub async fn connections(s: &AppState, c: Conn) -> Result<Value> {
     let (port, secret) = runtime::resolve_running_clash_api(s).ok_or_else(offline)?;
     let sec = secret.as_deref();
@@ -118,12 +124,41 @@ pub async fn connections(s: &AppState, c: Conn) -> Result<Value> {
                 let k = if sort == "down" { "download" } else { "upload" };
                 rows.sort_by_key(|v| std::cmp::Reverse(v[k].as_u64()))
             }
-            Ok(json!(rows.iter().filter_map(|r|{
- let m=&r["metadata"];let host=m["host"].as_str().filter(|h|!h.is_empty()).or(m["destinationIP"].as_str()).unwrap_or("-");
- if filter.as_ref().is_some_and(|f|!host.to_lowercase().contains(&f.to_lowercase())){return None}
- let age=r["start"].as_str().and_then(|s|chrono::DateTime::parse_from_rfc3339(s).ok()).map(|t|chrono::Utc::now().timestamp()-t.timestamp());
- Some(json!({"id":r["id"],"host":host,"port":m["destinationPort"],"network":m["network"],"protocol":m["type"],"rule":r["rule"],"chains":r["chains"],"up":r["upload"],"down":r["download"],"age":age}))
- }).take(limit).collect::<Vec<_>>()))
+            let filtered = rows
+                .iter()
+                .filter_map(|r| {
+                    let m = &r["metadata"];
+                    let host = m["host"]
+                        .as_str()
+                        .filter(|h| !h.is_empty())
+                        .or(m["destinationIP"].as_str())
+                        .unwrap_or("-");
+                    if filter
+                        .as_ref()
+                        .is_some_and(|f| !host.to_lowercase().contains(&f.to_lowercase()))
+                    {
+                        return None;
+                    }
+                    let age = r["start"]
+                        .as_str()
+                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                        .map(|t| chrono::Utc::now().timestamp() - t.timestamp());
+                    Some(json!({
+                        "id": r["id"],
+                        "host": host,
+                        "port": m["destinationPort"],
+                        "network": m["network"],
+                        "protocol": m["type"],
+                        "rule": r["rule"],
+                        "chains": r["chains"],
+                        "up": r["upload"],
+                        "down": r["download"],
+                        "age": age,
+                    }))
+                })
+                .take(limit)
+                .collect();
+            Ok(Value::Array(filtered))
         }
     }
 }

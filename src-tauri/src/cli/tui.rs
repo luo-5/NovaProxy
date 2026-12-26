@@ -21,12 +21,14 @@ pub fn restore_terminal() {
         let _ = execute!(std::io::stdout(), Show, LeaveAlternateScreen);
     }
 }
+
 struct Guard;
 impl Drop for Guard {
     fn drop(&mut self) {
         restore_terminal()
     }
 }
+
 fn enter() -> Result<Guard> {
     let guard = Guard;
     ACTIVE.store(true, Ordering::SeqCst);
@@ -34,6 +36,7 @@ fn enter() -> Result<Guard> {
     execute!(std::io::stdout(), EnterAlternateScreen)?;
     Ok(guard)
 }
+
 fn rows_cmd(tab: usize, sort: usize, level: usize, filter: String) -> Cmd {
     match tab {
         0 => Cmd::Node(Node::Ls {
@@ -61,6 +64,7 @@ fn rows_cmd(tab: usize, sort: usize, level: usize, filter: String) -> Cmd {
         },
     }
 }
+
 fn row(tab: usize, v: &Value) -> String {
     use output::text;
     match tab {
@@ -91,6 +95,7 @@ fn row(tab: usize, v: &Value) -> String {
         _ => text(v),
     }
 }
+
 fn test(id: Option<String>) -> Cmd {
     Cmd::Node(Node::Test {
         all: id.is_none(),
@@ -102,6 +107,7 @@ fn test(id: Option<String>) -> Cmd {
         top: Some(1),
     })
 }
+
 pub async fn run(ctx: &Context, cmd: &Cmd) -> Result<u8> {
     let picker = !matches!(cmd, Cmd::Tui);
     let start = !picker
@@ -285,9 +291,70 @@ pub async fn run(ctx: &Context, cmd: &Cmd) -> Result<u8> {
         };
         message = match ctx.request(action).await {
             Ok(_) if picker && k.code == K::Enter => return Ok(0),
+            Ok(Value::Array(rows))
+                if rows.first().is_some_and(|row| row.get("latency").is_some()) =>
+            {
+                let row = &rows[0];
+                if let Some(ms) = row["latency"].as_i64() {
+                    format!("{} · {ms} ms", output::text(&row["name"]))
+                } else {
+                    "测速超时".into()
+                }
+            }
             Ok(_) => "已完成".to_string(),
             Err(e) => e.1,
         };
         status = ctx.request(Cmd::Status { watch: false }).await?;
+    }
+}
+
+/// Resolve an ambiguous selector on the client. The daemon never reads a terminal.
+pub fn choose(message: &str) -> Result<String> {
+    let choices: Vec<_> = message.lines().skip(1).collect();
+    if choices.is_empty() {
+        return Err(cancel());
+    }
+    let _guard = enter()?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
+    let mut state = ListState::default();
+    let mut pos = 0;
+    loop {
+        state.select(Some(pos));
+        terminal.draw(|f| {
+            let list = List::new(choices.iter().copied())
+                .block(Block::bordered().title(" 选择匹配项  ↑↓ / 数字 / Enter "))
+                .highlight_symbol("▶ ")
+                .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+            f.render_stateful_widget(list, f.area(), &mut state);
+        })?;
+        let Event::Key(k) = event::read()? else {
+            continue;
+        };
+        if k.kind == KeyEventKind::Release {
+            continue;
+        }
+        match k.code {
+            K::Up | K::Char('k') => pos = pos.saturating_sub(1),
+            K::Down | K::Char('j') => pos = (pos + 1).min(choices.len() - 1),
+            K::Char('q') | K::Esc => return Err(cancel()),
+            K::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => return Err(cancel()),
+            K::Enter => {
+                return Ok(choices[pos]
+                    .split_whitespace()
+                    .next()
+                    .ok_or_else(cancel)?
+                    .to_owned())
+            }
+            K::Char(n @ '1'..='9') => {
+                let key = n.to_string();
+                if choices
+                    .iter()
+                    .any(|s| s.split_whitespace().next() == Some(&key))
+                {
+                    return Ok(key);
+                }
+            }
+            _ => {}
+        }
     }
 }

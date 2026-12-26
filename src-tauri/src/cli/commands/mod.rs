@@ -16,6 +16,7 @@ fn running(s: &AppState) -> bool {
         crate::core::CoreLifecycleState::Running
     )
 }
+
 fn node_id(s: &AppState, key: &str) -> Result<String> {
     Ok(
         selector::select(&s.db.list_nodes()?, key, |v| (&v.id, &v.name))?
@@ -23,6 +24,7 @@ fn node_id(s: &AppState, key: &str) -> Result<String> {
             .clone(),
     )
 }
+
 fn sub_id(s: &AppState, key: &str) -> Result<String> {
     Ok(
         selector::select(&s.db.list_subscriptions()?, key, |v| (&v.id, &v.name))?
@@ -30,13 +32,16 @@ fn sub_id(s: &AppState, key: &str) -> Result<String> {
             .clone(),
     )
 }
+
 fn patch(s: &AppState, v: Value) -> Result<AppSettings> {
     settings::apply_app_settings_patch(s, v)
         .map_err(|_| invalid("设置无效，请检查键、类型、端口和 LAN 认证"))
 }
+
 fn parse<T: serde::de::DeserializeOwned>(v: Value) -> Result<T> {
     serde_json::from_value(v).map_err(|_| invalid("参数值不支持"))
 }
+
 pub async fn execute(rt: &Runtime, cmd: Cmd) -> Result<Value> {
     let s = &rt.state;
     match cmd {
@@ -86,7 +91,11 @@ pub async fn execute(rt: &Runtime, cmd: Cmd) -> Result<Value> {
                 )
                 .await?;
             }
-            let mut v = json!({"key_mode":rt.mode,"data_dir":s.app_data_dir,"sing-box":s.core_manager.binary_path(CoreType::SingBox).is_file()});
+            let mut v = json!({
+                "key_mode": rt.mode,
+                "data_dir": s.app_data_dir,
+                "sing-box": s.core_manager.binary_path(CoreType::SingBox).is_file(),
+            });
             if let Some(url) = sub {
                 v["subscription"] = node::subs(
                     s,

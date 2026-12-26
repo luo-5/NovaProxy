@@ -21,6 +21,7 @@ pub struct Runtime {
     pub key_path: Option<PathBuf>,
     pub serial: Mutex<()>,
 }
+
 struct Events(std::sync::Weak<Runtime>);
 impl CoreEventSink for Events {
     fn on_log(&self, _: &monitor::CoreLogEntry) {}
@@ -49,8 +50,6 @@ pub fn open(ctx: &Context, cmd: &Cmd, online: bool) -> Result<Runtime> {
         } => (key_mode.as_str(), *migrate_to_keyring),
         _ => ("auto", false),
     };
-    let source = keyring::prepare_cli_master_key(ctx, mode, migrate)?;
-    source.install();
     let path = ctx.dir.join("novaproxy.db");
     let fresh = !keyring::exists(&path)?;
     for file in [
@@ -59,12 +58,18 @@ pub fn open(ctx: &Context, cmd: &Cmd, online: bool) -> Result<Runtime> {
         "novaproxy.db-wal",
         "runtime",
         "logs",
+        "logs/novaproxy.log",
+        "logs/events.jsonl",
+        "cores.lock.json",
+        "novaproxy.db-journal",
         "cores",
     ] {
         if ctx.dir.join(file).is_symlink() {
             return Err(Error(3, "拒绝数据目录中的符号链接".into()));
         }
     }
+    let source = keyring::prepare_cli_master_key(ctx, mode, migrate)?;
+    source.install();
     let db = Database::open(path)
         .map_err(|_| Error(4, "数据库无法打开，请检查密钥和文件权限".into()))?;
     if fresh {
@@ -77,6 +82,13 @@ pub fn open(ctx: &Context, cmd: &Cmd, online: bool) -> Result<Runtime> {
     let app = db
         .get_app_settings_strict()
         .map_err(|_| Error(4, "设置解密失败，请检查密钥".into()))?;
+    // Do not let a wrong external key create mixed-key rows in an existing GUI database.
+    if !fresh {
+        db.list_nodes()
+            .map_err(|_| Error(4, "节点解密失败，请检查主密钥".into()))?;
+        db.list_subscriptions()
+            .map_err(|_| Error(4, "订阅解密失败，请检查主密钥".into()))?;
+    }
     monitor::set_verbose_logging(app.should_enable_verbose_logging());
     let exe = std::env::current_exe()?;
     let bundled = runtime::resolve_cores_dir_from_candidates(
@@ -183,6 +195,7 @@ pub async fn spawn(ctx: &Context) -> Result<ipc::Client> {
     }
     Err(offline())
 }
+
 async fn refresh(rt: Arc<Runtime>) {
     let mut startup = true;
     tokio::time::sleep(Duration::from_secs(15)).await;
@@ -209,10 +222,12 @@ async fn refresh(rt: Arc<Runtime>) {
         tokio::time::sleep(Duration::from_secs(300)).await
     }
 }
-pub async fn serve(ctx: &Context, auto: bool, start: Option<Up>) -> Result<u8> {
+
+pub async fn serve(ctx: &mut Context, auto: bool, start: Option<Up>) -> Result<u8> {
     ipc::directory(&ctx.dir)?;
     let _guard = ipc::lock(&ctx.dir.join(".daemon.lock"))?;
     let rt = Arc::new(open(ctx, &Cmd::Ping, true)?);
+    drop(ctx.pass.take());
     let server = ipc::Server::bind(ctx, auto).await?;
     let s = &rt.state;
     s.core_manager
@@ -231,39 +246,60 @@ pub async fn serve(ctx: &Context, auto: bool, start: Option<Up>) -> Result<u8> {
     s.traffic_stats.start_loop(s.core_manager.clone());
     let subscriptions = tokio::spawn(refresh(rt.clone()));
     let quit = Arc::new(Notify::new());
-    let code=async{
- #[cfg(unix)]
- let term=async{
- use tokio::signal::unix::{signal,SignalKind};
- if let Ok(mut t)=signal(SignalKind::terminate()){t.recv().await;}
- };
- #[cfg(not(unix))]let term=std::future::pending::<()>();
- tokio::pin!(term);
- let mut tasks=tokio::task::JoinSet::new();
- if let Some(up)=start{
- let reply=commands::execute(&rt,Cmd::Up(up)).await?;
- output::print(reply,ctx.args.json,false)
- }
- loop{
- tokio::select!{
- _=tokio::signal::ctrl_c()=>break Ok(130),
- _=&mut term=>break Ok(0),
- _=quit.notified()=>break Ok(0),
- Some(_)=tasks.join_next()=>{},
- accepted=server.listener.accept()=>{
- let (stream,_)=accepted?;
- if tasks.len()<64{
- if let Ok(c)=server.accept(stream){tasks.spawn(ipc::handle(c,rt.clone(),quit.clone(),auto));}
- }
- }
- }
- }
- }.await;
+    // Register all handlers before starting children. A signal during startup remains pending.
+    #[cfg(unix)]
+    let (mut term, mut interrupt, mut hangup) = {
+        use tokio::signal::unix::{signal, SignalKind};
+        (
+            signal(SignalKind::terminate())?,
+            signal(SignalKind::interrupt())?,
+            signal(SignalKind::hangup())?,
+        )
+    };
+    let signal = async {
+        #[cfg(unix)]
+        return tokio::select! {
+            _=term.recv()=>0,
+            _=interrupt.recv()=>130,
+            _=hangup.recv()=>0,
+        };
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+            130
+        }
+    };
+    tokio::pin!(signal);
+    let mut tasks = tokio::task::JoinSet::new();
+    let code = async {
+        if let Some(up) = start {
+            let reply = commands::execute(&rt, Cmd::Up(up)).await?;
+            output::print(reply, ctx.args.json, false)
+        }
+        loop {
+            tokio::select! {
+                code=&mut signal=>break Ok(code),
+                _=quit.notified()=>break Ok(0),
+                Some(_)=tasks.join_next()=>{},
+                accepted=server.listener.accept()=>{
+                    let (stream,_)=accepted?;
+                    if tasks.len()<64{
+                        if let Ok(c)=server.accept(stream){
+                            tasks.spawn(ipc::handle(c,rt.clone(),quit.clone(),auto));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .await;
+    s.exit_check_cancel.cancel_current();
+    tasks.shutdown().await;
     health.stop();
     net.stop();
     monitor.abort();
     subscriptions.abort();
-    s.exit_check_cancel.cancel_current();
+    let _ = tokio::join!(monitor, subscriptions);
     s.traffic_stats.stop();
     let _ = runtime::core_stop(&(), s).await;
     let _ = s.traffic_stats.flush_and_reset();

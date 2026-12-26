@@ -88,6 +88,9 @@ pub fn merge_app_settings_patch(
     {
         updated.tun_mode = false;
     }
+    if updated.system_proxy && updated.tun_mode {
+        return Err("System proxy and TUN cannot be enabled together".into());
+    }
     Ok((updated, affects_core_config))
 }
 

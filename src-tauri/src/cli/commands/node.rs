@@ -14,6 +14,7 @@ fn selected<'a>(s: &AppState, nodes: &'a [ProxyNode], key: Option<&str>) -> Resu
         .or(nodes.first())
         .ok_or_else(|| invalid("节点列表为空"))
 }
+
 fn valid(n: &ProxyNode) -> Result<()> {
     if n.server.trim().is_empty()
         || n.port == 0
@@ -24,11 +25,13 @@ fn valid(n: &ProxyNode) -> Result<()> {
     }
     Ok(())
 }
+
 async fn switch(s: &AppState, id: String) -> Result<()> {
     runtime::hot_switch_or_restart_node(&(), s, id)
         .await
         .safe("切换失败，请检查节点和核心")
 }
+
 pub async fn nodes(s: &AppState, cmd: Node) -> Result<Value> {
     let nodes = s.db.list_nodes()?;
     let db = &s.db;
@@ -66,7 +69,16 @@ pub async fn nodes(s: &AppState, cmd: Node) -> Result<Value> {
                 "name" => rows.sort_by_key(|(_, n)| &n.name),
                 _ => {}
             }
-            Ok(json!(rows.into_iter().take(limit.unwrap_or(usize::MAX)).map(|(i,n)|json!({"index":i+1,"id":n.id,"current":current.as_ref()==Some(&n.id),"name":n.name,"protocol":n.protocol.as_str(),"address":format!("{}:{}",n.server,n.port),"latency":n.latency,"subscription":subs.iter().find(|v|Some(&v.id)==n.subscription_id.as_ref()).map(|v|&v.name)})).collect::<Vec<_>>()))
+            Ok(json!(rows.into_iter().take(limit.unwrap_or(usize::MAX)).map(|(i,n)|json!({
+                "index": i+1,
+                "id": n.id,
+                "current": current.as_ref()==Some(&n.id),
+                "name": output::clean(&n.name),
+                "protocol": n.protocol.as_str(),
+                "address": format!("{}:{}",n.server,n.port),
+                "latency": n.latency,
+                "subscription": subs.iter().find(|v|Some(&v.id)==n.subscription_id.as_ref()).map(|v|output::clean(&v.name)),
+            })).collect::<Vec<_>>()))
         }
         Node::Add { uri, select } => {
             let n = parser::parse_share_link(&uri).map_err(|_| invalid("节点分享链接无效"))?;
@@ -77,7 +89,7 @@ pub async fn nodes(s: &AppState, cmd: Node) -> Result<Value> {
             if select {
                 switch(s, n.id.clone()).await?
             }
-            Ok(json!({"id":n.id,"name":n.name}))
+            Ok(json!({"id":n.id,"name":output::clean(&n.name)}))
         }
         Node::Import { file, content } => {
             let (count, groups) = if let Some(content) = content {
@@ -185,7 +197,15 @@ pub async fn nodes(s: &AppState, cmd: Node) -> Result<Value> {
                     return Err(failed("所有节点均超时"));
                 }
             }
-            Ok(json!(results.into_iter().take(top.unwrap_or(usize::MAX)).map(|(id,latency)|json!({"name":targets.iter().find(|n|n.id==id).map(|n|&n.name),"id":id,"latency":latency})).collect::<Vec<_>>()))
+            Ok(json!(results
+                .into_iter()
+                .take(top.unwrap_or(usize::MAX))
+                .map(|(id, latency)| json!({
+                    "name": targets.iter().find(|n|n.id==id).map(|n|output::clean(&n.name)),
+                    "id": id,
+                    "latency": latency,
+                }))
+                .collect::<Vec<_>>()))
         }
         Node::Check { node, speed, force } => {
             let a = db.get_app_settings()?;
@@ -219,8 +239,19 @@ fn summary(i: usize, sub: &Subscription, count: usize) -> Value {
         .ok()
         .and_then(|u| u.host_str().map(|h| format!("{}://{h}/***", u.scheme())))
         .unwrap_or_else(|| "本地".into());
-    json!({"index":i+1,"id":sub.id,"name":sub.name,"nodes":count,"used":used,"total":sub.total,"expire":sub.expire,"updated":sub.updated_at,"url":url})
+    json!({
+        "index": i+1,
+        "id": sub.id,
+        "name": output::clean(&sub.name),
+        "nodes": count,
+        "used": used,
+        "total": sub.total,
+        "expire": sub.expire,
+        "updated": sub.updated_at,
+        "url": url,
+    })
 }
+
 async fn update(s: &AppState, id: &str) -> Result<Value> {
     let db = &s.db;
     let before = db.list_nodes_by_subscription(id)?.len();
@@ -235,6 +266,7 @@ async fn update(s: &AppState, id: &str) -> Result<Value> {
     v["groups"] = json!(report.groups.len());
     Ok(v)
 }
+
 pub async fn subs(s: &AppState, cmd: Sub) -> Result<Value> {
     let db = &s.db;
     let subs = db.list_subscriptions()?;
@@ -267,9 +299,14 @@ pub async fn subs(s: &AppState, cmd: Sub) -> Result<Value> {
             }
             let u = parser::validate_subscription_url_with_options(&url, allow_http)
                 .map_err(|_| invalid("订阅地址无效，HTTP 需 --allow-http，不允许内网地址"))?;
-            let mut sub: Subscription = parse(
-                json!({"id":uuid::Uuid::new_v4(),"name":name.unwrap_or_else(||u.host_str().unwrap_or("订阅").to_owned()),"url":url,"update_interval_mins":interval,"allow_insecure_http":allow_http,"use_proxy":proxy}),
-            )?;
+            let mut sub: Subscription = parse(json!({
+                "id": uuid::Uuid::new_v4(),
+                "name": name.unwrap_or_else(||u.host_str().unwrap_or("订阅").to_owned()),
+                "url": url,
+                "update_interval_mins": interval,
+                "allow_insecure_http": allow_http,
+                "use_proxy": proxy,
+            }))?;
             subscription::normalize_subscription_for_save(&mut sub)
                 .map_err(|_| invalid("订阅地址无效"))?;
             db.upsert_subscription(&sub)?;

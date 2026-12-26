@@ -88,6 +88,7 @@ pub async fn start(rt: &Runtime, up: Up, restart: bool) -> Result<Value> {
     }
     status(rt).await
 }
+
 pub async fn pick(rt: &Runtime, p: Pick) -> Result<Value> {
     let s = &rt.state;
     let id = node_id(s, p.node.as_deref().ok_or_else(|| invalid("请指定节点"))?)?;
@@ -102,6 +103,7 @@ pub async fn pick(rt: &Runtime, p: Pick) -> Result<Value> {
     v["hot_switched"] = json!(old.is_some() && old == s.core_manager.status().pid);
     Ok(v)
 }
+
 pub async fn status(rt: &Runtime) -> Result<Value> {
     let s = &rt.state;
     let st = s.core_manager.status();
@@ -120,10 +122,28 @@ pub async fn status(rt: &Runtime) -> Result<Value> {
         .local_sysproxy_port
         .or(st.actual_mixed_port)
         .unwrap_or(a.mixed_port);
-    Ok(
-        json!({"running":running(s),"daemon":rt.online,"node":n.as_ref().map(|v|&v.name),"protocol":n.as_ref().map(|v|v.protocol.as_str()),"latency":n.and_then(|n|n.latency),"core":st.active_core,"pid":st.pid,"mode":a.routing_mode,"port":port,"mixed_port":st.actual_mixed_port.unwrap_or(a.mixed_port),"tun":a.tun_mode,"system_proxy":a.system_proxy,"failover":st.is_failover_active,"uptime":st.started_at.map(|t|(chrono::Utc::now().timestamp_millis()-t)/1000),"speed":traffic,"connections":conn["connections"].as_array().map_or(0,Vec::len),"up":conn["uploadTotal"],"down":conn["downloadTotal"]}),
-    )
+    Ok(json!({
+        "running": running(s),
+        "daemon": rt.online,
+        "node": n.as_ref().map(|v|output::clean(&v.name)),
+        "protocol": n.as_ref().map(|v|v.protocol.as_str()),
+        "latency": n.and_then(|n|n.latency),
+        "core": st.active_core,
+        "pid": st.pid,
+        "mode": a.routing_mode,
+        "port": port,
+        "mixed_port": st.actual_mixed_port.unwrap_or(a.mixed_port),
+        "tun": a.tun_mode,
+        "system_proxy": a.system_proxy,
+        "failover": st.is_failover_active,
+        "uptime": st.started_at.map(|t|(chrono::Utc::now().timestamp_millis()-t)/1000),
+        "speed": traffic,
+        "connections": conn["connections"].as_array().map_or(0,Vec::len),
+        "up": conn["uploadTotal"],
+        "down": conn["downloadTotal"],
+    }))
 }
+
 pub async fn mode(s: &AppState, new: Option<String>) -> Result<Value> {
     let old = s.db.get_app_settings()?.routing_mode;
     let Some(new) = new else {
@@ -207,6 +227,7 @@ fn variables(s: &AppState) -> Result<Vec<(String, String)>> {
         })
         .collect())
 }
+
 fn line(shell: &str, k: &str, v: &str, unset: bool) -> String {
     match (shell, unset) {
         ("fish", true) => format!("set -e {k}"),
@@ -217,6 +238,7 @@ fn line(shell: &str, k: &str, v: &str, unset: bool) -> String {
         (_, false) => format!("export {k}='{v}'"),
     }
 }
+
 pub fn env(s: &AppState, unset: bool, shell: &str) -> Result<Value> {
     let auto = std::env::var("SHELL").unwrap_or_default();
     let shell = if shell == "auto" {
@@ -240,6 +262,7 @@ pub fn env(s: &AppState, unset: bool, shell: &str) -> Result<Value> {
         .collect::<Vec<_>>()
         .join("\n")))
 }
+
 pub async fn child(ctx: &Context, auto: bool, cmd: &[String]) -> Result<u8> {
     if ctx.request(Cmd::Status { watch: false }).await?["running"] != true {
         if !auto {
@@ -260,7 +283,11 @@ pub async fn child(ctx: &Context, auto: bool, cmd: &[String]) -> Result<u8> {
         let out = child.output().await?;
         println!(
             "{}",
-            json!({"stdout":String::from_utf8_lossy(&out.stdout),"stderr":String::from_utf8_lossy(&out.stderr),"code":out.status.code()})
+            json!({
+                "stdout": String::from_utf8_lossy(&out.stdout),
+                "stderr": String::from_utf8_lossy(&out.stderr),
+                "code": out.status.code(),
+            })
         );
         out.status
     } else {
@@ -268,6 +295,7 @@ pub async fn child(ctx: &Context, auto: bool, cmd: &[String]) -> Result<u8> {
     };
     Ok(status.code().unwrap_or(130) as u8)
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

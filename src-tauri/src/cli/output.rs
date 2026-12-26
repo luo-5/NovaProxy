@@ -2,11 +2,16 @@ use super::*;
 use unicode_width::UnicodeWidthStr;
 
 pub fn clean(v: &str) -> String {
-    crate::monitor::sanitize_log_message(v)
+    static URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)[a-z][a-z0-9+.-]*://[^\s"']+"#).unwrap()
+    });
+    let masked = crate::monitor::sanitize_log_message(v);
+    URL.replace_all(&masked, "[URL]")
         .chars()
         .filter(|c| !c.is_control())
         .collect()
 }
+
 pub fn redact(v: &mut Value) {
     crate::monitor::redact_json_value(v);
     fn scrub(v: &mut Value) {
@@ -16,6 +21,16 @@ pub fn redact(v: &mut Value) {
                     if matches!(
                         key.as_str(),
                         "headers"
+                            | "extra_headers"
+                            | "extra_args"
+                            | "torrc"
+                            | "user"
+                            | "plugin-opts"
+                            | "authentication"
+                            | "users"
+                            | "header"
+                            | "pre_shared_key"
+                            | "pre-shared-key"
                             | "plugin_opts"
                             | "protocol_param"
                             | "obfs_param"
@@ -47,6 +62,7 @@ pub fn redact(v: &mut Value) {
     }
     scrub(v)
 }
+
 pub fn text(v: &Value) -> String {
     match v {
         Value::Null => "–".to_string(),
@@ -54,6 +70,7 @@ pub fn text(v: &Value) -> String {
         _ => v.to_string(),
     }
 }
+
 fn bytes(v: &Value) -> String {
     let mut n = v.as_u64().unwrap_or(0) as f64;
     for unit in ["B", "KiB", "MiB", "GiB", "TiB"] {
@@ -64,6 +81,7 @@ fn bytes(v: &Value) -> String {
     }
     format!("{n:.1} PiB")
 }
+
 fn table(rows: &[Value], color: bool) -> String {
     let Some(r) = rows.first() else {
         return "（空）".into();
@@ -137,6 +155,7 @@ fn table(rows: &[Value], color: bool) -> String {
                                 " ".into()
                             }
                         }
+                        "latency" if v.is_null() && row.get("index").is_none() => "超时".into(),
                         "latency" => v.as_i64().map(|n| format!("{n}ms")).unwrap_or("–".into()),
                         "used" if row["total"].as_u64().unwrap_or_default() > 0 => {
                             let pct = (v.as_u64().unwrap_or_default().saturating_mul(100)
@@ -192,6 +211,7 @@ fn table(rows: &[Value], color: bool) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
 pub fn status(v: &Value) -> String {
     let state = if v["running"] == true {
         "● 已连接"
@@ -201,6 +221,7 @@ pub fn status(v: &Value) -> String {
     format!("NovaProxy {state}  {} · {} · {}  {}  PID {}\n127.0.0.1:{}  TUN {}  系统代理 {}  后台 {}  故障转移 {}\n↑ {}/s  ↓ {}/s  累计 ↑ {} ↓ {}  {} 个连接  {}s",
  text(&v["node"]),text(&v["core"]),text(&v["mode"]),text(&v["protocol"]),text(&v["pid"]),v["port"],v["tun"],v["system_proxy"],v["daemon"],v["failover"],bytes(&v["speed"]["up"]),bytes(&v["speed"]["down"]),bytes(&v["up"]),bytes(&v["down"]),v["connections"],text(&v["uptime"]))
 }
+
 pub fn print(v: Value, json: bool, color: bool) {
     if json {
         println!("{v}");
@@ -264,6 +285,7 @@ pub fn print(v: Value, json: bool, color: bool) {
         println!("{v}")
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,7 +305,15 @@ mod tests {
     }
     #[test]
     fn secrets() {
-        let mut v = json!({"uuid":"hidden","password":"hidden","allow_lan_password":"hidden","clash_api_secret":"hidden","private_key":"hidden","remote_dns":["https://dns.example/hidden"]});
+        assert!(!clean("GET https://example.org/hidden?token=hidden").contains("hidden"));
+        let mut v = json!({
+            "uuid": "hidden",
+            "password": "hidden",
+            "allow_lan_password": "hidden",
+            "clash_api_secret": "hidden",
+            "private_key": "hidden",
+            "remote_dns": ["https://dns.example/hidden"],
+        });
         redact(&mut v);
         assert!(!v.to_string().contains("hidden"))
     }

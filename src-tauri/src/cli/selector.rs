@@ -48,6 +48,30 @@ pub fn select<'a, T>(
     }
     Err(invalid("找不到匹配项"))
 }
+
+pub fn retarget(cmd: &mut Cmd, key: String) -> Result<()> {
+    let slot = match cmd {
+        Cmd::Use(Pick { node: Some(k), .. })
+        | Cmd::Node(Node::Use(Pick { node: Some(k), .. }))
+        | Cmd::Up(Up { node: Some(k), .. })
+        | Cmd::Node(
+            Node::Show { node: k, .. }
+            | Node::Export { node: k, .. }
+            | Node::Rm { node: k, .. }
+            | Node::Check { node: Some(k), .. }
+            | Node::Test { node: Some(k), .. }
+            | Node::Test { sub: Some(k), .. }
+            | Node::Ls { sub: Some(k), .. },
+        )
+        | Cmd::Sub(Sub::Rm { sub: k, .. } | Sub::Update { sub: Some(k), .. })
+        | Cmd::Scene(Scene::Set { node: Some(k), .. })
+        | Cmd::Rule(Rule::Rm { index_or_id: k }) => k,
+        _ => return Err(invalid("无法选择目标")),
+    };
+    *slot = key;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

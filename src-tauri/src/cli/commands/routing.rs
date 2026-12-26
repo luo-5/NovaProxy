@@ -2,31 +2,93 @@ use super::*;
 pub async fn rule(s: &AppState, r: Rule) -> Result<Value> {
     let db = &s.db;
     let rules = db.list_routing_rules()?;
-    match r{
- Rule::Ls=>Ok(json!(rules.iter().enumerate().map(|(i,r)|json!({"index":i+1,"id":r.id,"enabled":r.enabled,"type":r.rule_type.as_str(),"pattern":r.pattern,"action":r.action.as_str(),"note":r.description})).collect::<Vec<_>>())),
- Rule::Add{kind,value,action,note,disabled}=>{
- let rule_type=RuleType::from_str_lossy(&kind.replace('-',"_"));
- if value.trim().is_empty()||value.chars().any(char::is_control)||value.contains(','){return Err(invalid("匹配值无效"))}
- if rule_type==RuleType::Port&&!value.parse::<u16>().is_ok_and(|v|v>0){return Err(invalid("端口无效"))}
- if rule_type==RuleType::IpCidr{
- let (ip,bits)=value.split_once('/').ok_or_else(||invalid("CIDR 格式错误"))?;
- if !ip.parse::<std::net::IpAddr>().is_ok_and(|ip|bits.parse::<u8>().is_ok_and(|n|n<=if ip.is_ipv4(){32}else{128})){return Err(invalid("CIDR 格式错误"))}
- }
- let item=RuleItem{id:uuid::Uuid::new_v4().to_string(),enabled:!disabled,rule_type,pattern:value,action:parse(json!({"type":action}))?,description:note,sort_order:rules.last().map_or(0,|r|r.sort_order.saturating_add(1))};
- db.upsert_routing_rule(&item)?;s.core_manager.mark_config_dirty();Ok(json!(item))
- }
- Rule::Rm{index_or_id:q}=>{
- let r=selector::select(&rules,&q,|r|(&r.id,""))?;
- db.delete_routing_rule(&r.id)?;s.core_manager.mark_config_dirty();Ok(json!("规则已删除"))
- }
- Rule::Test{target,port,proto,process}=>{
- if port==0{return Err(invalid("端口无效"))}
- let input=crate::generator::rule_simulator::RuleSimulationInput{query:target,port:Some(port),process_name:process};
- let mut v=json!(shared::simulate_routing_rule_impl(true,s,input).await.map_err(|_|invalid("目标无效"))?);
- v["protocol"]=json!(proto);Ok(v)
- }
- }
+    match r {
+        Rule::Ls => {
+            let rows = rules
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    json!({
+                        "index": i+1,
+                        "id": r.id,
+                        "enabled": r.enabled,
+                        "type": r.rule_type.as_str(),
+                        "pattern": r.pattern,
+                        "action": r.action.as_str(),
+                        "note": r.description,
+                    })
+                })
+                .collect();
+            Ok(Value::Array(rows))
+        }
+        Rule::Add {
+            kind,
+            value,
+            action,
+            note,
+            disabled,
+        } => {
+            let rule_type = RuleType::from_str_lossy(&kind.replace('-', "_"));
+            if value.trim().is_empty() || value.chars().any(char::is_control) || value.contains(',')
+            {
+                return Err(invalid("匹配值无效"));
+            }
+            if rule_type == RuleType::Port && !value.parse::<u16>().is_ok_and(|v| v > 0) {
+                return Err(invalid("端口无效"));
+            }
+            if rule_type == RuleType::IpCidr {
+                let (ip, bits) = value
+                    .split_once('/')
+                    .ok_or_else(|| invalid("CIDR 格式错误"))?;
+                if !ip.parse::<std::net::IpAddr>().is_ok_and(|ip| {
+                    bits.parse::<u8>()
+                        .is_ok_and(|n| n <= if ip.is_ipv4() { 32 } else { 128 })
+                }) {
+                    return Err(invalid("CIDR 格式错误"));
+                }
+            }
+            let item = RuleItem {
+                id: uuid::Uuid::new_v4().to_string(),
+                enabled: !disabled,
+                rule_type,
+                pattern: value,
+                action: parse(json!({"type":action}))?,
+                description: note,
+                sort_order: rules.last().map_or(0, |r| r.sort_order.saturating_add(1)),
+            };
+            db.upsert_routing_rule(&item)?;
+            s.core_manager.mark_config_dirty();
+            Ok(json!(item))
+        }
+        Rule::Rm { index_or_id: q } => {
+            let r = selector::select(&rules, &q, |r| (&r.id, ""))?;
+            db.delete_routing_rule(&r.id)?;
+            s.core_manager.mark_config_dirty();
+            Ok(json!("规则已删除"))
+        }
+        Rule::Test {
+            target,
+            port,
+            proto,
+            process,
+        } => {
+            if port == 0 {
+                return Err(invalid("端口无效"));
+            }
+            let input = crate::generator::rule_simulator::RuleSimulationInput {
+                query: target,
+                port: Some(port),
+                process_name: process,
+            };
+            let mut v = json!(shared::simulate_routing_rule_impl(true, s, input)
+                .await
+                .map_err(|_| invalid("目标无效"))?);
+            v["protocol"] = json!(proto);
+            Ok(v)
+        }
+    }
 }
+
 pub async fn scene(s: &AppState, c: Scene) -> Result<Value> {
     let mut r = s.db.get_routing_settings()?;
     if r.scene_groups.is_empty() {
@@ -36,7 +98,14 @@ pub async fn scene(s: &AppState, c: Scene) -> Result<Value> {
     match c {
         Scene::Ls => {
             let nodes = s.db.list_nodes()?;
-            Ok(json!(r.scene_groups.iter().map(|g|json!({"id":g.id,"name":g.name,"enabled":g.enabled,"routing":r.scene_routing_enabled,"target":g.target_mode,"node":nodes.iter().find(|v|Some(&v.id)==g.target_node_id.as_ref()).map(|v|&v.name)})).collect::<Vec<_>>()))
+            Ok(json!(r.scene_groups.iter().map(|g|json!({
+                "id": g.id,
+                "name": g.name,
+                "enabled": g.enabled,
+                "routing": r.scene_routing_enabled,
+                "target": g.target_mode,
+                "node": nodes.iter().find(|v|Some(&v.id)==g.target_node_id.as_ref()).map(|v|&v.name),
+            })).collect::<Vec<_>>()))
         }
         Scene::Enable | Scene::Disable => {
             r.scene_routing_enabled = matches!(c, Scene::Enable);
@@ -61,6 +130,7 @@ pub async fn scene(s: &AppState, c: Scene) -> Result<Value> {
         }
     }
 }
+
 fn field(k: &str) -> (&str, String) {
     let (group, key) = match k {
         "dns.remote" => ("dns", "remote_dns"),
@@ -81,23 +151,47 @@ fn field(k: &str) -> (&str, String) {
     };
     (group, key.replace('-', "_"))
 }
+
 pub async fn config(rt: &Runtime, c: Config) -> Result<Value> {
     let s = &rt.state;
     let db = &s.db;
-    let mut data = json!({"app":db.get_app_settings()?,"dns":db.get_dns_settings()?,"routing":db.get_routing_settings()?});
+    let mut data = json!({
+        "app": db.get_app_settings()?,
+        "dns": db.get_dns_settings()?,
+        "routing": db.get_routing_settings()?,
+    });
     match c {
         Config::Show => {
             output::redact(&mut data);
             Ok(data)
         }
-        Config::Path => Ok(
-            json!({"data":s.app_data_dir,"database":s.app_data_dir.join("novaproxy.db"),"logs":s.app_data_dir.join("logs"),"cores":s.core_manager.cores_dir(),"override":s.core_manager.effective_updater_cores_dir(),"socket":rt.socket,"key_mode":rt.mode,"key_path":rt.key_path}),
-        ),
+        Config::Path => Ok(json!({
+            "data": s.app_data_dir,
+            "database": s.app_data_dir.join("novaproxy.db"),
+            "logs": s.app_data_dir.join("logs"),
+            "cores": s.core_manager.cores_dir(),
+            "override": s.core_manager.effective_updater_cores_dir(),
+            "socket": rt.socket,
+            "key_mode": rt.mode,
+            "key_path": rt.key_path,
+        })),
         Config::Preview { core } => {
             let text = shared::generate_effective_runtime_config_preview(s, parse(json!(core))?)
                 .await
                 .safe("无法生成配置，请检查节点和核心")?;
-            Ok(json!(text))
+            let is_json = text.trim_start().starts_with('{');
+            let mut config: Value = if is_json {
+                serde_json::from_str(&text).safe("配置无法安全显示")?
+            } else {
+                serde_yaml::from_str(&text).safe("配置无法安全显示")?
+            };
+            output::redact(&mut config);
+            let preview = if is_json {
+                serde_json::to_string_pretty(&config).safe("配置编码错误")?
+            } else {
+                serde_yaml::to_string(&config).safe("配置编码错误")?
+            };
+            Ok(json!(preview))
         }
         Config::Get { key } => {
             let (g, k) = field(&key);
@@ -129,6 +223,17 @@ pub async fn config(rt: &Runtime, c: Config) -> Result<Value> {
                 }
                 _ => serde_json::from_str(&value).map_err(|_| invalid("配置值无效"))?,
             };
+            if k == "scene_routing_enabled" {
+                return scene(
+                    s,
+                    if v == true {
+                        Scene::Enable
+                    } else {
+                        Scene::Disable
+                    },
+                )
+                .await;
+            }
             data[g][&k] = v.clone();
             match g {
                 "app" => {

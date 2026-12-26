@@ -705,6 +705,14 @@ pub async fn test_node_latency(
     Ok(lat)
 }
 
+// Never query the database from inside its non-reentrant settings lock.
+pub(super) fn save_selection(db: &crate::storage::Database, id: &str) -> Result<(), String> {
+    db.modify_app_settings_atomic(false, false, |settings| {
+        settings.active_node_id = Some(id.to_owned());
+        Ok((true, ()))
+    })
+}
+
 pub async fn hot_switch_or_restart_node(
     platform: &impl Platform,
     state: &AppState,
@@ -781,12 +789,7 @@ pub async fn hot_switch_or_restart_node(
 
                 if hot_res.is_ok() {
                     // NP-P1-04: Reload latest settings before saving active_node_id so concurrent edits aren't clobbered.
-                    let mut latest = state.db.get_app_settings().map_err(|e| e.to_string())?;
-                    latest.active_node_id = Some(id.clone());
-                    state
-                        .db
-                        .save_app_settings(&latest)
-                        .map_err(|e| e.to_string())?;
+                    save_selection(&state.db, &id)?;
                     state
                         .core_manager
                         .record_hot_switch(active_core, &id, planned);
@@ -820,21 +823,11 @@ pub async fn hot_switch_or_restart_node(
             platform.rollback(state);
             return Err(err);
         }
-        let mut latest = state.db.get_app_settings().map_err(|e| e.to_string())?;
-        latest.active_node_id = Some(id.clone());
-        state
-            .db
-            .save_app_settings(&latest)
-            .map_err(|e| e.to_string())?;
+        save_selection(&state.db, &id)?;
         return Ok(());
     }
 
-    let mut latest = state.db.get_app_settings().map_err(|e| e.to_string())?;
-    latest.active_node_id = Some(id.clone());
-    state
-        .db
-        .save_app_settings(&latest)
-        .map_err(|e| e.to_string())?;
+    save_selection(&state.db, &id)?;
     platform.tile(state, &id);
     Ok(())
 }

@@ -37,7 +37,25 @@ pub fn path(args: &Cli, dir: &Path) -> PathBuf {
         dir.join("cli-daemon.json")
     }
 }
+// Reject links in existing ancestors before creation or permission changes.
+// macOS has system-owned /tmp and /var links, so check the leaf there.
+pub fn verify_path(path: &Path) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if path.ancestors().any(|p| p.is_symlink()) {
+        return Err(denied());
+    }
+    if path.is_symlink()
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(denied());
+    }
+    Ok(())
+}
+
 pub fn directory(path: &Path) -> Result<()> {
+    verify_path(path)?;
     if path.parent().is_none() || path.file_name().is_none() {
         return Err(denied());
     }
@@ -52,11 +70,32 @@ pub fn directory(path: &Path) -> Result<()> {
             return Err(denied());
         }
         if m.mode() & 0o777 != 0o700 {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?
+            // Never chmod an arbitrary shared system directory passed as --socket parent.
+            if path.parent() == Some(Path::new("/"))
+                || path == Path::new("/var/run")
+                || path == Path::new("/usr/local")
+                || (path.read_dir()?.next().is_some()
+                    && !path.join("novaproxy.db").is_file()
+                    && !path.join("cli-master.key").is_file()
+                    && !path.join("cli-master.key.enc").is_file())
+            {
+                return Err(denied());
+            }
+            let mut opts = fs::OpenOptions::new();
+            use std::os::unix::fs::OpenOptionsExt;
+            let dir = opts
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(path)?;
+            if dir.metadata()?.ino() != m.ino() {
+                return Err(denied());
+            }
+            dir.set_permissions(fs::Permissions::from_mode(0o700))?
         }
     }
     Ok(())
 }
+
 pub fn lock(p: &Path) -> Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     #[cfg(unix)]
@@ -74,6 +113,7 @@ pub fn lock(p: &Path) -> Result<fs::File> {
         .map_err(|_| Error(5, "已有守护进程或数据目录正忙".into()))?;
     Ok(file)
 }
+
 fn peer(stream: &Stream) -> Result<()> {
     #[cfg(unix)]
     {
@@ -88,12 +128,22 @@ fn peer(stream: &Stream) -> Result<()> {
     }
     Ok(())
 }
+
 pub struct Client {
     stream: Stream,
     token: String,
 }
+
+impl Client {
+    fn authenticated(&self, provided: &str) -> bool {
+        use subtle::ConstantTimeEq;
+        self.token.as_bytes().ct_eq(provided.as_bytes()).into()
+    }
+}
+
 pub async fn connect(ctx: &Context) -> Result<Option<Client>> {
     let p = &ctx.socket;
+    verify_path(p)?;
     if !keyring::exists(p)? {
         return Ok(None);
     }
@@ -133,6 +183,7 @@ pub async fn connect(ctx: &Context) -> Result<Option<Client>> {
         Err(_) => Err(offline()),
     }
 }
+
 pub struct Server {
     pub listener: Listener,
     token: String,
@@ -142,6 +193,7 @@ pub struct Server {
     #[cfg(unix)]
     inode: u64,
 }
+
 impl Drop for Server {
     fn drop(&mut self) {
         #[cfg(unix)]
@@ -156,10 +208,23 @@ impl Drop for Server {
         let _ = fs::remove_file(&self.state);
     }
 }
+
 impl Server {
     pub async fn bind(ctx: &Context, auto: bool) -> Result<Self> {
         let p = &ctx.socket;
+        verify_path(p)?;
         let parent = p.parent().ok_or_else(denied)?;
+        if *p == parent.join("daemon.json") || *p == parent.join(".novaproxy-ipc.lock") {
+            return Err(denied());
+        }
+        #[cfg(unix)]
+        if parent != ctx.dir
+            && parent.exists()
+            && parent.symlink_metadata()?.mode() & 0o077 != 0
+            && parent.read_dir()?.next().is_some()
+        {
+            return Err(denied());
+        }
         directory(parent)?;
         let guard = lock(&parent.join(".novaproxy-ipc.lock"))?;
         if connect(ctx).await?.is_some() {
@@ -169,7 +234,15 @@ impl Server {
             fs::remove_file(p)?
         }
         let state = parent.join("daemon.json");
-        let info = json!({"pid":std::process::id(),"version":env!("CARGO_PKG_VERSION"),"auto_spawned":auto,"socket_path":p,"data_dir":ctx.dir,"started_at":chrono::Utc::now().timestamp(),"managed_by_systemd":std::env::var_os("INVOCATION_ID").is_some()});
+        let info = json!({
+            "pid": std::process::id(),
+            "version": env!("CARGO_PKG_VERSION"),
+            "auto_spawned": auto,
+            "socket_path": p,
+            "data_dir": ctx.dir,
+            "started_at": chrono::Utc::now().timestamp(),
+            "managed_by_systemd": std::env::var_os("INVOCATION_ID").is_some(),
+        });
         #[cfg(unix)]
         let (listener, token) = (Listener::bind(p)?, String::new());
         #[cfg(not(unix))]
@@ -206,6 +279,7 @@ impl Server {
         })
     }
 }
+
 async fn read(stream: &mut Stream, max: usize) -> Result<Value> {
     let mut line = Vec::new();
     BufReader::new(stream.take(max as u64 + 1))
@@ -216,12 +290,14 @@ async fn read(stream: &mut Stream, max: usize) -> Result<Value> {
     }
     serde_json::from_slice(&line).map_err(|_| invalid("IPC 格式错误"))
 }
+
 async fn send(stream: &mut Stream, value: Value) -> Result<()> {
     let mut bytes = value.to_string().into_bytes();
     bytes.push(b'\n');
     stream.write_all(&bytes).await?;
     Ok(())
 }
+
 fn method(c: &Cmd) -> &'static str {
     match c {
         Cmd::Status { .. } => "core.status",
@@ -230,10 +306,16 @@ fn method(c: &Cmd) -> &'static str {
         Cmd::Node(Node::Ls { .. }) => "node.list",
         Cmd::Ping => "ping",
         Cmd::Shutdown => "shutdown",
-        Cmd::Logs { follow: true, .. } => "logs.follow",
+        Cmd::Logs {
+            follow: true,
+            file: false,
+            clear: false,
+            ..
+        } => "logs.follow",
         _ => "cli.execute",
     }
 }
+
 pub async fn call(mut c: Client, cmd: &Cmd) -> Result<Value> {
     let long = matches!(
         cmd,
@@ -264,9 +346,43 @@ pub async fn call(mut c: Client, cmd: &Cmd) -> Result<Value> {
     .await
     .map_err(|_| offline())?
 }
+
 fn decode(v: &mut Value) -> Result<Cmd> {
     let params = v["params"].take();
-    if let Ok(c) = serde_json::from_value::<Cmd>(params.clone()) {
+    if v["method"] == "node.test_stream" {
+        #[derive(Deserialize, Default)]
+        #[serde(default, deny_unknown_fields)]
+        struct Probe {
+            node: Option<String>,
+            all: bool,
+            sub: Option<String>,
+            mode: Option<String>,
+            url: Option<String>,
+            top: Option<usize>,
+        }
+        let p: Probe = serde_json::from_value(params).map_err(|_| invalid("测速参数无效"))?;
+        let mode = p.mode.unwrap_or_else(|| "url".into());
+        if !matches!(mode.as_str(), "url" | "tcp")
+            || (p.all && (p.node.is_some() || p.sub.is_some()))
+            || (p.node.is_some() && p.sub.is_some())
+        {
+            return Err(invalid("测速参数冲突"));
+        }
+        return Ok(Cmd::Node(Node::Test {
+            node: p.node,
+            all: p.all,
+            sub: p.sub,
+            mode,
+            url: p.url,
+            best: false,
+            top: p.top,
+        }));
+    }
+    if !params.is_null() && params != json!({}) {
+        let c = serde_json::from_value::<Cmd>(params).map_err(|_| invalid("IPC 参数错误"))?;
+        if v["method"] != method(&c) {
+            return Err(invalid("IPC 方法不匹配"));
+        }
         return Ok(c);
     }
     Ok(match v["method"].as_str() {
@@ -292,41 +408,88 @@ fn decode(v: &mut Value) -> Result<Cmd> {
         _ => return Err(invalid("不支持的 IPC 方法")),
     })
 }
+
 pub async fn handle(
     mut c: Client,
     rt: Arc<daemon::Runtime>,
     quit: Arc<tokio::sync::Notify>,
     auto: bool,
 ) -> Result<()> {
-    use subtle::ConstantTimeEq;
     let mut req = tokio::time::timeout(Duration::from_secs(15), read(&mut c.stream, LIMIT))
         .await
         .map_err(|_| offline())??;
-    if !bool::from(
-        c.token
-            .as_bytes()
-            .ct_eq(req["token"].as_str().unwrap_or_default().as_bytes()),
-    ) {
+    if !c.authenticated(req["token"].as_str().unwrap_or_default()) {
         return Err(denied());
     }
     let id = req["id"].take();
-    let cmd = decode(&mut req)?;
+    let cmd = match decode(&mut req) {
+        Ok(cmd) => cmd,
+        Err(e) => {
+            return send(
+                &mut c.stream,
+                json!({"id":id,"ok":false,"error":e.1,"code":e.0}),
+            )
+            .await
+        }
+    };
     let stop =
         matches!(cmd, Cmd::Shutdown) || auto && matches!(cmd, Cmd::Down { keep_daemon: false });
-    if matches!(cmd, Cmd::Logs { follow: true, .. }) {
+    if let Cmd::Logs {
+        follow: true,
+        file: false,
+        clear: false,
+        lines,
+        level,
+        ..
+    } = &cmd
+    {
+        let ring = rt.state.core_manager.logs_buffer();
         let mut since = None;
+        let mut limit = (*lines).min(2000);
         loop {
-            for entry in rt.state.core_manager.logs(since, Some(2000)) {
-                since = Some(entry.seq);
-                send(&mut c.stream,json!({"id":id,"event":"log","data":crate::monitor::sanitize_log_message(&entry.message)})).await?;
+            let mut seq = ring.latest_seq();
+            for entry in ring.list(since, Some(limit)) {
+                seq = seq.max(entry.seq);
+                if level.as_ref().is_some_and(|l| l != entry.level.as_str()) {
+                    continue;
+                }
+                let msg = format!(
+                    "{} [{}] {}",
+                    entry.timestamp,
+                    entry.level.as_str(),
+                    output::clean(&entry.message)
+                );
+                send(&mut c.stream, json!({"id":id,"event":"log","data":msg})).await?;
             }
+            since = Some(seq);
+            limit = 2000;
             let mut b = [0];
-            tokio::select! {_=tokio::time::sleep(Duration::from_millis(400))=>{},_=c.stream.read(&mut b)=>return Ok(())}
+            tokio::select! {
+                _=tokio::time::sleep(Duration::from_millis(300))=>{},
+                _=c.stream.read(&mut b)=>return Ok(())
+            }
         }
     }
+    let starting = matches!(
+        cmd,
+        Cmd::Up(_)
+            | Cmd::Restart { .. }
+            | Cmd::Use(Pick { up: true, .. })
+            | Cmd::Node(Node::Use(Pick { up: true, .. }))
+    );
     let _guard = rt.serial.lock().await;
     let result = commands::execute(&rt, cmd).await;
-    let shutdown = stop && result.is_ok();
+    let shutdown = (stop && result.is_ok())
+        || (auto && starting && result.is_err() && rt.state.core_manager.status().pid.is_none());
+    drop(_guard);
+    if req["method"] == "node.test_stream" {
+        if let Ok(Value::Array(rows)) = &result {
+            for row in rows {
+                send(&mut c.stream, json!({"id":id,"event":"latency","data":row})).await?;
+            }
+            return send(&mut c.stream, json!({"id":id,"done":true,"ok":true})).await;
+        }
+    }
     let reply = match result {
         Ok(v) => json!({"id":id,"ok":true,"result":v,"error":null,"code":0}),
         Err(e) => json!({"id":id,"ok":false,"error":e.1,"code":e.0}),
@@ -336,4 +499,125 @@ pub async fn handle(
         quit.notify_one()
     }
     written.map_err(|_| offline())?
+}
+
+pub async fn follow(ctx: &Context, cmd: &Cmd) -> Result<u8> {
+    let mut c = connect(ctx).await?.ok_or_else(offline)?;
+    send(
+        &mut c.stream,
+        json!({"id":1,"token":c.token,"method":"logs.follow","params":cmd}),
+    )
+    .await?;
+    let mut reader = BufReader::new(c.stream);
+    loop {
+        let mut buf = Vec::new();
+        let mut limited = (&mut reader).take(LIMIT as u64 + 1);
+        let count = tokio::select! {
+        result=limited.read_until(b'\n',&mut buf)=>result?,
+        _=tokio::signal::ctrl_c()=>return Ok(130)
+        };
+        if count == 0 {
+            return Ok(0);
+        }
+        if count > LIMIT {
+            return Err(offline());
+        }
+        let v: Value = serde_json::from_slice(&buf).map_err(|_| offline())?;
+        if v["done"] == true {
+            return Ok(0);
+        }
+        if ctx.args.json {
+            println!("{v}")
+        } else {
+            println!("{}", output::text(&v["data"]))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> Context {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let args = Cli::try_parse_from(["novaproxy-cli", "-d", dir.to_str().unwrap()]).unwrap();
+        let socket = path(&args, &dir);
+        Context {
+            args,
+            dir,
+            socket,
+            pass: None,
+            local: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn handles_live_and_stale_endpoints() {
+        let ctx = fixture();
+        directory(&ctx.dir).unwrap();
+        #[cfg(unix)]
+        {
+            let _stale = Listener::bind(&ctx.socket).unwrap();
+        }
+        let server = Server::bind(&ctx, false).await.unwrap();
+        assert!(Server::bind(&ctx, false).await.is_err());
+        #[cfg(unix)]
+        assert_eq!(ctx.socket.symlink_metadata().unwrap().mode() & 0o777, 0o600);
+        let mut client = connect(&ctx).await.unwrap().unwrap();
+        let (stream, _) = server.listener.accept().await.unwrap();
+        let mut other = server.accept(stream).unwrap();
+        assert_eq!(other.token, client.token);
+        #[cfg(not(unix))]
+        assert_eq!(other.token.len(), 64);
+        send(
+            &mut client.stream,
+            json!({"id":1,"method":"ping","token":client.token}),
+        )
+        .await
+        .unwrap();
+        let mut req = read(&mut other.stream, LIMIT).await.unwrap();
+        assert!(matches!(decode(&mut req), Ok(Cmd::Ping)));
+        send(&mut other.stream, json!({"result":"pong"}))
+            .await
+            .unwrap();
+        assert_eq!(
+            read(&mut client.stream, LIMIT).await.unwrap()["result"],
+            "pong"
+        );
+        drop(server);
+        assert!(!ctx.socket.exists());
+        std::fs::remove_dir_all(ctx.dir).unwrap()
+    }
+
+    #[tokio::test]
+    async fn bounded_read_and_invalid_token() {
+        let ctx = fixture();
+        let server = Server::bind(&ctx, true).await.unwrap();
+        let mut client = connect(&ctx).await.unwrap().unwrap();
+        let (stream, _) = server.listener.accept().await.unwrap();
+        let mut other = server.accept(stream).unwrap();
+        assert!(!other.authenticated("incorrect"));
+        client
+            .stream
+            .write_all(b"more than four bytes")
+            .await
+            .unwrap();
+        assert!(read(&mut other.stream, 4).await.is_err());
+        drop(server);
+        std::fs::remove_dir_all(ctx.dir).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn never_unlink_regular_files_or_follow_symlinks() {
+        use std::os::unix::fs::symlink;
+        let ctx = fixture();
+        directory(&ctx.dir).unwrap();
+        fs::write(&ctx.socket, b"keep").unwrap();
+        assert!(Server::bind(&ctx, false).await.is_err());
+        assert_eq!(fs::read(&ctx.socket).unwrap(), b"keep");
+        let link = ctx.dir.join("link");
+        symlink(&ctx.dir, &link).unwrap();
+        assert!(directory(&link).is_err());
+        fs::remove_dir_all(ctx.dir).unwrap()
+    }
 }

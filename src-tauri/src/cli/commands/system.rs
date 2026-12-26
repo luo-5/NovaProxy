@@ -4,6 +4,7 @@ use std::process::Command;
 fn prereq(msg: &str) -> Error {
     Error(3, msg.into())
 }
+
 pub fn tun_status(s: &AppState) -> WintunStatus {
     let cm = &s.core_manager;
     check_wintun_status_with_context(
@@ -12,12 +13,14 @@ pub fn tun_status(s: &AppState) -> WintunStatus {
         Some(cm.work_dir()),
     )
 }
+
 fn cap(p: &Path) -> bool {
     cfg!(target_os = "linux")
         && Command::new("getcap").arg(p).output().is_ok_and(|o| {
             o.status.success() && String::from_utf8_lossy(&o.stdout).contains("cap_net_admin")
         })
 }
+
 pub async fn core(s: &AppState, c: Core) -> Result<Value> {
     let updater = runtime::build_core_updater(s);
     match c {
@@ -25,7 +28,13 @@ pub async fn core(s: &AppState, c: Core) -> Result<Value> {
             let mut rows = Vec::new();
             for st in updater.get_installed_statuses().await {
                 let path = s.core_manager.binary_path(st.core);
-                rows.push(json!({"core":st.core,"installed":st.installed,"version":st.installed_version,"path":path,"cap_net_admin":cap(&path)}))
+                rows.push(json!({
+                    "core": st.core,
+                    "installed": st.installed,
+                    "version": st.installed_version,
+                    "path": path,
+                    "cap_net_admin": cap(&path),
+                }))
             }
             Ok(json!(rows))
         }
@@ -61,7 +70,12 @@ pub async fn core(s: &AppState, c: Core) -> Result<Value> {
                         .check_for_update(kind, url.as_deref())
                         .await
                         .safe("版本检查失败")?;
-                    rows.push(json!({"core":kind,"installed":r.current_version,"latest":r.latest_version,"update":r.has_update}))
+                    rows.push(json!({
+                        "core": kind,
+                        "installed": r.current_version,
+                        "latest": r.latest_version,
+                        "update": r.has_update,
+                    }))
                 } else {
                     if s.core_manager.status().active_core == Some(kind)
                         || s.core_manager.status().upstream_core == Some(kind)
@@ -78,6 +92,7 @@ pub async fn core(s: &AppState, c: Core) -> Result<Value> {
         }
     }
 }
+
 pub async fn tun(rt: &Runtime, c: Tun) -> Result<Value> {
     let s = &rt.state;
     match c {
@@ -104,21 +119,25 @@ pub async fn tun(rt: &Runtime, c: Tun) -> Result<Value> {
             patch(s, json!({"tun_mode":enable}))?;
             Ok(json!({"tun":enable}))
         }
-        Tun::Grant { print_only } => grant(s, print_only),
+        Tun::Grant { .. } => Err(invalid("授权仅支持本地执行")),
     }
 }
 #[cfg(not(target_os = "linux"))]
-fn grant(_s: &AppState, _print: bool) -> Result<Value> {
+pub fn grant(_s: &Value, _print: bool) -> Result<Value> {
     Err(prereq("仅 Linux 支持 setcap"))
 }
 #[cfg(target_os = "linux")]
-fn grant(s: &AppState, print: bool) -> Result<Value> {
+pub fn grant(installed: &Value, print: bool) -> Result<Value> {
     use std::os::unix::fs::MetadataExt;
     let caps = "cap_net_admin,cap_net_raw,cap_net_bind_service=+eip";
     let root = unsafe { libc::geteuid() } == 0;
     let mut out = Vec::new();
-    for c in [CoreType::SingBox, CoreType::Mihomo] {
-        let p = s.core_manager.binary_path(c);
+    for row in installed.as_array().ok_or_else(offline)? {
+        if !matches!(row["core"].as_str(), Some("sing-box" | "mihomo")) {
+            continue;
+        }
+        let p = Path::new(row["path"].as_str().ok_or_else(offline)?);
+        ipc::verify_path(p)?;
         if !p.exists() {
             continue;
         }
@@ -143,7 +162,13 @@ fn grant(s: &AppState, print: bool) -> Result<Value> {
                 c.arg("setcap");
                 c
             };
-            if !cmd.arg(caps).arg(&path).status()?.success() {
+            if !cmd
+                .arg(caps)
+                .arg(&path)
+                .stdout(std::process::Stdio::null())
+                .status()?
+                .success()
+            {
                 return Err(prereq("setcap 失败"));
             }
         }
@@ -153,6 +178,7 @@ fn grant(s: &AppState, print: bool) -> Result<Value> {
     }
     Ok(json!(out.join("\n")))
 }
+
 pub async fn doctor(rt: &Runtime, online: bool) -> Result<Value> {
     let s = &rt.state;
     let app = s.db.get_app_settings()?;
@@ -163,7 +189,19 @@ pub async fn doctor(rt: &Runtime, online: bool) -> Result<Value> {
         .actual_mixed_port
         .unwrap_or(app.mixed_port);
     let os = crate::system::detect_platform_info();
-    let mut v = json!({"platform":format!("{} {} {}",os.os,os.arch,os.distro.unwrap_or_default()),"directory":s.app_data_dir,"key":rt.mode,"integrity":s.db.check_integrity()?,"cores":core(s,Core::Ls).await?,"tun_ready":tun.ready,"elevated":tun.elevated,"tun_device":Path::new("/dev/net/tun").exists(),"daemon":rt.online,"port":port,"port_free":crate::core::is_port_available(port,app.allow_lan)});
+    let mut v = json!({
+        "platform": format!("{} {} {}",os.os,os.arch,os.distro.unwrap_or_default()),
+        "directory": s.app_data_dir,
+        "key": rt.mode,
+        "integrity": s.db.check_integrity()?,
+        "cores": core(s,Core::Ls).await?,
+        "tun_ready": tun.ready,
+        "elevated": tun.elevated,
+        "tun_device": Path::new("/dev/net/tun").exists(),
+        "daemon": rt.online,
+        "port": port,
+        "port_free": crate::core::is_port_available(port,app.allow_lan),
+    });
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -184,6 +222,7 @@ pub async fn doctor(rt: &Runtime, online: bool) -> Result<Value> {
     }
     Ok(v)
 }
+
 fn escape(raw: &str) -> Result<String> {
     if raw.chars().any(char::is_control) {
         return Err(invalid("unit 字段包含控制字符"));
@@ -194,9 +233,12 @@ fn escape(raw: &str) -> Result<String> {
         .replace('%', "%%")
         .replace('$', "$$"))
 }
-fn unit(exe: &str, data: &str, user: Option<&str>, auto: bool) -> Result<String> {
+
+fn unit(exe: &str, data: &str, user: Option<&str>, auto: bool, socket: &str) -> Result<String> {
     let exe = escape(exe)?;
     let path = escape(data)?;
+    let socket = escape(socket)?;
+    let writable = path.replace("$$", "$");
     let mut options = String::new();
     let target = if let Some(user) = user {
         if user.is_empty()
@@ -214,6 +256,7 @@ StateDirectory=novaproxy
 StateDirectoryMode=0700
 RuntimeDirectory=novaproxy
 RuntimeDirectoryMode=0700
+Environment="NOVAPROXY_DATA_DIR={writable}"
 Environment=NOVAPROXY_CLI_SOCKET=/run/novaproxy/cli.sock
 # LoadCredentialEncrypted=novaproxy-master-key:/etc/credstore.encrypted/novaproxy-master-key.cred
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
@@ -222,9 +265,9 @@ ProtectSystem=strict
 ProtectHome={}
 PrivateTmp=true
 NoNewPrivileges=yes
-ReadWritePaths="{path}" /run/novaproxy
+ReadWritePaths="{writable}" /run/novaproxy
 LimitNOFILE=65535"#,
-            if data.starts_with("/home/") {
+            if data.starts_with("/home/") || exe.starts_with("/home/") {
                 "read-only"
             } else {
                 "true"
@@ -247,7 +290,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 UMask=0077
-ExecStart="{exe}" daemon{connect} --data-dir "{path}"
+ExecStart="{exe}" daemon{connect} --data-dir "{path}" --socket "{socket}"
 Restart=on-failure
 RestartSec=3
 {options}
@@ -257,6 +300,7 @@ WantedBy={target}
 "#
     ))
 }
+
 pub fn service(ctx: &Context, cmd: &Cmd) -> Result<Value> {
     let Cmd::Service {
         action,
@@ -286,16 +330,23 @@ pub fn service(ctx: &Context, cmd: &Cmd) -> Result<Value> {
         c.args(args);
         if tool == "journalctl" && !ctx.args.json {
             c.arg("-f");
-            c.status()?;
+            use std::io::{BufRead, BufReader};
+            let mut child = c.stdout(std::process::Stdio::piped()).spawn()?;
+            for line in BufReader::new(child.stdout.take().ok_or_else(offline)?).lines() {
+                println!("{}", output::clean(&line?));
+            }
+            child.wait()?;
             return Ok(String::new());
         }
         let o = c.output()?;
         if !o.status.success() && action != "status" {
             return Err(prereq("systemd 操作失败，请检查权限与服务状态"));
         }
-        Ok(monitor::sanitize_log_message(&String::from_utf8_lossy(
-            &o.stdout,
-        )))
+        Ok(String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(output::clean)
+            .collect::<Vec<_>>()
+            .join("\n"))
     };
     let name = "novaproxy.service";
     match action.as_str() {
@@ -309,15 +360,21 @@ pub fn service(ctx: &Context, cmd: &Cmd) -> Result<Value> {
             } else {
                 ctx.dir.clone()
             };
-            let text = unit(
+            ipc::verify_path(&data)?;
+            let mut text = unit(
                 std::env::current_exe()?.to_str().ok_or_else(offline)?,
                 data.to_str().ok_or_else(offline)?,
                 user,
                 *auto_connect,
+                if *system {
+                    "/run/novaproxy/cli.sock"
+                } else {
+                    ctx.socket.to_str().ok_or_else(offline)?
+                },
             )?;
             if let Some(user) = user {
                 let uid = Command::new("id").args(["-u", user]).output()?;
-                if !uid.status.success() {
+                if !uid.status.success() || uid.stdout.trim_ascii() == b"0" {
                     return Err(prereq("请先创建服务用户"));
                 }
                 #[cfg(unix)]
@@ -330,9 +387,25 @@ pub fn service(ctx: &Context, cmd: &Cmd) -> Result<Value> {
                     }
                 }
             }
-            if !data.join("cli-master.key").is_file()
-                && !data.join("cli-master.key.enc").is_file()
-                && !Path::new("/etc/credstore.encrypted/novaproxy-master-key.cred").is_file()
+            if *system && Path::new("/etc/credstore.encrypted/novaproxy-master-key.cred").is_file()
+            {
+                text = text.replace("# LoadCredentialEncrypted=", "LoadCredentialEncrypted=");
+            } else if let Some(key_file) = &ctx.args.key_file {
+                let key = std::path::absolute(key_file)?;
+                ipc::verify_path(&key)?;
+                if !key.is_file() {
+                    return Err(prereq("请检查主密钥文件"));
+                }
+                let key = escape(key.to_str().ok_or_else(offline)?)?;
+                text = text.replace(
+                    "\nRestart=on-failure",
+                    &format!(" --key-file \"{key}\"\nRestart=on-failure"),
+                );
+            } else if !data.join("cli-master.key").is_file()
+                && (*system
+                    || data.join("cli-master.key.enc").exists()
+                    || !keyring::desktop()
+                    || !data.join("novaproxy.db").is_file())
             {
                 return Err(prereq("请先以服务用户执行 init 或配置 systemd-creds"));
             }
@@ -357,22 +430,33 @@ pub fn service(ctx: &Context, cmd: &Cmd) -> Result<Value> {
         _ => Ok(json!(run("systemctl", &[action, name, "--no-pager"])?)),
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn units() {
-        let u = unit("/opt/a b", "/a%b", None, true).unwrap();
+        let u = unit("/opt/a b", "/a%b", None, true, "/run/user/123/a b.sock").unwrap();
         assert!(
-            u.contains("NoNewPrivileges=no") && u.contains("/a%%b") && u.contains("--auto-connect")
+            u.contains("--socket \"/run/user/123/a b.sock\"")
+                && u.contains("NoNewPrivileges=no")
+                && u.contains("/a%%b")
+                && u.contains("--auto-connect")
         );
-        let s = unit("/a", "/var/lib/novaproxy", Some("novaproxy"), false).unwrap();
+        let s = unit(
+            "/a",
+            "/var/lib/novaproxy",
+            Some("novaproxy"),
+            false,
+            "/run/novaproxy/cli.sock",
+        )
+        .unwrap();
         assert!(
             s.contains("AmbientCapabilities=CAP_NET_ADMIN")
                 && s.contains("ReadWritePaths=")
                 && s.contains("UMask=0077")
         );
-        assert!(unit("/a", "/a", Some("bad\nExecStart=x"), true).is_err());
-        assert!(unit("/a", "/a\nb", None, true).is_err());
+        assert!(unit("/a", "/a", Some("bad\nExecStart=x"), true, "/a").is_err());
+        assert!(unit("/a", "/a\nb", None, true, "/run/user/123/a b.sock").is_err());
     }
 }

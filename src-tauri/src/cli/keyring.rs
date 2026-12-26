@@ -28,7 +28,9 @@ pub fn exists(p: &Path) -> Result<bool> {
         _ => Err(auth()),
     }
 }
+
 fn private(p: &Path) -> Result<Zeroizing<Vec<u8>>> {
+    ipc::verify_path(p).map_err(|_| auth())?;
     if !p.symlink_metadata().map_err(|_| auth())?.is_file() {
         return Err(auth());
     }
@@ -46,7 +48,9 @@ fn private(p: &Path) -> Result<Zeroizing<Vec<u8>>> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if m.mode() & 0o077 != 0 || (m.uid() != 0 && m.uid() != unsafe { libc::geteuid() }) {
+        if !matches!(m.mode() & 0o7777, 0o400 | 0o600)
+            || (m.uid() != 0 && m.uid() != unsafe { libc::geteuid() })
+        {
             return Err(auth());
         }
     }
@@ -57,6 +61,7 @@ fn private(p: &Path) -> Result<Zeroizing<Vec<u8>>> {
     }
     Ok(buf)
 }
+
 fn read_key(p: &Path) -> Result<Key> {
     let buf = private(p)?;
     let mut key = Key::default();
@@ -67,11 +72,13 @@ fn read_key(p: &Path) -> Result<Key> {
     }
     Ok(key)
 }
+
 fn random<const N: usize>() -> Result<Zeroizing<[u8; N]>> {
     let mut b = Zeroizing::new([0; N]);
     getrandom::getrandom(b.as_mut()).map_err(|_| auth())?;
     Ok(b)
 }
+
 fn derive(pass: &[u8], salt: &[u8], rounds: u32) -> Key {
     let mut k = Key::default();
     pbkdf2::pbkdf2_hmac::<sha2::Sha256>(pass, salt, rounds, k.as_mut());
@@ -86,6 +93,7 @@ struct Envelope {
     nonce_b64: String,
     ciphertext_b64: String,
 }
+
 impl Envelope {
     fn seal(pass: &[u8], key: &Key) -> Result<Self> {
         let salt = random::<16>()?;
@@ -202,7 +210,8 @@ fn secret_tool(op: &str) -> std::process::Command {
     ]);
     c
 }
-fn desktop() -> bool {
+
+pub fn desktop() -> bool {
     if cfg!(target_os = "linux") {
         if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none_or(|v| v.is_empty()) {
             return false;
@@ -216,6 +225,7 @@ fn desktop() -> bool {
         cfg!(any(windows, target_os = "macos"))
     }
 }
+
 fn migrate(key: &Key) -> Result<()> {
     use std::process::Stdio;
     if !cfg!(target_os = "linux") || !desktop() {
@@ -252,11 +262,13 @@ fn migrate(key: &Key) -> Result<()> {
     }
     Ok(())
 }
+
 pub struct Source {
     pub mode: String,
     pub path: Option<PathBuf>,
     pub key: Option<Key>,
 }
+
 impl Source {
     pub fn install(&self) {
         if let Some(k) = &self.key {
@@ -264,6 +276,7 @@ impl Source {
         }
     }
 }
+
 pub fn prepare_cli_master_key(ctx: &Context, requested: &str, migration: bool) -> Result<Source> {
     let d = &ctx.dir;
     let file = d.join("cli-master.key");
@@ -278,11 +291,17 @@ pub fn prepare_cli_master_key(ctx: &Context, requested: &str, migration: bool) -
         })
     };
     if let Some(p) = &ctx.args.key_file {
+        if migration {
+            return Err(auth());
+        }
         return source("external", p.clone(), read_key(p)?);
     }
     if let Some(dir) = std::env::var_os("CREDENTIALS_DIRECTORY") {
         let p = PathBuf::from(dir).join("novaproxy-master-key");
         if exists(&p)? {
+            if migration {
+                return Err(auth());
+            }
             return source("systemd", p.clone(), read_key(&p)?);
         }
     }
@@ -302,13 +321,27 @@ pub fn prepare_cli_master_key(ctx: &Context, requested: &str, migration: bool) -
         if !has_file || has_enc {
             return Err(auth());
         }
+        let record: Value = serde_json::from_slice(&private(&policy)?).map_err(|_| auth())?;
+        if record["mode"] != "file" {
+            return Err(auth());
+        }
         let key = read_key(&file)?;
+        // Validate the source against the actual database before deleting the only local copy.
+        let db = crate::storage::Database::open_with_secrets(
+            d.join("novaproxy.db"),
+            Arc::new(crate::storage::secrets::SecretBox::from_bytes(*key)),
+        )
+        .map_err(|_| auth())?;
+        db.get_app_settings_strict().map_err(|_| auth())?;
+        db.list_nodes().map_err(|_| auth())?;
+        db.list_subscriptions().map_err(|_| auth())?;
+        drop(db);
         migrate(&key)?;
         fs::remove_file(file)?;
         fs::remove_file(policy)?;
         return use_desktop();
     }
-    if mode == "auto" && desktop() && !has_file && !has_enc {
+    if mode == "auto" && desktop() {
         return use_desktop();
     }
     if mode == "keyring" {
@@ -326,6 +359,9 @@ pub fn prepare_cli_master_key(ctx: &Context, requested: &str, migration: bool) -
                 ..
             })
         ) {
+            if std::io::stdin().is_terminal() {
+                return Err(auth());
+            }
             let mut key = Key::default();
             std::io::stdin()
                 .read_exact(key.as_mut())
@@ -369,6 +405,7 @@ pub fn prepare_cli_master_key(ctx: &Context, requested: &str, migration: bool) -
         source("passphrase", enc, key)
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

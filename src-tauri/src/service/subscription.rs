@@ -269,8 +269,15 @@ pub async fn import_local_config_file(
         if sym_meta.len() > MAX_LOCAL_CONFIG_BYTES {
             return Err("Local config file exceeds maximum size of 10 MiB".to_string());
         }
-        let file =
-            std::fs::File::open(p).map_err(|e| format!("Failed to open config file: {e}"))?;
+        let mut options=std::fs::OpenOptions::new();
+        #[cfg(unix)]{
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK);
+        }
+        let file=options.read(true).open(p).map_err(|e| format!("Failed to open config file: {e}"))?;
+        if !file.metadata().is_ok_and(|m|m.is_file()){
+            return Err("Expected regular file".into())
+        }
         let mut buf = Vec::with_capacity(sym_meta.len().min(MAX_LOCAL_CONFIG_BYTES) as usize);
         file.take(MAX_LOCAL_CONFIG_BYTES + 1)
             .read_to_end(&mut buf)
