@@ -968,6 +968,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             }
             val (upBps, downBps, supportsSpeed) = if (args.preserveRates) {
                 val cached = NovaProxyTileService.getCachedTraffic()
+                NovaProxyTileService.saveTrafficMeta(cached.first, cached.second, args.supportsSpeed)
                 Triple(cached.first, cached.second, args.supportsSpeed)
             } else {
                 NovaProxyTileService.saveTrafficMeta(args.upBps, args.downBps, args.supportsSpeed)
@@ -978,7 +979,8 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                     args.activeNodeName,
                     upBps,
                     downBps,
-                    supportsSpeed
+                    supportsSpeed,
+                    force = args.preserveRates
                 )
             }
             if (NovaProxyRootService.isRunningFlag.get()) {
@@ -986,10 +988,11 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                     args.activeNodeName,
                     upBps,
                     downBps,
-                    supportsSpeed
+                    supportsSpeed,
+                    force = args.preserveRates
                 )
             }
-            NovaProxyWidgetProvider.requestUpdate(activity, force = false)
+            NovaProxyWidgetProvider.requestUpdate(activity, force = args.preserveRates)
             invoke.resolve(JSObject().put("updated", true))
         } catch (ex: Exception) {
             invoke.reject("Failed to update traffic notification: ${ex.message}")

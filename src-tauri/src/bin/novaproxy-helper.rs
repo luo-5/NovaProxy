@@ -932,11 +932,16 @@ mod win_service {
             }
         } else {
             let svc = ScHandle(svc_raw);
-            stop_existing_service(svc.0)?;
+            if let Err(err) = stop_existing_service(svc.0) {
+                eprintln!(
+                    "Warning during uninstall: {err}; proceeding to mark service for deletion"
+                );
+            }
             let ok = unsafe { DeleteService(svc.0) };
             if ok == 0 {
                 let err = unsafe { GetLastError() };
-                if err != ERROR_SERVICE_DOES_NOT_EXIST {
+                const ERROR_SERVICE_MARKED_FOR_DELETE: u32 = 1072;
+                if err != ERROR_SERVICE_DOES_NOT_EXIST && err != ERROR_SERVICE_MARKED_FOR_DELETE {
                     return Err(format!("DeleteService failed (error {err})"));
                 }
             }

@@ -144,7 +144,7 @@ export const RuleSimulatorPanel: React.FC = () => {
                 </span>
               </div>
               <div className="text-[11px] text-muted-foreground mt-0.5">
-                {result.matched_rule_summary}
+                {localizeCaveat(result.matched_rule_summary)}
               </div>
             </div>
             <span className={`sketch-badge text-[11px] font-mono ${actionBadgeClass(result.final_action)}`}>
@@ -154,16 +154,22 @@ export const RuleSimulatorPanel: React.FC = () => {
             </span>
           </div>
 
-          {result.ruleset_caveats.length > 0 && (
-            <div className="sketch-banner-warn p-2 text-[11px] flex items-start gap-2">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-              <div className="space-y-0.5">
-                {result.ruleset_caveats.map((c, idx) => (
-                  <div key={idx}>{localizeCaveat(c)}</div>
-                ))}
+          {(() => {
+            const visibleCaveats = result.ruleset_caveats.filter(
+              (c) => !(result.final_action === "unknown" && c === result.matched_rule_summary)
+            );
+            if (visibleCaveats.length === 0) return null;
+            return (
+              <div className="sketch-banner-warn p-2 text-[11px] flex items-start gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  {visibleCaveats.map((c, idx) => (
+                    <div key={idx}>{localizeCaveat(c)}</div>
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           <div>
             <button

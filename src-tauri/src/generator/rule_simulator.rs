@@ -246,25 +246,47 @@ fn rule_matches_locally(
     ip: Option<IpAddr>,
     port: Option<u16>,
     process: Option<&str>,
+    is_process_only: bool,
 ) -> Option<bool> {
     let pat = rule.pattern.trim();
     if pat.is_empty() {
         return Some(false);
     }
     match rule.rule_type {
-        RuleType::Domain => Some(ip.is_none() && host == pat.to_ascii_lowercase()),
-        RuleType::DomainSuffix => Some(ip.is_none() && domain_suffix_matches(host, pat)),
-        RuleType::DomainKeyword => Some(ip.is_none() && host.contains(&pat.to_ascii_lowercase())),
+        RuleType::Domain => {
+            Some(!is_process_only && ip.is_none() && host == pat.to_ascii_lowercase())
+        }
+        RuleType::DomainSuffix => {
+            Some(!is_process_only && ip.is_none() && domain_suffix_matches(host, pat))
+        }
+        RuleType::DomainKeyword => {
+            Some(!is_process_only && ip.is_none() && host.contains(&pat.to_ascii_lowercase()))
+        }
         RuleType::DomainRegex => {
-            if ip.is_some() {
+            if is_process_only || ip.is_some() {
                 return Some(false);
             }
             Some(Regex::new(pat).is_ok_and(|re| re.is_match(host)))
         }
-        RuleType::IpCidr => Some(ip.is_some_and(|addr| ip_matches_cidr(addr, pat))),
+        RuleType::IpCidr => {
+            Some(!is_process_only && ip.is_some_and(|addr| ip_matches_cidr(addr, pat)))
+        }
         RuleType::Port => Some(port_matches_pattern(port, pat)),
         RuleType::ProcessName => Some(process.is_some_and(|p| p.eq_ignore_ascii_case(pat))),
-        RuleType::GeoSite | RuleType::GeoIp => None,
+        RuleType::GeoSite => {
+            if is_process_only || ip.is_some() {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        RuleType::GeoIp => {
+            if is_process_only {
+                Some(false)
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -408,7 +430,7 @@ pub fn simulate_routing_rule(
         if !rule.enabled {
             continue;
         }
-        match rule_matches_locally(rule, &host, ip_opt, resolved_port, process) {
+        match rule_matches_locally(rule, &host, ip_opt, resolved_port, process, is_process_only) {
             Some(true) => {
                 let (action, target_label, fallback_note) =
                     resolve_action_outcome(&rule.action, routing, nodes, &active_node_name);
@@ -871,5 +893,99 @@ mod tests {
             .trace
             .iter()
             .any(|s| s.detail.contains("inactive")));
+
+        // GeoSite must NOT block pure-IP or process-only queries, and GeoIP must NOT block process-only queries
+        let routing_with_geo = RoutingSettings {
+            mode: RoutingMode::Rule,
+            custom_rules: vec![
+                RuleItem {
+                    id: "r-geosite".to_string(),
+                    enabled: true,
+                    rule_type: RuleType::GeoSite,
+                    pattern: "google".to_string(),
+                    action: RuleAction::Proxy,
+                    description: None,
+                    sort_order: 1,
+                },
+                RuleItem {
+                    id: "r-geoip".to_string(),
+                    enabled: true,
+                    rule_type: RuleType::GeoIp,
+                    pattern: "us".to_string(),
+                    action: RuleAction::Proxy,
+                    description: None,
+                    sort_order: 2,
+                },
+                RuleItem {
+                    id: "r-proc-after".to_string(),
+                    enabled: true,
+                    rule_type: RuleType::ProcessName,
+                    pattern: "chrome.exe".to_string(),
+                    action: RuleAction::Direct,
+                    description: None,
+                    sort_order: 3,
+                },
+            ],
+            ..Default::default()
+        };
+        let proc_past_geo = simulate_routing_rule(
+            &RuleSimulationInput {
+                query: String::new(),
+                process_name: Some("chrome.exe".to_string()),
+                port: None,
+            },
+            &routing_with_geo,
+            &nodes,
+            Some("node-us"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(proc_past_geo.final_action, "direct");
+        assert_eq!(
+            proc_past_geo.matched_rule_id.as_deref(),
+            Some("r-proc-after")
+        );
+
+        let routing_geosite_only = RoutingSettings {
+            mode: RoutingMode::Rule,
+            custom_rules: vec![
+                RuleItem {
+                    id: "r-geosite".to_string(),
+                    enabled: true,
+                    rule_type: RuleType::GeoSite,
+                    pattern: "google".to_string(),
+                    action: RuleAction::Proxy,
+                    description: None,
+                    sort_order: 1,
+                },
+                RuleItem {
+                    id: "r-ip-after".to_string(),
+                    enabled: true,
+                    rule_type: RuleType::IpCidr,
+                    pattern: "8.8.8.8/32".to_string(),
+                    action: RuleAction::Block,
+                    description: None,
+                    sort_order: 2,
+                },
+            ],
+            ..Default::default()
+        };
+        let ip_past_geosite = simulate_routing_rule(
+            &RuleSimulationInput {
+                query: "8.8.8.8".to_string(),
+                process_name: None,
+                port: None,
+            },
+            &routing_geosite_only,
+            &nodes,
+            Some("node-us"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(ip_past_geosite.final_action, "block");
+        assert_eq!(
+            ip_past_geosite.matched_rule_id.as_deref(),
+            Some("r-ip-after")
+        );
     }
 }

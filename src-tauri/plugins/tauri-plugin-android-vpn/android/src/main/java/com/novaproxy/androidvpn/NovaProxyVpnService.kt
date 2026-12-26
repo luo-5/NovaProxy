@@ -66,7 +66,8 @@ class NovaProxyVpnService : VpnService() {
             nodeName: String?,
             upBps: Long,
             downBps: Long,
-            supportsSpeed: Boolean
+            supportsSpeed: Boolean,
+            force: Boolean = false
         ) {
             val inst = activeInstance ?: return
             if (!isRunningFlag.get()) return
@@ -76,7 +77,7 @@ class NovaProxyVpnService : VpnService() {
             }
             val now = SystemClock.elapsedRealtime()
             val prev = lastNotifyAtMs.get()
-            if (now - prev in 0L until MIN_NOTIFY_INTERVAL_MS) {
+            if (!force && now - prev in 0L until MIN_NOTIFY_INTERVAL_MS) {
                 return
             }
             val title = inst.buildNotificationTitle(nodeName)

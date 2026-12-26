@@ -500,7 +500,6 @@ mod imp {
                     .await
                     .is_err()
                 {
-                    drop(_gate);
                     let _ = child.kill().await;
                     job.terminate();
                     let mut active = state.active.lock().await;
@@ -1034,7 +1033,6 @@ mod imp_macos {
                     .await
                     .is_err()
                 {
-                    drop(_gate);
                     kill_process_group(pid, true);
                     let _ = child.wait().await;
                     let _ = std::fs::remove_file(&cfg_path);
