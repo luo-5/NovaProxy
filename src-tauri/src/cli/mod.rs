@@ -1,0 +1,267 @@
+//! One typed command tree for local and authenticated remote execution.
+mod args;
+mod commands;
+mod daemon;
+mod ipc;
+mod keyring;
+mod output;
+mod selector;
+mod tui;
+use crate::service::{runtime, AppState};
+use args::*;
+use clap::{CommandFactory, Parser};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    io::{IsTerminal, Read},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+pub use tui::restore_terminal;
+use zeroize::Zeroizing;
+
+#[derive(Debug)]
+struct Error(u8, String);
+type Result<T> = std::result::Result<T, Error>;
+fn invalid(s: &str) -> Error {
+    Error(2, s.into())
+}
+fn failed(s: &str) -> Error {
+    Error(1, s.into())
+}
+fn offline() -> Error {
+    Error(5, "守护进程或核心未运行，请先执行 novaproxy-cli up".into())
+}
+fn cancel() -> Error {
+    Error(130, "操作已取消".into())
+}
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error(1, format!("I/O 操作失败 ({:?})", e.kind()))
+    }
+}
+impl From<crate::storage::StorageError> for Error {
+    fn from(_: crate::storage::StorageError) -> Self {
+        failed("数据库读写失败，请检查主密钥及目录权限")
+    }
+}
+trait Safe<T> {
+    fn safe(self, msg: &str) -> Result<T>;
+}
+impl<T, E> Safe<T> for std::result::Result<T, E> {
+    fn safe(self, msg: &str) -> Result<T> {
+        self.map_err(|_| failed(msg))
+    }
+}
+
+struct Context {
+    args: Cli,
+    dir: PathBuf,
+    socket: PathBuf,
+    pass: Option<Zeroizing<String>>,
+    local: tokio::sync::OnceCell<daemon::Runtime>,
+}
+impl Context {
+    fn interactive(&self) -> bool {
+        !self.args.json && std::io::stdout().is_terminal() && std::io::stdin().is_terminal()
+    }
+    async fn request(&self, cmd: Cmd) -> Result<Value> {
+        let starts = matches!(
+            cmd,
+            Cmd::Up(_)
+                | Cmd::Restart { .. }
+                | Cmd::Use(Pick { up: true, .. })
+                | Cmd::Node(Node::Use(Pick { up: true, .. }))
+        );
+        let online = ipc::connect(self).await?;
+        if online.is_some() && matches!(cmd, Cmd::Init { .. }) {
+            return Err(invalid("请先停止守护进程再初始化"));
+        }
+        let stream = match online {
+            None if starts => Some(daemon::spawn(self).await?),
+            s => s,
+        };
+        if let Some(stream) = stream {
+            return ipc::call(stream, &cmd).await;
+        }
+        if matches!(
+            cmd,
+            Cmd::Down { .. } | Cmd::Conn(_) | Cmd::Logs { file: false, .. } | Cmd::Shutdown
+        ) {
+            return Err(offline());
+        }
+        let rt = self
+            .local
+            .get_or_try_init(|| async { daemon::open(self, &cmd, false) })
+            .await?;
+        commands::execute(rt, cmd).await
+    }
+}
+fn error(e: Error, json: bool) -> u8 {
+    if json {
+        println!("{}", json!({"ok":false,"error":e.1,"code":e.0}))
+    } else {
+        eprintln!("{}", e.1)
+    }
+    e.0
+}
+pub async fn main(pass: Option<Zeroizing<String>>) -> u8 {
+    let json = std::env::args_os()
+        .take_while(|s| s != "--")
+        .any(|s| s == "--json")
+        || std::env::var("NOVAPROXY_JSON").is_ok_and(|s| matches!(s.as_str(), "1" | "true"));
+    let mut args = match Cli::try_parse() {
+        Ok(a) => a,
+        Err(e) if e.exit_code() == 0 => {
+            let msg = if e.kind() == clap::error::ErrorKind::DisplayVersion {
+                format!(
+                    "novaproxy-cli {} {}-{} headless",
+                    env!("CARGO_PKG_VERSION"),
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                )
+            } else {
+                e.to_string()
+            };
+            output::print(json!(msg), json, false);
+            return 0;
+        }
+        Err(_) => return error(invalid("参数错误，请用 --help 查看用法"), json),
+    };
+    let cmd = args.cmd.take();
+    if matches!(cmd, Some(Cmd::Daemon { .. })) {
+        args.cmd = cmd.clone();
+    }
+    let dir = args
+        .data_dir
+        .clone()
+        .unwrap_or_else(runtime::resolve_default_data_dir);
+    let socket = ipc::path(&args, &dir);
+    let ctx = Context {
+        args,
+        dir,
+        socket,
+        pass,
+        local: Default::default(),
+    };
+    match run(&ctx, cmd).await {
+        Ok(code) => code,
+        Err(e) => error(e, ctx.args.json),
+    }
+}
+async fn run(ctx: &Context, cmd: Option<Cmd>) -> Result<u8> {
+    let show = |v| {
+        output::print(
+            v,
+            ctx.args.json,
+            ctx.interactive()
+                && !ctx.args.no_color
+                && std::env::var_os("NO_COLOR").is_none()
+                && std::env::var_os("CLICOLOR").is_none_or(|v| v != "0"),
+        )
+    };
+    let Some(mut cmd) = cmd else {
+        if ctx.interactive() {
+            if let Ok(v) = ctx.request(Cmd::Status { watch: false }).await {
+                show(v)
+            }
+            println!("常用  up · down · status · use · mode · env · tui\n节点与订阅  node ls · node import - · sub add · sub update\n诊断与服务  init · doctor · logs · service · --help")
+        } else {
+            show(json!(Cli::command().render_help().to_string()))
+        }
+        return Ok(0);
+    };
+    match &mut cmd {
+        Cmd::Completion { shell } => {
+            let mut buf = Vec::new();
+            clap_complete::generate(
+                shell
+                    .parse::<clap_complete::Shell>()
+                    .map_err(|_| invalid("Shell"))?,
+                &mut Cli::command(),
+                "novaproxy-cli",
+                &mut buf,
+            );
+            show(json!(String::from_utf8_lossy(&buf)));
+            return Ok(0);
+        }
+        Cmd::Service { .. } => {
+            show(commands::system::service(ctx, &cmd)?);
+            return Ok(0);
+        }
+        Cmd::Daemon {
+            auto_connect,
+            auto_spawned,
+        } => return daemon::serve(ctx, *auto_spawned, auto_connect.then(Up::default)).await,
+        Cmd::Up(up) if up.foreground => return daemon::serve(ctx, false, Some(up.clone())).await,
+        Cmd::Tui
+        | Cmd::Use(Pick { node: None, .. })
+        | Cmd::Node(Node::Use(Pick { node: None, .. })) => {
+            if !ctx.interactive() {
+                return Err(invalid("交互选择需要终端，请指定节点"));
+            }
+            return tui::run(ctx, &cmd).await;
+        }
+        Cmd::Run { auto_up, command } => {
+            return commands::lifecycle::child(ctx, *auto_up, command).await
+        }
+        Cmd::Node(Node::Import { file, content }) => {
+            let mut data = String::new();
+            if file == "-" {
+                std::io::stdin()
+                    .take(10 * 1024 * 1024 + 1)
+                    .read_to_string(&mut data)
+                    .map_err(|_| invalid("需要 UTF-8 输入"))?;
+                if data.len() > 10 * 1024 * 1024 {
+                    return Err(invalid("输入超过 10 MiB"));
+                }
+                *content = Some(data)
+            } else {
+                *file = std::path::absolute(&file)?.to_string_lossy().into_owned()
+            }
+        }
+        Cmd::Sub(Sub::Rm { yes, .. })
+        | Cmd::Node(Node::Rm { yes, .. })
+        | Cmd::Traffic {
+            clear: true, yes, ..
+        } if !*yes => {
+            if !ctx.interactive() {
+                return Err(invalid("请用 -y 确认删除"));
+            }
+            eprintln!("确认删除？[y/N]");
+            let mut a = String::new();
+            std::io::stdin().read_line(&mut a)?;
+            if !a.trim().eq_ignore_ascii_case("y") {
+                return Err(cancel());
+            }
+            *yes = true
+        }
+        _ => {}
+    }
+    let watch = matches!(
+        cmd,
+        Cmd::Status { watch: true } | Cmd::Logs { follow: true, .. }
+    );
+    let mut last = Value::Null;
+    loop {
+        let v = ctx.request(cmd.clone()).await?;
+        if !ctx.args.quiet
+            || ctx.args.json
+            || matches!(cmd, Cmd::Env { .. } | Cmd::Node(Node::Export { .. }))
+        {
+            if matches!(cmd, Cmd::Logs { follow: true, .. }) {
+                if last != v {
+                    show(v.clone());
+                    last = v
+                }
+            } else {
+                show(v)
+            }
+        }
+        if !watch {
+            return Ok(0);
+        }
+        tokio::select! {_=tokio::signal::ctrl_c()=>return Ok(130),_=tokio::time::sleep(Duration::from_secs(1))=>{}}
+    }
+}

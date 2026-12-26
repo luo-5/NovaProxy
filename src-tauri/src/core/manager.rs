@@ -582,6 +582,10 @@ impl CoreManager {
         self.state.lock().active_clash_api_secret.clone()
     }
 
+    #[cfg(feature = "cli")]
+    pub(crate) fn record_mode(&self, mode: crate::model::RoutingMode) {
+        self.state.lock().active_routing_mode = Some(mode);
+    }
     pub fn active_routing_mode(&self) -> Option<crate::model::RoutingMode> {
         self.state.lock().active_routing_mode
     }

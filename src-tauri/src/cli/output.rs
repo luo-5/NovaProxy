@@ -1,0 +1,290 @@
+use super::*;
+use unicode_width::UnicodeWidthStr;
+
+pub fn clean(v: &str) -> String {
+    crate::monitor::sanitize_log_message(v)
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect()
+}
+pub fn redact(v: &mut Value) {
+    crate::monitor::redact_json_value(v);
+    fn scrub(v: &mut Value) {
+        match v {
+            Value::Object(o) => {
+                for (key, val) in o {
+                    if matches!(
+                        key.as_str(),
+                        "headers"
+                            | "plugin_opts"
+                            | "protocol_param"
+                            | "obfs_param"
+                            | "auth_str"
+                            | "user_info"
+                            | "private_key_path"
+                            | "path"
+                            | "allow_lan_username"
+                            | "username"
+                            | "encryption"
+                    ) && !val.is_null()
+                    {
+                        *val = json!("***")
+                    } else {
+                        scrub(val)
+                    }
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(scrub),
+            Value::String(s) if s.contains("://") => {
+                if let Ok(u) = url::Url::parse(s) {
+                    if let Some(host) = u.host_str() {
+                        *s = format!("{}://{host}/***", u.scheme())
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    scrub(v)
+}
+pub fn text(v: &Value) -> String {
+    match v {
+        Value::Null => "–".to_string(),
+        Value::String(s) => s.chars().filter(|c| !c.is_control()).collect(),
+        _ => v.to_string(),
+    }
+}
+fn bytes(v: &Value) -> String {
+    let mut n = v.as_u64().unwrap_or(0) as f64;
+    for unit in ["B", "KiB", "MiB", "GiB", "TiB"] {
+        if n < 1024.0 {
+            return format!("{n:.1} {unit}");
+        }
+        n /= 1024.0
+    }
+    format!("{n:.1} PiB")
+}
+fn table(rows: &[Value], color: bool) -> String {
+    let Some(r) = rows.first() else {
+        return "（空）".into();
+    };
+    if r.is_string() {
+        return rows.iter().map(text).collect::<Vec<_>>().join("\n");
+    }
+    let columns = &[
+        ("index", "#"),
+        ("current", "*"),
+        ("name", "名称"),
+        ("protocol", "协议"),
+        ("address", "地址"),
+        ("latency", "延迟"),
+        ("subscription", "订阅"),
+        ("nodes", "节点"),
+        ("before", "原数量"),
+        ("groups", "分组"),
+        ("used", "流量"),
+        ("expire", "到期"),
+        ("updated", "更新"),
+        ("url", "链接"),
+        ("error", "错误"),
+        ("core", "核心"),
+        ("installed", "已安装"),
+        ("version", "版本"),
+        ("latest", "最新"),
+        ("new_version", "更新版本"),
+        ("path", "路径"),
+        ("cap_net_admin", "NET_ADMIN"),
+        ("enabled", "启用"),
+        ("type", "类型"),
+        ("pattern", "匹配"),
+        ("action", "动作"),
+        ("note", "备注"),
+        ("routing", "分流"),
+        ("target", "目标"),
+        ("node", "节点"),
+        ("host", "主机"),
+        ("port", "端口"),
+        ("network", "网络"),
+        ("rule", "规则"),
+        ("chains", "出站"),
+        ("up", "↑"),
+        ("down", "↓"),
+        ("age", "秒"),
+    ];
+    let mut fields: Vec<_> = columns
+        .iter()
+        .copied()
+        .filter(|(k, _)| rows.iter().any(|v| v.get(k).is_some()))
+        .collect();
+    if r.get("host").is_some() || r.get("routing").is_some() {
+        fields.insert(0, ("id", "ID"))
+    }
+    let mut cells = vec![fields
+        .iter()
+        .map(|(_, h)| h.to_string())
+        .collect::<Vec<_>>()];
+    for row in rows {
+        cells.push(
+            fields
+                .iter()
+                .map(|(k, _)| {
+                    let v = &row[k];
+                    match *k {
+                        "current" => {
+                            if v == true {
+                                "*".into()
+                            } else {
+                                " ".into()
+                            }
+                        }
+                        "latency" => v.as_i64().map(|n| format!("{n}ms")).unwrap_or("–".into()),
+                        "used" if row["total"].as_u64().unwrap_or_default() > 0 => {
+                            let pct = (v.as_u64().unwrap_or_default().saturating_mul(100)
+                                / row["total"].as_u64().unwrap())
+                            .min(100);
+                            format!(
+                                "{} / {} [{}{}] {pct}%",
+                                bytes(v),
+                                bytes(&row["total"]),
+                                "█".repeat(pct as usize / 10),
+                                "░".repeat(10 - pct as usize / 10)
+                            )
+                        }
+                        "expire" | "updated" => v
+                            .as_i64()
+                            .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+                            .map(|t| t.format("%Y-%m-%d").to_string())
+                            .unwrap_or("–".into()),
+                        "up" | "down" | "used" => bytes(v),
+                        "id" if row.get("host").is_some() => text(v).chars().take(8).collect(),
+                        _ => text(v),
+                    }
+                })
+                .collect(),
+        )
+    }
+    let widths: Vec<_> = (0..fields.len())
+        .map(|i| cells.iter().map(|r| r[i].width()).max().unwrap_or(0))
+        .collect();
+    cells
+        .iter()
+        .enumerate()
+        .map(|(j, row)| {
+            row.iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let padding = " ".repeat(widths[i] - s.width());
+                    if color && j > 0 && fields[i].0 == "latency" {
+                        let c = match rows[j - 1]["latency"].as_u64() {
+                            Some(0..=150) => 32,
+                            Some(151..=350) => 33,
+                            Some(_) => 31,
+                            None => 90,
+                        };
+                        format!("\x1b[{c}m{s}\x1b[0m{padding}")
+                    } else {
+                        format!("{s}{padding}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("  ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+pub fn status(v: &Value) -> String {
+    let state = if v["running"] == true {
+        "● 已连接"
+    } else {
+        "○ 已停止"
+    };
+    format!("NovaProxy {state}  {} · {} · {}  {}  PID {}\n127.0.0.1:{}  TUN {}  系统代理 {}  后台 {}  故障转移 {}\n↑ {}/s  ↓ {}/s  累计 ↑ {} ↓ {}  {} 个连接  {}s",
+ text(&v["node"]),text(&v["core"]),text(&v["mode"]),text(&v["protocol"]),text(&v["pid"]),v["port"],v["tun"],v["system_proxy"],v["daemon"],v["failover"],bytes(&v["speed"]["up"]),bytes(&v["speed"]["down"]),bytes(&v["up"]),bytes(&v["down"]),v["connections"],text(&v["uptime"]))
+}
+pub fn print(v: Value, json: bool, color: bool) {
+    if json {
+        println!("{v}");
+        return;
+    }
+    if let Some(s) = v.as_str() {
+        println!("{s}");
+        return;
+    }
+    if let Some(rows) = v.as_array() {
+        println!("{}", table(rows, color));
+        return;
+    }
+    if v.get("running").is_some() {
+        println!("{}", status(&v));
+        return;
+    }
+    if let Some(days) = v["days"].as_array() {
+        println!(
+            "今日 ↑ {}  ↓ {}  共 {}   代理 {}%  直连 {}%",
+            bytes(&v["today"]["up"]),
+            bytes(&v["today"]["down"]),
+            bytes(&v["today"]["total"]),
+            v["proxy_percent"],
+            100 - v["proxy_percent"].as_u64().unwrap_or(0)
+        );
+        let max = days
+            .iter()
+            .filter_map(|d| d["total"].as_u64())
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        for d in days {
+            println!(
+                "{}  {:>12}  {}",
+                text(&d["date"]),
+                bytes(&d["total"]),
+                "█".repeat((d["total"].as_u64().unwrap_or(0) as f64 / max as f64 * 32.) as usize)
+            )
+        }
+        return;
+    }
+    if let Some(obj) = v.as_object() {
+        for (k, val) in obj {
+            let check = if v.get("integrity").is_some() {
+                match (k.as_str(), val.as_bool()) {
+                    ("integrity" | "private", Some(false)) => "[FAIL] ",
+                    (_, Some(false)) => "[WARN] ",
+                    _ => "[OK] ",
+                }
+            } else {
+                ""
+            };
+            if val.is_object() || val.is_array() {
+                println!("{check}[{k}]\n{val:#}")
+            } else {
+                println!("{check}{k}  {}", text(val))
+            }
+        }
+    } else {
+        println!("{v}")
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn width() {
+        let rows = vec![
+            json!({"name":"上海","latency":12}),
+            json!({"name":"A","latency":330}),
+        ];
+        let t = table(&rows, false);
+        assert!(!t.contains('\x1b'));
+        assert_eq!(
+            t.lines().nth(1).unwrap().width(),
+            t.lines().nth(2).unwrap().width()
+        );
+        assert!(table(&rows, true).contains("\x1b[32m"))
+    }
+    #[test]
+    fn secrets() {
+        let mut v = json!({"uuid":"hidden","password":"hidden","allow_lan_password":"hidden","clash_api_secret":"hidden","private_key":"hidden","remote_dns":["https://dns.example/hidden"]});
+        redact(&mut v);
+        assert!(!v.to_string().contains("hidden"))
+    }
+}

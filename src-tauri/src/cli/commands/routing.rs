@@ -1,0 +1,148 @@
+use super::*;
+pub async fn rule(s: &AppState, r: Rule) -> Result<Value> {
+    let db = &s.db;
+    let rules = db.list_routing_rules()?;
+    match r{
+ Rule::Ls=>Ok(json!(rules.iter().enumerate().map(|(i,r)|json!({"index":i+1,"id":r.id,"enabled":r.enabled,"type":r.rule_type.as_str(),"pattern":r.pattern,"action":r.action.as_str(),"note":r.description})).collect::<Vec<_>>())),
+ Rule::Add{kind,value,action,note,disabled}=>{
+ let rule_type=RuleType::from_str_lossy(&kind.replace('-',"_"));
+ if value.trim().is_empty()||value.chars().any(char::is_control)||value.contains(','){return Err(invalid("匹配值无效"))}
+ if rule_type==RuleType::Port&&!value.parse::<u16>().is_ok_and(|v|v>0){return Err(invalid("端口无效"))}
+ if rule_type==RuleType::IpCidr{
+ let (ip,bits)=value.split_once('/').ok_or_else(||invalid("CIDR 格式错误"))?;
+ if !ip.parse::<std::net::IpAddr>().is_ok_and(|ip|bits.parse::<u8>().is_ok_and(|n|n<=if ip.is_ipv4(){32}else{128})){return Err(invalid("CIDR 格式错误"))}
+ }
+ let item=RuleItem{id:uuid::Uuid::new_v4().to_string(),enabled:!disabled,rule_type,pattern:value,action:parse(json!({"type":action}))?,description:note,sort_order:rules.last().map_or(0,|r|r.sort_order.saturating_add(1))};
+ db.upsert_routing_rule(&item)?;s.core_manager.mark_config_dirty();Ok(json!(item))
+ }
+ Rule::Rm{index_or_id:q}=>{
+ let r=selector::select(&rules,&q,|r|(&r.id,""))?;
+ db.delete_routing_rule(&r.id)?;s.core_manager.mark_config_dirty();Ok(json!("规则已删除"))
+ }
+ Rule::Test{target,port,proto,process}=>{
+ if port==0{return Err(invalid("端口无效"))}
+ let input=crate::generator::rule_simulator::RuleSimulationInput{query:target,port:Some(port),process_name:process};
+ let mut v=json!(shared::simulate_routing_rule_impl(true,s,input).await.map_err(|_|invalid("目标无效"))?);
+ v["protocol"]=json!(proto);Ok(v)
+ }
+ }
+}
+pub async fn scene(s: &AppState, c: Scene) -> Result<Value> {
+    let mut r = s.db.get_routing_settings()?;
+    if r.scene_groups.is_empty() {
+        r.scene_groups = default_scene_groups();
+    }
+    r.scene_groups = crate::model::routing::normalize_scene_groups(&r.scene_groups);
+    match c {
+        Scene::Ls => {
+            let nodes = s.db.list_nodes()?;
+            Ok(json!(r.scene_groups.iter().map(|g|json!({"id":g.id,"name":g.name,"enabled":g.enabled,"routing":r.scene_routing_enabled,"target":g.target_mode,"node":nodes.iter().find(|v|Some(&v.id)==g.target_node_id.as_ref()).map(|v|&v.name)})).collect::<Vec<_>>()))
+        }
+        Scene::Enable | Scene::Disable => {
+            r.scene_routing_enabled = matches!(c, Scene::Enable);
+            s.db.save_routing_settings(&r)?;
+            s.core_manager.mark_config_dirty();
+            Ok(json!({"enabled":r.scene_routing_enabled,"requires_restart":running(s)}))
+        }
+        Scene::Set {
+            scene_id,
+            target,
+            node,
+        } => {
+            let id = node.map(|q| node_id(s, &q)).transpose()?;
+            Ok(json!(shared::switch_scene_group_target_impl(
+                s,
+                scene_id,
+                parse(json!(target))?,
+                id
+            )
+            .await
+            .map_err(|_| invalid("场景或目标无效"))?))
+        }
+    }
+}
+fn field(k: &str) -> (&str, String) {
+    let (group, key) = match k {
+        "dns.remote" => ("dns", "remote_dns"),
+        "dns.domestic" => ("dns", "domestic_dns"),
+        "dns.enabled" | "dns.strategy" | "dns.fake-ip" => ("dns", &k[4..]),
+        "ruleset-mirror" => ("routing", "ruleset_mirror_base"),
+        "scene-routing" => ("routing", "scene_routing_enabled"),
+        "mode" => ("app", "routing_mode"),
+        "sysproxy" => ("app", "system_proxy"),
+        "tun" => ("app", "tun_mode"),
+        "core" => ("app", "preferred_core"),
+        "verbose" => ("app", "verbose_diagnostics"),
+        "failover" => ("app", "auto_failover_enabled"),
+        "failover-threshold" => ("app", "failover_failure_threshold"),
+        "exit-check" => ("app", "exit_check_enabled"),
+        "rule-simulator" => ("app", "rule_simulator_enabled"),
+        _ => ("app", k),
+    };
+    (group, key.replace('-', "_"))
+}
+pub async fn config(rt: &Runtime, c: Config) -> Result<Value> {
+    let s = &rt.state;
+    let db = &s.db;
+    let mut data = json!({"app":db.get_app_settings()?,"dns":db.get_dns_settings()?,"routing":db.get_routing_settings()?});
+    match c {
+        Config::Show => {
+            output::redact(&mut data);
+            Ok(data)
+        }
+        Config::Path => Ok(
+            json!({"data":s.app_data_dir,"database":s.app_data_dir.join("novaproxy.db"),"logs":s.app_data_dir.join("logs"),"cores":s.core_manager.cores_dir(),"override":s.core_manager.effective_updater_cores_dir(),"socket":rt.socket,"key_mode":rt.mode,"key_path":rt.key_path}),
+        ),
+        Config::Preview { core } => {
+            let text = shared::generate_effective_runtime_config_preview(s, parse(json!(core))?)
+                .await
+                .safe("无法生成配置，请检查节点和核心")?;
+            Ok(json!(text))
+        }
+        Config::Get { key } => {
+            let (g, k) = field(&key);
+            output::redact(&mut data);
+            data[g].get(k).cloned().ok_or_else(|| invalid("未知配置键"))
+        }
+        Config::Set { key, value } => {
+            let (g, k) = field(&key);
+            let prev = data[g].get(&k).ok_or_else(|| invalid("未知配置键"))?;
+            let v = match k.as_str() {
+                "preferred_core" if value == "auto" => Value::Null,
+                "ruleset_mirror_base" if value.is_empty() => Value::Null,
+                "ruleset_mirror_base" => json!(
+                    crate::generator::routing::normalize_ruleset_mirror_base(Some(&value))
+                        .ok_or_else(|| invalid("镜像 URL 无效"))?
+                ),
+                "remote_dns" | "domestic_dns" => {
+                    json!(value.split(',').map(str::trim).collect::<Vec<_>>())
+                }
+                _ if prev.is_boolean() => json!(match value.as_str() {
+                    "true" | "on" | "1" => true,
+                    "false" | "off" | "0" => false,
+                    _ => return Err(invalid("需要布尔值")),
+                }),
+                _ if prev.is_string()
+                    || matches!(k.as_str(), "clash_api_secret" | "preferred_core") =>
+                {
+                    json!(value)
+                }
+                _ => serde_json::from_str(&value).map_err(|_| invalid("配置值无效"))?,
+            };
+            data[g][&k] = v.clone();
+            match g {
+                "app" => {
+                    patch(s, json!({(k):v}))?;
+                }
+                "routing" => db.save_routing_settings(&parse(data[g].take())?)?,
+                _ => db.save_dns_settings(&parse(data[g].take())?)?,
+            }
+            if g != "app" {
+                s.core_manager.mark_config_dirty()
+            }
+            Ok(
+                json!({"saved":true,"requires_restart":running(s)&&s.core_manager.is_config_dirty()}),
+            )
+        }
+    }
+}
