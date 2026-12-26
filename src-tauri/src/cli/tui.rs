@@ -149,15 +149,47 @@ pub async fn run(ctx: &Context, cmd: &Cmd) -> Result<u8> {
         let list = List::new(items.iter().map(|r| row(tab, r)))
             .highlight_symbol("▶ ")
             .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
-        term.draw(|f|{
- let [header,body,footer]=Layout::vertical([Constraint::Length(5),Constraint::Min(1),Constraint::Length(2)]).areas(f.area());
- f.render_widget(Paragraph::new(head).block(Block::bordered().title(title)),header);
- let info=format!(" {}  {} 项  /{}{}  今日 {} B ",["节点","订阅","连接","日志"][tab],items.len(),query,if editing{"_"}else{""},stats["today"]["total"]);
- if help{
- f.render_widget(Paragraph::new("Tab 切页   ↑↓ / j k 移动   / 搜索   Esc 返回\nEnter 选节点   s 启停   m 切模式   t 测速   T 测全部   o 排序\nu 刷新订阅   U 更新全部   x 关闭连接   X 关闭全部\n日志 f 跟随   c 清屏   1~4 级别   0 全部   Tab 返回节点\nq 退出   Q 停止并退出").block(Block::bordered().title(" 帮助 ")),body);
- }else{f.render_stateful_widget(list.block(Block::bordered().title(info)),body,&mut selection)}
- f.render_widget(Paragraph::new(format!("{message}\nEnter 选择  s 启停  m 模式  t 测速  / 搜索  ? 帮助  q 退出")),footer);
- })?;
+        let info = format!(
+            " {}  {} 项  /{}{}  今日 {} B ",
+            ["节点", "订阅", "连接", "日志"][tab],
+            items.len(),
+            query,
+            if editing { "_" } else { "" },
+            stats["today"]["total"]
+        );
+        let hint = format!("{message}\nEnter 选择  s 启停  m 模式  t 测速  / 搜索  ? 帮助  q 退出");
+        const HELP: &str = concat!(
+            "Tab 切页   ↑↓ / j k 移动   / 搜索   Esc 返回\n",
+            "Enter 选节点   s 启停   m 切模式   t 测速   T 测全部   o 排序\n",
+            "u 刷新订阅   U 更新全部   x 关闭连接   X 关闭全部\n",
+            "日志 f 跟随   c 清屏   1~4 级别   0 全部   Tab 返回节点\n",
+            "q 退出   Q 停止并退出"
+        );
+        term.draw(|f| {
+            let [header, body, footer] = Layout::vertical([
+                Constraint::Length(5),
+                Constraint::Min(1),
+                Constraint::Length(2),
+            ])
+            .areas(f.area());
+            f.render_widget(
+                Paragraph::new(head).block(Block::bordered().title(title)),
+                header,
+            );
+            if help {
+                f.render_widget(
+                    Paragraph::new(HELP).block(Block::bordered().title(" 帮助 ")),
+                    body,
+                );
+            } else {
+                f.render_stateful_widget(
+                    list.block(Block::bordered().title(info)),
+                    body,
+                    &mut selection,
+                )
+            }
+            f.render_widget(Paragraph::new(hint), footer);
+        })?;
         if !event::poll(Duration::from_millis(750))? {
             status = ctx.request(Cmd::Status { watch: false }).await?;
             continue;

@@ -218,8 +218,27 @@ pub fn status(v: &Value) -> String {
     } else {
         "○ 已停止"
     };
-    format!("NovaProxy {state}  {} · {} · {}  {}  PID {}\n127.0.0.1:{}  TUN {}  系统代理 {}  后台 {}  故障转移 {}\n↑ {}/s  ↓ {}/s  累计 ↑ {} ↓ {}  {} 个连接  {}s",
- text(&v["node"]),text(&v["core"]),text(&v["mode"]),text(&v["protocol"]),text(&v["pid"]),v["port"],v["tun"],v["system_proxy"],v["daemon"],v["failover"],bytes(&v["speed"]["up"]),bytes(&v["speed"]["down"]),bytes(&v["up"]),bytes(&v["down"]),v["connections"],text(&v["uptime"]))
+    format!(
+        "NovaProxy {state}  {} · {} · {}  {}  PID {}\n\
+         127.0.0.1:{}  TUN {}  系统代理 {}  后台 {}  故障转移 {}\n\
+         ↑ {}/s  ↓ {}/s  累计 ↑ {} ↓ {}  {} 个连接  {}s",
+        text(&v["node"]),
+        text(&v["core"]),
+        text(&v["mode"]),
+        text(&v["protocol"]),
+        text(&v["pid"]),
+        v["port"],
+        v["tun"],
+        v["system_proxy"],
+        v["daemon"],
+        v["failover"],
+        bytes(&v["speed"]["up"]),
+        bytes(&v["speed"]["down"]),
+        bytes(&v["up"]),
+        bytes(&v["down"]),
+        v["connections"],
+        text(&v["uptime"])
+    )
 }
 
 pub fn print(v: Value, json: bool, color: bool) {
