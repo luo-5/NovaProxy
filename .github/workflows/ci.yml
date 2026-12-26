@@ -117,6 +117,10 @@ jobs:
           chmod +x scripts/fetch-cores.sh
           ./scripts/fetch-cores.sh --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
 
+      - name: Linux CLI integration with bundled sing-box
+        if: matrix.os == 'ubuntu-22.04'
+        run: python3 scripts/test-cli.py src-tauri/target/release/novaproxy-cli
+
       - name: Headless CLI Tests
         working-directory: src-tauri
         run: cargo test --no-default-features --features cli --lib -- --test-threads=4

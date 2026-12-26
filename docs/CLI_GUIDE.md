@@ -33,7 +33,7 @@ Linux 默认数据目录为 `$XDG_DATA_HOME/NovaProxy` 或 `~/.local/share/NovaP
 
 1. `--key-file PATH` 或 `NOVAPROXY_MASTER_KEY_FILE` 接受 32 字节原始密钥或 64 位十六进制。Unix 文件必须是本人或 root 所有的普通文件，禁止符号链接和组、其他用户访问。可执行 `chmod 600 PATH`。
 2. systemd 服务可配置 `LoadCredentialEncrypted=novaproxy-master-key:/etc/credstore.encrypted/novaproxy-master-key.cred`，从 `$CREDENTIALS_DIRECTORY/novaproxy-master-key` 读取。凭据内容必须和初始化时使用的主密钥一致。
-3. 桌面模式使用 OS 密钥环。Linux 需可用的会话总线和 `secret-tool`。从文件模式迁移前先备份、停止守护进程，再在本人的桌面会话中执行 `init --migrate-to-keyring`。已有不同密钥时拒绝覆盖。
+3. 桌面模式使用 OS 密钥环。Linux 需可用的会话总线和 `secret-tool`。从文件模式迁移前先备份、停止守护进程，再在本人的桌面会话中执行 `init --migrate-to-keyring`。已有不同密钥时拒绝覆盖。自动选择时可用的桌面密钥环优先于数据目录中的密钥文件。切换到桌面会话后如需继续访问原文件模式的数据库，可用 `--key-file /绝对路径/cli-master.key`。
 4. `init --key-mode passphrase` 在终端无回显输入两次，使用 PBKDF2-HMAC-SHA256 600000 轮与 AES-256-GCM 保护随机主密钥。自动化通过安全的环境注入方式设置 `NOVAPROXY_PASSPHRASE`，请勿写入命令历史或 unit。离线命令需要解锁，守护进程在线时免重复输入。
 5. `init --key-mode file` 显式创建 `cli-master.key` 和授权记录。文件本身是明文密钥，只适合可信的专用账户。不会创建 GUI 的 `master.key`。
 
@@ -74,7 +74,7 @@ novaproxy-cli completion zsh
 
 ## systemd 与 TUN
 
-用户服务先执行 `init` 并选好节点，再用 `service install --user --enable`。默认自动连接，传 `--auto-connect=false` 可取消。用 `service status`、`service logs`、`service restart`、`service uninstall` 管理。没有交互终端的服务不能提示输入口令。
+用户服务先执行 `init` 并选好节点，再用 `service install --user --enable`。默认自动连接，传 `--auto-connect=false` 可取消。用 `service status`、`service logs`、`service restart`、`service uninstall` 管理。没有交互终端的服务不能提示输入口令。安装时传入的 `--key-file` 会以绝对路径写入 unit，请确保运行账户可以读取。系统服务安装时若检测到 `/etc/credstore.encrypted/novaproxy-master-key.cred`，模板会启用该加密凭据。
 
 系统服务使用专用用户和 `/var/lib/novaproxy`。先创建服务用户与归其所有的 0700 状态目录，以该用户初始化并导入节点，再由 root 运行 `service install --system --user-name novaproxy --enable`。客户端也要以服务用户运行并指定 `-d /var/lib/novaproxy -s /run/novaproxy/cli.sock`。系统级管理命令需加 `--system`。不要把系统级服务的二进制放在普通用户可替换的位置。
 

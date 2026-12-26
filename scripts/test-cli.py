@@ -73,12 +73,42 @@ def terminal():
         os.close(master)
 
 
-def rpc(method):
+def rpc(method, **params):
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(5)
         s.connect(str(root / "cli.sock"))
-        s.sendall((json.dumps(dict(id=7, method=method, params={})) + "\n").encode())
-        return json.loads(s.makefile().readline())
+        s.sendall((json.dumps(dict(id=7, method=method, params=params)) + "\n").encode())
+        stream = s.makefile()
+        result = json.loads(stream.readline())
+        if method == "node.test_stream":
+            assert result["event"] == "latency" and result["id"] == 7
+            assert json.loads(stream.readline())["done"]
+        return result
+
+
+def follow():
+    p = sp.Popen([binary, "-d", root, "--json", "logs", "-f", "-n", "1"],
+                 env=env, stdout=sp.PIPE)
+    try:
+        assert select.select([p.stdout], [], [], 5)[0]
+        line = p.stdout.readline().decode()
+        assert json.loads(line)["event"] == "log" and secret not in line and uuid not in line
+    finally:
+        p.terminate()
+        p.wait(timeout=5)
+
+
+def service_template():
+    # Exercise rendering and unit placement without touching the system manager.
+    stub = root / "systemctl"
+    stub.write_text('#!/bin/sh\ntest "$1" = --user && test "$2" = daemon-reload\n')
+    stub.chmod(0o700)
+    settings = {"PATH": f"{root}:{env['PATH']}", "XDG_CONFIG_HOME": str(root)}
+    text = cli("service", "install", "--user", "--json", more=settings)
+    unit = root / "systemd/user/novaproxy.service"
+    assert unit.read_text() == text and str(root / "cli.sock") in text and "UMask=0077" in text
+    sp.run(["systemd-analyze", "verify", unit], check=True, env=env)
+    stub.unlink()
 
 
 def credentials():
@@ -101,7 +131,53 @@ def credentials():
     cli("status", directory=private, more=phrase)
     cli("status", directory=private, more={"NOVAPROXY_PASSPHRASE": "incorrect"}, code=4)
     cli("status", directory=private, code=4)
+    cli("config", "set", "clash-api-port", str(free_port()), directory=private, more=phrase)
+    cli("node", "add", f"trojan://{secret}@127.0.0.1:19991#pass", "--use",
+        directory=private, more=phrase)
+    cli("up", "--port", str(free_port()), directory=private, more=phrase)
+    assert cli("status", "--json", directory=private)["running"]
+    cli("down", directory=private)
+    wait_for(lambda: not (private / "cli.sock").exists())
     print("OK key permissions, symlink, raw/hex credentials, passphrase")
+
+
+def migration():
+    # Simulate Secret Service only in this private directory. Never touch a user's keyring.
+    key = root / "cli-master.key"
+    expected = key.read_bytes().hex()
+    helper = root / "secret-tool"
+    helper.write_text("""#!/bin/sh
+case "$1" in
+    lookup) test -f "$HOME/store" || exit 1
+            cat "$HOME/store" ;;
+    store) umask 077
+           cat >"$HOME/store" ;;
+    *) exit 2;;
+esac
+""")
+    helper.chmod(0o700)
+    desktop = {"HOME": root, "PATH": f"{root}:{env['PATH']}",
+               "DBUS_SESSION_BUS_ADDRESS": f"unix:path={root}/fakebus"}
+    store = root / "store"
+    store.write_text(os.urandom(32).hex())
+    store.chmod(0o600)
+    cli("--key-file", store, "status", code=4)
+    cli("init", "--migrate-to-keyring", more=desktop, code=4)
+    assert key.exists() and key.read_bytes().hex() == expected
+    store.unlink()
+    result = cli("init", "--migrate-to-keyring", "--json", more=desktop)
+    assert result["key_mode"] == "keyring" and store.read_text().strip() == expected
+    assert not key.exists() and len(cli("node", "ls", "--json", more=desktop)) == 2
+    p = sp.Popen([binary, "-d", root, "daemon"], env=env | desktop)
+    try:
+        wait_for(lambda: (root / "daemon.json").exists())
+        assert rpc("shutdown")["ok"]
+        assert p.wait(timeout=8) == 0 and not (root / "cli.sock").exists()
+    finally:
+        if p.poll() is None:
+            p.terminate()
+            p.wait(timeout=8)
+    print("OK wrong key refused, simulated Secret Service migration, IPC shutdown")
 
 
 def exercise():
@@ -113,7 +189,21 @@ def exercise():
     cli("config", "set", "clash-api-secret", secret)
     cli("config", "set", "allow-lan-password", secret)
     cli("node", "add", "invalid" + secret, code=2)
-    cli("node", "add", f"trojan://{secret}@127.0.0.1:19991#香港甲", "--use")
+    cli("config", "set", "mixed-port", "0", code=2)
+    cli("node", "import", "-", data="x" * (10 * 1024 * 1024 + 1), code=2)
+    link = root / "input.yaml"
+    link.symlink_to(root / "cli-master.key")
+    cli("node", "import", link, code=2)
+    cli("conn", "close", "--all", code=5)
+    cli("up", code=2)
+    wait_for(lambda: not (root / "cli.sock").exists())
+    service_template()
+    with socket.socket() as endpoint:
+        endpoint.bind(("127.0.0.1", 0))
+        endpoint.listen()
+        host_port = endpoint.getsockname()[1]
+        cli("node", "add", f"trojan://{secret}@127.0.0.1:{host_port}#香港甲", "--use")
+        assert cli("node", "test", "1", "--mode", "tcp", "--json")[0]["latency"] is not None
     cli("node", "import", "-", data=f"vless://{uuid}@127.0.0.1:19992#香港乙\n")
     assert len(cli("node", "ls", "--json")) == 2
     cli("use", "香港", code=2)
@@ -123,7 +213,7 @@ def exercise():
     cli("sub", "add", f"https://example.org/{secret}?token={secret}", "--no-refresh")
     cli("sub", "ls", "--json")
     cli("sub", "add", "https://127.0.0.1/test", "--no-refresh", code=2)
-    cli("node", "test", "1", "--mode", "tcp")
+    cli("node", "test")
     cli("node", "test", "--all", "-m", "tcp")
     cli("config", "show")
     cli("config", "preview")
@@ -141,6 +231,9 @@ def exercise():
     assert rpc("core.status")["result"]["running"]
     assert len(rpc("node.list")["result"]) == 2
     assert rpc("logs.follow")["event"] == "log"
+    assert rpc("core.start", invalid=True)["code"] == 2
+    rpc("node.test_stream", mode="tcp", node="1")
+    follow()
     cli("daemon", code=5)
     cli("status")
     cli("status", "--json")
@@ -161,8 +254,11 @@ def exercise():
     cli("config", "show", "--json")
     cli("config", "preview")
     assert cli("doctor", "--json")["integrity"]
-    cli("tun", "grant", "--print-only")
+    assert "setcap" in cli("tun", "grant", "--print-only")
     terminal()
+    cli("down", "--keep-daemon")
+    assert rpc("core.status")["result"]["running"] is False
+    cli("up")
     state = cli("status", "--json")
     assert state["running"]
     cli("down")
@@ -170,7 +266,15 @@ def exercise():
     assert not (root / "daemon.json").exists()
     cli("logs", "--file")
     print("OK mode, rules, telemetry, diagnostics, 80x24 TUI, clean shutdown")
+    assert secret.encode() not in (root / "novaproxy.db").read_bytes()
+    assert uuid.encode() not in (root / "novaproxy.db").read_bytes()
     credentials()
+    original = cli("up", "--json")["pid"]
+    os.kill(original, signal.SIGKILL)
+    wait_for(lambda: cli("status", "--json")["pid"] != original)
+    cli("down")
+    wait_for(lambda: not (root / "cli.sock").exists())
+    print("OK crash detection and cleanup")
     for sig in (signal.SIGTERM, signal.SIGINT):
         p = sp.Popen([binary, "-d", root, "daemon"], env=env)
         try:
@@ -184,6 +288,10 @@ def exercise():
                 p.terminate()
                 p.wait()
     print("OK SIGINT, SIGTERM")
+    for log in (root / "logs").glob("*"):
+        if log.is_file():
+            assert secret.encode() not in log.read_bytes() and uuid.encode() not in log.read_bytes()
+    migration()
 
 
 with contextlib.ExitStack() as stack:
