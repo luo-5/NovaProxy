@@ -1008,11 +1008,11 @@ impl CoreManager {
         // or the active node is an IPv4-only WireGuard/AmneziaWG tunnel.
         let (mut effective_dns, ipv4_only_egress) =
             resolve_effective_ipv4_only_dns(settings, &effective_dns, active_node);
-        if should_disable_fake_ip_for_android_root_per_app(settings, cfg!(target_os = "android"))
+        if should_disable_fake_ip_for_android_root(settings, cfg!(target_os = "android"))
             && effective_dns.fake_ip
         {
             tracing::info!(
-                "Disabling runtime Fake-IP in Android root per-app mode ({:?}) so netd returns real IPs to bypassed/unselected apps while keeping DNS hijacked",
+                "Disabling runtime Fake-IP in Android root transparent proxy mode ({:?}) to prevent netd physical-interface DNS cache poisoning across disconnects and per-app splits",
                 settings.android_per_app_mode
             );
             effective_dns.fake_ip = false;
@@ -2796,17 +2796,15 @@ async fn gracefully_stop_child(child: &mut tokio::process::Child) {
     let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
 }
 
-/// Returns true when Android root transparent proxy is running with per-app split
-/// (`only` or `bypass`). In that mode `netd` (UID 0) resolves DNS for both proxied and direct
-/// apps, so Fake-IP must be disabled at runtime to avoid handing unroutable `198.18.0.0/15`
-/// addresses to apps excluded from `novatun0`.
-fn should_disable_fake_ip_for_android_root_per_app(
-    settings: &AppSettings,
-    is_android: bool,
-) -> bool {
-    is_android
-        && settings.android_root_mode
-        && settings.android_per_app_mode != crate::model::settings::AndroidProxyAppMode::All
+/// Returns true when Android root transparent proxy is active (`all`, `only`, or `bypass`).
+/// Unlike `VpnService` (which owns an isolated NetID whose DNS cache is cleared on disconnect),
+/// root transparent proxy shares the underlying physical interface's `netd` DNS cache.
+/// Emitting `198.18.0.0/15` Fake-IPs (TTL 600s) poisons `netd` after stopping root mode or
+/// switching per-app modes, and breaks bypassed/unselected apps. Returning real IPs via sing-box
+/// `dns-direct` / `dns-remote` (over proxy) + `sniff` keeps zero-leak split routing without
+/// poisoning system DNS cache.
+fn should_disable_fake_ip_for_android_root(settings: &AppSettings, is_android: bool) -> bool {
+    is_android && settings.android_root_mode
 }
 
 #[cfg(test)]
@@ -3740,34 +3738,22 @@ INFO trailing shutdown line\n",
     }
 
     #[test]
-    fn test_android_root_per_app_disables_runtime_fake_ip() {
+    fn test_android_root_disables_runtime_fake_ip() {
         let mut settings = AppSettings::default();
-        assert!(!should_disable_fake_ip_for_android_root_per_app(
-            &settings, true
-        ));
+        assert!(!should_disable_fake_ip_for_android_root(&settings, true));
 
         settings.android_root_mode = true;
         settings.android_per_app_mode = crate::model::settings::AndroidProxyAppMode::All;
-        assert!(!should_disable_fake_ip_for_android_root_per_app(
-            &settings, true
-        ));
+        assert!(should_disable_fake_ip_for_android_root(&settings, true));
+        assert!(!should_disable_fake_ip_for_android_root(&settings, false));
 
         settings.android_per_app_mode = crate::model::settings::AndroidProxyAppMode::Only;
-        assert!(should_disable_fake_ip_for_android_root_per_app(
-            &settings, true
-        ));
-        assert!(!should_disable_fake_ip_for_android_root_per_app(
-            &settings, false
-        ));
+        assert!(should_disable_fake_ip_for_android_root(&settings, true));
 
         settings.android_per_app_mode = crate::model::settings::AndroidProxyAppMode::Bypass;
-        assert!(should_disable_fake_ip_for_android_root_per_app(
-            &settings, true
-        ));
+        assert!(should_disable_fake_ip_for_android_root(&settings, true));
 
         settings.android_root_mode = false;
-        assert!(!should_disable_fake_ip_for_android_root_per_app(
-            &settings, true
-        ));
+        assert!(!should_disable_fake_ip_for_android_root(&settings, true));
     }
 }
