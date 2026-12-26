@@ -81,11 +81,8 @@ impl Database {
     pub fn get_node(&self, id: &str) -> StorageResult<Option<ProxyNode>> {
         let conn = self.conn.lock();
         let row: Option<(String, Option<i64>, i32)> = conn
-            .query_row(
-                "SELECT node_json, latency_ms, sort_order FROM nodes WHERE id = ?1",
-                params![id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
+            .prepare_cached("SELECT node_json, latency_ms, sort_order FROM nodes WHERE id = ?1")?
+            .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .optional()?;
 
         match row {
@@ -127,7 +124,7 @@ impl Database {
         conn: &rusqlite::Connection,
         strict: bool,
     ) -> StorageResult<Vec<ProxyNode>> {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, node_json, latency_ms, sort_order
              FROM nodes ORDER BY sort_order ASC, created_at ASC",
         )?;
@@ -167,7 +164,7 @@ impl Database {
         subscription_id: &str,
     ) -> StorageResult<Vec<ProxyNode>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, node_json, latency_ms, sort_order
              FROM nodes WHERE subscription_id = ?1 ORDER BY sort_order ASC, created_at ASC",
         )?;
@@ -213,7 +210,7 @@ impl Database {
         let affected = tx.execute("DELETE FROM nodes WHERE id = ?1", params![id])?;
         if affected > 0 {
             // Warn if any remaining node references this deleted node as its `dialer_proxy`
-            let mut dep_stmt = tx.prepare("SELECT id, name, node_json FROM nodes")?;
+            let mut dep_stmt = tx.prepare_cached("SELECT id, name, node_json FROM nodes")?;
             let dep_rows = dep_stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -250,8 +247,9 @@ impl Database {
             let group_rows: Vec<(String, String)> = {
                 // User policies keep explicit IDs as a constraint. Removing the
                 // last one could broaden a filtered policy to every matching node.
-                let mut stmt =
-                    tx.prepare("SELECT id, node_ids_json FROM groups WHERE is_user_defined = 0")?;
+                let mut stmt = tx.prepare_cached(
+                    "SELECT id, node_ids_json FROM groups WHERE is_user_defined = 0",
+                )?;
                 let iter = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
                 let mut rows = Vec::new();
                 for r in iter {
@@ -300,7 +298,7 @@ impl Database {
         incoming_nodes: Vec<ProxyNode>,
     ) -> StorageResult<Vec<ProxyNode>> {
         let existing = {
-            let mut stmt = tx.prepare(
+            let mut stmt = tx.prepare_cached(
                 "SELECT node_json, latency_ms, sort_order FROM nodes
                  WHERE subscription_id = ?1
                  ORDER BY sort_order ASC, created_at ASC",
@@ -352,7 +350,8 @@ impl Database {
 
         for old in &existing {
             if !keep_ids.contains(old.id.as_str()) {
-                tx.execute("DELETE FROM nodes WHERE id = ?1", params![old.id])?;
+                tx.prepare_cached("DELETE FROM nodes WHERE id = ?1")?
+                    .execute(params![old.id])?;
             }
         }
 
@@ -378,7 +377,7 @@ impl Database {
         let tx = conn.transaction()?;
 
         let all_existing = {
-            let mut stmt = tx.prepare(
+            let mut stmt = tx.prepare_cached(
                 "SELECT node_json, latency_ms, sort_order FROM nodes
                  ORDER BY sort_order ASC, created_at ASC",
             )?;

@@ -84,6 +84,27 @@ pub(crate) fn has_dialer_cycle(
     true
 }
 
+/// Only allocate a name index when at least one detour needs a name lookup.
+/// As before, the last runnable node with a duplicate name wins.
+fn dialer_names<'a>(
+    nodes: &'a [ProxyNode],
+    runnable: &std::collections::HashSet<String>,
+) -> std::collections::HashMap<&'a str, &'a str> {
+    let needs_names = nodes
+        .iter()
+        .filter_map(|n| n.dialer_proxy.as_deref())
+        .map(str::trim)
+        .any(|d| !d.is_empty() && !runnable.contains(d));
+    if !needs_names {
+        return Default::default();
+    }
+    nodes
+        .iter()
+        .filter(|n| runnable.contains(&n.id))
+        .map(|n| (n.name.trim(), n.id.as_str()))
+        .collect()
+}
+
 /// Fail-closed validation of the active node's `dialer_proxy` chain (NP-P0-04).
 /// Prevents silent downgrade to direct egress when a configured dialer/detour hop
 /// is missing, self-referential, cyclic, or unsupported by the target core.
@@ -100,6 +121,13 @@ pub(crate) fn validate_active_dialer_chain(
     else {
         return Ok(());
     };
+    if start_node
+        .dialer_proxy
+        .as_deref()
+        .is_none_or(|d| d.trim().is_empty())
+    {
+        return Ok(());
+    }
     let id_map: std::collections::HashMap<&str, &ProxyNode> =
         nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let name_map: std::collections::HashMap<&str, &ProxyNode> = nodes

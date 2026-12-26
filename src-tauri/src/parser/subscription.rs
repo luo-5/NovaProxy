@@ -397,7 +397,15 @@ fn build_clash_yaml_report(
 /// Deduplicates nodes based on `compute_fingerprint()`, keeping the first occurrence and
 /// preserving the first occurrence's order.
 pub fn deduplicate_nodes(nodes: Vec<ProxyNode>) -> Vec<ProxyNode> {
-    deduplicate_nodes_with_id_map(nodes).0
+    let mut seen = HashSet::with_capacity(nodes.len());
+    let mut unique = Vec::with_capacity(nodes.len());
+    for mut node in nodes {
+        if seen.insert(node.compute_fingerprint()) {
+            node.sort_order = unique.len() as i32;
+            unique.push(node);
+        }
+    }
+    unique
 }
 
 /// Incrementally merges newly parsed subscription nodes with the subscription's existing nodes:
@@ -411,7 +419,7 @@ pub fn merge_subscription_nodes(
     existing_nodes: &[ProxyNode],
     incoming_nodes: Vec<ProxyNode>,
 ) -> Vec<ProxyNode> {
-    let deduped_incoming = deduplicate_nodes(incoming_nodes);
+    let mut seen = HashSet::with_capacity(incoming_nodes.len());
 
     let mut max_sort_order = existing_nodes
         .iter()
@@ -423,9 +431,9 @@ pub fn merge_subscription_nodes(
     let mut fp_index: HashMap<String, Vec<usize>> = HashMap::with_capacity(existing_nodes.len());
     let mut host_index: HashMap<(crate::model::ProtocolType, String, u16), Vec<usize>> =
         HashMap::with_capacity(existing_nodes.len());
-    let mut proto_name_index: HashMap<(crate::model::ProtocolType, String), Vec<usize>> =
+    let mut proto_name_index: HashMap<(crate::model::ProtocolType, &str), Vec<usize>> =
         HashMap::with_capacity(existing_nodes.len());
-    let mut name_index: HashMap<String, Vec<usize>> = HashMap::with_capacity(existing_nodes.len());
+    let mut name_index: HashMap<&str, Vec<usize>> = HashMap::with_capacity(existing_nodes.len());
 
     for (idx, prev) in existing_nodes.iter().enumerate() {
         fp_index
@@ -440,23 +448,26 @@ pub fn merge_subscription_nodes(
             ))
             .or_default()
             .push(idx);
-        let pname = prev.name.trim().to_string();
+        let pname = prev.name.trim();
         if !pname.is_empty() {
             proto_name_index
-                .entry((prev.protocol, pname.clone()))
+                .entry((prev.protocol, pname))
                 .or_default()
                 .push(idx);
             name_index.entry(pname).or_default().push(idx);
         }
     }
 
-    let mut claimed_existing_ids: HashSet<String> = HashSet::with_capacity(existing_nodes.len());
-    let mut merged = Vec::with_capacity(deduped_incoming.len());
+    let mut claimed_existing_ids: HashSet<&str> = HashSet::with_capacity(existing_nodes.len());
+    let mut merged = Vec::with_capacity(incoming_nodes.len());
 
-    for mut incoming in deduped_incoming {
+    for mut incoming in incoming_nodes {
         let incoming_fp = incoming.compute_fingerprint();
+        if !seen.insert(incoming_fp.clone()) {
+            continue;
+        }
         let incoming_server = incoming.server.trim().to_ascii_lowercase();
-        let incoming_name = incoming.name.trim().to_string();
+        let incoming_name = incoming.name.trim();
         incoming.subscription_id = Some(subscription_id.to_string());
 
         // Tier 1: Exact SHA-256 fingerprint match
@@ -465,7 +476,7 @@ pub fn merge_subscription_nodes(
             .and_then(|idxs| {
                 idxs.iter()
                     .copied()
-                    .find(|&idx| !claimed_existing_ids.contains(&existing_nodes[idx].id))
+                    .find(|&idx| !claimed_existing_ids.contains(existing_nodes[idx].id.as_str()))
             })
             // Tier 2: Stable business key `(protocol, server, port)`, preferring identical name
             .or_else(|| {
@@ -473,7 +484,7 @@ pub fn merge_subscription_nodes(
                 let mut best: Option<usize> = None;
                 for &idx in idxs {
                     let prev = &existing_nodes[idx];
-                    if claimed_existing_ids.contains(&prev.id) {
+                    if claimed_existing_ids.contains(prev.id.as_str()) {
                         continue;
                     }
                     if !incoming_name.is_empty() && prev.name.trim() == incoming_name {
@@ -491,11 +502,11 @@ pub fn merge_subscription_nodes(
                     return None;
                 }
                 proto_name_index
-                    .get(&(incoming.protocol, incoming_name.clone()))
+                    .get(&(incoming.protocol, incoming_name))
                     .and_then(|idxs| {
-                        idxs.iter()
-                            .copied()
-                            .find(|&idx| !claimed_existing_ids.contains(&existing_nodes[idx].id))
+                        idxs.iter().copied().find(|&idx| {
+                            !claimed_existing_ids.contains(existing_nodes[idx].id.as_str())
+                        })
                     })
             })
             // Tier 4: exact `name` within the same subscription when protocol changes in place
@@ -503,16 +514,16 @@ pub fn merge_subscription_nodes(
                 if incoming_name.is_empty() {
                     return None;
                 }
-                name_index.get(&incoming_name).and_then(|idxs| {
-                    idxs.iter()
-                        .copied()
-                        .find(|&idx| !claimed_existing_ids.contains(&existing_nodes[idx].id))
+                name_index.get(incoming_name).and_then(|idxs| {
+                    idxs.iter().copied().find(|&idx| {
+                        !claimed_existing_ids.contains(existing_nodes[idx].id.as_str())
+                    })
                 })
             });
 
         if let Some(idx) = matched_idx {
             let prev = &existing_nodes[idx];
-            claimed_existing_ids.insert(prev.id.clone());
+            claimed_existing_ids.insert(&prev.id);
             incoming.id = prev.id.clone();
             if !prev.name.trim().is_empty() {
                 incoming.name = prev.name.clone();

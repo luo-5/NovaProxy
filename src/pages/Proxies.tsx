@@ -554,14 +554,16 @@ export const Proxies: React.FC = () => {
   );
 
   // Reuse normalized search strings across keystrokes and sort changes.
+  const searching = Boolean(searchQuery.trim());
   const searchTerms = useMemo(
-    () => nodes.map((n) => [n.name.toLowerCase(), n.server.toLowerCase(), n.protocol.toLowerCase()]),
-    [nodes]
+    () => searching ? nodes.map((n) => [n.name.toLowerCase(), n.server.toLowerCase(), n.protocol.toLowerCase()]) : null,
+    [nodes, searching]
   );
 
   const nodesBeforeProtocolFilter = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
 
+    if (!q && selectedSubId === "all" && !selectedGroup) return nodes;
     return nodes.filter((node, index) => {
       // 1. Subscription filter
       if (selectedSubId !== "all") {
@@ -572,21 +574,20 @@ export const Proxies: React.FC = () => {
       if (selectedGroup && !groupOrder.has(node.id)) {
         return false;
       }
-      return !q || searchTerms[index].some((field) => field.includes(q));
+      return !searchTerms || searchTerms[index].some((field) => field.includes(q));
     });
   }, [nodes, selectedSubId, selectedGroup, searchQuery, searchTerms, groupOrder]);
 
   // Filtered & sorted nodes
   const filteredNodes = useMemo(() => {
-    return nodesBeforeProtocolFilter
-      .filter((node) => {
-        // Protocol filter
-        if (selectedProtocol !== "all" && node.protocol.toLowerCase() !== selectedProtocol.toLowerCase()) {
-          return false;
-        }
-        return true;
-      })
-      .sort((a, b) => {
+    const protocol = selectedProtocol.toLowerCase();
+    const matching = protocol === "all"
+      ? nodesBeforeProtocolFilter
+      : nodesBeforeProtocolFilter.filter((node) => node.protocol.toLowerCase() === protocol);
+    // SQLite supplies sort_order already, and filtering cannot change that order.
+    if (sortBy === "order" && !selectedGroup) return matching;
+    const sortable = matching === nodesBeforeProtocolFilter ? matching.slice() : matching;
+    return sortable.sort((a, b) => {
         if (sortBy === "latency") {
           const latA = a.latency === null || a.latency === undefined ? 999999 : a.latency < 0 ? 999998 : a.latency;
           const latB = b.latency === null || b.latency === undefined ? 999999 : b.latency < 0 ? 999998 : b.latency;
@@ -693,8 +694,9 @@ export const Proxies: React.FC = () => {
 
   // F-13: Prune hidden selections whenever the filtered list changes so users never delete unseen nodes
   useEffect(() => {
-    const visibleSet = new Set(filteredNodes.map((n) => n.id));
     setSelectedIds((prev) => {
+      if (!prev.size) return prev;
+      const visibleSet = new Set(filteredNodes.map((n) => n.id));
       let changed = false;
       const next = new Set<string>();
       for (const id of prev) {

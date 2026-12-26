@@ -1,4 +1,4 @@
-import React, { lazy, useEffect, useRef, useState } from "react";
+import React, { lazy, useEffect, useMemo, useRef, useState } from "react";
 import { usePageVisibility } from "../hooks/usePageVisibility";
 import { useTranslation } from "react-i18next";
 import {
@@ -128,15 +128,13 @@ export const Subscriptions: React.FC = () => {
       .catch(() => showToast(t("common.clipboardUnavailable"), "warn"));
   };
 
-  const filteredSubscriptions = searchQuery.trim()
-    ? subscriptions.filter((sub) => {
-        const q = searchQuery.trim().toLowerCase();
-        return (
-          sub.name.toLowerCase().includes(q) ||
-          sub.url.toLowerCase().includes(q)
-        );
-      })
-    : subscriptions;
+  const filteredSubscriptions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return subscriptions;
+    return subscriptions.filter((sub) =>
+      sub.name.toLowerCase().includes(q) || sub.url.toLowerCase().includes(q)
+    );
+  }, [subscriptions, searchQuery]);
 
   const syncActiveNodeFromDb = async () => {
     try {

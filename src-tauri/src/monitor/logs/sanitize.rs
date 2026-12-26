@@ -1,9 +1,11 @@
 use crate::model::LogLevel;
+use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use super::LogStream;
 
 /// Substrings that must appear (ASCII case-insensitively) for any redaction pass to match.
-/// When none are present, `sanitize_log_message` returns early without allocating per log line.
+/// A negative match lets an owned ring message pass through without a copy.
 const SANITIZE_TRIGGER_TOKENS: &[&str] = &[
     "://",
     "password",
@@ -35,6 +37,27 @@ const SANITIZE_TRIGGER_TOKENS: &[&str] = &[
     "key",
     "\"id\"",
 ];
+
+fn needs_redaction(input: &str) -> bool {
+    // Match all trigger literals in one pass. Disable Unicode case folding to retain
+    // the original ASCII predicate. If compilation fails, always run the full pass.
+    static TRIGGERS: OnceLock<Option<regex::Regex>> = OnceLock::new();
+    TRIGGERS
+        .get_or_init(|| {
+            let pattern = SANITIZE_TRIGGER_TOKENS
+                .iter()
+                .map(|token| regex::escape(token))
+                .collect::<Vec<_>>()
+                .join("|");
+            regex::RegexBuilder::new(&pattern)
+                .case_insensitive(true)
+                .unicode(false)
+                .build()
+                .ok()
+        })
+        .as_ref()
+        .is_none_or(|re| re.is_match(input))
+}
 
 fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
     let hay = haystack.as_bytes();
@@ -317,7 +340,11 @@ pub(super) fn panic_guard_fallback_for_test() -> String {
 /// Guarded with `catch_unwind` so malformed/adversarial inputs can never crash log pipelines
 /// or fall back to plaintext.
 pub fn sanitize_log_message(input: &str) -> String {
-    sanitize_with_panic_guard(|| sanitize_log_message_inner(input))
+    sanitize_with_panic_guard(|| sanitize_log_message_inner(Cow::Borrowed(input)))
+}
+
+pub(super) fn sanitize_owned(input: String) -> String {
+    sanitize_with_panic_guard(|| sanitize_log_message_inner(Cow::Owned(input)))
 }
 
 /// Structured redaction for runtime core configs shown on the Logs page or exported in the
@@ -349,19 +376,16 @@ fn sanitize_config_text_inner(raw: &str) -> String {
     sanitize_log_message(raw)
 }
 
-fn sanitize_log_message_inner(input: &str) -> String {
-    if !SANITIZE_TRIGGER_TOKENS
-        .iter()
-        .any(|needle| contains_ascii_case_insensitive(input, needle))
-    {
-        return input.to_string();
+fn sanitize_log_message_inner(input: Cow<'_, str>) -> String {
+    if !needs_redaction(&input) {
+        return input.into_owned();
     }
 
-    // 0. Mask PEM private key blocks (`-----BEGIN ... PRIVATE KEY-----` ... `-----END ...`)
-    let mut masked = if contains_ascii_case_insensitive(input, "-----begin") {
-        mask_pem_private_keys(input)
+    // 0. Mask PEM private key blocks.
+    let mut masked = if contains_ascii_case_insensitive(&input, "-----begin") {
+        mask_pem_private_keys(&input)
     } else {
-        input.to_string()
+        input.into_owned()
     };
 
     // 1. Mask `scheme://credentials@host` userinfo payloads & opaque base64 proxy URIs
@@ -457,8 +481,11 @@ fn sanitize_log_message_inner(input: &str) -> String {
     }
 
     // 5. Mask all occurrences of `Bearer <token>` and `Basic <base64>` case-insensitively
-    masked = mask_auth_tokens(&masked);
-
+    for (scheme, base64) in [("bearer", false), ("basic", true)] {
+        if contains_ascii_case_insensitive(&masked, scheme) {
+            masked = mask_scheme_token(&masked, scheme, base64);
+        }
+    }
     masked
 }
 
@@ -983,16 +1010,7 @@ fn mask_inline_yaml_pairs(line: &str) -> String {
     out
 }
 
-fn mask_auth_tokens(text: &str) -> String {
-    let mut out = mask_scheme_token(text, "bearer", false);
-    out = mask_scheme_token(&out, "basic", true);
-    out
-}
-
 fn mask_scheme_token(text: &str, scheme_lower: &str, require_base64_shape: bool) -> String {
-    if !contains_ascii_case_insensitive(text, scheme_lower) {
-        return text.to_string();
-    }
     let lower = text.to_ascii_lowercase();
     let bytes = text.as_bytes();
     let mut result = String::with_capacity(text.len());
@@ -1031,8 +1049,10 @@ fn mask_scheme_token(text: &str, scheme_lower: &str, require_base64_shape: bool)
                 || token.bytes().any(|b| b.is_ascii_digit())
                 || (token.bytes().any(|b| b.is_ascii_uppercase())
                     && token.bytes().any(|b| b.is_ascii_lowercase()));
-            let preceded_by_auth =
-                idx >= 14 && lower[idx.saturating_sub(32)..idx].contains("authorization");
+            let preceded_by_auth = idx >= 14
+                && lower.as_bytes()[idx.saturating_sub(32)..idx]
+                    .windows(b"authorization".len())
+                    .any(|w| w == b"authorization");
             is_b64_chars && (has_cred_shape || preceded_by_auth)
         } else {
             true
@@ -1070,6 +1090,21 @@ fn contains_word_token(haystack: &str, token: &str) -> bool {
 
 /// Infers log level from a raw core output line (sing-box, mihomo, Xray)
 pub fn infer_log_level(line: &str, stream: LogStream) -> LogLevel {
+    // Avoid allocating and rescanning an uppercase copy when no level marker occurs.
+    static LEVEL_MARKERS: OnceLock<Option<regex::Regex>> = OnceLock::new();
+    let fallback = match stream {
+        LogStream::Stderr => LogLevel::Warn,
+        _ => LogLevel::Info,
+    };
+    if LEVEL_MARKERS
+        .get_or_init(|| {
+            regex::Regex::new("(?i-u:fatal|panic|err|warn|wrn|debug|dbg|trace|inf)").ok()
+        })
+        .as_ref()
+        .is_some_and(|re| !re.is_match(line))
+    {
+        return fallback;
+    }
     let upper = line.to_ascii_uppercase();
     // Match explicit structured level tags first so body text (e.g., DNS `NOERROR` or
     // debug messages mentioning "error") does not override the core's true log level.
@@ -1121,11 +1156,6 @@ pub fn infer_log_level(line: &str, stream: LogStream) -> LogLevel {
     } else if contains_word_token(&upper, "INFO") {
         LogLevel::Info
     } else {
-        match stream {
-            LogStream::Stderr => LogLevel::Warn,
-            LogStream::Stdout | LogStream::System | LogStream::App | LogStream::Frontend => {
-                LogLevel::Info
-            }
-        }
+        fallback
     }
 }

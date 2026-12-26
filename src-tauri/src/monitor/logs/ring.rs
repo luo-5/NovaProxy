@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{
-    current_log_rate_limit_per_sec, infer_log_level, is_verbose_logging, sanitize_log_message,
+    current_log_rate_limit_per_sec, infer_log_level, is_verbose_logging, sanitize::sanitize_owned,
     CoreLogEntry, LogStream, PersistentLogWriter, DEFAULT_LOG_RING_CAPACITY, LOG_DEDUP_ALLOW_BURST,
     LOG_DEDUP_WINDOW,
 };
@@ -229,13 +229,13 @@ impl LogRingBuffer {
         duration_ms: Option<u64>,
         message: impl Into<String>,
     ) -> CoreLogEntry {
-        let sanitized = sanitize_log_message(&message.into());
+        let sanitized = sanitize_owned(message.into());
         let now_ms = Utc::now().timestamp_millis();
         let is_core_stream = matches!(stream, LogStream::Stdout | LogStream::Stderr);
 
         let (to_dispatch, return_entry, writer_opt, emitter_opt) = {
             let mut guard = self.inner.write();
-            let mut emitted: Vec<CoreLogEntry> = Vec::with_capacity(3);
+            let mut emitted: Vec<CoreLogEntry> = Vec::new();
 
             let push_one = |g: &mut RingInner,
                             c: Option<CoreType>,
@@ -418,7 +418,6 @@ impl LogRingBuffer {
                 duration_ms,
                 sanitized,
             );
-            emitted.push(entry.clone());
             (
                 emitted,
                 entry,
@@ -428,7 +427,7 @@ impl LogRingBuffer {
         };
 
         self.updates.send_replace(());
-        for entry in &to_dispatch {
+        for entry in to_dispatch.iter().chain(std::iter::once(&return_entry)) {
             if let Some(ref writer) = writer_opt {
                 writer.write_entry(entry);
             }
@@ -445,28 +444,18 @@ impl LogRingBuffer {
     ///   `since` in ascending order so cursor-based incremental backfills never skip intermediate bursts.
     pub fn list(&self, since_seq: Option<u64>, limit: Option<usize>) -> Vec<CoreLogEntry> {
         let guard = self.inner.read();
-        match (since_seq, limit) {
-            (Some(since), Some(max_len)) => guard
-                .entries
-                .iter()
-                .filter(|e| e.seq > since)
-                .take(max_len)
-                .cloned()
-                .collect(),
-            (Some(since), None) => guard
-                .entries
-                .iter()
-                .filter(|e| e.seq > since)
-                .cloned()
-                .collect(),
-            (None, Some(max_len)) => {
-                let mut out: Vec<CoreLogEntry> =
-                    guard.entries.iter().rev().take(max_len).cloned().collect();
-                out.reverse();
-                out
-            }
-            (None, None) => guard.entries.iter().cloned().collect(),
-        }
+        let max_len = limit.unwrap_or(usize::MAX);
+        let start = match since_seq {
+            Some(seq) => guard.entries.partition_point(|entry| entry.seq <= seq),
+            None => guard.entries.len().saturating_sub(max_len),
+        };
+        guard
+            .entries
+            .iter()
+            .skip(start)
+            .take(max_len)
+            .cloned()
+            .collect()
     }
 
     pub fn clear(&self) {

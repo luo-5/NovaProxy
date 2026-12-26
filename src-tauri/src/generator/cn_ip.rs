@@ -41,8 +41,12 @@ pub fn is_cn_ip(ip: IpAddr) -> bool {
                 return false;
             }
             let val = u32::from(v4);
-            let idx = CN_IPV4_RANGES.partition_point(|&(start, _)| start <= val);
-            idx > 0 && val <= CN_IPV4_RANGES[idx - 1].1
+            let bucket = v4.octets()[0] as usize;
+            let lo = V4_OFFSETS[bucket].saturating_sub(1);
+            let hi = V4_OFFSETS[bucket + 1];
+            let ranges = &CN_IPV4_RANGES[lo..hi];
+            let idx = ranges.partition_point(|&(start, _)| start <= val);
+            idx > 0 && val <= ranges[idx - 1].1
         }
         IpAddr::V6(v6) => {
             if let Some(mapped) = v6.to_ipv4_mapped() {
@@ -54,6 +58,35 @@ pub fn is_cn_ip(ip: IpAddr) -> bool {
             let val = u128::from(v6);
             let idx = CN_IPV6_RANGES.partition_point(|&(start, _)| start <= val);
             idx > 0 && val <= CN_IPV6_RANGES[idx - 1].1
+        }
+    }
+}
+
+// Include the preceding range at lookup time: an interval may cross a /8 boundary.
+static V4_OFFSETS: [usize; 257] = {
+    let mut offsets = [0; 257];
+    let mut i = 0;
+    let mut prefix = 0;
+    while prefix <= 256 {
+        while i < CN_IPV4_RANGES.len() && (CN_IPV4_RANGES[i].0 >> 24) < prefix as u32 {
+            i += 1;
+        }
+        offsets[prefix] = i;
+        prefix += 1;
+    }
+    offsets
+};
+
+#[test]
+fn indexed_search_matches_full_table_at_endpoints() {
+    for (start, end) in CN_IPV4_RANGES {
+        for value in [start.saturating_sub(1), start, end, end.saturating_add(1)] {
+            let ip = Ipv4Addr::from(value);
+            let idx = CN_IPV4_RANGES.partition_point(|&(a, _)| a <= value);
+            assert_eq!(
+                is_cn_ip(ip.into()),
+                !is_non_public_v4(ip) && idx > 0 && value <= CN_IPV4_RANGES[idx - 1].1
+            );
         }
     }
 }

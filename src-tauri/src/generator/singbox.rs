@@ -193,9 +193,9 @@ pub fn generate_singbox_config_with_resolved_ips(
 
     // 5. Endpoints & Outbounds sections
     let mut endpoints = Vec::new();
-    let mut outbounds = Vec::new();
-    let mut all_proxy_tags = Vec::new();
-    let mut seen_tags = HashSet::new();
+    let mut outbounds = Vec::with_capacity(nodes.len() + 2);
+    let mut all_proxy_tags = Vec::with_capacity(nodes.len());
+    let mut seen_tags = HashSet::with_capacity(nodes.len());
 
     // First collect wireguard endpoints vs standard outbounds.
     // Precompute all runnable sing-box tags so `detour` (`dialer_proxy`) never references
@@ -253,11 +253,7 @@ pub fn generate_singbox_config_with_resolved_ips(
         }
     }
 
-    let name_to_tag: HashMap<String, String> = nodes
-        .iter()
-        .filter(|n| runnable_tags.contains(&n.id))
-        .map(|n| (n.name.trim().to_string(), n.id.clone()))
-        .collect();
+    let name_to_tag = super::dialer_names(nodes, &runnable_tags);
     // Build raw dialer graph for cycle detection across multi-hop chains (`A -> B -> A`)
     let dialer_edges: HashMap<String, String> = nodes
         .iter()
@@ -270,7 +266,11 @@ pub fn generate_singbox_config_with_resolved_ips(
             let target = if runnable_tags.contains(d) {
                 Some(d.to_string())
             } else {
-                name_to_tag.get(d).cloned().filter(|t| t != &n.id)
+                name_to_tag
+                    .get(d)
+                    .copied()
+                    .filter(|t| *t != n.id)
+                    .map(str::to_owned)
             }?;
             Some((n.id.clone(), target))
         })
@@ -279,7 +279,7 @@ pub fn generate_singbox_config_with_resolved_ips(
     for node in nodes {
         let is_active = active_node_id == Some(node.id.as_str());
         if let ProtocolConfig::WireGuard(wg) = &node.settings {
-            if !seen_tags.insert(node.id.clone()) {
+            if !seen_tags.insert(node.id.as_str()) {
                 continue;
             }
             let wg_has_ipv6 = wg.local_address.iter().any(|a| a.contains(':'));
@@ -330,7 +330,7 @@ pub fn generate_singbox_config_with_resolved_ips(
             if !is_active {
                 continue;
             }
-            if !seen_tags.insert(node.id.clone()) {
+            if !seen_tags.insert(node.id.as_str()) {
                 continue;
             }
             let mut ep = json!({
@@ -361,7 +361,7 @@ pub fn generate_singbox_config_with_resolved_ips(
         } else if let Some((node_outbounds, primary_tag)) =
             compile_singbox_outbound(node, is_active, &runnable_tags, &name_to_tag, &dialer_edges)
         {
-            if !seen_tags.insert(primary_tag.clone()) {
+            if !seen_tags.insert(node.id.as_str()) {
                 continue;
             }
             for ob in node_outbounds {
@@ -394,7 +394,7 @@ pub fn generate_singbox_config_with_resolved_ips(
 
     // Auto urltest group (strictly isolated from ChinaMainland / manual LAN nodes)
     let node_by_id: HashMap<&str, &ProxyNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let overseas_auto_proxies: Vec<String> = all_proxy_tags
+    let overseas_auto_proxies: Vec<&str> = all_proxy_tags
         .iter()
         .filter(|tag| {
             let Some(node) = node_by_id.get(tag.as_str()) else {
@@ -407,10 +407,10 @@ pub fn generate_singbox_config_with_resolved_ips(
             };
             !is_domestic_or_lan_node(node, ips)
         })
-        .cloned()
+        .map(String::as_str)
         .collect();
     let auto_proxies = if overseas_auto_proxies.is_empty() {
-        vec!["direct".to_string()]
+        vec!["direct"]
     } else {
         overseas_auto_proxies
     };
@@ -468,9 +468,9 @@ pub fn generate_singbox_config_with_resolved_ips(
 
         let mut g_obj = json!({
             "type": g_type,
-            "tag": tag,
-            "outbounds": target_members
+            "tag": tag
         });
+        g_obj["outbounds"] = Value::Array(target_members.into_iter().map(Value::String).collect());
 
         if g.group_type != GroupType::Selector {
             let raw_url = g
@@ -500,23 +500,23 @@ pub fn generate_singbox_config_with_resolved_ips(
     }
 
     // Top-level "proxy" selector group
-    let mut main_selector_outbounds = Vec::new();
-    let mut default_outbound: Option<String> = None;
-    // Prioritize active node or groups
-    if let Some(active_id) = active_node_id {
-        if all_proxy_tags.contains(&active_id.to_string())
-            || group_tags.contains(&active_id.to_string())
-        {
-            main_selector_outbounds.push(active_id.to_string());
-            default_outbound = Some(active_id.to_string());
-        }
-    }
-    for tag in group_tags.iter().chain(&all_proxy_tags) {
-        if default_outbound.as_ref() != Some(tag) {
-            main_selector_outbounds.push(tag.clone());
-        }
-    }
-    main_selector_outbounds.push("direct".to_string());
+    let mut main_selector_outbounds =
+        Vec::with_capacity(group_tags.len() + all_proxy_tags.len() + 1);
+    let default_outbound = active_node_id.filter(|active| {
+        group_tags
+            .iter()
+            .chain(&all_proxy_tags)
+            .any(|tag| tag == *active)
+    });
+    main_selector_outbounds.extend(default_outbound);
+    main_selector_outbounds.extend(
+        group_tags
+            .iter()
+            .chain(&all_proxy_tags)
+            .map(String::as_str)
+            .filter(|tag| Some(*tag) != default_outbound),
+    );
+    main_selector_outbounds.push("direct");
 
     let mut proxy_selector = json!({
         "type": "selector",
@@ -525,10 +525,10 @@ pub fn generate_singbox_config_with_resolved_ips(
         "interrupt_exist_connections": true
     });
     if let Some(def) = default_outbound {
-        proxy_selector["default"] = Value::String(def);
+        proxy_selector["default"] = Value::String(def.to_owned());
     }
 
-    let mut final_outbounds = Vec::new();
+    let mut final_outbounds = Vec::with_capacity(outbounds.len() + 3);
     final_outbounds.push(proxy_selector);
     final_outbounds.extend(outbounds);
 
@@ -543,9 +543,12 @@ pub fn generate_singbox_config_with_resolved_ips(
             if !used_outbound_tags.insert(scene.id.clone()) {
                 continue;
             }
-            let mut scene_outbounds = group_tags.clone();
-            scene_outbounds.extend(all_proxy_tags.iter().cloned());
-            scene_outbounds.push("direct".to_string());
+            let scene_outbounds: Vec<_> = group_tags
+                .iter()
+                .chain(&all_proxy_tags)
+                .map(String::as_str)
+                .chain(std::iter::once("direct"))
+                .collect();
             let default_target = match scene.target_mode {
                 crate::model::routing::SceneTargetMode::Direct => "direct".to_string(),
                 crate::model::routing::SceneTargetMode::Node => scene
@@ -657,7 +660,7 @@ fn compile_singbox_outbound(
     node: &ProxyNode,
     is_active: bool,
     runnable_tags: &HashSet<String>,
-    name_to_tag: &HashMap<String, String>,
+    name_to_tag: &HashMap<&str, &str>,
     dialer_edges: &HashMap<String, String>,
 ) -> Option<(Vec<Value>, String)> {
     if matches!(
@@ -1157,7 +1160,7 @@ fn apply_detour_if_any(
     ob: &mut Value,
     node: &ProxyNode,
     runnable_tags: &HashSet<String>,
-    name_to_tag: &HashMap<String, String>,
+    name_to_tag: &HashMap<&str, &str>,
     dialer_edges: &HashMap<String, String>,
 ) {
     if let Some(dialer) = &node.dialer_proxy {
@@ -1168,7 +1171,11 @@ fn apply_detour_if_any(
         let target_tag = if runnable_tags.contains(trimmed) {
             Some(trimmed.to_string())
         } else {
-            name_to_tag.get(trimmed).cloned().filter(|t| t != &node.id)
+            name_to_tag
+                .get(trimmed)
+                .copied()
+                .filter(|t| *t != node.id)
+                .map(str::to_owned)
         };
         if let Some(t) = target_tag {
             if !super::has_dialer_cycle(&node.id, &t, dialer_edges) {

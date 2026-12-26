@@ -678,3 +678,29 @@ fn test_sanitize_panic_guard_returns_omitted_placeholder() {
         "[redaction error: content omitted]"
     );
 }
+
+#[test]
+fn owned_plain_log_keeps_its_allocation_and_redacts_mixed_case_credentials() {
+    let msg = String::from("节点已连接 🟢 connection accepted normally");
+    let ptr = msg.as_ptr();
+    let ring = LogRingBuffer::new(16);
+    let entry = ring.push(None, LogStream::System, msg);
+    assert_eq!(entry.message.as_ptr(), ptr);
+    for raw in [
+        "PaSsWoRd=hidden",
+        "中文 BeArEr hidden",
+        "ss://hidden",
+        "TOKEN: hidden",
+    ] {
+        let entry = ring.push(None, LogStream::System, raw);
+        assert!(!entry.message.contains("hidden"));
+        assert_eq!(entry.message, sanitize_log_message(raw));
+    }
+}
+
+#[test]
+fn basic_with_multibyte_prefix_preserves_diagnostic_context() {
+    let clean = sanitize_log_message("连接状态🟢连接状态🟢连接状态🟢连接状态🟢 Basic abcdefgh1234");
+    assert!(clean.contains("连接状态"));
+    assert!(!clean.contains("abcdefgh1234"));
+}

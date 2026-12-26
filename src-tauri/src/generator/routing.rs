@@ -456,11 +456,11 @@ pub fn generate_singbox_route_with_verified_rulesets(
 
     let mut route_obj = json!({
         "default_domain_resolver": "dns-direct",
-        "rules": rules,
         "final": final_outbound,
         "auto_detect_interface": !cfg!(target_os = "android")
     });
 
+    route_obj["rules"] = Value::Array(rules);
     if !rule_sets.is_empty() {
         route_obj["rule_set"] = Value::Array(rule_sets);
     }
@@ -912,38 +912,38 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
                 if !item.enabled || clean_pat.is_empty() {
                     continue;
                 }
-                let target_owned: String = match &item.action {
-                    RuleAction::Proxy => proxy_tag.to_string(),
-                    RuleAction::Direct => "DIRECT".to_string(),
-                    RuleAction::Block => "REJECT".to_string(),
+                let target: &str = match &item.action {
+                    RuleAction::Proxy => proxy_tag,
+                    RuleAction::Direct => "DIRECT",
+                    RuleAction::Block => "REJECT",
                     RuleAction::Tag(t) => {
                         let mapped = id_to_yaml_name
-                            .and_then(|m| m.get(t.as_str()).cloned())
-                            .unwrap_or_else(|| t.clone());
+                            .and_then(|m| m.get(t.as_str()).map(String::as_str))
+                            .unwrap_or(t);
                         if let Some(allowed) = valid_targets {
-                            if allowed.contains(&mapped)
+                            if allowed.contains(mapped)
                                 || matches!(
-                                    mapped.as_str(),
+                                    mapped,
                                     "DIRECT" | "REJECT" | "PROXY" | "AUTO" | "FALLBACK"
                                 )
                             {
                                 mapped
                             } else {
-                                proxy_tag.to_string()
+                                proxy_tag
                             }
                         } else {
                             mapped
                         }
                     }
                 };
-                let target = if target_owned.contains([',', '\r', '\n']) {
+                let target = if target.contains([',', '\r', '\n']) {
                     proxy_tag
                 } else {
-                    target_owned.as_str()
+                    target
                 };
 
-                let clean_pat_single = clean_pat.replace(['\r', '\n'], "").trim().to_string();
-                let clean_pat = clean_pat_single.as_str();
+                let clean_pat_single = clean_pat.replace(['\r', '\n'], "");
+                let clean_pat = clean_pat_single.trim();
                 if clean_pat.is_empty() {
                     continue;
                 }
@@ -1376,10 +1376,9 @@ pub fn generate_xray_routing_with_targets(
         }
     }
 
-    json!({
-        "domainStrategy": "IPIfNonMatch",
-        "rules": rules
-    })
+    let mut result = json!({ "domainStrategy": "IPIfNonMatch" });
+    result["rules"] = Value::Array(rules);
+    result
 }
 
 #[cfg(test)]

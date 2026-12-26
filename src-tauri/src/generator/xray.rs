@@ -204,7 +204,7 @@ pub fn generate_xray_config_with_dns(
     root.insert("inbounds".to_string(), Value::Array(inbounds));
 
     // 3. Outbounds section
-    let mut outbounds = Vec::new();
+    let mut outbounds = Vec::with_capacity(nodes.len() + 2);
     let valid_tags: HashSet<String> = nodes
         .iter()
         .filter(|n| is_xray_supported(n))
@@ -224,11 +224,7 @@ pub fn generate_xray_config_with_dns(
         }
     }
 
-    let name_to_tag: HashMap<String, String> = nodes
-        .iter()
-        .filter(|n| valid_tags.contains(&n.id))
-        .map(|n| (n.name.trim().to_string(), n.id.clone()))
-        .collect();
+    let name_to_tag = super::dialer_names(nodes, &valid_tags);
     let dialer_edges: HashMap<String, String> = nodes
         .iter()
         .filter(|n| valid_tags.contains(&n.id))
@@ -240,7 +236,11 @@ pub fn generate_xray_config_with_dns(
             let target = if valid_tags.contains(d) {
                 Some(d.to_string())
             } else {
-                name_to_tag.get(d).cloned().filter(|t| t != &n.id)
+                name_to_tag
+                    .get(d)
+                    .copied()
+                    .filter(|t| *t != n.id)
+                    .map(str::to_owned)
             }?;
             Some((n.id.clone(), target))
         })
@@ -337,7 +337,7 @@ fn is_xray_supported(node: &ProxyNode) -> bool {
 fn resolve_xray_dialer_proxy(
     node: &ProxyNode,
     valid_tags: &HashSet<String>,
-    name_to_tag: &HashMap<String, String>,
+    name_to_tag: &HashMap<&str, &str>,
     dialer_edges: &HashMap<String, String>,
 ) -> Option<String> {
     let dialer = node.dialer_proxy.as_deref()?.trim();
@@ -347,7 +347,11 @@ fn resolve_xray_dialer_proxy(
     let candidate = if valid_tags.contains(dialer) {
         Some(dialer.to_string())
     } else {
-        name_to_tag.get(dialer).filter(|t| *t != &node.id).cloned()
+        name_to_tag
+            .get(dialer)
+            .copied()
+            .filter(|t| *t != node.id)
+            .map(str::to_owned)
     }?;
     (!super::has_dialer_cycle(&node.id, &candidate, dialer_edges)).then_some(candidate)
 }
@@ -356,7 +360,7 @@ fn compile_xray_outbound(
     node: &ProxyNode,
     tag: &str,
     valid_tags: &HashSet<String>,
-    name_to_tag: &HashMap<String, String>,
+    name_to_tag: &HashMap<&str, &str>,
     dialer_edges: &HashMap<String, String>,
 ) -> Option<Value> {
     if !is_xray_supported(node) {

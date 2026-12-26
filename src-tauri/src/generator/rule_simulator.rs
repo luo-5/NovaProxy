@@ -248,6 +248,33 @@ fn resolve_action_outcome(
     }
 }
 
+// Patterns are user data. Cache a bounded number, including failed
+// compilations. Neither compilation nor matching holds the cache lock.
+fn domain_regex_matches(pattern: &str, host: &str) -> bool {
+    use std::sync::{Arc, OnceLock};
+    type Cache = std::collections::VecDeque<(String, Option<Arc<Regex>>)>;
+    static CACHE: OnceLock<parking_lot::Mutex<Cache>> = OnceLock::new();
+    if pattern.len() > 4096 {
+        return Regex::new(pattern).is_ok_and(|re| re.is_match(host));
+    }
+    let cache = CACHE.get_or_init(Default::default);
+    let hit = cache
+        .lock()
+        .iter()
+        .find(|(key, _)| key == pattern)
+        .map(|(_, value)| value.clone());
+    let re = hit.unwrap_or_else(|| {
+        let compiled = Regex::new(pattern).ok().map(Arc::new);
+        let mut entries = cache.lock();
+        if entries.len() == 8 {
+            entries.pop_front();
+        }
+        entries.push_back((pattern.to_owned(), compiled.clone()));
+        compiled
+    });
+    re.is_some_and(|re| re.is_match(host))
+}
+
 fn rule_matches_locally(
     rule: &RuleItem,
     host: &str,
@@ -262,7 +289,7 @@ fn rule_matches_locally(
     }
     match rule.rule_type {
         RuleType::Domain => {
-            Some(!is_process_only && ip.is_none() && host == pat.to_ascii_lowercase())
+            Some(!is_process_only && ip.is_none() && host.eq_ignore_ascii_case(pat))
         }
         RuleType::DomainSuffix => {
             Some(!is_process_only && ip.is_none() && domain_suffix_matches(host, pat))
@@ -274,7 +301,7 @@ fn rule_matches_locally(
             if is_process_only || ip.is_some() {
                 return Some(false);
             }
-            Some(Regex::new(pat).is_ok_and(|re| re.is_match(host)))
+            Some(domain_regex_matches(pat, host))
         }
         RuleType::IpCidr => {
             Some(!is_process_only && ip.is_some_and(|addr| ip_matches_cidr(addr, pat)))

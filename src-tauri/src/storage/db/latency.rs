@@ -69,18 +69,25 @@ impl Database {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
 
-        for (node_id, latency_ms, test_type, error_msg) in entries {
-            tx.execute(
+        {
+            let mut update = tx.prepare_cached(
                 "UPDATE nodes SET latency_ms = ?1, updated_at = ?2 WHERE id = ?3",
-                params![latency_ms, now_secs, node_id],
             )?;
-            tx.execute(
+            let mut insert = tx.prepare_cached(
                 "INSERT INTO latency_history (node_id, tested_at, latency_ms, test_type, error_msg)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![node_id, now, latency_ms, test_type, error_msg.as_deref()],
             )?;
+            for (node_id, latency_ms, test_type, error_msg) in entries {
+                update.execute(params![latency_ms, now_secs, node_id])?;
+                insert.execute(params![
+                    node_id,
+                    now,
+                    latency_ms,
+                    test_type,
+                    error_msg.as_deref()
+                ])?;
+            }
         }
-
         let cutoff_ms = now - 30 * 24 * 3600 * 1000;
         if let Err(err) = tx.execute(
             "DELETE FROM latency_history WHERE tested_at < ?1 OR id NOT IN (SELECT id FROM latency_history ORDER BY id DESC LIMIT 5000)",
@@ -112,7 +119,7 @@ impl Database {
         limit: usize,
     ) -> StorageResult<Vec<LatencyRecord>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, node_id, tested_at, latency_ms, test_type, error_msg
              FROM latency_history
              WHERE node_id = ?1

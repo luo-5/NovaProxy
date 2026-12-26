@@ -60,6 +60,7 @@ import { toast } from "../lib/toastStore";
 import { deriveVerboseDiagnosticsUiSummary } from "../lib/appUpdater";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { MobileSheet } from "../components/MobileSheet";
+import { RecentLogs } from "../lib/recentLogs";
 import { usePageVisibility } from "../hooks/usePageVisibility";
 import {
   SkinCornerOrnaments,
@@ -177,9 +178,8 @@ export const Logs: React.FC = () => {
   isPageVisibleRef.current = isPageVisible;
 
   const logContainerRef = useRef<HTMLDivElement | null>(null);
-  const pendingLogsRef = useRef<CoreLogEntry[]>([]);
-  const seenSeqRef = useRef<Set<number>>(new Set());
-  const maxSeqRef = useRef<number>(0);
+  const bufferRef = useRef<RecentLogs<CoreLogEntry> | null>(null);
+  if (!bufferRef.current) bufferRef.current = new RecentLogs(1000);
   const flushTimerRef = useRef<number | null>(null);
   const wasHiddenRef = useRef<boolean>(false);
 
@@ -188,20 +188,8 @@ export const Logs: React.FC = () => {
       window.clearTimeout(flushTimerRef.current);
       flushTimerRef.current = null;
     }
-    if (pendingLogsRef.current.length === 0) return;
-    const batch = pendingLogsRef.current;
-    pendingLogsRef.current = [];
-    setLogs((prev) => {
-      const next = prev.length === 0 ? batch : [...prev, ...batch];
-      if (next.length > 1000) {
-        const trimmed = next.slice(next.length - 1000);
-        const kept = new Set<number>();
-        for (const item of trimmed) kept.add(item.seq);
-        seenSeqRef.current = kept;
-        return trimmed;
-      }
-      return next;
-    });
+    const snapshot = bufferRef.current?.snapshot();
+    if (snapshot) setLogs(snapshot);
   }, []);
 
   // F-08 / M-09: When returning from tray/background, paginate cursor-based backfill cleanly
@@ -221,23 +209,20 @@ export const Logs: React.FC = () => {
       void (async () => {
         const PAGE_SIZE = 500;
         const MAX_PAGES = 6;
-        let cursor = maxSeqRef.current > 0 ? maxSeqRef.current : undefined;
-        let added = false;
+        const buffer = bufferRef.current;
+        if (!buffer) return;
+        let cursor = buffer.cursor;
         for (let page = 0; page < MAX_PAGES && !cancelled; page++) {
           const entries = await coreLogs(cursor, PAGE_SIZE).catch(() => null);
-          if (cancelled || !entries || entries.length === 0) break;
-          for (const entry of entries) {
-            if (entry.seq > maxSeqRef.current) maxSeqRef.current = entry.seq;
-            if (!seenSeqRef.current.has(entry.seq)) {
-              seenSeqRef.current.add(entry.seq);
-              pendingLogsRef.current.push(entry);
-              added = true;
-            }
-          }
+          if (cancelled || buffer !== bufferRef.current || !entries?.length) break;
+          buffer.merge(entries);
           if (cursor === undefined || entries.length < PAGE_SIZE) break;
-          cursor = maxSeqRef.current;
+          // Advance by this page alone, independent of any simultaneous live events.
+          const next = entries.reduce((max, item) => Math.max(max, item.seq), cursor);
+          if (next <= cursor) break;
+          cursor = next;
         }
-        if (!cancelled && added) flushPendingLogs();
+        if (!cancelled) flushPendingLogs();
       })();
       return () => {
         cancelled = true;
@@ -322,14 +307,7 @@ export const Logs: React.FC = () => {
     // buffered events by seq so no entries emitted during mount are lost or wiped.
     onCoreLog((entry) => {
       if (disposed) return;
-      if (entry.seq > maxSeqRef.current) maxSeqRef.current = entry.seq;
-      if (seenSeqRef.current.has(entry.seq)) return;
-      seenSeqRef.current.add(entry.seq);
-      pendingLogsRef.current.push(entry);
-      if (pendingLogsRef.current.length > 1000) {
-        const dropped = pendingLogsRef.current.splice(0, pendingLogsRef.current.length - 1000);
-        for (const item of dropped) seenSeqRef.current.delete(item.seq);
-      }
+      if (!bufferRef.current?.push(entry)) return;
       if (!isPageVisibleRef.current) return;
       if (flushTimerRef.current === null) {
         flushTimerRef.current = window.setTimeout(flushPendingLogs, 150);
@@ -345,29 +323,12 @@ export const Logs: React.FC = () => {
       .catch(() => {})
       .finally(() => {
         if (disposed) return;
+        const buffer = bufferRef.current;
         coreLogs(undefined, 500)
           .then((entries) => {
-            if (disposed) return;
-            const mergedBySeq = new Map<number, CoreLogEntry>();
-            for (const item of entries) {
-              mergedBySeq.set(item.seq, item);
-            }
-            for (const item of pendingLogsRef.current) {
-              mergedBySeq.set(item.seq, item);
-            }
-            const merged = Array.from(mergedBySeq.values())
-              .sort((a, b) => a.seq - b.seq)
-              .slice(-2000);
-            const seen = new Set<number>();
-            let maxSeq = maxSeqRef.current;
-            for (const item of merged) {
-              seen.add(item.seq);
-              if (item.seq > maxSeq) maxSeq = item.seq;
-            }
-            seenSeqRef.current = seen;
-            maxSeqRef.current = maxSeq;
-            pendingLogsRef.current = [];
-            setLogs(merged);
+            if (disposed || !buffer || buffer !== bufferRef.current) return;
+            buffer.merge(entries);
+            if (isPageVisibleRef.current) flushPendingLogs();
           })
           .catch(() => {});
       });
@@ -485,14 +446,9 @@ export const Logs: React.FC = () => {
   };
 
   const handleClearLogs = async () => {
-    pendingLogsRef.current = [];
-    seenSeqRef.current.clear();
-    try {
-      await coreClearLogs();
-      setLogs([]);
-    } catch {
-      setLogs([]);
-    }
+    bufferRef.current = new RecentLogs(1000);
+    setLogs([]);
+    await coreClearLogs().catch(() => undefined);
   };
 
   const handleExportBundle = async () => {
@@ -560,6 +516,8 @@ export const Logs: React.FC = () => {
   };
 
   const filteredLogs = useMemo(() => {
+    const q = searchQuery.trim() ? searchQuery.toLowerCase() : "";
+    if (!q && levelFilter === "all" && sourceFilter === "all") return logs;
     return logs.filter((entry) => {
       if (levelFilter === "warn_error") {
         const lv = entry.level.toLowerCase();
@@ -575,8 +533,7 @@ export const Logs: React.FC = () => {
           return false;
         }
       }
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
+      if (q) {
         const src = (entry.source ?? entry.core ?? entry.stream).toLowerCase();
         if (!entry.message.toLowerCase().includes(q) && !src.includes(q)) {
           return false;

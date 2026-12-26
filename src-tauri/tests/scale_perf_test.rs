@@ -2,8 +2,13 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use novaproxy_lib::{
     core::CoreManager,
-    generator::generate_core_config,
+    generator::{
+        cn_ip::is_cn_ip,
+        generate_core_config,
+        rule_simulator::{simulate_routing_rule, RuleSimulationInput},
+    },
     model::*,
+    monitor::{LogRingBuffer, LogStream},
     parser::parse_subscription_content,
     service::{backup::*, groups::resolve_group_member_node_ids},
     storage::Database,
@@ -114,6 +119,54 @@ fn mixed_subscription_scale() {
         assert!(cfg.contains("n1999.example.org"));
         assert!(cfg.contains("grp-"));
     }
+    let single = timed("single", 2, || db.get_node(&nodes[0].id).unwrap().unwrap());
+    assert_eq!(single, nodes[0]);
+    let routing = RoutingSettings {
+        custom_rules: vec![RuleItem {
+            id: "bench".into(),
+            enabled: true,
+            rule_type: RuleType::DomainRegex,
+            pattern: r"^docs[.]example[.]org$".into(),
+            action: RuleAction::Block,
+            description: None,
+            sort_order: 0,
+        }],
+        ..Default::default()
+    };
+    let input = RuleSimulationInput {
+        query: "docs.example.org".into(),
+        process_name: None,
+        port: Some(443),
+    };
+    timed("simulate-1000", 15, || {
+        for _ in 0..1000 {
+            let result =
+                simulate_routing_rule(&input, &routing, &nodes, Some(&nodes[0].id), false).unwrap();
+            assert_eq!(result.normalized_host, input.query);
+            assert_eq!(result.matched_rule_id.as_deref(), Some("bench"));
+        }
+    });
+    timed("cn-ip-100000", 5, || {
+        let mut hits = 0;
+        for i in 0..100000u32 {
+            let ip = std::net::Ipv4Addr::from(i.wrapping_mul(2654435761));
+            hits += usize::from(is_cn_ip(ip.into()));
+        }
+        assert!((1..100000).contains(&hits));
+    });
+    let ring = LogRingBuffer::new(2000);
+    timed("logs-10000", 15, || {
+        for i in 0..10000 {
+            let msg = if i % 10 == 0 {
+                "password=synthetic-only"
+            } else {
+                "connection closed normally"
+            };
+            let row = ring.push(None, LogStream::System, msg);
+            assert!(!row.message.contains("synthetic-only"));
+        }
+    });
+    assert_eq!(ring.len(), 2000);
     let pass = "synthetic-test-only";
     let bytes = timed("export", 45, || export_backup(&db, pass).unwrap());
     assert_eq!(

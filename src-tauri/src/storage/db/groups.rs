@@ -67,7 +67,7 @@ impl Database {
     }
 
     pub(super) fn list_groups_conn(conn: &rusqlite::Connection) -> StorageResult<Vec<NodeGroup>> {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, name, group_type, node_ids_json, test_url, interval_secs, sort_order, filter_regex, exclude_regex, subscription_id, tolerance_ms, is_user_defined
              FROM groups ORDER BY sort_order ASC, created_at ASC",
         )?;
@@ -96,34 +96,48 @@ impl Database {
     ) -> StorageResult<Vec<NodeGroup>> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
-        let synced =
-            Self::sync_groups_tx(&tx, subscription_id, parsed_nodes, saved_nodes, raw_groups)?;
+        let synced = Self::sync_groups_tx(
+            &tx,
+            subscription_id,
+            Self::group_keys(parsed_nodes, &raw_groups),
+            saved_nodes,
+            raw_groups,
+        )?;
         tx.commit()?;
         Ok(synced)
+    }
+
+    pub(super) fn group_keys(nodes: &[ProxyNode], groups: &[NodeGroup]) -> Vec<(String, String)> {
+        let ids: std::collections::HashSet<_> = groups.iter().flat_map(|g| &g.node_ids).collect();
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        nodes
+            .iter()
+            .filter(|n| ids.contains(&n.id))
+            .map(|n| (n.id.clone(), n.compute_fingerprint()))
+            .collect()
     }
 
     pub(super) fn sync_groups_tx(
         tx: &rusqlite::Transaction<'_>,
         subscription_id: Option<&str>,
-        parsed_nodes: &[ProxyNode],
+        keys: Vec<(String, String)>,
         saved_nodes: &[ProxyNode],
         raw_groups: Vec<NodeGroup>,
     ) -> StorageResult<Vec<NodeGroup>> {
-        let mut saved_by_fp: std::collections::HashMap<String, String> =
-            std::collections::HashMap::with_capacity(saved_nodes.len());
-        for node in saved_nodes {
-            saved_by_fp.insert(node.compute_fingerprint(), node.id.clone());
-        }
-
-        let mut id_map: std::collections::HashMap<String, String> =
-            std::collections::HashMap::with_capacity(parsed_nodes.len());
-        for node in parsed_nodes {
-            let fp = node.compute_fingerprint();
-            if let Some(saved_id) = saved_by_fp.get(&fp) {
-                id_map.insert(node.id.clone(), saved_id.clone());
+        let mut id_map = std::collections::HashMap::with_capacity(keys.len());
+        if !keys.is_empty() {
+            let saved_by_fp: std::collections::HashMap<_, _> = saved_nodes
+                .iter()
+                .map(|node| (node.compute_fingerprint(), &node.id))
+                .collect();
+            for (id, fp) in keys {
+                if let Some(saved_id) = saved_by_fp.get(&fp) {
+                    id_map.insert(id, (*saved_id).clone());
+                }
             }
         }
-
         let saved_id_set: std::collections::HashSet<&str> =
             saved_nodes.iter().map(|s| s.id.as_str()).collect();
         let mut synced = Vec::with_capacity(raw_groups.len());

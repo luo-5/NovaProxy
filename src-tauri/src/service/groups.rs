@@ -4,18 +4,32 @@ use crate::model::{CoreType, NodeGroup, ProxyNode};
 use regex::{Regex, RegexBuilder};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
-fn compile(pattern: Option<&str>) -> Result<Option<Regex>, String> {
+fn compile(pattern: Option<&str>) -> Result<Option<Arc<Regex>>, String> {
     pattern
         .map(|p| {
             if p.trim().is_empty() || p.chars().count() > 256 || p.chars().any(char::is_control) {
                 return Err("Invalid group filter length".into());
             }
-            RegexBuilder::new(p)
+            type Cache = std::collections::VecDeque<(String, Arc<Regex>)>;
+            static FILTERS: OnceLock<parking_lot::Mutex<Cache>> = OnceLock::new();
+            let cache = FILTERS.get_or_init(Default::default);
+            if let Some((_, re)) = cache.lock().iter().find(|(k, _)| k == p) {
+                return Ok(re.clone());
+            }
+            let re = RegexBuilder::new(p)
                 .size_limit(1024 * 1024)
                 .nest_limit(32)
                 .build()
-                .map_err(|_| "Invalid group filter".into())
+                .map(Arc::new)
+                .map_err(|_| "Invalid group filter".to_owned())?;
+            let mut entries = cache.lock();
+            if entries.len() >= 16 {
+                entries.pop_front();
+            }
+            entries.push_back((p.to_owned(), re.clone()));
+            Ok(re)
         })
         .transpose()
 }

@@ -143,7 +143,7 @@ pub fn generate_mihomo_config_with_verified_rulesets(
     resolved_node_ips: &[std::net::IpAddr],
     verified_rulesets: Option<&BTreeMap<String, PathBuf>>,
 ) -> Result<String, MihomoGeneratorError> {
-    let mut out = String::new();
+    let mut out = String::with_capacity(2048 + nodes.len() * 240);
     let active_node = resolve_target_node(nodes, active_node_id);
     let active_region = active_node
         .map(|n| detect_node_region(&n.server, resolved_node_ips))
@@ -280,8 +280,8 @@ pub fn generate_mihomo_config_with_verified_rulesets(
     used_names.extend(scene_reserved.iter().cloned());
     used_names.extend(candidate_names.iter().cloned());
 
-    let mut valid_proxy_names = Vec::new();
-    let mut valid_id_to_name: HashMap<String, String> = HashMap::new();
+    let mut valid_proxy_names = Vec::with_capacity(nodes.len());
+    let mut valid_id_to_name = HashMap::with_capacity(nodes.len() + groups.len());
     let valid_supported_ids: HashSet<String> = nodes
         .iter()
         .filter(|n| {
@@ -372,7 +372,7 @@ pub fn generate_mihomo_config_with_verified_rulesets(
     // 4. Proxy Groups section
     out.push_str("proxy-groups:\n");
 
-    let overseas_candidates: Vec<String> = nodes
+    let overseas_candidates: Vec<&str> = nodes
         .iter()
         .filter_map(|node| {
             let yaml_name = valid_id_to_name.get(&node.id)?;
@@ -381,11 +381,11 @@ pub fn generate_mihomo_config_with_verified_rulesets(
             } else {
                 &[][..]
             };
-            (!is_domestic_or_lan_node(node, ips)).then(|| yaml_name.clone())
+            (!is_domestic_or_lan_node(node, ips)).then_some(yaml_name.as_str())
         })
         .collect();
     let auto_candidates = if overseas_candidates.is_empty() {
-        vec!["DIRECT".to_string()]
+        vec!["DIRECT"]
     } else {
         overseas_candidates
     };
@@ -443,18 +443,18 @@ pub fn generate_mihomo_config_with_verified_rulesets(
         .and_then(|id| valid_id_to_name.get(id))
         .cloned();
     if let Some(ref active_name) = active_yaml_name {
-        out.push_str(&format!("      - \"{}\"\n", escape_yaml(active_name)));
+        append_yaml_member(&mut out, active_name);
     }
     out.push_str("      - AUTO\n");
     out.push_str("      - FALLBACK\n");
     for (_, g_name, _) in &resolved_groups {
-        out.push_str(&format!("      - \"{}\"\n", escape_yaml(g_name)));
+        append_yaml_member(&mut out, g_name);
     }
     for name in &valid_proxy_names {
         if active_yaml_name.as_deref() == Some(name.as_str()) {
             continue;
         }
-        out.push_str(&format!("      - \"{}\"\n", escape_yaml(name)));
+        append_yaml_member(&mut out, name);
     }
     out.push_str("      - DIRECT\n");
 
@@ -469,7 +469,7 @@ pub fn generate_mihomo_config_with_verified_rulesets(
     out.push_str("    tolerance: 100\n");
     out.push_str("    proxies:\n");
     for name in &auto_candidates {
-        out.push_str(&format!("      - \"{}\"\n", escape_yaml(name)));
+        append_yaml_member(&mut out, name);
     }
 
     // FALLBACK group
@@ -482,7 +482,7 @@ pub fn generate_mihomo_config_with_verified_rulesets(
     out.push_str("    interval: 300\n");
     out.push_str("    proxies:\n");
     for name in &auto_candidates {
-        out.push_str(&format!("      - \"{}\"\n", escape_yaml(name)));
+        append_yaml_member(&mut out, name);
     }
 
     // Custom user groups
@@ -524,7 +524,7 @@ pub fn generate_mihomo_config_with_verified_rulesets(
         }
         out.push_str("    proxies:\n");
         for m in members {
-            out.push_str(&format!("      - \"{}\"\n", escape_yaml(m)));
+            append_yaml_member(&mut out, m);
         }
     }
 
@@ -553,10 +553,10 @@ pub fn generate_mihomo_config_with_verified_rulesets(
                     .and_then(|nid| valid_id_to_name.get(nid).cloned())
                     .unwrap_or_else(|| "AUTO".to_string()),
             };
-            let mut proxies = vec![preferred.clone()];
+            let mut proxies = vec![preferred.as_str()];
             for builtin in ["AUTO", "DIRECT", "REJECT"] {
                 if builtin != preferred {
-                    proxies.push(builtin.to_string());
+                    proxies.push(builtin);
                 }
             }
             for name in valid_proxy_names
@@ -564,14 +564,14 @@ pub fn generate_mihomo_config_with_verified_rulesets(
                 .chain(resolved_groups.iter().map(|(_, tag, _)| tag))
             {
                 if name != &preferred {
-                    proxies.push(name.clone());
+                    proxies.push(name);
                 }
             }
             out.push_str(&format!("  - name: \"{}\"\n", escape_yaml(&scene.id)));
             out.push_str("    type: select\n");
             out.push_str("    proxies:\n");
             for p in proxies {
-                out.push_str(&format!("      - \"{}\"\n", escape_yaml(&p)));
+                append_yaml_member(&mut out, p);
             }
             scene_group_names.push(scene.id.clone());
         }
@@ -584,14 +584,14 @@ pub fn generate_mihomo_config_with_verified_rulesets(
         out.push_str("    type: select\n");
         out.push_str("    proxies:\n");
         if let Some(ref active_name) = active_yaml_name {
-            out.push_str(&format!("      - \"{}\"\n", escape_yaml(active_name)));
+            append_yaml_member(&mut out, active_name);
         }
         out.push_str("      - PROXY\n");
         for name in &valid_proxy_names {
             if active_yaml_name.as_deref() == Some(name.as_str()) {
                 continue;
             }
-            out.push_str(&format!("      - \"{}\"\n", escape_yaml(name)));
+            append_yaml_member(&mut out, name);
         }
         out.push_str("      - DIRECT\n");
     }
@@ -674,6 +674,12 @@ fn parse_go_duration_to_ms(raw: &str, bare_unit_is_ms: bool) -> Option<u64> {
     (matched && total_ms.is_finite() && total_ms >= 0.0).then_some(total_ms.round() as u64)
 }
 
+fn append_yaml_member(out: &mut String, name: &str) {
+    out.push_str("      - \"");
+    out.push_str(&escape_yaml(name));
+    out.push_str("\"\n");
+}
+
 fn format_yaml_string_list(items: &[String]) -> String {
     let quoted: Vec<String> = items
         .iter()
@@ -694,7 +700,7 @@ fn compile_mihomo_proxy_yaml(
     ) {
         return None;
     }
-    let mut s = String::new();
+    let mut s = String::with_capacity(256);
     s.push_str(&format!("  - name: \"{}\"\n", escape_yaml(yaml_name)));
 
     match &node.settings {
@@ -1660,19 +1666,36 @@ fn is_safe_http_header_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-fn escape_yaml(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\t', "\\t")
-        .replace('\0', "")
+fn escape_yaml(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s
+        .bytes()
+        .any(|b| matches!(b, b'\\' | b'"' | b'\n' | b'\r' | b'\t' | 0))
+    {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    std::borrow::Cow::Owned(
+        s.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
+            .replace('\t', "\\t")
+            .replace('\0', ""),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::node::{ShadowsocksConfig, ShadowsocksRConfig};
+
+    #[test]
+    fn ordinary_yaml_scalars_are_borrowed() {
+        assert!(matches!(
+            escape_yaml("节点🌏"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert_eq!(escape_yaml("a\\\"\n\r\t\0b"), "a\\\\\\\"\\n\\r\\tb");
+    }
 
     #[test]
     fn test_mihomo_config_generation() {

@@ -174,14 +174,15 @@ export const Connections: React.FC = () => {
   };
 
   const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const network = selectedNetwork.toLowerCase();
     const list = connections.filter((c) => {
       if (selectedNetwork !== "all") {
-        if (c.metadata.network?.toLowerCase() !== selectedNetwork.toLowerCase()) {
+        if (c.metadata.network?.toLowerCase() !== network) {
           return false;
         }
       }
-      if (searchQuery.trim()) {
-        const q = searchQuery.trim().toLowerCase();
+      if (q) {
         const readableChain = formatConnectionChains(c.chains, nodeNameById);
         const haystack = [
           c.metadata.host || "",
@@ -202,7 +203,7 @@ export const Connections: React.FC = () => {
       return true;
     });
 
-    return [...list].sort((a, b) => {
+    return list.sort((a, b) => {
       if (sortMode === "traffic") {
         const totalA = (a.download || 0) + (a.upload || 0);
         const totalB = (b.download || 0) + (b.upload || 0);

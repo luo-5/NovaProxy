@@ -145,10 +145,10 @@ impl Database {
             // A local import explicitly creates or replaces its source.
             self.upsert_subscription_conn(&tx, source)?;
         }
-        let parsed = report.nodes;
-        report.nodes = self.sync_subscription_nodes_tx(&tx, &source.id, parsed.clone())?;
+        let keys = Self::group_keys(&report.nodes, &report.groups);
+        report.nodes = self.sync_subscription_nodes_tx(&tx, &source.id, report.nodes)?;
         report.groups =
-            Self::sync_groups_tx(&tx, Some(&source.id), &parsed, &report.nodes, report.groups)?;
+            Self::sync_groups_tx(&tx, Some(&source.id), keys, &report.nodes, report.groups)?;
         tx.commit()?;
         self.subscriptions_tx.send_replace(());
         Ok(report)
@@ -175,7 +175,7 @@ impl Database {
         conn: &rusqlite::Connection,
     ) -> StorageResult<Vec<Subscription>> {
         let raw_list = {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT id, name, url, enabled, user_agent, update_interval_mins,
                         use_proxy, updated_at, upload_bytes, download_bytes, total_bytes,
                         expire_at, home_url, sort_order, allow_insecure_http
