@@ -207,6 +207,10 @@ export const Logs: React.FC = () => {
   // F-08 / M-09: When returning from tray/background, paginate cursor-based backfill cleanly
   useEffect(() => {
     if (!isPageVisible) {
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
       wasHiddenRef.current = true;
       return;
     }
@@ -269,6 +273,10 @@ export const Logs: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (isPageVisible) void refreshDiagnostics();
+  }, [isPageVisible, refreshDiagnostics]);
+
+  useEffect(() => {
     let disposed = false;
 
     Promise.allSettled([coreStatus(), getAppSettings()])
@@ -307,8 +315,6 @@ export const Logs: React.FC = () => {
       })
       .catch(() => {});
 
-    void refreshDiagnostics();
-
     let unlistenLog: (() => void) | undefined;
     let unlistenStatus: (() => void) | undefined;
 
@@ -321,7 +327,8 @@ export const Logs: React.FC = () => {
       seenSeqRef.current.add(entry.seq);
       pendingLogsRef.current.push(entry);
       if (pendingLogsRef.current.length > 1000) {
-        pendingLogsRef.current.splice(0, pendingLogsRef.current.length - 1000);
+        const dropped = pendingLogsRef.current.splice(0, pendingLogsRef.current.length - 1000);
+        for (const item of dropped) seenSeqRef.current.delete(item.seq);
       }
       if (!isPageVisibleRef.current) return;
       if (flushTimerRef.current === null) {
@@ -374,7 +381,7 @@ export const Logs: React.FC = () => {
         setMixedPort(newStatus.actual_mixed_port);
         setMixedPortInput(String(newStatus.actual_mixed_port));
       }
-      void refreshDiagnostics();
+      if (isPageVisibleRef.current) void refreshDiagnostics();
     })
       .then((fn) => {
         if (disposed) fn();

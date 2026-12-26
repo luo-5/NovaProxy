@@ -500,7 +500,9 @@ async fn spawn_ephemeral_probe_core(
 
     // Wait briefly until mixed_port (and clash_api_port for non-Xray cores) starts listening
     let mut ready = false;
-    for _ in 0..60 {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(3600);
+    let mut retry = Duration::from_millis(30);
+    while tokio::time::Instant::now() < deadline {
         if let Ok(Some(exit)) = child.try_wait() {
             let mut err_buf = Vec::new();
             if let Some(mut se) = child.stderr.take() {
@@ -536,6 +538,8 @@ async fn spawn_ephemeral_probe_core(
                 }
             }
         }
+        let pause = tokio::time::sleep_until((tokio::time::Instant::now() + retry).min(deadline));
+        retry = (retry * 2).min(Duration::from_millis(240));
         if let Some(token) = cancel {
             tokio::select! {
                 biased;
@@ -546,10 +550,10 @@ async fn spawn_ephemeral_probe_core(
                     remove_dir_with_retry(&temp_dir);
                     return Err("Cancelled".to_string());
                 }
-                _ = tokio::time::sleep(Duration::from_millis(60)) => {}
+                _ = pause => {}
             }
         } else {
-            tokio::time::sleep(Duration::from_millis(60)).await;
+            pause.await;
         }
     }
 

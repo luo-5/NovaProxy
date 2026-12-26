@@ -62,6 +62,8 @@ impl Database {
             Self::upsert_routing_rule_conn(&tx, rule)?;
         }
         tx.commit()?;
+        self.settings_tx.send_replace(());
+        self.subscriptions_tx.send_replace(());
         Ok(BackupRestoreSummary {
             subscriptions: data.subscriptions.len(),
             nodes: data.nodes.len(),

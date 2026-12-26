@@ -10,7 +10,9 @@ impl Database {
     // ==================== Subscriptions CRUD ====================
 
     pub fn upsert_subscription(&self, sub: &Subscription) -> StorageResult<()> {
-        self.upsert_subscription_conn(&self.conn.lock(), sub)
+        self.upsert_subscription_conn(&self.conn.lock(), sub)?;
+        self.subscriptions_tx.send_replace(());
+        Ok(())
     }
 
     #[cfg(feature = "cli")]
@@ -31,6 +33,7 @@ impl Database {
         self.upsert_subscription_conn(&tx, &sub)
             .map_err(|_| "Write failed")?;
         tx.commit().map_err(|_| "Commit failed")?;
+        self.subscriptions_tx.send_replace(());
         Ok(sub)
     }
 
@@ -147,7 +150,20 @@ impl Database {
         report.groups =
             Self::sync_groups_tx(&tx, Some(&source.id), &parsed, &report.nodes, report.groups)?;
         tx.commit()?;
+        self.subscriptions_tx.send_replace(());
         Ok(report)
+    }
+
+    /// Fetch scheduling metadata only. In particular, never load the encrypted URL column.
+    pub(crate) fn refresh_schedule(&self) -> StorageResult<Vec<(String, u32, i64)>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, update_interval_mins, COALESCE(updated_at,0)
+          FROM subscriptions WHERE enabled != 0 AND update_interval_mins > 0
+          ORDER BY sort_order, created_at",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn list_subscriptions(&self) -> StorageResult<Vec<Subscription>> {
@@ -190,6 +206,7 @@ impl Database {
         )?;
         let affected = tx.execute("DELETE FROM subscriptions WHERE id = ?1", params![id])?;
         tx.commit()?;
+        self.subscriptions_tx.send_replace(());
         Ok(affected > 0)
     }
 
@@ -218,5 +235,24 @@ impl Database {
             sort_order: row.get(13)?,
             allow_insecure_http: allow_insecure_http_int != 0,
         })
+    }
+}
+
+impl Database {
+    #[cfg(feature = "gui")]
+    pub(crate) fn subscription_quota(&self, id: &str) -> StorageResult<Option<serde_json::Value>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached(
+            "SELECT name,upload_bytes,download_bytes,total_bytes FROM subscriptions WHERE id=?1",
+        )?;
+        Ok(stmt
+            .query_row([id], |row| {
+                let bytes = |i: usize| row.get::<_, Option<i64>>(i).map(|n| n.map(|v| v.max(0)));
+                Ok(serde_json::json!({
+                    "name":row.get::<_,String>(0)?,
+                    "upload":bytes(1)?, "download":bytes(2)?, "total":bytes(3)?
+                }))
+            })
+            .optional()?)
     }
 }

@@ -640,6 +640,8 @@ EOF_NOVAPROXY_TARGETS
             return true
         }
 
+        // A stop may have arrived while reading /proc or looking up the interface.
+        if (Thread.currentThread().isInterrupted) return false
         // Confirm via root shell before declaring the bridge dead.
         val checkScript = """
             if [ ! -d "/proc/$pid" ]; then exit 1; fi

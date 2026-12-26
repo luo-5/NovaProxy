@@ -1,4 +1,5 @@
 import React, { lazy, useEffect, useRef, useState } from "react";
+import { usePageVisibility } from "../hooks/usePageVisibility";
 import { useTranslation } from "react-i18next";
 import {
   Rss,
@@ -59,6 +60,7 @@ const AddSubscriptionModal = lazy(() =>
 
 export const Subscriptions: React.FC = () => {
   const { t } = useTranslation();
+  const isPageVisible = usePageVisibility();
   const { setActiveNode, setAppSettings, platformInfo } = useAppStore();
   const isMoonlit = useIsMoonlitSketch();
   const isV10Clean = useIsV10Clean();
@@ -102,6 +104,7 @@ export const Subscriptions: React.FC = () => {
   };
 
   useEffect(() => {
+    if (!isPageVisible) return;
     mountedRef.current = true;
     void fetchSubs();
     const onUpdated = () => {
@@ -113,7 +116,7 @@ export const Subscriptions: React.FC = () => {
       fetchSeqRef.current += 1;
       window.removeEventListener("novaproxy:subscriptions-updated", onUpdated);
     };
-  }, []);
+  }, [isPageVisible]);
 
   const showToast = (msg: string, tone: "info" | "success" | "warn" | "error" = "info") => {
     toast.show({ message: msg, tone });

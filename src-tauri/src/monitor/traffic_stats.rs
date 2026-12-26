@@ -9,7 +9,6 @@ use crate::storage::{Database, TrafficDelta, TrafficStatsSummary};
 use chrono::Local;
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -182,8 +181,7 @@ pub struct TrafficStatsRecorder {
     /// race with an in-flight `flush()` and allow cleared historical bytes to reappear, and
     /// `query_summary()` never observes a dip between taking `pending` and committing SQLite.
     db_io_lock: Arc<Mutex<()>>,
-    started: Arc<AtomicBool>,
-    stop_flag: Arc<AtomicBool>,
+    stop_sender: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
 }
 
 impl TrafficStatsRecorder {
@@ -199,21 +197,21 @@ impl TrafficStatsRecorder {
                 last_flush: Instant::now(),
             })),
             db_io_lock: Arc::new(Mutex::new(())),
-            started: Arc::new(AtomicBool::new(false)),
-            stop_flag: Arc::new(AtomicBool::new(false)),
+            stop_sender: Arc::new(Mutex::new(None)),
         }
     }
 
     /// Starts the background sampling loop (idempotent per instance).
     pub fn start_loop(&self, core_manager: CoreManager) {
-        self.stop_flag.store(false, Ordering::SeqCst);
-        if self
-            .started
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
+        let (shutdown, mut stopped) = tokio::sync::oneshot::channel();
         {
-            return;
+            let mut slot = self.stop_sender.lock();
+            if slot.as_ref().is_some_and(|sender| !sender.is_closed()) {
+                return;
+            }
+            *slot = Some(shutdown);
         }
+        let mut changes = core_manager.status_changes();
         let recorder = self.clone();
         #[cfg(feature = "gui")]
         use tauri::async_runtime::spawn;
@@ -221,52 +219,72 @@ impl TrafficStatsRecorder {
         use tokio::spawn;
         spawn(async move {
             loop {
-                if recorder.stop_flag.load(Ordering::SeqCst) {
-                    let _ = recorder.flush_and_reset();
-                    break;
-                }
                 let status = core_manager.status();
-                if matches!(status.lifecycle, CoreLifecycleState::Running)
-                    && status.supports_clash_api
-                {
-                    if let Some(port) = status.actual_clash_api_port {
-                        let secret = core_manager.active_clash_api_secret();
-                        let mode = core_manager
-                            .active_routing_mode()
-                            .unwrap_or(RoutingMode::Rule);
-                        if let Some(snap) =
-                            try_fetch_clash_connections(port, secret.as_deref()).await
-                        {
-                            recorder.record_sample((status.pid, port), mode, &snap);
+                let port = status.actual_clash_api_port.filter(|_| {
+                    status.lifecycle == CoreLifecycleState::Running && status.supports_clash_api
+                });
+                let Some(port) = port else {
+                    {
+                        let _slot = recorder.stop_sender.lock();
+                        if stopped.try_recv().is_ok() {
+                            break;
                         }
-                        let should_flush = {
-                            let guard = recorder.inner.lock();
-                            !guard.pending.is_empty()
-                                && guard.last_flush.elapsed() >= Self::FLUSH_INTERVAL
-                        };
-                        if should_flush {
-                            let _ = recorder.flush();
+                        if let Err(err) = recorder.flush_and_reset() {
+                            tracing::warn!("Traffic flush failed: {err}");
                         }
                     }
-                } else {
-                    let needs_flush = {
-                        let mut guard = recorder.inner.lock();
-                        guard.tracker.reset();
-                        !guard.pending.is_empty()
-                    };
-                    if needs_flush {
-                        let _ = recorder.flush();
+                    // No timer, API request or periodic database read in idle sessions.
+                    tokio::select! {
+                        _ = &mut stopped => break,
+                        _ = changes.changed() => continue,
+                    }
+                };
+
+                let secret = core_manager.active_clash_api_secret();
+                let mode = core_manager
+                    .active_routing_mode()
+                    .unwrap_or(RoutingMode::Rule);
+                let snap = tokio::select! {
+                    biased;
+                    _ = &mut stopped => break,
+                    _ = changes.changed() => continue,
+                    snap = try_fetch_clash_connections(port, secret.as_deref()) => snap,
+                };
+                if let Some(snap) = snap {
+                    // Serialize the last sample with stop() so a late response cannot
+                    // repopulate a tracker that has already been drained.
+                    let _slot = recorder.stop_sender.lock();
+                    if stopped.try_recv().is_ok() {
+                        break;
+                    }
+                    recorder.record_sample((status.pid, port), mode, &snap);
+                }
+                let should_flush = {
+                    let guard = recorder.inner.lock();
+                    !guard.pending.is_empty() && guard.last_flush.elapsed() >= Self::FLUSH_INTERVAL
+                };
+                if should_flush {
+                    if let Err(err) = recorder.flush() {
+                        tracing::warn!("Traffic flush failed: {err}");
                     }
                 }
-                tokio::time::sleep(Self::SAMPLE_INTERVAL).await;
+                tokio::select! {
+                    _ = &mut stopped => break,
+                    _ = changes.changed() => continue,
+                    _ = tokio::time::sleep(Self::SAMPLE_INTERVAL) => {}
+                }
             }
-            recorder.started.store(false, Ordering::SeqCst);
         });
     }
 
     pub fn stop(&self) {
-        self.stop_flag.store(true, Ordering::SeqCst);
-        let _ = self.flush_and_reset();
+        let mut slot = self.stop_sender.lock();
+        if let Some(shutdown) = slot.take() {
+            let _ = shutdown.send(());
+        }
+        if let Err(err) = self.flush_and_reset() {
+            tracing::warn!("Traffic flush failed: {err}");
+        }
     }
 
     fn record_sample(

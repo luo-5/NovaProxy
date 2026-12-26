@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usePageVisibility, visibleInterval } from "../hooks/usePageVisibility";
 import { useTranslation } from "react-i18next";
 import { Trash2, RefreshCw, ChevronDown, ChevronUp, Activity } from "./icons/SketchIcons";
 import {
   clearTrafficStats,
   getTrafficStats,
-  listSubscriptions,
-  type Subscription,
+  getSubscriptionQuota,
+  type SubscriptionQuota,
   type TrafficStatsSummary,
 } from "../lib/ipc";
 import { formatBytes } from "../lib/utils";
@@ -24,14 +25,16 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
   activeSubscriptionId,
 }) => {
   const { t } = useTranslation();
+  const isPageVisible = usePageVisibility();
   const [expanded, setExpanded] = useState<boolean>(false);
   const [windowDays, setWindowDays] = useState<7 | 30>(7);
   const [summary, setSummary] = useState<TrafficStatsSummary | null>(null);
-  const [activeSub, setActiveSub] = useState<Subscription | null>(null);
+  const [activeSub, setActiveSub] = useState<SubscriptionQuota | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [clearing, setClearing] = useState<boolean>(false);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState<boolean>(false);
+  const quotaSeqRef = useRef(0);
   const reqSeqRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(true);
   const pollErrorNotifiedRef = useRef<boolean>(false);
@@ -45,14 +48,15 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
   }, []);
 
   const refreshActiveSubscription = useCallback(async (subId: string | null | undefined) => {
+    const seq = ++quotaSeqRef.current;
     if (!subId) {
       setActiveSub(null);
       return;
     }
     try {
-      const subs = await listSubscriptions();
-      if (mountedRef.current) {
-        setActiveSub(subs.find((s) => s.id === subId) ?? null);
+      const quota = await getSubscriptionQuota(subId);
+      if (mountedRef.current && seq === quotaSeqRef.current) {
+        setActiveSub(quota);
       }
     } catch {
       // Ignore silent quota refresh failure
@@ -87,33 +91,41 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
   }, []);
 
   useEffect(() => {
+    if (!isPageVisible) return;
     setHoverIdx(null);
     pollErrorNotifiedRef.current = false;
     void loadStats(windowDays, false);
-  }, [loadStats, windowDays]);
+    return () => {
+      reqSeqRef.current += 1;
+    };
+  }, [isPageVisible, loadStats, windowDays]);
 
   useEffect(() => {
-    if (!expanded || !isConnected || !supportsClashApi) return;
-    const timer = window.setInterval(() => {
-      void loadStats(windowDays, true);
-      if (activeSubscriptionId) {
+    if (!isPageVisible || !expanded || !isConnected || !supportsClashApi || loading) return;
+    let pending = false;
+    return visibleInterval(() => {
+      if (pending) return;
+      pending = true;
+      void loadStats(windowDays, true).finally(() => { pending = false; });
+    }, 10000);
+  }, [isPageVisible, expanded, isConnected, supportsClashApi, loading, windowDays, loadStats]);
+
+  // Quota data changes on subscription updates, independently of bandwidth samples.
+  useEffect(() => {
+    if (!isPageVisible) return;
+    const refresh = (event?: Event) => {
+      const changedId = (event as CustomEvent<string> | undefined)?.detail;
+      if (!changedId || changedId === activeSubscriptionId) {
         void refreshActiveSubscription(activeSubscriptionId);
       }
-    }, 10000);
-    return () => window.clearInterval(timer);
-  }, [
-    expanded,
-    isConnected,
-    supportsClashApi,
-    windowDays,
-    activeSubscriptionId,
-    loadStats,
-    refreshActiveSubscription,
-  ]);
-
-  useEffect(() => {
-    void refreshActiveSubscription(activeSubscriptionId);
-  }, [activeSubscriptionId, refreshActiveSubscription]);
+    };
+    refresh();
+    window.addEventListener("novaproxy:subscriptions-updated", refresh);
+    return () => {
+      quotaSeqRef.current += 1;
+      window.removeEventListener("novaproxy:subscriptions-updated", refresh);
+    };
+  }, [isPageVisible, activeSubscriptionId, refreshActiveSubscription]);
 
   const monthProxy = (summary?.month_totals.proxy_up ?? 0) + (summary?.month_totals.proxy_down ?? 0);
   const monthDirect =

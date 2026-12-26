@@ -95,11 +95,27 @@ fn run_integrity_check_on_conn(conn: &Connection) -> StorageResult<bool> {
 #[derive(Clone)]
 pub struct Database {
     pub(super) conn: Arc<Mutex<Connection>>,
+    settings_tx: tokio::sync::watch::Sender<()>,
+    subscriptions_tx: tokio::sync::watch::Sender<()>,
     db_path: Option<PathBuf>,
     secrets: Arc<SecretBox>,
 }
 
 impl Database {
+    pub fn settings_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.settings_tx.subscribe()
+    }
+    pub fn subscription_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.subscriptions_tx.subscribe()
+    }
+    pub fn inventory_counts(&self) -> StorageResult<(usize, usize)> {
+        Ok(self.conn.lock().query_row(
+            "SELECT (SELECT COUNT(*) FROM nodes), (SELECT COUNT(*) FROM subscriptions)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
     /// Opens or creates the SQLite database at the given file path, loads/creates the OS-backed
     /// master key, applies pending migrations, and encrypts any legacy plaintext secrets.
     pub fn open(path: impl AsRef<Path>) -> StorageResult<Self> {
@@ -129,6 +145,8 @@ impl Database {
         let conn = Connection::open(path_ref)?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            settings_tx: tokio::sync::watch::channel(()).0,
+            subscriptions_tx: tokio::sync::watch::channel(()).0,
             db_path: Some(path_ref.to_path_buf()),
             secrets,
         };
@@ -154,6 +172,8 @@ impl Database {
         let conn = Connection::open_in_memory()?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            settings_tx: tokio::sync::watch::channel(()).0,
+            subscriptions_tx: tokio::sync::watch::channel(()).0,
             db_path: None,
             secrets,
         };

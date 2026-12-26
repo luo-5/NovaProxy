@@ -76,7 +76,7 @@ mod win32 {
     pub const AF_UNSPEC: u16 = 0;
     pub const NO_ERROR: u32 = 0;
     pub const WAIT_OBJECT_0: u32 = 0;
-    pub const WAIT_TIMEOUT: u32 = 258;
+    pub const INFINITE: u32 = u32::MAX;
     pub const WAIT_FAILED: u32 = 0xFFFF_FFFF;
     pub const MIB_ADD_INSTANCE: u32 = 1;
     pub const MIB_DELETE_INSTANCE: u32 = 2;
@@ -159,6 +159,9 @@ pub struct NetworkChangeListener {
     running: Arc<AtomicBool>,
     #[cfg(target_os = "windows")]
     stop_event: Arc<Mutex<Option<usize>>>,
+    #[cfg(not(target_os = "windows"))]
+    stop_event: tokio::sync::Notify,
+    core_activity: Option<crate::core::CoreManager>,
 }
 
 impl NetworkChangeListener {
@@ -170,17 +173,75 @@ impl NetworkChangeListener {
             running: Arc::new(AtomicBool::new(false)),
             #[cfg(target_os = "windows")]
             stop_event: Arc::new(Mutex::new(None)),
+            #[cfg(not(target_os = "windows"))]
+            stop_event: tokio::sync::Notify::new(),
+            core_activity: None,
         }
     }
 
     pub fn with_telemetry(sysproxy: SystemProxyManager, telemetry: TelemetryTracker) -> Self {
-        Self {
-            sysproxy,
-            telemetry: Some(telemetry),
-            on_change: None,
-            running: Arc::new(AtomicBool::new(false)),
-            #[cfg(target_os = "windows")]
-            stop_event: Arc::new(Mutex::new(None)),
+        let mut listener = Self::new(sysproxy);
+        listener.telemetry = Some(telemetry);
+        listener
+    }
+
+    /// Suspend periodic route probes while the managed core is inactive.
+    pub fn with_core_activity(mut self, manager: crate::core::CoreManager) -> Self {
+        self.core_activity = Some(manager);
+        self
+    }
+
+    fn core_active(&self) -> bool {
+        self.core_activity.as_ref().is_none_or(|manager| {
+            manager.status().lifecycle == crate::core::CoreLifecycleState::Running
+        })
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    async fn watch_routes(&self) {
+        let mut changes = self
+            .core_activity
+            .as_ref()
+            .map(|manager| manager.status_changes());
+        let mut previous = None;
+        while self.is_running() {
+            let active = self.core_active();
+            if active && previous.is_none() {
+                previous = Some(probe_outbound_route_snapshot());
+            } else if !active {
+                previous = None;
+            }
+            tokio::select! {
+                _ = self.stop_event.notified() => continue,
+                _ = async {
+                    match &mut changes {
+                        Some(events) => events.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => continue,
+                _ = async { tokio::time::sleep(Duration::from_secs(3)).await }, if active => (),
+            }
+            if !self.is_running() || !self.core_active() {
+                continue;
+            }
+            let current = probe_outbound_route_snapshot();
+            if previous
+                .as_ref()
+                .is_some_and(|prev| has_meaningful_route_change(prev, &current))
+            {
+                if let Some(ref t) = self.telemetry {
+                    t.record_network_change();
+                }
+                if let Some(ref cb) = self.on_change {
+                    cb();
+                }
+                tracing::info!(prev = ?previous, next = ?current, "Network default interface IP change detected");
+                previous = Some(current);
+                #[cfg(not(target_os = "android"))]
+                if self.sysproxy.is_active() {
+                    let _ = self.sysproxy.reapply_active();
+                }
+            }
         }
     }
 
@@ -198,6 +259,8 @@ impl NetworkChangeListener {
 
     pub fn stop(&self) {
         self.running.store(false, Ordering::SeqCst);
+        #[cfg(not(target_os = "windows"))]
+        self.stop_event.notify_one();
         #[cfg(target_os = "windows")]
         {
             let guard = self.stop_event.lock();
@@ -212,7 +275,12 @@ impl NetworkChangeListener {
     }
 
     pub fn start(self: Arc<Self>) -> Result<std::thread::JoinHandle<()>, std::io::Error> {
-        self.running.store(true, Ordering::SeqCst);
+        if self.running.swap(true, Ordering::SeqCst) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "network listener already running",
+            ));
+        }
         let listener = self.clone();
 
         let spawned = std::thread::Builder::new()
@@ -286,7 +354,7 @@ impl NetworkChangeListener {
                     let handles = [stop_h, change_h];
                     while listener.running.load(Ordering::SeqCst) {
                         let wait_res =
-                            unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 5000) };
+                            unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
 
                         if wait_res == WAIT_OBJECT_0 {
                             break;
@@ -299,6 +367,9 @@ impl NetworkChangeListener {
                             }
                             unsafe {
                                 ResetEvent(change_h);
+                            }
+                            if !listener.core_active() {
+                                continue;
                             }
                             let current_snapshot = probe_outbound_route_snapshot();
                             if !has_meaningful_route_change(&last_snapshot, &current_snapshot) {
@@ -327,8 +398,6 @@ impl NetworkChangeListener {
                                     "Refreshed WinINet proxy settings after network change"
                                 );
                             }
-                        } else if wait_res == WAIT_TIMEOUT {
-                            continue;
                         } else if wait_res == WAIT_FAILED {
                             tracing::warn!(
                                 "WaitForMultipleObjects returned WAIT_FAILED; exiting listener"
@@ -364,36 +433,11 @@ impl NetworkChangeListener {
                 }
 
                 #[cfg(not(target_os = "windows"))]
-                {
-                    let mut last_snapshot = probe_outbound_route_snapshot();
-                    let mut elapsed_ms = 0u32;
-                    while listener.running.load(Ordering::SeqCst) {
-                        std::thread::sleep(Duration::from_millis(250));
-                        elapsed_ms = elapsed_ms.saturating_add(250);
-                        if elapsed_ms >= 3000 {
-                            elapsed_ms = 0;
-                            let current_snapshot = probe_outbound_route_snapshot();
-                            if has_meaningful_route_change(&last_snapshot, &current_snapshot) {
-                                if let Some(ref t) = listener.telemetry {
-                                    t.record_network_change();
-                                }
-                                if let Some(ref cb) = listener.on_change {
-                                    cb();
-                                }
-                                tracing::info!(
-                                    prev = ?last_snapshot,
-                                    next = ?current_snapshot,
-                                    "Network default interface IP change detected"
-                                );
-                                last_snapshot = current_snapshot;
-                                #[cfg(not(target_os = "android"))]
-                                {
-                                    if listener.sysproxy.is_active() {
-                                        let _ = listener.sysproxy.reapply_active();
-                                    }
-                                }
-                            }
-                        }
+                match tokio::runtime::Builder::new_current_thread().enable_time().build() {
+                    Ok(runtime) => runtime.block_on(listener.watch_routes()),
+                    Err(err) => {
+                        listener.running.store(false, Ordering::SeqCst);
+                        tracing::error!(error = %err, "Failed to start network listener runtime");
                     }
                 }
 
@@ -429,10 +473,40 @@ mod tests {
             .expect("spawn network change listener");
         assert!(listener.is_running());
 
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(
+            listener.clone().start().unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
         listener.stop();
-        let _ = handle.join();
+        handle.join().expect("listener stops without polling");
         assert!(!listener.is_running());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn stopped_core_waits_without_a_timer() {
+        let work = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let manager = crate::core::CoreManager::new(std::env::temp_dir(), &work);
+        let listener =
+            NetworkChangeListener::new(SystemProxyManager::new()).with_core_activity(manager);
+        listener.running.store(true, Ordering::SeqCst);
+        // Deliberately omit enable_time: constructing a timer in this state would panic.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let routes = listener.watch_routes();
+            tokio::pin!(routes);
+            tokio::select! {
+                biased;
+                _ = &mut routes => panic!("listener must wait for activity"),
+                _ = tokio::task::yield_now() => (),
+            }
+            listener.stop();
+            routes.await;
+        });
+        drop(listener);
+        let _ = std::fs::remove_dir_all(work);
     }
 
     #[test]

@@ -82,7 +82,7 @@ import {
   createDashboardUpdateCheck,
   shouldRetryAppUpdateOnConnect,
 } from "../lib/appUpdater";
-import { usePageVisibility } from "../hooks/usePageVisibility";
+import { usePageVisibility, visibleInterval } from "../hooks/usePageVisibility";
 
 const requestUpdate = createDashboardUpdateCheck(() => checkAppUpdate());
 
@@ -157,16 +157,12 @@ export const Dashboard: React.FC = () => {
       return;
     }
     setNowMs(Date.now());
-    const timer = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
-    return () => {
-      window.clearInterval(timer);
-    };
+    return visibleInterval(() => setNowMs(Date.now()), 1000);
   }, [isConnected, isPageVisible, status?.started_at]);
 
   // Initial load & live resync helper with monotonic seq guard against out-of-order overwrites (F-07)
   useEffect(() => {
+    if (!isPageVisible) return;
     let active = true;
 
     const syncDashboardState = async (
@@ -225,11 +221,13 @@ export const Dashboard: React.FC = () => {
           if (active && seq === syncSeqRef.current && hInfo) setHelperInfo(hInfo);
         }
 
+        if (!active || seq !== syncSeqRef.current) return;
         if (platformInfo?.os === "android") {
           const vpnRes = await getAndroidVpnStatus().catch(() => null);
           if (active && seq === syncSeqRef.current && vpnRes) setAndroidVpnStatus(vpnRes);
         }
 
+        if (!active || seq !== syncSeqRef.current) return;
         if (platformInfo?.os === "android") {
           setSystemProxy(false);
         } else if (running && sysproxyRes.status === "fulfilled") {
@@ -342,7 +340,7 @@ export const Dashboard: React.FC = () => {
       window.removeEventListener("novaproxy:nodes-updated", onNodesUpdated);
       if (unlisten) unlisten();
     };
-  }, [setAppSettings, patchSettings, setCoreStatus, setRoutingMode, setActiveNode, setSystemProxy, setTunMode, setAppUpdateInfo, platformInfo?.os]);
+  }, [isPageVisible, setAppSettings, patchSettings, setCoreStatus, setRoutingMode, setActiveNode, setSystemProxy, setTunMode, setAppUpdateInfo, platformInfo?.os]);
 
   // Periodic traffic sampling (automatically pauses when app is backgrounded, hidden to tray, or core lacks Clash API)
   const isNoClashApi = isConnected && status !== null && !status.supports_clash_api;
@@ -376,11 +374,11 @@ export const Dashboard: React.FC = () => {
     };
 
     sampleTraffic();
-    const timer = setInterval(sampleTraffic, 1000);
+    const stop = visibleInterval(sampleTraffic, 1000);
 
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      stop();
     };
   }, [isConnected, isNoClashApi, isPageVisible, addTrafficPoint]);
 

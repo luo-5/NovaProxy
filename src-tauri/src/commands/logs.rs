@@ -152,6 +152,7 @@ fn build_redacted_diagnostics_value(state: &AppState) -> Result<serde_json::Valu
         .unwrap_or_else(|| state.app_data_dir.join("logs"));
     let telemetry = state.core_manager.telemetry().summarize(Some(&log_dir));
 
+    let counts = state.db.inventory_counts().unwrap_or_default();
     let mut payload = serde_json::json!({
         "timestamp": chrono::Utc::now().to_rfc3339(),
         "app_version": env!("CARGO_PKG_VERSION"),
@@ -161,8 +162,8 @@ fn build_redacted_diagnostics_value(state: &AppState) -> Result<serde_json::Valu
         "core_status": state.core_manager.status(),
         "available_cores": state.core_manager.available_cores(),
         "sysproxy_status": SystemProxyManager::query_current().ok(),
-        "node_count": state.db.list_nodes().map(|v| v.len()).unwrap_or(0),
-        "subscription_count": state.db.list_subscriptions().map(|v| v.len()).unwrap_or(0),
+        "node_count": counts.0,
+        "subscription_count": counts.1,
         "rule_count": state.db.list_routing_rules().map(|v| v.len()).unwrap_or(0),
         "app_settings": settings,
         "dns_settings": state.db.get_dns_settings().ok(),

@@ -197,30 +197,13 @@ pub async fn spawn(ctx: &Context) -> Result<ipc::Client> {
 }
 
 async fn refresh(rt: Arc<Runtime>) {
-    let mut startup = true;
-    tokio::time::sleep(Duration::from_secs(15)).await;
-    loop {
-        let s = &rt.state;
-        if let Ok(subs) = s.db.list_subscriptions() {
-            for sub in subs {
-                if subscription::should_auto_refresh_subscription(
-                    &sub,
-                    chrono::Utc::now().timestamp(),
-                    startup,
-                ) {
-                    let _guard = rt.serial.lock().await;
-                    let _ =
-                        subscription::refresh_subscription_by_id(&s.db, &s.core_manager, &sub.id)
-                            .await;
-                    if !startup {
-                        break;
-                    }
-                }
-            }
-        }
-        startup = false;
-        tokio::time::sleep(Duration::from_secs(300)).await
-    }
+    subscription::run_scheduler(
+        &rt.state.db,
+        &rt.state.core_manager,
+        Some(&rt.serial),
+        |_| {},
+    )
+    .await;
 }
 
 pub async fn serve(ctx: &mut Context, auto: bool, start: Option<Up>) -> Result<u8> {
@@ -239,6 +222,7 @@ pub async fn serve(ctx: &mut Context, auto: bool, start: Option<Up>) -> Result<u
             s.sysproxy_manager.clone(),
             s.core_manager.telemetry().clone(),
         )
+        .with_core_activity(s.core_manager.clone())
         .with_change_callback(move || h.notify_network_or_resume_event("network_interface_change")),
     );
     let _ = net.clone().start();

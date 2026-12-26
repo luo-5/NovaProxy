@@ -152,37 +152,28 @@ pub async fn refresh_subscription_by_id(
             .commit_subscription_report(&sub, Some(&user_info), report)
             .map_err(|e| e.to_string())?;
         cm_for_write.mark_config_dirty();
-        let all_nodes = db_for_write.list_nodes().map_err(|e| e.to_string())?;
-        let existing_node_ids: std::collections::HashSet<&str> =
-            all_nodes.iter().map(|n| n.id.as_str()).collect();
-        db_for_write.modify_app_settings_atomic(false, false, |settings| {
-            let previous = prev_settings.as_ref().and_then(|s| s.active_node_id.as_deref());
-            if settings.active_node_id.as_deref() != previous {
-                return Ok((false, ()));
-            }
-            if let Some(ref active_id) = settings.active_node_id {
-                if !existing_node_ids.contains(active_id.as_str()) {
-                    let preferred_sub = prev_sub_id.as_deref().or(Some(sub.id.as_str()));
-                    if let Some(fallback) =
-                        pick_fallback_node(&all_nodes, preferred_sub, prev_region)
-                    {
-                        tracing::info!(
-                            target: "novaproxy::subscription",
-                            "Previously selected node '{}' was removed by subscription '{}'; falling back to '{}' ({})",
-                            active_id,
-                            sub.name,
-                            fallback.name,
-                            fallback.id
-                        );
-                        settings.active_node_id = Some(fallback.id.clone());
-                    } else {
-                        settings.active_node_id = None;
+        if let Some(previous) = prev_settings
+            .as_ref()
+            .and_then(|s| s.active_node_id.as_deref())
+        {
+            if db_for_write
+                .get_node(previous)
+                .map_err(|e| e.to_string())?
+                .is_none()
+            {
+                let all_nodes = db_for_write.list_nodes().map_err(|e| e.to_string())?;
+                let preferred = prev_sub_id.as_deref().unwrap_or(&sub.id);
+                let replacement = pick_fallback_node(&all_nodes, Some(preferred), prev_region)
+                    .map(|n| n.id.clone());
+                db_for_write.modify_app_settings_atomic(false, false, |settings| {
+                    if settings.active_node_id.as_deref() != Some(previous) {
+                        return Ok((false, ()));
                     }
-                    return Ok((true, ()));
-                }
+                    settings.active_node_id = replacement;
+                    Ok((true, ()))
+                })?;
             }
-            Ok((false, ()))
-        })?;
+        }
         Ok(report)
     })
     .await?;
@@ -287,4 +278,171 @@ pub async fn import_local_config_file(
         Ok(res)
     })
     .await
+}
+
+fn next_refresh<'a>(
+    rows: &'a [(String, u32, i64)],
+    startup_at: Option<i64>,
+    retry: &HashMap<String, i64>,
+) -> Option<(&'a str, i64, bool)> {
+    rows.iter()
+        .filter_map(|(id, mins, updated)| {
+            let startup = *mins == model::SUBSCRIPTION_REFRESH_ON_STARTUP;
+            let due = if startup {
+                startup_at?
+            } else {
+                normalize_unix_secs(*updated).saturating_add(i64::from(*mins) * 60)
+            };
+            let due = due.max(*retry.get(id).unwrap_or(&0));
+            (due != i64::MAX).then_some((id.as_str(), due, startup))
+        })
+        .min_by_key(|(_, due, _)| *due)
+}
+
+/// One scheduler per runtime. Subscribe before reading the snapshot so changes
+/// during a query or fetch cannot be lost. Empty schedules have no timer.
+pub async fn run_scheduler(
+    db: &Database,
+    core: &CoreManager,
+    serial: Option<&tokio::sync::Mutex<()>>,
+    refreshed: impl Fn(&str),
+) {
+    use tokio::time::{sleep, Duration};
+    let mut changed = db.subscription_changes();
+    let start = chrono::Utc::now().timestamp() + 15;
+    let mut startup_pending = None;
+    let mut retry: HashMap<String, i64> = HashMap::new();
+    let mut next_slot = start;
+    loop {
+        if changed.has_changed().unwrap_or(false) {
+            retry.retain(|_, due| *due != i64::MAX);
+        }
+        changed.borrow_and_update();
+        let reader = db.clone();
+        let Ok(rows) =
+            run_blocking(move || reader.refresh_schedule().map_err(|e| e.to_string())).await
+        else {
+            tracing::warn!("Could not read subscription schedule");
+            tokio::select! { _ = sleep(Duration::from_secs(300)) => {}, _ = changed.changed() => {} }
+            continue;
+        };
+        retry.retain(|id, _| rows.iter().any(|(key, _, _)| key == id));
+        let now = chrono::Utc::now().timestamp();
+        // Freeze the startup set. Edits later in this session should take
+        // effect on the next launch, not trigger another startup pass.
+        let pending = startup_pending.get_or_insert_with(|| {
+            rows.iter()
+                .filter(|(_, mins, _)| *mins == model::SUBSCRIPTION_REFRESH_ON_STARTUP)
+                .map(|(id, _, _)| id.clone())
+                .collect::<std::collections::HashSet<_>>()
+        });
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter(|(id, mins, _)| {
+                *mins != model::SUBSCRIPTION_REFRESH_ON_STARTUP || pending.contains(id)
+            })
+            .collect();
+        let Some((id, due, startup)) = next_refresh(&rows, Some(start), &retry) else {
+            if changed.changed().await.is_err() {
+                return;
+            }
+            retry.retain(|_, due| *due != i64::MAX);
+            continue;
+        };
+        let wait = due.max(next_slot).saturating_sub(now);
+        if wait > 0 {
+            tokio::select! {
+                _ = sleep(Duration::from_secs(wait as u64)) => {},
+                _ = changed.changed() => retry.retain(|_, due| *due != i64::MAX),
+            }
+            continue;
+        }
+        let _serial = match serial {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
+        if changed.has_changed().unwrap_or(true) {
+            continue;
+        }
+        // A local source may also carry an old periodic interval. Suppress
+        // retries for this run without reading unrelated encrypted URLs.
+        let reader = db.clone();
+        let key = id.to_owned();
+        let current =
+            run_blocking(move || reader.get_subscription(&key).map_err(|e| e.to_string())).await;
+        let now = chrono::Utc::now().timestamp();
+        match current {
+            Ok(Some(sub)) if should_auto_refresh_subscription(&sub, now, startup) => {
+                let result = refresh_subscription_by_id(db, core, id).await;
+                let finished = chrono::Utc::now().timestamp();
+                if startup {
+                    pending.remove(id);
+                } else {
+                    next_slot = finished + 15;
+                    retry.insert(
+                        id.to_owned(),
+                        finished + if result.is_ok() { 15 } else { 300 },
+                    );
+                }
+                if result.is_ok() {
+                    refreshed(id);
+                }
+            }
+            Ok(_) => {
+                pending.remove(id);
+                retry.insert(id.to_owned(), i64::MAX);
+            }
+            Err(_) => {
+                retry.insert(id.to_owned(), now + 300);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod schedule_tests {
+    use super::*;
+    #[test]
+    fn schedule_sleeps_when_empty_and_tracks_commits() {
+        let db = Database::open_in_memory().unwrap();
+        let mut observer = db.subscription_changes();
+        let settings = db.settings_changes();
+        let mut sub: Subscription = serde_json::from_value(serde_json::json!({
+            "id":"s","url":"https://example.org","name":"sample","updated_at":1700000000000i64
+        }))
+        .unwrap();
+        db.upsert_subscription(&sub).unwrap();
+        assert!(observer.has_changed().unwrap());
+        assert!(db.refresh_schedule().unwrap().is_empty());
+        sub.update_interval_mins = Some(10);
+        db.upsert_subscription(&sub).unwrap();
+        observer.borrow_and_update();
+        assert_eq!(
+            next_refresh(&db.refresh_schedule().unwrap(), None, &HashMap::new()),
+            Some(("s", 1700000600, false))
+        );
+        db.delete_subscription("s").unwrap();
+        assert!(observer.has_changed().unwrap());
+        assert!(!settings.has_changed().unwrap());
+        db.modify_app_settings_atomic(false, false, |_| Ok((false, ())))
+            .unwrap();
+        assert!(!settings.has_changed().unwrap());
+        db.save_app_settings(&Default::default()).unwrap();
+        assert!(settings.has_changed().unwrap());
+    }
+    #[test]
+    fn startup_and_failed_jobs_do_not_starve_periodic_jobs() {
+        let jobs = vec![
+            ("boot".into(), 1, 0),
+            ("a".into(), 10, 0),
+            ("b".into(), 20, 0),
+        ];
+        let mut retry = HashMap::new();
+        assert_eq!(
+            next_refresh(&jobs, Some(15), &retry),
+            Some(("boot", 15, true))
+        );
+        retry.insert("a".into(), 1400);
+        assert_eq!(next_refresh(&jobs, None, &retry), Some(("b", 1200, false)));
+    }
 }

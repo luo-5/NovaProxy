@@ -80,11 +80,13 @@ class NovaProxyRootService : Service() {
             if (key == lastNotifyKey) {
                 return
             }
-            lastNotifyKey = key
-            lastNotifyAtMs.set(now)
             try {
-                val nm = inst.getSystemService(NotificationManager::class.java)
-                nm?.notify(NOTIFICATION_ID, inst.buildForegroundNotification(title, text))
+                val nm = inst.getSystemService(NotificationManager::class.java) ?: return
+                val notification = inst.buildForegroundNotification(title, text)
+                if (inst !== activeInstance || inst.stopRequested || !isRunningFlag.get()) return
+                nm.notify(NOTIFICATION_ID, notification)
+                lastNotifyKey = key
+                lastNotifyAtMs.set(now)
             } catch (ex: Exception) {
                 Log.w(TAG, "Failed to update Root TUN notification: ${ex.message}")
             }
@@ -103,7 +105,7 @@ class NovaProxyRootService : Service() {
             starts.stop("Tunnel startup cancelled")
             val inst = activeInstance ?: return true
             val stopId = inst.latestStartId
-            inst.stopRequested = true
+            inst.cancelWatchdog()
             isRunningFlag.set(false)
             val future = rootExecutor.submit<Boolean> {
                 try {
@@ -161,7 +163,7 @@ class NovaProxyRootService : Service() {
                         } catch (_: InterruptedException) {
                             return@Thread
                         }
-                        if (latestStartId == startId && starts.epoch == expectedEpoch && isRunningFlag.get()) {
+                        if (activeInstance === this && latestStartId == startId && starts.epoch == expectedEpoch && isRunningFlag.get()) {
                             starts.stop("Tunnel startup cancelled")
                             stopRequested = true
                             isRunningFlag.set(false)
@@ -480,13 +482,24 @@ class NovaProxyRootService : Service() {
             isDaemon = true
         }
         synchronized(stateLock) {
+            if (stopRequested || activeSessionId != sessionId || activeInstance !== this) return
             watchdogThread?.interrupt()
             watchdogThread = thread
+            thread.start()
         }
-        thread.start()
+    }
+
+    // Wake the watchdog before queueing potentially slow native cleanup.
+    private fun cancelWatchdog() {
+        synchronized(stateLock) {
+            stopRequested = true
+            watchdogThread?.interrupt()
+            watchdogThread = null
+        }
     }
 
     private fun stopRootAsync(onComplete: (() -> Unit)?) {
+        cancelWatchdog()
         rootExecutor.execute {
             stopRootInternal()
             onComplete?.invoke()
@@ -513,7 +526,7 @@ class NovaProxyRootService : Service() {
                 val res = RootProxyManager.teardown(this)
                 if (res.code != 0) {
                     clean = false
-                    Log.w(TAG, "Root teardown returned exit ${res.code}: ${res.output.take(400)}")
+                    Log.w(TAG, "Root teardown returned exit ${res.code}")
                 }
             } catch (t: Throwable) {
                 clean = false
@@ -530,32 +543,10 @@ class NovaProxyRootService : Service() {
             starts.stop("Tunnel startup cancelled")
             activeInstance = null
         }
-        val needsTeardown = synchronized(stateLock) {
-            val pending = !tornDown || isRunningFlag.get() || RootProxyManager.hasStateFiles(this)
-            stopRequested = true
-            isRunningFlag.set(false)
-            activeConfig = null
-            startedAtElapsedMs = 0L
-            activeSessionId += 1
-            watchdogThread?.interrupt()
-            watchdogThread = null
-            tornDown = true
-            pending
-        }
-        if (needsTeardown) {
-            // Never run blocking `su` teardown on the main UI thread (ANR risk).
-            val appCtx = applicationContext
-            rootExecutor.execute {
-                try {
-                    val res = RootProxyManager.teardown(appCtx)
-                    if (res.code != 0) {
-                        Log.w(TAG, "Root teardown in onDestroy returned exit ${res.code}: ${res.output.take(400)}")
-                    }
-                } catch (t: Throwable) {
-                    Log.w(TAG, "RootProxyManager.teardown in onDestroy threw: ${t.message}")
-                }
-            }
-        }
+        isRunningFlag.set(false)
+        // Check state on the serial executor after any pending teardown. A snapshot
+        // taken here could trigger a second su invocation for the same session.
+        stopRootAsync(null)
         NovaProxyTileService.resetTrafficMeta()
         NovaProxyTileService.requestSync(applicationContext)
         super.onDestroy()

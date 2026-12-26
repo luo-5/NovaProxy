@@ -37,11 +37,8 @@ pub(crate) fn start_android_traffic_notifier(
     let supports_speed = status.supports_clash_api;
     let clash_port = status.actual_clash_api_port;
     let clash_secret = core_manager.active_clash_api_secret();
-    let initial_node_name = db.list_nodes().ok().and_then(|nodes| {
-        let settings = db.get_app_settings().ok()?;
-        find_target_node(&nodes, &settings, status.runtime_active_node_id.as_deref())
-            .map(|n| n.name.clone())
-    });
+    let mut last_node_id = status.runtime_active_node_id.clone();
+    let initial_node_name = android_node_name(&db, last_node_id.as_deref());
 
     tauri::async_runtime::spawn(async move {
         if !supports_speed {
@@ -68,15 +65,9 @@ pub(crate) fn start_android_traffic_notifier(
             if !matches!(cur.lifecycle, CoreLifecycleState::Running) {
                 break;
             }
-            if let Ok(nodes) = db.list_nodes() {
-                if let Ok(settings) = db.get_app_settings() {
-                    let resolved =
-                        find_target_node(&nodes, &settings, cur.runtime_active_node_id.as_deref())
-                            .map(|n| n.name.clone());
-                    if resolved.is_some() {
-                        last_node = resolved;
-                    }
-                }
+            if last_node_id != cur.runtime_active_node_id {
+                last_node_id = cur.runtime_active_node_id;
+                last_node = android_node_name(&db, last_node_id.as_deref());
             }
             let snap = fetch_clash_traffic(port, clash_secret.as_deref()).await;
             if ANDROID_TRAFFIC_NOTIFY_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen {
@@ -97,12 +88,23 @@ pub(crate) fn start_android_traffic_notifier(
 }
 
 #[cfg(target_os = "android")]
+fn android_node_name(db: &crate::storage::Database, runtime_id: Option<&str>) -> Option<String> {
+    let fallback = if runtime_id.is_none() {
+        db.get_app_settings().ok()?.active_node_id
+    } else {
+        None
+    };
+    let id = runtime_id.or(fallback.as_deref()).map(str::trim);
+    if let Some(node) = id.and_then(|id| db.get_node(id).ok().flatten()) {
+        return Some(node.name);
+    }
+    // Legacy selections used display names, and an empty selection uses the first row.
+    db.node_display_name(id).ok().flatten()
+}
+
+#[cfg(target_os = "android")]
 fn sync_android_tile_node_name(app: &AppHandle, state: &AppState, node_id: &str) {
-    let node_name = state
-        .db
-        .list_nodes()
-        .ok()
-        .and_then(|nodes| nodes.into_iter().find(|n| n.id == node_id).map(|n| n.name));
+    let node_name = state.db.node_display_name(Some(node_id)).ok().flatten();
     let _ = app.android_vpn().update_tile_state(node_name.as_deref());
     let status = state.core_manager.status();
     if matches!(status.lifecycle, CoreLifecycleState::Running) {
@@ -266,10 +268,8 @@ pub(crate) fn sync_android_vpn_after_start(
                 .to_string(),
         );
         let effective_log_level = settings.effective_log_level().as_str().to_string();
-        let active_node_name = state.db.list_nodes().ok().and_then(|nodes| {
-            find_target_node(&nodes, &settings, status.runtime_active_node_id.as_deref())
-                .map(|n| n.name.clone())
-        });
+        let active_node_name =
+            android_node_name(&state.db, status.runtime_active_node_id.as_deref());
         vpn.start_vpn(tauri_plugin_android_vpn::StartVpnOptions {
             mixed_port: port,
             ipv6: effective_ipv6,

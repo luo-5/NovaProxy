@@ -638,20 +638,26 @@ pub async fn test_node_latency(
 ) -> Result<Option<i64>, String> {
     let db_read = state.db.clone();
     let id_for_read = id.clone();
+    let eff_mode = mode.unwrap_or(LatencyTestMode::Tcp);
+    let mihomo = state.core_manager.status().active_core == Some(CoreType::Mihomo);
     let (node, all_nodes, settings, dns_settings) = run_blocking(move || {
-        let all_nodes = db_read.list_nodes().map_err(|e| e.to_string())?;
-        let node = all_nodes
-            .iter()
-            .find(|n| n.id == id_for_read)
-            .cloned()
-            .ok_or_else(|| format!("Node not found: {id_for_read}"))?;
+        let node = db_read
+            .get_node(&id_for_read)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Node not found".to_owned())?;
+        let need_proxy =
+            eff_mode == LatencyTestMode::Url || crate::monitor::latency::is_udp_only_node(&node);
+        let all_nodes = if need_proxy && (mihomo || node.dialer_proxy.is_some()) {
+            db_read.list_nodes().map_err(|e| e.to_string())?
+        } else {
+            Vec::new()
+        };
         let settings = db_read.get_app_settings().map_err(|e| e.to_string())?;
         let dns_settings = db_read.get_dns_settings().ok();
         Ok((node, all_nodes, settings, dns_settings))
     })
     .await?;
 
-    let eff_mode = mode.unwrap_or(LatencyTestMode::Tcp);
     let url = test_url
         .as_deref()
         .map(str::trim)
@@ -665,7 +671,7 @@ pub async fn test_node_latency(
         LatencyTestMode::Url => Duration::from_millis(DEFAULT_URL_TIMEOUT_MS),
     };
 
-    let mihomo_proxy_name = if state.core_manager.status().active_core == Some(CoreType::Mihomo) {
+    let mihomo_proxy_name = if mihomo && !all_nodes.is_empty() {
         let routing = state.db.get_routing_settings().unwrap_or_default();
         crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(&all_nodes, &routing)
             .remove(&node.id)
@@ -732,7 +738,6 @@ pub async fn hot_switch_or_restart_node(
     // If core is running, plan/switch/restart BEFORE persisting active_node_id so a failed
     // switch never corrupts DB state; also use on-demand core download for Lite builds (D-14).
     if matches!(status.lifecycle, CoreLifecycleState::Running) {
-        let nodes = state.db.list_nodes().map_err(|e| e.to_string())?;
         let planned = plan_core_request_with_auto_download(
             state,
             None,
@@ -763,20 +768,15 @@ pub async fn hot_switch_or_restart_node(
             if let (Some(active_core), Some(clash_port), Some(node)) = (
                 status.active_core,
                 status.actual_clash_api_port,
-                nodes.iter().find(|n| n.id == id),
+                state.db.get_node(&id).map_err(|e| e.to_string())?,
             ) {
-                let routing = state.db.get_routing_settings().unwrap_or_default();
-                let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(
-                    &nodes, &routing,
-                );
-                let mut candidate_storage: Vec<String> = Vec::with_capacity(3);
-                if matches!(active_core, CoreType::Mihomo) {
-                    if let Some(mname) = mihomo_names.get(&node.id) {
-                        candidate_storage.push(mname.clone());
-                    }
+                let mut candidate_storage = planned.expected_proxy_tags.clone();
+                if !candidate_storage.contains(&node.id) {
+                    candidate_storage.push(node.id.clone());
                 }
-                candidate_storage.push(node.id.clone());
-                candidate_storage.push(node.name.clone());
+                if !candidate_storage.contains(&node.name) {
+                    candidate_storage.push(node.name.clone());
+                }
                 let candidate_refs: Vec<&str> =
                     candidate_storage.iter().map(String::as_str).collect();
 

@@ -425,6 +425,14 @@ impl PrimaryChild {
         }
     }
 
+    async fn wait(&mut self) -> std::io::Result<Option<i32>> {
+        match self {
+            PrimaryChild::Local(c) => c.wait().await.map(|status| status.code()),
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            PrimaryChild::Helper(h) => Ok(h.wait().await),
+        }
+    }
+
     fn start_kill(&mut self) {
         match self {
             PrimaryChild::Local(c) => {
@@ -490,6 +498,7 @@ impl Drop for RunningChild {
 struct StateInner {
     status: CoreStatusInfo,
     stopping_intentionally: bool,
+    using_tun_helper: bool,
     active_instance_id: u64,
     last_start_request: Option<CoreStartRequest>,
     /// Sliding-window crash timestamps (epoch ms) over the last 10 minutes so periodic crashes
@@ -518,6 +527,7 @@ pub struct CoreManager {
     hot_switch_lock: Arc<AsyncMutex<()>>,
     child_holder: Arc<AsyncMutex<Option<RunningChild>>>,
     stop_notify: Arc<Notify>,
+    status_changed: tokio::sync::watch::Sender<()>,
     instance_seq: Arc<AtomicU64>,
     logs: LogRingBuffer,
     telemetry: TelemetryTracker,
@@ -542,6 +552,7 @@ impl CoreManager {
             state: Arc::new(Mutex::new(StateInner {
                 status: CoreStatusInfo::default(),
                 stopping_intentionally: false,
+                using_tun_helper: false,
                 active_instance_id: 0,
                 last_start_request: None,
                 crash_timestamps: std::collections::VecDeque::new(),
@@ -559,6 +570,7 @@ impl CoreManager {
             hot_switch_lock: Arc::new(AsyncMutex::new(())),
             child_holder: Arc::new(AsyncMutex::new(None)),
             stop_notify: Arc::new(Notify::new()),
+            status_changed: tokio::sync::watch::channel(()).0,
             instance_seq: Arc::new(AtomicU64::new(1)),
             logs: LogRingBuffer::default(),
             telemetry,
@@ -598,34 +610,15 @@ impl CoreManager {
     /// or delegated to the privileged `NovaProxyHelper` service (regardless of whether the user
     /// subsequently toggled `settings.tun_mode` in SQLite without restarting yet).
     pub async fn is_tun_or_helper_session_active(&self) -> bool {
-        let tun_in_state = {
-            let guard = self.state.lock();
-            if !matches!(
-                guard.status.lifecycle,
-                CoreLifecycleState::Running | CoreLifecycleState::Starting
-            ) {
-                return false;
-            }
-            guard
+        let guard = self.state.lock();
+        matches!(
+            guard.status.lifecycle,
+            CoreLifecycleState::Running | CoreLifecycleState::Starting
+        ) && (guard.using_tun_helper
+            || guard
                 .last_start_request
                 .as_ref()
-                .and_then(|r| r.tun_mode)
-                .unwrap_or(false)
-        };
-        #[cfg(any(target_os = "windows", target_os = "macos"))]
-        {
-            if tun_in_state {
-                return true;
-            }
-            let holder = self.child_holder.lock().await;
-            holder
-                .as_ref()
-                .is_some_and(|rc| matches!(rc.child, PrimaryChild::Helper(_)))
-        }
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        {
-            tun_in_state
-        }
+                .is_some_and(|r| r.tun_mode == Some(true)))
     }
 
     pub fn update_last_start_request_after_hot_switch(&self, req: CoreStartRequest) {
@@ -1280,6 +1273,25 @@ impl CoreManager {
         })
     }
 
+    /// Subscribe before reading status so a concurrent transition cannot be lost.
+    /// Notifications are invalidations only: the mutex-protected snapshot is authoritative.
+    pub(crate) fn status_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.status_changed.subscribe()
+    }
+
+    /// The first generated candidate is the disambiguated Mihomo selector tag.
+    pub(crate) fn active_mihomo_tag(&self, node_id: &str) -> Option<String> {
+        let guard = self.state.lock();
+        let req = guard.last_start_request.as_ref()?;
+        if req.core_type == Some(CoreType::Mihomo)
+            && req.runtime_active_node_id.as_deref() == Some(node_id)
+        {
+            req.expected_proxy_tags.first().cloned()
+        } else {
+            None
+        }
+    }
+
     pub fn status(&self) -> CoreStatusInfo {
         self.state.lock().status.clone()
     }
@@ -1303,6 +1315,7 @@ impl CoreManager {
     }
 
     fn emit_status(&self, status: &CoreStatusInfo) {
+        self.status_changed.send_replace(());
         let sink = self.event_sink.lock().clone();
         sink.on_status_change(status);
     }
@@ -1530,6 +1543,7 @@ impl CoreManager {
             guard.ipv6_egress_error_count = 0;
             guard.started_generation = None;
             guard.stopping_intentionally = false;
+            guard.using_tun_helper = false;
             guard.active_effective_remote_dns = req.effective_remote_dns.clone();
             guard.active_effective_ipv6 = req.effective_ipv6.unwrap_or(true);
             guard.active_clash_api_secret = req.clash_api_secret.clone();
@@ -1873,6 +1887,7 @@ impl CoreManager {
             }
             let mut up_pipe_handles = Some(self.attach_pipe_readers(up_core, &mut up_proc));
             // Poll upstream TCP listener readiness instead of fixed blind sleep
+            let mut retry = Duration::from_millis(15);
             let ready_deadline = Instant::now() + Duration::from_millis(1200);
             loop {
                 if let Ok(Some(early_exit)) = up_proc.try_wait() {
@@ -1910,7 +1925,11 @@ impl CoreManager {
                 if Instant::now() >= ready_deadline {
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(15)).await;
+                tokio::time::sleep(
+                    retry.min(ready_deadline.saturating_duration_since(Instant::now())),
+                )
+                .await;
+                retry = (retry * 2).min(Duration::from_millis(160));
             }
             upstream_child = Some(up_proc);
             upstream_core_out = Some(up_core);
@@ -2054,6 +2073,7 @@ impl CoreManager {
         // 5.5 Verify primary core does not exit immediately (e.g. missing TUN privilege / bind failure)
         // and wait until its local mixed inbound starts accepting connections (fail closed on timeout).
         // Keep headroom for initial remote rule-set fetches on cold start; ready polling returns immediately.
+        let mut retry = Duration::from_millis(20);
         let primary_ready_deadline = Instant::now() + Duration::from_millis(15000);
         let mut primary_ready = false;
         loop {
@@ -2127,7 +2147,11 @@ impl CoreManager {
             if Instant::now() >= primary_ready_deadline {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(
+                retry.min(primary_ready_deadline.saturating_duration_since(Instant::now())),
+            )
+            .await;
+            retry = (retry * 2).min(Duration::from_millis(160));
         }
         if !primary_ready {
             child.kill_and_wait().await;
@@ -2273,6 +2297,7 @@ impl CoreManager {
                 .lifecycle
                 .transition_to(CoreLifecycleState::Running)
                 .map(|()| {
+                    guard.using_tun_helper = use_tun_helper;
                     guard.status.pid = Some(pid);
                     guard.status.started_at = Some(Utc::now().timestamp_millis());
                     guard.status.actual_mixed_port = Some(port_res.actual_port);
@@ -2339,108 +2364,85 @@ impl CoreManager {
     }
 
     async fn monitor_child_exit(&self, watched_instance_id: u64, core: CoreType) {
-        loop {
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_millis(1000)) => {}
-                _ = self.stop_notify.notified() => {}
+        // Only this task and stop_locked own the child handles after startup. Register
+        // before checking the flag, so a concurrent stop always releases the holder.
+        let stopping = self.stop_notify.notified();
+        let mut holder = self.child_holder.lock().await;
+        let Some(running) = holder.as_mut() else {
+            return;
+        };
+        if running.instance_id != watched_instance_id || self.state.lock().stopping_intentionally {
+            return;
+        }
+        let upstream = async {
+            match (running.upstream_child.as_mut(), running.upstream_core) {
+                (Some(up), Some(kind)) => up.wait().await.map(|s| (kind, s.code())),
+                _ => std::future::pending().await,
             }
+        };
+        let crashed_info = tokio::select! {
+            biased;
+            _ = stopping => return,
+            result = running.child.wait() => result.map(|code| (core, code)),
+            result = upstream => result,
+        };
+        match crashed_info {
+            Ok((exited_core, code)) => {
+                if let Some(finished) = holder.take() {
+                    finished._job.terminate();
+                }
+                drop(holder);
 
-            let mut holder = self.child_holder.lock().await;
-            let Some(running) = holder.as_mut() else {
-                break;
-            };
-            if running.instance_id != watched_instance_id {
-                break;
-            }
-
-            let primary_poll = running.child.try_wait();
-            let upstream_poll = match running.upstream_child.as_mut() {
-                Some(up) => match up.try_wait() {
-                    Ok(opt) => Ok((running.upstream_core, opt.map(|s| s.code()))),
-                    Err(e) => Err(e),
-                },
-                None => Ok((None, None)),
-            };
-
-            let crashed_info = match (primary_poll, upstream_poll) {
-                (Ok(Some(code)), _) => Ok(Some((core, code))),
-                (_, Ok((Some(up_core), Some(code)))) => Ok(Some((up_core, code))),
-                (Err(e), _) | (_, Err(e)) => Err(e),
-                _ => Ok(None),
-            };
-
-            match crashed_info {
-                Ok(Some((exited_core, code))) => {
-                    if let Some(finished) = holder.take() {
-                        finished._job.terminate();
+                let (should_retry, retry_req, backoff_ms, attempt, cleanup_on_abort) = {
+                    let mut guard = self.state.lock();
+                    if guard.active_instance_id != watched_instance_id
+                        || guard.stopping_intentionally
+                    {
+                        return;
                     }
-                    drop(holder);
 
-                    let (should_retry, retry_req, backoff_ms, attempt, cleanup_on_abort) = {
-                        let mut guard = self.state.lock();
-                        if guard.active_instance_id != watched_instance_id {
-                            break;
-                        }
+                    {
+                        let now = Utc::now().timestamp_millis();
+                        let (recent_1m, recent_10m, allow_recovery) =
+                            record_crash_in_sliding_window(&mut guard.crash_timestamps, now);
+                        let count = recent_1m as u32;
+                        let auto_heal = guard.auto_heal;
+                        let req = guard.last_start_request.clone();
 
-                        if guard.stopping_intentionally
-                            || matches!(
-                                guard.status.lifecycle,
-                                CoreLifecycleState::Stopping | CoreLifecycleState::Stopped
-                            )
-                        {
-                            let _ = guard
-                                .status
-                                .lifecycle
-                                .transition_to(CoreLifecycleState::Stopped);
-                            guard.status.pid = None;
-                            guard.status.upstream_pid = None;
-                            let snap = guard.status.clone();
-                            drop(guard);
-                            self.emit_status(&snap);
-                            (false, None, 0, 0, false)
+                        let reason = format!(
+                            "Core {} exited unexpectedly (exit code: {:?})",
+                            exited_core, code
+                        );
+                        self.telemetry.record_crash(exited_core, code, &reason);
+                        let _ = guard
+                            .status
+                            .lifecycle
+                            .transition_to(CoreLifecycleState::Crashed {
+                                exit_code: code,
+                                reason: reason.clone(),
+                            });
+                        guard.status.pid = None;
+                        guard.status.upstream_pid = None;
+                        let snap = guard.status.clone();
+                        drop(guard);
+                        self.emit_log(
+                            Some(exited_core),
+                            LogStream::System,
+                            LogLevel::Error,
+                            reason,
+                        );
+                        self.emit_status(&snap);
+
+                        if auto_heal && allow_recovery && req.is_some() {
+                            let backoff = match recent_1m {
+                                1 => 1000,
+                                2 => 2000,
+                                _ => 4000,
+                            };
+                            (true, req, backoff, count.max(1), false)
                         } else {
-                            let now = Utc::now().timestamp_millis();
-                            let (recent_1m, recent_10m, allow_recovery) =
-                                record_crash_in_sliding_window(&mut guard.crash_timestamps, now);
-                            let count = recent_1m as u32;
-                            let auto_heal = guard.auto_heal;
-                            let req = guard.last_start_request.clone();
-
-                            let reason = format!(
-                                "Core {} exited unexpectedly (exit code: {:?})",
-                                exited_core, code
-                            );
-                            self.telemetry.record_crash(exited_core, code, &reason);
-                            let _ =
-                                guard
-                                    .status
-                                    .lifecycle
-                                    .transition_to(CoreLifecycleState::Crashed {
-                                        exit_code: code,
-                                        reason: reason.clone(),
-                                    });
-                            guard.status.pid = None;
-                            guard.status.upstream_pid = None;
-                            let snap = guard.status.clone();
-                            drop(guard);
-                            self.emit_log(
-                                Some(exited_core),
-                                LogStream::System,
-                                LogLevel::Error,
-                                reason,
-                            );
-                            self.emit_status(&snap);
-
-                            if auto_heal && allow_recovery && req.is_some() {
-                                let backoff = match recent_1m {
-                                    1 => 1000,
-                                    2 => 2000,
-                                    _ => 4000,
-                                };
-                                (true, req, backoff, count.max(1), false)
-                            } else {
-                                if !allow_recovery {
-                                    self.emit_log(
+                            if !allow_recovery {
+                                self.emit_log(
                                         Some(core),
                                         LogStream::System,
                                         LogLevel::Error,
@@ -2449,23 +2451,23 @@ impl CoreManager {
                                             core, recent_1m, recent_10m
                                         ),
                                     );
-                                }
-                                (false, None, 0, count, true)
                             }
+                            (false, None, 0, count, true)
                         }
-                    };
+                    }
+                };
 
-                    if should_retry {
-                        if let Some(req) = retry_req {
-                            let mgr = self.clone();
-                            tokio::spawn(async move {
-                                for cur_attempt in attempt..=3 {
-                                    let delay_ms = match cur_attempt {
-                                        1 => backoff_ms,
-                                        2 => 2000,
-                                        _ => 4000,
-                                    };
-                                    mgr.emit_log(
+                if should_retry {
+                    if let Some(req) = retry_req {
+                        let mgr = self.clone();
+                        tokio::spawn(async move {
+                            for cur_attempt in attempt..=3 {
+                                let delay_ms = match cur_attempt {
+                                    1 => backoff_ms,
+                                    2 => 2000,
+                                    _ => 4000,
+                                };
+                                mgr.emit_log(
                                         Some(core),
                                         LogStream::System,
                                         LogLevel::Warn,
@@ -2474,23 +2476,23 @@ impl CoreManager {
                                             core, delay_ms, cur_attempt
                                         ),
                                     );
-                                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                                    let _lifecycle = mgr.lifecycle_lock.lock().await;
-                                    let can_recover = {
-                                        let g = mgr.state.lock();
-                                        g.active_instance_id == watched_instance_id
-                                            && !g.stopping_intentionally
-                                            && matches!(
-                                                g.status.lifecycle,
-                                                CoreLifecycleState::Crashed { .. }
-                                            )
-                                    };
-                                    if !can_recover {
-                                        break;
-                                    }
-                                    match mgr.start_locked_boxed(req.clone()).await {
-                                        Ok(_) => {
-                                            mgr.emit_log(
+                                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                                let _lifecycle = mgr.lifecycle_lock.lock().await;
+                                let can_recover = {
+                                    let g = mgr.state.lock();
+                                    g.active_instance_id == watched_instance_id
+                                        && !g.stopping_intentionally
+                                        && matches!(
+                                            g.status.lifecycle,
+                                            CoreLifecycleState::Crashed { .. }
+                                        )
+                                };
+                                if !can_recover {
+                                    break;
+                                }
+                                match mgr.start_locked_boxed(req.clone()).await {
+                                    Ok(_) => {
+                                        mgr.emit_log(
                                                 Some(core),
                                                 LogStream::System,
                                                 LogLevel::Info,
@@ -2499,10 +2501,10 @@ impl CoreManager {
                                                     core
                                                 ),
                                             );
-                                            break;
-                                        }
-                                        Err(e) => {
-                                            mgr.emit_log(
+                                        break;
+                                    }
+                                    Err(e) => {
+                                        mgr.emit_log(
                                                 Some(core),
                                                 LogStream::System,
                                                 LogLevel::Error,
@@ -2511,66 +2513,61 @@ impl CoreManager {
                                                     cur_attempt, e
                                                 ),
                                             );
-                                            if cur_attempt == 3 {
-                                                let should_cleanup = {
-                                                    let g = mgr.state.lock();
-                                                    g.status.pid.is_none()
-                                                        && g.status.upstream_pid.is_none()
-                                                        && matches!(
-                                                            g.status.lifecycle,
-                                                            CoreLifecycleState::Crashed { .. }
-                                                                | CoreLifecycleState::Stopped
-                                                        )
-                                                };
-                                                if should_cleanup {
-                                                    mgr.cleanup_runtime_configs();
-                                                }
+                                        if cur_attempt == 3 {
+                                            let should_cleanup = {
+                                                let g = mgr.state.lock();
+                                                g.status.pid.is_none()
+                                                    && g.status.upstream_pid.is_none()
+                                                    && matches!(
+                                                        g.status.lifecycle,
+                                                        CoreLifecycleState::Crashed { .. }
+                                                            | CoreLifecycleState::Stopped
+                                                    )
+                                            };
+                                            if should_cleanup {
+                                                mgr.cleanup_runtime_configs();
                                             }
                                         }
                                     }
                                 }
-                            });
-                        }
-                    } else if cleanup_on_abort {
-                        let _lifecycle = self.lifecycle_lock.lock().await;
-                        let should_cleanup = {
-                            let g = self.state.lock();
-                            g.active_instance_id == watched_instance_id
-                                && matches!(
-                                    g.status.lifecycle,
-                                    CoreLifecycleState::Crashed { .. }
-                                        | CoreLifecycleState::Stopped
-                                )
-                        };
-                        if should_cleanup {
-                            self.cleanup_runtime_configs();
-                        }
+                            }
+                        });
                     }
-                    break;
-                }
-                Ok(None) => {
-                    // Still running
-                }
-                Err(e) => {
-                    if let Some(finished) = holder.take() {
-                        finished._job.terminate();
+                } else if cleanup_on_abort {
+                    let _lifecycle = self.lifecycle_lock.lock().await;
+                    let should_cleanup = {
+                        let g = self.state.lock();
+                        g.active_instance_id == watched_instance_id
+                            && matches!(
+                                g.status.lifecycle,
+                                CoreLifecycleState::Crashed { .. } | CoreLifecycleState::Stopped
+                            )
+                    };
+                    if should_cleanup {
+                        self.cleanup_runtime_configs();
                     }
-                    drop(holder);
+                }
+            }
+            Err(e) => {
+                if let Some(finished) = holder.take() {
+                    finished._job.terminate();
+                }
+                drop(holder);
+                {
+                    let guard = self.state.lock();
+                    if guard.active_instance_id != watched_instance_id
+                        || guard.stopping_intentionally
                     {
-                        let guard = self.state.lock();
-                        if guard.active_instance_id != watched_instance_id {
-                            break;
-                        }
+                        return;
                     }
-                    let reason = format!("Error polling core {} process: {}", core, e);
-                    self.telemetry.record_crash(core, None, &reason);
-                    let _ = self.update_lifecycle(CoreLifecycleState::Crashed {
-                        exit_code: None,
-                        reason: reason.clone(),
-                    });
-                    self.emit_log(Some(core), LogStream::System, LogLevel::Error, reason);
-                    break;
                 }
+                let reason = format!("Error waiting for core {} process: {}", core, e);
+                self.telemetry.record_crash(core, None, &reason);
+                let _ = self.update_lifecycle(CoreLifecycleState::Crashed {
+                    exit_code: None,
+                    reason: reason.clone(),
+                });
+                self.emit_log(Some(core), LogStream::System, LogLevel::Error, reason);
             }
         }
     }
@@ -2680,6 +2677,7 @@ impl CoreManager {
             guard.ipv6_egress_error_count = 0;
             guard.started_generation = None;
             guard.stopping_intentionally = false;
+            guard.using_tun_helper = false;
             guard.status.clone()
         };
 
@@ -2889,6 +2887,75 @@ mod tests {
             !allow,
             "7th crash within 10 minutes must trip auto-heal circuit breaker"
         );
+    }
+
+    #[tokio::test]
+    async fn status_wakes_each_observer_even_when_subscribed_before_first_wait() {
+        let work = crate::test_support::WorkDir::new();
+        let mgr = CoreManager::new(&work.0, &work.0);
+        let mut first = mgr.status_changes();
+        let mut second = mgr.status_changes();
+        assert!(!first.has_changed().unwrap());
+        mgr.update_lifecycle(CoreLifecycleState::Starting).unwrap();
+        assert!(first.has_changed().unwrap() && second.has_changed().unwrap());
+        first.changed().await.unwrap();
+        second.changed().await.unwrap();
+        assert_eq!(mgr.status().lifecycle, CoreLifecycleState::Starting);
+        assert!(!second.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn idle_traffic_recorder_registers_once_and_releases_subscription_on_stop() {
+        let work = crate::test_support::WorkDir::new();
+        let mgr = CoreManager::new(&work.0, &work.0);
+        let db = crate::storage::Database::open_in_memory().unwrap();
+        let recorder = crate::monitor::TrafficStatsRecorder::new(db);
+        for _ in 0..2 {
+            recorder.start_loop(mgr.clone());
+            recorder.start_loop(mgr.clone());
+            assert_eq!(mgr.status_changed.receiver_count(), 1);
+            recorder.stop();
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while mgr.status_changed.receiver_count() != 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("idle recorder must exit without waiting for its 3s timer");
+        }
+    }
+
+    #[tokio::test]
+    async fn health_monitor_responds_to_setting_changes_without_restart() {
+        let work = crate::test_support::WorkDir::new();
+        let mgr = CoreManager::new(&work.0, &work.0);
+        let db = crate::storage::Database::open_in_memory().unwrap();
+        let mut settings = db.get_app_settings().unwrap();
+        settings.active_node_id = Some("missing".into());
+        db.save_app_settings(&settings).unwrap();
+        mgr.update_lifecycle(CoreLifecycleState::Starting).unwrap();
+        mgr.update_lifecycle(CoreLifecycleState::Running).unwrap();
+        let monitor = Arc::new(
+            crate::monitor::health::HealthMonitor::new(db.clone(), mgr).with_config(
+                Duration::from_millis(1),
+                Duration::from_millis(10),
+                100,
+            ),
+        );
+        let task = monitor.clone().start();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(monitor.get_last_result().is_none());
+        settings.auto_failover_enabled = true;
+        db.save_app_settings(&settings).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while monitor.get_last_result().is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("settings should arm the health timer");
+        monitor.stop();
+        task.await.unwrap();
     }
 
     #[test]

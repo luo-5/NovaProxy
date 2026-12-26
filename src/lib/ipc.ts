@@ -425,6 +425,12 @@ export async function listSubscriptions(): Promise<Subscription[]> {
   return await trackedInvoke<Subscription[]>("list_subscriptions");
 }
 
+export type SubscriptionQuota = Pick<Subscription, "name" | "upload" | "download" | "total">;
+
+export async function getSubscriptionQuota(id: string): Promise<SubscriptionQuota | null> {
+  return await trackedInvoke<SubscriptionQuota | null>("get_subscription_quota", { id });
+}
+
 export async function upsertSubscription(
   subscription: Subscription
 ): Promise<Subscription> {

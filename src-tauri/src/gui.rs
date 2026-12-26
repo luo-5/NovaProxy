@@ -1,8 +1,8 @@
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::parser;
-use crate::service::{
-    runtime::resolve_cores_dir_from_candidates, subscription::should_auto_refresh_subscription,
-};
+use crate::service::runtime::resolve_cores_dir_from_candidates;
+#[cfg(test)]
+use crate::service::subscription::should_auto_refresh_subscription;
 use crate::{commands, core, monitor, storage, system};
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -197,7 +197,9 @@ fn install_sysproxy_panic_hook(sysproxy: SystemProxyManager) {
 fn focus_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
-        let _ = win.show();
+        if win.show().is_ok() {
+            let _ = win.emit("app://window-visible", true);
+        }
         let _ = win.set_focus();
     }
 }
@@ -534,73 +536,14 @@ pub fn run() {
             );
             tauri::async_runtime::spawn(health_monitor.clone().run_loop());
 
-            // NP-P2-02: Lightweight background subscription auto-refresh scheduler.
-            // Runs one startup pass (15s after boot) for subscriptions configured as
-            // `SUBSCRIPTION_REFRESH_ON_STARTUP`, then checks every 5 minutes and refreshes
-            // at most one overdue periodic subscription per tick (anti-storm).
             {
                 let sub_db = db.clone();
                 let sub_cm = core_manager.clone();
                 let sub_app = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-                    if let Ok(subs) = sub_db.list_subscriptions() {
-                        let now_secs = chrono::Utc::now().timestamp();
-                        for sub in subs {
-                            if !should_auto_refresh_subscription(&sub, now_secs, true) {
-                                continue;
-                            }
-                            match commands::refresh_subscription_by_id(&sub_db, &sub_cm, &sub.id)
-                                .await
-                            {
-                                Ok(_) => {
-                                    let _ = sub_app.emit("subscription://auto-refreshed", &sub.id);
-                                }
-                                Err(err) => {
-                                    tracing::warn!(
-                                        target: "novaproxy::subscription",
-                                        subscription_id = %sub.id,
-                                        error = %err,
-                                        "Startup subscription refresh failed"
-                                    );
-                                }
-                            }
-                        }
-                    }
-
-                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
-                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                    // Consume the immediate initial tick so periodic checks begin 5 minutes later.
-                    interval.tick().await;
-                    loop {
-                        interval.tick().await;
-                        let now_secs = chrono::Utc::now().timestamp();
-                        let Ok(subs) = sub_db.list_subscriptions() else {
-                            continue;
-                        };
-                        for sub in subs {
-                            if !should_auto_refresh_subscription(&sub, now_secs, false) {
-                                continue;
-                            }
-                            match commands::refresh_subscription_by_id(&sub_db, &sub_cm, &sub.id)
-                                .await
-                            {
-                                Ok(_) => {
-                                    let _ = sub_app.emit("subscription://auto-refreshed", &sub.id);
-                                }
-                                Err(err) => {
-                                    tracing::warn!(
-                                        target: "novaproxy::subscription",
-                                        subscription_id = %sub.id,
-                                        error = %err,
-                                        "Background subscription auto-refresh failed"
-                                    );
-                                }
-                            }
-                            // Refresh at most one overdue subscription per tick (anti-storm).
-                            break;
-                        }
-                    }
+                    crate::service::subscription::run_scheduler(&sub_db, &sub_cm, None, |id| {
+                        let _ = sub_app.emit("subscription://auto-refreshed", id);
+                    }).await;
                 });
             }
 
@@ -610,7 +553,7 @@ pub fn run() {
                     sysproxy_manager.clone(),
                     core_manager.telemetry().clone(),
                 )
-                .with_change_callback(move || {
+                .with_core_activity(core_manager.clone()).with_change_callback(move || {
                     hm_for_net.notify_network_or_resume_event("network_interface_change");
                 }),
             );
@@ -652,10 +595,10 @@ pub fn run() {
                                 let visible_and_unminimized = win.is_visible().unwrap_or(false)
                                     && !win.is_minimized().unwrap_or(false);
                                 if visible_and_unminimized {
-                                    let _ = win.hide();
+                                    if win.hide().is_ok() { let _ = win.emit("app://window-visible", false); }
                                 } else {
                                     let _ = win.unminimize();
-                                    let _ = win.show();
+                                    if win.show().is_ok() { let _ = win.emit("app://window-visible", true); }
                                     let _ = win.set_focus();
                                 }
                             }
@@ -674,10 +617,10 @@ pub fn run() {
                                 let visible_and_unminimized = win.is_visible().unwrap_or(false)
                                     && !win.is_minimized().unwrap_or(false);
                                 if visible_and_unminimized {
-                                    let _ = win.hide();
+                                    if win.hide().is_ok() { let _ = win.emit("app://window-visible", false); }
                                 } else {
                                     let _ = win.unminimize();
-                                    let _ = win.show();
+                                    if win.show().is_ok() { let _ = win.emit("app://window-visible", true); }
                                     let _ = win.set_focus();
                                 }
                             }
@@ -689,7 +632,7 @@ pub fn run() {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if start_minimized_flag {
                 if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.hide();
+                    if win.hide().is_ok() { let _ = win.emit("app://window-visible", false); }
                 }
             }
 
@@ -788,6 +731,7 @@ pub fn run() {
             commands::upsert_node,
             commands::delete_node,
             commands::list_subscriptions,
+            commands::get_subscription_quota,
             commands::upsert_subscription,
             commands::delete_subscription,
             commands::refresh_subscription,

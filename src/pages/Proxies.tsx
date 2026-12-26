@@ -1,4 +1,5 @@
 import React, { lazy, useEffect, useState, useMemo, useRef, useCallback } from "react";
+import { usePageVisibility } from "../hooks/usePageVisibility";
 import { useTranslation } from "react-i18next";
 import {
   Server,
@@ -88,6 +89,7 @@ const SORT_CYCLE: SortOrderMode[] = ["order", "latency", "name"];
 
 export const Proxies: React.FC = () => {
   const { t } = useTranslation();
+  const isPageVisible = usePageVisibility();
   const { activeNode, setActiveNode, isConnected, coreStatus, platformInfo, setCurrentTab, appSettings } = useAppStore();
   const exitCheckEnabled = Boolean(appSettings?.exit_check_enabled);
   const isNoClashApi = isConnected && coreStatus !== null && !coreStatus.supports_clash_api;
@@ -169,6 +171,7 @@ export const Proxies: React.FC = () => {
   }, [setActiveNode]);
 
   useEffect(() => {
+    if (!isPageVisible) return;
     mountedRef.current = true;
     void fetchAll();
     let coalesceTimer: number | null = null;
@@ -196,7 +199,7 @@ export const Proxies: React.FC = () => {
       window.removeEventListener("novaproxy:subscriptions-updated", onUpdated);
       window.removeEventListener("novaproxy:nodes-updated", onUpdated);
     };
-  }, [fetchAll]);
+  }, [isPageVisible, fetchAll]);
 
   const [switchingNodeId, setSwitchingNodeId] = useState<string | null>(null);
 

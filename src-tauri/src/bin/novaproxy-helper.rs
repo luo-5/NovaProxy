@@ -26,16 +26,9 @@ mod macos_service {
     use std::io::Read;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::sync::Notify;
-
-    static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
-
-    extern "C" fn handle_signal(_sig: libc::c_int) {
-        STOP_REQUESTED.store(true, Ordering::SeqCst);
-    }
 
     fn is_root() -> bool {
         unsafe { libc::geteuid() == 0 }
@@ -102,18 +95,6 @@ mod macos_service {
             policy,
         };
 
-        STOP_REQUESTED.store(false, Ordering::SeqCst);
-        unsafe {
-            libc::signal(
-                libc::SIGTERM,
-                handle_signal as *const () as libc::sighandler_t,
-            );
-            libc::signal(
-                libc::SIGINT,
-                handle_signal as *const () as libc::sighandler_t,
-            );
-        }
-
         let shutdown = Arc::new(Notify::new());
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -121,18 +102,26 @@ mod macos_service {
             .build()
             .map_err(|e| format!("Failed to build helper tokio runtime: {e}"))?;
 
-        let shutdown_watcher = shutdown.clone();
-        std::thread::spawn(move || {
-            while !STOP_REQUESTED.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(120));
-            }
-            shutdown_watcher.notify_waiters();
-            shutdown_watcher.notify_one();
-        });
-
-        rt.block_on(run_helper_pipe_server(cfg, shutdown))
-            .map_err(|e| format!("Helper Unix socket server exited with error: {e}"))?;
-        Ok(())
+        rt.block_on(async {
+            use tokio::signal::unix::{signal, SignalKind};
+            // Register both handlers before opening the socket. No polling thread is needed.
+            let mut term = signal(SignalKind::terminate())
+                .map_err(|e| format!("Failed to listen for SIGTERM: {e}"))?;
+            let mut interrupt = signal(SignalKind::interrupt())
+                .map_err(|e| format!("Failed to listen for SIGINT: {e}"))?;
+            let watcher = shutdown.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = term.recv() => (),
+                    _ = interrupt.recv() => (),
+                }
+                watcher.notify_waiters();
+                watcher.notify_one();
+            });
+            run_helper_pipe_server(cfg, shutdown)
+                .await
+                .map_err(|e| format!("Helper Unix socket server exited with error: {e}"))
+        })
     }
 
     fn run_install(args: &[String]) -> Result<(), String> {
@@ -676,8 +665,10 @@ mod win_service {
             let _ = ControlService(svc, SERVICE_CONTROL_STOP, &mut status);
         }
         let deadline = Instant::now() + Duration::from_secs(15);
+        let mut delay = Duration::from_millis(150);
         while Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now())));
+            delay = (delay * 2).min(Duration::from_secs(1));
             unsafe {
                 if QueryServiceStatus(svc, &mut status) != 0
                     && status.dw_current_state == SERVICE_STOPPED
@@ -936,6 +927,7 @@ mod win_service {
             dw_wait_hint: 0,
         };
         let deadline = Instant::now() + Duration::from_secs(15);
+        let mut delay = Duration::from_millis(150);
         while Instant::now() < deadline {
             unsafe {
                 if QueryServiceStatus(svc.0, &mut status) != 0
@@ -944,7 +936,8 @@ mod win_service {
                     return Ok(());
                 }
             }
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now())));
+            delay = (delay * 2).min(Duration::from_secs(1));
         }
         Err("Timed out waiting for NovaProxyHelper service to enter RUNNING state".to_string())
     }

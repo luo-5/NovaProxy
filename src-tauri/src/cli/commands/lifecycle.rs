@@ -38,7 +38,7 @@ pub async fn start(rt: &Runtime, up: Up, restart: bool) -> Result<Value> {
         return Err(Error(3, "TUN 未就绪，请运行 tun status".into()));
     }
     if next.active_node_id.is_none()
-        && s.db.list_nodes()?.is_empty()
+        && s.db.inventory_counts()?.0 == 0
         && next.routing_mode != RoutingMode::Direct
     {
         return Err(invalid("请先添加节点"));

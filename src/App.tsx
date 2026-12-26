@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { FileUp, Loader2 } from "./components/icons/SketchIcons";
 import { Sidebar } from "./components/Sidebar";
@@ -339,6 +340,17 @@ export const App: React.FC = () => {
   useEffect(() => {
     let disposed = false;
     const unlisteners: Array<() => void> = [];
+
+    void listen<string>("subscription://auto-refreshed", ({ payload }) => {
+      if (disposed) return;
+      window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated", { detail: payload }));
+      window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisteners.push(fn);
+      })
+      .catch(() => undefined);
 
     let failoverSequence = 0;
     onCoreStatusChange((status) => {

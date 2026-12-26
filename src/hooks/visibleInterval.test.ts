@@ -1,0 +1,103 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readIsVisible, visibleInterval } from "./usePageVisibility";
+
+const native = vi.hoisted(() => ({
+  listen: vi.fn(),
+  isVisible: vi.fn(),
+  stop: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({ listen: native.listen }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => native }));
+
+describe("foreground polling", () => {
+  let doc: EventTarget & { visibilityState: string };
+  const disposers: Array<() => void> = [];
+  const poll = vi.fn();
+  function setDocumentState(state: string) {
+    doc.visibilityState = state;
+    doc.dispatchEvent(new Event("visibilitychange"));
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("window", new EventTarget());
+  });
+
+  afterEach(() => {
+    disposers.splice(0).forEach((stop) => stop());
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([1000, 2500, 10000])("cancels %i ms polling while hidden and resumes only once", (ms) => {
+    disposers.push(visibleInterval(poll, ms));
+    vi.advanceTimersByTime(ms);
+    expect(poll).toHaveBeenCalledTimes(1);
+    setDocumentState("hidden");
+    window.dispatchEvent(new Event("focus"));
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(60000);
+    expect(poll).toHaveBeenCalledTimes(1);
+    setDocumentState("visible");
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("blur"));
+    vi.advanceTimersByTime(ms);
+    expect(poll).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not create a timer when mounted hidden or after cleanup", () => {
+    setDocumentState("hidden");
+    const dispose = visibleInterval(poll, 1000);
+    expect(vi.getTimerCount()).toBe(0);
+    dispose();
+    setDocumentState("visible");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("shares tray events across timers and ignores an older startup snapshot", async () => {
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    native.listen.mockResolvedValue(native.stop);
+    native.isVisible.mockResolvedValue(true);
+    disposers.push(visibleInterval(poll, 1000), visibleInterval(poll, 2500));
+    await Promise.resolve();
+    expect(native.listen).toHaveBeenCalledTimes(1);
+    const event = native.listen.mock.calls[0][1];
+    event({ payload: false });
+    await Promise.resolve();
+    expect(readIsVisible()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    setDocumentState("hidden");
+    event({ payload: true });
+    expect(vi.getTimerCount()).toBe(0);
+    setDocumentState("visible");
+    expect(vi.getTimerCount()).toBe(2);
+    disposers.pop()?.();
+    expect(native.stop).not.toHaveBeenCalled();
+    disposers.pop()?.();
+    expect(native.stop).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("stops timers on start-to-tray even if the document is visible", async () => {
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    native.listen.mockResolvedValue(native.stop);
+    native.isVisible.mockResolvedValue(false);
+    disposers.push(visibleInterval(poll, 1000));
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(poll).not.toHaveBeenCalled();
+  });
+
+  it("releases late native subscriptions after unmount", async () => {
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    native.listen.mockResolvedValue(native.stop);
+    const dispose = visibleInterval(poll, 1000);
+    dispose();
+    await Promise.resolve();
+    expect(native.stop).toHaveBeenCalledOnce();
+    expect(native.isVisible).not.toHaveBeenCalled();
+  });
+});

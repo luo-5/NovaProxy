@@ -55,6 +55,29 @@ impl Database {
         Ok(())
     }
 
+    pub fn node_display_name(&self, id: Option<&str>) -> StorageResult<Option<String>> {
+        let id = id.map(str::trim).filter(|s| !s.is_empty());
+        let conn = self.conn.lock();
+        if let Some(key) = id {
+            if let Some(name) = conn
+                .query_row("SELECT name FROM nodes WHERE id=?1", [key], |r| r.get(0))
+                .optional()?
+            {
+                return Ok(Some(name));
+            }
+        }
+        let mut stmt =
+            conn.prepare_cached("SELECT name FROM nodes ORDER BY sort_order, created_at")?;
+        let names = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        for name in names {
+            let name = name?;
+            if id.is_none_or(|key| key == name.trim()) {
+                return Ok(Some(name));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn get_node(&self, id: &str) -> StorageResult<Option<ProxyNode>> {
         let conn = self.conn.lock();
         let row: Option<(String, Option<i64>, i32)> = conn
@@ -445,5 +468,17 @@ impl Database {
         tx.commit()?;
 
         Ok(saved)
+    }
+}
+
+#[cfg(feature = "cli")]
+impl Database {
+    pub(crate) fn subscription_node_counts(
+        &self,
+    ) -> StorageResult<std::collections::HashMap<String, usize>> {
+        let conn = self.conn.lock();
+        let mut stmt=conn.prepare_cached("SELECT subscription_id, COUNT(*) FROM nodes WHERE subscription_id IS NOT NULL GROUP BY subscription_id")?;
+        let counts = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(counts.collect::<Result<_, _>>()?)
     }
 }

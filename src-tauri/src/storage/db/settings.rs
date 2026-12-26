@@ -226,7 +226,9 @@ impl Database {
 
     pub fn save_app_settings(&self, settings: &AppSettings) -> StorageResult<()> {
         let stored = encrypt_app_settings_for_storage(&self.secrets, settings)?;
-        self.save_json_setting(APP_SETTINGS_KEY, &stored)
+        self.save_json_setting(APP_SETTINGS_KEY, &stored)?;
+        self.settings_tx.send_replace(());
+        Ok(())
     }
 
     /// Atomically saves `AppSettings` (with secret fields encrypted at rest) and synchronizes
@@ -239,6 +241,7 @@ impl Database {
         sync_routing_mode_in_tx(&tx, settings.routing_mode)?;
         sync_dns_ipv6_in_tx(&tx, settings.ipv6)?;
         tx.commit()?;
+        self.settings_tx.send_replace(());
         Ok(())
     }
 
@@ -275,6 +278,9 @@ impl Database {
             }
         }
         tx.commit().map_err(|e| e.to_string())?;
+        if should_save {
+            self.settings_tx.send_replace(());
+        }
         Ok(result)
     }
 
@@ -322,6 +328,9 @@ impl Database {
             write_json_setting_tx(&tx, APP_SETTINGS_KEY, &stored)?;
         }
         tx.commit()?;
+        if before != app {
+            self.settings_tx.send_replace(());
+        }
         Ok(())
     }
 

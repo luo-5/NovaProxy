@@ -255,3 +255,16 @@ pub async fn handle_deep_link_url(
     let tickets = state.deep_link_tickets.clone();
     run_blocking(move || preview_deep_link_subscription(&db, &tickets, &uri)).await
 }
+
+#[tauri::command]
+pub async fn get_subscription_quota(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Option<serde_json::Value>, String> {
+    let db = state.db.clone();
+    run_blocking(move || {
+        db.subscription_quota(&id)
+            .map_err(|_| "Could not read quota".to_owned())
+    })
+    .await
+}

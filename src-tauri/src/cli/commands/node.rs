@@ -314,7 +314,11 @@ fn summary(i: usize, sub: &Subscription, count: usize) -> Value {
 
 async fn update(s: &AppState, id: &str) -> Result<Value> {
     let db = &s.db;
-    let before = db.list_nodes_by_subscription(id)?.len();
+    let before = db
+        .subscription_node_counts()?
+        .get(id)
+        .copied()
+        .unwrap_or_default();
     let report = subscription::refresh_subscription_by_id(db, &s.core_manager, id)
         .await
         .safe("刷新失败，请检查地址、证书及网络连接")?;
@@ -332,18 +336,11 @@ pub async fn subs(s: &AppState, cmd: Sub) -> Result<Value> {
     let subs = db.list_subscriptions()?;
     match cmd {
         Sub::Ls => {
-            let nodes = db.list_nodes()?;
+            let counts = db.subscription_node_counts()?;
             Ok(json!(subs
                 .iter()
                 .enumerate()
-                .map(|(i, sub)| summary(
-                    i,
-                    sub,
-                    nodes
-                        .iter()
-                        .filter(|n| n.subscription_id.as_ref() == Some(&sub.id))
-                        .count()
-                ))
+                .map(|(i, sub)| summary(i, sub, counts.get(&sub.id).copied().unwrap_or_default()))
                 .collect::<Vec<_>>()))
         }
         Sub::Edit {
@@ -399,7 +396,10 @@ pub async fn subs(s: &AppState, cmd: Sub) -> Result<Value> {
             Ok(summary(
                 subs.iter().position(|v| v.id == id).unwrap_or(0),
                 &edited,
-                db.list_nodes_by_subscription(&id)?.len(),
+                db.subscription_node_counts()?
+                    .get(&id)
+                    .copied()
+                    .unwrap_or_default(),
             ))
         }
         Sub::Add {

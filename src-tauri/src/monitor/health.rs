@@ -83,6 +83,8 @@ pub struct HealthMonitor {
     db: Database,
     core_manager: CoreManager,
     running: Arc<AtomicBool>,
+    wake: tokio::sync::watch::Sender<()>,
+    preferred_mihomo_tag: RwLock<Option<(String, String)>>,
     consecutive_failures: Arc<AtomicU32>,
     preferred_recovery_streak: Arc<AtomicU32>,
     failure_context: Arc<RwLock<(String, Option<i64>)>>,
@@ -145,6 +147,8 @@ impl HealthMonitor {
             db,
             core_manager,
             running: Arc::new(AtomicBool::new(false)),
+            wake: tokio::sync::watch::channel(()).0,
+            preferred_mihomo_tag: RwLock::new(None),
             consecutive_failures: Arc::new(AtomicU32::new(0)),
             preferred_recovery_streak: Arc::new(AtomicU32::new(0)),
             failure_context: Arc::new(RwLock::new((String::new(), None))),
@@ -185,6 +189,7 @@ impl HealthMonitor {
         self.suppress_failover_until_ms
             .store(until, Ordering::SeqCst);
         self.consecutive_failures.store(0, Ordering::SeqCst);
+        self.wake.send_replace(());
         tracing::info!(
             target: "monitor::health",
             "Health failover suppressed for {}s due to {}",
@@ -356,17 +361,9 @@ impl HealthMonitor {
             let resolved_ips = resolve_node_ips_for_probe(&node).await;
             let region = detect_node_region(&node.server, &resolved_ips);
             let (primary_url, secondary_url) = resolve_health_probe_urls(&node, &resolved_ips);
-            let mihomo_name = if core_status.active_core == Some(CoreType::Mihomo) {
-                let routing = self.db.get_routing_settings().unwrap_or_default();
-                self.db.list_nodes().ok().and_then(|all_nodes| {
-                    crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(
-                        &all_nodes, &routing,
-                    )
-                    .remove(&node.id)
-                })
-            } else {
-                None
-            };
+            // This tag belongs to the live configuration, including duplicate-name
+            // disambiguation. A subscription refresh may have changed DB ordering.
+            let mihomo_name = self.core_manager.active_mihomo_tag(&node.id);
 
             let first = self
                 .probe_single_url_for_node(
@@ -516,6 +513,13 @@ impl HealthMonitor {
             )
             .map_err(|e| HealthError::General(e.to_string()))?;
 
+        if is_failover && req.core_type == Some(CoreType::Mihomo) {
+            let tag = crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(
+                all_nodes, &routing,
+            )
+            .remove(preferred_id);
+            *self.preferred_mihomo_tag.write() = tag.map(|name| (preferred_id.to_owned(), name));
+        }
         req.preferred_node_id = Some(preferred_id.to_string());
         req.runtime_active_node_id = Some(target.id.clone());
         req.is_failover_active = is_failover;
@@ -625,18 +629,12 @@ impl HealthMonitor {
             .or_else(|| settings.active_node_id.clone())
             .unwrap_or_default();
 
-        let all_nodes = self.db.list_nodes()?;
-        let runtime_node = all_nodes.iter().find(|n| n.id == runtime_id);
-        let preferred_node = all_nodes.iter().find(|n| n.id == preferred_id);
-        let runtime_name = runtime_node
-            .map(|n| n.name.clone())
-            .unwrap_or_else(|| runtime_id.clone());
-        let preferred_name = preferred_node
-            .map(|n| n.name.clone())
-            .unwrap_or_else(|| preferred_id.clone());
-
         // Default-off auto-failover: emit an alert notification only, never silently switch nodes.
         if !settings.auto_failover_enabled {
+            let runtime_name = self
+                .db
+                .node_display_name(Some(&runtime_id))?
+                .unwrap_or_else(|| runtime_id.clone());
             let now_ts = Utc::now().timestamp_millis();
             let last_alert = self.last_alert_at.load(Ordering::SeqCst);
             let alert_cd_ms = self.alert_cooldown.as_millis() as i64;
@@ -668,6 +666,16 @@ impl HealthMonitor {
                 return Ok(None);
             }
         }
+
+        let all_nodes = self.db.list_nodes()?;
+        let runtime_node = all_nodes.iter().find(|n| n.id == runtime_id);
+        let preferred_node = all_nodes.iter().find(|n| n.id == preferred_id);
+        let runtime_name = runtime_node
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| runtime_id.clone());
+        let preferred_name = preferred_node
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| preferred_id.clone());
 
         if all_nodes.is_empty() {
             return Err(HealthError::NoHealthyNode);
@@ -851,7 +859,7 @@ impl HealthMonitor {
     }
 
     /// Periodically probes the user's original preferred node during temporary failover and
-    /// switches back automatically after 2 consecutive healthy checks.
+    /// switches back automatically after 3 consecutive healthy checks.
     pub async fn evaluate_failback(&self) -> Result<Option<FailoverEvent>, HealthError> {
         if self.is_suppressed() {
             return Ok(None);
@@ -874,10 +882,9 @@ impl HealthMonitor {
             return Ok(None);
         }
 
-        let all_nodes = self.db.list_nodes()?;
-        let Some(pref_node) = all_nodes.iter().find(|n| n.id == preferred_id).cloned() else {
+        let Some(pref_node) = self.db.get_node(&preferred_id)? else {
             self.preferred_recovery_streak.store(0, Ordering::SeqCst);
-            if !runtime_id.is_empty() && all_nodes.iter().any(|n| n.id == runtime_id) {
+            if !runtime_id.is_empty() && self.db.get_node(&runtime_id)?.is_some() {
                 tracing::info!(
                     target: "monitor::health",
                     "Preferred node '{}' no longer exists; promoting healthy runtime node '{}'",
@@ -889,26 +896,16 @@ impl HealthMonitor {
             }
             return Ok(None);
         };
-        let runtime_name = all_nodes
-            .iter()
-            .find(|n| n.id == runtime_id)
-            .map(|n| n.name.clone())
-            .unwrap_or_else(|| runtime_id.clone());
-
         let pref_ips = resolve_node_ips_for_probe(&pref_node).await;
         let probe_url = resolve_health_probe_url(&pref_node, &pref_ips);
         let runtime_secret = self.core_manager.active_clash_api_secret();
-        let routing_for_names = self.db.get_routing_settings().unwrap_or_default();
-        let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(
-            &all_nodes,
-            &routing_for_names,
-        );
-
         let recovered_now = if let Some(clash_port) = status.actual_clash_api_port {
             let mut cands_ref: Vec<&str> = Vec::with_capacity(3);
+            let preferred_tag = self.preferred_mihomo_tag.read().clone();
             if status.active_core == Some(CoreType::Mihomo) {
-                if let Some(mn) = mihomo_names.get(&pref_node.id) {
-                    cands_ref.push(mn.as_str());
+                if let Some((_, tag)) = preferred_tag.as_ref().filter(|(id, _)| id == &preferred_id)
+                {
+                    cands_ref.push(tag.as_str());
                 }
             }
             cands_ref.push(pref_node.id.as_str());
@@ -959,6 +956,13 @@ impl HealthMonitor {
             return Ok(None);
         }
 
+        // Only the actual switch needs a complete configuration snapshot.
+        let all_nodes = self.db.list_nodes()?;
+        let runtime_name = all_nodes
+            .iter()
+            .find(|n| n.id == runtime_id)
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| runtime_id.clone());
         let reason = format!(
             "Preferred node '{}' recovered ({} consecutive checks)",
             pref_node.name, streak
@@ -1005,17 +1009,44 @@ impl HealthMonitor {
     }
 
     /// Asynchronous background health monitor loop (safe to spawn via `tauri::async_runtime::spawn`)
-    pub async fn run_loop(self: Arc<Self>) {
+    pub fn run_loop(self: Arc<Self>) -> impl std::future::Future<Output = ()> {
+        // Arm synchronously so stop() before the first poll cannot be overwritten.
         self.running.store(true, Ordering::SeqCst);
+        self.monitor_until_stopped()
+    }
+
+    async fn monitor_until_stopped(self: Arc<Self>) {
+        let mut core_changed = self.core_manager.status_changes();
+        let mut settings_changed = self.db.settings_changes();
+        let mut wake = self.wake.subscribe();
         tracing::info!(
             "Health monitor loop started (interval: {:?})",
             self.check_interval
         );
 
-        while self.running.load(Ordering::SeqCst) {
+        while self.is_running() {
+            let active = self.core_manager.status().lifecycle == CoreLifecycleState::Running
+                && self.db.get_app_settings().is_ok_and(|s| {
+                    s.auto_failover_enabled
+                        && self
+                            .core_manager
+                            .active_routing_mode()
+                            .unwrap_or(s.routing_mode)
+                            != RoutingMode::Direct
+                });
+            if !active {
+                self.consecutive_failures.store(0, Ordering::SeqCst);
+                self.preferred_recovery_streak.store(0, Ordering::SeqCst);
+            }
             let before_sleep_ms = Utc::now().timestamp_millis();
-            tokio::time::sleep(self.check_interval).await;
-            if !self.running.load(Ordering::SeqCst) {
+            tokio::select! {
+                biased;
+                _ = wake.changed() => continue,
+                _ = core_changed.changed() => continue,
+                _ = settings_changed.changed() => continue,
+                _ = tokio::time::sleep(self.check_interval), if active => {}
+            }
+            if !self.is_running() {
                 break;
             }
             let elapsed_wall_ms = Utc::now()
@@ -1029,7 +1060,14 @@ impl HealthMonitor {
             // Only check when the core is actually running
             let status = self.core_manager.status();
             if matches!(status.lifecycle, CoreLifecycleState::Running) {
-                if let Err(err) = self.check_once().await {
+                let check = tokio::select! {
+                    biased;
+                    _ = wake.changed() => continue,
+                    _ = core_changed.changed() => continue,
+                    _ = settings_changed.changed() => continue,
+                    check = self.check_once() => check,
+                };
+                if let Err(err) = check {
                     tracing::warn!(target: "monitor::health", "Health check failed: {}", err);
                 }
                 match self.evaluate_failover().await {
@@ -1063,13 +1101,12 @@ impl HealthMonitor {
 
     /// Starts the background health monitor loop on an active Tokio runtime
     pub fn start(self: Arc<Self>) -> tokio::task::JoinHandle<()> {
-        self.running.store(true, Ordering::SeqCst);
-        let monitor = self.clone();
-        tokio::spawn(monitor.run_loop())
+        tokio::spawn(self.run_loop())
     }
 
     pub fn stop(&self) {
         self.running.store(false, Ordering::SeqCst);
+        self.wake.send_replace(());
     }
 }
 
@@ -1130,6 +1167,31 @@ mod tests {
             sort_order: 0,
             multiplex: None,
             ipv4_only_egress: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn stopped_health_monitor_exits_even_before_its_first_poll() {
+        let db = Database::open_in_memory().unwrap();
+        let work = crate::test_support::WorkDir::new();
+        let mgr = CoreManager::new(&work.0, &work.0);
+        let monitor = Arc::new(HealthMonitor::new(db.clone(), mgr));
+        for before_first_poll in [true, false] {
+            let task = monitor.clone().start();
+            if !before_first_poll {
+                tokio::task::yield_now().await;
+                let mut settings = db.get_app_settings().unwrap();
+                settings.auto_failover_enabled = true;
+                db.save_app_settings(&settings).unwrap();
+                tokio::task::yield_now().await;
+            }
+            monitor.stop();
+            tokio::time::timeout(Duration::from_secs(1), task)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(monitor.get_last_result().is_none());
+            assert!(!monitor.is_running());
         }
     }
 

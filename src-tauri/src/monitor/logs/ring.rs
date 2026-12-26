@@ -143,6 +143,7 @@ struct RingInner {
 #[derive(Clone)]
 pub struct LogRingBuffer {
     inner: Arc<RwLock<RingInner>>,
+    updates: tokio::sync::watch::Sender<()>,
 }
 
 impl Default for LogRingBuffer {
@@ -155,6 +156,7 @@ impl LogRingBuffer {
     pub fn new(capacity: usize) -> Self {
         let cap = capacity.max(16);
         Self {
+            updates: tokio::sync::watch::channel(()).0,
             inner: Arc::new(RwLock::new(RingInner {
                 capacity: cap,
                 next_seq: 1,
@@ -164,6 +166,10 @@ impl LogRingBuffer {
                 throttle: LogThrottleState::default(),
             })),
         }
+    }
+
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<()> {
+        self.updates.subscribe()
     }
 
     pub fn attach_file_writer(&self, writer: PersistentLogWriter) {
@@ -331,6 +337,9 @@ impl LogRingBuffer {
                             let w = guard.file_writer.clone();
                             let em = guard.live_emitter.clone();
                             drop(guard);
+                            if !emitted.is_empty() {
+                                self.updates.send_replace(());
+                            }
                             for e in &emitted {
                                 if let Some(ref writer) = w {
                                     writer.write_entry(e);
@@ -385,6 +394,9 @@ impl LogRingBuffer {
                     let w = guard.file_writer.clone();
                     let em = guard.live_emitter.clone();
                     drop(guard);
+                    if !emitted.is_empty() {
+                        self.updates.send_replace(());
+                    }
                     for e in &emitted {
                         if let Some(ref writer) = w {
                             writer.write_entry(e);
@@ -415,6 +427,7 @@ impl LogRingBuffer {
             )
         };
 
+        self.updates.send_replace(());
         for entry in &to_dispatch {
             if let Some(ref writer) = writer_opt {
                 writer.write_entry(entry);

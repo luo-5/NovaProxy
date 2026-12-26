@@ -25,7 +25,7 @@ import { formatConnectionChains } from "../lib/listHelpers";
 import { formatBytes } from "../lib/utils";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet } from "../components/MobileSheet";
-import { usePageVisibility } from "../hooks/usePageVisibility";
+import { usePageVisibility, visibleInterval } from "../hooks/usePageVisibility";
 import {
   SkinCornerOrnaments,
   SkinDivider,
@@ -70,6 +70,7 @@ export const Connections: React.FC = () => {
   const pollSeqRef = useRef<number>(0);
 
   useEffect(() => {
+    if (!isConnected || !isPageVisible || isStandaloneXray) return;
     let cancelled = false;
     listNodes()
       .then((nodes) => {
@@ -87,7 +88,7 @@ export const Connections: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isConnected, activeNode?.id]);
+  }, [isConnected, isPageVisible, isStandaloneXray, activeNode?.id]);
 
   const nodeNameById = useMemo(() => {
     const map = new Map<string, string>(nodeNameEntries);
@@ -129,10 +130,10 @@ export const Connections: React.FC = () => {
     };
 
     fetchConns();
-    const interval = setInterval(fetchConns, 2500);
+    const stop = visibleInterval(fetchConns, 2500);
     return () => {
       cancelled = true;
-      clearInterval(interval);
+      stop();
     };
   }, [isConnected, isPageVisible, isStandaloneXray, paused]);
 

@@ -11,7 +11,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(),
 }));
 
-import { getCoreConnections, patchAppSettings, sanitizeFrontendDiagnosticText } from "./ipc";
+import { getSubscriptionQuota, getCoreConnections, patchAppSettings, sanitizeFrontendDiagnosticText } from "./ipc";
 
 describe("ipc patchAppSettings serialization (F-02)", () => {
   it("serializes concurrent partial settings patches strictly in call order", async () => {
@@ -92,5 +92,15 @@ describe("getCoreConnections", () => {
   it("accepts a null connections list from an idle core", async () => {
     invokeMock.mockResolvedValueOnce({ connections: null });
     expect((await getCoreConnections()).connections).toEqual([]);
+  });
+});
+
+describe("getSubscriptionQuota", () => {
+  it("fetches just the selected quota and handles a deleted subscription", async () => {
+    const quota = { name: "home", upload: 20, download: 10, total: 106 };
+    invokeMock.mockResolvedValueOnce(quota).mockResolvedValueOnce(null);
+    expect(await getSubscriptionQuota("sub-2")).toEqual(quota);
+    expect(invokeMock).toHaveBeenLastCalledWith("get_subscription_quota", { id: "sub-2" });
+    expect(await getSubscriptionQuota("sub-3")).toBeNull();
   });
 });

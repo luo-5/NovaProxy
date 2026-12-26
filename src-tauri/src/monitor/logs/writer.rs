@@ -229,7 +229,12 @@ impl PersistentLogWriter {
         std::thread::Builder::new()
             .name("novaproxy-log-writer".to_string())
             .spawn(move || loop {
-                match rx.recv_timeout(LOG_FLUSH_INTERVAL) {
+                let next = if sink.dirty {
+                    rx.recv_timeout(LOG_FLUSH_INTERVAL.saturating_sub(sink.last_flush.elapsed()))
+                } else {
+                    rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                };
+                match next {
                     Ok(cmd) => {
                         let mut handle_cmd = |c: LogWriterCommand| match c {
                             LogWriterCommand::Entry(entry) => {

@@ -445,6 +445,7 @@ pub async fn handle(
     } = &cmd
     {
         let ring = rt.state.core_manager.logs_buffer();
+        let mut updates = ring.subscribe();
         let mut since = None;
         let mut limit = (*lines).min(2000);
         loop {
@@ -466,7 +467,7 @@ pub async fn handle(
             limit = 2000;
             let mut b = [0];
             tokio::select! {
-                _=tokio::time::sleep(Duration::from_millis(300))=>{},
+                _=updates.changed()=>{},
                 _=c.stream.read(&mut b)=>return Ok(())
             }
         }

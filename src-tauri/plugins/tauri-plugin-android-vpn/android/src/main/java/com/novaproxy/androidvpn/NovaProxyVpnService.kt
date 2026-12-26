@@ -86,11 +86,13 @@ class NovaProxyVpnService : VpnService() {
             if (key == lastNotifyKey) {
                 return
             }
-            lastNotifyKey = key
-            lastNotifyAtMs.set(now)
             try {
-                val nm = inst.getSystemService(NotificationManager::class.java)
-                nm?.notify(NOTIFICATION_ID, inst.buildForegroundNotification(title, text))
+                val nm = inst.getSystemService(NotificationManager::class.java) ?: return
+                val notification = inst.buildForegroundNotification(title, text)
+                if (inst !== activeInstance || inst.stopRequested || !isRunningFlag.get()) return
+                nm.notify(NOTIFICATION_ID, notification)
+                lastNotifyKey = key
+                lastNotifyAtMs.set(now)
             } catch (ex: Exception) {
                 Log.w(TAG, "Failed to update VPN notification: ${ex.message}")
             }
@@ -111,7 +113,7 @@ class NovaProxyVpnService : VpnService() {
             starts.stop("Tunnel startup cancelled")
             val inst = activeInstance ?: return true
             val stopId = inst.latestStartId
-            inst.stopRequested = true
+            inst.cancelWatchdog()
             isRunningFlag.set(false)
             val future = vpnExecutor.submit<Boolean> {
                 try {
@@ -176,7 +178,7 @@ class NovaProxyVpnService : VpnService() {
                         } catch (_: InterruptedException) {
                             return@Thread
                         }
-                        if (latestStartId == startId && starts.epoch == expectedEpoch && isRunningFlag.get()) {
+                        if (activeInstance === this && latestStartId == startId && starts.epoch == expectedEpoch && isRunningFlag.get()) {
                             starts.stop("Tunnel startup cancelled")
                             stopRequested = true
                             isRunningFlag.set(false)
@@ -662,13 +664,24 @@ class NovaProxyVpnService : VpnService() {
             isDaemon = true
         }
         synchronized(stateLock) {
+            if (stopRequested || activeSessionId != sessionId || activeInstance !== this) return
             watchdogThread?.interrupt()
             watchdogThread = thread
+            thread.start()
         }
-        thread.start()
+    }
+
+    // Wake the watchdog before queueing potentially slow native cleanup.
+    private fun cancelWatchdog() {
+        synchronized(stateLock) {
+            stopRequested = true
+            watchdogThread?.interrupt()
+            watchdogThread = null
+        }
     }
 
     private fun stopTunnelAsync(onComplete: (() -> Unit)?) {
+        cancelWatchdog()
         vpnExecutor.execute {
             stopTunnelInternal()
             onComplete?.invoke()

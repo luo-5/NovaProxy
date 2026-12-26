@@ -248,6 +248,7 @@ mod imp {
 
     async fn connect_pipe(pipe_name: &str, timeout: Duration) -> Result<NamedPipeClient, String> {
         let deadline = Instant::now() + timeout;
+        let mut delay = Duration::from_millis(25);
         loop {
             match ClientOptions::new().open(pipe_name) {
                 Ok(client) => return Ok(client),
@@ -255,7 +256,11 @@ mod imp {
                     if Instant::now() >= deadline {
                         return Err(format!("Named pipe '{pipe_name}' busy timeout"));
                     }
-                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    tokio::time::sleep(
+                        delay.min(deadline.saturating_duration_since(Instant::now())),
+                    )
+                    .await;
+                    delay = (delay * 2).min(Duration::from_millis(250));
                 }
                 Err(e) => {
                     return Err(format!(
@@ -508,6 +513,19 @@ mod imp {
             *self.exit_state.lock()
         }
 
+        /// Await the reader's exit event, including EOF without an exit code.
+        pub async fn wait(&self) -> Option<i32> {
+            // Register first so an exit between reading the state and awaiting is not lost.
+            let exit = self.exit_notify.notified();
+            tokio::pin!(exit);
+            exit.as_mut().enable();
+            if let Some(code) = self.try_wait() {
+                return code;
+            }
+            exit.await;
+            self.try_wait().flatten()
+        }
+
         pub async fn drain_logs_timeout(&self, timeout: Duration) {
             let notified = self.logs_done.notified();
             tokio::pin!(notified);
@@ -693,11 +711,13 @@ mod imp {
         }
 
         let deadline = Instant::now() + Duration::from_secs(5);
+        let mut delay = Duration::from_millis(150);
         while Instant::now() < deadline {
             if ping_helper_blocking(Duration::from_millis(300)).is_ok() {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now())));
+            delay = (delay * 2).min(Duration::from_millis(750));
         }
         Ok(inspect_helper_service(
             cores_dir,
@@ -1008,6 +1028,19 @@ mod imp_macos {
             *self.exit_state.lock()
         }
 
+        /// Await the reader's exit event, including EOF without an exit code.
+        pub async fn wait(&self) -> Option<i32> {
+            // Register first so an exit between reading the state and awaiting is not lost.
+            let exit = self.exit_notify.notified();
+            tokio::pin!(exit);
+            exit.as_mut().enable();
+            if let Some(code) = self.try_wait() {
+                return code;
+            }
+            exit.await;
+            self.try_wait().flatten()
+        }
+
         pub async fn drain_logs_timeout(&self, timeout: Duration) {
             let notified = self.logs_done.notified();
             tokio::pin!(notified);
@@ -1228,11 +1261,13 @@ mod imp_macos {
         }
         run_osascript_admin(&helper_exe, &args)?;
         let deadline = Instant::now() + Duration::from_secs(6);
+        let mut delay = Duration::from_millis(150);
         while Instant::now() < deadline {
             if ping_helper_blocking(Duration::from_millis(250)).is_ok() {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now())));
+            delay = (delay * 2).min(Duration::from_millis(750));
         }
         Ok(inspect_helper_service(
             cores_dir,
