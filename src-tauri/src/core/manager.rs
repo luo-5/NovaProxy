@@ -608,20 +608,20 @@ impl CoreManager {
                 .and_then(|r| r.tun_mode)
                 .unwrap_or(false)
         };
-        if tun_in_state {
-            return true;
-        }
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
-            let holder = self.child_holder.lock().await;
-            if holder
-                .as_ref()
-                .is_some_and(|rc| matches!(rc.child, PrimaryChild::Helper(_)))
-            {
+            if tun_in_state {
                 return true;
             }
+            let holder = self.child_holder.lock().await;
+            holder
+                .as_ref()
+                .is_some_and(|rc| matches!(rc.child, PrimaryChild::Helper(_)))
         }
-        false
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            tun_in_state
+        }
     }
 
     pub fn update_last_start_request_after_hot_switch(&self, req: CoreStartRequest) {
