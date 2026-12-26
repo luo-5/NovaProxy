@@ -1565,7 +1565,12 @@ mod tests {
         );
 
         handle.kill_and_wait(Duration::from_secs(3)).await;
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        let stop_deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < stop_deadline
+            && (pid_is_alive(pid1) || runtime.join("runtime_sing-box.json").exists())
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         assert!(!pid_is_alive(pid1), "sing-box must exit after Stop");
         assert!(
             !runtime.join("runtime_sing-box.json").exists(),
@@ -1589,7 +1594,9 @@ mod tests {
 
         drop(handle2);
         let reap_deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < reap_deadline && pid_is_alive(pid2) {
+        while Instant::now() < reap_deadline
+            && (pid_is_alive(pid2) || runtime.join("runtime_sing-box.json").exists())
+        {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(

@@ -16,12 +16,12 @@
   - **Linux（Ubuntu / Debian / Fedora / Rocky Linux）**：支持在「系统设置」一键通过 `pkexec setcap` 为内核及主程序授予 `CAP_NET_ADMIN`，授权后普通用户即可免密码启用 TUN。
   - **Android**：默认使用免 Root 的系统 `VpnService` + `hev-socks5-tunnel`（首次连接需授权系统 VPN 弹窗；应用清单显式声明 `android:allowBackup="false"` 禁止系统云备份/ADB 备份带出敏感数据）；若设备具备 Magisk / KernelSU / APatch Root 授权，可在「系统设置」中切换至 **Root 透明代理模式**。两种模式均支持**分应用代理**（全部应用 / 绕过所选 / 仅代理所选），支持在控制中心添加 **NovaProxy 下拉快捷磁贴**与在桌面添加 **2×1 / 3×1 桌面小组件**一键启停，且连接后前台常驻通知栏会实时显示当前节点、上下行速率与一键「断开」按钮（息屏自动省电降频，独立 Xray 主核仅显示状态）。
 
-### 1.3 安装方式（当前版本 `0.1.30`）
-- **Windows 标准安装包 (`NovaProxy_0.1.30_x64-setup.exe` / `arm64-setup.exe`)**：
+### 1.3 安装方式（当前版本 `0.1.31`）
+- **Windows 标准安装包 (`NovaProxy_0.1.31_x64-setup.exe` / `arm64-setup.exe`)**：
   - 双击安装包，跟随安装向导完成安装；
   - 自动创建桌面快捷方式与开始菜单项；
   - 默认注册 `novaproxy://` 协议关联（`clash://` 需在「系统设置」中按需手动开启接管）。
-- **Windows 免安装便携版 (`NovaProxy-0.1.30-windows-x64-portable.zip` / `arm64-portable.zip`)**：
+- **Windows 免安装便携版 (`NovaProxy-0.1.31-windows-x64-portable.zip` / `arm64-portable.zip`)**：
   - 解压至任意不含中文与特殊字符的文件夹；
   - 直接双击 `NovaProxy.exe` 即可运行，配置与数据库存放在仅当前用户可读写的本地数据目录中（Windows ACL / Unix `0700`+`0600` 保护）。
 - **Linux 多发行版安装包**：
@@ -29,7 +29,7 @@
   - **Fedora / RHEL 10+ / Rocky Linux 10+**：可直接 `sudo dnf install ./NovaProxy-*.rpm`；Rocky Linux 9 / RHEL 9 推荐使用自包含所有运行库的 `.AppImage` 或便携 `.tar.gz`。
 - **macOS & Android 版本**：
   - macOS 端提供 `.dmg` 与 `.app.tar.gz`（Apple Silicon `arm64` & Intel `x64`）；
-  - Android 端优先提供按 CPU 架构拆分并内置源码裁剪 `sing-box` 的精简安装包（`NovaProxy-0.1.30-android-arm64-v8a.apk` 主流真机首选 / `armeabi-v7a` / `x86_64`），并保留 `NovaProxy-0.1.30-android-universal.apk` 通用包（应用内更新自动匹配本机架构）。
+  - Android 端优先提供按 CPU 架构拆分并内置源码裁剪 `sing-box` 的精简安装包（`NovaProxy-0.1.31-android-arm64-v8a.apk` 主流真机首选 / `armeabi-v7a` / `x86_64`），并保留 `NovaProxy-0.1.31-android-universal.apk` 通用包（应用内更新自动匹配本机架构）。
 
 ### 1.4 卸载说明
 - 卸载前请先正常退出 NovaProxy，客户端退出时会自动停止内核、清理临时运行时配置文件，并将系统代理还原至启动前基线。

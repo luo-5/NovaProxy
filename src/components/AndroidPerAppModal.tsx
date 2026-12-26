@@ -188,7 +188,7 @@ export const AndroidPerAppModal: React.FC<AndroidPerAppModalProps> = ({
       {mode !== "all" && (
         <>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative flex-1 min-w-[180px]">
+            <div className="relative flex-1 min-w-[150px]">
               <Search
                 className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none"
                 aria-hidden="true"
@@ -201,7 +201,7 @@ export const AndroidPerAppModal: React.FC<AndroidPerAppModalProps> = ({
                 className="sketch-input w-full pl-8 pr-3 py-1.5 text-xs"
               />
             </div>
-            <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground select-none cursor-pointer">
+            <label className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 text-[11px] text-muted-foreground select-none cursor-pointer">
               <input
                 type="checkbox"
                 checked={showSystem}

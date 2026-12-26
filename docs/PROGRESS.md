@@ -328,13 +328,18 @@
 - 仪表盘启停状态防闪现（`src/lib/listHelpers.ts`、`src/pages/Dashboard.tsx`）：将单一 `busy` 布尔值升级为显式操作意图 `pendingOp`（`starting` / `stopping` / `updating`）并结合内核真实生命周期解析展示态，根治启动尾声短暂闪现「正在停止内核…」与停止尾声闪现启动中的问题。
 - 遥测慢启动建议平台化（`src-tauri/src/monitor/telemetry.rs`）：新增 `slow_startup_suggestion(os)`，仅在 Windows 提示 Windows Defender 排除目录，Linux/macOS/Android 展示对应规则集缓存、存储 I/O 或后台省电策略建议。
 
-### 阶段 P36：Windows 独立 TUN 权限服务与 Android 分应用代理 / 下拉快捷磁贴 - 【代码已完成，待发布与真机验证】
+### 阶段 P36：Windows 独立 TUN 权限服务与 Android 分应用代理 / 下拉快捷磁贴（随 `v0.1.31` 发布）- 【已完成】
 - **Windows `NovaProxyHelper` 独立提权服务**：新增 `novaproxy-helper.exe`（安装于仅 `SYSTEM` + 管理员可写的 `%ProgramData%\NovaProxy\helper\`）、核级 DACL 加固的本地命名管道 `\\.\pipe\novaproxy-helper-v1`、流式日志与断连 EOF 自动回收 `JobObject`，主程序全程保持普通用户权限免 UAC 切换 TUN 且不阻塞覆盖升级；设置页与提权弹窗支持一键安装/同步/卸载并保留管理员重启回退。
 - **Android 分应用代理（Per-App Proxy）**：新增 `AndroidProxyAppMode`（`all` / `bypass` / `only`）及包名规范化与自排除，同时生效于免 Root `VpnService` 与 Root 透明代理 `iptables/ip6tables` UID 规则；新增 `AndroidPerAppModal`（搜索、系统应用过滤、已选置顶与白名单空选提醒）。
 - **Android 系统下拉快捷磁贴（Quick Settings Tile）**：新增 `NovaProxyTileService` 与矢量图标 `ic_qs_novaproxy`，支持副标题显示当前节点、后台存活静默启停、Android 14+ `PendingIntent` 安全唤起及 3.5s 断开兜底回收。
 
-### 阶段 P37：四批新功能扩展（桌面小组件与实时网速通知 / 流量统计与 macOS Helper / 场景分流 / 出口体检与规则模拟器）- 【代码已完成，待发布与 CI/真机验证】
+### 阶段 P37：四批新功能扩展（桌面小组件与实时网速通知 / 流量统计与 macOS Helper / 场景分流 / 出口体检与规则模拟器，随 `v0.1.31` 发布）- 【已完成】
 - **阶段 1（`3702214`）Android 桌面小组件 & 前台通知栏实时网速**：新增 `NovaProxyWidgetProvider`（non-exported `NovaProxyWidgetActionReceiver` 防伪造广播、2×1/3×1 浅深色自适应背景），改造 `NovaProxyVpnService` / `NovaProxyRootService` / `NovaProxyTileService` 支持单色 `ic_qs_novaproxy` 小图标、`setOnlyAlertOnce(true)`、实时 `↑/↓` 速率、独立 Xray 优雅降级、一键「断开」Action（3.5s 守护兜底）与息屏省电降频；新增插件命令 `update_traffic_notification` 并重生成 permissions/schemas。
 - **阶段 2（`ab9943a`）每日 / 每月流量统计面板 & macOS LaunchDaemon TUN Helper & 跨版本自更新单测**：新增迁移 `003_traffic_stats.sql`、`storage/db/traffic.rs`、`monitor/traffic_stats.rs`（内存聚合 + 30s 及停核/退出前批量刷盘 + 重启防负值/防翻倍）与 `TrafficStatsCard.tsx`（7/30 天 SVG 堆叠柱状图、订阅配额对照、清空确认）；补齐 macOS `com.novaproxy.helper` LaunchDaemon（Unix Domain Socket + peer UID 校验、`libc::signal` 优雅停服、`osascript` 安全转义安装/卸载、CI/Release 编译与条件签名）；补充跨平台资产匹配、非 semver 拒绝与 Minisign Fail-Closed 边界单测并更新 `RELEASE_CHECKLIST.md`。
 - **阶段 3（`5f98835`）按场景分流独立策略组（默认关闭）**：`RoutingSettings` 新增 `scene_routing_enabled`（默认 `false`）与 `scene_groups`（预设 AI/流媒体/常规代理 + 自定义场景），关闭态零改动；开启态支持 `sing-box`（Block 场景直接输出 `action: reject`，零 `type: block` outbound）、`mihomo`（`type: select` 代理组）与 `Xray`（静态解析目标）；支持 Clash API 单场景热切（`switch_scene_group_target`）；新增 `SceneRoutingPanel.tsx` 并扩展 `AddRuleModal.tsx`。
 - **阶段 4（`52b8329`）节点一键「真实出口体检」 & 分流规则模拟器（均默认关闭）**：`AppSettings` 新增 `exit_check_enabled` 与 `rule_simulator_enabled`（均默认 `false`，切换不标脏核心配置）；新增 `monitor/exit_check.rs`（可取消、复用当前运行代理或临时核、并行 HTTPS 探测出口 IP/ASN 与 5 大 AI/流媒体服务 + 可选 3 MiB 下载吞吐，不落盘出口 IP）与懒加载 `NodeExitCheckModal.tsx`；新增纯本地零网络 `generator/rule_simulator.rs`（复用 `cn_ip` 与 `regex`，诚实输出 GeoSite/GeoIP caveats）与 `RuleSimulatorPanel.tsx`。
+
+### 阶段 P38：全栈深度捉虫、提权与防泄漏加固及三台 Android 真机验收（随 `v0.1.31` 发布）- 【已完成】
+- **提权 Helper 安全加固与生命周期防卡死**：收紧 `validate_helper_config`（拦截 `sing-box` `log.output` / `cache_file.path` / `external_ui` 与 `mihomo` `external-ui` / 绝对路径 provider 及符号链接/硬链接穿越）；修复 macOS Unix Socket 绑定权限窗口、hardlink/TOCTOU 与 `kill_process_group(0)` 隐患；修复取消安全 IPC 与 Helper 托管子核异常退出同步。
+- **Android 防 DNS/IPv6 泄漏与 Root 透明代理实机修复**：VpnService 切至虚拟 TUN DNS（`172.19.0.2` / `fdfe:dcba:9876::2`）并在 Android 端阻断对其 TCP/853 DoT 探测，彻底拦截 Android 9+ 机会性 Private DNS 旁路与 Android 7–11 IPv6 泄漏；Root 透明代理 TUN 桥切至 `stack: "system"` + `default_mark: 0x2025` + `ip rule 5009`（修复裁剪版 `libsingbox.so` 无 `gVisor` 启动崩溃），补齐 `netd`/`AID_DNS`（UID `0`/`1051`）端口 53/853 拦截并全 Root 模式自动关闭运行时 Fake-IP 防止 `netd` 缓存污染；修复桌面小组件 Android 10–15 后台唤起（BAL）与后台通知栏停止状态同步。
+- **核心路由、并发状态机与前端打磨**：修复节点真实出口体检在 `Direct`/`Rule` 下复用主核串链路问题；修复 Mihomo 场景 `Direct`/`Block` 初始态无法热切与规则模拟器 `ipv4_only`/排序口径偏差；修复删除订阅数据库锁死、流量统计跨午夜与清空并发竞态；修复 `TrafficStatsCard` / `NodeExitCheckModal` / `SceneRoutingPanel` / `RuleSimulatorPanel` 异步竞态、缺失文案、裸 HSL 回退与窄屏 `AndroidPerAppModal` 排版；经 Redmi 12C（Android 16 Magisk）、Redmi K50（Android 14 非 Root）与 Samsung S10+（Android 14 KernelSU Next）三台真机完整实测。
