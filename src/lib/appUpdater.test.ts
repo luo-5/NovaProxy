@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import {
+  createDashboardUpdateCheck,
   INITIAL_APP_UPDATE_UI_STATE,
   deriveVerboseDiagnosticsUiSummary,
   formatBytesMB,
@@ -247,5 +248,36 @@ describe("appStore verbose_diagnostics & appUpdate integration", () => {
     expect(saved.auto_failover_enabled).toBe(true);
     expect(saved.failover_failure_threshold).toBe(6);
     expect(saved.ipv6).toBe(false);
+  });
+});
+
+describe("automatic dashboard checks", () => {
+  const result = { has_update: true, can_auto_install: true };
+  it("shares the pending result with a new mount and does not suppress a missing result", async () => {
+    let now = 10;
+    const load = vi.fn(async () => result);
+    const request = createDashboardUpdateCheck(load, () => now);
+    const initial = request(false, false);
+    const remount = request(false, false);
+    expect(remount).toBe(initial);
+    expect(await remount).toEqual(result);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(request(false, true)).toBeUndefined();
+    await request(false, false);
+    now += 1_800_001;
+    await request(false, true);
+    await request(true, true);
+    expect(load).toHaveBeenCalledTimes(4);
+  });
+
+  it("does not cache errors or incomplete update checks", async () => {
+    const load = vi.fn(async () => result)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ has_update: true, can_auto_install: false });
+    const request = createDashboardUpdateCheck(load);
+    await expect(request(false, false)).rejects.toThrow("offline");
+    await request(false, true);
+    expect(await request(false, true)).toEqual(result);
+    expect(load).toHaveBeenCalledTimes(3);
   });
 });

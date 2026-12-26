@@ -78,13 +78,12 @@ import {
   } from "../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
 import {
-  shouldCacheAppUpdateCheck,
+  createDashboardUpdateCheck,
   shouldRetryAppUpdateOnConnect,
 } from "../lib/appUpdater";
 import { usePageVisibility } from "../hooks/usePageVisibility";
 
-let appUpdateCheckInFlight = false;
-const APP_UPDATE_LAST_CHECK_KEY = "novaproxy_last_app_update_check_ms";
+const requestUpdate = createDashboardUpdateCheck(() => checkAppUpdate());
 
 export const Dashboard: React.FC = () => {
   const { t } = useTranslation();
@@ -270,35 +269,15 @@ export const Dashboard: React.FC = () => {
       .catch(() => {});
 
     const triggerAppUpdateCheck = (force: boolean) => {
-      if (appUpdateCheckInFlight) return;
-      const lastCheckMs = Number(
-        sessionStorage.getItem(APP_UPDATE_LAST_CHECK_KEY) || "0"
-      );
-      if (
-        !force &&
-        Number.isFinite(lastCheckMs) &&
-        lastCheckMs > 0 &&
-        Date.now() - lastCheckMs <= 30 * 60 * 1000
-      ) {
-        return;
-      }
-      appUpdateCheckInFlight = true;
-      checkAppUpdate()
-        .then((res) => {
-          if (shouldCacheAppUpdateCheck(res)) {
-            sessionStorage.setItem(
-              APP_UPDATE_LAST_CHECK_KEY,
-              String(Date.now())
-            );
-          } else {
-            sessionStorage.removeItem(APP_UPDATE_LAST_CHECK_KEY);
+      const previous = useAppStore.getState().appUpdateInfo;
+      requestUpdate(force, previous !== null)
+        ?.then((result) => {
+          // A manual Settings check may already have supplied a newer release.
+          if (active && useAppStore.getState().appUpdateInfo === previous) {
+            setAppUpdateInfo(result);
           }
-          if (active) setAppUpdateInfo(res);
         })
-        .catch(() => {})
-        .finally(() => {
-          appUpdateCheckInFlight = false;
-        });
+        .catch(() => {});
     };
 
     // NP-P2-02: Cache complete app update checks for 30 minutes per session so tab switches

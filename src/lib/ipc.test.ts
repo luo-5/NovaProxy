@@ -11,7 +11,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(),
 }));
 
-import { patchAppSettings, sanitizeFrontendDiagnosticText } from "./ipc";
+import { getCoreConnections, patchAppSettings, sanitizeFrontendDiagnosticText } from "./ipc";
 
 describe("ipc patchAppSettings serialization (F-02)", () => {
   it("serializes concurrent partial settings patches strictly in call order", async () => {
@@ -67,5 +67,30 @@ describe("sanitizeFrontendDiagnosticText", () => {
     expect(clean).not.toContain("MHcCAQEEISECRET");
     expect(clean).toContain("masque://***REDACTED***");
     expect(clean).toContain("Bearer ***REDACTED***");
+  });
+});
+
+describe("getCoreConnections", () => {
+  it("keeps usable rows when the core sends partial metadata or null chains", async () => {
+    invokeMock.mockResolvedValueOnce({
+      uploadTotal: 12,
+      connections: [
+        null, {}, { id: "" },
+        { id: "one", chains: null, metadata: null, upload: -1 },
+        { id: "two", chains: ["Proxy", null], metadata: { host: [], destinationPort: 443 } },
+      ],
+    });
+    const report = await getCoreConnections();
+    expect(report.uploadTotal).toBe(12);
+    expect(report.downloadTotal).toBe(0);
+    expect(report.connections).toHaveLength(2);
+    expect(report.connections[0]).toMatchObject({ id: "one", metadata: {}, chains: [], upload: 0 });
+    expect(report.connections[1].metadata).toEqual({ destinationPort: "443" });
+    expect(report.connections[1].chains).toEqual(["Proxy"]);
+  });
+
+  it("accepts a null connections list from an idle core", async () => {
+    invokeMock.mockResolvedValueOnce({ connections: null });
+    expect((await getCoreConnections()).connections).toEqual([]);
   });
 });
