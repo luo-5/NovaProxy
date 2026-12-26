@@ -10,7 +10,9 @@ pub mod telemetry;
 pub mod traffic;
 pub mod traffic_stats;
 
-pub use connections::{close_clash_connection, fetch_clash_connections};
+pub use connections::{
+    close_clash_connection, fetch_clash_connections, try_fetch_clash_connections,
+};
 pub use exit_check::{
     check_node_exit_health_impl, ExitCheckCancelStore, ExitCheckCancelToken, NodeExitCheckReport,
     ServiceCheckStatus, ServiceReachabilityItem, ThroughputCheckResult,

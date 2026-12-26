@@ -806,6 +806,12 @@
     "checkBtn": "模拟匹配",
     "invalidPort": "端口必须是 1 到 65535 之间的整数",
     "showTrace": "查看逐步匹配轨迹",
-    "hideTrace": "收起匹配轨迹"
+    "hideTrace": "收起匹配轨迹",
+    "traceHit": "命中",
+    "traceInfo": "信息",
+    "unknownAction": "规则集待定",
+    "caveatRuleset": "{{rule}} 依赖内核编译规则集，模拟器无法判定是否命中",
+    "caveatAds": "广告拦截依赖运行时 geosite-ads 规则集，模拟结果仅供参考",
+    "caveatCn": "大陆域名分流依赖运行时 geosite-cn 规则集，模拟结果仅供参考"
   }
 }

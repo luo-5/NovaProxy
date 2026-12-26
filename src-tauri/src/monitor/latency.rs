@@ -439,6 +439,16 @@ async fn is_loopback_tcp_listening(port: u16) -> bool {
     .unwrap_or(false)
 }
 
+fn abort_ephemeral_if_cancelled(
+    cancel: Option<&crate::monitor::ExitCheckCancelToken>,
+) -> Result<(), String> {
+    if cancel.is_some_and(|token| token.is_cancelled()) {
+        Err("Cancelled".to_string())
+    } else {
+        Ok(())
+    }
+}
+
 async fn spawn_ephemeral_probe_core(
     core_manager: &CoreManager,
     core: CoreType,
@@ -446,7 +456,9 @@ async fn spawn_ephemeral_probe_core(
     mixed_port: u16,
     clash_api_port: u16,
     port_lease: ProbePortLease,
+    cancel: Option<&crate::monitor::ExitCheckCancelToken>,
 ) -> Result<EphemeralCoreProcess, String> {
+    abort_ephemeral_if_cancelled(cancel)?;
     let tag = uuid::Uuid::new_v4().to_string();
     let temp_dir = core_manager.work_dir().join(format!("probe-{tag}"));
     std::fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
@@ -524,7 +536,21 @@ async fn spawn_ephemeral_probe_core(
                 }
             }
         }
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        if let Some(token) = cancel {
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => {
+                    let _ = child.kill().await;
+                    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                    job.terminate();
+                    remove_dir_with_retry(&temp_dir);
+                    return Err("Cancelled".to_string());
+                }
+                _ = tokio::time::sleep(Duration::from_millis(60)) => {}
+            }
+        } else {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
     }
 
     if !ready {
@@ -884,6 +910,7 @@ pub async fn test_single_node_latency_with_context(
         mixed_port,
         api_port,
         port_lease,
+        None,
     )
     .await?;
 
@@ -955,7 +982,9 @@ pub(crate) async fn spawn_single_node_ephemeral_socks(
     all_nodes: &[ProxyNode],
     settings: &AppSettings,
     base_dns: Option<&DnsSettings>,
+    cancel: Option<&crate::monitor::ExitCheckCancelToken>,
 ) -> Result<EphemeralSocksProxy, String> {
+    abort_ephemeral_if_cancelled(cancel)?;
     let resolved_ips = resolve_node_ips_for_probe(node).await;
     let fallback_dns = DnsSettings::default();
     let dns_ref = base_dns.unwrap_or(&fallback_dns);
@@ -1005,6 +1034,7 @@ pub(crate) async fn spawn_single_node_ephemeral_socks(
         mixed_port,
         api_port,
         port_lease,
+        cancel,
     )
     .await?;
 
@@ -1355,6 +1385,7 @@ pub async fn test_nodes_batch_with_dns(
                                     mixed_port,
                                     api_port,
                                     port_lease,
+                                    None,
                                 )
                                 .await
                                 {

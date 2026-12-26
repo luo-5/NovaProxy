@@ -795,6 +795,62 @@ impl CoreManager {
             .collect()
     }
 
+    fn build_scene_reconcile_targets(
+        core: CoreType,
+        routing: &RoutingSettings,
+        nodes: &[ProxyNode],
+    ) -> Vec<SceneReconcileTarget> {
+        if core == CoreType::Xray || !routing.scene_routing_enabled {
+            return Vec::new();
+        }
+        let mihomo_names = if core == CoreType::Mihomo {
+            Some(crate::generator::mihomo::resolve_mihomo_proxy_names(nodes))
+        } else {
+            None
+        };
+        routing
+            .scene_groups
+            .iter()
+            .filter(|g| g.enabled && g.target_mode != crate::model::routing::SceneTargetMode::Block)
+            .map(|g| {
+                let expected_candidates = match g.target_mode {
+                    crate::model::routing::SceneTargetMode::Direct => {
+                        vec!["direct".to_string(), "DIRECT".to_string()]
+                    }
+                    crate::model::routing::SceneTargetMode::Auto => {
+                        vec!["auto".to_string(), "AUTO".to_string()]
+                    }
+                    crate::model::routing::SceneTargetMode::Node => {
+                        let mut cands = Vec::new();
+                        if let Some(ref tid) = g.target_node_id {
+                            if let Some(ref names) = mihomo_names {
+                                if let Some(mn) = names.get(tid) {
+                                    cands.push(mn.clone());
+                                }
+                            }
+                            cands.push(tid.clone());
+                            if let Some(n) = nodes.iter().find(|n| &n.id == tid) {
+                                if !n.name.trim().is_empty() && !cands.contains(&n.name) {
+                                    cands.push(n.name.clone());
+                                }
+                            }
+                        }
+                        if cands.is_empty() {
+                            cands.push("auto".to_string());
+                            cands.push("AUTO".to_string());
+                        }
+                        cands
+                    }
+                    crate::model::routing::SceneTargetMode::Block => Vec::new(),
+                };
+                SceneReconcileTarget {
+                    group_tag: g.id.clone(),
+                    expected_candidates,
+                }
+            })
+            .collect()
+    }
+
     /// Plans an optimal single-core or two-tier cooperative relay `CoreStartRequest`
     /// for the target node, TUN setting, and installed core binaries.
     #[allow(clippy::too_many_arguments)]
@@ -995,6 +1051,9 @@ impl CoreManager {
                 runtime_active_node_id: None,
                 is_failover_active: false,
                 failover_reason: None,
+                scene_reconcile_targets: Self::build_scene_reconcile_targets(
+                    chosen, routing, nodes,
+                ),
                 ..Default::default()
             });
         };
@@ -1074,7 +1133,11 @@ impl CoreManager {
                 runtime_active_node_id: Some(node.id.clone()),
                 is_failover_active: false,
                 failover_reason: None,
-                ..Default::default()
+                scene_reconcile_targets: Self::build_scene_reconcile_targets(
+                    relay.primary_core,
+                    routing,
+                    nodes,
+                ),
             });
         }
 
@@ -1107,58 +1170,7 @@ impl CoreManager {
             CoreType::Xray => Vec::new(),
         };
         let scene_reconcile_targets =
-            if selection.core != CoreType::Xray && routing.scene_routing_enabled {
-                let mihomo_names = if selection.core == CoreType::Mihomo {
-                    Some(crate::generator::mihomo::resolve_mihomo_proxy_names(nodes))
-                } else {
-                    None
-                };
-                routing
-                    .scene_groups
-                    .iter()
-                    .filter(|g| {
-                        g.enabled && g.target_mode != crate::model::routing::SceneTargetMode::Block
-                    })
-                    .map(|g| {
-                        let expected_candidates = match g.target_mode {
-                            crate::model::routing::SceneTargetMode::Direct => {
-                                vec!["direct".to_string(), "DIRECT".to_string()]
-                            }
-                            crate::model::routing::SceneTargetMode::Auto => {
-                                vec!["auto".to_string(), "AUTO".to_string()]
-                            }
-                            crate::model::routing::SceneTargetMode::Node => {
-                                let mut cands = Vec::new();
-                                if let Some(ref tid) = g.target_node_id {
-                                    if let Some(ref names) = mihomo_names {
-                                        if let Some(mn) = names.get(tid) {
-                                            cands.push(mn.clone());
-                                        }
-                                    }
-                                    cands.push(tid.clone());
-                                    if let Some(n) = nodes.iter().find(|n| &n.id == tid) {
-                                        if !n.name.trim().is_empty() && !cands.contains(&n.name) {
-                                            cands.push(n.name.clone());
-                                        }
-                                    }
-                                }
-                                if cands.is_empty() {
-                                    cands.push("auto".to_string());
-                                    cands.push("AUTO".to_string());
-                                }
-                                cands
-                            }
-                            crate::model::routing::SceneTargetMode::Block => Vec::new(),
-                        };
-                        SceneReconcileTarget {
-                            group_tag: g.id.clone(),
-                            expected_candidates,
-                        }
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            Self::build_scene_reconcile_targets(selection.core, routing, nodes);
         Ok(CoreStartRequest {
             core_type: Some(selection.core),
             config_json: Some(config_json),
@@ -2929,6 +2941,31 @@ mod tests {
         assert_eq!(req_xhttp.upstream_core_type, Some(CoreType::Xray));
         assert!(req_xhttp.upstream_config_json.is_some());
         assert!(req_xhttp.relay_port.is_some());
+        assert!(req_xhttp.scene_reconcile_targets.is_empty());
+
+        let mut routing_scenes = routing.clone();
+        routing_scenes.scene_routing_enabled = true;
+        routing_scenes.scene_groups = crate::model::routing::default_scene_groups();
+        let req_xhttp_scenes = mgr
+            .plan_start_request(
+                None,
+                None,
+                None,
+                None,
+                &[xhttp_node.clone(), ssr_node.clone()],
+                &[],
+                &settings,
+                &dns,
+                &routing_scenes,
+                Some("node-xhttp"),
+            )
+            .expect("plan xhttp relay with scene routing");
+        assert_eq!(req_xhttp_scenes.core_type, Some(CoreType::SingBox));
+        assert_eq!(req_xhttp_scenes.upstream_core_type, Some(CoreType::Xray));
+        assert!(
+            !req_xhttp_scenes.scene_reconcile_targets.is_empty(),
+            "relay starts must still reconcile enabled scene selectors"
+        );
 
         // 2. XHTTP with explicit Xray and TUN=false runs solo Xray
         let req_xray_solo = mgr

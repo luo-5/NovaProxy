@@ -806,6 +806,12 @@
     "checkBtn": "Simulate",
     "invalidPort": "Port must be an integer between 1 and 65535",
     "showTrace": "Show evaluation trace",
-    "hideTrace": "Hide trace"
+    "hideTrace": "Hide trace",
+    "traceHit": "HIT",
+    "traceInfo": "INFO",
+    "unknownAction": "Ruleset pending",
+    "caveatRuleset": "{{rule}} depends on a compiled core ruleset; the simulator cannot confirm a match",
+    "caveatAds": "Ad blocking uses the runtime geosite-ads ruleset; treat this result as advisory",
+    "caveatCn": "China-direct domain routing uses the runtime geosite-cn ruleset; treat this result as advisory"
   }
 }

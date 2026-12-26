@@ -46,6 +46,20 @@ export const RuleSimulatorPanel: React.FC = () => {
     return "sketch-badge-amber";
   };
 
+  const localizeCaveat = (caveat: string) => {
+    if (caveat.includes("geosite-ads")) return t("ruleSimulator.caveatAds");
+    if (caveat.includes("geosite-cn")) return t("ruleSimulator.caveatCn");
+    const rulesetMatch = caveat.match(
+      /^Rule ([^:]+):(.+) requires compiled binary ruleset evaluation in core$/
+    );
+    if (rulesetMatch) {
+      return t("ruleSimulator.caveatRuleset", {
+        rule: `${rulesetMatch[1]}:${rulesetMatch[2]}`,
+      });
+    }
+    return caveat;
+  };
+
   return (
     <div className="sketch-card p-4 md:p-5 space-y-3">
       <div className="space-y-0.5">
@@ -134,7 +148,9 @@ export const RuleSimulatorPanel: React.FC = () => {
               </div>
             </div>
             <span className={`sketch-badge text-[11px] font-mono ${actionBadgeClass(result.final_action)}`}>
-              {result.resolved_target_label}
+              {result.final_action === "unknown"
+                ? t("ruleSimulator.unknownAction")
+                : result.resolved_target_label}
             </span>
           </div>
 
@@ -143,7 +159,7 @@ export const RuleSimulatorPanel: React.FC = () => {
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <div className="space-y-0.5">
                 {result.ruleset_caveats.map((c, idx) => (
-                  <div key={idx}>{c}</div>
+                  <div key={idx}>{localizeCaveat(c)}</div>
                 ))}
               </div>
             </div>
@@ -161,7 +177,7 @@ export const RuleSimulatorPanel: React.FC = () => {
               <ul className="mt-1.5 space-y-1 text-[11px] font-mono text-muted-foreground">
                 {result.trace.map((step, idx) => (
                   <li key={idx}>
-                    [{step.matched ? "HIT" : "INFO"}] {step.stage}: {step.detail}
+                    [{step.matched ? t("ruleSimulator.traceHit") : t("ruleSimulator.traceInfo")}] {step.stage}: {step.detail}
                   </li>
                 ))}
               </ul>

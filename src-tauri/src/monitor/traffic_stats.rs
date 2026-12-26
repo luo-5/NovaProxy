@@ -4,7 +4,7 @@
 
 use crate::core::{CoreLifecycleState, CoreManager};
 use crate::model::RoutingMode;
-use crate::monitor::fetch_clash_connections;
+use crate::monitor::try_fetch_clash_connections;
 use crate::storage::{Database, TrafficDelta, TrafficStatsSummary};
 use chrono::Local;
 use parking_lot::Mutex;
@@ -218,8 +218,11 @@ impl TrafficStatsRecorder {
                         let mode = core_manager
                             .active_routing_mode()
                             .unwrap_or(RoutingMode::Rule);
-                        let snap = fetch_clash_connections(port, secret.as_deref()).await;
-                        recorder.record_sample((status.pid, port), mode, &snap);
+                        if let Some(snap) =
+                            try_fetch_clash_connections(port, secret.as_deref()).await
+                        {
+                            recorder.record_sample((status.pid, port), mode, &snap);
+                        }
                         let should_flush = {
                             let guard = recorder.inner.lock();
                             !guard.pending.is_empty()

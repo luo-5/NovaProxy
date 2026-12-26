@@ -74,6 +74,7 @@ class UpdateTrafficNotificationArgs {
     var upBps: Long = 0L
     var downBps: Long = 0L
     var supportsSpeed: Boolean = true
+    var preserveRates: Boolean = false
 }
 
 @InvokeArg
@@ -965,21 +966,27 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             if (args.activeNodeName != null) {
                 NovaProxyTileService.saveTileMeta(activity, args.activeNodeName, null)
             }
-            NovaProxyTileService.saveTrafficMeta(args.upBps, args.downBps, args.supportsSpeed)
+            val (upBps, downBps, supportsSpeed) = if (args.preserveRates) {
+                val cached = NovaProxyTileService.getCachedTraffic()
+                Triple(cached.first, cached.second, args.supportsSpeed)
+            } else {
+                NovaProxyTileService.saveTrafficMeta(args.upBps, args.downBps, args.supportsSpeed)
+                Triple(args.upBps, args.downBps, args.supportsSpeed)
+            }
             if (NovaProxyVpnService.isRunningFlag.get()) {
                 NovaProxyVpnService.updateTrafficNotification(
                     args.activeNodeName,
-                    args.upBps,
-                    args.downBps,
-                    args.supportsSpeed
+                    upBps,
+                    downBps,
+                    supportsSpeed
                 )
             }
             if (NovaProxyRootService.isRunningFlag.get()) {
                 NovaProxyRootService.updateTrafficNotification(
                     args.activeNodeName,
-                    args.upBps,
-                    args.downBps,
-                    args.supportsSpeed
+                    upBps,
+                    downBps,
+                    supportsSpeed
                 )
             }
             NovaProxyWidgetProvider.requestUpdate(activity, force = false)

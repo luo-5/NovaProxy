@@ -86,7 +86,7 @@
   --sketch-red-ink: #9A2C26;
   --sketch-grid: #6D5A43;
   --sketch-charcoal: #2F2418;
-  --sketch-backdrop: rgba(36, 25, 16, 0.48);
+  --sketch-backdrop: rgba(36, 25, 16, 0.64);
   --sketch-hatch-line: rgba(61, 47, 34, 0.18);
   --sketch-hatch-line-soft: rgba(61, 47, 34, 0.12);
   --sketch-organic-radius: 18px 8px 16px 10px / 10px 16px 8px 18px;
@@ -633,6 +633,7 @@
   border-color: var(--line-strong);
   border-radius: var(--drawn-radius);
   box-shadow: 4px 4px 0 rgb(var(--ink-rgb) / 0.18);
+  background-color: var(--paper);
   background-image: var(--paper-fiber);
   background-size: 180px 180px;
 }

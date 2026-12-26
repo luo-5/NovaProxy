@@ -40,6 +40,7 @@ mod imp {
         cfg: HelperServerConfig,
         installed_cores: Vec<HelperCoreDigest>,
         active: AsyncMutex<Option<ActiveSession>>,
+        lifecycle: AsyncMutex<()>,
         next_session_id: std::sync::atomic::AtomicU64,
         shutdown: Arc<Notify>,
     }
@@ -238,20 +239,28 @@ mod imp {
         }
     }
 
-    async fn preempt_active_session(state: &ServerState) {
+    async fn preempt_active_session(state: &ServerState) -> bool {
         let preempt = {
             let guard = state.active.lock().await;
-            guard.as_ref().map(|s| s.preempt.clone())
+            guard.as_ref().map(|s| (s.id, s.preempt.clone()))
         };
-        if let Some(notify) = preempt {
-            notify.notify_waiters();
-            for _ in 0..40 {
-                if state.active.lock().await.is_none() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+        let Some((old_id, notify)) = preempt else {
+            return true;
+        };
+        notify.notify_waiters();
+        for _ in 0..40 {
+            let still_same = state
+                .active
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|s| s.id == old_id);
+            if !still_same {
+                return true;
             }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        false
     }
 
     fn spawn_pipe_forwarder<R: AsyncRead + Unpin + Send + 'static>(
@@ -314,7 +323,8 @@ mod imp {
                 let _ = send_event(&mut write_half, &HelperEvent::Pong(pong)).await;
             }
             HelperRequest::Stop => {
-                preempt_active_session(&state).await;
+                let _gate = state.lifecycle.lock().await;
+                let _ = preempt_active_session(&state).await;
                 scrub_runtime_dir(&state.cfg.runtime_dir);
                 let _ = send_event(&mut write_half, &HelperEvent::Stopped).await;
             }
@@ -365,7 +375,17 @@ mod imp {
                 }
 
                 // Stop any previously active core before launching the new one.
-                preempt_active_session(&state).await;
+                let _gate = state.lifecycle.lock().await;
+                if !preempt_active_session(&state).await {
+                    let _ = send_event(
+                        &mut write_half,
+                        &HelperEvent::Error {
+                            message: "Previous helper core is still stopping".to_string(),
+                        },
+                    )
+                    .await;
+                    return;
+                }
 
                 if let Err(e) = std::fs::create_dir_all(&state.cfg.runtime_dir) {
                     let _ = send_event(
@@ -476,11 +496,11 @@ mod imp {
                         preempt: preempt.clone(),
                     });
                 }
-
                 if send_event(&mut write_half, &HelperEvent::Started { pid })
                     .await
                     .is_err()
                 {
+                    drop(_gate);
                     let _ = child.kill().await;
                     job.terminate();
                     let mut active = state.active.lock().await;
@@ -490,6 +510,7 @@ mod imp {
                     scrub_runtime_dir(&state.cfg.runtime_dir);
                     return;
                 }
+                drop(_gate);
 
                 let (log_tx, mut log_rx) = mpsc::channel::<(HelperLogStream, String)>(256);
                 if let Some(stdout) = child.stdout.take() {
@@ -627,6 +648,7 @@ mod imp {
             cfg,
             installed_cores,
             active: AsyncMutex::new(None),
+            lifecycle: AsyncMutex::new(()),
             next_session_id: std::sync::atomic::AtomicU64::new(1),
             shutdown: shutdown.clone(),
         });
@@ -638,7 +660,8 @@ mod imp {
             tokio::select! {
                 biased;
                 _ = shutdown.notified() => {
-                    preempt_active_session(&state).await;
+                    let _gate = state.lifecycle.lock().await;
+                    let _ = preempt_active_session(&state).await;
                     scrub_runtime_dir(&state.cfg.runtime_dir);
                     break;
                 }
@@ -675,7 +698,9 @@ mod imp_macos {
         HelperLogStream, HelperPolicy, HelperPongData, HelperRequest, HELPER_PROTOCOL_VERSION,
         MAX_IPC_LINE_BYTES,
     };
+    use std::ffi::CString;
     use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -703,8 +728,25 @@ mod imp_macos {
         cfg: HelperServerConfig,
         installed_cores: Vec<HelperCoreDigest>,
         active: AsyncMutex<Option<ActiveSession>>,
+        lifecycle: AsyncMutex<()>,
         next_session_id: std::sync::atomic::AtomicU64,
         shutdown: Arc<Notify>,
+    }
+
+    fn restrict_helper_socket(sock_path: &Path, owner_uid: Option<u32>) -> std::io::Result<()> {
+        if let Some(uid) = owner_uid {
+            let c_path = CString::new(sock_path.as_os_str().as_bytes()).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "helper socket path contains interior NUL",
+                )
+            })?;
+            let rc = unsafe { libc::chown(c_path.as_ptr(), uid, !0 as libc::gid_t) };
+            if rc != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        std::fs::set_permissions(sock_path, std::fs::Permissions::from_mode(0o600))
     }
 
     fn scan_installed_cores(cores_dir: &Path) -> Vec<HelperCoreDigest> {
@@ -773,27 +815,29 @@ mod imp_macos {
         writer.flush().await
     }
 
-    async fn preempt_active_session(state: &Arc<ServerState>) {
+    async fn preempt_active_session(state: &Arc<ServerState>) -> bool {
         let preempt = {
             let guard = state.active.lock().await;
             guard.as_ref().map(|s| (s.id, s.preempt.clone()))
         };
-        if let Some((old_id, notify)) = preempt {
-            notify.notify_waiters();
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-            while tokio::time::Instant::now() < deadline {
-                let still_same = state
-                    .active
-                    .lock()
-                    .await
-                    .as_ref()
-                    .is_some_and(|s| s.id == old_id);
-                if !still_same {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
+        let Some((old_id, notify)) = preempt else {
+            return true;
+        };
+        notify.notify_waiters();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline {
+            let still_same = state
+                .active
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|s| s.id == old_id);
+            if !still_same {
+                return true;
             }
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
+        false
     }
 
     fn kill_process_group(pid: u32, force: bool) {
@@ -859,7 +903,8 @@ mod imp_macos {
                 let _ = write_event(&mut write_half, &HelperEvent::Pong(pong)).await;
             }
             HelperRequest::Stop => {
-                preempt_active_session(&state).await;
+                let _gate = state.lifecycle.lock().await;
+                let _ = preempt_active_session(&state).await;
                 scrub_runtime_dir(&state.cfg.runtime_dir);
                 let _ = write_event(&mut write_half, &HelperEvent::Stopped).await;
             }
@@ -893,7 +938,10 @@ mod imp_macos {
                     }
                 };
                 let core_bin = state.cfg.cores_dir.join(bin_name);
-                if !core_bin.is_file() {
+                let bin_ok = std::fs::symlink_metadata(&core_bin)
+                    .map(|m| !m.file_type().is_symlink() && m.is_file())
+                    .unwrap_or(false);
+                if !bin_ok {
                     let _ = write_event(
                         &mut write_half,
                         &HelperEvent::Error {
@@ -906,7 +954,17 @@ mod imp_macos {
                     return;
                 }
 
-                preempt_active_session(&state).await;
+                let _gate = state.lifecycle.lock().await;
+                if !preempt_active_session(&state).await {
+                    let _ = write_event(
+                        &mut write_half,
+                        &HelperEvent::Error {
+                            message: "Previous helper core is still stopping".to_string(),
+                        },
+                    )
+                    .await;
+                    return;
+                }
 
                 let _ = std::fs::create_dir_all(&state.cfg.runtime_dir);
                 let cfg_filename = match core {
@@ -976,6 +1034,7 @@ mod imp_macos {
                     .await
                     .is_err()
                 {
+                    drop(_gate);
                     kill_process_group(pid, true);
                     let _ = child.wait().await;
                     let _ = std::fs::remove_file(&cfg_path);
@@ -985,6 +1044,7 @@ mod imp_macos {
                     }
                     return;
                 }
+                drop(_gate);
 
                 let (log_tx, mut log_rx) = mpsc::channel::<(HelperLogStream, String)>(256);
                 if let Some(stdout) = child.stdout.take() {
@@ -1103,13 +1163,14 @@ mod imp_macos {
             let _ = std::fs::remove_file(&sock_path);
         }
         let listener = UnixListener::bind(&sock_path)?;
-        let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o666));
+        restrict_helper_socket(&sock_path, cfg.policy.owner_uid)?;
 
         let installed_cores = scan_installed_cores(&cfg.cores_dir);
         let state = Arc::new(ServerState {
             cfg,
             installed_cores,
             active: AsyncMutex::new(None),
+            lifecycle: AsyncMutex::new(()),
             next_session_id: std::sync::atomic::AtomicU64::new(1),
             shutdown: shutdown.clone(),
         });
@@ -1118,7 +1179,8 @@ mod imp_macos {
             tokio::select! {
                 biased;
                 _ = shutdown.notified() => {
-                    preempt_active_session(&state).await;
+                    let _gate = state.lifecycle.lock().await;
+                    let _ = preempt_active_session(&state).await;
                     scrub_runtime_dir(&state.cfg.runtime_dir);
                     let _ = std::fs::remove_file(&sock_path);
                     break;

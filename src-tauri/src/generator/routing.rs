@@ -487,14 +487,20 @@ fn compile_singbox_rule_item(
 
     match item.rule_type {
         RuleType::Domain => {
-            map.insert("domain".to_string(), json!([clean_pat]));
+            map.insert(
+                "domain".to_string(),
+                json!([clean_pat.to_ascii_lowercase()]),
+            );
         }
         RuleType::DomainSuffix => {
-            let pat = clean_pat.trim_start_matches('.');
+            let pat = clean_pat.trim_start_matches('.').to_ascii_lowercase();
             map.insert("domain_suffix".to_string(), json!([pat]));
         }
         RuleType::DomainKeyword => {
-            map.insert("domain_keyword".to_string(), json!([clean_pat]));
+            map.insert(
+                "domain_keyword".to_string(),
+                json!([clean_pat.to_ascii_lowercase()]),
+            );
         }
         RuleType::DomainRegex => {
             map.insert("domain_regex".to_string(), json!([clean_pat]));
