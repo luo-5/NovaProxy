@@ -254,6 +254,10 @@ jobs:
         run: |
           chmod +x scripts/fetch-cores.sh
           ./scripts/fetch-cores.sh --platform linux --arch amd64
+      - name: Build and verify headless CLI (readelf -d, GLIBC <= 2.35)
+        run: |
+          cargo build --manifest-path src-tauri/Cargo.toml --release --no-default-features --features cli --bin novaproxy-cli
+          bash scripts/check-cli.sh src-tauri/target/release/novaproxy-cli
       - name: Build Release Tauri Bundles
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
@@ -291,6 +295,12 @@ jobs:
           mkdir -p dist-portable/resources
           cp src-tauri/target/release/novaproxy dist-portable/novaproxy
           cp -r src-tauri/resources/cores dist-portable/resources/cores
+          cp src-tauri/target/release/novaproxy-cli dist-portable/
+          mkdir -p dist-cli/{docs,resources/cores}
+          cp dist-portable/novaproxy-cli scripts/install-cli.sh LICENSE dist-cli/
+          cp docs/{THIRD_PARTY_LICENSES,CORE_SOURCE_OFFER,CLI_GUIDE}.md dist-cli/docs/
+          cp src-tauri/resources/cores/sing-box dist-cli/resources/cores/
+          tar -czf "artifacts/NovaProxy-${ver}-linux-amd64-cli.tar.gz" -C dist-cli .
           tar -czf "artifacts/NovaProxy-${ver}-linux-amd64-portable.tar.gz" -C dist-portable .
       - uses: actions/upload-artifact@v7
         with:
@@ -338,6 +348,10 @@ jobs:
         run: |
           chmod +x scripts/fetch-cores.sh
           ./scripts/fetch-cores.sh --platform linux --arch arm64
+      - name: Build and verify headless CLI (readelf -d, GLIBC <= 2.35)
+        run: |
+          cargo build --manifest-path src-tauri/Cargo.toml --release --no-default-features --features cli --bin novaproxy-cli
+          bash scripts/check-cli.sh src-tauri/target/release/novaproxy-cli
       - name: Build Release Tauri Bundles
         run: pnpm tauri build --bundles deb,rpm
       - name: Verify Linux Binary GLIBC Compatibility (<= 2.35)
@@ -363,6 +377,12 @@ jobs:
           mkdir -p dist-portable/resources
           cp src-tauri/target/release/novaproxy dist-portable/novaproxy
           cp -r src-tauri/resources/cores dist-portable/resources/cores
+          cp src-tauri/target/release/novaproxy-cli dist-portable/
+          mkdir -p dist-cli/{docs,resources/cores}
+          cp dist-portable/novaproxy-cli scripts/install-cli.sh LICENSE dist-cli/
+          cp docs/{THIRD_PARTY_LICENSES,CORE_SOURCE_OFFER,CLI_GUIDE}.md dist-cli/docs/
+          cp src-tauri/resources/cores/sing-box dist-cli/resources/cores/
+          tar -czf "artifacts/NovaProxy-${ver}-linux-arm64-cli.tar.gz" -C dist-cli .
           tar -czf "artifacts/NovaProxy-${ver}-linux-arm64-portable.tar.gz" -C dist-portable .
       - uses: actions/upload-artifact@v7
         with:

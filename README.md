@@ -17,6 +17,10 @@
 
 </div>
 
+## Linux CLI
+
+无桌面服务器和 SSH 终端可使用独立的 `novaproxy-cli`。解压对应架构的 CLI 包后执行 `./install-cli.sh --user`，再运行 `novaproxy-cli init --key-mode file`。口令、systemd 凭据、源码构建与终端仪表盘见[CLI 使用手册](docs/CLI_GUIDE.md)。
+
 ---
 
 <a name="english"></a>

@@ -67,7 +67,6 @@ jobs:
           cache: "pnpm"
 
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -77,9 +76,21 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: Headless CLI before frontend build (zero GUI libraries, GLIBC <= 2.35)
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          cargo build --manifest-path src-tauri/Cargo.toml --release --no-default-features --features cli --bin novaproxy-cli
+          bash scripts/check-cli.sh src-tauri/target/release/novaproxy-cli
+
+      - name: CLI Clippy
+        working-directory: src-tauri
+        run: cargo clippy --no-default-features --features cli --bin novaproxy-cli -- -D warnings
+
+      - run: pnpm build
+
       - name: Shell Script Syntax Check
         if: matrix.os == 'ubuntu-22.04'
-        run: bash -n scripts/*.sh
+        run: for file in scripts/*.sh; do bash -n "$file"; done
 
       - name: Rust Formatting Check
         if: matrix.os == 'ubuntu-22.04'
@@ -105,6 +116,14 @@ jobs:
         run: |
           chmod +x scripts/fetch-cores.sh
           ./scripts/fetch-cores.sh --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
+
+      - name: Headless CLI Tests
+        working-directory: src-tauri
+        run: cargo test --no-default-features --features cli --lib -- --test-threads=4
+
+      - name: All Features Clippy
+        working-directory: src-tauri
+        run: cargo clippy --all-features --all-targets -- -D warnings
 
       - name: Run Backend Unit & Integration Tests
         working-directory: src-tauri
