@@ -799,13 +799,15 @@ pub fn validate_work_dir_against_policy(
         ));
     }
 
-    // Reject symlinks/reparse points on mutable runtime files inside the user-owned `work_dir`
-    // so privileged cores (`SYSTEM`/`root`) cannot be tricked into clobbering arbitrary files.
+    // Reject symlinks/reparse points (and hardlinked regular files on Unix/APFS) on mutable
+    // runtime files inside the user-owned `work_dir` so privileged cores (`SYSTEM`/`root`)
+    // cannot be tricked into clobbering arbitrary system files.
     for mutable_entry in [
         "cache.db",
         "geoip.dat",
         "geosite.dat",
         "country.mmdb",
+        "singbox_selector_state.json",
         ".singbox_selector_state.json",
         "rulesets",
     ] {
@@ -816,6 +818,16 @@ pub fn validate_work_dir_against_policy(
                     "Refusing to run privileged helper with symlinked runtime artifact '{}'",
                     mutable_entry
                 ));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if meta.is_file() && meta.nlink() > 1 {
+                    return Err(format!(
+                        "Refusing to run privileged helper with hardlinked runtime artifact '{}'",
+                        mutable_entry
+                    ));
+                }
             }
         }
     }
@@ -859,12 +871,25 @@ pub fn helper_needs_sync(
     if pong.helper_version != app_version {
         return true;
     }
-    let expected_norm = normalize_windows_path_for_compare(
-        &std::fs::canonicalize(expected_work_dir)
-            .unwrap_or_else(|_| expected_work_dir.to_path_buf()),
-    );
-    let actual_norm = normalize_windows_path_for_compare(Path::new(&pong.allowed_work_dir));
-    if expected_norm != actual_norm {
+    #[cfg(target_os = "windows")]
+    let work_dir_matches = {
+        let expected_norm = normalize_windows_path_for_compare(
+            &std::fs::canonicalize(expected_work_dir)
+                .unwrap_or_else(|_| expected_work_dir.to_path_buf()),
+        );
+        let actual_norm = normalize_windows_path_for_compare(Path::new(&pong.allowed_work_dir));
+        expected_norm == actual_norm
+    };
+    #[cfg(not(target_os = "windows"))]
+    let work_dir_matches = {
+        let expected_canon = std::fs::canonicalize(expected_work_dir)
+            .unwrap_or_else(|_| expected_work_dir.to_path_buf());
+        let actual_path = Path::new(&pong.allowed_work_dir);
+        let actual_canon =
+            std::fs::canonicalize(actual_path).unwrap_or_else(|_| actual_path.to_path_buf());
+        expected_canon == actual_canon
+    };
+    if !work_dir_matches {
         return true;
     }
     for (core, local_hash) in local_core_hashes {

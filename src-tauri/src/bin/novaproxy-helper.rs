@@ -16,14 +16,15 @@ fn main() {
 mod macos_service {
     use novaproxy_lib::storage::atomic::atomic_write_file;
     use novaproxy_lib::system::helper_protocol::{
-        compute_file_sha256_sync, helper_core_binary_name_for_platform, helper_install_root,
-        render_macos_launchdaemon_plist, HelperPolicy, HELPER_PROTOCOL_VERSION,
-        MACOS_HELPER_BIN_PATH, MACOS_HELPER_LABEL, MACOS_HELPER_LOG_DIR, MACOS_HELPER_PLIST_PATH,
-        MACOS_HELPER_SOCKET_PATH,
+        helper_core_binary_name_for_platform, helper_install_root, render_macos_launchdaemon_plist,
+        HelperPolicy, HELPER_PROTOCOL_VERSION, MACOS_HELPER_BIN_PATH, MACOS_HELPER_LABEL,
+        MACOS_HELPER_LOG_DIR, MACOS_HELPER_PLIST_PATH, MACOS_HELPER_SOCKET_PATH,
     };
     use novaproxy_lib::system::helper_server::{run_helper_pipe_server, HelperServerConfig};
+    use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Read;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -47,17 +48,24 @@ mod macos_service {
     }
 
     fn copy_exec_file(src: &Path, dst: &Path) -> Result<String, String> {
-        let meta = std::fs::symlink_metadata(src)
-            .map_err(|e| format!("Source '{}' unavailable: {e}", src.display()))?;
-        if meta.file_type().is_symlink() || !meta.is_file() {
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(src)
+            .map_err(|e| format!("Source '{}' unavailable (or symlink): {e}", src.display()))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("Stat '{}': {e}", src.display()))?;
+        if !meta.is_file() {
             return Err(format!(
-                "Refusing to install symlink or non-regular file: {}",
+                "Refusing to install non-regular file: {}",
                 src.display()
             ));
         }
-        let hash =
-            compute_file_sha256_sync(src).map_err(|e| format!("Hash '{}': {e}", src.display()))?;
-        let data = std::fs::read(src).map_err(|e| format!("Read '{}': {e}", src.display()))?;
+        let mut data = Vec::with_capacity(meta.len() as usize);
+        file.read_to_end(&mut data)
+            .map_err(|e| format!("Read '{}': {e}", src.display()))?;
+        let hash = hex::encode(Sha256::digest(&data));
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Create dir '{}': {e}", parent.display()))?;
@@ -81,6 +89,12 @@ mod macos_service {
         })?;
         let policy: HelperPolicy = serde_json::from_str(&policy_raw)
             .map_err(|e| format!("Failed to parse helper policy: {e}"))?;
+        if policy.protocol_version != HELPER_PROTOCOL_VERSION {
+            return Err(format!(
+                "Unsupported helper policy protocol version {} (expected {})",
+                policy.protocol_version, HELPER_PROTOCOL_VERSION
+            ));
+        }
         let cfg = HelperServerConfig {
             pipe_name: MACOS_HELPER_SOCKET_PATH.to_string(),
             cores_dir: root.join("cores"),
@@ -113,6 +127,7 @@ mod macos_service {
                 std::thread::sleep(Duration::from_millis(120));
             }
             shutdown_watcher.notify_waiters();
+            shutdown_watcher.notify_one();
         });
 
         rt.block_on(run_helper_pipe_server(cfg, shutdown))
@@ -172,6 +187,14 @@ mod macos_service {
 
         let owner_uid = owner_uid.ok_or_else(|| "--owner-uid is required".to_string())?;
         let work_dir = work_dir.ok_or_else(|| "--work-dir is required".to_string())?;
+        let wd_meta = std::fs::symlink_metadata(&work_dir)
+            .map_err(|e| format!("--work-dir '{}' unavailable: {e}", work_dir.display()))?;
+        if wd_meta.file_type().is_symlink() || !wd_meta.is_dir() {
+            return Err(format!(
+                "--work-dir '{}' must be a regular non-symlink directory",
+                work_dir.display()
+            ));
+        }
         let allowed_work_dir = std::fs::canonicalize(&work_dir)
             .map_err(|e| format!("Invalid --work-dir '{}': {e}", work_dir.display()))?;
         if singbox_src.is_none() && mihomo_src.is_none() {
@@ -194,21 +217,21 @@ mod macos_service {
         let _ = copy_exec_file(&self_exe, &installed_bin)?;
 
         let mut core_hashes = BTreeMap::new();
+        let sb_bin_name =
+            helper_core_binary_name_for_platform(novaproxy_lib::model::CoreType::SingBox, false)?;
         if let Some(sb) = singbox_src {
-            let bin_name = helper_core_binary_name_for_platform(
-                novaproxy_lib::model::CoreType::SingBox,
-                false,
-            )?;
-            let hash = copy_exec_file(&sb, &cores_dir.join(bin_name))?;
+            let hash = copy_exec_file(&sb, &cores_dir.join(sb_bin_name))?;
             core_hashes.insert("sing-box".to_string(), hash);
+        } else {
+            let _ = std::fs::remove_file(cores_dir.join(sb_bin_name));
         }
+        let mh_bin_name =
+            helper_core_binary_name_for_platform(novaproxy_lib::model::CoreType::Mihomo, false)?;
         if let Some(mh) = mihomo_src {
-            let bin_name = helper_core_binary_name_for_platform(
-                novaproxy_lib::model::CoreType::Mihomo,
-                false,
-            )?;
-            let hash = copy_exec_file(&mh, &cores_dir.join(bin_name))?;
+            let hash = copy_exec_file(&mh, &cores_dir.join(mh_bin_name))?;
             core_hashes.insert("mihomo".to_string(), hash);
+        } else {
+            let _ = std::fs::remove_file(cores_dir.join(mh_bin_name));
         }
 
         let policy = HelperPolicy {
@@ -236,12 +259,30 @@ mod macos_service {
         let _ = std::process::Command::new("launchctl")
             .args(["bootout", &format!("system/{MACOS_HELPER_LABEL}")])
             .status();
-        let boot = std::process::Command::new("launchctl")
-            .args(["bootstrap", "system", MACOS_HELPER_PLIST_PATH])
-            .status()
-            .map_err(|e| format!("launchctl bootstrap failed: {e}"))?;
-        if !boot.success() {
-            return Err(format!("launchctl bootstrap exited with {boot}"));
+        let mut last_boot_err = String::new();
+        let mut bootstrapped = false;
+        for attempt in 0..4 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            match std::process::Command::new("launchctl")
+                .args(["bootstrap", "system", MACOS_HELPER_PLIST_PATH])
+                .status()
+            {
+                Ok(st) if st.success() => {
+                    bootstrapped = true;
+                    break;
+                }
+                Ok(st) => {
+                    last_boot_err = format!("launchctl bootstrap exited with {st}");
+                }
+                Err(e) => {
+                    last_boot_err = format!("launchctl bootstrap failed: {e}");
+                }
+            }
+        }
+        if !bootstrapped {
+            return Err(last_boot_err);
         }
         let _ = std::process::Command::new("launchctl")
             .args(["kickstart", "-k", &format!("system/{MACOS_HELPER_LABEL}")])

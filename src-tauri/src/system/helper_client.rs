@@ -509,13 +509,19 @@ mod imp {
         }
 
         pub async fn drain_logs_timeout(&self, timeout: Duration) {
+            let notified = self.logs_done.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.logs_finished.load(std::sync::atomic::Ordering::SeqCst) {
                 return;
             }
-            let _ = tokio::time::timeout(timeout, self.logs_done.notified()).await;
+            let _ = tokio::time::timeout(timeout, notified).await;
         }
 
         pub async fn kill_and_wait(&mut self, timeout: Duration) {
+            let exit_fut = self.exit_notify.notified();
+            tokio::pin!(exit_fut);
+            exit_fut.as_mut().enable();
             {
                 let mut w_guard = self.writer.lock().await;
                 if let Some(mut w) = w_guard.take() {
@@ -525,7 +531,7 @@ mod imp {
                 }
             }
             if self.try_wait().is_none() {
-                let _ = tokio::time::timeout(timeout, self.exit_notify.notified()).await;
+                let _ = tokio::time::timeout(timeout, exit_fut).await;
             }
             if let Some(task) = self.reader_task.take() {
                 let _ = tokio::time::timeout(Duration::from_millis(300), task).await;
@@ -1003,13 +1009,19 @@ mod imp_macos {
         }
 
         pub async fn drain_logs_timeout(&self, timeout: Duration) {
+            let notified = self.logs_done.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.logs_finished.load(std::sync::atomic::Ordering::SeqCst) {
                 return;
             }
-            let _ = tokio::time::timeout(timeout, self.logs_done.notified()).await;
+            let _ = tokio::time::timeout(timeout, notified).await;
         }
 
         pub async fn kill_and_wait(&mut self, timeout: Duration) {
+            let exit_fut = self.exit_notify.notified();
+            tokio::pin!(exit_fut);
+            exit_fut.as_mut().enable();
             {
                 let mut w_guard = self.writer.lock().await;
                 if let Some(mut w) = w_guard.take() {
@@ -1018,7 +1030,7 @@ mod imp_macos {
                 }
             }
             if self.try_wait().is_none() {
-                let _ = tokio::time::timeout(timeout, self.exit_notify.notified()).await;
+                let _ = tokio::time::timeout(timeout, exit_fut).await;
             }
             if let Some(task) = self.reader_task.take() {
                 let _ = tokio::time::timeout(Duration::from_millis(300), task).await;

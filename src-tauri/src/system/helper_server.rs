@@ -248,6 +248,7 @@ mod imp {
             return true;
         };
         notify.notify_waiters();
+        notify.notify_one();
         for _ in 0..40 {
             let still_same = state
                 .active
@@ -786,24 +787,35 @@ mod imp_macos {
         }
     }
 
-    /// Returns ownership of `cache.db` inside the user's `work_dir` to `owner_uid` via `lchown`
-    /// (never following symlinks) so switching back from root Helper TUN mode to unprivileged
-    /// system-proxy mode never fails with `open cache.db: permission denied` (root 0600).
+    /// Returns ownership of `cache.db` inside the user's `work_dir` to `owner_uid` via
+    /// `open(O_NOFOLLOW) + fstat(S_IFREG && st_nlink == 1 && st_uid == 0) + fchown`, preventing
+    /// both symlink/APFS-hardlink privilege escalation and `root:0600` permission lockouts when
+    /// switching back to unprivileged system-proxy mode.
     fn restore_work_dir_cache_ownership(work_dir: &Path, owner_uid: Option<u32>) {
         let Some(uid) = owner_uid else {
             return;
         };
         let cache_path = work_dir.join("cache.db");
-        let Ok(meta) = std::fs::symlink_metadata(&cache_path) else {
+        let Ok(c_path) = CString::new(cache_path.as_os_str().as_bytes()) else {
             return;
         };
-        if meta.file_type().is_symlink() || !meta.is_file() {
-            return;
-        }
-        if let Ok(c_path) = CString::new(cache_path.as_os_str().as_bytes()) {
-            unsafe {
-                let _ = libc::lchown(c_path.as_ptr(), uid, !0 as libc::gid_t);
+        unsafe {
+            let fd = libc::open(
+                c_path.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            );
+            if fd < 0 {
+                return;
             }
+            let mut st = std::mem::MaybeUninit::<libc::stat>::zeroed();
+            if libc::fstat(fd, st.as_mut_ptr()) == 0 {
+                let st = st.assume_init();
+                let is_reg = (st.st_mode & libc::S_IFMT) == libc::S_IFREG;
+                if is_reg && st.st_nlink == 1 && st.st_uid == 0 {
+                    let _ = libc::fchown(fd, uid, !0 as libc::gid_t);
+                }
+            }
+            let _ = libc::close(fd);
         }
     }
 
@@ -848,6 +860,7 @@ mod imp_macos {
             return true;
         };
         notify.notify_waiters();
+        notify.notify_one();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
         while tokio::time::Instant::now() < deadline {
             let still_same = state
@@ -923,8 +936,13 @@ mod imp_macos {
         let (read_half, mut write_half) = stream.into_split();
         let mut reader = BufReader::with_capacity(64 * 1024, read_half);
 
-        let first_line = match read_bounded_line(&mut reader, MAX_IPC_LINE_BYTES).await {
-            Ok(Some(l)) => l,
+        let first_line = match tokio::time::timeout(
+            Duration::from_secs(10),
+            read_bounded_line(&mut reader, MAX_IPC_LINE_BYTES),
+        )
+        .await
+        {
+            Ok(Ok(Some(l))) => l,
             _ => return,
         };
         let req = match serde_json::from_str::<HelperRequest>(first_line.trim()) {
@@ -1084,7 +1102,11 @@ mod imp_macos {
                 {
                     kill_process_group(pid, true);
                     let _ = child.wait().await;
-                    let _ = std::fs::remove_file(&cfg_path);
+                    restore_work_dir_cache_ownership(
+                        &validated_work_dir,
+                        state.cfg.policy.owner_uid,
+                    );
+                    scrub_runtime_dir(&state.cfg.runtime_dir);
                     let mut guard = state.active.lock().await;
                     if guard.as_ref().is_some_and(|s| s.id == session_id) {
                         *guard = None;
@@ -1119,6 +1141,8 @@ mod imp_macos {
                 drop(log_tx);
 
                 let mut logs_open = true;
+                let mut read_tmp = [0u8; 1024];
+                let mut read_extra: Vec<u8> = Vec::new();
 
                 loop {
                     tokio::select! {
@@ -1166,10 +1190,30 @@ mod imp_macos {
                                 None => logs_open = false,
                             }
                         }
-                        next_cmd = read_bounded_line(&mut reader, 64 * 1024) => {
-                            match next_cmd {
-                                Ok(Some(line)) => {
-                                    if let Ok(HelperRequest::Stop) = serde_json::from_str::<HelperRequest>(line.trim()) {
+                        read_res = reader.read(&mut read_tmp) => {
+                            match read_res {
+                                Ok(0) | Err(_) => {
+                                    kill_process_group(pid, true);
+                                    let _ = child.wait().await;
+                                    break;
+                                }
+                                Ok(n) => {
+                                    read_extra.extend_from_slice(&read_tmp[..n]);
+                                    if read_extra.len() > 64 * 1024 {
+                                        read_extra.clear();
+                                    }
+                                    let mut stop_requested = false;
+                                    while let Some(pos) = read_extra.iter().position(|&b| b == b'\n') {
+                                        let line_bytes: Vec<u8> = read_extra.drain(..=pos).collect();
+                                        let line_str = String::from_utf8_lossy(&line_bytes);
+                                        if let Ok(HelperRequest::Stop) =
+                                            serde_json::from_str::<HelperRequest>(line_str.trim())
+                                        {
+                                            stop_requested = true;
+                                            break;
+                                        }
+                                    }
+                                    if stop_requested {
                                         kill_process_group(pid, false);
                                         let waited = tokio::time::timeout(Duration::from_millis(1200), child.wait()).await;
                                         if waited.is_err() {
@@ -1179,11 +1223,6 @@ mod imp_macos {
                                         let _ = write_event(&mut write_half, &HelperEvent::Stopped).await;
                                         break;
                                     }
-                                }
-                                _ => {
-                                    kill_process_group(pid, true);
-                                    let _ = child.wait().await;
-                                    break;
                                 }
                             }
                         }
