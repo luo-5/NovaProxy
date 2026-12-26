@@ -119,7 +119,10 @@ jobs:
 
       - name: Linux CLI integration with bundled sing-box
         if: matrix.os == 'ubuntu-22.04'
-        run: python3 scripts/test-cli.py src-tauri/target/release/novaproxy-cli
+        run: |
+          python3 scripts/test-cli.py src-tauri/target/release/novaproxy-cli
+          python3 scripts/test-multicore.py src-tauri/target/release/novaproxy-cli
+          node scripts/test-configure-android.mjs
 
       - name: Headless CLI Tests
         working-directory: src-tauri

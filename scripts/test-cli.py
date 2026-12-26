@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import signal
 import socket
@@ -63,6 +64,19 @@ def terminal():
                 if b"NovaProxy" in screen:
                     break
         assert b"NovaProxy" in screen
+        for key, expected in [(b"i", "前置代理"), (b"i5", "场景")]:
+            os.write(master, key)
+            screen = visible = b""
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline:
+                if select.select([master], [], [], .5)[0]:
+                    screen += os.read(master, 16384)
+                    # Ratatui may move the cursor between adjacent wide glyphs.
+                    visible = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", screen)
+                    if expected.encode() in visible:
+                        break
+            assert secret.encode() not in visible and uuid.encode() not in visible
+            assert expected.encode() in visible, expected
         os.write(master, b"q")
         assert p.wait(timeout=8) == 0 and before == termios.tcgetattr(slave)
     finally:
@@ -180,6 +194,66 @@ esac
     print("OK wrong key refused, simulated Secret Service migration, IPC shutdown")
 
 
+def roadmap():
+    sub = cli("sub", "ls", "--json")[0]
+    cli("sub", "edit", "1", "--name", "测试", "--interval", "10", "--proxy", "true", "--disable")
+    edited = cli("sub", "ls", "--json")[0]
+    assert edited["id"] == sub["id"] and edited["interval"] == 10 and not edited["enabled"]
+    assert edited["name"] == "测试" and edited["proxy"]
+    cli("sub", "edit", "1", "--interval", "9", code=2)
+    cli("sub", "edit", "1", "--interval", "0", "--enable", "--proxy", "false")
+    cli("node", "rename", "1", "  ", code=2)
+    cli("node", "rename", "1", "香港一")
+    cli("node", "chain", "香港一", "--via", "1", code=2)
+    cli("node", "chain", "1", "--via", "2")
+    cli("node", "chain", "2", "--via", "1", code=2)
+    cli("node", "chain", "1", "--clear")
+    cli("node", "rename", "1", "香港甲")
+    cli("node", "speed", "1", "--url", "https://127.0.0.1/", code=2)
+    cli("node", "speed", "--bytes", "50000001", code=2)
+    cli("self-update", "--check", "--proxy", "--json", code=5)
+    cache = root / "runtime" / "rulesets"
+    cache.mkdir(parents=True, exist_ok=True)
+    bad = cache / "sing-geoip-cn.srs"
+    bad.write_bytes(b"wrong")
+    rows = cli("ruleset", "ls", "--json")
+    assert any(row["key"] == "sing-geoip-cn" and row["status"] == "corrupt" for row in rows)
+    cli("ruleset", "update", "../bad", code=2)
+    cli("ruleset", "clear", code=2)
+    cli("ruleset", "clear", "-y")
+    assert not bad.exists()
+    bad.symlink_to(root / "cli-master.key")
+    cli("ruleset", "clear", "-y", code=2)
+    bad.unlink()
+    cli("group", "add", "test", "--type", "urltest", "--filter", "[", code=2)
+    cli("group", "add", "pool", "--type", "fallback", "--filter", "香港")
+    assert cli("groups", "ls", "--json")[0]["nodes"] == 2
+    cli("group", "edit", "pool", "--exclude", "乙")
+    assert cli("group", "show", "pool", "--json")["members"] == ["香港甲"]
+    cli("scene", "set", "scene-ai", "auto", "--group", "pool")
+    cli("group", "rm", "pool", "-y", code=2)
+    cli("scene", "set", "scene-ai", "auto")
+    out_dir = root / "exports"
+    out_dir.mkdir(mode=0o700)
+    backup = out_dir / "a.nvpbackup"
+    opts = {"NOVAPROXY_BACKUP_PASSPHRASE": secret}
+    cli("backup", "export", backup, code=4)
+    cli("backup", "export", backup, more=opts)
+    assert backup.stat().st_mode & 0o777 == 0o600
+    assert not any(part in backup.read_text() for part in (secret, uuid, "香港甲"))
+    cli("backup", "inspect", backup, more={"NOVAPROXY_BACKUP_PASSPHRASE":"wrong_key"}, code=4)
+    assert cli("backup", "inspect", backup, "--json", more=opts)["nodes"] == 2
+    cli("backup", "import", backup, "--mode", "replace", more=opts, code=2)
+    dest = root / "restored"
+    cli("init", "--key-mode", "file", directory=dest)
+    for mode in ("replace", "merge"):
+        cli("backup", "import", backup, "--mode", mode, "-y", more=opts, directory=dest)
+        assert len(cli("node", "ls", "--json", directory=dest)) == 2
+        assert len(cli("group", "ls", "--json", directory=dest)) == 1
+    cli("group", "rm", "pool", "-y")
+    print("OK edit, chain, speed limits, ruleset cache, update proxy refusal, groups and encrypted migration")
+
+
 def exercise():
     port = free_port(int(os.environ.get("NVP_TEST_PORT", "0")))
     api = free_port()
@@ -212,6 +286,7 @@ def exercise():
     assert "█" in cli("node", "export", "1", "--qr")
     cli("sub", "add", f"https://example.org/{secret}?token={secret}", "--no-refresh")
     cli("sub", "ls", "--json")
+    roadmap()
     cli("sub", "add", "https://127.0.0.1/test", "--no-refresh", code=2)
     cli("node", "test")
     cli("node", "test", "--all", "-m", "tcp")
