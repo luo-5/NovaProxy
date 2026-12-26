@@ -217,7 +217,11 @@ impl TrafficStatsRecorder {
             return;
         }
         let recorder = self.clone();
-        tauri::async_runtime::spawn(async move {
+        #[cfg(feature = "gui")]
+        use tauri::async_runtime::spawn;
+        #[cfg(not(feature = "gui"))]
+        use tokio::spawn;
+        spawn(async move {
             loop {
                 if recorder.stop_flag.load(Ordering::SeqCst) {
                     let _ = recorder.flush_and_reset();

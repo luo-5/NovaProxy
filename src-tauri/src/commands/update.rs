@@ -2,9 +2,10 @@ use crate::core::{
     check_app_update_with_fallback as fetch_app_release_update_with_fallback,
     download_app_update_installer_with_fallback, download_wintun_dll, summarize_components_health,
     AppReleaseCheckResult, AppUpdateInstallResult, AppUpdateProgress, ComponentsHealth,
-    CoreBinaryStatus, CoreLifecycleState, CoreUpdateCheckResult, CoreUpdateResult, CoreUpdater,
+    CoreBinaryStatus, CoreLifecycleState, CoreUpdateCheckResult, CoreUpdateResult,
 };
 use crate::model::CoreType;
+use crate::service::runtime::resolve_running_updater_proxy_url;
 use crate::system::WintunStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -22,68 +23,9 @@ use super::core::{
 use super::system::current_wintun_status;
 use super::AppState;
 
-const BUNDLED_CORES_LOCK_JSON: &str = include_str!("../../../cores.lock.json");
-
-pub(super) fn build_core_updater(state: &AppState) -> CoreUpdater {
-    let work_dir = state.core_manager.work_dir();
-    let lock_path = work_dir
-        .parent()
-        .unwrap_or(work_dir)
-        .join("cores.lock.json");
-
-    if !lock_path.exists() {
-        let _ = crate::storage::atomic::atomic_write_file(
-            &lock_path,
-            BUNDLED_CORES_LOCK_JSON.as_bytes(),
-        );
-    }
-
-    CoreUpdater::new(state.core_manager.effective_updater_cores_dir(), lock_path)
-        .with_bundled_dir(state.core_manager.cores_dir())
-}
-
-fn build_updater_proxy_url(
-    status: &crate::core::CoreStatusInfo,
-    app_settings: Option<&crate::model::AppSettings>,
-) -> Option<String> {
-    if !matches!(status.lifecycle, CoreLifecycleState::Running) {
-        return None;
-    }
-    if let Some(local_port) = status.local_sysproxy_port {
-        return Some(format!("http://127.0.0.1:{local_port}"));
-    }
-    let port = status.actual_mixed_port.or(status.requested_port)?;
-    let mut url = url::Url::parse(&format!("http://127.0.0.1:{port}")).ok()?;
-    if let Some(settings) = app_settings {
-        if settings.allow_lan
-            && !settings.allow_lan_username.trim().is_empty()
-            && !settings.allow_lan_password.is_empty()
-        {
-            let _ = url.set_username(settings.allow_lan_username.trim());
-            let _ = url.set_password(Some(&settings.allow_lan_password));
-        }
-    }
-    Some(url.to_string())
-}
-
-fn resolve_running_updater_proxy_url(state: &AppState) -> Option<String> {
-    let status = state.core_manager.status();
-    let app_settings = state.db.get_app_settings().ok();
-    build_updater_proxy_url(&status, app_settings.as_ref())
-}
-
-pub(super) fn resolve_updater_proxy_url(
-    state: &AppState,
-    use_proxy: Option<bool>,
-) -> Option<String> {
-    let running_proxy = resolve_running_updater_proxy_url(state);
-    if use_proxy.unwrap_or(running_proxy.is_some()) {
-        running_proxy
-    } else {
-        None
-    }
-}
-
+#[cfg(test)]
+use crate::service::runtime::build_updater_proxy_url;
+use crate::service::runtime::{build_core_updater, resolve_updater_proxy_url};
 #[tauri::command]
 pub async fn get_components_health(state: State<'_, AppState>) -> Result<ComponentsHealth, String> {
     let updater = build_core_updater(&state);

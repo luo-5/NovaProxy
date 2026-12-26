@@ -1,5 +1,10 @@
+#[cfg(not(feature = "gui"))]
+fn main() {}
+
+#[cfg(feature = "gui")]
 use std::path::PathBuf;
 
+#[cfg(feature = "gui")]
 fn main() {
     println!("cargo:rerun-if-changed=icons/icon.ico");
 

@@ -1,8 +1,6 @@
-use crate::core::{CoreLifecycleState, CoreManager};
 use crate::model::Subscription;
 use crate::parser::{
-    apply_userinfo_to_subscription, fetch_and_parse_subscription, parse_subscription_content,
-    validate_subscription_url_with_options, SubscriptionParseReport,
+    parse_subscription_content, validate_subscription_url_with_options, SubscriptionParseReport,
 };
 use crate::storage::Database;
 use crate::system::{mask_url_sensitive_params, parse_deep_link, PendingDeepLink};
@@ -13,9 +11,10 @@ use tauri::{AppHandle, State};
 #[cfg(target_os = "android")]
 use tauri_plugin_android_vpn::AndroidVpnExt;
 
-use super::core::{clear_stale_active_node, pick_fallback_node};
+use super::core::clear_stale_active_node;
 use super::{run_blocking, AppState};
 
+pub use crate::service::subscription::*;
 #[tauri::command]
 pub async fn parse_subscription_text(content: String) -> Result<SubscriptionParseReport, String> {
     run_blocking(move || parse_subscription_content(&content).map_err(|e| e.to_string())).await
@@ -25,42 +24,6 @@ pub async fn parse_subscription_text(content: String) -> Result<SubscriptionPars
 pub async fn list_subscriptions(state: State<'_, AppState>) -> Result<Vec<Subscription>, String> {
     let db = state.db.clone();
     run_blocking(move || db.list_subscriptions().map_err(|e| e.to_string())).await
-}
-
-pub(super) fn normalize_subscription_for_save(sub: &mut Subscription) -> Result<(), String> {
-    let trimmed_url = sub.url.trim().to_string();
-    if trimmed_url.is_empty() {
-        return Err("Subscription URL is required".to_string());
-    }
-    sub.url = trimmed_url;
-    if sub
-        .url
-        .get(..crate::parser::LOCAL_CONFIG_URL_PREFIX.len())
-        .is_some_and(|p| p.eq_ignore_ascii_case(crate::parser::LOCAL_CONFIG_URL_PREFIX))
-    {
-        sub.allow_insecure_http = false;
-        return Ok(());
-    }
-    let parsed =
-        reqwest::Url::parse(&sub.url).map_err(|e| format!("Invalid subscription URL: {e}"))?;
-    match parsed.scheme() {
-        "https" => {
-            sub.allow_insecure_http = false;
-            Ok(())
-        }
-        "http" => {
-            if !sub.allow_insecure_http {
-                return Err(
-                    "Plaintext http:// subscription URLs require explicit opt-in ('Allow insecure HTTP subscription')."
-                        .to_string(),
-                );
-            }
-            Ok(())
-        }
-        other => Err(format!(
-            "Unsupported subscription URL scheme '{other}' (only https://, or explicitly allowed http://, is supported)"
-        )),
-    }
 }
 
 #[tauri::command]
@@ -97,160 +60,6 @@ pub async fn delete_subscription(state: State<'_, AppState>, id: String) -> Resu
         Ok(deleted)
     })
     .await
-}
-
-fn subscription_refresh_lock_map(
-) -> &'static parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
-    use std::sync::OnceLock;
-    static LOCKS: OnceLock<parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
-        OnceLock::new();
-    LOCKS.get_or_init(|| parking_lot::Mutex::new(HashMap::new()))
-}
-
-fn subscription_refresh_mutex(id: &str) -> Arc<tokio::sync::Mutex<()>> {
-    let mut map = subscription_refresh_lock_map().lock();
-    if map.len() > 64 {
-        map.retain(|k, v| k == id || Arc::strong_count(v) > 1);
-    }
-    map.entry(id.to_string())
-        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-        .clone()
-}
-
-fn remove_subscription_refresh_mutex(id: &str) {
-    let mut map = subscription_refresh_lock_map().lock();
-    if let Some(lock) = map.get(id) {
-        if Arc::strong_count(lock) <= 1 {
-            map.remove(id);
-        }
-    }
-}
-
-/// Shared single-flight subscription refresh implementation used by both the IPC command
-/// and the background auto-refresh scheduler (NP-P1-06 / NP-P2-02).
-pub async fn refresh_subscription_by_id(
-    db: &Database,
-    core_manager: &CoreManager,
-    id: &str,
-) -> Result<SubscriptionParseReport, String> {
-    let lock = subscription_refresh_mutex(id);
-    let _guard = lock.lock().await;
-
-    let db_for_read = db.clone();
-    let id_owned = id.to_string();
-    let mut sub = run_blocking(move || {
-        db_for_read
-            .get_subscription(&id_owned)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("Subscription not found: {id_owned}"))
-    })
-    .await?;
-
-    if sub.url.starts_with(crate::parser::LOCAL_CONFIG_URL_PREFIX) {
-        return Err(
-            "Local imported config cannot be refreshed online; drag or select a local file to update it."
-                .to_string(),
-        );
-    }
-
-    let core_status = core_manager.status();
-    let local_port = if matches!(core_status.lifecycle, CoreLifecycleState::Running) {
-        core_status
-            .local_sysproxy_port
-            .or(core_status.actual_mixed_port)
-            .or(core_status.requested_port)
-    } else {
-        None
-    };
-
-    let (report, user_info) = match fetch_and_parse_subscription(&sub, local_port, 15, 2).await {
-        Ok(res) => {
-            core_manager.telemetry().record_subscription_refresh(true);
-            res
-        }
-        Err(err) => {
-            core_manager.telemetry().record_subscription_refresh(false);
-            tracing::warn!(
-                target: "novaproxy::subscription",
-                "Failed to refresh subscription '{}': {}",
-                sub.name,
-                err
-            );
-            return Err(err.to_string());
-        }
-    };
-    tracing::info!(
-        target: "novaproxy::subscription",
-        "Refreshed subscription '{}': {} nodes",
-        sub.name,
-        report.nodes.len()
-    );
-
-    let db_for_write = db.clone();
-    let cm_for_write = core_manager.clone();
-    let report = run_blocking(move || {
-        let mut report = report;
-        apply_userinfo_to_subscription(&mut sub, &user_info);
-        db_for_write
-            .upsert_subscription(&sub)
-            .map_err(|e| e.to_string())?;
-
-        let prev_settings = db_for_write.get_app_settings().ok();
-        let prev_active_node = prev_settings
-            .as_ref()
-            .and_then(|s| s.active_node_id.as_deref())
-            .and_then(|nid| db_for_write.get_node(nid).ok().flatten());
-        let prev_sub_id = prev_active_node
-            .as_ref()
-            .and_then(|n| n.subscription_id.clone());
-        let prev_region = prev_active_node
-            .as_ref()
-            .map(|n| crate::generator::dns::detect_node_region(&n.server, &[]));
-
-        let parsed_nodes = report.nodes.clone();
-        let synced_nodes = db_for_write
-            .sync_subscription_nodes(&sub.id, report.nodes)
-            .map_err(|e| e.to_string())?;
-
-        report.groups = db_for_write
-            .sync_groups(Some(&sub.id), &parsed_nodes, &synced_nodes, report.groups)
-            .map_err(|e| e.to_string())?;
-        report.nodes = synced_nodes;
-
-        let all_nodes = db_for_write.list_nodes().map_err(|e| e.to_string())?;
-        let existing_node_ids: std::collections::HashSet<&str> =
-            all_nodes.iter().map(|n| n.id.as_str()).collect();
-        let _ = db_for_write.modify_app_settings_atomic(false, false, |settings| {
-            if let Some(ref active_id) = settings.active_node_id {
-                if !existing_node_ids.contains(active_id.as_str()) {
-                    let preferred_sub = prev_sub_id.as_deref().or(Some(sub.id.as_str()));
-                    if let Some(fallback) =
-                        pick_fallback_node(&all_nodes, preferred_sub, prev_region)
-                    {
-                        tracing::info!(
-                            target: "novaproxy::subscription",
-                            "Previously selected node '{}' was removed by subscription '{}'; falling back to '{}' ({})",
-                            active_id,
-                            sub.name,
-                            fallback.name,
-                            fallback.id
-                        );
-                        settings.active_node_id = Some(fallback.id.clone());
-                    } else {
-                        settings.active_node_id = None;
-                    }
-                    return Ok((true, ()));
-                }
-            }
-            Ok((false, ()))
-        });
-
-        cm_for_write.mark_config_dirty();
-        Ok(report)
-    })
-    .await?;
-
-    Ok(report)
 }
 
 #[tauri::command]

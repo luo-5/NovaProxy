@@ -1,11 +1,11 @@
 use crate::model::ProxyNode;
 use crate::parser::error::{ParseError, ParseResult};
 use crate::parser::node_to_share_link;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(all(feature = "gui", not(any(target_os = "android", target_os = "ios"))))]
 use image::{DynamicImage, GrayImage};
 use qrcode::render::svg;
 use qrcode::QrCode;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(all(feature = "gui", not(any(target_os = "android", target_os = "ios"))))]
 use rqrr::PreparedImage;
 
 /// Encodes an arbitrary string (e.g. a share link) into an SVG QR code string
@@ -31,17 +31,23 @@ pub fn encode_node_qr_svg(node: &ProxyNode) -> ParseResult<String> {
 }
 
 /// Encodes a string into a PNG image buffer containing the QR code (useful for round-trip tests and file export)
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(all(feature = "gui", not(any(target_os = "android", target_os = "ios"))))]
 pub fn encode_qr_png_bytes(content: &str) -> ParseResult<Vec<u8>> {
     let trimmed = content.trim();
     if trimmed.is_empty() {
         return Err(ParseError::EmptyInput);
     }
     let code = QrCode::new(trimmed.as_bytes()).map_err(|e| ParseError::QrCode(e.to_string()))?;
-    let luma_img = code
-        .render::<image::Luma<u8>>()
-        .min_dimensions(256, 256)
-        .build();
+    // Keep image support target-local. qrcode/image would enable image on Android too.
+    let side = code.width() as u32 + 8;
+    let scale = 256u32.div_ceil(side);
+    let luma_img = GrayImage::from_fn(side * scale, side * scale, |x, y| {
+        let (x, y) = (x / scale, y / scale);
+        let dark = (4..side - 4).contains(&x)
+            && (4..side - 4).contains(&y)
+            && code[((x - 4) as usize, (y - 4) as usize)] == qrcode::Color::Dark;
+        image::Luma([if dark { 0 } else { 255 }])
+    });
     let dyn_img = DynamicImage::ImageLuma8(luma_img);
     let mut buf = std::io::Cursor::new(Vec::new());
     dyn_img
@@ -58,7 +64,7 @@ pub fn decode_qr_from_image_bytes(image_bytes: &[u8]) -> ParseResult<Vec<String>
             "QR image exceeds maximum allowed size of 8 MiB".to_string(),
         ));
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(all(feature = "gui", not(any(target_os = "android", target_os = "ios"))))]
     {
         let mut reader = image::ImageReader::new(std::io::Cursor::new(image_bytes))
             .with_guessed_format()
@@ -74,7 +80,7 @@ pub fn decode_qr_from_image_bytes(image_bytes: &[u8]) -> ParseResult<Vec<String>
         let gray = img.to_luma8();
         decode_qr_from_gray_image(gray)
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(not(feature = "gui"), target_os = "android", target_os = "ios"))]
     {
         let _ = image_bytes;
         Err(ParseError::QrCode(
@@ -85,7 +91,7 @@ pub fn decode_qr_from_image_bytes(image_bytes: &[u8]) -> ParseResult<Vec<String>
 }
 
 /// Decodes all QR code payloads found in an 8-bit grayscale image
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(all(feature = "gui", not(any(target_os = "android", target_os = "ios"))))]
 pub fn decode_qr_from_gray_image(gray: GrayImage) -> ParseResult<Vec<String>> {
     let mut prepared = PreparedImage::prepare(gray);
     let grids = prepared.detect_grids();
@@ -110,6 +116,7 @@ pub fn decode_qr_from_gray_image(gray: GrayImage) -> ParseResult<Vec<String>> {
 }
 
 /// Captures the current desktop screen and decodes any visible QR codes
+#[cfg(feature = "gui")]
 pub fn decode_qr_from_screen() -> ParseResult<Vec<String>> {
     #[cfg(target_os = "windows")]
     {
@@ -173,7 +180,7 @@ pub fn decode_qr_from_screen() -> ParseResult<Vec<String>> {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(feature = "gui", target_os = "windows"))]
 mod win32_screen_capture {
     use super::*;
     use std::ffi::c_void;
@@ -331,4 +338,16 @@ mod win32_screen_capture {
             })
         }
     }
+}
+
+pub fn encode_qr_terminal(content: &str) -> ParseResult<String> {
+    if content.trim().is_empty() {
+        return Err(ParseError::EmptyInput);
+    }
+    let code =
+        QrCode::new(content.trim().as_bytes()).map_err(|e| ParseError::QrCode(e.to_string()))?;
+    Ok(code
+        .render::<qrcode::render::unicode::Dense1x2>()
+        .quiet_zone(true)
+        .build())
 }
