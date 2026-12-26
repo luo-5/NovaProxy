@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Requires only the Kotlin/JVM compiler and a JRE, no Android device or SDK.
+set -euo pipefail
+cd "$(dirname "$0")/../src-tauri/plugins/tauri-plugin-android-vpn/android/src"
+out=$(mktemp -d)
+trap 'rm -r -- "$out"' EXIT
+kotlinc -Werror main/java/com/novaproxy/androidvpn/TunnelStarts.kt \
+  test/java/com/novaproxy/androidvpn/TunnelStartsTest.kt -include-runtime -d "$out/test.jar"
+java -jar "$out/test.jar"
