@@ -6,9 +6,9 @@ mod imp {
     use crate::model::CoreType;
     use crate::storage::atomic::{apply_windows_sddl_dacl, atomic_write_file};
     use crate::system::helper_protocol::{
-        build_pipe_sddl, compute_file_sha256_sync, validate_helper_config, validate_helper_core,
-        validate_work_dir_against_policy, HelperCoreDigest, HelperEvent, HelperLogStream,
-        HelperPolicy, HelperPongData, HelperRequest, HELPER_ADMIN_ONLY_FILE_SDDL,
+        build_pipe_sddl, compute_file_sha256_sync, validate_helper_config_for_work_dir,
+        validate_helper_core, validate_work_dir_against_policy, HelperCoreDigest, HelperEvent,
+        HelperLogStream, HelperPolicy, HelperPongData, HelperRequest, HELPER_ADMIN_ONLY_FILE_SDDL,
         HELPER_PROTOCOL_VERSION, MAX_IPC_LINE_BYTES,
     };
     use std::ffi::c_void;
@@ -341,10 +341,6 @@ mod imp {
                         return;
                     }
                 };
-                if let Err(msg) = validate_helper_config(core, &config_content) {
-                    let _ = send_event(&mut write_half, &HelperEvent::Error { message: msg }).await;
-                    return;
-                }
                 let allowed_work_dir = PathBuf::from(&state.cfg.policy.allowed_work_dir);
                 let validated_work_dir =
                     match validate_work_dir_against_policy(Path::new(&work_dir), &allowed_work_dir)
@@ -357,6 +353,14 @@ mod imp {
                             return;
                         }
                     };
+                if let Err(msg) = validate_helper_config_for_work_dir(
+                    core,
+                    &config_content,
+                    Some(&validated_work_dir),
+                ) {
+                    let _ = send_event(&mut write_half, &HelperEvent::Error { message: msg }).await;
+                    return;
+                }
                 let bin_path = state.cfg.cores_dir.join(bin_name);
                 let bin_ok = std::fs::symlink_metadata(&bin_path)
                     .map(|m| !m.file_type().is_symlink() && m.is_file())
@@ -692,7 +696,7 @@ mod imp_macos {
     use crate::model::CoreType;
     use crate::storage::atomic::atomic_write_private_file;
     use crate::system::helper_protocol::{
-        compute_file_sha256_sync, validate_helper_config, validate_helper_core,
+        compute_file_sha256_sync, validate_helper_config_for_work_dir, validate_helper_core,
         validate_work_dir_against_policy, verify_unix_peer_uid, HelperCoreDigest, HelperEvent,
         HelperLogStream, HelperPolicy, HelperPongData, HelperRequest, HELPER_PROTOCOL_VERSION,
         MAX_IPC_LINE_BYTES,
@@ -839,7 +843,27 @@ mod imp_macos {
         false
     }
 
+    struct UmaskGuard(libc::mode_t);
+
+    impl UmaskGuard {
+        fn push(mask: libc::mode_t) -> Self {
+            let prev = unsafe { libc::umask(mask) };
+            Self(prev)
+        }
+    }
+
+    impl Drop for UmaskGuard {
+        fn drop(&mut self) {
+            unsafe {
+                libc::umask(self.0);
+            }
+        }
+    }
+
     fn kill_process_group(pid: u32, force: bool) {
+        if pid == 0 || pid > i32::MAX as u32 {
+            return;
+        }
         let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
         unsafe {
             let _ = libc::kill(-(pid as i32), sig);
@@ -920,11 +944,6 @@ mod imp_macos {
                         return;
                     }
                 };
-                if let Err(msg) = validate_helper_config(core, &config_content) {
-                    let _ =
-                        write_event(&mut write_half, &HelperEvent::Error { message: msg }).await;
-                    return;
-                }
                 let validated_work_dir = match validate_work_dir_against_policy(
                     Path::new(&work_dir),
                     Path::new(&state.cfg.policy.allowed_work_dir),
@@ -936,6 +955,15 @@ mod imp_macos {
                         return;
                     }
                 };
+                if let Err(msg) = validate_helper_config_for_work_dir(
+                    core,
+                    &config_content,
+                    Some(&validated_work_dir),
+                ) {
+                    let _ =
+                        write_event(&mut write_half, &HelperEvent::Error { message: msg }).await;
+                    return;
+                }
                 let core_bin = state.cfg.cores_dir.join(bin_name);
                 let bin_ok = std::fs::symlink_metadata(&core_bin)
                     .map(|m| !m.file_type().is_symlink() && m.is_file())
@@ -1141,7 +1169,7 @@ mod imp_macos {
                     }
                 }
 
-                let _ = std::fs::remove_file(&cfg_path);
+                scrub_runtime_dir(&state.cfg.runtime_dir);
                 let mut guard = state.active.lock().await;
                 if guard.as_ref().is_some_and(|s| s.id == session_id) {
                     *guard = None;
@@ -1157,10 +1185,15 @@ mod imp_macos {
         let _ = std::fs::create_dir_all(&cfg.runtime_dir);
         scrub_runtime_dir(&cfg.runtime_dir);
         let sock_path = PathBuf::from(&cfg.pipe_name);
-        if sock_path.exists() {
+        if std::fs::symlink_metadata(&sock_path).is_ok() {
             let _ = std::fs::remove_file(&sock_path);
         }
-        let listener = UnixListener::bind(&sock_path)?;
+        // Restrict umask before bind() so the socket is created 0600 (root-only) atomically,
+        // eliminating the brief world-accessible window prior to chown/chmod.
+        let listener = {
+            let _umask = UmaskGuard::push(0o177);
+            UnixListener::bind(&sock_path)?
+        };
         restrict_helper_socket(&sock_path, cfg.policy.owner_uid)?;
 
         let installed_cores = scan_installed_cores(&cfg.cores_dir);

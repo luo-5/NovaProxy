@@ -176,9 +176,33 @@ pub async fn get_helper_service_info(
     .await
 }
 
+async fn stop_running_tun_core_before_helper_op(state: &AppState) {
+    let status = state.core_manager.status();
+    let tun_enabled = state
+        .db
+        .get_app_settings()
+        .map(|s| s.tun_mode)
+        .unwrap_or(false);
+    if tun_enabled
+        && matches!(
+            status.lifecycle,
+            CoreLifecycleState::Running | CoreLifecycleState::Starting
+        )
+    {
+        tracing::info!(
+            "Stopping active TUN core cleanly before NovaProxyHelper install/sync/uninstall to avoid crash/auto-heal race"
+        );
+        let _ = state.core_manager.stop().await;
+        if state.sysproxy_manager.is_active() {
+            let _ = state.sysproxy_manager.restore_original();
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn install_tun_service(state: State<'_, AppState>) -> Result<WintunStatus, String> {
     let state = state.inner().clone();
+    stop_running_tun_core_before_helper_op(&state).await;
     run_blocking(move || {
         let bundled = state.core_manager.cores_dir();
         let override_dir = state.core_manager.effective_updater_cores_dir();
@@ -195,6 +219,7 @@ pub async fn install_tun_service(state: State<'_, AppState>) -> Result<WintunSta
 #[tauri::command]
 pub async fn uninstall_tun_service(state: State<'_, AppState>) -> Result<WintunStatus, String> {
     let state = state.inner().clone();
+    stop_running_tun_core_before_helper_op(&state).await;
     run_blocking(move || {
         let bundled = state.core_manager.cores_dir();
         let override_dir = state.core_manager.effective_updater_cores_dir();

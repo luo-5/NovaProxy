@@ -661,9 +661,6 @@ mod imp {
         std::fs::create_dir_all(work_dir)
             .map_err(|e| format!("Failed to prepare runtime directory: {e}"))?;
 
-        std::fs::create_dir_all(work_dir)
-            .map_err(|e| format!("Failed to prepare runtime directory: {e}"))?;
-
         let mut args = vec![
             "install".to_string(),
             "--owner-sid".to_string(),
@@ -740,9 +737,9 @@ mod imp_macos {
     use crate::model::CoreType;
     use crate::system::helper_protocol::{
         build_macos_osascript_admin_shell, compute_file_sha256_sync,
-        helper_core_binary_name_for_platform, helper_needs_sync, HelperEvent, HelperLogStream,
-        HelperPongData, HelperRequest, HelperServiceInfo, MACOS_HELPER_BIN_PATH,
-        MACOS_HELPER_SOCKET_PATH,
+        helper_core_binary_name_for_platform, helper_needs_sync, macos_bundled_helper_candidates,
+        HelperEvent, HelperLogStream, HelperPongData, HelperRequest, HelperServiceInfo,
+        MACOS_HELPER_BIN_PATH, MACOS_HELPER_SOCKET_PATH,
     };
     use crate::system::service::{query_service_state, ServiceState};
     use parking_lot::Mutex;
@@ -783,18 +780,10 @@ mod imp_macos {
         cores_dir: &Path,
         override_cores_dir: Option<&Path>,
     ) -> Option<PathBuf> {
-        let mut candidates = Vec::new();
-        if let Some(ov) = override_cores_dir {
-            candidates.push(ov.join("novaproxy-helper"));
-        }
-        candidates.push(cores_dir.join("novaproxy-helper"));
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                candidates.push(dir.join("novaproxy-helper"));
-                candidates.push(dir.join("resources").join("cores").join("novaproxy-helper"));
-            }
-        }
-        candidates.into_iter().find(|p| p.is_file())
+        let current_exe = std::env::current_exe().ok();
+        macos_bundled_helper_candidates(cores_dir, override_cores_dir, current_exe.as_deref())
+            .into_iter()
+            .find(|p| p.is_file())
     }
 
     async fn write_request(
