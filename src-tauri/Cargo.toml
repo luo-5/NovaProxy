@@ -10,7 +10,7 @@ default-run = "novaproxy"
 [features]
 default = ["gui"]
 gui = ["dep:tauri-build", "dep:tauri", "dep:tauri-plugin-shell", "dep:tauri-plugin-android-vpn", "dep:rqrr", "dep:image"]
-cli = ["dep:clap", "dep:clap_complete", "dep:ratatui", "dep:crossterm", "dep:unicode-width", "dep:zeroize", "dep:pbkdf2", "dep:subtle"]
+cli = ["dep:clap", "dep:clap_complete", "dep:ratatui", "dep:crossterm", "dep:unicode-width", "dep:subtle"]
 
 [[bin]]
 name = "novaproxy-cli"
@@ -42,8 +42,8 @@ clap_complete = { version = "4.5", optional = true }
 ratatui = { version = "0.29", default-features = false, features = ["crossterm"], optional = true }
 crossterm = { version = "0.28", optional = true }
 unicode-width = { version = "0.2", optional = true }
-zeroize = { version = "1", optional = true }
-pbkdf2 = { version = "0.12", optional = true }
+zeroize = "1"
+pbkdf2 = "0.12"
 subtle = { version = "2", optional = true }
 tauri = { optional = true, version = "2.1", features = [] }
 tauri-plugin-shell = { optional = true, version = "2.0" }

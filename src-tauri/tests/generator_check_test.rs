@@ -568,6 +568,7 @@ async fn test_singbox_config_generation_and_binary_check() {
         test_url: Some("https://www.gstatic.com/generate_204".to_string()),
         interval_secs: Some(300),
         sort_order: 0,
+        ..Default::default()
     }];
 
     let settings = AppSettings {
@@ -645,6 +646,7 @@ async fn test_mihomo_config_generation_and_binary_check() {
         test_url: Some("https://www.gstatic.com/generate_204".to_string()),
         interval_secs: Some(300),
         sort_order: 0,
+        ..Default::default()
     }];
 
     let settings = AppSettings {

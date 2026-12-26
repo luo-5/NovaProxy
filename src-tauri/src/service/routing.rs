@@ -114,6 +114,7 @@ pub async fn switch_scene_group_target_impl(
     scene_id: String,
     target_mode: crate::model::SceneTargetMode,
     target_node_id: Option<String>,
+    target_group_id: Option<String>,
 ) -> Result<crate::model::SceneSwitchResult, String> {
     let db = state.db.clone();
     let core_manager = state.core_manager.clone();
@@ -127,6 +128,7 @@ pub async fn switch_scene_group_target_impl(
     let (prev_mode, scene_routing_enabled, scene_enabled, target_label, clash_target_candidates) =
         run_blocking(move || {
             let mut routing = db.get_routing_settings().map_err(|e| e.to_string())?;
+            let before = routing.clone();
             let nodes = db.list_nodes().map_err(|e| e.to_string())?;
             if routing.scene_groups.is_empty() {
                 routing.scene_groups = crate::model::default_scene_groups();
@@ -141,6 +143,12 @@ pub async fn switch_scene_group_target_impl(
             };
             let prev = scene.target_mode;
             let scene_enabled = scene.enabled;
+            if target_group_id.is_some()
+                && (target_mode != crate::model::SceneTargetMode::Auto || clean_node_id.is_some())
+            {
+                return Err("Group selection requires Auto mode".into());
+            }
+            scene.target_group_id = target_group_id.clone();
             scene.target_mode = target_mode;
             scene.target_node_id = if target_mode == crate::model::SceneTargetMode::Node {
                 clean_node_id.clone()
@@ -150,6 +158,18 @@ pub async fn switch_scene_group_target_impl(
             routing.scene_groups =
                 crate::model::routing::normalize_scene_groups(&routing.scene_groups);
             let (label, candidates) = match target_mode {
+                crate::model::SceneTargetMode::Auto if target_group_id.is_some() => {
+                    let id = target_group_id.as_deref().unwrap_or_default();
+                    let g = db
+                        .get_group(id)
+                        .map_err(|_| "Could not load group")?
+                        .filter(|g| g.is_user_defined)
+                        .ok_or("Unknown policy group")?;
+                    if super::groups::resolve_group_member_node_ids(&g, &nodes).is_empty() {
+                        return Err("Empty policy group".into());
+                    }
+                    (g.name, vec![super::groups::tag(id)])
+                }
                 crate::model::SceneTargetMode::Auto => (
                     "AUTO".to_string(),
                     vec!["auto".to_string(), "AUTO".to_string()],
@@ -179,7 +199,7 @@ pub async fn switch_scene_group_target_impl(
                     (node.name.clone(), cands)
                 }
             };
-            db.save_routing_settings(&routing)
+            db.save_scene_changes(before, routing)
                 .map_err(|e| e.to_string())?;
             Ok((
                 prev,

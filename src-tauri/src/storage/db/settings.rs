@@ -7,8 +7,8 @@ use serde::{de::DeserializeOwned, Serialize};
 use super::{Database, StorageResult};
 
 pub(super) const APP_SETTINGS_KEY: &str = "app_settings";
-const ROUTING_SETTINGS_KEY: &str = "routing_settings";
-const DNS_SETTINGS_KEY: &str = "dns_settings";
+pub(super) const ROUTING_SETTINGS_KEY: &str = "routing_settings";
+pub(super) const DNS_SETTINGS_KEY: &str = "dns_settings";
 
 fn encrypt_secret_field(secrets: &SecretBox, value: &str) -> StorageResult<String> {
     if value.is_empty() || is_encrypted(value) {
@@ -24,7 +24,7 @@ fn decrypt_secret_field(secrets: &SecretBox, stored: &str) -> StorageResult<Stri
     secrets.decrypt_secret(stored)
 }
 
-fn encrypt_app_settings_for_storage(
+pub(super) fn encrypt_app_settings_for_storage(
     secrets: &SecretBox,
     settings: &AppSettings,
 ) -> StorageResult<AppSettings> {
@@ -38,7 +38,7 @@ fn encrypt_app_settings_for_storage(
     Ok(stored)
 }
 
-fn decrypt_app_settings_from_storage(
+pub(super) fn decrypt_app_settings_from_storage(
     secrets: &SecretBox,
     settings: &mut AppSettings,
 ) -> StorageResult<()> {
@@ -86,7 +86,11 @@ fn quarantine_corrupt_setting(conn: &Connection, key: &str, raw_json: &str) {
     );
 }
 
-fn read_json_setting_conn<T>(conn: &Connection, key: &str, strict: bool) -> StorageResult<T>
+pub(super) fn read_json_setting_conn<T>(
+    conn: &Connection,
+    key: &str,
+    strict: bool,
+) -> StorageResult<T>
 where
     T: DeserializeOwned + Default,
 {
@@ -119,7 +123,11 @@ where
     }
 }
 
-fn write_json_setting_tx<T>(tx: &Transaction<'_>, key: &str, value: &T) -> StorageResult<()>
+pub(super) fn write_json_setting_tx<T>(
+    tx: &Transaction<'_>,
+    key: &str,
+    value: &T,
+) -> StorageResult<()>
 where
     T: Serialize,
 {

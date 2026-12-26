@@ -752,6 +752,7 @@ fn parse_singbox_proxy_groups(outbounds: &[Value], nodes: &[ProxyNode]) -> Vec<N
             test_url: rg.test_url.clone(),
             interval_secs: rg.interval_secs,
             sort_order: idx as i32,
+            ..Default::default()
         });
     }
     result

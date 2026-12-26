@@ -175,8 +175,16 @@ pub async fn switch_scene_group_target(
     scene_id: String,
     target_mode: crate::model::SceneTargetMode,
     target_node_id: Option<String>,
+    target_group_id: Option<String>,
 ) -> Result<crate::model::SceneSwitchResult, String> {
-    switch_scene_group_target_impl(&state, scene_id, target_mode, target_node_id).await
+    switch_scene_group_target_impl(
+        &state,
+        scene_id,
+        target_mode,
+        target_node_id,
+        target_group_id,
+    )
+    .await
 }
 #[tauri::command]
 pub async fn simulate_routing_rule(

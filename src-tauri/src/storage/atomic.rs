@@ -52,6 +52,11 @@ pub fn apply_windows_sddl_dacl(path: &Path, sddl: &str) -> std::io::Result<()> {
     windows_acl::apply_sddl_dacl(path, sddl)
 }
 
+#[cfg(windows)]
+pub(crate) fn enforce_private_file_acl(path: &Path) -> std::io::Result<()> {
+    windows_acl::apply_owner_only_dacl(path, false)
+}
+
 /// Best-effort Windows ACL restriction: replaces the DACL of `path` with a protected one granting
 /// Full Access to the current user and LOCAL_SYSTEM only. Missing paths are skipped silently and
 /// failures are logged instead of aborting the caller (mirrors the lenient Unix behaviour).

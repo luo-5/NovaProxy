@@ -51,7 +51,7 @@ fn sample_node(id: &str, sub_id: Option<&str>) -> ProxyNode {
 #[test]
 fn test_migrations_and_settings_crud() {
     let db = Database::open_in_memory().expect("open in-memory db");
-    assert_eq!(db.applied_migrations().unwrap(), vec![1, 2, 3]);
+    assert_eq!(db.applied_migrations().unwrap(), vec![1, 2, 3, 4]);
 
     let default_settings = db.get_app_settings().unwrap();
     assert_eq!(default_settings.mixed_port, 7890);
@@ -170,6 +170,7 @@ fn test_subscriptions_nodes_groups_and_latency_cascade() {
         test_url: Some("https://www.gstatic.com/generate_204".to_string()),
         interval_secs: Some(300),
         sort_order: 0,
+        ..Default::default()
     };
     db.upsert_group(&group).unwrap();
     let loaded_group = db.get_group("group-1").unwrap().unwrap();
@@ -236,6 +237,7 @@ fn test_sync_groups_remaps_dedup_ids_and_cleans_stale_subscription_groups() {
         test_url: None,
         interval_secs: None,
         sort_order: 0,
+        ..Default::default()
     };
     db.upsert_group(&stale).unwrap();
 
@@ -248,6 +250,7 @@ fn test_sync_groups_remaps_dedup_ids_and_cleans_stale_subscription_groups() {
             test_url: Some("https://www.gstatic.com/generate_204".to_string()),
             interval_secs: Some(300),
             sort_order: 0,
+            ..Default::default()
         },
         NodeGroup {
             id: "empty-grp".to_string(),
@@ -257,6 +260,7 @@ fn test_sync_groups_remaps_dedup_ids_and_cleans_stale_subscription_groups() {
             test_url: None,
             interval_secs: None,
             sort_order: 1,
+            ..Default::default()
         },
     ];
 
@@ -365,6 +369,7 @@ fn test_atomic_settings_modify_corrupt_quarantine_and_case_sensitive_groups() {
         test_url: None,
         interval_secs: None,
         sort_order: 0,
+        ..Default::default()
     };
     let sub_lower = NodeGroup {
         id: "sub:abc:g1".to_string(),
@@ -374,6 +379,7 @@ fn test_atomic_settings_modify_corrupt_quarantine_and_case_sensitive_groups() {
         test_url: None,
         interval_secs: None,
         sort_order: 1,
+        ..Default::default()
     };
     db.upsert_group(&sub_upper).unwrap();
     db.upsert_group(&sub_lower).unwrap();
@@ -406,8 +412,10 @@ fn test_subscription_allow_insecure_http_roundtrip_and_idempotent_upgrade() {
              sort_order INTEGER NOT NULL DEFAULT 0,
              created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
          );
+         CREATE TABLE groups (id TEXT PRIMARY KEY NOT NULL);
          CREATE TABLE nodes (
              id TEXT PRIMARY KEY NOT NULL,
+             subscription_id TEXT,
              node_json TEXT NOT NULL DEFAULT '{}',
              sort_order INTEGER NOT NULL DEFAULT 0,
              created_at INTEGER NOT NULL DEFAULT 0
@@ -950,6 +958,7 @@ fn group_write_failure_rolls_back_entire_refresh() {
         test_url: None,
         interval_secs: None,
         sort_order: 0,
+        ..Default::default()
     });
     db.conn.lock().execute_batch("CREATE TRIGGER fail_group BEFORE INSERT ON groups BEGIN SELECT RAISE(ABORT, 'test rollback'); END;").unwrap();
     assert!(db
@@ -1043,4 +1052,94 @@ fn partial_settings_updates_never_replace_unreadable_rows_with_defaults() {
             assert_eq!(db.get_app_settings_strict().unwrap(), original);
         }
     }
+}
+
+#[test]
+fn policy_group_survives_refresh_and_matches_new_nodes() {
+    use crate::service::groups::resolve_group_member_node_ids as members;
+    let (db, sub, mut report) = refresh_fixture();
+    let group = NodeGroup {
+        id: "sub:source:manual".into(),
+        name: "香港".into(),
+        group_type: GroupType::UrlTest,
+        filter_regex: Some("香港|HK".into()),
+        exclude_regex: Some("过期".into()),
+        subscription_id: Some(sub.id.clone()),
+        tolerance_ms: Some(27),
+        is_user_defined: true,
+        ..Default::default()
+    };
+    db.save_user_group(&group, true).unwrap();
+    assert!(db.save_user_group(&group, true).is_err());
+    report.nodes[0].name = "HK".into();
+    db.commit_subscription_report(&sub, Some(&Default::default()), report.clone())
+        .unwrap();
+    let first = db.list_nodes().unwrap();
+    assert_eq!(members(&group, &first), vec![first[0].id.clone()]);
+    let mut second = sample_node("new", None);
+    second.name = "香港".into();
+    second.port = 448;
+    let mut excluded = sample_node("excluded", None);
+    excluded.name = "香港 过期".into();
+    excluded.port = 447;
+    report.nodes = vec![second, excluded];
+    db.commit_subscription_report(&sub, Some(&Default::default()), report)
+        .unwrap();
+    let persisted = db.get_group(&group.id).unwrap().unwrap();
+    assert_eq!(group, persisted);
+    assert_eq!(members(&persisted, &db.list_nodes().unwrap()), vec!["new"]);
+    let mut routing = crate::model::RoutingSettings {
+        scene_groups: crate::model::default_scene_groups(),
+        ..Default::default()
+    };
+    routing.scene_groups[0].target_group_id = Some(group.id.clone());
+    db.save_routing_settings(&routing).unwrap();
+    assert!(db.delete_user_group(&group.id).is_err());
+    routing.scene_groups[0].target_group_id = None;
+    db.save_routing_settings(&routing).unwrap();
+    db.delete_user_group(&group.id).unwrap();
+    assert!(db.get_group(&group.id).unwrap().is_none());
+    assert!(db.save_user_group(&group, false).is_err());
+}
+
+#[test]
+fn concurrent_scene_changes_preserve_other_settings_and_reject_deleted_groups() {
+    let db = Database::open_in_memory().unwrap();
+    let original = db.get_routing_settings().unwrap();
+    let mut new = original.clone();
+    new.scene_routing_enabled = true;
+    db.save_scene_changes(original.clone(), new.clone())
+        .unwrap();
+    assert!(db.save_scene_changes(original.clone(), original).is_err());
+    let mut target = new.clone();
+    target.scene_groups = crate::model::default_scene_groups();
+    target.scene_groups[0].target_group_id = Some("deleted".into());
+    assert!(db.save_scene_changes(new.clone(), target).is_err());
+    assert_eq!(db.get_routing_settings().unwrap(), new);
+}
+
+#[test]
+fn deleting_last_explicit_member_does_not_expand_a_filtered_policy() {
+    let db = Database::open_in_memory().unwrap();
+    let first = sample_node("first", None);
+    let mut second = sample_node("second", None);
+    second.port = 555;
+    db.upsert_node(&first).unwrap();
+    db.upsert_node(&second).unwrap();
+    let group = NodeGroup {
+        id: "policy".into(),
+        name: "restricted".into(),
+        node_ids: vec![first.id.clone()],
+        filter_regex: Some("Test".into()),
+        is_user_defined: true,
+        ..Default::default()
+    };
+    db.save_user_group(&group, true).unwrap();
+    db.delete_node(&first.id).unwrap();
+    let stored = db.get_group("policy").unwrap().unwrap();
+    assert!(crate::service::groups::resolve_group_member_node_ids(
+        &stored,
+        &db.list_nodes().unwrap()
+    )
+    .is_empty());
 }

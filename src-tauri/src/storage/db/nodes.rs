@@ -8,12 +8,19 @@ impl Database {
     // ==================== Nodes CRUD ====================
 
     pub fn upsert_node(&self, node: &ProxyNode) -> StorageResult<()> {
+        self.upsert_node_conn(&self.conn.lock(), node)
+    }
+
+    pub(super) fn upsert_node_conn(
+        &self,
+        conn: &rusqlite::Connection,
+        node: &ProxyNode,
+    ) -> StorageResult<()> {
         let fingerprint = node.compute_fingerprint();
         let plain_json = serde_json::to_string(node)?;
         let node_json = self.encrypt_secret(&plain_json)?;
         let now = Utc::now().timestamp();
-        let conn = self.conn.lock();
-        conn.execute(
+        conn.prepare_cached(
             "INSERT INTO nodes (
                 id, name, server, port, protocol, subscription_id, group_id,
                 fingerprint, latency_ms, sort_order, node_json, created_at, updated_at
@@ -30,21 +37,21 @@ impl Database {
                 sort_order = excluded.sort_order,
                 node_json = excluded.node_json,
                 updated_at = excluded.updated_at",
-            params![
-                node.id,
-                node.name,
-                node.server,
-                node.port,
-                node.protocol.as_str(),
-                node.subscription_id,
-                node.group_id,
-                fingerprint,
-                node.latency,
-                node.sort_order,
-                node_json,
-                now,
-            ],
-        )?;
+        )?
+        .execute(params![
+            node.id,
+            node.name,
+            node.server,
+            node.port,
+            node.protocol.as_str(),
+            node.subscription_id,
+            node.group_id,
+            fingerprint,
+            node.latency,
+            node.sort_order,
+            node_json,
+            now,
+        ])?;
         Ok(())
     }
 
@@ -70,8 +77,32 @@ impl Database {
         }
     }
 
+    pub(crate) fn edit_nodes_checked(
+        &self,
+        f: impl FnOnce(&mut Vec<ProxyNode>) -> Result<usize, String>,
+    ) -> Result<(), String> {
+        let mut conn = self.conn.lock();
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| "Database busy")?;
+        let mut nodes = self
+            .list_nodes_conn(&tx, true)
+            .map_err(|_| "Cannot read nodes")?;
+        let index = f(&mut nodes)?;
+        self.upsert_node_conn(&tx, nodes.get(index).ok_or("Unknown node")?)
+            .map_err(|_| "Cannot save node")?;
+        tx.commit().map_err(|_| "Cannot commit node".into())
+    }
+
     pub fn list_nodes(&self) -> StorageResult<Vec<ProxyNode>> {
-        let conn = self.conn.lock();
+        self.list_nodes_conn(&self.conn.lock(), false)
+    }
+
+    pub(super) fn list_nodes_conn(
+        &self,
+        conn: &rusqlite::Connection,
+        strict: bool,
+    ) -> StorageResult<Vec<ProxyNode>> {
         let mut stmt = conn.prepare(
             "SELECT id, node_json, latency_ms, sort_order
              FROM nodes ORDER BY sort_order ASC, created_at ASC",
@@ -94,6 +125,7 @@ impl Database {
                     node.sort_order = sort_order;
                     nodes.push(node);
                 }
+                Err(err) if strict => return Err(err.into()),
                 Err(err) => {
                     tracing::warn!(
                         node_id = %row_id,
@@ -192,7 +224,10 @@ impl Database {
             drop(dep_stmt);
 
             let group_rows: Vec<(String, String)> = {
-                let mut stmt = tx.prepare("SELECT id, node_ids_json FROM groups")?;
+                // User policies keep explicit IDs as a constraint. Removing the
+                // last one could broaden a filtered policy to every matching node.
+                let mut stmt =
+                    tx.prepare("SELECT id, node_ids_json FROM groups WHERE is_user_defined = 0")?;
                 let iter = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
                 let mut rows = Vec::new();
                 for r in iter {
@@ -240,7 +275,6 @@ impl Database {
         subscription_id: &str,
         incoming_nodes: Vec<ProxyNode>,
     ) -> StorageResult<Vec<ProxyNode>> {
-        let now = Utc::now().timestamp();
         let existing = {
             let mut stmt = tx.prepare(
                 "SELECT node_json, latency_ms, sort_order FROM nodes
@@ -266,8 +300,8 @@ impl Database {
             }
             list
         };
-        let existing_ids: std::collections::HashSet<&str> =
-            existing.iter().map(|n| n.id.as_str()).collect();
+        let by_id: std::collections::HashMap<_, _> =
+            existing.iter().map(|n| (n.id.as_str(), n)).collect();
         let mut merged =
             crate::parser::merge_subscription_nodes(subscription_id, &existing, incoming_nodes);
 
@@ -281,11 +315,11 @@ impl Database {
             )
             .unwrap_or(-1);
         let existing_max_sort: i32 = existing.iter().map(|n| n.sort_order).max().unwrap_or(-1);
-        let mut next_sort = global_max_sort.max(existing_max_sort) + 1;
+        let mut next_sort = global_max_sort.max(existing_max_sort).saturating_add(1);
         for node in &mut merged {
-            if !existing_ids.contains(node.id.as_str()) {
+            if !by_id.contains_key(node.id.as_str()) {
                 node.sort_order = next_sort;
-                next_sort += 1;
+                next_sort = next_sort.saturating_add(1);
             }
         }
 
@@ -298,42 +332,12 @@ impl Database {
             }
         }
 
+        // The fingerprint omits user metadata. Compare the complete hydrated row
+        // before skipping serialization, AES-GCM encryption and the SQLite write.
         for node in &merged {
-            let fingerprint = node.compute_fingerprint();
-            let plain_json = serde_json::to_string(node)?;
-            let node_json = self.encrypt_secret(&plain_json)?;
-            tx.execute(
-                "INSERT INTO nodes (
-                    id, name, server, port, protocol, subscription_id, group_id,
-                    fingerprint, latency_ms, sort_order, node_json, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)
-                ON CONFLICT(id) DO UPDATE SET
-                    name = excluded.name,
-                    server = excluded.server,
-                    port = excluded.port,
-                    protocol = excluded.protocol,
-                    subscription_id = excluded.subscription_id,
-                    group_id = excluded.group_id,
-                    fingerprint = excluded.fingerprint,
-                    latency_ms = excluded.latency_ms,
-                    sort_order = excluded.sort_order,
-                    node_json = excluded.node_json,
-                    updated_at = excluded.updated_at",
-                params![
-                    node.id,
-                    node.name,
-                    node.server,
-                    node.port,
-                    node.protocol.as_str(),
-                    node.subscription_id,
-                    node.group_id,
-                    fingerprint,
-                    node.latency,
-                    node.sort_order,
-                    node_json,
-                    now,
-                ],
-            )?;
+            if by_id.get(node.id.as_str()).copied() != Some(node) {
+                self.upsert_node_conn(tx, node)?;
+            }
         }
 
         Ok(merged)

@@ -1118,6 +1118,7 @@ fn parse_clash_proxy_groups(mapping: &serde_yaml::Mapping, nodes: &[ProxyNode]) 
             test_url: rg.test_url.clone(),
             interval_secs: rg.interval_secs,
             sort_order: idx as i32,
+            ..Default::default()
         });
     }
 

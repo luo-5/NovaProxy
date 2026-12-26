@@ -1,6 +1,9 @@
 //! Tauri IPC commands
 //! Thin bridge between frontend requests and backend services, modularized by domain.
 
+pub mod backup;
+mod groups;
+pub use groups::*;
 mod core;
 mod logs;
 mod node;

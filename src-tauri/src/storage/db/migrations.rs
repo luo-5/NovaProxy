@@ -29,6 +29,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "003_traffic_stats",
         sql: MIGRATION_003,
     },
+    Migration {
+        version: 4,
+        name: "004_group_filters",
+        sql: include_str!("../migrations/004_group_filters.sql"),
+    },
 ];
 
 pub(super) fn run_migrations(conn: &mut Connection) -> StorageResult<()> {
@@ -42,7 +47,8 @@ pub(super) fn run_migrations(conn: &mut Connection) -> StorageResult<()> {
     )?;
 
     for migration in MIGRATIONS {
-        let applied: Option<i32> = conn
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let applied: Option<i32> = tx
             .query_row(
                 "SELECT version FROM schema_migrations WHERE version = ?1",
                 params![migration.version],
@@ -51,14 +57,13 @@ pub(super) fn run_migrations(conn: &mut Connection) -> StorageResult<()> {
             .optional()?;
 
         if applied.is_none() {
-            let tx = conn.transaction()?;
             tx.execute_batch(migration.sql)?;
             tx.execute(
                 "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
                 params![migration.version, migration.name, Utc::now().timestamp()],
             )?;
-            tx.commit()?;
         }
+        tx.commit()?;
     }
 
     // Composite covering index accelerates ordered node listing on large subscriptions

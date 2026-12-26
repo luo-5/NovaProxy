@@ -43,6 +43,12 @@ fn resolve_mihomo_proxy_names_with_reserved(
         } else {
             base.to_string()
         };
+        // Keep generated policy tags in a separate namespace even during hot switches.
+        let base_str = if crate::service::groups::is_tag(&base_str) {
+            format!("{base_str} (node)")
+        } else {
+            base_str
+        };
         let mut unique = base_str.clone();
         let mut suffix = 2u32;
         while !used_names.insert(unique.clone()) {
@@ -386,9 +392,36 @@ pub fn generate_mihomo_config_with_verified_rulesets(
 
     // Disambiguate user group names against built-in groups and proxy names
     let mut group_used = used_names;
-    let mut resolved_groups: Vec<(&NodeGroup, String)> = Vec::with_capacity(groups.len());
+    let mut resolved_groups = Vec::with_capacity(groups.len());
+    let mut policies = HashMap::new();
     for g in groups {
-        let mut g_name = g.name.trim().to_string();
+        let mut members: Vec<_> = crate::service::groups::resolve_group_member_node_ids(g, nodes)
+            .iter()
+            .filter_map(|id| valid_id_to_name.get(id).cloned())
+            .collect();
+        if members.is_empty() {
+            if g.is_user_defined {
+                continue;
+            }
+            members.push("DIRECT".to_string());
+        }
+        let mut g_name = if g.is_user_defined {
+            let tag = crate::service::groups::tag(&g.id);
+            if group_used.contains(&tag) {
+                return Err(MihomoGeneratorError::Format(
+                    "Duplicate policy group".into(),
+                ));
+            }
+            policies.insert(g.id.as_str(), tag.clone());
+            tag
+        } else {
+            let n = g.name.trim();
+            if crate::service::groups::is_tag(n) {
+                format!("{n} (subscription)")
+            } else {
+                n.to_owned()
+            }
+        };
         if g_name.is_empty() {
             g_name = g.id.clone();
         }
@@ -398,7 +431,7 @@ pub fn generate_mihomo_config_with_verified_rulesets(
             g_name = format!("{orig} ({suffix})");
             suffix += 1;
         }
-        resolved_groups.push((g, g_name));
+        resolved_groups.push((g, g_name, members));
     }
 
     // Top-level PROXY group
@@ -414,7 +447,7 @@ pub fn generate_mihomo_config_with_verified_rulesets(
     }
     out.push_str("      - AUTO\n");
     out.push_str("      - FALLBACK\n");
-    for (_, g_name) in &resolved_groups {
+    for (_, g_name, _) in &resolved_groups {
         out.push_str(&format!("      - \"{}\"\n", escape_yaml(g_name)));
     }
     for name in &valid_proxy_names {
@@ -453,7 +486,7 @@ pub fn generate_mihomo_config_with_verified_rulesets(
     }
 
     // Custom user groups
-    for (g, g_name) in &resolved_groups {
+    for (g, g_name, members) in &resolved_groups {
         let g_type = match g.group_type {
             GroupType::Selector => "select",
             GroupType::UrlTest => "url-test",
@@ -480,23 +513,18 @@ pub fn generate_mihomo_config_with_verified_rulesets(
                 g.interval_secs.unwrap_or(300).max(10)
             ));
         }
+        if g.group_type == GroupType::UrlTest {
+            out.push_str(&format!(
+                "    tolerance: {}\n",
+                g.tolerance_ms.unwrap_or(50)
+            ));
+        }
         if g.group_type == GroupType::LoadBalance {
             out.push_str("    strategy: consistent-hashing\n");
         }
         out.push_str("    proxies:\n");
-        let mut members = Vec::new();
-        for node_id in &g.node_ids {
-            if let Some(target_name) = valid_id_to_name.get(node_id) {
-                if !members.contains(target_name) {
-                    members.push(target_name.clone());
-                }
-            }
-        }
-        if members.is_empty() {
-            members.push("DIRECT".to_string());
-        }
         for m in members {
-            out.push_str(&format!("      - \"{}\"\n", escape_yaml(&m)));
+            out.push_str(&format!("      - \"{}\"\n", escape_yaml(m)));
         }
     }
 
@@ -511,7 +539,14 @@ pub fn generate_mihomo_config_with_verified_rulesets(
             let preferred = match scene.target_mode {
                 crate::model::routing::SceneTargetMode::Direct => "DIRECT".to_string(),
                 crate::model::routing::SceneTargetMode::Block => "REJECT".to_string(),
-                crate::model::routing::SceneTargetMode::Auto => "AUTO".to_string(),
+                crate::model::routing::SceneTargetMode::Auto => {
+                    match scene.target_group_id.as_deref() {
+                        Some(id) => policies.get(id).cloned().ok_or_else(|| {
+                            MihomoGeneratorError::Format("Missing or empty policy group".into())
+                        })?,
+                        None => "AUTO".to_string(),
+                    }
+                }
                 crate::model::routing::SceneTargetMode::Node => scene
                     .target_node_id
                     .as_deref()
@@ -524,8 +559,11 @@ pub fn generate_mihomo_config_with_verified_rulesets(
                     proxies.push(builtin.to_string());
                 }
             }
-            for name in &valid_proxy_names {
-                if !proxies.contains(name) {
+            for name in valid_proxy_names
+                .iter()
+                .chain(resolved_groups.iter().map(|(_, tag, _)| tag))
+            {
+                if name != &preferred {
                     proxies.push(name.clone());
                 }
             }
@@ -560,7 +598,7 @@ pub fn generate_mihomo_config_with_verified_rulesets(
 
     // 5. Rules & Rule Providers
     let mut valid_rule_targets: HashSet<String> = valid_proxy_names.into_iter().collect();
-    for (grp, g_name) in &resolved_groups {
+    for (grp, g_name, _) in &resolved_groups {
         valid_rule_targets.insert(g_name.clone());
         valid_id_to_name.insert(grp.id.clone(), g_name.clone());
     }
@@ -2044,6 +2082,7 @@ mod tests {
             ),
             interval_secs: Some(120),
             sort_order: 0,
+            ..Default::default()
         };
 
         let cfg = generate_mihomo_config(

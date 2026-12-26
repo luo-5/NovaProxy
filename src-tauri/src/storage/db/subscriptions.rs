@@ -13,7 +13,28 @@ impl Database {
         self.upsert_subscription_conn(&self.conn.lock(), sub)
     }
 
-    fn upsert_subscription_conn(
+    #[cfg(feature = "cli")]
+    pub(crate) fn edit_subscription(
+        &self,
+        id: &str,
+        edit: impl FnOnce(&mut Subscription) -> Result<(), String>,
+    ) -> Result<Subscription, String> {
+        let mut conn = self.conn.lock();
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| "Database busy")?;
+        let mut sub = self
+            .subscription_conn(&tx, id)
+            .map_err(|_| "Read failed")?
+            .ok_or("Unknown subscription")?;
+        edit(&mut sub)?;
+        self.upsert_subscription_conn(&tx, &sub)
+            .map_err(|_| "Write failed")?;
+        tx.commit().map_err(|_| "Commit failed")?;
+        Ok(sub)
+    }
+
+    pub(super) fn upsert_subscription_conn(
         &self,
         conn: &rusqlite::Connection,
         sub: &Subscription,
@@ -65,7 +86,7 @@ impl Database {
         self.subscription_conn(&self.conn.lock(), id)
     }
 
-    fn subscription_conn(
+    pub(super) fn subscription_conn(
         &self,
         conn: &rusqlite::Connection,
         id: &str,
@@ -130,8 +151,14 @@ impl Database {
     }
 
     pub fn list_subscriptions(&self) -> StorageResult<Vec<Subscription>> {
+        self.list_subscriptions_conn(&self.conn.lock())
+    }
+
+    pub(super) fn list_subscriptions_conn(
+        &self,
+        conn: &rusqlite::Connection,
+    ) -> StorageResult<Vec<Subscription>> {
         let raw_list = {
-            let conn = self.conn.lock();
             let mut stmt = conn.prepare(
                 "SELECT id, name, url, enabled, user_agent, update_interval_mins,
                         use_proxy, updated_at, upload_bytes, download_bytes, total_bytes,
@@ -158,7 +185,7 @@ impl Database {
         let tx = conn.transaction()?;
         let exact_prefix = format!("sub:{id}:");
         tx.execute(
-            "DELETE FROM groups WHERE substr(id, 1, length(?1)) = ?1",
+            "DELETE FROM groups WHERE is_user_defined = 0 AND substr(id, 1, length(?1)) = ?1",
             params![exact_prefix],
         )?;
         let affected = tx.execute("DELETE FROM subscriptions WHERE id = ?1", params![id])?;

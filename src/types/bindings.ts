@@ -68,7 +68,7 @@ export type Subscription = { id: string, name: string, url: string, enabled: boo
 
 export type GroupType = "selector" | "urltest" | "fallback" | "loadbalance";
 
-export type NodeGroup = { id: string, name: string, group_type: GroupType, node_ids: Array<string>, test_url: string | null, interval_secs: number | null, sort_order: number, };
+export type NodeGroup = { id: string, name: string, group_type: GroupType, node_ids: Array<string>, test_url: string | null, interval_secs: number | null, sort_order: number, filter_regex: string | null, exclude_regex: string | null, subscription_id: string | null, tolerance_ms: number | null, is_user_defined: boolean, };
 
 export type LatencyRecord = { id: number, node_id: string, tested_at: number, latency_ms: number | null, test_type: string, error_msg: string | null, };
 
@@ -184,7 +184,7 @@ export type RuleItem = { id: string, enabled: boolean, rule_type: RuleType, patt
 
 export type SceneTargetMode = "auto" | "node" | "direct" | "block";
 
-export type SceneGroup = { id: string, name: string, enabled: boolean, preset: boolean, target_mode: SceneTargetMode, target_node_id: string | null, builtin_domains: Array<string>, };
+export type SceneGroup = { id: string, name: string, enabled: boolean, preset: boolean, target_mode: SceneTargetMode, target_node_id: string | null, target_group_id: string | null, builtin_domains: Array<string>, };
 
 export type SceneSwitchResult = { hot_switched: boolean, requires_restart: boolean, target_label: string, };
 

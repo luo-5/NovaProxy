@@ -1811,6 +1811,7 @@ mod tests {
             preset: false,
             target_mode: SceneTargetMode::Auto,
             target_node_id: None,
+            target_group_id: None,
             builtin_domains: vec![
                 ".OpenAI.COM.".to_string(),
                 "openai.com".to_string(),

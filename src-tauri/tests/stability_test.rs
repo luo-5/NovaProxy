@@ -326,6 +326,7 @@ async fn test_wave3_db_ports_deeplink_telemetry_health_and_hot_switch() {
         test_url: None,
         interval_secs: None,
         sort_order: 0,
+        ..Default::default()
     })
     .unwrap();
     db.upsert_group(&NodeGroup {
@@ -336,6 +337,7 @@ async fn test_wave3_db_ports_deeplink_telemetry_health_and_hot_switch() {
         test_url: None,
         interval_secs: None,
         sort_order: 1,
+        ..Default::default()
     })
     .unwrap();
     db.delete_subscription("sub_a").unwrap();

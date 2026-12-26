@@ -73,9 +73,25 @@ pub async fn import_config_content(
 }
 
 #[tauri::command]
-pub async fn list_groups(state: State<'_, AppState>) -> Result<Vec<NodeGroup>, String> {
+pub async fn list_groups(
+    state: State<'_, AppState>,
+    resolve_members: Option<bool>,
+) -> Result<Vec<NodeGroup>, String> {
     let db = state.db.clone();
-    run_blocking(move || db.list_groups().map_err(|e| e.to_string())).await
+    run_blocking(move || {
+        let mut groups = db.list_groups().map_err(|_| "Could not list groups")?;
+        if resolve_members.unwrap_or(false) && groups.iter().any(|g| g.is_user_defined) {
+            let nodes = db
+                .list_nodes()
+                .map_err(|_| "Could not load group members")?;
+            for group in groups.iter_mut().filter(|g| g.is_user_defined) {
+                group.node_ids =
+                    crate::service::groups::resolve_group_member_node_ids(group, &nodes);
+            }
+        }
+        Ok(groups)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -97,7 +113,7 @@ pub async fn list_nodes(
 pub async fn upsert_node(state: State<'_, AppState>, node: ProxyNode) -> Result<ProxyNode, String> {
     let state = state.inner().clone();
     run_blocking(move || {
-        state.db.upsert_node(&node).map_err(|e| e.to_string())?;
+        crate::service::nodes::save(&state.db, &node)?;
         state.core_manager.mark_config_dirty();
         Ok(node)
     })

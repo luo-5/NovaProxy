@@ -425,17 +425,34 @@ pub fn generate_singbox_config_with_resolved_ips(
     }));
     group_tags.push("auto".to_string());
 
-    // User-defined groups
+    // Resolve filters once per group. Never silently send an empty user policy direct.
+    let mut policies = HashMap::new();
+    let emitted: HashSet<_> = all_proxy_tags.iter().collect();
     for g in groups {
-        if !used_outbound_tags.insert(g.id.clone()) {
+        let tag = if g.is_user_defined {
+            crate::service::groups::tag(&g.id)
+        } else {
+            g.id.clone()
+        };
+        if !used_outbound_tags.insert(tag.clone()) {
+            if g.is_user_defined {
+                return Err(SingBoxGeneratorError::InvalidNodeConfig(
+                    "group".into(),
+                    "Duplicate policy tag".into(),
+                ));
+            }
             continue;
         }
-        let members: Vec<String> = g
-            .node_ids
-            .iter()
-            .filter(|id| all_proxy_tags.contains(id))
-            .cloned()
+        let members: Vec<String> = crate::service::groups::resolve_group_member_node_ids(g, nodes)
+            .into_iter()
+            .filter(|id| emitted.contains(id))
             .collect();
+        if g.is_user_defined {
+            if members.is_empty() {
+                continue;
+            }
+            policies.insert(g.id.as_str(), tag.clone());
+        }
         let target_members = if members.is_empty() {
             vec!["direct".to_string()]
         } else {
@@ -445,13 +462,13 @@ pub fn generate_singbox_config_with_resolved_ips(
         let g_type = match g.group_type {
             GroupType::Selector => "selector",
             GroupType::UrlTest => "urltest",
-            GroupType::Fallback => "urltest", // sing-box urltest acts with fallback
+            GroupType::Fallback => "urltest", // sing-box lacks native ordered fallback
             GroupType::LoadBalance => "urltest",
         };
 
         let mut g_obj = json!({
             "type": g_type,
-            "tag": g.id,
+            "tag": tag,
             "outbounds": target_members
         });
 
@@ -470,12 +487,12 @@ pub fn generate_singbox_config_with_resolved_ips(
             g_obj["url"] = json!(effective_url);
             let int_secs = g.interval_secs.unwrap_or(300).max(10);
             g_obj["interval"] = json!(format!("{}s", int_secs));
-            g_obj["tolerance"] = json!(100);
+            g_obj["tolerance"] = json!(g.tolerance_ms.unwrap_or(50));
             g_obj["interrupt_exist_connections"] = json!(false);
         }
 
         outbounds.push(g_obj);
-        group_tags.push(g.id.clone());
+        group_tags.push(tag);
     }
 
     // Top-level "proxy" selector group
@@ -490,14 +507,9 @@ pub fn generate_singbox_config_with_resolved_ips(
             default_outbound = Some(active_id.to_string());
         }
     }
-    for gt in &group_tags {
-        if !main_selector_outbounds.contains(gt) {
-            main_selector_outbounds.push(gt.clone());
-        }
-    }
-    for pt in &all_proxy_tags {
-        if !main_selector_outbounds.contains(pt) {
-            main_selector_outbounds.push(pt.clone());
+    for tag in group_tags.iter().chain(&all_proxy_tags) {
+        if default_outbound.as_ref() != Some(tag) {
+            main_selector_outbounds.push(tag.clone());
         }
     }
     main_selector_outbounds.push("direct".to_string());
@@ -527,12 +539,8 @@ pub fn generate_singbox_config_with_resolved_ips(
             if !used_outbound_tags.insert(scene.id.clone()) {
                 continue;
             }
-            let mut scene_outbounds = vec!["auto".to_string()];
-            for pt in &all_proxy_tags {
-                if !scene_outbounds.contains(pt) {
-                    scene_outbounds.push(pt.clone());
-                }
-            }
+            let mut scene_outbounds = group_tags.clone();
+            scene_outbounds.extend(all_proxy_tags.iter().cloned());
             scene_outbounds.push("direct".to_string());
             let default_target = match scene.target_mode {
                 crate::model::routing::SceneTargetMode::Direct => "direct".to_string(),
@@ -542,8 +550,18 @@ pub fn generate_singbox_config_with_resolved_ips(
                     .filter(|nid| all_proxy_tags.iter().any(|t| t == nid))
                     .map(str::to_string)
                     .unwrap_or_else(|| "auto".to_string()),
-                crate::model::routing::SceneTargetMode::Auto
-                | crate::model::routing::SceneTargetMode::Block => "auto".to_string(),
+                crate::model::routing::SceneTargetMode::Auto => {
+                    match scene.target_group_id.as_deref() {
+                        Some(id) => policies.get(id).cloned().ok_or_else(|| {
+                            SingBoxGeneratorError::InvalidNodeConfig(
+                                "scene".into(),
+                                "Missing or empty policy group".into(),
+                            )
+                        })?,
+                        None => "auto".to_string(),
+                    }
+                }
+                crate::model::routing::SceneTargetMode::Block => "auto".to_string(),
             };
             final_outbounds.push(json!({
                 "type": "selector",

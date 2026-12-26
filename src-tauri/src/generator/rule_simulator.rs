@@ -210,7 +210,15 @@ fn resolve_action_outcome(
                     let label = match scene.target_mode {
                         SceneTargetMode::Direct => format!("{} -> DIRECT", scene.name),
                         SceneTargetMode::Block => format!("{} -> REJECT", scene.name),
-                        SceneTargetMode::Auto => format!("{} -> AUTO", scene.name),
+                        SceneTargetMode::Auto => format!(
+                            "{} -> {}",
+                            scene.name,
+                            scene
+                                .target_group_id
+                                .as_deref()
+                                .map(crate::service::groups::tag)
+                                .unwrap_or_else(|| "AUTO".into())
+                        ),
                         SceneTargetMode::Node => {
                             let n = resolve_node_label(
                                 nodes,
@@ -502,9 +510,18 @@ pub fn simulate_routing_rule(
                     SceneTargetMode::Block => {
                         ("block".to_string(), format!("{} -> REJECT", scene.name))
                     }
-                    SceneTargetMode::Auto => {
-                        ("scene".to_string(), format!("{} -> AUTO", scene.name))
-                    }
+                    SceneTargetMode::Auto => (
+                        "scene".to_string(),
+                        format!(
+                            "{} -> {}",
+                            scene.name,
+                            scene
+                                .target_group_id
+                                .as_deref()
+                                .map(crate::service::groups::tag)
+                                .unwrap_or_else(|| "AUTO".into())
+                        ),
+                    ),
                     SceneTargetMode::Node => {
                         let n = resolve_node_label(
                             nodes,

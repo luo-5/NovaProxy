@@ -724,6 +724,11 @@ impl CoreManager {
         guard.config_generation = guard.config_generation.wrapping_add(1);
     }
 
+    /// Keep a restore transaction mutually exclusive with core start, stop and recovery.
+    pub(crate) fn try_lock_lifecycle(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        self.lifecycle_lock.try_lock().ok()
+    }
+
     pub fn is_config_dirty(&self) -> bool {
         let guard = self.state.lock();
         match guard.started_generation {
@@ -890,9 +895,11 @@ impl CoreManager {
                     crate::model::routing::SceneTargetMode::Direct => {
                         vec!["direct".to_string(), "DIRECT".to_string()]
                     }
-                    crate::model::routing::SceneTargetMode::Auto => {
-                        vec!["auto".to_string(), "AUTO".to_string()]
-                    }
+                    crate::model::routing::SceneTargetMode::Auto => g
+                        .target_group_id
+                        .as_deref()
+                        .map(|id| vec![crate::service::groups::tag(id)])
+                        .unwrap_or_else(|| vec!["auto".to_string(), "AUTO".to_string()]),
                     crate::model::routing::SceneTargetMode::Node => {
                         let mut cands = Vec::new();
                         if let Some(ref tid) = g.target_node_id {

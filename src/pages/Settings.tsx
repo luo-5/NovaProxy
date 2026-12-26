@@ -22,6 +22,7 @@ import { useAppStore } from "../stores/appStore";
 import { writeClipboardText } from "../lib/clipboard";
 import { toast } from "../lib/toastStore";
 import { isImeComposing } from "../lib/shortcuts";
+import { BackupTransfer } from "../components/BackupTransfer";
 import { AppUpdatePanel } from "../components/AppUpdatePanel";
 import { LanAuthConfirmModal, LanAuthCredentialFields } from "../components/LanAuthConfirmModal";
 import {
@@ -31,8 +32,8 @@ import {
   validateLanAuthCredentials,
 } from "../lib/lanAuth";
 import {
-  deriveVerboseDiagnosticsUiSummary,
   supportsInAppUpdate,
+  deriveVerboseDiagnosticsUiSummary,
   normalizeVersionDisplay,
 } from "../lib/appUpdater";
 import {
@@ -142,11 +143,11 @@ export const Settings: React.FC = () => {
 
   // Android Root Mode state
   const isAndroid = platformInfo?.os === "android";
-  const [androidRootMode, setAndroidRootMode] = useState<boolean>(
   const canUpdate = supportsInAppUpdate(platformInfo);
   const storeUpdateHint = platformInfo && !canUpdate && (
     <p className="text-xs text-muted-foreground">{t("settings.storeManagedUpdates")}</p>
   );
+  const [androidRootMode, setAndroidRootMode] = useState<boolean>(
     appSettings?.android_root_mode ?? false
   );
   const [rootAvailable, setRootAvailable] = useState<boolean | null>(null);
@@ -1533,6 +1534,7 @@ export const Settings: React.FC = () => {
               )}
             </div>
             {renderOptInToolsCard(true)}
+            <BackupTransfer mobile />
             <button
               type="button"
               onClick={handleVerifyDb}
@@ -2414,6 +2416,7 @@ export const Settings: React.FC = () => {
             <span>{t("settings.verifyDbIntegrity", "Verify SQLite Integrity")}</span>
           </button>
 
+          <BackupTransfer />
           <button
             type="button"
             disabled={backingUpDb}
