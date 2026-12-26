@@ -55,7 +55,7 @@ Linux 默认数据目录为 `$XDG_DATA_HOME/NovaProxy` 或 `~/.local/share/NovaP
 | 配置 | `config get mixed-port`、`config set mixed-port 17899`、`config set dns.strategy prefer_ipv4`、`restart` |
 | 核心与权限 | `core update --all --check`、`tun status`、`tun grant --print-only`、`tun on`、`tun off` |
 
-序号取自默认列表，筛选和排序后仍可使用显示的序号。也支持完整 ID、至少四位的唯一前缀、精确名称或唯一子串。订阅周期 0 表示手动，1 表示守护进程启动时刷新，定时刷新至少 60 分钟。默认拒绝明文 HTTP 和内网订阅，`--allow-http` 只允许明文传输。规则模拟和单次体检不会改变诊断功能默认值。修改规则或收到 `requires_restart` 提示后执行 `restart`。
+序号取自默认列表，筛选和排序后仍可使用显示的序号。也支持完整 ID、至少四位的唯一前缀、精确名称或唯一子串。订阅周期 0 表示手动，1 表示守护进程启动时刷新，定时刷新至少 10 分钟。默认拒绝明文 HTTP 和内网订阅，`--allow-http` 只允许明文传输。规则模拟和单次体检不会改变诊断功能默认值。修改规则或收到 `requires_restart` 提示后执行 `restart`。
 
 ```bash
 eval "$(novaproxy-cli env --shell bash)"
@@ -70,7 +70,7 @@ novaproxy-cli completion zsh
 
 `up` 自动启动后台进程，`down` 会同时退出自动启动的进程，`down --keep-daemon` 仅停核心。手动运行 `daemon` 或 `daemon --auto-connect` 后，`down` 保留守护进程。用 SIGTERM 停止它。`up -f` 适合前台调试。显式 `-d` 时默认 socket 位于数据目录，否则优先使用 `$XDG_RUNTIME_DIR/novaproxy/cli.sock`。可用 `--socket` 或 `NOVAPROXY_CLI_SOCKET` 指定专属目录下的路径；不要共用公共目录。单个 IPC 请求上限 4 MiB，大文件请用 `node import 文件名`，本地文件和标准输入上限 10 MiB。
 
-在 80×24 或更大终端运行 `tui`。按 Tab 换页，方向键或 j/k 移动，/ 搜索，Enter 切换，s 启停，m 切换模式，t/T 测速，o 排序。订阅页用 u/U 刷新，连接页用 x/X 关闭，日志页用 f 跟随、c 清屏、1–4 过滤级别。按 ? 查看帮助。q 或 Ctrl+C 退出并保留代理，Q 停止代理再退出。
+在 80×24 或更大终端运行 `tui`。按 Tab 换页，方向键或 j/k 移动，/ 搜索，Enter 切换，s 启停，m 切换模式，t/T 测速，o 排序。订阅页用 u/U 刷新，连接页用 x/X 关闭，日志页用 f 跟随、c 清屏、1–4 过滤级别。顶部波形保留最近 60 次下载速率采样。节点页按 i 查看脱敏详情。按 5 进入场景页，e 切换开关，Enter 轮换目标，按屏幕提示决定是否重启。按 ? 查看帮助。q 或 Ctrl+C 退出并保留代理，Q 停止代理再退出。
 
 ## systemd 与 TUN
 
@@ -79,3 +79,42 @@ novaproxy-cli completion zsh
 系统服务使用专用用户和 `/var/lib/novaproxy`。先创建服务用户与归其所有的 0700 状态目录，以该用户初始化并导入节点，再由 root 运行 `service install --system --user-name novaproxy --enable`。客户端也要以服务用户运行并指定 `-d /var/lib/novaproxy -s /run/novaproxy/cli.sock`。系统级管理命令需加 `--system`。不要把系统级服务的二进制放在普通用户可替换的位置。
 
 TUN 需要可用的 `/dev/net/tun` 和网络管理权限。请先用 `tun grant --print-only` 审核实际文件和命令。只有可信核心才应授予文件能力。更新核心后需重新检查。启用 TUN 会改变主机路由并关闭系统代理，远程管理机器请保留独立恢复通道。
+
+## 编辑订阅、链路与策略组
+
+以下示例的序号取自未筛选的列表。先用 `sub ls` 和 `node ls` 核对。链路两端必须是不同节点，间接循环也会拒绝保存。
+
+```sh
+novaproxy-cli sub edit 1 --name 工作 --interval 30 --proxy true --enable
+novaproxy-cli node rename 1 主线路
+novaproxy-cli node chain 1 --via 2
+novaproxy-cli node chain 1 --clear
+novaproxy-cli node speed 1 --bytes 10485760 --timeout 15 --json
+novaproxy-cli group add 备用 --type fallback --sub 1 --filter '香港|东京' --exclude 过期
+novaproxy-cli group edit 备用 --interval 300 --tolerance 50
+novaproxy-cli group ls
+novaproxy-cli group show 备用
+novaproxy-cli scene set scene-ai auto --group 备用
+```
+
+测速会启动临时核心，使用指定节点下载公网 HTTPS 内容，消耗实际流量。可用 `--url` 指定地址，最多读取 50000000 字节。策略组支持 `urltest`、`fallback`、`selector`、`loadbalance`，可用 `--nodes 1,2` 限定成员。sing-box 用测速优选替代有序容灾和负载均衡。需要启用场景分流才会应用场景目标。用 `scene set scene-ai auto` 解除绑定，再用 `group rm 备用 -y` 删除。
+
+## 加密备份
+
+```sh
+novaproxy-cli backup export profile.nvpbackup
+novaproxy-cli backup inspect profile.nvpbackup
+novaproxy-cli backup import profile.nvpbackup --mode merge
+```
+
+输入独立的备份口令，至少 8 个字符，导出时输入两次。无人值守或 `--json` 时由凭据管理工具注入 `NOVAPROXY_BACKUP_PASSPHRASE`，缺失时返回 4。请勿写进命令历史、服务定义或镜像。使用 PBKDF2-HMAC-SHA256 600000 轮和 AES-256-GCM，文件上限 16 MiB。预检只返回摘要。导入前先停止守护进程与其他使用同一数据库的客户端。合并会保留本机偏好。完全替换需显式传入 `--mode replace -y`，操作前请备份目标设备。设备主密钥和运行时密钥不会随文件迁移。
+
+## 缓存与自更新
+
+`ruleset ls` 显示锁定条目、镜像与本地校验结果。用 `ruleset update KEY` 或 `ruleset update --all --no-proxy` 更新，完整性校验失败会拒绝写入。用 `ruleset clear -y` 清理。Linux amd64 和 arm64 可用 `self-update --check` 检查发布清单，使用 `self-update` 确认安装，自动化需加 `-y`。两类下载均可指定 `--proxy` 或 `--no-proxy`。只有签名、匹配的 CLI 包摘要和版本探测通过才会替换程序。安装目录需可写，原程序保留为 `novaproxy-cli.bak`。更新后请重启守护进程，内核另行维护。
+
+## Docker Compose
+
+在仓库根目录准备 `secrets/node_uri` 和 `secrets/lan_password` 两个单行文件，分别放置节点链接和随机代理密码。限制目录访问，并确保映射到容器的 UID 10001 可以读取。不要将这些文件纳入版本控制。运行 `docker compose up -d --build`，用 `docker compose ps` 检查健康状态。默认只发布宿主机 `127.0.0.1:7890`，用户名为 `novaproxy`。容器内的跨接口监听需要认证。取消密码会退回容器内部回环监听。
+
+使用订阅时将节点文件与对应挂载改为 `NOVAPROXY_SUB_URL_FILE` 指向的订阅文件。入口仅在空节点库初始化。数据卷挂载在 `/var/lib/novaproxy`。默认文件密钥适合受信任的专用卷。也可挂载仅 UID 10001 可读的 0600 主密钥文件到 `/run/secrets/novaproxy_master_key`，或用 `NOVAPROXY_KEY_MODE=passphrase` 与 `NOVAPROXY_PASSPHRASE_FILE`。已有数据卷必须继续使用原密钥。用 `docker compose down` 停止并保留数据。

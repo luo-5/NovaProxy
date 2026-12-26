@@ -1,10 +1,14 @@
 # 进度记录与交接清单
 
 ## 当前状态
-- **当前阶段**：P0 ~ P34 已完成（**`v0.1.29` 发布就绪**，含 Ubuntu 22.04 ARM64 兼容、检查更新提速、移动端 Toast 位置优化、活跃连接节点名映射与 Android 隧道日志路径修复）
-- **当前执行模型**：Antigravity (`gemini-helium-xhigh`) + 香橙派 3B 协同
-- **下一动作**：推送 `master` 与 `v0.1.29` 标签触发全平台 GitHub CI 与 Release 打包，并在香橙派 3B（Ubuntu 22.04 ARM64）实测闭环；桌面端代码签名 Secrets 与独立 TUN Helper 服务待后续推进
-- **已发布版本**：`v0.1.29`（当前发布，前序 `v0.1.28` @ `29879a3`）
+
+当前版本为 `0.1.31`。本轮在无头 Linux CLI 基线上开发，尚未发布新版。
+
+- 终端支持订阅编辑、节点中继与独立测速、规则集缓存、自更新验签和场景仪表盘。Docker Compose 默认只向本机发布端口。
+- 桌面、安卓和 CLI 共用加密备份与策略组。场景分流、出口检测、规则模拟仍需主动开启。
+- 安卓新增可选商店变体与轻量包，分发仓库只可手动生成。离线测试覆盖三核转发与 2,000 节点订阅。
+- 发布前按[检查清单](./RELEASE_CHECKLIST.md)核对各系统安装包、签名、核心源码要约和安卓设备兼容性。
+
 - **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md) | 内核源码要约：[CORE_SOURCE_OFFER.md](./CORE_SOURCE_OFFER.md) | 发布检查清单：[RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md)
 
 ---

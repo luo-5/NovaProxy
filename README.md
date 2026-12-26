@@ -17,6 +17,12 @@
 
 </div>
 
+## 无头部署与跨端迁移 / Headless deployment and migration
+
+本分支提供[无头 CLI 与 Docker Compose 部署](docs/CLI_GUIDE.md)。在[设置中导出加密备份](docs/USER_MANUAL.md)可跨设备迁移配置。代理页可按订阅或名称建立自动优选与容灾策略组，再按需绑定到场景。安卓商店渠道、轻量包和自建源见 [F-Droid 分发指南](docs/FDROID_DISTRIBUTION.md)。
+
+This branch includes a [headless Linux CLI and Docker Compose setup](docs/CLI_GUIDE.md). Transfer settings with an encrypted backup, or build policy groups with subscription and name filters for automatic selection and failover. See the [user manual](docs/USER_MANUAL.md) and the [Android distribution guide](docs/FDROID_DISTRIBUTION.md) for F-Droid, IzzyOnDroid and self-hosted feeds.
+
 ## Linux CLI
 
 无桌面服务器和 SSH 终端可使用独立的 `novaproxy-cli`。解压对应架构的 CLI 包后执行 `./install-cli.sh --user`，再运行 `novaproxy-cli init --key-mode file`。口令、systemd 凭据、源码构建与终端仪表盘见[CLI 使用手册](docs/CLI_GUIDE.md)。
@@ -33,7 +39,7 @@
 ### Key Features
 
 - **Multi-Architecture & Multi-Distro 4-Platform Compatibility (Windows · macOS · Linux · Android)**:
-  - **Windows (`x64` & `ARM64`)**: Registry + WinINet (`InternetSetOptionW`) system proxy with baseline recovery, Job Object child tracking (`KILL_ON_JOB_CLOSE`), Wintun TUN, `NotifyIpInterfaceChange` listener, UAC full-app elevation (see known limitation below), NSIS installer, and portable ZIP.
+  - **Windows (`x64` & `ARM64`)**: Registry + WinINet (`InternetSetOptionW`) system proxy with baseline recovery, Job Object child tracking (`KILL_ON_JOB_CLOSE`), Wintun TUN, `NotifyIpInterfaceChange` listener, optional TUN helper service, NSIS installer, and portable ZIP.
   - **macOS (`arm64` & `x64`)**: `networksetup` system proxy, LaunchAgents autostart, `osascript` admin prompts, `utun` support, and Apple Silicon + Intel `.dmg` / `.app.tar.gz` bundles.
   - **Linux Multi-Distro (`x64` & `arm64`)**: Official packages cover **Ubuntu / Debian** (`.deb`), **Fedora / RHEL 10+ / Rocky Linux 10+** (`.rpm` on `x86_64` & `aarch64`), universal self-contained **`.AppImage`** (compatible with **Rocky Linux 9 / RHEL 9**), and portable `.tar.gz`; GNOME/KDE (`gsettings` / `kwriteconfig`) + systemd `environment.d` proxy sync, `pkexec setcap` passwordless `CAP_NET_ADMIN` TUN capability granting, XDG autostart & `.desktop` deep links, `spectacle`/Wayland QR capture, and Wayland/NVIDIA `WEBKIT_DISABLE_DMABUF_RENDERER=1` stability guard.
   - **Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`)**: Native `NovaProxyVpnService` (`specialUse` FGS) + `hev-socks5-tunnel` JNI forwarding, W^X-compliant `nativeLibraryDir` core loading, and responsive mobile top bar + slide-out navigation drawer.
@@ -60,7 +66,7 @@
 - **Runtime Detailed Logging & In-App Self-Updater**:
   - Toggle **Detailed Logging (Diagnostics Mode)** at runtime inside Settings (off by default at normal `info` / `4 MiB × 4` rotation; enabling immediately captures detailed tracing, elevates core/tunnel logging to `debug` without overwriting your saved level, and expands rotation to `10 MiB × 6`), eliminating the need for separate Debug builds.
   - One-click **in-app update** across Windows, Android, macOS, and Linux with live progress, **Plan A Minisign Fail-Closed verification** (requires both `SHA256SUMS.txt` and `SHA256SUMS.txt.minisig` verified against the embedded Ed25519 public key before parsing any hash; unsigned GitHub API digest fallback is removed) plus magic-bytes validation, interactive Windows NSIS upgrade preserving your previous install directory (`/D=<prev_dir>`), and native Android `FileProvider` package installer handoff backed by persistent Release signing.
-  - **Known TUN elevation model**: Windows and macOS do not yet ship a separate privileged TUN helper service, so TUN mode relaunches the **full app** with administrator/root privileges (use System Proxy for standard-user operation; Linux uses `pkexec setcap` for `CAP_NET_ADMIN`).
+  - **TUN helpers**. On Windows install the `NovaProxyHelper` service and on macOS install the `com.novaproxy.helper` LaunchDaemon to keep the app running as a regular user. A one-time elevated restart remains available without the helper. Linux uses `pkexec setcap` to grant `CAP_NET_ADMIN`.
   - Seamless one-click elevation handoff (single-instance lock release + `--elevated-relaunch`), bundled/user core fallback detection, and in-app `wintun.dll` / core downloader from the Dashboard.
 
 ### Architecture
@@ -109,7 +115,7 @@ flowchart TD
 ### 核心特性
 
 - **四端多架构与 Linux 多发行版全兼容**：
-  - **Windows（`x64` & `ARM64`）**：注册表 + WinINet 广播与基线还原、Job Object 进程托管、Wintun TUN、`NotifyIpInterfaceChange` 监听与 UAC 整应用提权（见下方已知限制），提供 NSIS 安装包与便携 ZIP。
+  - **Windows（`x64` & `ARM64`）**：注册表 + WinINet 广播与基线还原、Job Object 进程托管、Wintun TUN、`NotifyIpInterfaceChange` 监听与 可选 TUN Helper 服务，提供 NSIS 安装包与便携 ZIP。
   - **macOS（`arm64` & `x64`）**：`networksetup` 系统代理、LaunchAgents 自启、`osascript` 提权、`utun` 支持，同步分发 Apple Silicon 与 Intel `.dmg`。
   - **Linux 多发行版（`x64` & `arm64`）**：官方打包覆盖 **Ubuntu / Debian**（`.deb`）、**Fedora / RHEL 10+ / Rocky Linux 10+**（`x86_64` & `aarch64` `.rpm`）、自包含通用 **`.AppImage`**（免依赖兼容 **Rocky Linux 9 / RHEL 9**）与便携 `.tar.gz`；兼容 GNOME / KDE 系统代理与 `~/.config/environment.d` 环境变量同步，支持 `pkexec setcap` 一键授予 `CAP_NET_ADMIN` 免密码启用 TUN，Wayland/NVIDIA 下自动防护 DMABUF 白屏。
   - **Android（`arm64-v8a` / `armeabi-v7a` / `x86_64`）**：原生 `NovaProxyVpnService`（`specialUse` 前台服务）+ `hev-socks5-tunnel` JNI 隧道转发、W^X 合规 `nativeLibraryDir` 内核加载与移动端紧凑顶栏 + 侧滑抽屉导航。
@@ -136,7 +142,7 @@ flowchart TD
 - **设置页运行时详细日志开关与应用内原路径覆盖更新**：
   - 设置页内置「详细日志（诊断模式）」运行时开关（默认关闭，普通 `info` 日志 + `4 MiB × 4` 轮转；开启后立即记录详细追踪日志、自动将代理内核与隧道提升至 `debug` 且不覆盖原级别设定、动态放宽至 `10 MiB × 6` 轮转），无需再维护独立 `NovaProxy-Debug` 构建包。
   - 覆盖 Windows / Android / macOS / Linux 的软件内一键更新：流式下载实时进度 + **方案 A Minisign Fail-Closed 校验**（必须同时取得 `SHA256SUMS.txt` 与 `SHA256SUMS.txt.minisig` 并通过内置 Ed25519 公钥验签后才解析哈希，已移除无签名 GitHub API digest 回退）+ 文件头魔数验签；Windows 优雅停核还原代理后交互式拉起 NSIS 安装向导并默认回填原安装路径（`/D=<原路径>`）；Android 经 `FileProvider` 直接拉起系统应用更新确认页并采用固定正式 Release 密钥签名，支持永久平滑覆盖升级。
-  - **已知 TUN 提权限制**：Windows 与 macOS 暂未内置独立最小权限 TUN Helper 服务，开启 TUN 会以管理员/root 权限重启完整主程序；如需普通用户运行请使用系统代理模式（Linux 使用 `pkexec setcap` 持久化授予 `CAP_NET_ADMIN`）。
+  - **TUN 授权**。Windows 可安装 `NovaProxyHelper` 服务，macOS 可安装 `com.novaproxy.helper` LaunchDaemon，主程序以普通用户权限运行。未安装时仍可选择本次提权重启。Linux 使用 `pkexec setcap` 授予 `CAP_NET_ADMIN`。
   - 支持单实例锁无缝交接的一键弹窗提权（自动重开并启用 TUN）、系统代理与 TUN 左右互斥切换、新手启动未开接管提醒，以及主页直接检测并一键下载缺失内核或 `wintun.dll`。
 
 ---

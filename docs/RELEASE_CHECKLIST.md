@@ -63,3 +63,12 @@ Use this checklist before tagging and publishing a formal release (e.g., `v0.1.2
 - [ ] GitHub Release contains all platform bundles, `CORE_SOURCE_OFFER.md`, `SHA256SUMS.txt`, and `SHA256SUMS.txt.minisig`.
 - [ ] Verify locally: `minisign -V -P RWQDL6pvZZUxLxuPVqO5zNg/0OdFs1hHN1Pyw2Pdq+2C0yzHnEYlI1Mr -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig` and `sha256sum -c SHA256SUMS.txt`.
 - [ ] Release notes document any platform limitations (Windows/macOS full-app TUN elevation, Android trimmed `sing-box` stripped protocols, Tor external binary requirement, Xray lack of Clash API).
+
+## Headless CLI, migration and distribution
+
+- [ ] Build Linux amd64 and arm64 CLI archives on Ubuntu 22.04 without frontend assets. Run `scripts/check-cli.sh`, verify GLIBC ≤ 2.35 and confirm no GUI libraries with `ldd` and `readelf -d`.
+- [ ] Run `scripts/test-cli.py` and `scripts/test-multicore.py` against the release binary with all three verified cores. Confirm signed checksum entries use the exact CLI archive names.
+- [ ] Exercise backup preview, merge and replacement on a disposable profile. Check the 2,000-node scale test and Android text transfer. Smoke-test the Compose health check and stop the container gracefully.
+- [ ] Inspect Windows ZIP and NSIS installations, macOS app archives and DMGs, Linux portable, CLI, deb and rpm payloads, and all APKs for LICENSE, THIRD_PARTY_LICENSES.md and CORE_SOURCE_OFFER.md.
+- [ ] Run `node scripts/test-configure-android.mjs`. Verify the four standard signed APKs before assembling arm64-v8a-fdroid-lite. Verify the fifth APK signature, size below 30 MiB, 16 KiB alignment, bundled licenses, sing-box only, disabled backup and absence of REQUEST_INSTALL_PACKAGES.
+- [ ] Confirm store builds hide in-app updates. Follow the [distribution guide](FDROID_DISTRIBUTION.md) for separate repository keys, checksum verification and manual publication. Check the index fingerprint on a device.

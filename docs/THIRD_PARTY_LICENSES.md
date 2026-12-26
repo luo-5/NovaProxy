@@ -4,6 +4,10 @@ NovaProxy 在开发与构建过程中集成、依赖或调用了以下开源项�
 
 ---
 
+## 本轮依赖复核
+
+以 `origin/feat/linux-cli` 的 `f9f3b84` 为基线，使用 `cargo metadata --all-features --format-version 1` 比较全部 569 个包的 ID，新增包为 0。前端清单及锁文件无变化。跨端备份将已有 pbkdf2 0.12.2 和 zeroize 1.9.1 从 CLI 可选依赖调整为共享依赖，均采用 MIT 许可选项。AES-GCM、签名验证、归档读取、终端组件和正则匹配均复用原有依赖。独立内核的许可与源码要约仍按下文执行。
+
 ## 1. 代理与 VPN 核心引擎 (Proxy Cores)
 
 NovaProxy 通过子进程隔离调度外部编译好的二进制程序，不与 GPL 代码进行静态或动态链接，遵循松散耦合进程间通信规范：
