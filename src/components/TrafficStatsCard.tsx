@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Trash2, RefreshCw, ChevronDown, ChevronUp, Activity } from "./icons/SketchIcons";
 import {
@@ -29,50 +29,91 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
   const [summary, setSummary] = useState<TrafficStatsSummary | null>(null);
   const [activeSub, setActiveSub] = useState<Subscription | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
+  const [clearing, setClearing] = useState<boolean>(false);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState<boolean>(false);
+  const reqSeqRef = useRef<number>(0);
+  const mountedRef = useRef<boolean>(true);
+  const pollErrorNotifiedRef = useRef<boolean>(false);
 
-  const loadStats = useCallback(async (days: 7 | 30) => {
-    setLoading(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reqSeqRef.current += 1;
+    };
+  }, []);
+
+  const refreshActiveSubscription = useCallback(async (subId: string | null | undefined) => {
+    if (!subId) {
+      setActiveSub(null);
+      return;
+    }
+    try {
+      const subs = await listSubscriptions();
+      if (mountedRef.current) {
+        setActiveSub(subs.find((s) => s.id === subId) ?? null);
+      }
+    } catch {
+      // Ignore silent quota refresh failure
+    }
+  }, []);
+
+  const loadStats = useCallback(async (days: 7 | 30, fromPoll = false) => {
+    const seq = ++reqSeqRef.current;
+    if (!fromPoll) {
+      setLoading(true);
+    }
     try {
       const data = await getTrafficStats(days);
-      setSummary(data);
+      if (mountedRef.current && reqSeqRef.current === seq) {
+        setSummary(data);
+        pollErrorNotifiedRef.current = false;
+      }
     } catch (err) {
-      toast.error(String(err));
+      if (mountedRef.current && reqSeqRef.current === seq) {
+        if (!fromPoll || !pollErrorNotifiedRef.current) {
+          toast.error(String(err));
+          if (fromPoll) {
+            pollErrorNotifiedRef.current = true;
+          }
+        }
+      }
     } finally {
-      setLoading(false);
+      if (mountedRef.current && reqSeqRef.current === seq && !fromPoll) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    void loadStats(windowDays);
+    setHoverIdx(null);
+    pollErrorNotifiedRef.current = false;
+    void loadStats(windowDays, false);
   }, [loadStats, windowDays]);
 
   useEffect(() => {
     if (!expanded || !isConnected || !supportsClashApi) return;
     const timer = window.setInterval(() => {
-      void loadStats(windowDays);
+      void loadStats(windowDays, true);
+      if (activeSubscriptionId) {
+        void refreshActiveSubscription(activeSubscriptionId);
+      }
     }, 10000);
     return () => window.clearInterval(timer);
-  }, [expanded, isConnected, supportsClashApi, windowDays, loadStats]);
+  }, [
+    expanded,
+    isConnected,
+    supportsClashApi,
+    windowDays,
+    activeSubscriptionId,
+    loadStats,
+    refreshActiveSubscription,
+  ]);
 
   useEffect(() => {
-    if (!activeSubscriptionId) {
-      setActiveSub(null);
-      return;
-    }
-    let cancelled = false;
-    listSubscriptions()
-      .then((subs) => {
-        if (!cancelled) {
-          setActiveSub(subs.find((s) => s.id === activeSubscriptionId) ?? null);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [activeSubscriptionId]);
+    void refreshActiveSubscription(activeSubscriptionId);
+  }, [activeSubscriptionId, refreshActiveSubscription]);
 
   const monthProxy = (summary?.month_totals.proxy_up ?? 0) + (summary?.month_totals.proxy_down ?? 0);
   const monthDirect =
@@ -109,13 +150,23 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
     hoverIdx !== null && summary && summary.days[hoverIdx] ? summary.days[hoverIdx] : null;
 
   const handleClear = async () => {
+    if (clearing) return;
     setConfirmClearOpen(false);
+    setClearing(true);
     try {
       await clearTrafficStats();
+      if (!mountedRef.current) return;
+      setHoverIdx(null);
       toast.success(t("trafficStats.clearedToast"));
       await loadStats(windowDays);
     } catch (err) {
-      toast.error(String(err));
+      if (mountedRef.current) {
+        toast.error(String(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setClearing(false);
+      }
     }
   };
 
@@ -191,8 +242,9 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
               </button>
               <button
                 type="button"
+                disabled={clearing}
                 onClick={() => setConfirmClearOpen(true)}
-                className="sketch-btn px-2 py-1 text-[11px] gap-1 text-muted-foreground hover:text-destructive"
+                className="sketch-btn px-2 py-1 text-[11px] gap-1 text-muted-foreground hover:text-destructive disabled:opacity-50"
               >
                 <Trash2 className="w-3 h-3" />
                 <span>{t("trafficStats.clearBtn")}</span>

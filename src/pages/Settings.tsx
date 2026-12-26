@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { open as openExternalUrl } from "@tauri-apps/plugin-shell";
 import {
@@ -87,13 +87,22 @@ export const Settings: React.FC = () => {
   const {
     appSettings,
     setAppSettings,
-    patchSettings,
+    patchSettings: patchSettingsRaw,
     platformInfo,
     isConnected,
+    coreStatus,
     setCoreStatus,
     appUpdateInfo,
     setAppUpdateInfo,
   } = useAppStore();
+  const mountedRef = useRef<boolean>(true);
+  const readinessSeqRef = useRef<number>(0);
+  const settingsMutationSeqRef = useRef<number>(0);
+  const lastCoreStartedAtRef = useRef<number | null>(coreStatus?.started_at ?? null);
+  const patchSettings = (partial: Partial<AppSettings>) => {
+    settingsMutationSeqRef.current += 1;
+    return patchSettingsRaw(partial);
+  };
   const isMoonlit = useIsMoonlitSketch();
   const pageKicker = useDraftingKicker("FIG. 07 / TITLE BLOCK", "PLATE — 07 · SYSTEM SETTINGS");
 
@@ -156,12 +165,24 @@ export const Settings: React.FC = () => {
   const [helperInfo, setHelperInfo] = useState<HelperServiceInfo | null>(null);
   const [serviceState, setServiceState] = useState<ServiceState>("not_installed");
   const [urlSchemeStatus, setUrlSchemeStatus] = useState<UrlSchemeStatus | null>(null);
+  const [readinessPartialError, setReadinessPartialError] = useState<boolean>(false);
 
-  const refreshSystemReadiness = async () => {
+  const refreshSystemReadiness = async (notifyOnPartialFailure = false) => {
+    const seq = ++readinessSeqRef.current;
     const mobile = Boolean(useAppStore.getState().platformInfo?.is_mobile);
     if (mobile) {
-      const cores = await getCoreVersions().catch(() => null);
-      if (cores) setCoreStatuses(cores);
+      try {
+        const cores = await getCoreVersions();
+        if (!mountedRef.current || readinessSeqRef.current !== seq) return;
+        setCoreStatuses(cores);
+        setReadinessPartialError(false);
+      } catch {
+        if (!mountedRef.current || readinessSeqRef.current !== seq) return;
+        setReadinessPartialError(true);
+        if (notifyOnPartialFailure) {
+          toast.warn(t("settings.readinessPartialError"));
+        }
+      }
       return;
     }
     const [coresRes, wintunRes, svcRes, schemeRes, helperRes] = await Promise.allSettled([
@@ -171,6 +192,7 @@ export const Settings: React.FC = () => {
       getUrlSchemeStatus(),
       getHelperServiceInfo(),
     ]);
+    if (!mountedRef.current || readinessSeqRef.current !== seq) return;
     if (coresRes.status === "fulfilled" && Array.isArray(coresRes.value)) {
       setCoreStatuses(coresRes.value);
     }
@@ -178,44 +200,69 @@ export const Settings: React.FC = () => {
     if (svcRes.status === "fulfilled") setServiceState(svcRes.value);
     if (schemeRes.status === "fulfilled") setUrlSchemeStatus(schemeRes.value);
     if (helperRes.status === "fulfilled") setHelperInfo(helperRes.value);
+    const hasRejected = [coresRes, wintunRes, svcRes, schemeRes, helperRes].some(
+      (r) => r.status === "rejected"
+    );
+    setReadinessPartialError(hasRejected);
+    if (hasRejected && notifyOnPartialFailure) {
+      toast.warn(t("settings.readinessPartialError"));
+    }
   };
 
   useEffect(() => {
+    mountedRef.current = true;
+    const mountMutationSeq = settingsMutationSeqRef.current;
     const mobile = Boolean(useAppStore.getState().platformInfo?.is_mobile);
     getAppVersion()
-      .then((ver) => setVersion(ver))
-      .catch(() => setVersion("0.1.30"));
+      .then((ver) => {
+        if (mountedRef.current) setVersion(ver);
+      })
+      .catch(() => {
+        if (mountedRef.current) setVersion("0.1.30");
+      });
 
     if (!mobile) {
       getAutostartStatus()
-        .then(setAutostart)
+        .then((val) => {
+          if (mountedRef.current) setAutostart(val);
+        })
         .catch(() => {});
 
       isProcessElevated()
-        .then(setIsElevated)
+        .then((val) => {
+          if (mountedRef.current) setIsElevated(val);
+        })
         .catch(() => {});
     }
 
     getAppSettings()
       .then((s) => {
+        if (!mountedRef.current || settingsMutationSeqRef.current !== mountMutationSeq) {
+          return;
+        }
         setAppSettings(s);
-        setPreferredCore(s.preferred_core ?? "");
-        setMixedPortText(String(s.mixed_port));
-        setAllowLan(s.allow_lan);
-        setLanUsername(s.allow_lan_username);
-        setLanPassword(s.allow_lan_password);
-        setAutoPortFallback(s.auto_port_fallback);
-        setClashApiPortText(String(s.clash_api_port));
-        setVerboseDiagnostics(Boolean(s.verbose_diagnostics));
-        setAutoFailoverEnabled(Boolean(s.auto_failover_enabled));
-        setFailoverThreshold(s.failover_failure_threshold || 4);
-        setIpv6Enabled(Boolean(s.ipv6));
-        setAndroidRootMode(Boolean(s.android_root_mode));
+        syncFormFromSettings(s);
       })
       .catch(() => {});
 
     refreshSystemReadiness().catch(() => {});
+
+    return () => {
+      mountedRef.current = false;
+      readinessSeqRef.current += 1;
+    };
   }, [setAppSettings]);
+
+  // Clear stale "restart needed" banners once the core stops or starts a fresh session elsewhere.
+  useEffect(() => {
+    const startedAt = coreStatus?.started_at ?? null;
+    if (!isConnected || (startedAt !== null && startedAt !== lastCoreStartedAtRef.current)) {
+      setVerboseRestartNeeded(false);
+      setRootRestartNeeded(false);
+      setPerAppRestartNeeded(false);
+    }
+    lastCoreStartedAtRef.current = startedAt;
+  }, [isConnected, coreStatus?.started_at]);
 
   useEffect(() => {
     if (!isAndroid) return;
@@ -313,6 +360,7 @@ export const Settings: React.FC = () => {
       setCoreStatus(nextStatus);
       setVerboseRestartNeeded(false);
       setRootRestartNeeded(false);
+      setPerAppRestartNeeded(false);
       showToast(t("settings.coreRestarted"));
     } catch (err) {
       showToast(String(err));
@@ -609,7 +657,7 @@ export const Settings: React.FC = () => {
               >
                 {restartingCore
                   ? t("settings.restartingCore")
-                  : t("settings.restartNow")}
+                  : t("settings.restartCoreNow")}
               </button>
             </div>
           )}
@@ -786,9 +834,12 @@ export const Settings: React.FC = () => {
       field === "mixed_port" ? appSettings.clash_api_port : appSettings.mixed_port;
 
     if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535 || parsed === otherPort) {
-      showToast(t("settings.invalidPortError"));
-      setMixedPortText(String(appSettings.mixed_port));
-      setClashApiPortText(String(appSettings.clash_api_port));
+      showToast(t("settings.invalidPortError"), "error");
+      if (field === "mixed_port") {
+        setMixedPortText(String(appSettings.mixed_port));
+      } else {
+        setClashApiPortText(String(appSettings.clash_api_port));
+      }
       return;
     }
 
@@ -833,7 +884,7 @@ export const Settings: React.FC = () => {
         showToast(t("settings.dbIntegrityFail", "Database integrity check returned errors."));
       }
     } catch (e) {
-      showToast(`Error: ${String(e)}`);
+      showToast(String(e), "error");
     }
   };
 
@@ -847,7 +898,7 @@ export const Settings: React.FC = () => {
       await backupDatabase(fileName);
       showToast(t("settings.dbBackupSuccess", { file: fileName }));
     } catch (e) {
-      showToast(`Error: ${String(e)}`);
+      showToast(String(e), "error");
     } finally {
       setBackingUpDb(false);
     }
@@ -860,7 +911,7 @@ export const Settings: React.FC = () => {
       await writeClipboardText(jsonStr);
       showToast(t("settings.diagnosticsCopied", "Sanitized diagnostics report copied to clipboard."));
     } catch (e) {
-      showToast(`Error: ${String(e)}`);
+      showToast(String(e), "error");
     }
   };
 
@@ -874,7 +925,7 @@ export const Settings: React.FC = () => {
         })
       );
     } catch (e) {
-      showToast(`Error: ${String(e)}`);
+      showToast(String(e), "error");
     }
   };
 
@@ -988,12 +1039,7 @@ export const Settings: React.FC = () => {
         register_clash_scheme: updated.clash_registered_to_us,
       });
       if (updated.clash_registered_to_us !== next) {
-        showToast(
-          t(
-            "settings.clashSchemeMacosManaged",
-            "System URL scheme association is managed by the OS and could not be toggled dynamically."
-          )
-        );
+        showToast(t("settings.clashSchemeToggleFailed"), "warn");
       } else {
         showToast(
           updated.clash_registered_to_us
@@ -1048,6 +1094,25 @@ export const Settings: React.FC = () => {
       showToast(String(err));
     } finally {
       setHelperBusy(false);
+    }
+  };
+
+  const getCoreOptionLabel = (core: CoreType, fallbackLabel: string): string => {
+    const entry = coreStatuses.find((c) => c.core === core);
+    const ver = entry?.installed_version ?? entry?.lock_version;
+    return ver ? `${fallbackLabel} ${ver}` : fallbackLabel;
+  };
+
+  const serviceStateLabel = (state: ServiceState): string => {
+    switch (state) {
+      case "running":
+        return t("settings.serviceStateRunning");
+      case "stopped":
+        return t("settings.serviceStateStopped");
+      case "paused":
+        return t("settings.serviceStatePaused");
+      default:
+        return t("settings.serviceStateNotInstalled");
     }
   };
 
@@ -1140,9 +1205,9 @@ export const Settings: React.FC = () => {
                 className="sketch-input min-h-[40px] min-w-0 max-w-[180px] px-2.5 pr-7 py-1.5 text-xs whitespace-nowrap"
               >
                 <option value="">{t("settings.preferredCoreAuto")}</option>
-                <option value="sing-box">sing-box 1.14</option>
-                <option value="mihomo">Mihomo 1.19 (Clash.Meta)</option>
-                <option value="xray">Xray-core 26.11</option>
+                <option value="sing-box">{getCoreOptionLabel("sing-box", "sing-box")}</option>
+                <option value="mihomo">{getCoreOptionLabel("mihomo", "Mihomo (Clash.Meta)")}</option>
+                <option value="xray">{getCoreOptionLabel("xray", "Xray-core")}</option>
               </select>
             </div>
 
@@ -1547,7 +1612,7 @@ export const Settings: React.FC = () => {
                     })}
                   </p>
                   <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                    sing-box 1.14 · mihomo 1.19 · Xray 26.11
+                    {t("settings.poweredByCores")}
                   </p>
                 </div>
               </div>
@@ -1639,9 +1704,9 @@ export const Settings: React.FC = () => {
               className="sketch-input w-full px-3 pr-7 py-2 text-xs whitespace-nowrap"
             >
               <option value="">{t("settings.preferredCoreAuto")}</option>
-              <option value="sing-box">sing-box 1.14</option>
-              <option value="mihomo">Mihomo 1.19 (Clash.Meta)</option>
-              <option value="xray">Xray-core 26.11</option>
+              <option value="sing-box">{getCoreOptionLabel("sing-box", "sing-box")}</option>
+              <option value="mihomo">{getCoreOptionLabel("mihomo", "Mihomo (Clash.Meta)")}</option>
+              <option value="xray">{getCoreOptionLabel("xray", "Xray-core")}</option>
             </select>
           </div>
 
@@ -1913,7 +1978,7 @@ export const Settings: React.FC = () => {
                   </span>
                   {(!platformInfo || platformInfo.os === "windows") && (
                     <span className="sketch-badge text-[10px] font-mono text-muted-foreground">
-                      wintun.dll: {wintunStatus?.wintun_present ? "OK" : "Missing"}
+                      wintun.dll: {wintunStatus?.wintun_present ? t("settings.wintunPresent") : t("settings.wintunMissing")}
                     </span>
                   )}
                   {platformInfo?.os === "linux" && platformInfo?.distro && (
@@ -1922,7 +1987,7 @@ export const Settings: React.FC = () => {
                     </span>
                   )}
                   <span className="sketch-badge text-[10px] font-mono text-muted-foreground">
-                    {t("settings.serviceLabel")}: {serviceState}
+                    {t("settings.serviceLabel")}: {serviceStateLabel(serviceState)}
                   </span>
                   {helperInfo?.supported && helperInfo.helper_version && (
                     <span className="sketch-badge text-[10px] font-mono text-muted-foreground">
@@ -1940,6 +2005,11 @@ export const Settings: React.FC = () => {
                     ? helperInfo.detail
                     : wintunStatus?.message ?? t("common.loading")}
                 </p>
+                {readinessPartialError && (
+                  <p className="text-[11px] text-[color:var(--sketch-amber-ink)]">
+                    {t("settings.readinessPartialError")}
+                  </p>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {helperInfo?.supported &&
@@ -2007,7 +2077,7 @@ export const Settings: React.FC = () => {
                   )}
                 <button
                   type="button"
-                  onClick={() => refreshSystemReadiness().catch(() => {})}
+                  onClick={() => refreshSystemReadiness(true).catch(() => {})}
                   className="sketch-btn gap-1.5 px-3 py-1.5 text-xs"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
@@ -2142,11 +2212,11 @@ export const Settings: React.FC = () => {
                       </span>
                     )}
                     <span className="font-mono text-[11px] text-foreground">
-                      {cs.installed_version ?? cs.lock_version ?? "unknown"}
+                      {cs.installed_version ?? cs.lock_version ?? t("settings.versionUnknown")}
                     </span>
                     {cs.lock_version && (
                       <span className="text-[10px] font-mono text-muted-foreground">
-                        (lock: {cs.lock_version})
+                        ({t("settings.lockVersionLabel", { version: cs.lock_version })})
                       </span>
                     )}
                   </div>
@@ -2442,7 +2512,7 @@ export const Settings: React.FC = () => {
                 })}
               </p>
               <p className="text-[11px] text-muted-foreground mt-0.5">
-                Powered by sing-box (v1.14), mihomo (v1.19), and Xray-core (v26.11)
+                {t("settings.poweredByCores")}
               </p>
             </div>
           </div>

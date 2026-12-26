@@ -1,9 +1,21 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Search, ChevronDown, ChevronUp, AlertTriangle } from "./icons/SketchIcons";
 import { simulateRoutingRule, type RuleSimulationResult } from "../lib/ipc";
 import { isImeComposing } from "../lib/shortcuts";
 import { toast } from "../lib/toastStore";
+
+/** Strictly parses an optional TCP/UDP port input (`1..=65535`), rejecting trailing junk like `"443abc"`. */
+export function parseStrictPortInput(raw: string): number | null | "invalid" {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!/^\d+$/.test(trimmed)) return "invalid";
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 65535) {
+    return "invalid";
+  }
+  return parsed;
+}
 
 export const RuleSimulatorPanel: React.FC = () => {
   const { t } = useTranslation();
@@ -14,16 +26,27 @@ export const RuleSimulatorPanel: React.FC = () => {
   const [result, setResult] = useState<RuleSimulationResult | null>(null);
   const [running, setRunning] = useState<boolean>(false);
   const [showTrace, setShowTrace] = useState<boolean>(false);
+  const reqSeqRef = useRef<number>(0);
+  const mountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reqSeqRef.current += 1;
+    };
+  }, []);
 
   const handleSimulate = async () => {
     const trimmed = query.trim();
     const trimmedProcess = processName.trim();
     if (!trimmed && !trimmedProcess) return;
-    const parsedPort = portInput.trim() ? Number.parseInt(portInput.trim(), 10) : null;
-    if (parsedPort !== null && (Number.isNaN(parsedPort) || parsedPort <= 0 || parsedPort > 65535)) {
+    const parsedPort = parseStrictPortInput(portInput);
+    if (parsedPort === "invalid") {
       toast.error(t("ruleSimulator.invalidPort"));
       return;
     }
+    const seq = ++reqSeqRef.current;
     setRunning(true);
     try {
       const res = await simulateRoutingRule({
@@ -31,11 +54,17 @@ export const RuleSimulatorPanel: React.FC = () => {
         process_name: trimmedProcess || null,
         port: parsedPort,
       });
-      setResult(res);
+      if (mountedRef.current && reqSeqRef.current === seq) {
+        setResult(res);
+      }
     } catch (err) {
-      toast.error(String(err));
+      if (mountedRef.current && reqSeqRef.current === seq) {
+        toast.error(String(err));
+      }
     } finally {
-      setRunning(false);
+      if (mountedRef.current && reqSeqRef.current === seq) {
+        setRunning(false);
+      }
     }
   };
 

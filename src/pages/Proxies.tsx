@@ -133,7 +133,12 @@ export const Proxies: React.FC = () => {
     typeof window !== "undefined" && window.innerWidth >= 768 ? 2 : 1
   );
 
+  const fetchSeqRef = useRef<number>(0);
+  const mountedRef = useRef<boolean>(true);
+  const jumpTimerRef = useRef<number | null>(null);
+
   const fetchAll = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     try {
       setLoadError(null);
       const [nList, sList, gList, freshSettings] = await Promise.all([
@@ -142,6 +147,7 @@ export const Proxies: React.FC = () => {
         listGroups().catch(() => []),
         getAppSettings().catch(() => null),
       ]);
+      if (!mountedRef.current || fetchSeqRef.current !== seq) return;
       setNodes(nList);
       setSubscriptions(sList);
       setGroups(gList);
@@ -150,20 +156,40 @@ export const Proxies: React.FC = () => {
         setActiveNode(resolveActiveNode(nList, freshSettings.active_node_id));
       }
     } catch (err) {
+      if (!mountedRef.current || fetchSeqRef.current !== seq) return;
       setLoadError(String(err));
     } finally {
-      setLoading(false);
+      if (mountedRef.current && fetchSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }, [setActiveNode]);
 
   useEffect(() => {
-    fetchAll();
+    mountedRef.current = true;
+    void fetchAll();
+    let coalesceTimer: number | null = null;
     const onUpdated = () => {
-      fetchAll();
+      if (coalesceTimer !== null) {
+        window.clearTimeout(coalesceTimer);
+      }
+      coalesceTimer = window.setTimeout(() => {
+        coalesceTimer = null;
+        void fetchAll();
+      }, 50);
     };
     window.addEventListener("novaproxy:subscriptions-updated", onUpdated);
     window.addEventListener("novaproxy:nodes-updated", onUpdated);
     return () => {
+      mountedRef.current = false;
+      fetchSeqRef.current += 1;
+      if (coalesceTimer !== null) {
+        window.clearTimeout(coalesceTimer);
+      }
+      if (jumpTimerRef.current !== null) {
+        window.clearTimeout(jumpTimerRef.current);
+        jumpTimerRef.current = null;
+      }
       window.removeEventListener("novaproxy:subscriptions-updated", onUpdated);
       window.removeEventListener("novaproxy:nodes-updated", onUpdated);
     };
@@ -201,6 +227,7 @@ export const Proxies: React.FC = () => {
     if (files.length === 0) return;
     let totalNodes = 0;
     let importedFiles = 0;
+    let failedErr: unknown = null;
     try {
       for (const file of files) {
         const text = await file.text();
@@ -208,14 +235,19 @@ export const Proxies: React.FC = () => {
         totalNodes += res.report.nodes.length;
         importedFiles += 1;
       }
+    } catch (err) {
+      failedErr = err;
+    } finally {
       if (importedFiles > 0) {
         window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
         window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
         await fetchAll();
-        showToast(t("subscriptions.importSuccess", { count: totalNodes }));
       }
-    } catch (err) {
-      showToast(t("subscriptions.importFailed", { err: String(err) }));
+    }
+    if (failedErr) {
+      showToast(t("subscriptions.importFailed", { err: String(failedErr) }), "error");
+    } else if (importedFiles > 0) {
+      showToast(t("subscriptions.importSuccess", { count: totalNodes }));
     }
   };
 
@@ -238,7 +270,7 @@ export const Proxies: React.FC = () => {
       showToast(
         outcome.kind === "subscription"
           ? t("subscriptions.subImportedCount", {
-              name: outcome.subscriptionName ?? "Subscription",
+              name: outcome.subscriptionName ?? t("proxies.defaultSubscriptionName"),
               count: outcome.count,
             })
           : t("subscriptions.importSuccess", { count: outcome.count })
@@ -266,7 +298,7 @@ export const Proxies: React.FC = () => {
       showToast(
         outcome.kind === "subscription"
           ? t("subscriptions.subImportedCount", {
-              name: outcome.subscriptionName ?? "Subscription",
+              name: outcome.subscriptionName ?? t("proxies.defaultSubscriptionName"),
               count: outcome.count,
             })
           : t("subscriptions.importSuccess", { count: outcome.count })
@@ -294,7 +326,7 @@ export const Proxies: React.FC = () => {
       showToast(
         outcome.kind === "subscription"
           ? t("subscriptions.subImportedCount", {
-              name: outcome.subscriptionName ?? "Subscription",
+              name: outcome.subscriptionName ?? t("proxies.defaultSubscriptionName"),
               count: outcome.count,
             })
           : t("subscriptions.importSuccess", { count: outcome.count })
@@ -428,15 +460,17 @@ export const Proxies: React.FC = () => {
   const executeDeleteNode = async (id: string) => {
     try {
       await deleteNode(id);
-      setNodes((prev) => prev.filter((n) => n.id !== id));
+      const remaining = nodes.filter((n) => n.id !== id);
+      setNodes(remaining);
       setSelectedIds((prev) => {
         if (!prev.has(id)) return prev;
         const next = new Set(prev);
         next.delete(id);
         return next;
       });
-      if (activeNode?.id === id) {
-        setActiveNode(null);
+      const latestActive = useAppStore.getState().activeNode;
+      if (latestActive?.id === id) {
+        setActiveNode(resolveActiveNode(remaining, null));
         const curSettings = useAppStore.getState().appSettings;
         if (curSettings?.active_node_id === id) {
           useAppStore.getState().setAppSettings({ ...curSettings, active_node_id: null });
@@ -445,7 +479,7 @@ export const Proxies: React.FC = () => {
       listGroups().then(setGroups).catch(() => {});
       showToast(t("proxies.nodeDeleted"));
     } catch (err) {
-      showToast(String(err));
+      showToast(String(err), "error");
     } finally {
       setPendingDeleteNode(null);
     }
@@ -464,11 +498,13 @@ export const Proxies: React.FC = () => {
       const ok = await deleteNode(id).catch(() => false);
       if (ok) deleted.add(id);
     }
+    const failedCount = targetIds.length - deleted.size;
     if (deleted.size > 0) {
-      setNodes((prev) => prev.filter((n) => !deleted.has(n.id)));
+      const remaining = nodes.filter((n) => !deleted.has(n.id));
+      setNodes(remaining);
       const latestActive = useAppStore.getState().activeNode;
       if (latestActive && deleted.has(latestActive.id)) {
-        setActiveNode(null);
+        setActiveNode(resolveActiveNode(remaining, null));
         const curSettings = useAppStore.getState().appSettings;
         if (curSettings?.active_node_id && deleted.has(curSettings.active_node_id)) {
           useAppStore.getState().setAppSettings({ ...curSettings, active_node_id: null });
@@ -479,7 +515,16 @@ export const Proxies: React.FC = () => {
     setSelectedIds(new Set());
     setMobileBatchMode(false);
     setBatchDeleteOpen(false);
-    showToast(t("proxies.batchDeleted"));
+    if (deleted.size === 0) {
+      showToast(t("proxies.batchDeleteFailed"), "error");
+    } else if (failedCount > 0) {
+      showToast(
+        t("proxies.batchDeletePartial", { deleted: deleted.size, failed: failedCount }),
+        "warn"
+      );
+    } else {
+      showToast(t("proxies.batchDeleted"));
+    }
   };
 
   // Toggle selection
@@ -723,7 +768,11 @@ export const Proxies: React.FC = () => {
     if (fullIdx >= 0) {
       clearAllChipFilters();
       showToast(t("proxies.activeNodeFilteredOut"), "info");
-      window.setTimeout(() => {
+      if (jumpTimerRef.current !== null) {
+        window.clearTimeout(jumpTimerRef.current);
+      }
+      jumpTimerRef.current = window.setTimeout(() => {
+        jumpTimerRef.current = null;
         scrollToNodeByIndex(fullIdx);
       }, 60);
     }
@@ -1389,7 +1438,7 @@ export const Proxies: React.FC = () => {
             <div key={i} className="sketch-skeleton h-[76px] md:h-[96px]" />
           ))}
         </div>
-      ) : nodes.length === 0 ? (
+      ) : loadError && nodes.length === 0 ? null : nodes.length === 0 ? (
         <div className="sketch-card sketch-hatch-soft p-10 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center gap-3">
           {isMoonlit ? (
             <SkinEmptyIllustration src={MOONLIT_ASSETS.heroes.empty} className="mb-1 max-w-[260px]" />
@@ -1582,7 +1631,7 @@ export const Proxies: React.FC = () => {
                           {hints.engineLabel && (
                             <span className="sketch-badge sketch-badge-blue text-[9px] px-1.5 py-0.5 font-medium leading-none">
                               {hints.isRelayRequired
-                                ? `${hints.engineLabel} Relay`
+                                ? `${hints.engineLabel} ${t("proxies.relaySuffix")}`
                                 : hints.engineLabel}
                             </span>
                           )}
@@ -1678,7 +1727,7 @@ export const Proxies: React.FC = () => {
                                 asset={MOONLIT_ASSETS.actions.favorite}
                                 fallback={
                                   <span
-                                    title="Active"
+                                    title={t("proxies.activeNodeBadge")}
                                     className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[color:var(--status)] text-primary-foreground shrink-0"
                                   >
                                     <Check className="w-2.5 h-2.5" />
@@ -1728,7 +1777,7 @@ export const Proxies: React.FC = () => {
                         <div className="flex items-center gap-1 shrink-0">
                           {hints.hoppingPorts && (
                             <span
-                              title={`Hysteria2 Port Hopping: ${hints.hoppingPorts}`}
+                              title={t("proxies.hysteriaPortHopping", { ports: hints.hoppingPorts })}
                               className="sketch-badge sketch-badge-amber text-[10px] px-1.5 py-0.5 font-mono"
                             >
                               :{hints.hoppingPorts}
@@ -1736,7 +1785,9 @@ export const Proxies: React.FC = () => {
                           )}
                           {hints.engineLabel && (
                             <span className="sketch-badge sketch-badge-blue text-[10px] px-1.5 py-0.5 font-medium">
-                              {hints.isRelayRequired ? `${hints.engineLabel} Relay` : hints.engineLabel}
+                              {hints.isRelayRequired
+                                ? `${hints.engineLabel} ${t("proxies.relaySuffix")}`
+                                : hints.engineLabel}
                             </span>
                           )}
                           <div className="flex items-center opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity ml-0.5">

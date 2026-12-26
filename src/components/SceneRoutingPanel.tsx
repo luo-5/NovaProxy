@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { Plus, Trash2, Check, Layers } from "./icons/SketchIcons";
@@ -49,163 +49,270 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
   const [newName, setNewName] = useState<string>("");
   const [adding, setAdding] = useState<boolean>(false);
   const [pendingDeleteScene, setPendingDeleteScene] = useState<SceneGroup | null>(null);
+  const [pendingOps, setPendingOps] = useState<number>(0);
+
+  const mountedRef = useRef<boolean>(true);
+  const latestRoutingRef = useRef<RoutingSettings>(routingSettings);
+  const latestConnectedRef = useRef<boolean>(isConnected);
+  const onChangeRef = useRef(onChange);
+  const mutationQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  latestRoutingRef.current = routingSettings;
+  latestConnectedRef.current = isConnected;
+  onChangeRef.current = onChange;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const enabled = routingSettings.scene_routing_enabled;
   const groups = routingSettings.scene_groups ?? [];
+  const busy = pendingOps > 0;
 
   useEffect(() => {
     if (!enabled) return;
+    let cancelled = false;
     listNodes()
-      .then(setNodes)
+      .then((list) => {
+        if (!cancelled) {
+          setNodes(list);
+        }
+      })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [enabled]);
 
-  const handleToggleMaster = async () => {
-    const nextEnabled = !enabled;
-    let nextGroups = groups;
-    if (nextEnabled && nextGroups.length === 0) {
-      nextGroups = await getDefaultSceneGroups().catch(() => []);
-    }
-    const updated: RoutingSettings = {
-      ...routingSettings,
-      scene_routing_enabled: nextEnabled,
-      scene_groups: nextGroups,
-    };
-    try {
-      const saved = await saveRoutingSettings(updated);
-      onChange(saved);
-      toast.show({
-        message: isConnected ? t("settings.restartNeededHint") : t("sceneRouting.savedToast"),
-        tone: isConnected ? "warn" : "success",
-      });
-    } catch (err) {
-      toast.error(String(err));
-    }
-  };
-
-  const handleToggleSceneEnabled = async (scene: SceneGroup) => {
-    const updated: RoutingSettings = {
-      ...routingSettings,
-      scene_groups: groups.map((g) => (g.id === scene.id ? { ...g, enabled: !g.enabled } : g)),
-    };
-    try {
-      const saved = await saveRoutingSettings(updated);
-      onChange(saved);
-      toast.show({
-        message: isConnected ? t("settings.restartNeededHint") : t("sceneRouting.savedToast"),
-        tone: isConnected ? "warn" : "success",
-      });
-    } catch (err) {
-      toast.error(String(err));
-    }
-  };
-
-  const handleTargetChange = async (scene: SceneGroup, rawVal: string) => {
-    let targetMode: SceneTargetMode = "auto";
-    let targetNodeId: string | null = null;
-    if (rawVal === "auto") {
-      targetMode = "auto";
-    } else if (rawVal === "direct") {
-      targetMode = "direct";
-    } else if (rawVal === "block") {
-      targetMode = "block";
-    } else if (rawVal.startsWith("node:")) {
-      targetMode = "node";
-      targetNodeId = rawVal.slice(5);
-    }
-    try {
-      const res = await switchSceneGroupTarget(scene.id, targetMode, targetNodeId);
-      onChange({
-        ...routingSettings,
-        scene_groups: groups.map((g) =>
-          g.id === scene.id
-            ? { ...g, target_mode: targetMode, target_node_id: targetNodeId }
-            : g
-        ),
-      });
-      if (res.hot_switched) {
-        toast.success(t("sceneRouting.hotSwitchedToast", { target: res.target_label }));
-      } else if (res.requires_restart) {
-        toast.show({ message: t("settings.restartNeededHint"), tone: "warn" });
-      } else {
-        toast.success(t("sceneRouting.savedToast"));
+  const enqueueMutation = useCallback((task: () => Promise<void>) => {
+    const run = async () => {
+      if (mountedRef.current) {
+        setPendingOps((n) => n + 1);
       }
-    } catch (err) {
-      toast.error(String(err));
-    }
-  };
-
-  const handleSaveDomains = async (scene: SceneGroup) => {
-    const parsed = domainDraft
-      .split(/[\n,;]+/)
-      .map((s) => s.trim().replace(/^\.+/, "").toLowerCase())
-      .filter(Boolean);
-    const updated: RoutingSettings = {
-      ...routingSettings,
-      scene_groups: groups.map((g) =>
-        g.id === scene.id ? { ...g, builtin_domains: parsed } : g
-      ),
+      try {
+        await task();
+      } finally {
+        if (mountedRef.current) {
+          setPendingOps((n) => Math.max(0, n - 1));
+        }
+      }
     };
-    try {
-      const saved = await saveRoutingSettings(updated);
-      onChange(saved);
-      setEditingId(null);
-      toast.show({
-        message: isConnected ? t("settings.restartNeededHint") : t("sceneRouting.savedToast"),
-        tone: isConnected ? "warn" : "success",
-      });
-    } catch (err) {
-      toast.error(String(err));
-    }
-  };
+    const next = mutationQueueRef.current.then(run, run);
+    mutationQueueRef.current = next;
+    return next;
+  }, []);
 
-  const handleAddScene = async () => {
+  const commitRouting = useCallback((saved: RoutingSettings) => {
+    latestRoutingRef.current = saved;
+    if (mountedRef.current) {
+      onChangeRef.current(saved);
+    }
+  }, []);
+
+  const handleToggleMaster = () =>
+    enqueueMutation(async () => {
+      const current = latestRoutingRef.current;
+      const nextEnabled = !current.scene_routing_enabled;
+      let nextGroups = current.scene_groups ?? [];
+      if (nextEnabled && nextGroups.length === 0) {
+        nextGroups = await getDefaultSceneGroups().catch(() => []);
+      }
+      const updated: RoutingSettings = {
+        ...current,
+        scene_routing_enabled: nextEnabled,
+        scene_groups: nextGroups,
+      };
+      try {
+        const saved = await saveRoutingSettings(updated);
+        commitRouting(saved);
+        if (mountedRef.current) {
+          toast.show({
+            message: latestConnectedRef.current
+              ? t("settings.restartNeededHint")
+              : t("sceneRouting.savedToast"),
+            tone: latestConnectedRef.current ? "warn" : "success",
+          });
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          toast.error(String(err));
+        }
+      }
+    });
+
+  const handleToggleSceneEnabled = (sceneId: string) =>
+    enqueueMutation(async () => {
+      const current = latestRoutingRef.current;
+      const currentGroups = current.scene_groups ?? [];
+      const updated: RoutingSettings = {
+        ...current,
+        scene_groups: currentGroups.map((g) =>
+          g.id === sceneId ? { ...g, enabled: !g.enabled } : g
+        ),
+      };
+      try {
+        const saved = await saveRoutingSettings(updated);
+        commitRouting(saved);
+        if (mountedRef.current) {
+          toast.show({
+            message: latestConnectedRef.current
+              ? t("settings.restartNeededHint")
+              : t("sceneRouting.savedToast"),
+            tone: latestConnectedRef.current ? "warn" : "success",
+          });
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          toast.error(String(err));
+        }
+      }
+    });
+
+  const handleTargetChange = (sceneId: string, rawVal: string) =>
+    enqueueMutation(async () => {
+      let targetMode: SceneTargetMode = "auto";
+      let targetNodeId: string | null = null;
+      if (rawVal === "auto") {
+        targetMode = "auto";
+      } else if (rawVal === "direct") {
+        targetMode = "direct";
+      } else if (rawVal === "block") {
+        targetMode = "block";
+      } else if (rawVal.startsWith("node:")) {
+        targetMode = "node";
+        targetNodeId = rawVal.slice(5);
+      }
+      try {
+        const res = await switchSceneGroupTarget(sceneId, targetMode, targetNodeId);
+        const current = latestRoutingRef.current;
+        const currentGroups = current.scene_groups ?? [];
+        const nextRouting: RoutingSettings = {
+          ...current,
+          scene_groups: currentGroups.map((g) =>
+            g.id === sceneId
+              ? { ...g, target_mode: targetMode, target_node_id: targetNodeId }
+              : g
+          ),
+        };
+        commitRouting(nextRouting);
+        if (mountedRef.current) {
+          if (res.hot_switched) {
+            toast.success(t("sceneRouting.hotSwitchedToast", { target: res.target_label }));
+          } else if (res.requires_restart) {
+            toast.show({ message: t("settings.restartNeededHint"), tone: "warn" });
+          } else {
+            toast.success(t("sceneRouting.savedToast"));
+          }
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          toast.error(String(err));
+        }
+      }
+    });
+
+  const handleSaveDomains = (sceneId: string, draftSnapshot: string) =>
+    enqueueMutation(async () => {
+      const parsed = draftSnapshot
+        .split(/[\n,;]+/)
+        .map((s) => s.trim().replace(/^\.+/, "").toLowerCase())
+        .filter(Boolean);
+      const current = latestRoutingRef.current;
+      const currentGroups = current.scene_groups ?? [];
+      const updated: RoutingSettings = {
+        ...current,
+        scene_groups: currentGroups.map((g) =>
+          g.id === sceneId ? { ...g, builtin_domains: parsed } : g
+        ),
+      };
+      try {
+        const saved = await saveRoutingSettings(updated);
+        commitRouting(saved);
+        if (mountedRef.current) {
+          setEditingId((cur) => (cur === sceneId ? null : cur));
+          toast.show({
+            message: latestConnectedRef.current
+              ? t("settings.restartNeededHint")
+              : t("sceneRouting.savedToast"),
+            tone: latestConnectedRef.current ? "warn" : "success",
+          });
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          toast.error(String(err));
+        }
+      }
+    });
+
+  const handleAddScene = () => {
     const name = newName.trim();
     if (!name) return;
-    const slug = `custom-${Date.now().toString(36)}`;
-    const newGroup: SceneGroup = {
-      id: `scene-${slug}`,
-      name,
-      enabled: true,
-      preset: false,
-      target_mode: "auto",
-      target_node_id: null,
-      builtin_domains: [],
-    };
-    const updated: RoutingSettings = {
-      ...routingSettings,
-      scene_groups: [...groups, newGroup],
-    };
-    try {
-      const saved = await saveRoutingSettings(updated);
-      onChange(saved);
-      setNewName("");
-      setAdding(false);
-      toast.show({
-        message: isConnected ? t("settings.restartNeededHint") : t("sceneRouting.savedToast"),
-        tone: isConnected ? "warn" : "success",
-      });
-    } catch (err) {
-      toast.error(String(err));
-    }
+    void enqueueMutation(async () => {
+      const current = latestRoutingRef.current;
+      const currentGroups = current.scene_groups ?? [];
+      const slug = `custom-${Date.now().toString(36)}`;
+      const newGroup: SceneGroup = {
+        id: `scene-${slug}`,
+        name,
+        enabled: true,
+        preset: false,
+        target_mode: "auto",
+        target_node_id: null,
+        builtin_domains: [],
+      };
+      const updated: RoutingSettings = {
+        ...current,
+        scene_groups: [...currentGroups, newGroup],
+      };
+      try {
+        const saved = await saveRoutingSettings(updated);
+        commitRouting(saved);
+        if (mountedRef.current) {
+          setNewName("");
+          setAdding(false);
+          toast.show({
+            message: latestConnectedRef.current
+              ? t("settings.restartNeededHint")
+              : t("sceneRouting.savedToast"),
+            tone: latestConnectedRef.current ? "warn" : "success",
+          });
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          toast.error(String(err));
+        }
+      }
+    });
   };
 
-  const handleDeleteScene = async (id: string) => {
-    const updated: RoutingSettings = {
-      ...routingSettings,
-      scene_groups: groups.filter((g) => g.id !== id),
-    };
-    try {
-      const saved = await saveRoutingSettings(updated);
-      onChange(saved);
-      toast.show({
-        message: isConnected ? t("settings.restartNeededHint") : t("sceneRouting.savedToast"),
-        tone: isConnected ? "warn" : "success",
-      });
-    } catch (err) {
-      toast.error(String(err));
-    }
-  };
+  const handleDeleteScene = (id: string) =>
+    enqueueMutation(async () => {
+      const current = latestRoutingRef.current;
+      const currentGroups = current.scene_groups ?? [];
+      const updated: RoutingSettings = {
+        ...current,
+        scene_groups: currentGroups.filter((g) => g.id !== id),
+      };
+      try {
+        const saved = await saveRoutingSettings(updated);
+        commitRouting(saved);
+        if (mountedRef.current) {
+          toast.show({
+            message: latestConnectedRef.current
+              ? t("settings.restartNeededHint")
+              : t("sceneRouting.savedToast"),
+            tone: latestConnectedRef.current ? "warn" : "success",
+          });
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          toast.error(String(err));
+        }
+      }
+    });
 
   const selectValueFor = (scene: SceneGroup): string => {
     if (scene.target_mode === "direct") return "direct";
@@ -244,8 +351,9 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
           role="switch"
           aria-checked={enabled}
           aria-label={t("sceneRouting.title")}
+          disabled={busy}
           onClick={() => void handleToggleMaster()}
-          className="sketch-toggle shrink-0"
+          className="sketch-toggle shrink-0 disabled:opacity-60"
         />
       </div>
 
@@ -273,7 +381,7 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
                       <button
                         type="button"
                         aria-pressed={scene.enabled}
-                        onClick={() => void handleToggleSceneEnabled(scene)}
+                        onClick={() => void handleToggleSceneEnabled(scene.id)}
                         className="flex items-center gap-2 min-w-0 text-left"
                       >
                         <span
@@ -305,7 +413,7 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
                     <select
                       value={selectValueFor(scene)}
                       disabled={!scene.enabled}
-                      onChange={(e) => void handleTargetChange(scene, e.target.value)}
+                      onChange={(e) => void handleTargetChange(scene.id, e.target.value)}
                       className="sketch-input w-full text-xs min-h-[34px] disabled:opacity-60 disabled:cursor-not-allowed"
                     >
                       <option value="auto">{t("sceneRouting.targetAuto")}</option>
@@ -338,7 +446,7 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => void handleSaveDomains(scene)}
+                          onClick={() => void handleSaveDomains(scene.id, domainDraft)}
                           className="sketch-btn sketch-btn-primary text-[11px] px-2 py-1"
                         >
                           {t("common.save")}

@@ -36,17 +36,32 @@ export const NodeExitCheckModal: React.FC<NodeExitCheckModalProps> = ({
   const [report, setReport] = useState<NodeExitCheckReport | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const runGenRef = useRef<number>(0);
+  const runningRef = useRef<boolean>(false);
+
+  const cancelActiveRun = () => {
+    if (!runningRef.current) return;
+    runningRef.current = false;
+    void cancelNodeExitCheck().catch(() => {
+      // Ignore cancel IPC failures while closing/switching
+    });
+  };
 
   useEffect(() => {
+    cancelActiveRun();
     runGenRef.current += 1;
     setReport(null);
     setErrorMsg(null);
     setRunning(false);
+    return () => {
+      runGenRef.current += 1;
+      cancelActiveRun();
+    };
   }, [isOpen, node?.id]);
 
   const handleRun = async () => {
-    if (!node || running) return;
+    if (!node || runningRef.current) return;
     const gen = ++runGenRef.current;
+    runningRef.current = true;
     setRunning(true);
     setErrorMsg(null);
     try {
@@ -60,12 +75,16 @@ export const NodeExitCheckModal: React.FC<NodeExitCheckModalProps> = ({
       }
     } finally {
       if (runGenRef.current === gen) {
+        runningRef.current = false;
         setRunning(false);
       }
     }
   };
 
   const handleCancel = async () => {
+    runGenRef.current += 1;
+    runningRef.current = false;
+    setRunning(false);
     try {
       await cancelNodeExitCheck();
     } catch {

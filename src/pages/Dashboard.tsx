@@ -723,8 +723,11 @@ export const Dashboard: React.FC = () => {
       }
       setNodeSheetOpen(false);
     } catch (err) {
-      setErrorMsg(String(err));
-      void logFrontendEvent("error", "Dashboard.quickSelectNode", String(err));
+      const msg = String(err);
+      setErrorMsg(msg);
+      setNodeSheetOpen(false);
+      toast.error(msg);
+      void logFrontendEvent("error", "Dashboard.quickSelectNode", msg);
     } finally {
       setSwitchingNodeId(null);
     }
@@ -989,7 +992,12 @@ export const Dashboard: React.FC = () => {
         <AppUpdatePanel
           release={appUpdateInfo}
           useProxy={isConnected}
-          onMessage={() => setErrorMsg(null)}
+          onMessage={(msg) => {
+            setErrorMsg(null);
+            if (msg) {
+              toast.show({ message: msg });
+            }
+          }}
         />
       ) : null}
 
@@ -1299,7 +1307,7 @@ export const Dashboard: React.FC = () => {
 
                 <div className="shrink-0 text-right font-mono text-[9px] leading-snug tabular-nums text-muted-foreground">
                   <span className="block tracking-[0.8px]">
-                    {isConnected ? "LISTENING" : "STANDBY"}
+                    {isConnected ? t("dashboard.listeningShort") : t("dashboard.standbyShort")}
                   </span>
                   <button
                     type="button"
@@ -1382,7 +1390,7 @@ export const Dashboard: React.FC = () => {
                 <span className="w-full truncate font-serif text-[13.5px] font-semibold leading-tight text-foreground">
                   {activeNode?.name ?? t("dashboard.noProxySelected")}
                 </span>
-                <span className="mt-1 flex w-full min-w-0 items-center gap-1.5 text-[10px] font-medium text-[color:var(--accent-blue,var(--primary))]">
+                <span className="mt-1 flex w-full min-w-0 items-center gap-1.5 text-[10px] font-medium text-[color:var(--accent-blue)]">
                   <span className="whitespace-nowrap">{t("dashboard.switchNode")} →</span>
                   {latencyBadge && (
                     <span className="truncate font-mono text-[9.5px] tabular-nums text-muted-foreground">

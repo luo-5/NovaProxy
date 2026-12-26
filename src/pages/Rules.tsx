@@ -60,9 +60,12 @@ export const Rules: React.FC = () => {
   const pageKicker = useDraftingKicker("FIG. 04 / FLOW CHART", "PLATE — 04 · ROUTING RULES");
 
   const [routingSettings, setRoutingSettings] = useState<RoutingSettings | null>(null);
+  const routingSettingsRef = useRef<RoutingSettings | null>(null);
+  const routingSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [dnsSettings, setDnsSettings] = useState<DnsSettings | null>(null);
   const dnsSettingsRef = useRef<DnsSettings | null>(null);
   const dnsSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const prevNonIpv4StrategyRef = useRef<DnsStrategy>("prefer_ipv4");
   const [rules, setRules] = useState<RuleItem[]>([]);
   const [activeTab, setActiveTab] = useState<"routing" | "dns">("routing");
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
@@ -84,9 +87,13 @@ export const Rules: React.FC = () => {
         getDnsSettings(),
         listRoutingRules(),
       ]);
+      routingSettingsRef.current = rSettings;
       setRoutingSettings(rSettings);
       setRulesetMirrorInput(rSettings.ruleset_mirror_base ?? "");
       dnsSettingsRef.current = dSettings;
+      if (dSettings.strategy !== "ipv4_only") {
+        prevNonIpv4StrategyRef.current = dSettings.strategy;
+      }
       setDnsSettings(dSettings);
       setDomesticDnsInput(dSettings.domestic_dns.join(", "));
       setRemoteDnsInput(dSettings.remote_dns.join(", "));
@@ -183,23 +190,43 @@ export const Rules: React.FC = () => {
     dnsSettings && remoteDnsInput.trim() !== dnsSettings.remote_dns.join(", ")
   );
 
+  // Serialize full-object routing saves against routingSettingsRef so rapid toggles never clobber
+  const enqueueRoutingSave = (
+    updater: (base: RoutingSettings) => RoutingSettings,
+    onSaved?: (saved: RoutingSettings) => void
+  ) => {
+    const run = async () => {
+      const base = routingSettingsRef.current;
+      if (!base) return;
+      const updated = updater(base);
+      routingSettingsRef.current = updated;
+      setRoutingSettings(updated);
+      try {
+        const saved = await saveRoutingSettings(updated);
+        routingSettingsRef.current = saved;
+        setRoutingSettings(saved);
+        onSaved?.(saved);
+        showToast(
+          isConnected ? t("settings.restartNeededHint") : t("rules.routingSaved")
+        );
+      } catch (err) {
+        routingSettingsRef.current = base;
+        setRoutingSettings(base);
+        showToast(String(err), "error");
+      }
+    };
+    routingSaveQueueRef.current = routingSaveQueueRef.current.then(run, run);
+    return routingSaveQueueRef.current;
+  };
+
   // Toggle built-in rules
   const handleToggleBuiltin = async (key: "private_direct" | "cn_direct" | "ads_block") => {
-    if (!routingSettings) return;
-    const updated = { ...routingSettings, [key]: !routingSettings[key] };
-    try {
-      const saved = await saveRoutingSettings(updated);
-      setRoutingSettings(saved);
-      showToast(
-        isConnected ? t("settings.restartNeededHint") : t("rules.routingSaved")
-      );
-    } catch (err) {
-      showToast(String(err));
-    }
+    if (!routingSettingsRef.current) return;
+    await enqueueRoutingSave((base) => ({ ...base, [key]: !base[key] }));
   };
 
   const handleSaveRulesetMirror = async () => {
-    if (!routingSettings) return;
+    if (!routingSettingsRef.current) return;
     const trimmed = rulesetMirrorInput.trim().replace(/\/+$/, "");
     if (trimmed) {
       try {
@@ -219,20 +246,13 @@ export const Rules: React.FC = () => {
         return;
       }
     }
-    const updated: RoutingSettings = {
-      ...routingSettings,
-      ruleset_mirror_base: trimmed || null,
-    };
-    try {
-      const saved = await saveRoutingSettings(updated);
-      setRoutingSettings(saved);
-      setRulesetMirrorInput(saved.ruleset_mirror_base ?? "");
-      showToast(
-        isConnected ? t("settings.restartNeededHint") : t("rules.routingSaved")
-      );
-    } catch (err) {
-      showToast(String(err));
-    }
+    await enqueueRoutingSave(
+      (base) => ({
+        ...base,
+        ruleset_mirror_base: trimmed || null,
+      }),
+      (saved) => setRulesetMirrorInput(saved.ruleset_mirror_base ?? "")
+    );
   };
 
   // Persist reordered rules with optimistic update & rollback on failure
@@ -568,7 +588,10 @@ export const Rules: React.FC = () => {
           {routingSettings && (
             <SceneRoutingPanel
               routingSettings={routingSettings}
-              onChange={setRoutingSettings}
+              onChange={(next) => {
+                routingSettingsRef.current = next;
+                setRoutingSettings(next);
+              }}
               isConnected={isConnected}
               supportsClashApi={supportsClashApi}
             />
@@ -884,16 +907,21 @@ export const Rules: React.FC = () => {
                   {t("rules.dnsStrategy")}
                 </label>
                 <select
-                  value={dnsSettings.strategy}
-                  onChange={(e) =>
-                    handleSaveDns({ strategy: e.target.value as DnsStrategy })
-                  }
-                  className="sketch-input w-full min-h-[44px] md:min-h-0 px-3 pr-7 py-2 text-xs whitespace-nowrap"
+                  value={dnsSettings.disable_ipv6 ? "ipv4_only" : dnsSettings.strategy}
+                  disabled={dnsSettings.disable_ipv6}
+                  onChange={(e) => {
+                    const nextStrategy = e.target.value as DnsStrategy;
+                    if (nextStrategy !== "ipv4_only") {
+                      prevNonIpv4StrategyRef.current = nextStrategy;
+                    }
+                    void handleSaveDns({ strategy: nextStrategy });
+                  }}
+                  className="sketch-input w-full min-h-[44px] md:min-h-0 px-3 pr-7 py-2 text-xs whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  <option value="prefer_ipv4">Prefer IPv4 (Recommended)</option>
-                  <option value="ipv4_only">IPv4 Only</option>
-                  <option value="prefer_ipv6">Prefer IPv6</option>
-                  <option value="ipv6_only">IPv6 Only</option>
+                  <option value="prefer_ipv4">{t("rules.dnsStrategyPreferIpv4")}</option>
+                  <option value="ipv4_only">{t("rules.dnsStrategyIpv4Only")}</option>
+                  <option value="prefer_ipv6">{t("rules.dnsStrategyPreferIpv6")}</option>
+                  <option value="ipv6_only">{t("rules.dnsStrategyIpv6Only")}</option>
                 </select>
               </div>
 
@@ -1018,7 +1046,7 @@ export const Rules: React.FC = () => {
               <div className="min-w-0">
                 <span className="text-xs font-semibold block">{t("rules.fakeIp")}</span>
                 <span className="text-[11px] text-muted-foreground">
-                  Address Range: {dnsSettings.fake_ip_range}
+                  {t("rules.fakeIpRangeLabel", { range: dnsSettings.fake_ip_range })}
                 </span>
               </div>
               <button
@@ -1057,9 +1085,16 @@ export const Rules: React.FC = () => {
                     aria-checked={ipv4OnlyActive}
                     onClick={() => {
                       const next = !ipv4OnlyActive;
+                      if (next && dnsSettings.strategy !== "ipv4_only") {
+                        prevNonIpv4StrategyRef.current = dnsSettings.strategy;
+                      }
+                      const restoredStrategy =
+                        prevNonIpv4StrategyRef.current !== "ipv4_only"
+                          ? prevNonIpv4StrategyRef.current
+                          : "prefer_ipv4";
                       void handleSaveDns({
                         disable_ipv6: next,
-                        strategy: next ? "ipv4_only" : "prefer_ipv4",
+                        strategy: next ? "ipv4_only" : restoredStrategy,
                       });
                     }}
                     aria-label={t("rules.ipv4OnlyEgress")}

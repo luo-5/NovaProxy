@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, Check, Loader2, Search, Shield } from "./icons/SketchIcons";
 import { MobileSheet } from "./MobileSheet";
@@ -32,11 +32,14 @@ export const AndroidPerAppModal: React.FC<AndroidPerAppModalProps> = ({
   const [search, setSearch] = useState<string>("");
   const [showSystem, setShowSystem] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
+  const initialSnapshotRef = useRef({ initialMode, initialPackages });
+  initialSnapshotRef.current = { initialMode, initialPackages };
 
   useEffect(() => {
     if (!isOpen) return;
-    setMode(initialMode);
-    setSelected(new Set(initialPackages));
+    const { initialMode: snapMode, initialPackages: snapPackages } = initialSnapshotRef.current;
+    setMode(snapMode);
+    setSelected(new Set(snapPackages));
     setSearch("");
     setLoadError(null);
     let active = true;
@@ -54,7 +57,7 @@ export const AndroidPerAppModal: React.FC<AndroidPerAppModalProps> = ({
     return () => {
       active = false;
     };
-  }, [isOpen, initialMode, initialPackages]);
+  }, [isOpen]);
 
   const filteredApps = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -264,7 +267,7 @@ export const AndroidPerAppModal: React.FC<AndroidPerAppModalProps> = ({
                         </span>
                         {app.isSystem && (
                           <span className="sketch-badge text-[9px] shrink-0 text-muted-foreground">
-                            SYS
+                            {t("settings.perAppSystemBadge")}
                           </span>
                         )}
                       </div>

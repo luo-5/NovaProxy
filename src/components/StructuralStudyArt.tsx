@@ -311,7 +311,7 @@ export const StructuralStudyArt: React.FC<StructuralStudyArtProps> = ({
         <g className="structural-cube">
           <path
             d={OUTER_BOTTOM_FACE}
-            fill="var(--paper, var(--card))"
+            fill="var(--paper)"
             opacity="0.88"
           />
           <path
@@ -331,7 +331,7 @@ export const StructuralStudyArt: React.FC<StructuralStudyArtProps> = ({
           <g data-part="inner-cube">
             <path
               d={INNER_SILHOUETTE}
-              fill="var(--paper, var(--card))"
+              fill="var(--paper)"
               stroke="none"
               opacity="0.48"
             />
