@@ -448,14 +448,21 @@ mod tests {
 
     #[test]
     fn test_validate_helper_core_and_config() {
+        let expected_sb = if cfg!(target_os = "windows") {
+            "sing-box.exe"
+        } else {
+            "sing-box"
+        };
+        let expected_mh = if cfg!(target_os = "windows") {
+            "mihomo.exe"
+        } else {
+            "mihomo"
+        };
         assert_eq!(
             validate_helper_core(CoreType::SingBox).unwrap(),
-            "sing-box.exe"
+            expected_sb
         );
-        assert_eq!(
-            validate_helper_core(CoreType::Mihomo).unwrap(),
-            "mihomo.exe"
-        );
+        assert_eq!(validate_helper_core(CoreType::Mihomo).unwrap(), expected_mh);
         assert!(validate_helper_core(CoreType::Xray).is_err());
 
         assert!(validate_helper_config(CoreType::SingBox, r#"{"inbounds":[]}"#).is_ok());
