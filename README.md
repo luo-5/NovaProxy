@@ -5,8 +5,8 @@
 **Next-Generation Cross-Platform Multi-Core VPN & Proxy Orchestrator**  
 下一代全平台多内核 VPN / 代理客户端（Windows · macOS · Linux · Android）
 
-[![Version](https://img.shields.io/badge/Version-v0.1.31-emerald.svg)](releases)
-[![Rust](https://img.shields.io/badge/Rust-1.80+-orange.svg?logo=rust)](https://www.rust-lang.org/)
+[![Version](https://img.shields.io/badge/Version-v0.1.31-emerald.svg)](https://github.com/luo-5/NovaProxy/releases)
+[![Rust](https://img.shields.io/badge/Rust-stable-orange.svg?logo=rust)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2.1-24C8D8.svg?logo=tauri)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-18-61DAFB.svg?logo=react)](https://react.dev/)
 [![TailwindCSS](https://img.shields.io/badge/TailwindCSS-v3.4-38B2AC.svg?logo=tailwindcss)](https://tailwindcss.com/)
@@ -27,6 +27,20 @@ This branch includes a [headless Linux CLI and Docker Compose setup](docs/CLI_GU
 
 无桌面服务器和 SSH 终端可使用独立的 `novaproxy-cli`。解压对应架构的 CLI 包后执行 `./install-cli.sh --user`，再运行 `novaproxy-cli init --key-mode file`。口令、systemd 凭据、源码构建与终端仪表盘见[CLI 使用手册](docs/CLI_GUIDE.md)。
 
+### 路由排查与工程资料 / Routing and engineering guides
+
+```bash
+novaproxy-cli diagnose api.github.com --port 443 --proto tcp --json
+novaproxy-cli rule preset ls
+novaproxy-cli rule preset preview dev
+```
+
+默认离线推演 DNS、规则、策略组与出站链。仅在允许系统解析和直接连接目标端口时使用 `--online`。确认预览后可用 `novaproxy-cli rule preset apply dev` 追加缺失的规则。详见[命令与示例](docs/CLI_GUIDE.md#排查域名或-ip-的出站路径)。
+
+The diagnosis runs locally by default. With `--online`, domain names go to the system resolver and TCP checks connect directly to the destination. Preview a preset before applying it. The merge preserves existing rules.
+
+[架构与运行机制](docs/ARCHITECTURE.md) · [协议与平台矩阵](docs/PROTOCOL_SUPPORT.md) · [安全与披露](docs/SECURITY.md) · [重构与实测报告](docs/DEEP_AUDIT_AND_OPTIMIZATION_REPORT.md)
+
 ---
 
 <a name="english"></a>
@@ -34,7 +48,7 @@ This branch includes a [headless Linux CLI and Docker Compose setup](docs/CLI_GU
 
 ### Overview
 
-**NovaProxy** is a cross-platform multi-core proxy and VPN orchestrator built with **Tauri 2**, **Rust**, **Kotlin** (Android `VpnService`), and **React 18**. It orchestrates three industry-standard core binaries—**sing-box** (primary engine), **mihomo** (Clash.Meta), and **Xray-core**—across **Windows**, **macOS**, **Linux**, and **Android**, providing seamless routing, zero-downtime switching, persistent diagnostics/telemetry, and full protocol coverage across **23 modern open-source proxy & VPN protocols**.
+**NovaProxy** coordinates sing-box, mihomo and Xray-core with **Tauri 2**, **Rust**, **Kotlin** and **React 18**. Desktop packages default to sing-box. Standard Android packages omit mihomo by default, and F-Droid Lite includes only a trimmed sing-box. See the [support matrix](docs/PROTOCOL_SUPPORT.md) for the 23 protocol models, supported transports and package-specific limits.
 
 ### Key Features
 
@@ -51,8 +65,8 @@ This branch includes a [headless Linux CLI and Docker Compose setup](docs/CLI_GU
 - **Multi-Core Orchestration & Relay**:
   - Automatically routes protocols to their optimal engine (e.g., sing-box for Reality/Tailscale/Tor/TUN, Xray for mKCP/XHTTP/Hysteria2 udphop, mihomo for AmneziaWG/MASQUE/TrustTunnel/Sudoku/SSR/Snell/Mieru).
   - Multi-tier local relay support (e.g. Xray or mihomo upstream SOCKS relay chained into sing-box routing) with automatic port conflict fallback.
-- **Zero-Downtime Hot-Switching & Real Availability Probes**:
-  - Dynamic active node switching via local Clash REST API (`PUT /proxies/{group}`) in **< 5ms** without tearing down active TCP connections — **available when `sing-box` or `mihomo` is the primary core**. Standalone `Xray` mode does not expose a Clash REST API, so switching nodes restarts the core and live traffic/connection monitoring is paused with explicit UI notices.
+- **Hot Switching & Real Availability Probes**:
+  - Dynamic active node switching via local Clash REST API (`PUT /proxies/{group}`) when the active configuration supports it — **available when `sing-box` or `mihomo` is the primary core**. Standalone `Xray` mode does not expose a Clash REST API, so switching nodes restarts the core and live traffic/connection monitoring is paused with explicit UI notices.
   - Supports both concurrent TCP ping and real end-to-end SOCKS5 URL delay probing (compatible with UDP/QUIC protocols like Hysteria 2, TUIC, and WireGuard).
 - **Persistent Rolling Logs, Telemetry & Optimization Insights**:
   - Full-pipeline persistence (`novaproxy.log` + structured `events.jsonl` with 4 MiB rotation and credential sanitization) capturing Rust `tracing`, core stdout/stderr, and frontend runtime errors.
@@ -99,8 +113,8 @@ flowchart TD
     CM --> SB
     CM --> MH
     CM --> XR
-    HOT -. "Zero-Downtime Hot-Reload (<5ms)" .-> SB
-    HOT -. "Zero-Downtime Hot-Reload (<5ms)" .-> MH
+    HOT -. "Clash API hot switch" .-> SB
+    HOT -. "Clash API hot switch" .-> MH
 ```
 
 ---
@@ -110,16 +124,16 @@ flowchart TD
 
 ### 项目简介
 
-**NovaProxy** 是一款跨平台全兼容（**Windows · macOS · Linux 多发行版 · Android 全三架构**）的下一代高可用多内核代理与 VPN 客户端，基于 **Tauri 2**、**Rust**、**Kotlin**（Android `VpnService`）和 **React 18** 构建。通过协同调度 **sing-box**（主控引擎）、**mihomo**（Clash.Meta）与 **Xray-core** 三大业界标杆内核，支持全部 **23 种开源代理/VPN 协议**，并内置全链路滚动持久化日志与性能遥测优化分析系统。
+**NovaProxy** 面向 Windows、macOS、Linux 和 Android，使用 **Tauri 2**、**Rust**、**Kotlin** 与 **React 18** 构建。桌面默认提供 sing-box，可按需安装 mihomo 和 Xray。标准 Android 包默认不含 mihomo，F-Droid Lite 只提供裁剪版 sing-box。23 种协议模型及其可用组合见[协议矩阵](docs/PROTOCOL_SUPPORT.md)。
 
 ### 核心特性
 
-- **四端多架构与 Linux 多发行版全兼容**：
+- **支持的平台与构建架构**：
   - **Windows（`x64` & `ARM64`）**：注册表 + WinINet 广播与基线还原、Job Object 进程托管、Wintun TUN、`NotifyIpInterfaceChange` 监听与 可选 TUN Helper 服务，提供 NSIS 安装包与便携 ZIP。
   - **macOS（`arm64` & `x64`）**：`networksetup` 系统代理、LaunchAgents 自启、`osascript` 提权、`utun` 支持，同步分发 Apple Silicon 与 Intel `.dmg`。
   - **Linux 多发行版（`x64` & `arm64`）**：官方打包覆盖 **Ubuntu / Debian**（`.deb`）、**Fedora / RHEL 10+ / Rocky Linux 10+**（`x86_64` & `aarch64` `.rpm`）、自包含通用 **`.AppImage`**（免依赖兼容 **Rocky Linux 9 / RHEL 9**）与便携 `.tar.gz`；兼容 GNOME / KDE 系统代理与 `~/.config/environment.d` 环境变量同步，支持 `pkexec setcap` 一键授予 `CAP_NET_ADMIN` 免密码启用 TUN，Wayland/NVIDIA 下自动防护 DMABUF 白屏。
   - **Android（`arm64-v8a` / `armeabi-v7a` / `x86_64`）**：原生 `NovaProxyVpnService`（`specialUse` 前台服务）+ `hev-socks5-tunnel` JNI 隧道转发、W^X 合规 `nativeLibraryDir` 内核加载与移动端紧凑顶栏 + 侧滑抽屉导航。
-- **23 种主流与前沿开源协议全覆盖**：
+- **23 种协议模型与扩展能力**：
   - 经典与通用：VMess, VLESS (Reality / Vision / PQ 加密), Trojan (`trojan-go://`), Shadowsocks, ShadowsocksR, SOCKS5, HTTP
   - QUIC / 混淆 WG 与新一代传输：Hysteria, Hysteria 2 (端口跳跃 + Xray `udphop`), TUIC v5, WireGuard, **AmneziaWG**, **MASQUE**, **TrustTunnel**, **Sudoku**
   - 隐蔽隧道与组网：ShadowTLS v3、NaiveProxy（**降级说明**：当前生成器在全平台均输出 HTTP CONNECT + TLS/uTLS 回退而非完整 NaiveProxy 协议，且 Android 裁剪 `sing-box` 已移除 Cronet/Naive）、Snell v4–v6、Mieru、AnyTLS、SSH Tunnel、**Tailscale / Headscale**（仅桌面官方 `sing-box` 支持；Android 裁剪 `sing-box` 已移除，mihomo 不支持）、**Tor**（需本机外部 `tor` 可执行文件，桌面官方 `sing-box` 不含 `with_embedded_tor` 且安装包不内置 `tor`；Android 不可用）
@@ -127,8 +141,8 @@ flowchart TD
 - **多内核智能选核与中继协同**：
   - 协议能力矩阵自动推荐最优内核（sing-box 负责 Reality / WireGuard / Tailscale / Tor / TUN，Xray 负责 mKCP / XHTTP / Hy2 udphop，mihomo 负责 AmneziaWG / MASQUE / TrustTunnel / Sudoku / SSR / Snell / Mieru）。
   - 支持本地双层级联中继（Xray 或 mihomo 前置桥接接入 sing-box 主分流引擎），端口冲突自动顺延。
-- **零停机热切换与真实可用性测速**：
-  - 节点切换优先经由本地 Clash REST API（`PUT /proxies/{group}`）**< 5ms** 内存换线，不断开已有长连接——**依赖 `sing-box` / `mihomo` 主核的 Clash API**。独立 `Xray` 主核未暴露 Clash API，切节点会重启内核，且仪表盘速率与实时连接监控将暂停并展示提示。
+- **节点切换与可用性测速**：
+  - 节点切换优先经由本地 Clash REST API（`PUT /proxies/{group}`）尝试热切换——**依赖 `sing-box` / `mihomo` 主核的 Clash API**。独立 `Xray` 主核未暴露 Clash API，切节点会重启内核，且仪表盘速率与实时连接监控将暂停并展示提示。
   - 同时支持并发 TCP Ping 与真实代理 SOCKS5 URL 端到端 204 测速（完整覆盖 Hysteria 2 / TUIC / WireGuard 等 UDP 协议）。
 - **全链路持久化日志与性能遥测优化台**：
   - 全量收集内核 stdout/stderr、Rust `tracing` 事件与前端运行时异常，脱敏凭据后写入 4 MiB 轮转日志 `novaproxy.log` 与结构化 `events.jsonl`。
@@ -153,7 +167,7 @@ flowchart TD
 - **桌面支持**：Windows 10/11 (`x64` / `ARM64`)、macOS 12+ (`arm64` / `x64`)、Linux（推荐优先安装体积更小的 `.deb` / `.rpm` 原生包；同时提供 `.AppImage` 兼容 Rocky Linux 9 / RHEL 等发行版，支持 `x64` / `arm64`）
 - **移动支持**：Android 7.0+ (API 24+，发布分架构单 ABI 安装包 `arm64-v8a` / `armeabi-v7a` / `x86_64` 与 `universal` 兼容包，应用内更新自动按手机 CPU 架构下载最小对应包)
 - **Node.js**：>= 20.0 (推荐 Node 22+) & **pnpm** >= 9.0
-- **Rust**：>= 1.80（Android 交叉构建需额外添加 `aarch64-linux-android` 与 `x86_64-linux-android` target 以及 Android SDK/NDK 28）
+- **Rust** 使用当前稳定版。Android 构建另需 SDK、NDK 与对应的 Rust target。Windows 脚本默认使用 NDK 28.2.13676358。通用包需要 `aarch64-linux-android`、`armv7-linux-androideabi`、`x86_64-linux-android`。
 
 ### 1. 克隆项目与安装依赖
 ```bash
@@ -163,15 +177,15 @@ pnpm install
 ```
 
 ### 2. 下载与校验内核二进制 (sing-box, mihomo, Xray)
-仓库不提交预编译内核二进制，内置脚本按仓库根目录 `cores.lock.json` 锁定版本拉取官方 Release 并执行 SHA-256 校验（Fail-Closed）：
+仓库不提交预编译内核。桌面下载脚本默认以 `lite` 模式获取 sing-box。要运行三核静态检查，可按本机平台选择下方的 `full` 示例。版本与摘要来源见 [cores.lock.json](cores.lock.json) 和[安全说明](docs/SECURITY.md)。
 ```powershell
-# Windows PowerShell:
-./scripts/fetch-cores.ps1
+# Windows PowerShell
+./scripts/fetch-cores.ps1 -CoreMode full
 ```
 ```bash
-# macOS / Linux / Android JNI Cores:
+# macOS 或 Linux 桌面
 chmod +x scripts/fetch-cores.sh
-./scripts/fetch-cores.sh
+./scripts/fetch-cores.sh --core-mode full
 ```
 
 ### 3. 本地开发与调试
@@ -180,7 +194,7 @@ chmod +x scripts/fetch-cores.sh
 pnpm tauri dev
 ```
 
-### 4. 运行全套测试套件
+### 4. 运行前端与 Rust 测试
 ```bash
 # 运行前端 Lint、类型检查、Vitest 单元测试与构建
 pnpm lint
@@ -192,16 +206,18 @@ pnpm build
 cd src-tauri
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test -- --test-threads=4
+NOVAPROXY_REQUIRE_CORES=1 cargo test --tests -- --test-threads=4
 ```
+
+无头 CLI、交叉检查、Linux 转发测试与调试环境的密钥要求见[验证报告](docs/DEEP_AUDIT_AND_OPTIMIZATION_REPORT.md)。
 
 ### 5. 打包桌面端与 Android APK
 ```powershell
 # Windows 构建 NSIS 安装包 (产物: src-tauri/target/release/bundle/nsis/NovaProxy_0.1.31_x64-setup.exe)
 pnpm tauri build --bundles nsis
 
-# Android 构建通用 APK (arm64-v8a + x86_64)
-./scripts/build-android.ps1
+# Android 脚本默认只构建 arm64。以下通用包覆盖 arm64-v8a、armeabi-v7a 和 x86_64
+./scripts/build-android.ps1 -Abi universal
 ```
 
 ---

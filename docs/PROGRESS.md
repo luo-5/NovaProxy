@@ -9,7 +9,13 @@
 - 安卓新增可选商店变体与轻量包，分发仓库只可手动生成。离线测试覆盖三核转发与 2,000 节点订阅。
 - 发布前按[检查清单](./RELEASE_CHECKLIST.md)核对各系统安装包、签名、核心源码要约和安卓设备兼容性。
 
-- **最新审计报告**：参见 [AUDIT_AND_HARDENING_REPORT.md](./AUDIT_AND_HARDENING_REPORT.md) | 内核源码要约：[CORE_SOURCE_OFFER.md](./CORE_SOURCE_OFFER.md) | 发布检查清单：[RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md)
+### 2026-12-26 · 深度重构分支
+
+- 比较基线为 `origin/master@f3adeec`，代码验证点为 `6357b59`。版本保持 `0.1.31`，没有发布或新增依赖。
+- `novaproxy-cli diagnose example.org` 默认在本地推演。用 `rule preset preview dev` 预览，确认后用 `rule preset apply dev` 追加。详见[CLI 手册](CLI_GUIDE.md)与[图形界面手册](USER_MANUAL.md)。
+- 核心停止时流量与健康监控等待事件。订阅按到期时间调度。关闭自动切换时，GUI 仅在内核告警后确认可用性，CLI 不做周期健康探测。
+- 本轮在 Linux x86_64 验证三核回环转发与中继。Windows 与 Android 做交叉检查，macOS 做依赖解析。原生安装、实体设备、系统级权限与电量验证仍需对应平台环境。
+- 参阅[本轮实测与限制](DEEP_AUDIT_AND_OPTIMIZATION_REPORT.md)、[架构](ARCHITECTURE.md)、[安全边界](SECURITY.md)与[协议矩阵](PROTOCOL_SUPPORT.md)。上一轮结果留在[原审计报告](AUDIT_AND_HARDENING_REPORT.md)，另见[内核源码要约](CORE_SOURCE_OFFER.md)与[发布检查清单](RELEASE_CHECKLIST.md)。
 
 ---
 

@@ -66,6 +66,53 @@ novaproxy-cli completion zsh
 
 `env` 支持 sh、bash、zsh、fish、powershell。补全另支持 elvish。全局参数可置于子命令前后。设置 `NO_COLOR`、`CLICOLOR=0` 或使用 `--no-color` 关闭彩色输出。使用 `--json` 获取结构化结果，持续输出采用逐行 JSON。非 JSON 的 `run` 继承标准流，返回子进程退出码。CLI 自身的退出码为 0 成功、1 运行错误、2 参数或选择歧义、3 权限或前置条件、4 密钥、5 连接、130 用户中断。
 
+## 排查域名或 IP 的出站路径
+
+当某个站点的走向与预期不符，先用同一数据目录查询。目标填域名、IPv4 或 IPv6 字面量，端口单独给出。不要粘贴订阅地址、账户、完整 URL 或进程命令行。
+
+```bash
+novaproxy-cli diagnose api.github.com
+novaproxy-cli diagnose api.github.com --port 443 --proto tcp --process cargo --json
+novaproxy-cli diagnose 223.5.5.5 --port 53 --proto udp --json
+novaproxy-cli diagnose 2001:db8::1 --json
+```
+
+`diagnose` 默认只做本地推演，端口为 443，协议为 `tcp`。进程名影响进程规则匹配。这个单次命令不会打开 GUI 的进阶开关。只想看规则命中过程时可用 `rule test api.github.com`。
+
+| 阅读顺序 | JSON 字段 | 如何判断 |
+| --- | --- | --- |
+| 1 | `target`、`kind`、`non_public`、`cn_ip` | 报告包含规范化后的目标。域名离线时没有地址归属，IP 归属也不能单独决定路由。 |
+| 2 | `dns` | 查看解析器类型、Fake-IP、AAAA 抑制和原因。`remote_source` 区分运行时远端 DNS 快照与配置推演。 |
+| 3 | `route` | 看 `mode`、`source`、`action`、`trace` 和从 1 开始的规则、场景与组序号。若 `requires_runtime_ruleset` 为真，外部二进制规则集可能影响实际结果。 |
+| 4 | `engines` | `running` 为假时读取候选启动计划。`plan_available` 为假时不要假定能启动。核对主核、上游、协议、前置链及 `chain_state`。若 `dirty` 为真，已保存的规则与运行中配置可能不同。 |
+| 5 | `online` | 默认是 `null`。显式联网后查看 `status`、`resolved`、`consistent` 和 `tcp_connected`，未检查的布尔值可能为 `null`。 |
+
+例如，`cn_ip=true` 和 `action=proxy` 可以同时出现。独立 Xray 的内置中国直连使用静态域名后缀，IPv4 偏好作用于 DNS。策略组成员数量与代理链也不能证明某个成员已成功转发流量。
+
+只有希望系统解析器看到域名、允许本机直连该端口时，才执行 `novaproxy-cli diagnose example.org --online --json`。域名由系统解析两次，共享 3 秒预算，每轮最多接受 64 个结果，其中任一地址不符合公网策略都会阻止检查，两次结果还须有共同地址。IP 字面量跳过解析。检查会拒绝非公网等不适用目标。TCP 尝试连接选中的一个地址，限时 3 秒，不发送应用数据。UDP 模式仍会对域名执行系统解析，检查不会向目标端口发送 UDP 探测包。条件满足时返回 `udp_unverified`。
+
+- `blocked` 表示检查被目标策略阻止。`dns_failed` 表示未解析成功。`dns_inconsistent` 表示两次结果没有交集，地址轮换也可能造成这种现象。
+- `tcp_connected` 或 `tcp_failed` 只反映这次连接。此检查不会分别查询配置中的两组 DoH，也不能验证代理出口、TLS 握手或站点内容。分享 JSON 前请处理目标域名、IP 等隐私信息。
+
+## 预览和增量应用规则模板
+
+```bash
+novaproxy-cli rule preset ls
+novaproxy-cli rule preset preview dev --json
+novaproxy-cli rule preset apply dev --dry-run --json
+```
+
+| 名称 | 候选后缀数 | 动作和用途 |
+| --- | ---: | --- |
+| `dev` | 8 | 代理 GitHub、npm、crates.io 和 Docker 相关域名 |
+| `ai` | 9 | 代理 OpenAI、Anthropic、Gemini 和 Perplexity 相关域名 |
+| `privacy` | 4 | 拦截预设的广告和统计域名 |
+| `cn-direct` | 6 | 直连 `.cn` 及五个常用域名，范围不涵盖全部中国 IP |
+
+`preview` 与 `apply --dry-run` 返回同一份变更预览。`rules` 只列将新增的条目，`added` 为 0，`skipped` 是跳过的数量。确认后执行 `novaproxy-cli rule preset apply dev --json`。实际写入会在一个事务里重新计算差异，追加到现有规则末尾。相同 ID 或规范化后同类型、同后缀的规则会保留，即使原规则已禁用或动作不同。再次应用而没有新条目时 `added` 为 0。
+
+模板不切换分流模式，不启用场景，也不自动重启。若返回 `requires_restart=true`，在方便中断连接时执行 `novaproxy-cli restart`。用 `rule ls` 和 `diagnose api.github.com` 核实顺序和去向。需要撤销时，按本次新增清单逐条核对 `rule ls` 的当前序号，再用 `rule rm` 删除相应条目。
+
 ## 后台运行与仪表盘
 
 `up` 自动启动后台进程，`down` 会同时退出自动启动的进程，`down --keep-daemon` 仅停核心。手动运行 `daemon` 或 `daemon --auto-connect` 后，`down` 保留守护进程。用 SIGTERM 停止它。`up -f` 适合前台调试。显式 `-d` 时默认 socket 位于数据目录，否则优先使用 `$XDG_RUNTIME_DIR/novaproxy/cli.sock`。可用 `--socket` 或 `NOVAPROXY_CLI_SOCKET` 指定专属目录下的路径；不要共用公共目录。单个 IPC 请求上限 4 MiB，大文件请用 `node import 文件名`，本地文件和标准输入上限 10 MiB。
