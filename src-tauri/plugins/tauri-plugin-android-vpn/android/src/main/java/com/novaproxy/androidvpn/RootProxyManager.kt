@@ -102,22 +102,27 @@ object RootProxyManager {
             .toString(2)
     }
 
-    private fun resolveTargetUids(context: Context, packages: List<String>, selfUid: Int): List<Int> {
+    private val VALID_PACKAGE_NAME = Regex("^[A-Za-z0-9._]+$")
+
+    private data class TargetAppEntry(val packageName: String, val uid: Int)
+
+    private fun resolveTargetApps(context: Context, packages: List<String>, selfUid: Int): List<TargetAppEntry> {
         val pm = context.packageManager
-        val uids = LinkedHashSet<Int>()
+        val seenUids = LinkedHashSet<Int>()
+        val entries = ArrayList<TargetAppEntry>()
         for (raw in packages) {
             val pkg = raw.trim()
-            if (pkg.isEmpty() || pkg == context.packageName) continue
+            if (pkg.isEmpty() || pkg == context.packageName || !VALID_PACKAGE_NAME.matches(pkg)) continue
             try {
                 val appInfo = pm.getApplicationInfo(pkg, 0)
-                if (appInfo.uid > 0 && appInfo.uid != selfUid) {
-                    uids.add(appInfo.uid)
+                if (appInfo.uid > 0 && appInfo.uid != selfUid && seenUids.add(appInfo.uid)) {
+                    entries.add(TargetAppEntry(pkg, appInfo.uid))
                 }
             } catch (_: Exception) {
                 // Ignore uninstalled packages cleanly.
             }
         }
-        return uids.toList()
+        return entries
     }
 
     fun start(
@@ -173,19 +178,21 @@ object RootProxyManager {
 
         val corePid = Process.myPid()
         val appUid = context.applicationInfo.uid
+        val appPkg = if (VALID_PACKAGE_NAME.matches(context.packageName)) context.packageName else ""
         val normalizedPerAppMode = perAppMode.trim().lowercase()
-        val targetUids = if (normalizedPerAppMode == "only" || normalizedPerAppMode == "bypass") {
-            resolveTargetUids(context, perAppPackages, appUid)
+        val targetApps = if (normalizedPerAppMode == "only" || normalizedPerAppMode == "bypass") {
+            resolveTargetApps(context, perAppPackages, appUid)
         } else {
             emptyList()
         }
-        if (normalizedPerAppMode == "only" && targetUids.isEmpty()) {
+        if (normalizedPerAppMode == "only" && targetApps.isEmpty()) {
             return Result.failure(
                 IllegalStateException(
                     "Per-app proxy is set to 'Only selected apps', but no installed target apps were selected"
                 )
             )
         }
+        val targetAppSpecLines = targetApps.joinToString("\n") { "${it.packageName}:${it.uid}" }
         val qBin = RootShell.shellSingleQuote(singboxBin.canonicalPath)
         val qCfg = RootShell.shellSingleQuote(cfgFile.canonicalPath)
         val qLog = RootShell.shellSingleQuote(logFile.canonicalPath)
@@ -203,26 +210,29 @@ object RootProxyManager {
             "ip6tables -w -t filter -A \"$V6_BLOCK_CHAIN\" -d $cidr -j RETURN 2>/dev/null || true"
         }
 
+        // Order matters for DNS leak prevention in `only` mode:
+        // 1) Selected-app port 53 (TCP/UDP) MUST be marked/rejected BEFORE private/LAN CIDR RETURN
+        //    rules so queries to local router DNS (e.g. 192.168.x.x / 10.x.x.x / fe80::) cannot escape.
+        // 2) Private/LAN CIDR bypass rules follow so non-DNS local LAN traffic stays direct.
+        // 3) Remaining selected-app public traffic is marked/rejected afterwards.
         val v4PerAppBody = if (normalizedPerAppMode == "only") {
-            val perUidRules = targetUids.joinToString("\n") { uid ->
-                """
-                iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner $uid -p udp --dport 53 -j MARK --set-xmark "${'$'}MARK"
-                iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner $uid -p udp --dport 53 -j RETURN
-                iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner $uid -p tcp --dport 53 -j MARK --set-xmark "${'$'}MARK"
-                iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner $uid -p tcp --dport 53 -j RETURN
-                iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner $uid -j MARK --set-xmark "${'$'}MARK"
-                """.trimIndent()
-            }
             """
+            for uid in ${'$'}TARGET_UIDS; do
+              iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -p udp --dport 53 -j MARK --set-xmark "${'$'}MARK"
+              iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -p udp --dport 53 -j RETURN
+              iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -p tcp --dport 53 -j MARK --set-xmark "${'$'}MARK"
+              iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -p tcp --dport 53 -j RETURN
+            done
             $v4BypassRules
-            $perUidRules
+            for uid in ${'$'}TARGET_UIDS; do
+              iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -j MARK --set-xmark "${'$'}MARK"
+            done
             """.trimIndent()
         } else {
-            val bypassUidRules = targetUids.joinToString("\n") { uid ->
-                "iptables -w -t mangle -A \"$CHAIN\" -m owner --uid-owner $uid -j RETURN"
-            }
             """
-            $bypassUidRules
+            for uid in ${'$'}TARGET_UIDS; do
+              iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -j RETURN
+            done
             iptables -w -t mangle -A "${'$'}CHAIN" -p udp --dport 53 -j MARK --set-xmark "${'$'}MARK"
             iptables -w -t mangle -A "${'$'}CHAIN" -p udp --dport 53 -j RETURN
             iptables -w -t mangle -A "${'$'}CHAIN" -p tcp --dport 53 -j MARK --set-xmark "${'$'}MARK"
@@ -234,25 +244,23 @@ object RootProxyManager {
 
         val ipv6Section = if (ipv6) {
             val v6PerAppBody = if (normalizedPerAppMode == "only") {
-                val perUidRules = targetUids.joinToString("\n") { uid ->
-                    """
-                    ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner $uid -p udp --dport 53 -j MARK --set-xmark "${'$'}MARK" 2>/dev/null || true
-                    ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner $uid -p udp --dport 53 -j RETURN 2>/dev/null || true
-                    ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner $uid -p tcp --dport 53 -j MARK --set-xmark "${'$'}MARK" 2>/dev/null || true
-                    ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner $uid -p tcp --dport 53 -j RETURN 2>/dev/null || true
-                    ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner $uid -j MARK --set-xmark "${'$'}MARK" 2>/dev/null || true
-                    """.trimIndent()
-                }
                 """
+                for uid in ${'$'}TARGET_UIDS; do
+                  ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -p udp --dport 53 -j MARK --set-xmark "${'$'}MARK" 2>/dev/null || true
+                  ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -p udp --dport 53 -j RETURN 2>/dev/null || true
+                  ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -p tcp --dport 53 -j MARK --set-xmark "${'$'}MARK" 2>/dev/null || true
+                  ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -p tcp --dport 53 -j RETURN 2>/dev/null || true
+                done
                 $v6BypassMangleRules
-                $perUidRules
+                for uid in ${'$'}TARGET_UIDS; do
+                  ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -j MARK --set-xmark "${'$'}MARK" 2>/dev/null || true
+                done
                 """.trimIndent()
             } else {
-                val bypassUidRules = targetUids.joinToString("\n") { uid ->
-                    "ip6tables -w -t mangle -A \"$CHAIN\" -m owner --uid-owner $uid -j RETURN 2>/dev/null || true"
-                }
                 """
-                $bypassUidRules
+                for uid in ${'$'}TARGET_UIDS; do
+                  ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -j RETURN 2>/dev/null || true
+                done
                 ip6tables -w -t mangle -A "${'$'}CHAIN" -p udp --dport 53 -j MARK --set-xmark "${'$'}MARK" 2>/dev/null || true
                 ip6tables -w -t mangle -A "${'$'}CHAIN" -p udp --dport 53 -j RETURN 2>/dev/null || true
                 ip6tables -w -t mangle -A "${'$'}CHAIN" -p tcp --dport 53 -j MARK --set-xmark "${'$'}MARK" 2>/dev/null || true
@@ -269,7 +277,9 @@ object RootProxyManager {
             ip6tables -w -t mangle -N "${'$'}CHAIN" 2>/dev/null || true
             ip6tables -w -t mangle -F "${'$'}CHAIN" 2>/dev/null || true
             ip6tables -w -t mangle -A "${'$'}CHAIN" -m mark --mark "${'$'}EXEMPT_MARK" -j RETURN 2>/dev/null || true
-            ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}APP_UID" -j RETURN 2>/dev/null || true
+            for self_u in ${'$'}SELF_UIDS; do
+              ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}self_u" -j RETURN 2>/dev/null || true
+            done
             ip6tables -w -t mangle -A "${'$'}CHAIN" -o lo -j RETURN 2>/dev/null || true
             $v6PerAppBody
             while ip6tables -w -t mangle -D OUTPUT -j "${'$'}CHAIN" 2>/dev/null; do :; done
@@ -277,23 +287,21 @@ object RootProxyManager {
             """.trimIndent()
         } else {
             val v6BlockBody = if (normalizedPerAppMode == "only") {
-                val perUidRules = targetUids.joinToString("\n") { uid ->
-                    """
-                    ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m owner --uid-owner $uid -p udp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
-                    ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m owner --uid-owner $uid -p tcp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
-                    ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m owner --uid-owner $uid -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
-                    """.trimIndent()
-                }
                 """
+                for uid in ${'$'}TARGET_UIDS; do
+                  ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m owner --uid-owner "${'$'}uid" -p udp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
+                  ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m owner --uid-owner "${'$'}uid" -p tcp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
+                done
                 $v6BypassBlockRules
-                $perUidRules
+                for uid in ${'$'}TARGET_UIDS; do
+                  ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m owner --uid-owner "${'$'}uid" -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
+                done
                 """.trimIndent()
             } else {
-                val bypassUidRules = targetUids.joinToString("\n") { uid ->
-                    "ip6tables -w -t filter -A \"$V6_BLOCK_CHAIN\" -m owner --uid-owner $uid -j RETURN 2>/dev/null || true"
-                }
                 """
-                $bypassUidRules
+                for uid in ${'$'}TARGET_UIDS; do
+                  ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m owner --uid-owner "${'$'}uid" -j RETURN 2>/dev/null || true
+                done
                 ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -p udp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
                 ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -p tcp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
                 $v6BypassBlockRules
@@ -305,7 +313,9 @@ object RootProxyManager {
             ip6tables -w -t filter -N "${'$'}V6_BLOCK_CHAIN" 2>/dev/null || true
             ip6tables -w -t filter -F "${'$'}V6_BLOCK_CHAIN" 2>/dev/null || true
             ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m mark --mark "${'$'}EXEMPT_MARK" -j RETURN 2>/dev/null || true
-            ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m owner --uid-owner "${'$'}APP_UID" -j RETURN 2>/dev/null || true
+            for self_u in ${'$'}SELF_UIDS; do
+              ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m owner --uid-owner "${'$'}self_u" -j RETURN 2>/dev/null || true
+            done
             ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -o lo -j RETURN 2>/dev/null || true
             $v6BlockBody
             while ip6tables -w -t filter -D OUTPUT -j "${'$'}V6_BLOCK_CHAIN" 2>/dev/null; do :; done
@@ -327,6 +337,55 @@ object RootProxyManager {
             OOM_SCORE='$OOM_SCORE'
             CORE_PID='$corePid'
             APP_UID='$appUid'
+            APP_PKG='$appPkg'
+
+            # Discover Android multi-user / work-profile / dual-app user IDs (e.g. 0, 10, 999)
+            # and expand package UIDs across users where the package is actually installed.
+            USER_IDS=""
+            for udir in /data/user/*; do
+              [ -d "${'$'}udir" ] || continue
+              ubn=${'$'}(basename "${'$'}udir")
+              case "${'$'}ubn" in
+                ''|*[!0-9]*) ;;
+                *) USER_IDS="${'$'}USER_IDS ${'$'}ubn" ;;
+              esac
+            done
+
+            expand_pkg_uids() {
+              _pkg="${'$'}1"
+              _base_uid="${'$'}2"
+              _app_id=${'$'}((_base_uid % 100000))
+              _out="${'$'}_base_uid"
+              if [ -n "${'$'}_pkg" ]; then
+                for _u in ${'$'}USER_IDS; do
+                  if [ -d "/data/user/${'$'}_u/${'$'}_pkg" ]; then
+                    _cand=${'$'}((_u * 100000 + _app_id))
+                    case " ${'$'}_out " in
+                      *" ${'$'}_cand "*) ;;
+                      *) _out="${'$'}_out ${'$'}_cand" ;;
+                    esac
+                  fi
+                done
+              fi
+              echo "${'$'}_out"
+            }
+
+            SELF_UIDS=${'$'}(expand_pkg_uids "${'$'}APP_PKG" "${'$'}APP_UID")
+            TARGET_UIDS=""
+            while IFS=':' read -r _tpkg _tuid; do
+              [ -n "${'$'}_tuid" ] || continue
+              for _eu in ${'$'}(expand_pkg_uids "${'$'}_tpkg" "${'$'}_tuid"); do
+                case " ${'$'}SELF_UIDS " in
+                  *" ${'$'}_eu "*) continue ;;
+                esac
+                case " ${'$'}TARGET_UIDS " in
+                  *" ${'$'}_eu "*) ;;
+                  *) TARGET_UIDS="${'$'}TARGET_UIDS ${'$'}_eu" ;;
+                esac
+              done
+            done <<'EOF_NOVAPROXY_TARGETS'
+$targetAppSpecLines
+EOF_NOVAPROXY_TARGETS
 
             mkdir -p /dev/net
             if [ ! -c /dev/net/tun ]; then
@@ -395,7 +454,9 @@ object RootProxyManager {
             iptables -w -t mangle -N "${'$'}CHAIN" 2>/dev/null || true
             iptables -w -t mangle -F "${'$'}CHAIN"
             iptables -w -t mangle -A "${'$'}CHAIN" -m mark --mark "${'$'}EXEMPT_MARK" -j RETURN
-            iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}APP_UID" -j RETURN
+            for self_u in ${'$'}SELF_UIDS; do
+              iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}self_u" -j RETURN
+            done
             iptables -w -t mangle -A "${'$'}CHAIN" -o lo -j RETURN
             $v4PerAppBody
             while iptables -w -t mangle -D OUTPUT -j "${'$'}CHAIN" 2>/dev/null; do :; done

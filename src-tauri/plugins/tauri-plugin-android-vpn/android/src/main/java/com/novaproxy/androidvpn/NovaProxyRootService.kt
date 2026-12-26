@@ -145,10 +145,21 @@ class NovaProxyRootService : Service() {
             }
         }
 
+        private fun failAllPendingStarts(error: String) {
+            synchronized(startSyncLock) {
+                for ((reqId, latch) in pendingStartLatches) {
+                    completedStartErrors[reqId] = error
+                    latch.countDown()
+                }
+                pendingStartLatches.clear()
+            }
+        }
+
         fun stopActiveInstanceAndAwait(timeoutMs: Long = 6000L): Boolean {
             synchronized(startSyncLock) {
                 controlEpoch.incrementAndGet()
             }
+            failAllPendingStarts("Android root TUN startup was cancelled by stop request")
             val inst = activeInstance ?: return false
             inst.stopRequested = true
             isRunningFlag.set(false)
@@ -549,6 +560,7 @@ class NovaProxyRootService : Service() {
                 Log.w(TAG, "RootProxyManager.teardown threw: ${t.message}")
             }
         }
+        NovaProxyTileService.resetTrafficMeta()
         NovaProxyTileService.requestSync(applicationContext)
     }
 
@@ -559,6 +571,7 @@ class NovaProxyRootService : Service() {
             }
             activeInstance = null
         }
+        failAllPendingStarts("Android root TUN service was destroyed before startup completed")
         val needsTeardown = synchronized(stateLock) {
             val pending = !tornDown || isRunningFlag.get() || RootProxyManager.hasStateFiles(this)
             stopRequested = true
@@ -585,6 +598,7 @@ class NovaProxyRootService : Service() {
                 }
             }
         }
+        NovaProxyTileService.resetTrafficMeta()
         NovaProxyTileService.requestSync(applicationContext)
         super.onDestroy()
     }

@@ -230,8 +230,12 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             selfRef.get()?.trigger("vpn-revoked", JSObject().put("reason", reason))
         }
         // Capture cold-start Quick Settings tile intent or companion slot.
-        val coldTileAction = activity.intent?.getStringExtra(NovaProxyTileService.EXTRA_TILE_ACTION)
-            ?: NovaProxyTileService.consumePendingTileAction()
+        val intentTileAction = activity.intent?.getStringExtra(NovaProxyTileService.EXTRA_TILE_ACTION)
+        if (intentTileAction != null) {
+            activity.intent?.removeExtra(NovaProxyTileService.EXTRA_TILE_ACTION)
+        }
+        val companionTileAction = NovaProxyTileService.consumePendingTileAction()
+        val coldTileAction = intentTileAction ?: companionTileAction
         if (coldTileAction == NovaProxyTileService.TILE_ACTION_START ||
             coldTileAction == NovaProxyTileService.TILE_ACTION_STOP
         ) {
@@ -1006,6 +1010,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             tileAction == NovaProxyTileService.TILE_ACTION_STOP
         ) {
             intent.removeExtra(NovaProxyTileService.EXTRA_TILE_ACTION)
+            NovaProxyTileService.consumePendingTileAction()
             trigger("tile-toggle", JSObject().put("action", tileAction))
         }
         val url = intent.dataString ?: return

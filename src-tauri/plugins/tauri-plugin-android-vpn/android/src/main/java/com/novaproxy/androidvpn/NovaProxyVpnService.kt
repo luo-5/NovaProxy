@@ -140,12 +140,23 @@ class NovaProxyVpnService : VpnService() {
             }
         }
 
+        private fun failAllPendingStarts(error: String) {
+            synchronized(startSyncLock) {
+                for ((reqId, latch) in pendingStartLatches) {
+                    completedStartErrors[reqId] = error
+                    latch.countDown()
+                }
+                pendingStartLatches.clear()
+            }
+        }
+
         /**
          * Stops the active VpnService instance on the dedicated VPN executor and awaits completion
          * (must be called from a background thread, never the main UI thread).
          */
         fun stopActiveInstanceAndAwait(timeoutMs: Long = 3500L): Boolean {
             controlEpoch.incrementAndGet()
+            failAllPendingStarts("Android VPN startup was cancelled by stop request")
             val inst = activeInstance ?: return false
             inst.stopRequested = true
             isRunningFlag.set(false)
@@ -724,20 +735,39 @@ class NovaProxyVpnService : VpnService() {
 
     override fun onRevoke() {
         Log.w(TAG, "VPN permission revoked by OS or another VPN app")
+        controlEpoch.incrementAndGet()
         stopRequested = true
         isRunningFlag.set(false)
-        stopTunnelAsync { stopSelf() }
-        NovaProxyTileService.requestSync(applicationContext)
+        failAllPendingStarts("VPN permission revoked by system or another VPN app")
+        NovaProxyTileService.resetTrafficMeta()
+        val appCtx = applicationContext
+        stopTunnelAsync {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                } else {
+                    @Suppress("DEPRECATION")
+                    stopForeground(true)
+                }
+            } catch (_: Throwable) {
+            }
+            NovaProxyTileService.requestSync(appCtx)
+            stopSelf()
+        }
+        NovaProxyTileService.requestSync(appCtx)
         onVpnStateLost?.invoke("VPN permission revoked by system or another VPN app")
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        stopRequested = true
-        isRunningFlag.set(false)
         if (activeInstance === this) {
+            controlEpoch.incrementAndGet()
             activeInstance = null
         }
+        stopRequested = true
+        isRunningFlag.set(false)
+        failAllPendingStarts("Android VpnService destroyed")
+        NovaProxyTileService.resetTrafficMeta()
         stopTunnelAsync(null)
         NovaProxyTileService.requestSync(applicationContext)
         super.onDestroy()

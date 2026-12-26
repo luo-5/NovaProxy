@@ -132,13 +132,52 @@ class NovaProxyWidgetProvider : AppWidgetProvider() {
                 views.setOnClickPendingIntent(R.id.widget_info_area, infoPi)
             }
 
-            val toggleIntent = Intent(context, NovaProxyWidgetActionReceiver::class.java).apply {
+            // Use PendingIntent.getActivity targeting a transparent non-exported trampoline
+            // Activity so cold-launching MainActivity on Android 10-15 always carries the
+            // launcher tap BAL exemption instead of being silently blocked from a BroadcastReceiver.
+            val toggleIntent = Intent(context, NovaProxyWidgetToggleActivity::class.java).apply {
                 action = ACTION_WIDGET_TOGGLE
                 `package` = context.packageName
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                )
             }
-            val togglePi = PendingIntent.getBroadcast(context, 1021, toggleIntent, launchFlags)
+            val togglePi = PendingIntent.getActivity(context, 1021, toggleIntent, launchFlags)
             views.setOnClickPendingIntent(R.id.widget_toggle_button, togglePi)
             return views
+        }
+
+        internal fun dispatchStopAsync(appCtx: Context, zh: Boolean, onFinished: (() -> Unit)? = null) {
+            requestUpdate(
+                appCtx,
+                force = true,
+                overrideSubtitle = if (zh) "正在断开…" else "Stopping…"
+            )
+            val expectedEpochs = NovaProxyTileService.currentTunnelEpochs()
+            val dispatched = AndroidVpnPlugin.dispatchTileToggle(NovaProxyTileService.TILE_ACTION_STOP)
+            Thread({
+                try {
+                    if (dispatched) {
+                        try {
+                            Thread.sleep(3500L)
+                        } catch (_: InterruptedException) {
+                            return@Thread
+                        }
+                        if (NovaProxyTileService.currentTunnelEpochs() == expectedEpochs &&
+                            NovaProxyTileService.isProxyRunning()
+                        ) {
+                            NovaProxyTileService.stopAllActiveTunnelsDirect(appCtx)
+                        }
+                    } else {
+                        NovaProxyTileService.stopAllActiveTunnelsDirect(appCtx)
+                    }
+                    NovaProxyTileService.requestSync(appCtx)
+                } finally {
+                    onFinished?.invoke()
+                }
+            }, "novaproxy-widget-stop").apply { isDaemon = true }.start()
         }
     }
 
@@ -158,8 +197,77 @@ class NovaProxyWidgetProvider : AppWidgetProvider() {
 }
 
 /**
- * Non-exported receiver handling widget tap toggles so external apps cannot forge broadcasts
- * to start or stop the user's proxy tunnel.
+ * Transparent, non-exported Activity trampoline launched directly by the AppWidget's
+ * PendingIntent.getActivity() so Android 10-15 Background Activity Launch (BAL) restrictions
+ * never silently drop cold-start connections from the home-screen widget.
+ */
+class NovaProxyWidgetToggleActivity : android.app.Activity() {
+
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
+
+        val appCtx = applicationContext
+        val zh = (appCtx.resources.configuration.locales.get(0)?.language ?: "")
+            .startsWith("zh", ignoreCase = true)
+
+        try {
+            if (NovaProxyTileService.isProxyRunning()) {
+                NovaProxyWidgetProvider.dispatchStopAsync(appCtx, zh)
+                return
+            }
+
+            val lastRootMode = NovaProxyTileService.getLastRootMode(appCtx)
+            val vpnPrepared = VpnService.prepare(appCtx) == null
+            if (AndroidVpnPlugin.isAlive() && (vpnPrepared || lastRootMode)) {
+                NovaProxyWidgetProvider.requestUpdate(
+                    appCtx,
+                    force = true,
+                    overrideSubtitle = if (zh) "正在连接…" else "Connecting…"
+                )
+                if (AndroidVpnPlugin.dispatchTileToggle(NovaProxyTileService.TILE_ACTION_START)) {
+                    return
+                }
+            }
+
+            NovaProxyTileService.setPendingTileAction(NovaProxyTileService.TILE_ACTION_START)
+            val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                )
+                putExtra(NovaProxyTileService.EXTRA_TILE_ACTION, NovaProxyTileService.TILE_ACTION_START)
+            }
+            if (launchIntent != null) {
+                startActivity(launchIntent)
+            } else {
+                NovaProxyWidgetProvider.requestUpdate(appCtx, force = true)
+            }
+        } catch (ex: Exception) {
+            Log.w("NovaProxyWidget", "Widget toggle activity failed: ${ex.message}")
+            NovaProxyWidgetProvider.requestUpdate(appCtx, force = true)
+        } finally {
+            finish()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+            } else {
+                @Suppress("DEPRECATION")
+                overridePendingTransition(0, 0)
+            }
+        }
+    }
+}
+
+/**
+ * Legacy non-exported receiver kept for previously pinned AppWidget instances until refreshed.
+ * Never calls startActivity() directly from background broadcast context (Android 10-15 BAL);
+ * instead refreshes widget RemoteViews to bind the BAL-compliant PendingIntent.getActivity().
  */
 class NovaProxyWidgetActionReceiver : BroadcastReceiver() {
 
@@ -172,35 +280,10 @@ class NovaProxyWidgetActionReceiver : BroadcastReceiver() {
             .startsWith("zh", ignoreCase = true)
 
         if (NovaProxyTileService.isProxyRunning()) {
-            NovaProxyWidgetProvider.requestUpdate(
-                appCtx,
-                force = true,
-                overrideSubtitle = if (zh) "正在断开…" else "Stopping…"
-            )
-            val expectedEpochs = NovaProxyTileService.currentTunnelEpochs()
-            val dispatched = AndroidVpnPlugin.dispatchTileToggle(NovaProxyTileService.TILE_ACTION_STOP)
             val pendingResult = goAsync()
-            Thread({
-                try {
-                    if (dispatched) {
-                        try {
-                            Thread.sleep(3500L)
-                        } catch (_: InterruptedException) {
-                            return@Thread
-                        }
-                        if (NovaProxyTileService.currentTunnelEpochs() == expectedEpochs &&
-                            NovaProxyTileService.isProxyRunning()
-                        ) {
-                            NovaProxyTileService.stopAllActiveTunnelsDirect(appCtx)
-                        }
-                    } else {
-                        NovaProxyTileService.stopAllActiveTunnelsDirect(appCtx)
-                    }
-                    NovaProxyTileService.requestSync(appCtx)
-                } finally {
-                    pendingResult.finish()
-                }
-            }, "novaproxy-widget-stop").apply { isDaemon = true }.start()
+            NovaProxyWidgetProvider.dispatchStopAsync(appCtx, zh) {
+                pendingResult.finish()
+            }
             return
         }
 
@@ -217,20 +300,7 @@ class NovaProxyWidgetActionReceiver : BroadcastReceiver() {
             }
         }
 
-        NovaProxyTileService.setPendingTileAction(NovaProxyTileService.TILE_ACTION_START)
-        val launchIntent = appCtx.packageManager.getLaunchIntentForPackage(appCtx.packageName)?.apply {
-            addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP
-            )
-            putExtra(NovaProxyTileService.EXTRA_TILE_ACTION, NovaProxyTileService.TILE_ACTION_START)
-        } ?: return
-        try {
-            appCtx.startActivity(launchIntent)
-        } catch (ex: Exception) {
-            Log.w("NovaProxyWidget", "Failed to launch app from widget: ${ex.message}")
-            NovaProxyWidgetProvider.requestUpdate(appCtx, force = true)
-        }
+        // Refresh the widget to upgrade its PendingIntent to NovaProxyWidgetToggleActivity.
+        NovaProxyWidgetProvider.requestUpdate(appCtx, force = true)
     }
 }

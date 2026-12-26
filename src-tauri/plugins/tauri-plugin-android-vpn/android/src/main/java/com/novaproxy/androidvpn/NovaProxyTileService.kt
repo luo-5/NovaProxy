@@ -196,21 +196,13 @@ class NovaProxyTileService : TileService() {
                         return@Thread
                     }
                     if (currentTunnelEpochs() == expectedEpochs && isProxyRunning()) {
-                        NovaProxyVpnService.stopActiveInstanceAndAwait(3000L)
-                        if (NovaProxyRootService.isRunningFlag.get()) {
-                            NovaProxyRootService.stopActiveInstanceAndAwait(5000L)
-                            RootProxyManager.teardown(appCtx)
-                        }
+                        stopAllActiveTunnelsDirect(appCtx)
                         requestSync(appCtx)
                     }
                 }, "novaproxy-tile-stop-guard").apply { isDaemon = true }.start()
             } else {
                 Thread({
-                    NovaProxyVpnService.stopActiveInstanceAndAwait(3000L)
-                    if (NovaProxyRootService.isRunningFlag.get() || RootProxyManager.hasStateFiles(appCtx)) {
-                        NovaProxyRootService.stopActiveInstanceAndAwait(5000L)
-                        RootProxyManager.teardown(appCtx)
-                    }
+                    stopAllActiveTunnelsDirect(appCtx)
                     requestSync(appCtx)
                 }, "novaproxy-tile-stop-direct").apply { isDaemon = true }.start()
             }
