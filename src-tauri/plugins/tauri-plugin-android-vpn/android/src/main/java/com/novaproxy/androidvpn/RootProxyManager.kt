@@ -12,8 +12,10 @@ object RootProxyManager {
     const val TUN = "novatun0"
     const val TABLE = 2024
     const val PRIORITY = 5010
+    const val SUBNET_PRIORITY = 5009
     const val MARK = "0x2024"
     const val FWMARK_EXEMPT = "0x2025"
+    const val FWMARK_EXEMPT_INT = 0x2025
     const val OOM_SCORE = -1000
 
     private const val MAX_BRIDGE_LOG_BYTES = 2L * 1024L * 1024L
@@ -82,7 +84,7 @@ object RootProxyManager {
             .put("mtu", mtu.coerceIn(1280, 65535))
             .put("auto_route", false)
             .put("strict_route", false)
-            .put("stack", "gvisor")
+            .put("stack", "system")
 
         val socksOutbound = JSONObject()
             .put("type", "socks")
@@ -93,6 +95,7 @@ object RootProxyManager {
 
         val routeObj = JSONObject()
             .put("final", "local-core-socks")
+            .put("default_mark", FWMARK_EXEMPT_INT)
 
         return JSONObject()
             .put("log", logObj)
@@ -211,17 +214,21 @@ object RootProxyManager {
         }
 
         // Order matters for DNS leak prevention in `only` mode:
-        // 1) Selected-app port 53 (TCP/UDP) MUST be marked/rejected BEFORE private/LAN CIDR RETURN
-        //    rules so queries to local router DNS (e.g. 192.168.x.x / 10.x.x.x / fe80::) cannot escape.
+        // 1) System resolver (`netd` UID 0 / `AID_DNS` 1051) and selected-app DNS (UDP/TCP 53 + DoT 853)
+        //    MUST be marked/rejected BEFORE private/LAN CIDR RETURN rules so queries to local router DNS
+        //    (e.g. 192.168.x.x / 10.x.x.x / fe80::) cannot escape or suffer GFW poisoning.
+        //    (`-o lo` and `$SELF_UIDS` already returned above, so root-tun-bridge and main core never loop.)
         // 2) Private/LAN CIDR bypass rules follow so non-DNS local LAN traffic stays direct.
         // 3) Remaining selected-app public traffic is marked/rejected afterwards.
         val v4PerAppBody = if (normalizedPerAppMode == "only") {
             """
-            for uid in ${'$'}TARGET_UIDS; do
-              iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -p udp --dport 53 -j MARK --set-xmark "${'$'}MARK"
-              iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -p udp --dport 53 -j RETURN
-              iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -p tcp --dport 53 -j MARK --set-xmark "${'$'}MARK"
-              iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -p tcp --dport 53 -j RETURN
+            for duid in ${'$'}DNS_SYSTEM_UIDS ${'$'}TARGET_UIDS; do
+              iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}duid" -p udp --dport 53 -j MARK --set-xmark "${'$'}MARK"
+              iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}duid" -p udp --dport 53 -j RETURN
+              iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}duid" -p tcp --dport 53 -j MARK --set-xmark "${'$'}MARK"
+              iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}duid" -p tcp --dport 53 -j RETURN
+              iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}duid" -p tcp --dport 853 -j MARK --set-xmark "${'$'}MARK"
+              iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}duid" -p tcp --dport 853 -j RETURN
             done
             $v4BypassRules
             for uid in ${'$'}TARGET_UIDS; do
@@ -237,6 +244,8 @@ object RootProxyManager {
             iptables -w -t mangle -A "${'$'}CHAIN" -p udp --dport 53 -j RETURN
             iptables -w -t mangle -A "${'$'}CHAIN" -p tcp --dport 53 -j MARK --set-xmark "${'$'}MARK"
             iptables -w -t mangle -A "${'$'}CHAIN" -p tcp --dport 53 -j RETURN
+            iptables -w -t mangle -A "${'$'}CHAIN" -p tcp --dport 853 -j MARK --set-xmark "${'$'}MARK"
+            iptables -w -t mangle -A "${'$'}CHAIN" -p tcp --dport 853 -j RETURN
             $v4BypassRules
             iptables -w -t mangle -A "${'$'}CHAIN" -j MARK --set-xmark "${'$'}MARK"
             """.trimIndent()
@@ -245,11 +254,13 @@ object RootProxyManager {
         val ipv6Section = if (ipv6) {
             val v6PerAppBody = if (normalizedPerAppMode == "only") {
                 """
-                for uid in ${'$'}TARGET_UIDS; do
-                  ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -p udp --dport 53 -j MARK --set-xmark "${'$'}MARK" 2>/dev/null || true
-                  ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -p udp --dport 53 -j RETURN 2>/dev/null || true
-                  ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -p tcp --dport 53 -j MARK --set-xmark "${'$'}MARK" 2>/dev/null || true
-                  ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}uid" -p tcp --dport 53 -j RETURN 2>/dev/null || true
+                for duid in ${'$'}DNS_SYSTEM_UIDS ${'$'}TARGET_UIDS; do
+                  ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}duid" -p udp --dport 53 -j MARK --set-xmark "${'$'}MARK" 2>/dev/null || true
+                  ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}duid" -p udp --dport 53 -j RETURN 2>/dev/null || true
+                  ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}duid" -p tcp --dport 53 -j MARK --set-xmark "${'$'}MARK" 2>/dev/null || true
+                  ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}duid" -p tcp --dport 53 -j RETURN 2>/dev/null || true
+                  ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}duid" -p tcp --dport 853 -j MARK --set-xmark "${'$'}MARK" 2>/dev/null || true
+                  ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}duid" -p tcp --dport 853 -j RETURN 2>/dev/null || true
                 done
                 $v6BypassMangleRules
                 for uid in ${'$'}TARGET_UIDS; do
@@ -265,6 +276,8 @@ object RootProxyManager {
                 ip6tables -w -t mangle -A "${'$'}CHAIN" -p udp --dport 53 -j RETURN 2>/dev/null || true
                 ip6tables -w -t mangle -A "${'$'}CHAIN" -p tcp --dport 53 -j MARK --set-xmark "${'$'}MARK" 2>/dev/null || true
                 ip6tables -w -t mangle -A "${'$'}CHAIN" -p tcp --dport 53 -j RETURN 2>/dev/null || true
+                ip6tables -w -t mangle -A "${'$'}CHAIN" -p tcp --dport 853 -j MARK --set-xmark "${'$'}MARK" 2>/dev/null || true
+                ip6tables -w -t mangle -A "${'$'}CHAIN" -p tcp --dport 853 -j RETURN 2>/dev/null || true
                 $v6BypassMangleRules
                 ip6tables -w -t mangle -A "${'$'}CHAIN" -j MARK --set-xmark "${'$'}MARK" 2>/dev/null || true
                 """.trimIndent()
@@ -272,7 +285,9 @@ object RootProxyManager {
             """
             set +e
             ip -6 route replace default dev "${'$'}TUN_IF" table "${'$'}TABLE_ID" 2>/dev/null || true
+            while ip -6 rule del pref "${'$'}SUBNET_PRIO" 2>/dev/null; do :; done
             while ip -6 rule del pref "${'$'}RULE_PRIO" 2>/dev/null; do :; done
+            ip -6 rule add to fdfe:dcba:9876::/126 table "${'$'}TABLE_ID" priority "${'$'}SUBNET_PRIO" 2>/dev/null || true
             ip -6 rule add fwmark "${'$'}MARK" table "${'$'}TABLE_ID" priority "${'$'}RULE_PRIO" 2>/dev/null || true
             ip6tables -w -t mangle -N "${'$'}CHAIN" 2>/dev/null || true
             ip6tables -w -t mangle -F "${'$'}CHAIN" 2>/dev/null || true
@@ -288,9 +303,10 @@ object RootProxyManager {
         } else {
             val v6BlockBody = if (normalizedPerAppMode == "only") {
                 """
-                for uid in ${'$'}TARGET_UIDS; do
-                  ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m owner --uid-owner "${'$'}uid" -p udp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
-                  ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m owner --uid-owner "${'$'}uid" -p tcp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
+                for duid in ${'$'}DNS_SYSTEM_UIDS ${'$'}TARGET_UIDS; do
+                  ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m owner --uid-owner "${'$'}duid" -p udp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
+                  ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m owner --uid-owner "${'$'}duid" -p tcp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
+                  ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m owner --uid-owner "${'$'}duid" -p tcp --dport 853 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
                 done
                 $v6BypassBlockRules
                 for uid in ${'$'}TARGET_UIDS; do
@@ -304,6 +320,7 @@ object RootProxyManager {
                 done
                 ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -p udp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
                 ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -p tcp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
+                ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -p tcp --dport 853 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
                 $v6BypassBlockRules
                 ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
                 """.trimIndent()
@@ -332,12 +349,14 @@ object RootProxyManager {
             TUN_IF='$TUN'
             TABLE_ID='$TABLE'
             RULE_PRIO='$PRIORITY'
+            SUBNET_PRIO='$SUBNET_PRIORITY'
             MARK='$MARK'
             EXEMPT_MARK='$FWMARK_EXEMPT'
             OOM_SCORE='$OOM_SCORE'
             CORE_PID='$corePid'
             APP_UID='$appUid'
             APP_PKG='$appPkg'
+            DNS_SYSTEM_UIDS='0 1051'
 
             # Discover Android multi-user / work-profile / dual-app user IDs (e.g. 0, 10, 999)
             # and expand package UIDs across users where the package is actually installed.
@@ -459,7 +478,9 @@ EOF_NOVAPROXY_TARGETS
             echo 0 > "/proc/sys/net/ipv4/conf/${'$'}TUN_IF/rp_filter" 2>/dev/null || true
             ip link set dev "${'$'}TUN_IF" up
             ip route replace default dev "${'$'}TUN_IF" table "${'$'}TABLE_ID"
+            while ip rule del pref "${'$'}SUBNET_PRIO" 2>/dev/null; do :; done
             while ip rule del pref "${'$'}RULE_PRIO" 2>/dev/null; do :; done
+            ip rule add to 172.19.0.0/30 table "${'$'}TABLE_ID" priority "${'$'}SUBNET_PRIO"
             ip rule add fwmark "${'$'}MARK" table "${'$'}TABLE_ID" priority "${'$'}RULE_PRIO"
 
             iptables -w -t mangle -N "${'$'}CHAIN" 2>/dev/null || true
@@ -503,6 +524,7 @@ EOF_NOVAPROXY_TARGETS
             TUN_IF='$TUN'
             TABLE_ID='$TABLE'
             RULE_PRIO='$PRIORITY'
+            SUBNET_PRIO='$SUBNET_PRIORITY'
             CORE_PID='$corePid'
 
             while iptables -w -t mangle -D OUTPUT -j "${'$'}CHAIN" 2>/dev/null; do :; done
@@ -517,7 +539,9 @@ EOF_NOVAPROXY_TARGETS
             ip6tables -w -t filter -F "${'$'}V6_BLOCK_CHAIN" 2>/dev/null || true
             ip6tables -w -t filter -X "${'$'}V6_BLOCK_CHAIN" 2>/dev/null || true
 
+            while ip rule del pref "${'$'}SUBNET_PRIO" 2>/dev/null; do :; done
             while ip rule del pref "${'$'}RULE_PRIO" 2>/dev/null; do :; done
+            while ip -6 rule del pref "${'$'}SUBNET_PRIO" 2>/dev/null; do :; done
             while ip -6 rule del pref "${'$'}RULE_PRIO" 2>/dev/null; do :; done
             ip route flush table "${'$'}TABLE_ID" 2>/dev/null || true
             ip -6 route flush table "${'$'}TABLE_ID" 2>/dev/null || true

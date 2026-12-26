@@ -209,6 +209,20 @@ pub fn generate_singbox_route_with_egress(
     .expect("sing-box route planning without verified map is infallible")
 }
 
+/// Builds the Android virtual-TUN-DNS DoT rejection rule so Android 9+ Opportunistic Private DNS
+/// probes to `172.19.0.2:853` / `fdfe:dcba:9876::2:853` receive an immediate RST and fall back
+/// to port 53 (`hijack-dns`) in <1ms.
+pub(crate) fn android_virtual_dns_dot_reject_rule(is_android: bool) -> Option<Value> {
+    if !is_android {
+        return None;
+    }
+    Some(json!({
+        "ip_cidr": ["172.19.0.2/32", "fdfe:dcba:9876::2/128"],
+        "port": [853],
+        "action": "reject"
+    }))
+}
+
 /// Generates sing-box 1.14 route configuration block using verified local file paths for default
 /// locked rulesets when `verified_rulesets` is `Some`. Fails closed if any required locked key
 /// is absent from `verified_rulesets`.
@@ -225,6 +239,9 @@ pub fn generate_singbox_route_with_verified_rulesets(
     // 1. Sniff and hijack DNS
     rules.push(json!({ "action": "sniff" }));
     rules.push(json!({ "protocol": "dns", "action": "hijack-dns" }));
+    if let Some(dot_reject) = android_virtual_dns_dot_reject_rule(cfg!(target_os = "android")) {
+        rules.push(dot_reject);
+    }
 
     if tun_mode && routing.mode != RoutingMode::Direct {
         // Scope self/core bypass strictly to packets arriving from the TUN adapter so
@@ -1939,5 +1956,17 @@ mod tests {
                     .as_array()
                     .is_some_and(|arr| arr.iter().any(|d| d == "domain:netflix.com"))
         }));
+    }
+
+    #[test]
+    fn test_android_virtual_dns_dot_reject_rule() {
+        assert!(android_virtual_dns_dot_reject_rule(false).is_none());
+        let rule = android_virtual_dns_dot_reject_rule(true).expect("android DoT reject rule");
+        assert_eq!(rule["action"], json!("reject"));
+        assert_eq!(rule["port"], json!([853]));
+        assert_eq!(
+            rule["ip_cidr"],
+            json!(["172.19.0.2/32", "fdfe:dcba:9876::2/128"])
+        );
     }
 }

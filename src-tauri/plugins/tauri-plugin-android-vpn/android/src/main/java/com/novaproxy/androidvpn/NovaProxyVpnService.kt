@@ -250,7 +250,7 @@ class NovaProxyVpnService : VpnService() {
         val mixedPort = intent.getIntExtra(EXTRA_MIXED_PORT, 7890)
         val ipv6 = intent.getBooleanExtra(EXTRA_IPV6, false)
         val mtu = intent.getIntExtra(EXTRA_MTU, 1500)
-        val dnsServer = intent.getStringExtra(EXTRA_DNS_SERVER) ?: "1.1.1.1"
+        val dnsServer = intent.getStringExtra(EXTRA_DNS_SERVER) ?: "172.19.0.2"
         val logFile = resolveSafeLogFilePath(intent.getStringExtra(EXTRA_LOG_FILE))
         val logLevel = normalizeLogLevel(intent.getStringExtra(EXTRA_LOG_LEVEL))
         val perAppMode = intent.getStringExtra(EXTRA_PER_APP_MODE)?.trim()?.lowercase() ?: "all"
@@ -453,6 +453,7 @@ class NovaProxyVpnService : VpnService() {
 
         try {
             val appLabel = resolveAppLabel()
+            val captureIpv6ForLeakGuard = ipv6 || Build.VERSION.SDK_INT < Build.VERSION_CODES.S
             val builder = Builder()
                 .setSession(appLabel)
                 .setMtu(mtu)
@@ -460,9 +461,12 @@ class NovaProxyVpnService : VpnService() {
                 .addRoute("0.0.0.0", 0)
                 .addDnsServer(dnsServer)
 
-            if (ipv6) {
+            if (captureIpv6ForLeakGuard) {
                 builder.addAddress("fdfe:dcba:9876::1", 126)
                 builder.addRoute("::", 0)
+            }
+            if (ipv6 && dnsServer == "172.19.0.2") {
+                builder.addDnsServer("fdfe:dcba:9876::2")
             }
 
             when (perAppMode) {
@@ -559,7 +563,7 @@ class NovaProxyVpnService : VpnService() {
                 appendLine("tunnel:")
                 appendLine("  mtu: $mtu")
                 appendLine("  ipv4: 172.19.0.1")
-                if (ipv6) {
+                if (captureIpv6ForLeakGuard) {
                     appendLine("  ipv6: 'fdfe:dcba:9876::1'")
                 }
                 appendLine("socks5:")

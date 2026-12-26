@@ -1006,8 +1006,17 @@ impl CoreManager {
 
         // Enforce IPv4-only DNS & egress whenever settings.ipv6 is false, dns.disable_ipv6/Ipv4Only is set,
         // or the active node is an IPv4-only WireGuard/AmneziaWG tunnel.
-        let (effective_dns, ipv4_only_egress) =
+        let (mut effective_dns, ipv4_only_egress) =
             resolve_effective_ipv4_only_dns(settings, &effective_dns, active_node);
+        if should_disable_fake_ip_for_android_root_per_app(settings, cfg!(target_os = "android"))
+            && effective_dns.fake_ip
+        {
+            tracing::info!(
+                "Disabling runtime Fake-IP in Android root per-app mode ({:?}) so netd returns real IPs to bypassed/unselected apps while keeping DNS hijacked",
+                settings.android_per_app_mode
+            );
+            effective_dns.fake_ip = false;
+        }
         let effective_ipv6 = !ipv4_only_egress;
         let requested_tun_mode = settings.tun_mode;
         // NP-P0-05: Always enforce a high-entropy Clash API Bearer secret at runtime when none is configured.
@@ -2787,6 +2796,19 @@ async fn gracefully_stop_child(child: &mut tokio::process::Child) {
     let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
 }
 
+/// Returns true when Android root transparent proxy is running with per-app split
+/// (`only` or `bypass`). In that mode `netd` (UID 0) resolves DNS for both proxied and direct
+/// apps, so Fake-IP must be disabled at runtime to avoid handing unroutable `198.18.0.0/15`
+/// addresses to apps excluded from `novatun0`.
+fn should_disable_fake_ip_for_android_root_per_app(
+    settings: &AppSettings,
+    is_android: bool,
+) -> bool {
+    is_android
+        && settings.android_root_mode
+        && settings.android_per_app_mode != crate::model::settings::AndroidProxyAppMode::All
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3715,5 +3737,37 @@ INFO trailing shutdown line\n",
         assert_eq!(req.allow_lan_username.as_deref(), Some("lanuser"));
         assert_eq!(req.allow_lan_password.as_deref(), Some("lanpassword"));
         let _ = std::fs::remove_dir_all(&test_root);
+    }
+
+    #[test]
+    fn test_android_root_per_app_disables_runtime_fake_ip() {
+        let mut settings = AppSettings::default();
+        assert!(!should_disable_fake_ip_for_android_root_per_app(
+            &settings, true
+        ));
+
+        settings.android_root_mode = true;
+        settings.android_per_app_mode = crate::model::settings::AndroidProxyAppMode::All;
+        assert!(!should_disable_fake_ip_for_android_root_per_app(
+            &settings, true
+        ));
+
+        settings.android_per_app_mode = crate::model::settings::AndroidProxyAppMode::Only;
+        assert!(should_disable_fake_ip_for_android_root_per_app(
+            &settings, true
+        ));
+        assert!(!should_disable_fake_ip_for_android_root_per_app(
+            &settings, false
+        ));
+
+        settings.android_per_app_mode = crate::model::settings::AndroidProxyAppMode::Bypass;
+        assert!(should_disable_fake_ip_for_android_root_per_app(
+            &settings, true
+        ));
+
+        settings.android_root_mode = false;
+        assert!(!should_disable_fake_ip_for_android_root_per_app(
+            &settings, true
+        ));
     }
 }

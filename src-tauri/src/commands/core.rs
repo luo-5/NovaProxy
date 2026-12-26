@@ -414,6 +414,25 @@ fn extract_dns_ip_from_entry(entry: &str, allow_ipv6: bool) -> Option<String> {
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(super) const ANDROID_VPN_VIRTUAL_DNS_V4: &str = "172.19.0.2";
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(super) fn select_android_vpn_tun_dns(
+    hijack_dns: bool,
+    active_remote: Option<&[String]>,
+    dns: Option<&DnsSettings>,
+    allow_ipv6: bool,
+) -> String {
+    if hijack_dns {
+        // Use the virtual TUN peer IP instead of a public resolver (8.8.8.8 / 1.1.1.1) so Android 9+
+        // Opportunistic Private DNS (DoT TCP/853) cannot bypass sing-box `hijack-dns`, Fake-IP,
+        // AAAA suppression, and domestic/overseas DNS split routing.
+        return ANDROID_VPN_VIRTUAL_DNS_V4.to_string();
+    }
+    select_android_vpn_dns(active_remote, dns, allow_ipv6)
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(super) fn select_android_vpn_dns(
     active_remote: Option<&[String]>,
     dns: Option<&DnsSettings>,
@@ -472,7 +491,8 @@ pub(crate) fn sync_android_vpn_after_start(
         let dns = state.db.get_dns_settings().ok();
         let active_remote = state.core_manager.active_effective_remote_dns();
         let effective_ipv6 = state.core_manager.active_effective_ipv6();
-        let dns_server = Some(select_android_vpn_dns(
+        let dns_server = Some(select_android_vpn_tun_dns(
+            true,
             active_remote.as_deref(),
             dns.as_ref(),
             effective_ipv6,

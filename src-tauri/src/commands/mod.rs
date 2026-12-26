@@ -72,7 +72,10 @@ pub fn core_default_config(mixed_port: Option<u16>) -> String {
 
 #[cfg(test)]
 mod wave1_tests {
-    use super::core::{find_target_node, resolve_persisted_active_node_id, select_android_vpn_dns};
+    use super::core::{
+        find_target_node, resolve_persisted_active_node_id, select_android_vpn_dns,
+        select_android_vpn_tun_dns, ANDROID_VPN_VIRTUAL_DNS_V4,
+    };
     use super::*;
     use crate::model::{AppSettings, DnsSettings, ProxyNode};
 
@@ -101,6 +104,14 @@ mod wave1_tests {
         let active_overseas_v6 = vec!["https://[2606:4700:4700::1111]/dns-query".to_string()];
         let picked_v4 = select_android_vpn_dns(Some(&active_overseas_v6), Some(&dns), false);
         assert_eq!(picked_v4, "8.8.8.8");
+
+        // When sing-box DNS hijacking is active on Android VpnService, always expose virtual TUN DNS
+        // (`172.19.0.2`) so Android 9+ Opportunistic Private DNS (DoT 853) cannot bypass hijack-dns.
+        let picked_tun = select_android_vpn_tun_dns(true, Some(&active_cn_ip), Some(&dns), false);
+        assert_eq!(picked_tun, ANDROID_VPN_VIRTUAL_DNS_V4);
+        let picked_passthrough =
+            select_android_vpn_tun_dns(false, Some(&active_cn_ip), Some(&dns), false);
+        assert_eq!(picked_passthrough, "1.12.12.12");
     }
 
     #[test]
