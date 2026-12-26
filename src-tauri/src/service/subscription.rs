@@ -2,9 +2,7 @@ use super::runtime::pick_fallback_node;
 use super::{run_blocking, AppState};
 use crate::core::{CoreLifecycleState, CoreManager};
 use crate::model::Subscription;
-use crate::parser::{
-    apply_userinfo_to_subscription, fetch_and_parse_subscription, SubscriptionParseReport,
-};
+use crate::parser::{fetch_and_parse_subscription, SubscriptionParseReport};
 use crate::storage::Database;
 use crate::{
     model,
@@ -87,7 +85,7 @@ pub async fn refresh_subscription_by_id(
 
     let db_for_read = db.clone();
     let id_owned = id.to_string();
-    let mut sub = run_blocking(move || {
+    let sub = run_blocking(move || {
         db_for_read
             .get_subscription(&id_owned)
             .map_err(|e| e.to_string())?
@@ -138,12 +136,6 @@ pub async fn refresh_subscription_by_id(
     let db_for_write = db.clone();
     let cm_for_write = core_manager.clone();
     let report = run_blocking(move || {
-        let mut report = report;
-        apply_userinfo_to_subscription(&mut sub, &user_info);
-        db_for_write
-            .upsert_subscription(&sub)
-            .map_err(|e| e.to_string())?;
-
         let prev_settings = db_for_write.get_app_settings().ok();
         let prev_active_node = prev_settings
             .as_ref()
@@ -156,20 +148,18 @@ pub async fn refresh_subscription_by_id(
             .as_ref()
             .map(|n| crate::generator::dns::detect_node_region(&n.server, &[]));
 
-        let parsed_nodes = report.nodes.clone();
-        let synced_nodes = db_for_write
-            .sync_subscription_nodes(&sub.id, report.nodes)
+        let report = db_for_write
+            .commit_subscription_report(&sub, Some(&user_info), report)
             .map_err(|e| e.to_string())?;
-
-        report.groups = db_for_write
-            .sync_groups(Some(&sub.id), &parsed_nodes, &synced_nodes, report.groups)
-            .map_err(|e| e.to_string())?;
-        report.nodes = synced_nodes;
-
+        cm_for_write.mark_config_dirty();
         let all_nodes = db_for_write.list_nodes().map_err(|e| e.to_string())?;
         let existing_node_ids: std::collections::HashSet<&str> =
             all_nodes.iter().map(|n| n.id.as_str()).collect();
-        let _ = db_for_write.modify_app_settings_atomic(false, false, |settings| {
+        db_for_write.modify_app_settings_atomic(false, false, |settings| {
+            let previous = prev_settings.as_ref().and_then(|s| s.active_node_id.as_deref());
+            if settings.active_node_id.as_deref() != previous {
+                return Ok((false, ()));
+            }
             if let Some(ref active_id) = settings.active_node_id {
                 if !existing_node_ids.contains(active_id.as_str()) {
                     let preferred_sub = prev_sub_id.as_deref().or(Some(sub.id.as_str()));
@@ -192,9 +182,7 @@ pub async fn refresh_subscription_by_id(
                 }
             }
             Ok((false, ()))
-        });
-
-        cm_for_write.mark_config_dirty();
+        })?;
         Ok(report)
     })
     .await?;

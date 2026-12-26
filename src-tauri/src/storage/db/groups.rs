@@ -73,6 +73,21 @@ impl Database {
         saved_nodes: &[ProxyNode],
         raw_groups: Vec<NodeGroup>,
     ) -> StorageResult<Vec<NodeGroup>> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let synced =
+            Self::sync_groups_tx(&tx, subscription_id, parsed_nodes, saved_nodes, raw_groups)?;
+        tx.commit()?;
+        Ok(synced)
+    }
+
+    pub(super) fn sync_groups_tx(
+        tx: &rusqlite::Transaction<'_>,
+        subscription_id: Option<&str>,
+        parsed_nodes: &[ProxyNode],
+        saved_nodes: &[ProxyNode],
+        raw_groups: Vec<NodeGroup>,
+    ) -> StorageResult<Vec<NodeGroup>> {
         let mut saved_by_fp: std::collections::HashMap<String, String> =
             std::collections::HashMap::with_capacity(saved_nodes.len());
         for node in saved_nodes {
@@ -114,19 +129,16 @@ impl Database {
             }
         }
 
-        {
-            let mut conn = self.conn.lock();
-            let tx = conn.transaction()?;
-            if let Some(sub_id) = subscription_id {
-                let exact_prefix = format!("sub:{sub_id}:");
-                tx.execute(
-                    "DELETE FROM groups WHERE substr(id, 1, length(?1)) = ?1",
-                    params![exact_prefix],
-                )?;
-            }
-            for grp in &synced {
-                let node_ids_json = serde_json::to_string(&grp.node_ids)?;
-                tx.execute(
+        if let Some(sub_id) = subscription_id {
+            let exact_prefix = format!("sub:{sub_id}:");
+            tx.execute(
+                "DELETE FROM groups WHERE substr(id, 1, length(?1)) = ?1",
+                params![exact_prefix],
+            )?;
+        }
+        for grp in &synced {
+            let node_ids_json = serde_json::to_string(&grp.node_ids)?;
+            tx.execute(
                     "INSERT INTO groups (id, name, group_type, node_ids_json, test_url, interval_secs, sort_order)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                      ON CONFLICT(id) DO UPDATE SET
@@ -146,8 +158,6 @@ impl Database {
                         grp.sort_order,
                     ],
                 )?;
-            }
-            tx.commit()?;
         }
 
         Ok(synced)

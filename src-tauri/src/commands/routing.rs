@@ -35,16 +35,8 @@ pub async fn save_routing_settings(
             crate::model::routing::normalize_scene_groups(&settings.scene_groups);
         state
             .db
-            .save_routing_settings(&settings)
+            .save_routing_settings_with_mode(&settings)
             .map_err(|e| e.to_string())?;
-        if let Ok(mut app_settings) = state.db.get_app_settings() {
-            if app_settings.routing_mode != settings.mode {
-                app_settings.routing_mode = settings.mode;
-                if let Err(e) = state.db.save_app_settings(&app_settings) {
-                    tracing::warn!("Failed to sync routing_mode into app_settings: {}", e);
-                }
-            }
-        }
         state.core_manager.mark_config_dirty();
         Ok(settings)
     })
@@ -124,16 +116,6 @@ pub async fn save_dns_settings(
             .db
             .save_dns_settings(&settings)
             .map_err(|e| e.to_string())?;
-        let expected_ipv6 =
-            !(settings.disable_ipv6 || settings.strategy == crate::model::DnsStrategy::Ipv4Only);
-        if let Ok(mut app_settings) = state.db.get_app_settings() {
-            if app_settings.ipv6 != expected_ipv6 {
-                app_settings.ipv6 = expected_ipv6;
-                if let Err(e) = state.db.save_app_settings(&app_settings) {
-                    tracing::warn!("Failed to sync ipv6 into app_settings: {}", e);
-                }
-            }
-        }
         state.core_manager.mark_config_dirty();
         Ok(settings)
     })

@@ -886,3 +886,161 @@ fn test_app_settings_secrets_encrypted_migrated_and_backup_safe() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn refresh_fixture() -> (
+    Database,
+    Subscription,
+    crate::parser::SubscriptionParseReport,
+) {
+    let db = Database::open_in_memory().unwrap();
+    let sub: Subscription = serde_json::from_value(serde_json::json!({
+        "id":"source","name":"initial","url":"https://example.invalid/list"
+    }))
+    .unwrap();
+    db.upsert_subscription(&sub).unwrap();
+    let report = crate::parser::SubscriptionParseReport {
+        format: crate::parser::SubscriptionFormat::PlainLinks,
+        nodes: vec![sample_node("incoming", None)],
+        groups: vec![],
+        warnings: vec![],
+    };
+    (db, sub, report)
+}
+
+#[test]
+fn refresh_preserves_user_edits_and_ignores_obsolete_responses() {
+    let (db, sub, report) = refresh_fixture();
+    let mut edited = sub.clone();
+    edited.name = "renamed".into();
+    edited.update_interval_mins = Some(120);
+    db.upsert_subscription(&edited).unwrap();
+    let info = crate::parser::SubscriptionUserInfo {
+        download: Some(256),
+        update_interval_mins: Some(60),
+        ..Default::default()
+    };
+    db.commit_subscription_report(&sub, Some(&info), report.clone())
+        .unwrap();
+    let saved = db.get_subscription(&sub.id).unwrap().unwrap();
+    assert_eq!(saved.name, edited.name);
+    assert_eq!(saved.update_interval_mins, Some(120));
+    assert_eq!(saved.download, Some(256));
+    edited.url = "https://example.invalid/new".into();
+    db.upsert_subscription(&edited).unwrap();
+    assert!(db
+        .commit_subscription_report(&sub, Some(&info), report.clone())
+        .is_err());
+    assert_eq!(db.get_subscription(&sub.id).unwrap(), Some(edited));
+    db.delete_subscription(&sub.id).unwrap();
+    assert!(db
+        .commit_subscription_report(&sub, Some(&info), report)
+        .is_err());
+    assert!(db.list_subscriptions().unwrap().is_empty());
+    assert!(db.list_nodes().unwrap().is_empty());
+}
+
+#[test]
+fn group_write_failure_rolls_back_entire_refresh() {
+    let (db, sub, mut report) = refresh_fixture();
+    report.groups.push(NodeGroup {
+        id: "group".into(),
+        name: "example".into(),
+        group_type: GroupType::Selector,
+        node_ids: vec![report.nodes[0].id.clone()],
+        test_url: None,
+        interval_secs: None,
+        sort_order: 0,
+    });
+    db.conn.lock().execute_batch("CREATE TRIGGER fail_group BEFORE INSERT ON groups BEGIN SELECT RAISE(ABORT, 'test rollback'); END;").unwrap();
+    assert!(db
+        .commit_subscription_report(&sub, Some(&Default::default()), report)
+        .is_err());
+    assert!(db.list_nodes().unwrap().is_empty());
+    assert!(db.list_groups().unwrap().is_empty());
+    assert_eq!(db.get_subscription(&sub.id).unwrap(), Some(sub));
+}
+
+#[test]
+fn routing_and_dns_mirrors_preserve_selection_and_roll_back_on_failure() {
+    let db = Database::open_in_memory().unwrap();
+    let app = AppSettings {
+        ipv6: true,
+        active_node_id: Some("chosen".into()),
+        ..Default::default()
+    };
+    db.save_app_settings(&app).unwrap();
+    let mut routing = db.get_routing_settings().unwrap();
+    routing.mode = RoutingMode::Global;
+    db.save_routing_settings_with_mode(&routing).unwrap();
+    let mut dns = db.get_dns_settings().unwrap();
+    dns.disable_ipv6 = true;
+    db.save_dns_settings(&dns).unwrap();
+    let saved = db.get_app_settings().unwrap();
+    assert_eq!(saved.active_node_id, app.active_node_id);
+    assert!(!saved.ipv6);
+    assert_eq!(saved.routing_mode, RoutingMode::Global);
+    db.conn.lock().execute_batch("CREATE TRIGGER fail_mirror BEFORE UPDATE ON settings WHEN NEW.key = 'app_settings' BEGIN SELECT RAISE(ABORT, 'test rollback'); END;").unwrap();
+    routing.mode = RoutingMode::Direct;
+    assert!(db.save_routing_settings_with_mode(&routing).is_err());
+    assert_eq!(db.get_routing_settings().unwrap().mode, RoutingMode::Global);
+}
+
+#[test]
+fn daily_totals_saturate_before_sqlite_promotes_to_real() {
+    let db = Database::open_in_memory().unwrap();
+    let mut batch = BTreeMap::new();
+    batch.insert(
+        "2026-01-01".into(),
+        TrafficDelta {
+            proxy_up: u64::MAX,
+            ..Default::default()
+        },
+    );
+    for _ in 0..2 {
+        db.add_traffic_deltas_batch(&batch).unwrap();
+    }
+    assert_eq!(
+        db.get_traffic_stats_summary(7, None)
+            .unwrap()
+            .all_time_totals
+            .proxy_up,
+        i64::MAX as u64
+    );
+}
+
+impl Database {
+    pub(crate) fn reject_traffic_deletions_for_test(&self) {
+        self.conn.lock().execute_batch("CREATE TRIGGER fail_clear BEFORE DELETE ON traffic_daily_stats BEGIN SELECT RAISE(ABORT, 'test rollback'); END;").unwrap();
+    }
+}
+
+#[test]
+fn partial_settings_updates_never_replace_unreadable_rows_with_defaults() {
+    for key in ["app_settings", "dns_settings", "routing_settings"] {
+        let db = Database::open_in_memory().unwrap();
+        let original = AppSettings::default();
+        db.save_app_settings(&original).unwrap();
+        db.conn.lock().execute(
+            "INSERT OR REPLACE INTO settings (key, value_json, updated_at) VALUES (?1, '{broken', 1)",
+            [key],
+        ).unwrap();
+        let result = db.modify_app_settings_atomic(true, true, |app| {
+            app.mixed_port = 17890;
+            Ok((true, ()))
+        });
+        assert!(result.is_err(), "{key}");
+        let raw: String = db
+            .conn
+            .lock()
+            .query_row(
+                "SELECT value_json FROM settings WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw, "{broken");
+        if key != "app_settings" {
+            assert_eq!(db.get_app_settings_strict().unwrap(), original);
+        }
+    }
+}

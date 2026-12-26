@@ -13,6 +13,9 @@ pub fn traffic(s: &AppState, days: &str, clear: bool, yes: bool) -> Result<Value
         .safe("无法读取统计")?;
     let mut proxy = 0u128;
     let mut direct = 0u128;
+    // serde_json cannot encode u128 outside the u64 range.
+    let bytes = |n: u128| n.min(u64::MAX as u128) as u64;
+    let today_key = chrono::Local::now().date_naive().to_string();
     let mut today = json!({"up":0,"down":0,"total":0});
     let rows: Vec<_> = summary
         .days
@@ -22,16 +25,16 @@ pub fn traffic(s: &AppState, days: &str, clear: bool, yes: bool) -> Result<Value
             let down = d.proxy_down as u128 + d.direct_down as u128;
             proxy += d.proxy_up as u128 + d.proxy_down as u128;
             direct += d.direct_up as u128 + d.direct_down as u128;
-            if d.date == chrono::Local::now().date_naive().to_string() {
-                today = json!({"up":up,"down":down,"total":up+down})
+            if d.date == today_key {
+                today = json!({"up":bytes(up),"down":bytes(down),"total":bytes(up+down)})
             }
-            json!({"date":d.date,"up":up,"down":down,"total":up+down})
+            json!({"date":d.date,"up":bytes(up),"down":bytes(down),"total":bytes(up+down)})
         })
         .collect();
     Ok(json!({
         "today": today,
-        "proxy": proxy,
-        "direct": direct,
+        "proxy": bytes(proxy),
+        "direct": bytes(direct),
         "proxy_percent": proxy*100/(proxy+direct).max(1),
         "days": rows,
     }))
@@ -88,7 +91,9 @@ pub fn logs(
 pub async fn connections(s: &AppState, c: Conn) -> Result<Value> {
     let (port, secret) = runtime::resolve_running_clash_api(s).ok_or_else(offline)?;
     let sec = secret.as_deref();
-    let mut v = monitor::fetch_clash_connections(port, sec).await;
+    let mut v = monitor::try_fetch_clash_connections(port, sec)
+        .await
+        .ok_or_else(offline)?;
     let rows = v["connections"].as_array_mut().ok_or_else(offline)?;
     match c {
         Conn::Close { id_prefix, all } => {

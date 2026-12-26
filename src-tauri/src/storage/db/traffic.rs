@@ -79,10 +79,10 @@ impl Database {
                 "INSERT INTO traffic_daily_stats (date, proxy_up, proxy_down, direct_up, direct_down, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(date) DO UPDATE SET
-                   proxy_up = proxy_up + excluded.proxy_up,
-                   proxy_down = proxy_down + excluded.proxy_down,
-                   direct_up = direct_up + excluded.direct_up,
-                   direct_down = direct_down + excluded.direct_down,
+                   proxy_up = MIN(9223372036854775807, proxy_up + excluded.proxy_up),
+                   proxy_down = MIN(9223372036854775807, proxy_down + excluded.proxy_down),
+                   direct_up = MIN(9223372036854775807, direct_up + excluded.direct_up),
+                   direct_down = MIN(9223372036854775807, direct_down + excluded.direct_down),
                    updated_at = excluded.updated_at",
                 params![
                     date,

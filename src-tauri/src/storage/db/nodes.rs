@@ -227,10 +227,20 @@ impl Database {
         subscription_id: &str,
         incoming_nodes: Vec<ProxyNode>,
     ) -> StorageResult<Vec<ProxyNode>> {
-        let now = Utc::now().timestamp();
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
+        let merged = self.sync_subscription_nodes_tx(&tx, subscription_id, incoming_nodes)?;
+        tx.commit()?;
+        Ok(merged)
+    }
 
+    pub(super) fn sync_subscription_nodes_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        subscription_id: &str,
+        incoming_nodes: Vec<ProxyNode>,
+    ) -> StorageResult<Vec<ProxyNode>> {
+        let now = Utc::now().timestamp();
         let existing = {
             let mut stmt = tx.prepare(
                 "SELECT node_json, latency_ms, sort_order FROM nodes
@@ -326,7 +336,6 @@ impl Database {
             )?;
         }
 
-        tx.commit()?;
         Ok(merged)
     }
 

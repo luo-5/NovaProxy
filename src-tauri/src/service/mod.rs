@@ -72,6 +72,16 @@ mod tests {
         assert!(s.system_proxy && !s.tun_mode)
     }
     #[test]
+    fn unchanged_port_with_a_ui_patch_does_not_require_restart() {
+        let current = AppSettings::default();
+        let (_, dirty) = settings::merge_app_settings_patch(
+            &current,
+            &json!({"mixed_port":current.mixed_port, "theme":"light"}),
+        )
+        .unwrap();
+        assert!(!dirty);
+    }
+    #[test]
     fn toggling_mode_leaves_diagnostic_defaults_off() {
         let (s, dirty) = settings::merge_app_settings_patch(
             &AppSettings::default(),

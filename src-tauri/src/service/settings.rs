@@ -44,6 +44,9 @@ pub fn merge_app_settings_patch(
         if !base_map.contains_key(k) {
             return Err(format!("Unknown AppSettings field in patch: '{k}'"));
         }
+        if base_map.get(k) == Some(v) {
+            continue;
+        }
         base_map.insert(k.clone(), v.clone());
         if !matches!(
             k.as_str(),
@@ -91,6 +94,9 @@ pub fn merge_app_settings_patch(
     if updated.system_proxy && updated.tun_mode {
         return Err("System proxy and TUN cannot be enabled together".into());
     }
+    affects_core_config = (affects_core_config && updated != *current)
+        || updated.system_proxy != current.system_proxy
+        || updated.tun_mode != current.tun_mode;
     Ok((updated, affects_core_config))
 }
 
