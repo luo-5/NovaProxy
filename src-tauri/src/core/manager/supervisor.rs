@@ -1,0 +1,240 @@
+//! Watch both child processes and bound automatic recovery by two rolling crash windows.
+
+use super::*;
+
+impl CoreManager {
+    pub(super) async fn monitor_child_exit(&self, watched_instance_id: u64, core: CoreType) {
+        // Only this task and stop_locked own the child handles after startup. Register
+        // before checking the flag, so a concurrent stop always releases the holder.
+        let stopping = self.stop_notify.notified();
+        let mut holder = self.child_holder.lock().await;
+        let Some(running) = holder.as_mut() else {
+            return;
+        };
+        if running.instance_id != watched_instance_id || self.state.lock().stopping_intentionally {
+            return;
+        }
+        let upstream = async {
+            match (running.upstream_child.as_mut(), running.upstream_core) {
+                (Some(up), Some(kind)) => up.wait().await.map(|s| (kind, s.code())),
+                _ => std::future::pending().await,
+            }
+        };
+        let crashed_info = tokio::select! {
+            biased;
+            _ = stopping => return,
+            result = running.child.wait() => result.map(|code| (core, code)),
+            result = upstream => result,
+        };
+        match crashed_info {
+            Ok((exited_core, code)) => {
+                if let Some(finished) = holder.take() {
+                    finished._job.terminate();
+                }
+                drop(holder);
+
+                let (should_retry, retry_req, backoff_ms, attempt, cleanup_on_abort) = {
+                    let mut guard = self.state.lock();
+                    if guard.active_instance_id != watched_instance_id
+                        || guard.stopping_intentionally
+                    {
+                        return;
+                    }
+
+                    {
+                        let now = Utc::now().timestamp_millis();
+                        let (recent_1m, recent_10m, allow_recovery) =
+                            record_crash_in_sliding_window(&mut guard.crash_timestamps, now);
+                        let count = recent_1m as u32;
+                        let auto_heal = guard.auto_heal;
+                        let req = guard.last_start_request.clone();
+
+                        let reason = format!(
+                            "Core {} exited unexpectedly (exit code: {:?})",
+                            exited_core, code
+                        );
+                        self.telemetry.record_crash(exited_core, code, &reason);
+                        let _ = guard
+                            .status
+                            .lifecycle
+                            .transition_to(CoreLifecycleState::Crashed {
+                                exit_code: code,
+                                reason: reason.clone(),
+                            });
+                        guard.status.pid = None;
+                        guard.status.upstream_pid = None;
+                        let snap = guard.status.clone();
+                        drop(guard);
+                        self.emit_log(
+                            Some(exited_core),
+                            LogStream::System,
+                            LogLevel::Error,
+                            reason,
+                        );
+                        self.emit_status(&snap);
+
+                        if auto_heal && allow_recovery && req.is_some() {
+                            let backoff = match recent_1m {
+                                1 => 1000,
+                                2 => 2000,
+                                _ => 4000,
+                            };
+                            (true, req, backoff, count.max(1), false)
+                        } else {
+                            if !allow_recovery {
+                                self.emit_log(
+                                        Some(core),
+                                        LogStream::System,
+                                        LogLevel::Error,
+                                        format!(
+                                            "[Supervisor] Core {} crashed {} times in 60s ({} times in 10m). Auto-recovery suspended.",
+                                            core, recent_1m, recent_10m
+                                        ),
+                                    );
+                            }
+                            (false, None, 0, count, true)
+                        }
+                    }
+                };
+
+                if should_retry {
+                    if let Some(req) = retry_req {
+                        let mgr = self.clone();
+                        tokio::spawn(async move {
+                            for cur_attempt in attempt..=3 {
+                                let delay_ms = match cur_attempt {
+                                    1 => backoff_ms,
+                                    2 => 2000,
+                                    _ => 4000,
+                                };
+                                mgr.emit_log(
+                                        Some(core),
+                                        LogStream::System,
+                                        LogLevel::Warn,
+                                        format!(
+                                            "[Supervisor] Auto-recovering core {} in {}ms (attempt {}/3)...",
+                                            core, delay_ms, cur_attempt
+                                        ),
+                                    );
+                                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                                let _lifecycle = mgr.lifecycle_lock.lock().await;
+                                let can_recover = {
+                                    let g = mgr.state.lock();
+                                    g.active_instance_id == watched_instance_id
+                                        && !g.stopping_intentionally
+                                        && matches!(
+                                            g.status.lifecycle,
+                                            CoreLifecycleState::Crashed { .. }
+                                        )
+                                };
+                                if !can_recover {
+                                    break;
+                                }
+                                match mgr.start_locked_boxed(req.clone()).await {
+                                    Ok(_) => {
+                                        mgr.emit_log(
+                                                Some(core),
+                                                LogStream::System,
+                                                LogLevel::Info,
+                                                format!(
+                                                    "[Supervisor] Core {} successfully auto-recovered and running.",
+                                                    core
+                                                ),
+                                            );
+                                        break;
+                                    }
+                                    Err(e) => {
+                                        mgr.emit_log(
+                                                Some(core),
+                                                LogStream::System,
+                                                LogLevel::Error,
+                                                format!(
+                                                    "[Supervisor] Auto-recovery attempt {}/3 failed: {}",
+                                                    cur_attempt, e
+                                                ),
+                                            );
+                                        if cur_attempt == 3 {
+                                            let should_cleanup = {
+                                                let g = mgr.state.lock();
+                                                g.status.pid.is_none()
+                                                    && g.status.upstream_pid.is_none()
+                                                    && matches!(
+                                                        g.status.lifecycle,
+                                                        CoreLifecycleState::Crashed { .. }
+                                                            | CoreLifecycleState::Stopped
+                                                    )
+                                            };
+                                            if should_cleanup {
+                                                mgr.cleanup_runtime_configs();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    }
+                } else if cleanup_on_abort {
+                    let _lifecycle = self.lifecycle_lock.lock().await;
+                    let should_cleanup = {
+                        let g = self.state.lock();
+                        g.active_instance_id == watched_instance_id
+                            && matches!(
+                                g.status.lifecycle,
+                                CoreLifecycleState::Crashed { .. } | CoreLifecycleState::Stopped
+                            )
+                    };
+                    if should_cleanup {
+                        self.cleanup_runtime_configs();
+                    }
+                }
+            }
+            Err(e) => {
+                if let Some(finished) = holder.take() {
+                    finished._job.terminate();
+                }
+                drop(holder);
+                {
+                    let guard = self.state.lock();
+                    if guard.active_instance_id != watched_instance_id
+                        || guard.stopping_intentionally
+                    {
+                        return;
+                    }
+                }
+                let reason = format!("Error waiting for core {} process: {}", core, e);
+                self.telemetry.record_crash(core, None, &reason);
+                let _ = self.update_lifecycle(CoreLifecycleState::Crashed {
+                    exit_code: None,
+                    reason: reason.clone(),
+                });
+                self.emit_log(Some(core), LogStream::System, LogLevel::Error, reason);
+            }
+        }
+    }
+}
+const AUTO_HEAL_SHORT_WINDOW_MS: i64 = 60_000;
+const AUTO_HEAL_LONG_WINDOW_MS: i64 = 600_000;
+const AUTO_HEAL_MAX_CRASHES_1M: usize = 3;
+const AUTO_HEAL_MAX_CRASHES_10M: usize = 6;
+
+/// Records a crash timestamp into the sliding 10-minute history and returns
+/// `(crashes_in_1m, crashes_in_10m, allow_auto_recovery)`.
+pub(super) fn record_crash_in_sliding_window(
+    timestamps: &mut std::collections::VecDeque<i64>,
+    now_ms: i64,
+) -> (usize, usize, bool) {
+    while timestamps
+        .front()
+        .is_some_and(|&ts| now_ms.saturating_sub(ts) > AUTO_HEAL_LONG_WINDOW_MS)
+    {
+        timestamps.pop_front();
+    }
+    timestamps.push_back(now_ms);
+    let recent_1m = timestamps
+        .iter()
+        .filter(|&&ts| now_ms.saturating_sub(ts) <= AUTO_HEAL_SHORT_WINDOW_MS)
+        .count();
+    let recent_10m = timestamps.len();
+    let allow = recent_1m <= AUTO_HEAL_MAX_CRASHES_1M && recent_10m <= AUTO_HEAL_MAX_CRASHES_10M;
+    (recent_1m, recent_10m, allow)
+}

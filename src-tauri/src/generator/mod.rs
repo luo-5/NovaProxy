@@ -28,6 +28,13 @@ pub enum GeneratorError {
     Relay(String),
 }
 
+fn is_safe_http_header_key(key: &str) -> bool {
+    let t = key.trim();
+    !t.is_empty()
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 /// Shared tag for the unauthenticated loopback-only inbound emitted on desktop when
 /// `allow_lan` and `system_proxy` are both enabled (for sing-box and Xray).
 pub(crate) const LOCAL_SYSPROXY_INBOUND_TAG: &str = "local-sysproxy-in";

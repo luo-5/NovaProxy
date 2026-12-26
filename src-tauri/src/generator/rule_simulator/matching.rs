@@ -1,0 +1,289 @@
+use super::*;
+
+pub(super) fn parse_query_host_and_port(
+    raw: &str,
+) -> Result<(String, Option<u16>, Option<IpAddr>), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Query cannot be empty".to_string());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("Query contains invalid control characters".to_string());
+    }
+
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Ok((ip.to_string(), None, Some(ip)));
+    }
+
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some((ip_part, after)) = rest.split_once(']') {
+            let ip: IpAddr = ip_part
+                .parse()
+                .map_err(|_| format!("Invalid IPv6 address: '{ip_part}'"))?;
+            let port = after
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok())
+                .filter(|&p| p > 0);
+            return Ok((ip.to_string(), port, Some(ip)));
+        }
+    }
+
+    if trimmed.contains("://") {
+        if let Ok(parsed) = url::Url::parse(trimmed) {
+            if let Some(host) = parsed.host_str() {
+                let unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+                let ip = unbracketed.parse::<IpAddr>().ok();
+                let port = parsed.port_or_known_default();
+                let normalized = ip
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| unbracketed.trim_end_matches('.').to_ascii_lowercase());
+                return Ok((normalized, port, ip));
+            }
+        }
+    }
+
+    let without_path = trimmed
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim();
+
+    if let Some((h, p_str)) = without_path.rsplit_once(':') {
+        if !h.contains(':') && p_str.chars().all(|c| c.is_ascii_digit()) {
+            if let Ok(p) = p_str.parse::<u16>() {
+                let ip = h.parse::<IpAddr>().ok();
+                let norm = ip
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| h.trim_end_matches('.').to_ascii_lowercase());
+                return Ok((norm, (p > 0).then_some(p), ip));
+            }
+        }
+    }
+
+    let norm = without_path.trim_end_matches('.').to_ascii_lowercase();
+    let ip = norm.parse::<IpAddr>().ok();
+    Ok((norm, None, ip))
+}
+
+fn ip_matches_cidr(ip: IpAddr, raw_cidr: &str) -> bool {
+    let trimmed = raw_cidr.trim();
+    let (ip_str, prefix_opt) = match trimmed.split_once('/') {
+        Some((a, b)) => (a.trim(), Some(b.trim())),
+        None => (trimmed, None),
+    };
+    let Ok(net_ip) = ip_str.parse::<IpAddr>() else {
+        return false;
+    };
+    match (ip, net_ip) {
+        (IpAddr::V4(addr), IpAddr::V4(net)) => {
+            let prefix = match prefix_opt {
+                Some(p) => match p.parse::<u8>() {
+                    Ok(v) if v <= 32 => v,
+                    _ => return false,
+                },
+                None => 32,
+            };
+            if prefix == 0 {
+                return true;
+            }
+            let mask = u32::MAX << (32 - prefix);
+            (u32::from(addr) & mask) == (u32::from(net) & mask)
+        }
+        (IpAddr::V6(addr), IpAddr::V6(net)) => {
+            let prefix = match prefix_opt {
+                Some(p) => match p.parse::<u8>() {
+                    Ok(v) if v <= 128 => v,
+                    _ => return false,
+                },
+                None => 128,
+            };
+            if prefix == 0 {
+                return true;
+            }
+            let mask = u128::MAX << (128 - prefix);
+            (u128::from(addr) & mask) == (u128::from(net) & mask)
+        }
+        _ => false,
+    }
+}
+
+fn port_matches_pattern(port: Option<u16>, pattern: &str) -> bool {
+    let Some(target) = port else {
+        return false;
+    };
+    for part in pattern.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let normalized = part.replace(':', "-");
+        if let Ok(p) = normalized.parse::<u16>() {
+            if p == target {
+                return true;
+            }
+        } else if let Some((a, b)) = normalized.split_once('-') {
+            if let (Ok(start), Ok(end)) = (a.trim().parse::<u16>(), b.trim().parse::<u16>()) {
+                if target >= start && target <= end {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn domain_suffix_matches(host: &str, suffix: &str) -> bool {
+    let clean_suffix = suffix
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if clean_suffix.is_empty() {
+        return false;
+    }
+    host == clean_suffix || host.ends_with(&format!(".{clean_suffix}"))
+}
+
+pub(super) fn resolve_node_label(
+    nodes: &[ProxyNode],
+    node_id: Option<&str>,
+    fallback: &str,
+) -> String {
+    if let Some(id) = node_id {
+        if let Some(n) = nodes.iter().find(|n| n.id == id || n.name == id) {
+            return n.name.clone();
+        }
+    }
+    fallback.to_string()
+}
+
+pub(super) fn resolve_action_outcome(
+    action: &RuleAction,
+    routing: &RoutingSettings,
+    nodes: &[ProxyNode],
+    active_node_name: &str,
+) -> (String, String, Option<String>) {
+    match action {
+        RuleAction::Proxy => ("proxy".to_string(), active_node_name.to_string(), None),
+        RuleAction::Direct => ("direct".to_string(), "DIRECT".to_string(), None),
+        RuleAction::Block => ("block".to_string(), "REJECT".to_string(), None),
+        RuleAction::Tag(tag) => {
+            if routing.scene_routing_enabled {
+                if let Some(scene) = routing
+                    .scene_groups
+                    .iter()
+                    .find(|g| g.enabled && g.id == *tag)
+                {
+                    let label = match scene.target_mode {
+                        SceneTargetMode::Direct => format!("{} -> DIRECT", scene.name),
+                        SceneTargetMode::Block => format!("{} -> REJECT", scene.name),
+                        SceneTargetMode::Auto => format!(
+                            "{} -> {}",
+                            scene.name,
+                            scene
+                                .target_group_id
+                                .as_deref()
+                                .map(crate::service::groups::tag)
+                                .unwrap_or_else(|| "AUTO".into())
+                        ),
+                        SceneTargetMode::Node => {
+                            let n = resolve_node_label(
+                                nodes,
+                                scene.target_node_id.as_deref(),
+                                active_node_name,
+                            );
+                            format!("{} -> {n}", scene.name)
+                        }
+                    };
+                    return ("scene".to_string(), label, None);
+                }
+            }
+            match tag.trim().to_ascii_lowercase().as_str() {
+                "direct" => ("direct".to_string(), "DIRECT".to_string(), None),
+                "block" | "reject" => ("block".to_string(), "REJECT".to_string(), None),
+                "auto" => ("proxy".to_string(), "AUTO".to_string(), None),
+                "proxy" => ("proxy".to_string(), active_node_name.to_string(), None),
+                _ => (
+                    "proxy".to_string(),
+                    active_node_name.to_string(),
+                    Some(format!(
+                        "Scene group '{tag}' is inactive; fell back to default proxy '{active_node_name}'"
+                    )),
+                ),
+            }
+        }
+    }
+}
+
+// Patterns are user data. Cache a bounded number, including failed
+// compilations. Neither compilation nor matching holds the cache lock.
+fn domain_regex_matches(pattern: &str, host: &str) -> bool {
+    use std::sync::{Arc, OnceLock};
+    type Cache = std::collections::VecDeque<(String, Option<Arc<Regex>>)>;
+    static CACHE: OnceLock<parking_lot::Mutex<Cache>> = OnceLock::new();
+    if pattern.len() > 4096 {
+        return Regex::new(pattern).is_ok_and(|re| re.is_match(host));
+    }
+    let cache = CACHE.get_or_init(Default::default);
+    let hit = cache
+        .lock()
+        .iter()
+        .find(|(key, _)| key == pattern)
+        .map(|(_, value)| value.clone());
+    let re = hit.unwrap_or_else(|| {
+        let compiled = Regex::new(pattern).ok().map(Arc::new);
+        let mut entries = cache.lock();
+        if entries.len() == 8 {
+            entries.pop_front();
+        }
+        entries.push_back((pattern.to_owned(), compiled.clone()));
+        compiled
+    });
+    re.is_some_and(|re| re.is_match(host))
+}
+
+pub(super) fn rule_matches_locally(
+    rule: &RuleItem,
+    host: &str,
+    ip: Option<IpAddr>,
+    port: Option<u16>,
+    process: Option<&str>,
+    is_process_only: bool,
+) -> Option<bool> {
+    let pat = rule.pattern.trim();
+    if pat.is_empty() {
+        return Some(false);
+    }
+    match rule.rule_type {
+        RuleType::Domain => {
+            Some(!is_process_only && ip.is_none() && host.eq_ignore_ascii_case(pat))
+        }
+        RuleType::DomainSuffix => {
+            Some(!is_process_only && ip.is_none() && domain_suffix_matches(host, pat))
+        }
+        RuleType::DomainKeyword => {
+            Some(!is_process_only && ip.is_none() && host.contains(&pat.to_ascii_lowercase()))
+        }
+        RuleType::DomainRegex => {
+            if is_process_only || ip.is_some() {
+                return Some(false);
+            }
+            Some(domain_regex_matches(pat, host))
+        }
+        RuleType::IpCidr => {
+            Some(!is_process_only && ip.is_some_and(|addr| ip_matches_cidr(addr, pat)))
+        }
+        RuleType::Port => Some(port_matches_pattern(port, pat)),
+        RuleType::ProcessName => Some(process.is_some_and(|p| p.eq_ignore_ascii_case(pat))),
+        RuleType::GeoSite => {
+            if is_process_only || ip.is_some() {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        RuleType::GeoIp => {
+            if is_process_only {
+                Some(false)
+            } else {
+                None
+            }
+        }
+    }
+}

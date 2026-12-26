@@ -1,0 +1,350 @@
+import { Power, Copy, Check } from "../../components/icons/SketchIcons";
+import { StructuralStudyArt } from "../../components/StructuralStudyArt";
+import { SkinCornerOrnaments, SkinPowerArtwork } from "../../components/SkinDecor";
+import { MOONLIT_ASSETS } from "../../lib/skinAssets";
+import type { DashboardState } from "./useDashboard";
+
+export function ConnectionStage({ state }: { state: DashboardState }) {
+  const {
+    t, isMoonlit, isConnected, theme, busy, androidVpnStatus, errorMsg, portCopied,
+    isAndroid, isAndroidRootTun, handleToggleConnect, activePort, proxyUrl,
+    handleCopyProxyUrl, isTransitioning, connectionLabel, isTesting,
+  } = state;
+  return (
+    <>
+      <section
+        aria-label={t("dashboard.coreInfo")}
+        className={
+          isMoonlit
+            ? "moonlit-stage sticky top-0 z-0 pointer-events-none -mx-3.5 h-[clamp(350px,54vh,460px)] w-[calc(100%+1.75rem)] overflow-hidden sm:h-[min(460px,64vh)] md:-mx-8 md:w-[calc(100%+4rem)] lg:sticky lg:top-5 lg:pointer-events-auto lg:m-0 lg:flex lg:h-auto lg:min-h-[min(480px,calc(100dvh-3.5rem))] lg:max-h-[calc(100dvh-3.5rem)] lg:w-auto lg:flex-col lg:justify-between lg:rounded-[10px] lg:border lg:border-[color:var(--key-line)]"
+            : "hero-stage sticky top-0 z-0 pointer-events-none overflow-hidden -mx-1 px-1 pt-3 pb-8 lg:sticky lg:top-5 lg:pointer-events-auto lg:draft-card lg:m-0 lg:flex lg:min-h-[min(480px,calc(100dvh-3.5rem))] lg:max-h-[calc(100dvh-3.5rem)] lg:flex-col lg:justify-between lg:p-0"
+        }
+      >
+        {isMoonlit ? (
+          <>
+            <div className="absolute inset-0" aria-hidden="true">
+              {theme === "dark" ? (
+                <img
+                  src={MOONLIT_ASSETS.misc.darkHero}
+                  alt=""
+                  aria-hidden="true"
+                  decoding="async"
+                  draggable={false}
+                  className="moonlit-dark-hero absolute inset-0 h-full w-full object-cover object-right lg:object-[76%_28%]"
+                />
+              ) : (
+                <picture aria-hidden="true">
+                  <source
+                    media="(max-width: 1023px)"
+                    srcSet={MOONLIT_ASSETS.heroes.mobilePortrait}
+                  />
+                  <img
+                    src={
+                      isConnected
+                        ? MOONLIT_ASSETS.heroes.desktopConnected
+                        : MOONLIT_ASSETS.heroes.desktopIdle
+                    }
+                    alt=""
+                    aria-hidden="true"
+                    decoding="async"
+                    draggable={false}
+                    className="absolute inset-0 h-full w-full object-cover object-[50%_92%] sm:object-bottom sm:object-contain lg:object-cover lg:object-[78%_center]"
+                  />
+                </picture>
+              )}
+            </div>
+
+            <div
+              className="pointer-events-none absolute inset-x-0 top-0 hidden h-20 bg-gradient-to-b from-[color:var(--canvas)] to-transparent lg:block"
+              aria-hidden="true"
+            />
+            <div
+              className="moonlit-mobile-fade pointer-events-none absolute inset-x-0 bottom-0 h-[32%] lg:hidden"
+              aria-hidden="true"
+            />
+            <div
+              className="moonlit-stage-fade pointer-events-none absolute inset-x-0 bottom-0 hidden h-32 lg:block"
+              aria-hidden="true"
+            />
+
+            <SkinCornerOrnaments
+              variant="lace"
+              layer="front"
+              className="moonlit-corners-lace hidden lg:block"
+            />
+            <SkinCornerOrnaments
+              variant="ribbon"
+              layer="front"
+              className="moonlit-corners-ribbon hidden lg:block opacity-50"
+            />
+
+            <div className="relative z-20 hidden w-full items-start justify-between gap-3 p-5 lg:flex">
+              <div>
+                <span className="sketch-section-kicker">PLATE / 04</span>
+                <p className="mt-1.5 font-serif text-sm text-muted-foreground">
+                  {t("dashboard.stageCaption")}
+                </p>
+              </div>
+              <span
+                className={`mt-1 h-2 w-2 shrink-0 rounded-full ${
+                  isConnected ? "bg-[color:var(--status)]" : "bg-[color:var(--down)]"
+                }`}
+                aria-hidden="true"
+              />
+            </div>
+
+            {(errorMsg || isTesting) && (
+              <div className="absolute left-4 top-20 z-20 hidden max-w-[154px] flex-col gap-2 lg:flex">
+                {errorMsg && (
+                  <div className="moonlit-stage-badge flex items-center gap-2 rounded-lg border border-[color:var(--key-line)] p-2 shadow-sm backdrop-blur-md">
+                    <img
+                      src={MOONLIT_ASSETS.heroes.error}
+                      alt=""
+                      aria-hidden="true"
+                      decoding="async"
+                      draggable={false}
+                      className="moonlit-ink-asset h-12 w-12 shrink-0 object-contain"
+                    />
+                    <span className="text-[10px] font-medium leading-tight text-muted-foreground">
+                      {t("dashboard.errorBadge")}
+                    </span>
+                  </div>
+                )}
+                {isTesting && (
+                  <div className="moonlit-stage-badge flex items-center gap-2 rounded-lg border border-[color:var(--key-line)] p-2 shadow-sm backdrop-blur-md">
+                    <img
+                      src={MOONLIT_ASSETS.heroes.testing}
+                      alt=""
+                      aria-hidden="true"
+                      decoding="async"
+                      draggable={false}
+                      className="moonlit-ink-asset h-12 w-12 shrink-0 object-contain"
+                    />
+                    <span className="text-[10px] font-medium leading-tight text-muted-foreground">
+                      {t("dashboard.testingBadge")}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {isConnected && (
+              <>
+                <div className="pointer-events-none absolute inset-0 hidden lg:block" aria-hidden="true">
+                  <img
+                    src={MOONLIT_ASSETS.ornaments.sparkleClusterLeft}
+                    alt=""
+                    aria-hidden="true"
+                    decoding="async"
+                    draggable={false}
+                    className="moonlit-ink-asset moonlit-float absolute left-[5%] top-[18%] h-20 w-20 object-contain opacity-[0.45]"
+                  />
+                  <img
+                    src={MOONLIT_ASSETS.ornaments.sparkleClusterRight}
+                    alt=""
+                    aria-hidden="true"
+                    decoding="async"
+                    draggable={false}
+                    className="moonlit-ink-asset moonlit-float absolute right-[4%] top-[16%] h-20 w-20 object-contain opacity-[0.45]"
+                  />
+                  <img
+                    src={MOONLIT_ASSETS.ornaments.featherLeft}
+                    alt=""
+                    aria-hidden="true"
+                    decoding="async"
+                    draggable={false}
+                    className="moonlit-ink-asset absolute bottom-[25%] left-[8%] h-24 w-16 object-contain opacity-30"
+                  />
+                  <img
+                    src={MOONLIT_ASSETS.ornaments.featherRight}
+                    alt=""
+                    aria-hidden="true"
+                    decoding="async"
+                    draggable={false}
+                    className="moonlit-ink-asset absolute bottom-[27%] right-[6%] h-24 w-16 -scale-x-100 object-contain opacity-30"
+                  />
+                  <img
+                    src={MOONLIT_ASSETS.ornaments.swirlBreezeWide}
+                    alt=""
+                    aria-hidden="true"
+                    decoding="async"
+                    draggable={false}
+                    className="moonlit-ink-asset absolute bottom-[19%] left-[8%] w-[84%] object-contain opacity-25"
+                  />
+                </div>
+                <img
+                  src={MOONLIT_ASSETS.ornaments.sparkleClusterLeft}
+                  alt=""
+                  aria-hidden="true"
+                  decoding="async"
+                  draggable={false}
+                  className="moonlit-ink-asset moonlit-float pointer-events-none absolute left-4 top-14 z-10 h-14 w-14 object-contain opacity-[0.45] lg:hidden"
+                />
+                <img
+                  src={MOONLIT_ASSETS.ornaments.sparkleClusterRight}
+                  alt=""
+                  aria-hidden="true"
+                  decoding="async"
+                  draggable={false}
+                  className="moonlit-ink-asset moonlit-float pointer-events-none absolute right-4 top-20 z-10 h-14 w-14 object-contain opacity-[0.45] lg:hidden"
+                />
+              </>
+            )}
+
+            <div className="moonlit-dock absolute bottom-5 left-1/2 z-20 hidden w-[calc(100%-2rem)] max-w-[380px] -translate-x-1/2 items-center gap-3 rounded-xl p-3 lg:flex">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleToggleConnect}
+                aria-pressed={isConnected}
+                aria-label={
+                  isConnected
+                    ? t("dashboard.clickToDisconnect")
+                    : t("dashboard.clickToConnect")
+                }
+                className="moonlit-power-button h-16 w-16"
+              >
+                <SkinPowerArtwork
+                  connected={isConnected}
+                  busy={isTransitioning}
+                  className="h-16 w-16"
+                />
+              </button>
+              <div className="min-w-0 flex-1">
+                <div
+                  className={`font-serif text-[17px] font-semibold leading-tight ${
+                    isConnected ? "text-[color:var(--status)]" : "text-foreground"
+                  }`}
+                >
+                  {connectionLabel}
+                </div>
+                <p className="mt-1 truncate font-mono text-[9px] tabular-nums text-muted-foreground">
+                  {isConnected
+                    ? t("dashboard.listeningOnPort", { port: activePort })
+                    : t("dashboard.readyToConnect")}
+                </p>
+                {isAndroid && (isAndroidRootTun || androidVpnStatus) && (
+                  <span
+                    className={`sketch-badge mt-1.5 text-[8px] ${
+                      isAndroidRootTun || androidVpnStatus?.prepared
+                        ? "sketch-badge-green"
+                        : "sketch-badge-amber"
+                    }`}
+                  >
+                    {isAndroidRootTun
+                      ? t("dashboard.androidRootShort")
+                      : androidVpnStatus?.prepared
+                      ? t("dashboard.androidVpnShort")
+                      : t("dashboard.grantVpnConsent")}
+                  </span>
+                )}
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="draft-registration hidden lg:block" aria-hidden="true">
+              <i className="tl" />
+              <i className="tr" />
+              <i className="br" />
+              <i className="bl" />
+            </div>
+
+            {/* Editorial header strip (desktop + mobile) */}
+            <div className="relative z-10 flex w-full items-start justify-between gap-3 px-1 pt-0.5 lg:px-5 lg:pt-5">
+              <div className="min-w-0">
+                <span className="block font-mono text-[9px] tracking-[1.2px] text-muted-foreground">
+                  NOVAPROXY / SKETCHBOOK
+                </span>
+                <h2 className="mt-0.5 font-serif text-[16px] font-semibold leading-tight text-foreground lg:text-[18px]">
+                  Structural study
+                </h2>
+              </div>
+              <span className="shrink-0 whitespace-nowrap font-mono text-[9px] tracking-[1px] text-muted-foreground">
+                PLATE — 04
+              </span>
+            </div>
+
+            {/* Isometric compass sketch centerpiece */}
+            <div className="relative z-0 flex min-h-0 flex-1 items-center justify-center -mt-3 -mb-4 lg:my-0 lg:px-4">
+              <StructuralStudyArt
+                connected={isConnected}
+                className="h-[225px] w-auto max-w-full sm:h-[260px] lg:h-auto lg:max-h-[calc(100dvh-13rem)] lg:w-full lg:max-w-[390px]"
+              />
+            </div>
+
+            {/* Mobile bottom gradient fade into canvas */}
+            <div
+              className="editorial-mobile-fade pointer-events-none absolute inset-x-0 bottom-0 h-16 lg:hidden"
+              aria-hidden="true"
+            />
+
+            {/* Desktop bottom floating power dock (Scheme 4) */}
+            <div className="editorial-dock relative z-20 mx-auto mb-5 hidden w-[calc(100%-2.5rem)] max-w-[380px] items-center justify-between gap-3 px-3.5 py-2.5 lg:flex">
+              <div className="flex min-w-0 items-center gap-3">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleToggleConnect}
+                  aria-pressed={isConnected}
+                  aria-label={
+                    isConnected
+                      ? t("dashboard.clickToDisconnect")
+                      : t("dashboard.clickToConnect")
+                  }
+                  className="editorial-power-ring h-12 w-12"
+                >
+                  <Power className="h-4 w-4" aria-hidden="true" />
+                </button>
+                <div className="min-w-0">
+                  <div
+                    className={`truncate text-[13px] font-semibold leading-tight ${
+                      isConnected ? "text-[color:var(--status)]" : "text-foreground"
+                    }`}
+                  >
+                    {isTransitioning
+                      ? connectionLabel
+                      : isConnected
+                      ? t("dashboard.clickToDisconnect")
+                      : t("dashboard.clickToConnect")}
+                  </div>
+                  <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">
+                    {connectionLabel}
+                  </span>
+                </div>
+              </div>
+
+              <div className="shrink-0 text-right font-mono text-[9px] leading-snug tabular-nums text-muted-foreground">
+                <span className="block tracking-[0.8px]">
+                  {isConnected ? t("dashboard.listeningShort") : t("dashboard.standbyShort")}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyProxyUrl}
+                  title={
+                    portCopied
+                      ? t("dashboard.proxyUrlCopied", { url: proxyUrl })
+                      : t("dashboard.copyProxyUrl", { url: proxyUrl })
+                  }
+                  aria-label={
+                    portCopied
+                      ? t("dashboard.proxyUrlCopied", { url: proxyUrl })
+                      : t("dashboard.copyProxyUrl", { url: proxyUrl })
+                  }
+                  className="inline-flex items-center gap-1 rounded-[1px] px-1 py-0.5 text-[10px] text-foreground/80 hover:bg-secondary/70 hover:text-foreground transition-colors cursor-pointer"
+                >
+                  <span>127.0.0.1:{activePort}</span>
+                  {portCopied ? (
+                    <Check className="h-3 w-3 text-[color:var(--sketch-green-ink)]" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-3 w-3 opacity-55" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+      </section>
+    </>
+  );
+}

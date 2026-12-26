@@ -1,0 +1,244 @@
+use super::*;
+
+#[tokio::test]
+async fn test_core_manager_start_stop_and_realtime_logs() {
+    let cores_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join("cores");
+    if !cores_dir.join(CoreType::SingBox.binary_name()).exists() {
+        return;
+    }
+
+    let work_dir =
+        std::env::temp_dir().join(format!("novaproxy_test_mgr_work_{}", uuid::Uuid::new_v4()));
+    let mgr = CoreManager::new(cores_dir, work_dir);
+
+    let port = find_available_port(29890, false).unwrap();
+    let status = mgr
+        .start(CoreStartRequest {
+            core_type: Some(CoreType::SingBox),
+            config_json: Some(default_minimal_singbox_config(port)),
+            mixed_port: Some(port),
+            allow_lan: Some(false),
+            auto_port_fallback: Some(true),
+            ..Default::default()
+        })
+        .await
+        .expect("start sing-box minimal config");
+
+    assert_eq!(status.lifecycle, CoreLifecycleState::Running);
+    assert_eq!(status.active_core, Some(CoreType::SingBox));
+    assert_eq!(status.actual_mixed_port, Some(port));
+    assert!(status.pid.unwrap_or(0) > 0);
+
+    // Give sing-box a moment to flush initial startup logs
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let logs = mgr.logs(None, None);
+    assert!(!logs.is_empty());
+
+    let stopped = mgr.stop().await.expect("stop sing-box");
+    assert_eq!(stopped.lifecycle, CoreLifecycleState::Stopped);
+    assert!(stopped.pid.is_none());
+}
+
+#[tokio::test]
+async fn test_core_manager_multi_core_relay_start_and_stop() {
+    let cores_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join("cores");
+    if !cores_dir.join(CoreType::SingBox.binary_name()).exists()
+        || !cores_dir.join(CoreType::Xray.binary_name()).exists()
+    {
+        return;
+    }
+
+    let work_dir = std::env::temp_dir().join(format!(
+        "novaproxy_test_mgr_relay_work_{}",
+        uuid::Uuid::new_v4()
+    ));
+    let mgr = CoreManager::new(cores_dir, work_dir);
+
+    let mixed_port = find_available_port(29910, false).unwrap();
+    let api_port = find_available_port(29960, false).unwrap();
+    let mut settings = AppSettings {
+        mixed_port,
+        clash_api_port: api_port,
+        ..Default::default()
+    };
+    settings.tun_mode = false;
+    let dns = DnsSettings {
+        fake_ip: false,
+        ..Default::default()
+    };
+    let routing = RoutingSettings {
+        ads_block: false,
+        cn_direct: false,
+        ..Default::default()
+    };
+
+    let xhttp_node = ProxyNode {
+        id: "relay-live-xhttp".to_string(),
+        name: "Live XHTTP Relay".to_string(),
+        server: "example.invalid".to_string(),
+        port: 443,
+        protocol: crate::model::ProtocolType::Vless,
+        tls: Some(crate::model::TlsConfig {
+            enabled: true,
+            server_name: Some("example.invalid".to_string()),
+            ..Default::default()
+        }),
+        transport: Some(TransportConfig::Xhttp {
+            host: Some("cdn.example.invalid".to_string()),
+            path: "/xhttp".to_string(),
+            mode: Some("auto".to_string()),
+            extra: None,
+        }),
+        settings: ProtocolConfig::Vless(VlessConfig {
+            uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+            flow: None,
+            encryption: "none".to_string(),
+            packet_encoding: None,
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: 0,
+        multiplex: None,
+        ipv4_only_egress: None,
+    };
+
+    let req = mgr
+        .plan_start_request(
+            None,
+            Some(mixed_port),
+            Some(false),
+            Some(true),
+            &[xhttp_node],
+            &[],
+            &settings,
+            &dns,
+            &routing,
+            Some("relay-live-xhttp"),
+        )
+        .expect("plan relay start");
+
+    let status = mgr.start(req).await.expect("start dual-core relay");
+    assert_eq!(status.lifecycle, CoreLifecycleState::Running);
+    assert_eq!(status.active_core, Some(CoreType::SingBox));
+    assert_eq!(status.upstream_core, Some(CoreType::Xray));
+    assert!(status.pid.unwrap_or(0) > 0);
+    assert!(status.upstream_pid.unwrap_or(0) > 0);
+
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    let still_running = mgr.status();
+    assert_eq!(
+        still_running.lifecycle,
+        CoreLifecycleState::Running,
+        "both sing-box and xray must stay alive past startup: logs={:?}",
+        mgr.logs(None, None)
+    );
+
+    let stopped = mgr.stop().await.expect("stop dual-core relay");
+    assert_eq!(stopped.lifecycle, CoreLifecycleState::Stopped);
+    assert!(stopped.pid.is_none());
+    assert!(stopped.upstream_pid.is_none());
+}
+#[tokio::test]
+async fn test_running_child_drop_terminates_live_subprocess() {
+    #[cfg(target_os = "windows")]
+    let child = tokio::process::Command::new("ping")
+        .args(["-n", "30", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn dummy ping child");
+    #[cfg(not(target_os = "windows"))]
+    let child = tokio::process::Command::new("sleep")
+        .arg("30")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn dummy sleep child");
+
+    let pid = child.id().expect("child should have pid");
+    let job = JobObject::new().expect("create job object");
+    let _ = job.assign_pid(pid);
+    {
+        let _guard = RunningChild {
+            instance_id: 1,
+            child: PrimaryChild::Local(Box::new(child)),
+            upstream_child: None,
+            upstream_core: None,
+            _job: job,
+        };
+        // Drop _guard immediately without calling stop()
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    // Verify process is no longer alive (best-effort OS check)
+    #[cfg(target_os = "windows")]
+    {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output();
+        if let Ok(output) = out {
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                !text.contains(&pid.to_string()),
+                "child pid {pid} should have been terminated on RunningChild drop"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_collect_startup_exit_detail_drains_pipe_and_prioritizes_fatal() {
+    use tokio::io::AsyncWriteExt;
+
+    let test_root = std::env::temp_dir().join(format!(
+        "novaproxy_test_startup_detail_{}",
+        uuid::Uuid::new_v4()
+    ));
+    let mgr = CoreManager::new(test_root.join("cores"), test_root.join("work"));
+    let since_seq = mgr.logs.latest_seq();
+
+    let (mut writer, reader) = tokio::io::duplex(4096);
+    let handle = mgr.spawn_pipe_log_reader(CoreType::SingBox, LogStream::Stderr, reader);
+    writer
+        .write_all(
+            b"INFO starting core\n\
+WARN something non-fatal\n\
+FATAL[0000] start service:   reality verification\tfailed\n\
+INFO trailing shutdown line\n",
+        )
+        .await
+        .expect("write simulated stderr");
+    writer.shutdown().await.expect("close writer");
+    drop(writer);
+
+    let detail = mgr
+        .collect_startup_exit_detail(CoreType::SingBox, since_seq, vec![handle])
+        .await
+        .expect("should extract FATAL detail");
+    assert_eq!(
+        detail,
+        "FATAL[0000] start service: reality verification failed"
+    );
+    let reason = format_startup_exit_reason(
+        "Core sing-box exited prematurely during startup (exit code: Some(1))".to_string(),
+        Some(detail),
+    );
+    assert!(reason.contains("reality verification failed"));
+
+    // Verify safe truncation on long multi-byte Chinese text without panicking
+    let long_cn = "致命错误".repeat(100);
+    let truncated = normalize_and_truncate_detail(&long_cn).expect("truncated detail");
+    assert!(truncated.ends_with("..."));
+    assert_eq!(
+        truncated.chars().count(),
+        STARTUP_FAILURE_DETAIL_MAX_CHARS + 3
+    );
+    let _ = std::fs::remove_dir_all(&test_root);
+}

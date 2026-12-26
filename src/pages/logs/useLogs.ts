@@ -1,0 +1,672 @@
+import { useEffect, useRef, useState, useMemo, useCallback } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  coreClearLogs, coreLogs, coreRestart, coreStart, coreStatus, coreStop,
+  exportDiagnosticBundle, getAppSettings, getAppVersion, getCoreDefaultConfig,
+  getEffectiveRuntimeConfig, getLogFiles, getTelemetrySummary, logFrontendEvent, onCoreLog,
+  onCoreStatusChange, openLogDirectory, readLogFile, sanitizeFrontendDiagnosticText,
+  type AppSettings, type CoreLogEntry, type CoreStatusInfo, type CoreType,
+  type LogFileInfo, type LogLevel, type TelemetrySummary,
+} from "../../lib/ipc";
+import { useAppStore } from "../../stores/appStore";
+import { writeClipboardText } from "../../lib/clipboard";
+import { toast } from "../../lib/toastStore";
+import { deriveVerboseDiagnosticsUiSummary } from "../../lib/appUpdater";
+import { RecentLogs } from "../../lib/recentLogs";
+import { usePageVisibility } from "../../hooks/usePageVisibility";
+import { useDraftingKicker, useIsMoonlitSketch } from "../../components/SkinDecor";
+import { DEFAULT_MINIMAL_SINGBOX_CONFIG } from "./defaultConfig";
+
+export function useLogs() {
+  const { t, i18n } = useTranslation();
+  const { setCoreStatus, appSettings, setAppSettings, patchSettings, platformInfo } = useAppStore();
+
+  const [status, setStatus] = useState<CoreStatusInfo | null>(null);
+  const [appVersion, setAppVersion] = useState<string>("");
+  const [logs, setLogs] = useState<CoreLogEntry[]>([]);
+  const [selectedCore, setSelectedCore] = useState<CoreType>("sing-box");
+  const [coreManuallySelected, setCoreManuallySelected] = useState<boolean>(false);
+  const [mixedPort, setMixedPort] = useState<number>(7890);
+  const [mixedPortInput, setMixedPortInput] = useState<string>("7890");
+  const [logLevel, setLogLevel] = useState<LogLevel>(appSettings?.log_level ?? "info");
+  const [verboseDiagnostics, setVerboseDiagnostics] = useState<boolean>(
+    appSettings?.verbose_diagnostics ?? false
+  );
+
+  useEffect(() => {
+    if (appSettings) {
+      setLogLevel(appSettings.log_level);
+      setVerboseDiagnostics(Boolean(appSettings.verbose_diagnostics));
+    }
+  }, [appSettings]);
+  const [showEffectiveConfig, setShowEffectiveConfig] = useState<boolean>(false);
+  const [effectiveConfigText, setEffectiveConfigText] = useState<string>("");
+  const [loadingEffectiveConfig, setLoadingEffectiveConfig] = useState<boolean>(false);
+  const [configText, setConfigText] = useState<string>(DEFAULT_MINIMAL_SINGBOX_CONFIG);
+  const [configEdited, setConfigEdited] = useState<boolean>(false);
+  const [showConfigEditor, setShowConfigEditor] = useState<boolean>(false);
+  const [busy, setBusy] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Filters & Controls
+  const [viewMode, setViewMode] = useState<"live" | "files">("live");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [levelFilter, setLevelFilter] = useState<string>("all");
+  const [sourceFilter, setSourceFilter] = useState<string>("all");
+  const [autoScroll, setAutoScroll] = useState<boolean>(true);
+  const [copied, setCopied] = useState<boolean>(false);
+  const copiedTimerRef = useRef<number | null>(null);
+  const [reportCopied, setReportCopied] = useState<boolean>(false);
+  const reportCopiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+      if (reportCopiedTimerRef.current !== null) {
+        window.clearTimeout(reportCopiedTimerRef.current);
+        reportCopiedTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Telemetry & Disk Logs
+  const [telemetry, setTelemetry] = useState<TelemetrySummary | null>(null);
+  const [logFiles, setLogFiles] = useState<LogFileInfo[]>([]);
+  const [selectedLogFile, setSelectedLogFile] = useState<string>("");
+  const [diskFileContent, setDiskFileContent] = useState<string>("");
+  const [loadingDiagnostics, setLoadingDiagnostics] = useState<boolean>(false);
+  const [exportingBundle, setExportingBundle] = useState<boolean>(false);
+  const [showAllLogs, setShowAllLogs] = useState<boolean>(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth < 768 : false
+  );
+
+  useEffect(() => {
+    const handleResize = () => {
+      setIsMobileViewport(window.innerWidth < 768);
+    };
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
+
+  const isPageVisible = usePageVisibility();
+  const isPageVisibleRef = useRef<boolean>(isPageVisible);
+  isPageVisibleRef.current = isPageVisible;
+
+  const logContainerRef = useRef<HTMLDivElement | null>(null);
+  const bufferRef = useRef<RecentLogs<CoreLogEntry> | null>(null);
+  if (!bufferRef.current) bufferRef.current = new RecentLogs(1000);
+  const flushTimerRef = useRef<number | null>(null);
+  const wasHiddenRef = useRef<boolean>(false);
+
+  const flushPendingLogs = useCallback(() => {
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    const snapshot = bufferRef.current?.snapshot();
+    if (snapshot) setLogs(snapshot);
+  }, []);
+
+  // F-08 / M-09: When returning from tray/background, paginate cursor-based backfill cleanly
+  useEffect(() => {
+    if (!isPageVisible) {
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+      wasHiddenRef.current = true;
+      return;
+    }
+    flushPendingLogs();
+    if (wasHiddenRef.current) {
+      wasHiddenRef.current = false;
+      let cancelled = false;
+      void (async () => {
+        const PAGE_SIZE = 500;
+        const MAX_PAGES = 6;
+        const buffer = bufferRef.current;
+        if (!buffer) return;
+        let cursor = buffer.cursor;
+        for (let page = 0; page < MAX_PAGES && !cancelled; page++) {
+          const entries = await coreLogs(cursor, PAGE_SIZE).catch(() => null);
+          if (cancelled || buffer !== bufferRef.current || !entries?.length) break;
+          buffer.merge(entries);
+          if (cursor === undefined || entries.length < PAGE_SIZE) break;
+          // Advance by this page alone, independent of any simultaneous live events.
+          const next = entries.reduce((max, item) => Math.max(max, item.seq), cursor);
+          if (next <= cursor) break;
+          cursor = next;
+        }
+        if (!cancelled) flushPendingLogs();
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [isPageVisible, flushPendingLogs]);
+
+  const showToast = useCallback((msg: string, tone: "info" | "success" | "warn" | "error" = "info") => {
+    toast.show({ message: msg, tone });
+  }, []);
+
+  const refreshDiagnostics = useCallback(async () => {
+    setLoadingDiagnostics(true);
+    try {
+      const [telRes, filesRes] = await Promise.allSettled([
+        getTelemetrySummary(),
+        getLogFiles(),
+      ]);
+      if (telRes.status === "fulfilled") {
+        setTelemetry(telRes.value);
+      }
+      if (filesRes.status === "fulfilled") {
+        setLogFiles(filesRes.value);
+        setSelectedLogFile((prev) =>
+          prev && filesRes.value.some((f) => f.name === prev)
+            ? prev
+            : filesRes.value[0]?.name ?? ""
+        );
+      }
+    } finally {
+      setLoadingDiagnostics(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isPageVisible) void refreshDiagnostics();
+  }, [isPageVisible, refreshDiagnostics]);
+
+  useEffect(() => {
+    let disposed = false;
+
+    Promise.allSettled([coreStatus(), getAppSettings()])
+      .then(([statusRes, settingsRes]) => {
+        if (disposed) return;
+        const s = statusRes.status === "fulfilled" ? statusRes.value : null;
+        const settings = settingsRes.status === "fulfilled" ? settingsRes.value : null;
+        if (s) {
+          setStatus(s);
+          setCoreStatus(s);
+        }
+        const preferred = s?.active_core ?? settings?.preferred_core;
+        if (preferred) setSelectedCore(preferred);
+        const port = s?.actual_mixed_port ?? settings?.mixed_port;
+        if (port) {
+          setMixedPort(port);
+          setMixedPortInput(String(port));
+        }
+        if (settings) {
+          setAppSettings(settings);
+          setLogLevel(settings.log_level);
+          setVerboseDiagnostics(Boolean(settings.verbose_diagnostics));
+        }
+      })
+      .catch(() => {});
+
+    getAppVersion()
+      .then((ver) => {
+        if (!disposed && ver) setAppVersion(ver);
+      })
+      .catch(() => {});
+
+    getCoreDefaultConfig(7890)
+      .then((cfg) => {
+        if (!disposed && cfg) setConfigText(cfg);
+      })
+      .catch(() => {});
+
+    let unlistenLog: (() => void) | undefined;
+    let unlistenStatus: (() => void) | undefined;
+
+    // M-38: Register live event listener BEFORE snapshotting initial logs, and merge snapshot +
+    // buffered events by seq so no entries emitted during mount are lost or wiped.
+    onCoreLog((entry) => {
+      if (disposed) return;
+      if (!bufferRef.current?.push(entry)) return;
+      if (!isPageVisibleRef.current) return;
+      if (flushTimerRef.current === null) {
+        flushTimerRef.current = window.setTimeout(flushPendingLogs, 150);
+      }
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+          return;
+        }
+        unlistenLog = fn;
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (disposed) return;
+        const buffer = bufferRef.current;
+        coreLogs(undefined, 500)
+          .then((entries) => {
+            if (disposed || !buffer || buffer !== bufferRef.current) return;
+            buffer.merge(entries);
+            if (isPageVisibleRef.current) flushPendingLogs();
+          })
+          .catch(() => {});
+      });
+
+    onCoreStatusChange((newStatus) => {
+      if (disposed) return;
+      setStatus(newStatus);
+      setCoreStatus(newStatus);
+      if (newStatus.active_core) setSelectedCore(newStatus.active_core);
+      if (newStatus.actual_mixed_port) {
+        setMixedPort(newStatus.actual_mixed_port);
+        setMixedPortInput(String(newStatus.actual_mixed_port));
+      }
+      if (isPageVisibleRef.current) void refreshDiagnostics();
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenStatus = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      if (unlistenLog) unlistenLog();
+      if (unlistenStatus) unlistenStatus();
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+    };
+  }, [refreshDiagnostics, setAppSettings, setCoreStatus, flushPendingLogs]);
+
+  useEffect(() => {
+    if (viewMode === "files" && selectedLogFile) {
+      readLogFile(selectedLogFile, 500)
+        .then(setDiskFileContent)
+        .catch((err) => setDiskFileContent(`Failed to read log file: ${String(err)}`));
+    }
+  }, [viewMode, selectedLogFile]);
+
+  useEffect(() => {
+    if (autoScroll && viewMode === "live" && isPageVisible && logContainerRef.current) {
+      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
+    }
+  }, [logs, autoScroll, viewMode, isPageVisible]);
+
+  const resolveEffectivePort = () => {
+    const parsed = Number(mixedPortInput.trim());
+    if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+      if (parsed !== mixedPort) setMixedPort(parsed);
+      return parsed;
+    }
+    return mixedPort;
+  };
+
+  const handleStart = async () => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const effectivePort = resolveEffectivePort();
+      const s = await coreStart({
+        core_type: coreManuallySelected || configEdited ? selectedCore : null,
+        config_json: configEdited ? configText : null,
+        mixed_port: effectivePort,
+        allow_lan: appSettings?.allow_lan ?? false,
+        auto_port_fallback: appSettings?.auto_port_fallback ?? true,
+      });
+      setStatus(s);
+      setCoreStatus(s);
+      void refreshDiagnostics();
+    } catch (err) {
+      setErrorMsg(String(err));
+      void logFrontendEvent("error", "LogsPage", `Manual core start failed: ${String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStop = async () => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const s = await coreStop();
+      setStatus(s);
+      setCoreStatus(s);
+      void refreshDiagnostics();
+    } catch (err) {
+      setErrorMsg(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRestart = async () => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const effectivePort = resolveEffectivePort();
+      const s = await coreRestart({
+        core_type: coreManuallySelected || configEdited ? selectedCore : null,
+        config_json: configEdited ? configText : null,
+        mixed_port: effectivePort,
+        allow_lan: appSettings?.allow_lan ?? false,
+        auto_port_fallback: appSettings?.auto_port_fallback ?? true,
+      });
+      setStatus(s);
+      setCoreStatus(s);
+      void refreshDiagnostics();
+    } catch (err) {
+      setErrorMsg(String(err));
+      void logFrontendEvent("error", "LogsPage", `Core restart failed: ${String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClearLogs = async () => {
+    bufferRef.current = new RecentLogs(1000);
+    setLogs([]);
+    await coreClearLogs().catch(() => undefined);
+  };
+
+  const handleExportBundle = async () => {
+    if (exportingBundle) return;
+    setExportingBundle(true);
+    try {
+      const res = await exportDiagnosticBundle();
+      showToast(
+        t("logs.bundleExported", {
+          path: res.path,
+          defaultValue: `Diagnostic bundle saved to ${res.path}`,
+        })
+      );
+      void refreshDiagnostics();
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setExportingBundle(false);
+    }
+  };
+
+  const handlePersistLogSettings = async (partial: Partial<AppSettings>) => {
+    try {
+      const saved = await patchSettings(partial);
+      setLogLevel(saved.log_level);
+      setVerboseDiagnostics(Boolean(saved.verbose_diagnostics));
+      showToast(
+        isRunning ? t("logs.restartCoreForLogLevel") : t("common.success")
+      );
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleOpenLogDirectory = async () => {
+    try {
+      const dir = await openLogDirectory();
+      showToast(t("logs.logDirOpened", { path: dir }));
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleToggleEffectiveConfig = async () => {
+    const next = !showEffectiveConfig;
+    setShowEffectiveConfig(next);
+    if (next) {
+      setLoadingEffectiveConfig(true);
+      try {
+        const cfg = await getEffectiveRuntimeConfig();
+        setEffectiveConfigText(cfg);
+      } catch (err) {
+        setEffectiveConfigText(String(err));
+      } finally {
+        setLoadingEffectiveConfig(false);
+      }
+    }
+  };
+
+  const entrySourceCategory = (entry: CoreLogEntry): string => {
+    if (entry.stream === "frontend") return "frontend";
+    if (entry.core) return entry.core;
+    if (entry.stream === "app") return "app";
+    return "system";
+  };
+
+  const filteredLogs = useMemo(() => {
+    const q = searchQuery.trim() ? searchQuery.toLowerCase() : "";
+    if (!q && levelFilter === "all" && sourceFilter === "all") return logs;
+    return logs.filter((entry) => {
+      if (levelFilter === "warn_error") {
+        const lv = entry.level.toLowerCase();
+        if (lv !== "warn" && lv !== "error") return false;
+      } else if (levelFilter !== "all" && entry.level.toLowerCase() !== levelFilter) {
+        return false;
+      }
+      if (sourceFilter !== "all") {
+        const cat = entrySourceCategory(entry);
+        if (sourceFilter === "cores") {
+          if (!entry.core) return false;
+        } else if (cat !== sourceFilter) {
+          return false;
+        }
+      }
+      if (q) {
+        const src = (entry.source ?? entry.core ?? entry.stream).toLowerCase();
+        if (!entry.message.toLowerCase().includes(q) && !src.includes(q)) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [logs, levelFilter, sourceFilter, searchQuery]);
+
+  const formatLogLine = (l: CoreLogEntry): string => {
+    const tag = l.source ?? l.core ?? l.stream;
+    const dur = l.duration_ms != null ? ` (${l.duration_ms}ms)` : "";
+    const seq = verboseDiagnostics ? ` #${l.seq}` : "";
+    return `[${new Date(l.timestamp).toLocaleTimeString()}] [${l.level.toUpperCase()}] [${tag}]${dur}${seq} ${l.message}`;
+  };
+
+  const handleCopyBugReport = () => {
+    const platformLabel = platformInfo
+      ? `${platformInfo.os}/${platformInfo.arch}`
+      : telemetry
+      ? `${telemetry.os}/${telemetry.arch}`
+      : "unknown";
+    const verLabel = appVersion
+      ? appVersion.startsWith("v") || appVersion.startsWith("V")
+        ? `v${appVersion.slice(1)}`
+        : `v${appVersion}`
+      : "unknown";
+    const verboseSummary = deriveVerboseDiagnosticsUiSummary(verboseDiagnostics);
+    const formatMdLine = (entry: CoreLogEntry) => {
+      const tag = entry.source ?? entry.core ?? entry.stream;
+      const ts = new Date(entry.timestamp).toISOString();
+      const msg = sanitizeFrontendDiagnosticText(entry.message).replace(/[\r\n]+/g, " ");
+      return `- \`${ts}\` **[${entry.level.toUpperCase()}]** \`#${entry.seq}\` \`[${tag}]\` ${msg}`;
+    };
+    const warnErrors = logs
+      .filter((entry) => {
+        const lv = entry.level.toLowerCase();
+        return lv === "warn" || lv === "error";
+      })
+      .slice(-40);
+    const tailLines = filteredLogs.slice(-40);
+
+    const lines: string[] = [
+      "# NovaProxy Bug Report Summary",
+      "",
+      `- **App Version:** \`${verLabel}\``,
+      `- **Platform:** \`${platformLabel}\``,
+      `- **Verbose Diagnostics:** \`${verboseDiagnostics ? `ON (${verboseSummary.badge})` : "OFF"}\``,
+      `- **Core Status:** \`${lifecycleState}\` (core=\`${status?.active_core ?? "none"}\`, pid=\`${status?.pid ?? "none"}\`, port=\`${status?.actual_mixed_port ?? mixedPort}\`)`,
+      `- **Settings:** mode=\`${appSettings?.routing_mode ?? "unknown"}\`, tun=\`${Boolean(appSettings?.tun_mode)}\`, sysproxy=\`${Boolean(appSettings?.system_proxy)}\`, ipv6=\`${Boolean(appSettings?.ipv6)}\`, log_level=\`${logLevel}\``,
+      "",
+      `## Recent Errors & Warnings (${warnErrors.length}, max 40)`,
+      "",
+      ...(warnErrors.length > 0 ? warnErrors.map(formatMdLine) : ["- (none)"]),
+      "",
+      `## Filtered Log Tail (${tailLines.length}, max 40)`,
+      "",
+      ...(tailLines.length > 0 ? tailLines.map(formatMdLine) : ["- (none)"]),
+    ];
+
+    writeClipboardText(lines.join("\n"))
+      .then(() => {
+        setReportCopied(true);
+        showToast(t("logs.bugReportCopied"));
+        if (reportCopiedTimerRef.current !== null) {
+          window.clearTimeout(reportCopiedTimerRef.current);
+        }
+        reportCopiedTimerRef.current = window.setTimeout(() => {
+          reportCopiedTimerRef.current = null;
+          setReportCopied(false);
+        }, 2000);
+      })
+      .catch((err) => showToast(String(err)));
+  };
+
+  const handleCopyLogs = () => {
+    const text =
+      viewMode === "files"
+        ? diskFileContent
+        : filteredLogs.map(formatLogLine).join("\n");
+    writeClipboardText(text)
+      .then(() => {
+        setCopied(true);
+        if (copiedTimerRef.current !== null) {
+          window.clearTimeout(copiedTimerRef.current);
+        }
+        copiedTimerRef.current = window.setTimeout(() => {
+          copiedTimerRef.current = null;
+          setCopied(false);
+        }, 2000);
+      })
+      .catch((err) => showToast(String(err)));
+  };
+
+  const handleCopySingleLog = (entry: CoreLogEntry) => {
+    const selection = window.getSelection()?.toString();
+    if (selection) return;
+    void writeClipboardText(formatLogLine(entry))
+      .then(() => {
+        showToast(t("logs.tapLineCopied"));
+      })
+      .catch((err) => showToast(String(err)));
+  };
+
+  const isMobile = isMobileViewport || Boolean(platformInfo?.is_mobile);
+  const MOBILE_LOG_CAP = 300;
+  const isLogsCapped = isMobile && !showAllLogs && filteredLogs.length > MOBILE_LOG_CAP;
+  const displayedLogs = isLogsCapped
+    ? filteredLogs.slice(filteredLogs.length - MOBILE_LOG_CAP)
+    : filteredLogs;
+
+  const lifecycleState = status?.lifecycle.state ?? "stopped";
+  const lifecycleLabel =
+    lifecycleState === "running"
+      ? t("logs.stateRunning")
+      : lifecycleState === "stopped"
+      ? t("logs.stateStopped")
+      : lifecycleState === "starting"
+      ? t("logs.stateStarting")
+      : lifecycleState === "stopping"
+      ? t("logs.stateStopping")
+      : lifecycleState === "crashed"
+      ? t("logs.stateCrashed")
+      : lifecycleState;
+  const isRunning = lifecycleState === "running";
+  const isZh = i18n.language.startsWith("zh");
+  const isMoonlit = useIsMoonlitSketch();
+  const pageKicker = useDraftingKicker("FIG. 06 / FIELD NOTES", "PLATE — 06 · LOGS");
+
+  const levelBadgeClass = (level: string) => {
+    switch (level) {
+      case "error":
+        return "sketch-badge sketch-badge-red text-[10px] uppercase font-mono tabular-nums shrink-0";
+      case "warn":
+        return "sketch-badge sketch-badge-amber text-[10px] uppercase font-mono tabular-nums shrink-0";
+      case "debug":
+      case "trace":
+        return "sketch-badge text-[10px] uppercase font-mono tabular-nums shrink-0";
+      default:
+        return "sketch-badge sketch-badge-blue text-[10px] uppercase font-mono tabular-nums shrink-0";
+    }
+  };
+
+  const insightSeverityClass = (sev: string) => {
+    switch (sev) {
+      case "critical":
+        return "border-[color:var(--sketch-red)] bg-[color:var(--sketch-red-soft)] text-[color:var(--sketch-red-ink)]";
+      case "warn":
+        return "border-[color:var(--sketch-amber)] bg-[color:var(--sketch-amber-soft)] text-[color:var(--sketch-amber-ink)]";
+      default:
+        return "border-[color:var(--sketch-blue)] bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)]";
+    }
+  };
+
+  const warnErrorCount = useMemo(
+    () =>
+      logs.reduce((acc, entry) => {
+        const lv = entry.level.toLowerCase();
+        return acc + (lv === "warn" || lv === "error" ? 1 : 0);
+      }, 0),
+    [logs]
+  );
+
+  const mobileLevelChips = [
+    { value: "all", label: "ALL" },
+    {
+      value: "warn_error",
+      label: warnErrorCount > 0 ? `W/E (${warnErrorCount})` : "W/E",
+    },
+    { value: "error", label: "ERR" },
+    { value: "warn", label: "WARN" },
+    { value: "info", label: "INFO" },
+    { value: "debug", label: "DBG" },
+    { value: "trace", label: "TRC" },
+  ] as const;
+
+  const mobileSourceChips = [
+    { value: "all", label: t("common.all") },
+    { value: "cores", label: t("logs.allCores") },
+    { value: "sing-box", label: "sing-box" },
+    { value: "mihomo", label: "mihomo" },
+    { value: "xray", label: "xray" },
+    { value: "app", label: t("logs.sourceRust") },
+    { value: "system", label: t("logs.sourceSystem") },
+    { value: "frontend", label: t("logs.sourceFrontend") },
+  ] as const;
+
+  const hasLogFilters =
+    levelFilter !== "all" || sourceFilter !== "all" || searchQuery.trim().length > 0;
+
+  const resetLogFilters = () => {
+    setLevelFilter("all");
+    setSourceFilter("all");
+    setSearchQuery("");
+  };
+
+  return {
+    t, platformInfo, status, logs, selectedCore, setSelectedCore, setCoreManuallySelected,
+    mixedPort, setMixedPort, mixedPortInput, setMixedPortInput, logLevel, setLogLevel,
+    verboseDiagnostics, setVerboseDiagnostics, showEffectiveConfig, setShowEffectiveConfig,
+    effectiveConfigText, loadingEffectiveConfig, configText, setConfigText,
+    setConfigEdited, showConfigEditor, setShowConfigEditor, busy, errorMsg, viewMode,
+    setViewMode, searchQuery, setSearchQuery, levelFilter, setLevelFilter, sourceFilter,
+    setSourceFilter, autoScroll, setAutoScroll, copied, reportCopied, telemetry, logFiles,
+    selectedLogFile, setSelectedLogFile, diskFileContent, setDiskFileContent,
+    loadingDiagnostics, exportingBundle, setShowAllLogs, logContainerRef, showToast,
+    refreshDiagnostics, handleStart, handleStop, handleRestart, handleClearLogs,
+    handleExportBundle, handlePersistLogSettings, handleOpenLogDirectory,
+    handleToggleEffectiveConfig, filteredLogs, handleCopyBugReport, handleCopyLogs,
+    handleCopySingleLog, MOBILE_LOG_CAP, isLogsCapped, displayedLogs, lifecycleState,
+    lifecycleLabel, isRunning, isZh, isMoonlit, pageKicker, levelBadgeClass,
+    insightSeverityClass, warnErrorCount, mobileLevelChips, mobileSourceChips,
+    hasLogFilters, resetLogFilters,
+  } as const;
+}
+
+export type LogsState = ReturnType<typeof useLogs>;

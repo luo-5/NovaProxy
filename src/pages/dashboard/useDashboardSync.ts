@@ -1,0 +1,328 @@
+import { useEffect, useState, useRef } from "react";
+import { useTranslation } from "react-i18next";
+import { useAppStore } from "../../stores/appStore";
+import {
+  coreStatus, getAppSettings, getSysproxyStatus, isProcessElevated, checkWintunStatus,
+  getHelperServiceInfo, listNodes, getCoreTraffic, onCoreStatusChange, getAndroidVpnStatus,
+  getComponentsHealth, checkAppUpdate, type AndroidVpnStatus, type ComponentsHealth,
+  type CoreStatusInfo, type HelperServiceInfo, type ProxyNode,
+} from "../../lib/ipc";
+import { resolveActiveNode, type DashboardPendingOp } from "../../lib/listHelpers";
+import { useIsMoonlitSketch } from "../../components/SkinDecor";
+import {
+  supportsInAppUpdate, createDashboardUpdateCheck, shouldRetryAppUpdateOnConnect,
+} from "../../lib/appUpdater";
+import { usePageVisibility, visibleInterval } from "../../hooks/usePageVisibility";
+
+const requestUpdate = createDashboardUpdateCheck(() => checkAppUpdate());
+
+export function useDashboardSync() {
+  const { t } = useTranslation();
+  const isPageVisible = usePageVisibility();
+  const isMoonlit = useIsMoonlitSketch();
+  const {
+    isConnected,
+    setCoreStatus,
+    theme,
+    systemProxy,
+    setSystemProxy,
+    tunMode,
+    setTunMode,
+    routingMode,
+    setRoutingMode,
+    activeNode,
+    setActiveNode,
+    appSettings,
+    setAppSettings,
+    patchSettings,
+    trafficHistory,
+    addTrafficPoint,
+    setCurrentTab,
+    platformInfo,
+    appUpdateInfo,
+    setAppUpdateInfo,
+  } = useAppStore();
+
+  const [status, setStatus] = useState<CoreStatusInfo | null>(null);
+  const [pendingOp, setPendingOp] = useState<DashboardPendingOp>(null);
+  const busy = pendingOp !== null;
+  const [isElevated, setIsElevated] = useState<boolean>(false);
+  const [tunReady, setTunReady] = useState<boolean>(false);
+  const [androidVpnStatus, setAndroidVpnStatus] = useState<AndroidVpnStatus | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [health, setHealth] = useState<ComponentsHealth | null>(null);
+  const [downloadingComponents, setDownloadingComponents] = useState<boolean>(false);
+  const [startWarningOpen, setStartWarningOpen] = useState<boolean>(false);
+  const [elevationPrompt, setElevationPrompt] = useState<{
+    open: boolean;
+    autoConnect: boolean;
+  }>({ open: false, autoConnect: false });
+  const [helperInfo, setHelperInfo] = useState<HelperServiceInfo | null>(null);
+  const [installingHelper, setInstallingHelper] = useState<boolean>(false);
+  const [currentSpeed, setCurrentSpeed] = useState<{ up: number; down: number }>({
+    up: 0,
+    down: 0,
+  });
+  const [allNodes, setAllNodes] = useState<ProxyNode[]>([]);
+  const [nodeSheetOpen, setNodeSheetOpen] = useState<boolean>(false);
+  const [switchingNodeId, setSwitchingNodeId] = useState<string | null>(null);
+  const [testingNodeIds, setTestingNodeIds] = useState<Set<string>>(new Set());
+  const [testingAllNodes, setTestingAllNodes] = useState<boolean>(false);
+  const [portCopied, setPortCopied] = useState<boolean>(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const portCopyTimerRef = useRef<number | null>(null);
+  const syncSeqRef = useRef<number>(0);
+  const opLockRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    return () => {
+      if (portCopyTimerRef.current !== null) {
+        window.clearTimeout(portCopyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isConnected || !isPageVisible || !status?.started_at) {
+      return;
+    }
+    setNowMs(Date.now());
+    return visibleInterval(() => setNowMs(Date.now()), 1000);
+  }, [isConnected, isPageVisible, status?.started_at]);
+
+  // Initial load & live resync helper with monotonic seq guard against out-of-order overwrites (F-07)
+  useEffect(() => {
+    if (!isPageVisible) return;
+    let active = true;
+
+    const syncDashboardState = async (
+      coreState?: CoreStatusInfo,
+      includeEnvChecks = true
+    ) => {
+      const seq = ++syncSeqRef.current;
+      try {
+        const isAndroid = platformInfo?.os === "android";
+        const [settingsRes, elevatedRes, sysproxyRes, statusRes, nodesRes, wintunRes] =
+          await Promise.allSettled([
+            getAppSettings(),
+            includeEnvChecks ? isProcessElevated() : Promise.reject("skip"),
+            !isAndroid ? getSysproxyStatus() : Promise.reject("skip"),
+            coreState ? Promise.resolve(coreState) : coreStatus(),
+            listNodes(),
+            includeEnvChecks ? checkWintunStatus() : Promise.reject("skip"),
+          ]);
+        if (!active || seq !== syncSeqRef.current) return;
+
+        const currentStatus =
+          statusRes.status === "fulfilled" ? statusRes.value : null;
+        if (currentStatus) {
+          setStatus(currentStatus);
+          setCoreStatus(currentStatus);
+        }
+        const running = currentStatus?.lifecycle.state === "running";
+
+        const loadedSettings =
+          settingsRes.status === "fulfilled" ? settingsRes.value : null;
+        if (loadedSettings) {
+          if (platformInfo?.os === "android" && loadedSettings.system_proxy) {
+            // NP-P1-03: Respect user's Android tun_mode toggle (allow local-port-only mode);
+            // only clear desktop system_proxy flag on Android.
+            const normalized = { ...loadedSettings, system_proxy: false };
+            setAppSettings(normalized);
+            setTunMode(normalized.tun_mode);
+            setSystemProxy(false);
+            setRoutingMode(normalized.routing_mode);
+            void patchSettings({ system_proxy: false }).catch(() => {});
+          } else {
+            setAppSettings(loadedSettings);
+            setTunMode(loadedSettings.tun_mode);
+            setRoutingMode(loadedSettings.routing_mode);
+          }
+        }
+
+        if (elevatedRes.status === "fulfilled") {
+          setIsElevated(elevatedRes.value);
+        }
+        if (wintunRes.status === "fulfilled") {
+          setTunReady(wintunRes.value.ready);
+        }
+        if (includeEnvChecks && (platformInfo?.os === "windows" || platformInfo?.os === "macos")) {
+          const hInfo = await getHelperServiceInfo().catch(() => null);
+          if (active && seq === syncSeqRef.current && hInfo) setHelperInfo(hInfo);
+        }
+
+        if (!active || seq !== syncSeqRef.current) return;
+        if (platformInfo?.os === "android") {
+          const vpnRes = await getAndroidVpnStatus().catch(() => null);
+          if (active && seq === syncSeqRef.current && vpnRes) setAndroidVpnStatus(vpnRes);
+        }
+
+        if (!active || seq !== syncSeqRef.current) return;
+        if (platformInfo?.os === "android") {
+          setSystemProxy(false);
+        } else if (running && sysproxyRes.status === "fulfilled") {
+          setSystemProxy(sysproxyRes.value.enabled);
+        } else if (loadedSettings) {
+          setSystemProxy(loadedSettings.system_proxy);
+        }
+
+        if (nodesRes.status === "fulfilled") {
+          const nodes = nodesRes.value;
+          setAllNodes(nodes);
+          if (nodes.length === 0) {
+            setActiveNode(null);
+          } else {
+            const activeId =
+              running && currentStatus?.is_failover_active && currentStatus.runtime_active_node_id
+                ? currentStatus.runtime_active_node_id
+                : loadedSettings?.active_node_id;
+            setActiveNode(resolveActiveNode(nodes, activeId));
+          }
+        }
+      } catch {
+        // ignore transient fetch errors
+      }
+    };
+
+    void syncDashboardState();
+
+    const onNodesUpdated = () => {
+      void syncDashboardState();
+    };
+    window.addEventListener("novaproxy:nodes-updated", onNodesUpdated);
+
+    getComponentsHealth()
+      .then((res) => {
+        if (active) setHealth(res);
+      })
+      .catch(() => {});
+
+    const triggerAppUpdateCheck = (force: boolean) => {
+      if (!supportsInAppUpdate(useAppStore.getState().platformInfo)) return;
+      const previous = useAppStore.getState().appUpdateInfo;
+      requestUpdate(force, previous !== null)
+        ?.then((result) => {
+          // A manual Settings check may already have supplied a newer release.
+          if (active && useAppStore.getState().appUpdateInfo === previous) {
+            setAppUpdateInfo(result);
+          }
+        })
+        .catch(() => {});
+    };
+
+    // NP-P2-02: Cache complete app update checks for 30 minutes per session so tab switches
+    // don't spam GitHub API, while transient offline/checksum-prefetch failures can retry cleanly.
+    triggerAppUpdateCheck(false);
+
+    // Retry once per connection when the core enters `running` and we still lack a verified
+    // checksum manifest for a discovered update (or haven't completed an initial check yet).
+    let retriedUpdateForRunning = false;
+
+    // Listen for core status transitions (including background failover or tray actions)
+    // Apply immediate status transition to UI, then coalesce rapid burst events into one IPC resync.
+    let unlisten: (() => void) | undefined;
+    let statusSyncTimer: number | null = null;
+    onCoreStatusChange((newStatus) => {
+      if (!active) return;
+      // M-22: Invalidate any in-flight stale syncDashboardState response immediately
+      syncSeqRef.current += 1;
+      setStatus(newStatus);
+      setCoreStatus(newStatus);
+      if (newStatus.lifecycle.state === "running") {
+        if (
+          !retriedUpdateForRunning &&
+          shouldRetryAppUpdateOnConnect(useAppStore.getState().appUpdateInfo)
+        ) {
+          retriedUpdateForRunning = true;
+          triggerAppUpdateCheck(true);
+        }
+      } else if (
+        newStatus.lifecycle.state === "stopped" ||
+        newStatus.lifecycle.state === "crashed"
+      ) {
+        retriedUpdateForRunning = false;
+      }
+      if (statusSyncTimer !== null) {
+        window.clearTimeout(statusSyncTimer);
+      }
+      const isTerminalState =
+        newStatus.lifecycle.state === "running" ||
+        newStatus.lifecycle.state === "stopped" ||
+        newStatus.lifecycle.state === "crashed";
+      statusSyncTimer = window.setTimeout(() => {
+        statusSyncTimer = null;
+        if (active) {
+          void syncDashboardState(newStatus, isTerminalState);
+        }
+      }, 150);
+    })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      if (statusSyncTimer !== null) {
+        window.clearTimeout(statusSyncTimer);
+      }
+      window.removeEventListener("novaproxy:nodes-updated", onNodesUpdated);
+      if (unlisten) unlisten();
+    };
+  }, [isPageVisible, setAppSettings, patchSettings, setCoreStatus, setRoutingMode, setActiveNode, setSystemProxy, setTunMode, setAppUpdateInfo, platformInfo?.os]);
+
+  // Periodic traffic sampling (automatically pauses when app is backgrounded, hidden to tray, or core lacks Clash API)
+  const isNoClashApi = isConnected && status !== null && !status.supports_clash_api;
+  useEffect(() => {
+    if (!isConnected || isNoClashApi) {
+      setCurrentSpeed({ up: 0, down: 0 });
+      return;
+    }
+    if (!isPageVisible) {
+      return;
+    }
+
+    let cancelled = false;
+    let inFlight = false;
+
+    const sampleTraffic = () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
+      getCoreTraffic()
+        .then((data) => {
+          if (cancelled) return;
+          const up = data.up || 0;
+          const down = data.down || 0;
+          setCurrentSpeed({ up, down });
+          addTrafficPoint(up, down);
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+
+    sampleTraffic();
+    const stop = visibleInterval(sampleTraffic, 1000);
+
+    return () => {
+      cancelled = true;
+      stop();
+    };
+  }, [isConnected, isNoClashApi, isPageVisible, addTrafficPoint]);
+
+  return {
+    t, isMoonlit, isConnected, setCoreStatus, theme, systemProxy, setSystemProxy, tunMode,
+    setTunMode, routingMode, setRoutingMode, activeNode, setActiveNode, appSettings,
+    setAppSettings, patchSettings, trafficHistory, setCurrentTab, platformInfo,
+    appUpdateInfo, status, setStatus, pendingOp, setPendingOp, busy, isElevated,
+    setIsElevated, tunReady, setTunReady, androidVpnStatus, setAndroidVpnStatus, errorMsg,
+    setErrorMsg, health, setHealth, downloadingComponents, setDownloadingComponents,
+    startWarningOpen, setStartWarningOpen, elevationPrompt, setElevationPrompt, helperInfo,
+    setHelperInfo, installingHelper, setInstallingHelper, currentSpeed, allNodes,
+    setAllNodes, nodeSheetOpen, setNodeSheetOpen, switchingNodeId, setSwitchingNodeId,
+    testingNodeIds, setTestingNodeIds, testingAllNodes, setTestingAllNodes, portCopied,
+    setPortCopied, nowMs, portCopyTimerRef, opLockRef, isNoClashApi,
+  } as const;
+}
