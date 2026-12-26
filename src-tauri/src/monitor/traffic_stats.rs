@@ -67,15 +67,13 @@ impl ConnectionTrafficDeltaTracker {
         routing_mode: RoutingMode,
         snapshot: &serde_json::Value,
     ) -> TrafficDelta {
-        let cur_total_up = snapshot
-            .get("uploadTotal")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let cur_total_down = snapshot
-            .get("downloadTotal")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-
+        // An incomplete API response is not a counter reset. Keep the previous baseline.
+        let (Some(cur_total_up), Some(cur_total_down)) = (
+            snapshot["uploadTotal"].as_u64(),
+            snapshot["downloadTotal"].as_u64(),
+        ) else {
+            return TrafficDelta::default();
+        };
         let conns = snapshot.get("connections").and_then(|v| v.as_array());
 
         let session_changed = self.session_key != Some(session_key);
@@ -217,7 +215,11 @@ impl TrafficStatsRecorder {
             return;
         }
         let recorder = self.clone();
-        tauri::async_runtime::spawn(async move {
+        #[cfg(feature = "gui")]
+        use tauri::async_runtime::spawn;
+        #[cfg(not(feature = "gui"))]
+        use tokio::spawn;
+        spawn(async move {
             loop {
                 if recorder.stop_flag.load(Ordering::SeqCst) {
                     let _ = recorder.flush_and_reset();
@@ -322,13 +324,13 @@ impl TrafficStatsRecorder {
 
     pub fn clear_all(&self) -> Result<(), String> {
         let _io_guard = self.db_io_lock.lock();
-        {
-            let mut guard = self.inner.lock();
-            guard.pending.clear();
-            guard.tracker.reset();
-            guard.last_flush = Instant::now();
-        }
-        self.db.clear_traffic_stats().map_err(|e| e.to_string())
+        // Keep unflushed deltas intact if SQLite rejects the deletion.
+        self.db.clear_traffic_stats().map_err(|e| e.to_string())?;
+        let mut guard = self.inner.lock();
+        guard.pending.clear();
+        guard.tracker.reset();
+        guard.last_flush = Instant::now();
+        Ok(())
     }
 }
 
@@ -336,6 +338,41 @@ impl TrafficStatsRecorder {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn incomplete_sample_does_not_recount_previous_traffic() {
+        let mut tracker = ConnectionTrafficDeltaTracker::default();
+        let mut ingest =
+            |v: serde_json::Value| tracker.ingest((Some(1), 9090), RoutingMode::Rule, &v);
+        ingest(json!({"uploadTotal":500,"downloadTotal":600}));
+        assert!(ingest(json!({"uploadTotal":505})).is_zero());
+        let delta = ingest(json!({"uploadTotal":520,"downloadTotal":660}));
+        assert_eq!((delta.proxy_up, delta.proxy_down), (20, 60));
+    }
+
+    #[test]
+    fn failed_clear_keeps_unflushed_deltas() {
+        let db = Database::open_in_memory().unwrap();
+        let recorder = TrafficStatsRecorder::new(db.clone());
+        let sample = |n: u64| {
+            recorder.record_sample(
+                (Some(1), 9090),
+                RoutingMode::Rule,
+                &json!({"uploadTotal":n,"downloadTotal":0}),
+            )
+        };
+        sample(0);
+        sample(5);
+        recorder.flush().unwrap();
+        sample(9);
+        db.reject_traffic_deletions_for_test();
+        assert!(recorder.clear_all().is_err());
+        sample(12);
+        assert_eq!(
+            recorder.query_summary(7).unwrap().all_time_totals.proxy_up,
+            12
+        );
+    }
 
     #[test]
     fn test_tracker_splits_proxy_direct_and_handles_resets_without_negative_or_double_count() {

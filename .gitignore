@@ -34,3 +34,7 @@ pnpm-debug.log*
 Thumbs.db
 [Dd]esktop.ini
 .DS_Store
+
+# Docker Compose local secrets
+/secrets/
+*.nvpbackup

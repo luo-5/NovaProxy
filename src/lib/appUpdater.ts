@@ -1,3 +1,10 @@
+/** Wait for platform detection so a store build never starts a background GitHub check. */
+export function supportsInAppUpdate(
+  platform: { supports_in_app_update: boolean; distribution_channel: string } | null | undefined
+): boolean {
+  return platform?.supports_in_app_update === true && platform.distribution_channel === "standard";
+}
+
 export type AppUpdateStage =
   | "idle"
   | "checking"
@@ -189,4 +196,28 @@ export function shouldRetryAppUpdateOnConnect(
   info: { has_update: boolean; can_auto_install: boolean } | null
 ): boolean {
   return info === null || (info.has_update && !info.can_auto_install);
+}
+
+/** Share the result across StrictMode re-mounts and dashboard tab switches.
+ * Keep the cache in the same lifetime as the store, never a timestamp without a result.
+ */
+export function createDashboardUpdateCheck<T extends { has_update: boolean; can_auto_install: boolean }>(
+  load: () => Promise<T>,
+  now = Date.now,
+) {
+  let inFlight: Promise<T> | undefined;
+  let lastComplete: number | undefined;
+  return (force: boolean, hasResult: boolean): Promise<T> | undefined => {
+    if (inFlight) return inFlight;
+    const age = lastComplete === undefined ? Infinity : now() - lastComplete;
+    if (!force && hasResult && age >= 0 && age < 30 * 60 * 1000) return;
+    lastComplete = undefined;
+    inFlight = load()
+      .then((result) => {
+        if (shouldCacheAppUpdateCheck(result)) lastComplete = now();
+        return result;
+      })
+      .finally(() => { inFlight = undefined; });
+    return inFlight;
+  };
 }

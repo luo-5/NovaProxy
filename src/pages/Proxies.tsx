@@ -69,6 +69,7 @@ import {
 } from "../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
+const PolicyGroupSheet = lazy(() => import("../components/PolicyGroupSheet"));
 const AddNodeModal = lazy(() =>
   import("../components/AddNodeModal").then((m) => ({ default: m.AddNodeModal }))
 );
@@ -95,6 +96,7 @@ export const Proxies: React.FC = () => {
 
   const [nodes, setNodes] = useState<ProxyNode[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
+  const [managingGroups, setManagingGroups] = useState(false);
   const [groups, setGroups] = useState<NodeGroup[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -144,13 +146,14 @@ export const Proxies: React.FC = () => {
       const [nList, sList, gList, freshSettings] = await Promise.all([
         listNodes(),
         listSubscriptions(),
-        listGroups().catch(() => []),
+        listGroups(true).catch(() => []),
         getAppSettings().catch(() => null),
       ]);
       if (!mountedRef.current || fetchSeqRef.current !== seq) return;
       setNodes(nList);
       setSubscriptions(sList);
       setGroups(gList);
+      setSelectedGroupId((id) => gList.some((g) => g.id === id) ? id : "all");
       if (freshSettings) {
         useAppStore.getState().setAppSettings(freshSettings);
         setActiveNode(resolveActiveNode(nList, freshSettings.active_node_id));
@@ -476,7 +479,7 @@ export const Proxies: React.FC = () => {
           useAppStore.getState().setAppSettings({ ...curSettings, active_node_id: null });
         }
       }
-      listGroups().then(setGroups).catch(() => {});
+      listGroups(true).then(setGroups).catch(() => {});
       showToast(t("proxies.nodeDeleted"));
     } catch (err) {
       showToast(String(err), "error");
@@ -510,7 +513,7 @@ export const Proxies: React.FC = () => {
           useAppStore.getState().setAppSettings({ ...curSettings, active_node_id: null });
         }
       }
-      listGroups().then(setGroups).catch(() => {});
+      listGroups(true).then(setGroups).catch(() => {});
     }
     setSelectedIds(new Set());
     setMobileBatchMode(false);
@@ -542,15 +545,21 @@ export const Proxies: React.FC = () => {
     [groups, selectedGroupId]
   );
 
-  // Pre-protocol filtered nodes (used both for protocol pill counts and final list)
+  const groupOrder = useMemo(
+    () => new Map(selectedGroup?.node_ids.map((id, index) => [id, index])),
+    [selectedGroup]
+  );
+
+  // Reuse normalized search strings across keystrokes and sort changes.
+  const searchTerms = useMemo(
+    () => nodes.map((n) => [n.name.toLowerCase(), n.server.toLowerCase(), n.protocol.toLowerCase()]),
+    [nodes]
+  );
+
   const nodesBeforeProtocolFilter = useMemo(() => {
-    const groupOrder = new Map<string, number>();
-    if (selectedGroup) {
-      selectedGroup.node_ids.forEach((id, idx) => groupOrder.set(id, idx));
-    }
     const q = searchQuery.trim().toLowerCase();
 
-    return nodes.filter((node) => {
+    return nodes.filter((node, index) => {
       // 1. Subscription filter
       if (selectedSubId !== "all") {
         if (selectedSubId === "manual" && node.subscription_id !== null) return false;
@@ -560,24 +569,12 @@ export const Proxies: React.FC = () => {
       if (selectedGroup && !groupOrder.has(node.id)) {
         return false;
       }
-      // 3. Search query (trimmed consistently with the guard)
-      if (q) {
-        const matchName = node.name.toLowerCase().includes(q);
-        const matchServer = node.server.toLowerCase().includes(q);
-        const matchProto = node.protocol.toLowerCase().includes(q);
-        if (!matchName && !matchServer && !matchProto) return false;
-      }
-      return true;
+      return !q || searchTerms[index].some((field) => field.includes(q));
     });
-  }, [nodes, selectedSubId, selectedGroup, searchQuery]);
+  }, [nodes, selectedSubId, selectedGroup, searchQuery, searchTerms, groupOrder]);
 
   // Filtered & sorted nodes
   const filteredNodes = useMemo(() => {
-    const groupOrder = new Map<string, number>();
-    if (selectedGroup) {
-      selectedGroup.node_ids.forEach((id, idx) => groupOrder.set(id, idx));
-    }
-
     return nodesBeforeProtocolFilter
       .filter((node) => {
         // Protocol filter
@@ -600,7 +597,7 @@ export const Proxies: React.FC = () => {
         }
         return a.sort_order - b.sort_order;
       });
-  }, [nodesBeforeProtocolFilter, selectedGroup, selectedProtocol, sortBy]);
+  }, [nodesBeforeProtocolFilter, selectedGroup, selectedProtocol, sortBy, groupOrder]);
 
   const virtualWindow = useMemo(
     () =>
@@ -888,6 +885,10 @@ export const Proxies: React.FC = () => {
         </div>
 
         <div className="relative z-10 flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => setManagingGroups(true)} className="sketch-btn text-xs gap-1.5">
+            <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+            {t("policy.title")}
+          </button>
           {/* Moonlit Sketch only: the stopwatch companion peeks above the toolbar while a batch test runs. */}
           {isMoonlit && testingAll && (
             <div
@@ -1130,6 +1131,14 @@ export const Proxies: React.FC = () => {
               <span>{t("proxies.pickFastest")}</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setManagingGroups(true)}
+            className="sketch-pill h-7 px-2.5 text-[11px] shrink-0 inline-flex items-center gap-1"
+          >
+            <Layers className="w-3 h-3" aria-hidden="true" />
+            {t("policy.title")}
+          </button>
           <button
             type="button"
             onClick={clearAllChipFilters}
@@ -2139,6 +2148,17 @@ export const Proxies: React.FC = () => {
         onCancel={() => setBatchDeleteOpen(false)}
         onConfirm={executeBatchDelete}
       />
+
+      {managingGroups && (
+        <LazyModalBoundary onClose={() => setManagingGroups(false)}>
+          <PolicyGroupSheet
+            nodes={nodes}
+            subscriptions={subscriptions}
+            onClose={() => setManagingGroups(false)}
+            onChange={() => void fetchAll()}
+          />
+        </LazyModalBoundary>
+      )}
 
       {/* Add / Edit Node Modal (lazy-loaded on first open) */}
       {(isAddOpen || Boolean(editNode)) && (

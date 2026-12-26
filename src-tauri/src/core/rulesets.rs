@@ -137,7 +137,7 @@ pub fn verify_ruleset_bytes(key: &str, bytes: &[u8]) -> Result<(), String> {
     verify_ruleset_bytes_for_entry(key, entry, bytes)
 }
 
-fn cache_path_for_entry(
+pub(crate) fn cache_path_for_entry(
     cache_dir: &Path,
     key: &str,
     entry: &RulesetEntry,
@@ -328,6 +328,7 @@ async fn resolve_and_pin_ruleset_host(
 }
 
 fn build_ruleset_http_client_for_hop(
+    proxy: Option<&str>,
     pinned: Option<&(String, Vec<std::net::SocketAddr>)>,
 ) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
@@ -337,6 +338,9 @@ fn build_ruleset_http_client_for_hop(
         .timeout(RULESET_TOTAL_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy();
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(reqwest::Proxy::all(proxy).map_err(|_| "Invalid proxy")?);
+    }
     if let Some((domain, addrs)) = pinned {
         builder = builder.resolve_to_addrs(domain, addrs);
     }
@@ -349,7 +353,8 @@ fn is_redirect_status(status: reqwest::StatusCode) -> bool {
     matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
 }
 
-async fn download_ruleset_bytes_with_limit(
+pub(crate) async fn download_ruleset_bytes_with_limit(
+    proxy: Option<&str>,
     key: &str,
     url: &str,
     max_bytes: u64,
@@ -365,7 +370,7 @@ async fn download_ruleset_bytes_with_limit(
 
     let mut resp = loop {
         let pinned = resolve_and_pin_ruleset_host(&current_url, allow_http_loopback).await?;
-        let client = build_ruleset_http_client_for_hop(pinned.as_ref())?;
+        let client = build_ruleset_http_client_for_hop(proxy, pinned.as_ref())?;
         match client.get(current_url.clone()).send().await {
             Ok(resp) if is_redirect_status(resp.status()) => {
                 if hop_count >= MAX_RULESET_REDIRECTS {
@@ -449,7 +454,7 @@ async fn download_ruleset_bytes_for_entry(
             entry.size
         ));
     }
-    download_ruleset_bytes_with_limit(key, url, entry.size, allow_http_loopback).await
+    download_ruleset_bytes_with_limit(None, key, url, entry.size, allow_http_loopback).await
 }
 
 async fn ensure_verified_ruleset_with_lock(
@@ -747,6 +752,7 @@ async fn ensure_custom_ruleset(
         return Ok(cached);
     }
     let bytes = download_ruleset_bytes_with_limit(
+        None,
         &key,
         url,
         MAX_RULESET_DOWNLOAD_BYTES,

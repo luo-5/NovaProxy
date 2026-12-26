@@ -1,4 +1,7 @@
 use crate::model::Subscription;
+use crate::parser::{
+    apply_userinfo_to_subscription, SubscriptionParseReport, SubscriptionUserInfo,
+};
 use rusqlite::{params, OptionalExtension};
 
 use super::{Database, StorageError, StorageResult};
@@ -7,8 +10,36 @@ impl Database {
     // ==================== Subscriptions CRUD ====================
 
     pub fn upsert_subscription(&self, sub: &Subscription) -> StorageResult<()> {
+        self.upsert_subscription_conn(&self.conn.lock(), sub)
+    }
+
+    #[cfg(feature = "cli")]
+    pub(crate) fn edit_subscription(
+        &self,
+        id: &str,
+        edit: impl FnOnce(&mut Subscription) -> Result<(), String>,
+    ) -> Result<Subscription, String> {
+        let mut conn = self.conn.lock();
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| "Database busy")?;
+        let mut sub = self
+            .subscription_conn(&tx, id)
+            .map_err(|_| "Read failed")?
+            .ok_or("Unknown subscription")?;
+        edit(&mut sub)?;
+        self.upsert_subscription_conn(&tx, &sub)
+            .map_err(|_| "Write failed")?;
+        tx.commit().map_err(|_| "Commit failed")?;
+        Ok(sub)
+    }
+
+    pub(super) fn upsert_subscription_conn(
+        &self,
+        conn: &rusqlite::Connection,
+        sub: &Subscription,
+    ) -> StorageResult<()> {
         let encrypted_url = self.encrypt_secret(&sub.url)?;
-        let conn = self.conn.lock();
         conn.execute(
             "INSERT INTO subscriptions (
                 id, name, url, enabled, user_agent, update_interval_mins,
@@ -52,8 +83,15 @@ impl Database {
     }
 
     pub fn get_subscription(&self, id: &str) -> StorageResult<Option<Subscription>> {
+        self.subscription_conn(&self.conn.lock(), id)
+    }
+
+    pub(super) fn subscription_conn(
+        &self,
+        conn: &rusqlite::Connection,
+        id: &str,
+    ) -> StorageResult<Option<Subscription>> {
         let raw_opt = {
-            let conn = self.conn.lock();
             conn.query_row(
                 "SELECT id, name, url, enabled, user_agent, update_interval_mins,
                         use_proxy, updated_at, upload_bytes, download_bytes, total_bytes,
@@ -74,9 +112,53 @@ impl Database {
         }
     }
 
+    /// Commit metadata, nodes and groups as one unit. A completed network request may
+    /// belong to a subscription that has since been edited or removed in another client.
+    pub(crate) fn commit_subscription_report(
+        &self,
+        source: &Subscription,
+        info: Option<&SubscriptionUserInfo>,
+        mut report: SubscriptionParseReport,
+    ) -> StorageResult<SubscriptionParseReport> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(info) = info {
+            let mut current = self.subscription_conn(&tx, &source.id)?.ok_or_else(|| {
+                StorageError::NotFound("Subscription removed during refresh".into())
+            })?;
+            if current.url != source.url
+                || current.user_agent != source.user_agent
+                || current.use_proxy != source.use_proxy
+                || current.allow_insecure_http != source.allow_insecure_http
+                || current.enabled != source.enabled
+            {
+                return Err(StorageError::NotFound(
+                    "Subscription source changed during refresh".into(),
+                ));
+            }
+            apply_userinfo_to_subscription(&mut current, info);
+            self.upsert_subscription_conn(&tx, &current)?;
+        } else {
+            // A local import explicitly creates or replaces its source.
+            self.upsert_subscription_conn(&tx, source)?;
+        }
+        let parsed = report.nodes;
+        report.nodes = self.sync_subscription_nodes_tx(&tx, &source.id, parsed.clone())?;
+        report.groups =
+            Self::sync_groups_tx(&tx, Some(&source.id), &parsed, &report.nodes, report.groups)?;
+        tx.commit()?;
+        Ok(report)
+    }
+
     pub fn list_subscriptions(&self) -> StorageResult<Vec<Subscription>> {
+        self.list_subscriptions_conn(&self.conn.lock())
+    }
+
+    pub(super) fn list_subscriptions_conn(
+        &self,
+        conn: &rusqlite::Connection,
+    ) -> StorageResult<Vec<Subscription>> {
         let raw_list = {
-            let conn = self.conn.lock();
             let mut stmt = conn.prepare(
                 "SELECT id, name, url, enabled, user_agent, update_interval_mins,
                         use_proxy, updated_at, upload_bytes, download_bytes, total_bytes,
@@ -103,7 +185,7 @@ impl Database {
         let tx = conn.transaction()?;
         let exact_prefix = format!("sub:{id}:");
         tx.execute(
-            "DELETE FROM groups WHERE substr(id, 1, length(?1)) = ?1",
+            "DELETE FROM groups WHERE is_user_defined = 0 AND substr(id, 1, length(?1)) = ?1",
             params![exact_prefix],
         )?;
         let affected = tx.execute("DELETE FROM subscriptions WHERE id = ?1", params![id])?;

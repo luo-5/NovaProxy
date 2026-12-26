@@ -533,7 +533,7 @@ pub fn merge_subscription_nodes(
                 incoming.preferred_core = prev.preferred_core;
             }
         } else {
-            max_sort_order += 1;
+            max_sort_order = max_sort_order.saturating_add(1);
             incoming.sort_order = max_sort_order;
         }
 
@@ -1107,7 +1107,7 @@ pub fn import_local_config_into_db(
         .unwrap_or("imported-config.yaml")
         .to_string();
 
-    let mut report = parse_subscription_content(content).map_err(|e| e.to_string())?;
+    let report = parse_subscription_content(content).map_err(|e| e.to_string())?;
     if report.nodes.is_empty() {
         return Err("No valid proxy nodes were found in the local config".to_string());
     }
@@ -1162,29 +1162,27 @@ pub fn import_local_config_into_db(
         ),
     };
 
-    db.upsert_subscription(&sub).map_err(|e| e.to_string())?;
-
-    let parsed_nodes = report.nodes.clone();
-    let synced_nodes = db
-        .sync_subscription_nodes(&sub.id, report.nodes)
+    let report = db
+        .commit_subscription_report(&sub, None, report)
         .map_err(|e| e.to_string())?;
 
-    report.groups = db
-        .sync_groups(Some(&sub.id), &parsed_nodes, &synced_nodes, report.groups)
-        .map_err(|e| e.to_string())?;
-    report.nodes = synced_nodes;
-
-    let mut settings = db.get_app_settings().map_err(|e| e.to_string())?;
-    let active_still_exists = settings
-        .active_node_id
-        .as_deref()
-        .is_some_and(|id| matches!(db.get_node(id), Ok(Some(_))));
-    if !active_still_exists {
-        let next_active = report.nodes.first().map(|n| n.id.clone());
-        if settings.active_node_id != next_active {
-            settings.active_node_id = next_active;
-            db.save_app_settings(&settings).map_err(|e| e.to_string())?;
-        }
+    let prior = db
+        .get_app_settings()
+        .map_err(|e| e.to_string())?
+        .active_node_id;
+    let exists = match prior.as_deref() {
+        Some(id) => db.get_node(id).map_err(|e| e.to_string())?.is_some(),
+        None => false,
+    };
+    if !exists {
+        let next = report.nodes.first().map(|n| n.id.clone());
+        db.modify_app_settings_atomic(false, false, |settings| {
+            if settings.active_node_id != prior || prior == next {
+                return Ok((false, ()));
+            }
+            settings.active_node_id = next;
+            Ok((true, ()))
+        })?;
     }
 
     Ok(LocalConfigImportResult {

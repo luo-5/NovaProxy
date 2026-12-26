@@ -7,8 +7,8 @@ use serde::{de::DeserializeOwned, Serialize};
 use super::{Database, StorageResult};
 
 pub(super) const APP_SETTINGS_KEY: &str = "app_settings";
-const ROUTING_SETTINGS_KEY: &str = "routing_settings";
-const DNS_SETTINGS_KEY: &str = "dns_settings";
+pub(super) const ROUTING_SETTINGS_KEY: &str = "routing_settings";
+pub(super) const DNS_SETTINGS_KEY: &str = "dns_settings";
 
 fn encrypt_secret_field(secrets: &SecretBox, value: &str) -> StorageResult<String> {
     if value.is_empty() || is_encrypted(value) {
@@ -24,7 +24,7 @@ fn decrypt_secret_field(secrets: &SecretBox, stored: &str) -> StorageResult<Stri
     secrets.decrypt_secret(stored)
 }
 
-fn encrypt_app_settings_for_storage(
+pub(super) fn encrypt_app_settings_for_storage(
     secrets: &SecretBox,
     settings: &AppSettings,
 ) -> StorageResult<AppSettings> {
@@ -38,7 +38,7 @@ fn encrypt_app_settings_for_storage(
     Ok(stored)
 }
 
-fn decrypt_app_settings_from_storage(
+pub(super) fn decrypt_app_settings_from_storage(
     secrets: &SecretBox,
     settings: &mut AppSettings,
 ) -> StorageResult<()> {
@@ -86,7 +86,11 @@ fn quarantine_corrupt_setting(conn: &Connection, key: &str, raw_json: &str) {
     );
 }
 
-fn read_json_setting_conn<T>(conn: &Connection, key: &str, strict: bool) -> StorageResult<T>
+pub(super) fn read_json_setting_conn<T>(
+    conn: &Connection,
+    key: &str,
+    strict: bool,
+) -> StorageResult<T>
 where
     T: DeserializeOwned + Default,
 {
@@ -119,7 +123,11 @@ where
     }
 }
 
-fn write_json_setting_tx<T>(tx: &Transaction<'_>, key: &str, value: &T) -> StorageResult<()>
+pub(super) fn write_json_setting_tx<T>(
+    tx: &Transaction<'_>,
+    key: &str,
+    value: &T,
+) -> StorageResult<()>
 where
     T: Serialize,
 {
@@ -140,44 +148,40 @@ fn sync_routing_mode_in_tx(
     tx: &Transaction<'_>,
     routing_mode: crate::model::RoutingMode,
 ) -> StorageResult<()> {
-    if let Ok(mut routing_settings) =
-        read_json_setting_conn::<RoutingSettings>(tx, ROUTING_SETTINGS_KEY, false)
-    {
-        if routing_settings.mode != routing_mode {
-            routing_settings.mode = routing_mode;
-            routing_settings.custom_rules.clear();
-            write_json_setting_tx(tx, ROUTING_SETTINGS_KEY, &routing_settings)?;
-        }
+    let mut routing_settings =
+        read_json_setting_conn::<RoutingSettings>(tx, ROUTING_SETTINGS_KEY, true)?;
+    if routing_settings.mode != routing_mode {
+        routing_settings.mode = routing_mode;
+        routing_settings.custom_rules.clear();
+        write_json_setting_tx(tx, ROUTING_SETTINGS_KEY, &routing_settings)?;
     }
     Ok(())
 }
 
 fn sync_dns_ipv6_in_tx(tx: &Transaction<'_>, ipv6: bool) -> StorageResult<()> {
-    if let Ok(mut dns_settings) = read_json_setting_conn::<DnsSettings>(tx, DNS_SETTINGS_KEY, false)
-    {
-        let mut changed = false;
-        if ipv6 {
-            if dns_settings.disable_ipv6 {
-                dns_settings.disable_ipv6 = false;
-                changed = true;
-            }
-            if dns_settings.strategy == DnsStrategy::Ipv4Only {
-                dns_settings.strategy = DnsStrategy::PreferIpv4;
-                changed = true;
-            }
-        } else {
-            if !dns_settings.disable_ipv6 {
-                dns_settings.disable_ipv6 = true;
-                changed = true;
-            }
-            if dns_settings.strategy != DnsStrategy::Ipv4Only {
-                dns_settings.strategy = DnsStrategy::Ipv4Only;
-                changed = true;
-            }
+    let mut dns_settings = read_json_setting_conn::<DnsSettings>(tx, DNS_SETTINGS_KEY, true)?;
+    let mut changed = false;
+    if ipv6 {
+        if dns_settings.disable_ipv6 {
+            dns_settings.disable_ipv6 = false;
+            changed = true;
         }
-        if changed {
-            write_json_setting_tx(tx, DNS_SETTINGS_KEY, &dns_settings)?;
+        if dns_settings.strategy == DnsStrategy::Ipv4Only {
+            dns_settings.strategy = DnsStrategy::PreferIpv4;
+            changed = true;
         }
+    } else {
+        if !dns_settings.disable_ipv6 {
+            dns_settings.disable_ipv6 = true;
+            changed = true;
+        }
+        if dns_settings.strategy != DnsStrategy::Ipv4Only {
+            dns_settings.strategy = DnsStrategy::Ipv4Only;
+            changed = true;
+        }
+    }
+    if changed {
+        write_json_setting_tx(tx, DNS_SETTINGS_KEY, &dns_settings)?;
     }
     Ok(())
 }
@@ -251,9 +255,11 @@ impl Database {
         F: FnOnce(&mut AppSettings) -> Result<(bool, R), String>,
     {
         let mut conn = self.conn.lock();
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
         let mut current: AppSettings =
-            read_json_setting_conn(&tx, APP_SETTINGS_KEY, false).map_err(|e| e.to_string())?;
+            read_json_setting_conn(&tx, APP_SETTINGS_KEY, true).map_err(|e| e.to_string())?;
         decrypt_app_settings_from_storage(&self.secrets, &mut current)
             .map_err(|e| e.to_string())?;
         let (should_save, result) = f(&mut current)?;
@@ -284,7 +290,39 @@ impl Database {
         // so read and write paths remain symmetrical.
         let mut without_rules = settings.clone();
         without_rules.custom_rules.clear();
-        self.save_json_setting(ROUTING_SETTINGS_KEY, &without_rules)
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::write_routing_settings_tx(&tx, &without_rules)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Update the GUI routing selection and its app-level mirror in one transaction.
+    pub fn save_routing_settings_with_mode(&self, settings: &RoutingSettings) -> StorageResult<()> {
+        let mut routing = settings.clone();
+        routing.custom_rules.clear();
+        self.save_with_app_mirror(|app, tx| {
+            app.routing_mode = routing.mode;
+            Self::write_routing_settings_tx(tx, &routing)
+        })
+    }
+
+    fn save_with_app_mirror(
+        &self,
+        update: impl FnOnce(&mut AppSettings, &Transaction<'_>) -> StorageResult<()>,
+    ) -> StorageResult<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut app: AppSettings = read_json_setting_conn(&tx, APP_SETTINGS_KEY, true)?;
+        decrypt_app_settings_from_storage(&self.secrets, &mut app)?;
+        let before = app.clone();
+        update(&mut app, &tx)?;
+        if before != app {
+            let stored = encrypt_app_settings_for_storage(&self.secrets, &app)?;
+            write_json_setting_tx(&tx, APP_SETTINGS_KEY, &stored)?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn get_dns_settings(&self) -> StorageResult<DnsSettings> {
@@ -292,6 +330,9 @@ impl Database {
     }
 
     pub fn save_dns_settings(&self, settings: &DnsSettings) -> StorageResult<()> {
-        self.save_json_setting(DNS_SETTINGS_KEY, settings)
+        self.save_with_app_mirror(|app, tx| {
+            app.ipv6 = !(settings.disable_ipv6 || settings.strategy == DnsStrategy::Ipv4Only);
+            write_json_setting_tx(tx, DNS_SETTINGS_KEY, settings)
+        })
     }
 }

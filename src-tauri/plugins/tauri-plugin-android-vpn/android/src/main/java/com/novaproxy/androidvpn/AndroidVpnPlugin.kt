@@ -43,7 +43,6 @@ import java.io.File
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.util.EnumMap
-import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -282,14 +281,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun stopVpnServiceSync(): Boolean {
-        val stoppedDirect = NovaProxyVpnService.stopActiveInstanceAndAwait(3500L)
-        if (!stoppedDirect && NovaProxyVpnService.isRunningFlag.get()) {
-            val svcIntent = Intent(activity, NovaProxyVpnService::class.java).apply {
-                action = NovaProxyVpnService.ACTION_STOP
-            }
-            activity.stopService(svcIntent)
-        }
-        return stoppedDirect || !NovaProxyVpnService.isRunningFlag.get()
+        return NovaProxyVpnService.stopActiveInstanceAndAwait(3500L)
     }
 
     private fun shouldStopRootService(): Boolean {
@@ -299,20 +291,16 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun stopRootServiceSync(): Boolean {
-        val stoppedDirect = NovaProxyRootService.stopActiveInstanceAndAwait(6000L)
-        if (!stoppedDirect && NovaProxyRootService.activeInstance != null) {
-            val svcIntent = Intent(activity, NovaProxyRootService::class.java).apply {
-                action = NovaProxyRootService.ACTION_STOP
-            }
-            activity.stopService(svcIntent)
-        }
-        val needsManualTeardown = RootProxyManager.hasStateFiles(activity) || !stoppedDirect
+        // A timeout leaves teardown queued on the service executor. Never race it
+        // with a second teardown or report that the handoff has completed.
+        if (!NovaProxyRootService.stopActiveInstanceAndAwait(6000L)) return false
+        val needsManualTeardown = RootProxyManager.hasStateFiles(activity)
         val teardownOk = if (needsManualTeardown) {
             RootProxyManager.teardown(activity).code == 0
         } else {
             true
         }
-        return (stoppedDirect || teardownOk) && !NovaProxyRootService.isRunningFlag.get()
+        return teardownOk && !NovaProxyRootService.isRunningFlag.get()
     }
 
     @Command
@@ -323,7 +311,11 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             val perAppMode = args.perAppMode?.trim()?.lowercase() ?: "all"
             val perAppList = ArrayList(args.perAppPackages)
             if (args.rootMode) {
+                NovaProxyVpnService.starts.stop("Switching to root mode")
+                val expectedEpoch = NovaProxyRootService.currentControlEpoch()
                 Thread({
+                    val starts = NovaProxyRootService.starts
+                    var dispatched: TunnelStarts.Request? = null
                     try {
                         if (NovaProxyVpnService.isRunningFlag.get() || NovaProxyVpnService.activeInstance != null) {
                             if (!stopVpnServiceSync()) {
@@ -335,7 +327,8 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                             invoke.reject("Root access is unavailable or was denied by superuser manager")
                             return@Thread
                         }
-                        val req = NovaProxyRootService.prepareStartRequest()
+                        val req = starts.prepare(expectedEpoch)
+                        dispatched = req
                         val svcIntent = Intent(activity, NovaProxyRootService::class.java).apply {
                             action = NovaProxyRootService.ACTION_START
                             putExtra(NovaProxyRootService.EXTRA_START_REQUEST_ID, req.requestId)
@@ -348,19 +341,15 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                             putStringArrayListExtra(NovaProxyRootService.EXTRA_PER_APP_PACKAGES, perAppList)
                         }
                         ContextCompat.startForegroundService(activity, svcIntent)
-                        val completed = req.latch.await(25, TimeUnit.SECONDS)
-                        val (hasResult, err) = NovaProxyRootService.consumeStartResult(req.requestId)
+                        val err = starts.await(req, 25)
                         if (err != null) {
                             invoke.reject(err)
-                        } else if (!completed && !hasResult) {
-                            NovaProxyRootService.stopActiveInstanceAndAwait(4000L)
-                            RootProxyManager.teardown(activity)
-                            invoke.reject("Timed out waiting for Android root TUN service to start")
                         } else {
                             NovaProxyTileService.consumePendingTileAction()
                             invoke.resolve(JSObject().put("started", true))
                         }
                     } catch (ex: Exception) {
+                        dispatched?.let { starts.complete(it.requestId, "Root launch failed") }
                         invoke.reject("Failed to start Android root TUN service: ${ex.message}")
                     }
                 }, "novaproxy-root-start-wait").start()
@@ -372,40 +361,40 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                 return
             }
 
+            NovaProxyRootService.starts.stop("Switching to VPN mode")
+            val starts = NovaProxyVpnService.starts
+            val expectedEpoch = starts.epoch
             val launchVpn = {
-                val (requestId, latch) = NovaProxyVpnService.prepareStartLatch()
-                val svcIntent = Intent(activity, NovaProxyVpnService::class.java).apply {
-                    action = NovaProxyVpnService.ACTION_START
-                    putExtra(NovaProxyVpnService.EXTRA_START_REQUEST_ID, requestId)
-                    putExtra(NovaProxyVpnService.EXTRA_MIXED_PORT, args.mixedPort)
-                    putExtra(NovaProxyVpnService.EXTRA_IPV6, args.ipv6)
-                    putExtra(NovaProxyVpnService.EXTRA_MTU, args.mtu)
-                    args.dnsServer?.let { putExtra(NovaProxyVpnService.EXTRA_DNS_SERVER, it) }
-                    args.logFile?.let { putExtra(NovaProxyVpnService.EXTRA_LOG_FILE, it) }
-                    args.logLevel?.let { putExtra(NovaProxyVpnService.EXTRA_LOG_LEVEL, it) }
-                    putExtra(NovaProxyVpnService.EXTRA_PER_APP_MODE, perAppMode)
-                    putStringArrayListExtra(NovaProxyVpnService.EXTRA_PER_APP_PACKAGES, perAppList)
-                }
+                val req = starts.prepare(expectedEpoch)
+                try {
+                    val svcIntent = Intent(activity, NovaProxyVpnService::class.java).apply {
+                        action = NovaProxyVpnService.ACTION_START
+                        putExtra(NovaProxyVpnService.EXTRA_START_REQUEST_ID, req.requestId)
+                        putExtra(NovaProxyVpnService.EXTRA_CONTROL_EPOCH, req.expectedEpoch)
+                        putExtra(NovaProxyVpnService.EXTRA_MIXED_PORT, args.mixedPort)
+                        putExtra(NovaProxyVpnService.EXTRA_IPV6, args.ipv6)
+                        putExtra(NovaProxyVpnService.EXTRA_MTU, args.mtu)
+                        args.dnsServer?.let { putExtra(NovaProxyVpnService.EXTRA_DNS_SERVER, it) }
+                        args.logFile?.let { putExtra(NovaProxyVpnService.EXTRA_LOG_FILE, it) }
+                        args.logLevel?.let { putExtra(NovaProxyVpnService.EXTRA_LOG_LEVEL, it) }
+                        putExtra(NovaProxyVpnService.EXTRA_PER_APP_MODE, perAppMode)
+                        putStringArrayListExtra(NovaProxyVpnService.EXTRA_PER_APP_PACKAGES, perAppList)
+                    }
 
-                ContextCompat.startForegroundService(activity, svcIntent)
-                // C-04 + NP-P1-03: Wait for requestId-scoped VpnService.Builder.establish() result
-                Thread({
-                    try {
-                        val completed = latch.await(5, TimeUnit.SECONDS)
-                        val (hasResult, err) = NovaProxyVpnService.consumeStartResult(requestId)
+                    ContextCompat.startForegroundService(activity, svcIntent)
+                    Thread({
+                        val err = starts.await(req, 5)
                         if (err != null) {
                             invoke.reject(err)
-                        } else if (!completed && !hasResult) {
-                            invoke.reject("Timed out waiting for Android VpnService to establish tunnel")
                         } else {
                             NovaProxyTileService.consumePendingTileAction()
                             invoke.resolve(JSObject().put("started", true))
                         }
-                    } catch (ex: Exception) {
-                        NovaProxyVpnService.consumeStartError(requestId)
-                        invoke.reject("Interrupted while waiting for VpnService startup: ${ex.message}")
-                    }
-                }, "novaproxy-vpn-start-wait").start()
+                    }, "novaproxy-vpn-start-wait").start()
+                } catch (ex: Exception) {
+                    starts.complete(req.requestId, "VPN launch failed")
+                    throw ex
+                }
             }
 
             if (shouldStopRootService()) {
@@ -430,6 +419,9 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun stopVpn(invoke: Invoke) {
+        // A launch may still be awaiting permission or delivery to onStartCommand.
+        NovaProxyVpnService.starts.stop("VPN stopped")
+        NovaProxyRootService.starts.stop("Root tunnel stopped")
         Thread({
             try {
                 // C-04: Stop active service instance on background thread without calling startService()
@@ -493,12 +485,9 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
     fun cleanupRootRules(invoke: Invoke) {
         Thread({
             try {
-                if (NovaProxyRootService.isRunningFlag.get() || NovaProxyRootService.activeInstance != null) {
-                    NovaProxyRootService.stopActiveInstanceAndAwait(6000L)
-                    val svcIntent = Intent(activity, NovaProxyRootService::class.java).apply {
-                        action = NovaProxyRootService.ACTION_STOP
-                    }
-                    activity.stopService(svcIntent)
+                if (!NovaProxyRootService.stopActiveInstanceAndAwait(6000L)) {
+                    invoke.reject("Root tunnel teardown did not finish cleanly")
+                    return@Thread
                 }
                 val res = RootProxyManager.teardown(activity)
                 invoke.resolve(JSObject().put("cleaned", res.code == 0))
@@ -516,8 +505,29 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(obj)
     }
 
+    // The standard manifest has no marker. An unreadable manifest must not
+    // enable package installation on a store-managed build.
+    private val distributionChannel: String by lazy {
+        try {
+            @Suppress("DEPRECATION")
+            val appInfo = activity.packageManager.getApplicationInfo(activity.packageName, PackageManager.GET_META_DATA)
+            appInfo.metaData?.getString("novaproxy.distribution_channel") ?: "standard"
+        } catch (_: Exception) {
+            "unknown"
+        }
+    }
+
+    @Command
+    fun getDistributionChannel(invoke: Invoke) {
+        invoke.resolve(JSObject().put("channel", distributionChannel))
+    }
+
     @Command
     fun canRequestPackageInstalls(invoke: Invoke) {
+        if (distributionChannel != "standard") {
+            invoke.resolve(JSObject().put("allowed", false))
+            return
+        }
         val allowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             activity.packageManager.canRequestPackageInstalls()
         } else {
@@ -555,6 +565,10 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun installApk(invoke: Invoke) {
+        if (distributionChannel != "standard") {
+            invoke.reject("Updates are managed by the distribution channel")
+            return
+        }
         try {
             val args = invoke.parseArgs(InstallApkArgs::class.java)
             val rawPath = args.path.trim()

@@ -78,13 +78,13 @@ import {
   } from "../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
 import {
-  shouldCacheAppUpdateCheck,
+  supportsInAppUpdate,
+  createDashboardUpdateCheck,
   shouldRetryAppUpdateOnConnect,
 } from "../lib/appUpdater";
 import { usePageVisibility } from "../hooks/usePageVisibility";
 
-let appUpdateCheckInFlight = false;
-const APP_UPDATE_LAST_CHECK_KEY = "novaproxy_last_app_update_check_ms";
+const requestUpdate = createDashboardUpdateCheck(() => checkAppUpdate());
 
 export const Dashboard: React.FC = () => {
   const { t } = useTranslation();
@@ -270,35 +270,16 @@ export const Dashboard: React.FC = () => {
       .catch(() => {});
 
     const triggerAppUpdateCheck = (force: boolean) => {
-      if (appUpdateCheckInFlight) return;
-      const lastCheckMs = Number(
-        sessionStorage.getItem(APP_UPDATE_LAST_CHECK_KEY) || "0"
-      );
-      if (
-        !force &&
-        Number.isFinite(lastCheckMs) &&
-        lastCheckMs > 0 &&
-        Date.now() - lastCheckMs <= 30 * 60 * 1000
-      ) {
-        return;
-      }
-      appUpdateCheckInFlight = true;
-      checkAppUpdate()
-        .then((res) => {
-          if (shouldCacheAppUpdateCheck(res)) {
-            sessionStorage.setItem(
-              APP_UPDATE_LAST_CHECK_KEY,
-              String(Date.now())
-            );
-          } else {
-            sessionStorage.removeItem(APP_UPDATE_LAST_CHECK_KEY);
+      if (!supportsInAppUpdate(useAppStore.getState().platformInfo)) return;
+      const previous = useAppStore.getState().appUpdateInfo;
+      requestUpdate(force, previous !== null)
+        ?.then((result) => {
+          // A manual Settings check may already have supplied a newer release.
+          if (active && useAppStore.getState().appUpdateInfo === previous) {
+            setAppUpdateInfo(result);
           }
-          if (active) setAppUpdateInfo(res);
         })
-        .catch(() => {})
-        .finally(() => {
-          appUpdateCheckInFlight = false;
-        });
+        .catch(() => {});
     };
 
     // NP-P2-02: Cache complete app update checks for 30 minutes per session so tab switches
@@ -988,7 +969,7 @@ export const Dashboard: React.FC = () => {
             </span>
           </button>
         </div>
-      ) : appUpdateInfo?.has_update ? (
+      ) : supportsInAppUpdate(platformInfo) && appUpdateInfo?.has_update ? (
         <AppUpdatePanel
           release={appUpdateInfo}
           useProxy={isConnected}
@@ -1864,7 +1845,7 @@ export const Dashboard: React.FC = () => {
                       className={`sketch-badge font-sans text-[10px] transition-colors md:text-[11px] ${
                         health.missing_components.length > 0
                           ? "sketch-badge-amber hover:opacity-80"
-                          : appUpdateInfo?.has_update
+                          : supportsInAppUpdate(platformInfo) && appUpdateInfo?.has_update
                           ? "sketch-badge-blue hover:opacity-80"
                           : "sketch-badge-green hover:opacity-80"
                       }`}
@@ -1878,7 +1859,7 @@ export const Dashboard: React.FC = () => {
                             })}
                           </span>
                         </>
-                      ) : appUpdateInfo?.has_update ? (
+                      ) : supportsInAppUpdate(platformInfo) && appUpdateInfo?.has_update ? (
                         <>
                           <Sparkles className="h-3 w-3" aria-hidden="true" />
                           <span>{t("dashboard.checkUpdatesPill")}</span>

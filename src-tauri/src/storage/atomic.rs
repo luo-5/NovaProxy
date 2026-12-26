@@ -52,6 +52,11 @@ pub fn apply_windows_sddl_dacl(path: &Path, sddl: &str) -> std::io::Result<()> {
     windows_acl::apply_sddl_dacl(path, sddl)
 }
 
+#[cfg(windows)]
+pub(crate) fn enforce_private_file_acl(path: &Path) -> std::io::Result<()> {
+    windows_acl::apply_owner_only_dacl(path, false)
+}
+
 /// Best-effort Windows ACL restriction: replaces the DACL of `path` with a protected one granting
 /// Full Access to the current user and LOCAL_SYSTEM only. Missing paths are skipped silently and
 /// failures are logged instead of aborting the caller (mirrors the lenient Unix behaviour).
@@ -104,15 +109,31 @@ fn atomic_write_file_impl(target: &Path, content: &[u8], owner_only: bool) -> st
     );
     let temp_path = target.with_file_name(temp_name);
 
+    // Never follow or clean up a pre-existing temporary path. Apply private
+    // permissions before writing data, without chmod on the published path.
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if owner_only {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp_path)?;
     let write_res = (|| -> std::io::Result<()> {
-        let mut file = File::create(&temp_path)?;
         if owner_only {
-            set_owner_only_file_perms(&temp_path);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+            #[cfg(windows)]
+            enforce_private_file_acl(&temp_path)?;
         }
         file.write_all(content)?;
         file.sync_all()?;
         Ok(())
     })();
+    drop(file);
 
     if let Err(e) = write_res {
         let _ = std::fs::remove_file(&temp_path);
@@ -127,10 +148,6 @@ fn atomic_write_file_impl(target: &Path, content: &[u8], owner_only: bool) -> st
         let _ = std::fs::remove_file(&temp_path);
         return Err(e);
     }
-    if owner_only {
-        set_owner_only_file_perms(target);
-    }
-
     Ok(())
 }
 

@@ -494,6 +494,49 @@ async fn probe_single_service(
     }
 }
 
+#[cfg(feature = "cli")]
+pub(crate) async fn speed(
+    s: &crate::service::AppState,
+    node: &ProxyNode,
+    nodes: &[ProxyNode],
+    url: &reqwest::Url,
+    bytes: u64,
+    timeout: u64,
+) -> Result<ThroughputCheckResult, String> {
+    let settings = s.db.get_app_settings().map_err(|_| "settings")?;
+    let dns = s.db.get_dns_settings().map_err(|_| "dns")?;
+    let core = spawn_single_node_ephemeral_socks(
+        &s.core_manager,
+        node,
+        nodes,
+        &settings,
+        Some(&dns),
+        None,
+    )
+    .await?;
+    let result = async {
+        let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{}", core.mixed_port()))
+            .map_err(|_| "proxy")?;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .proxy(proxy)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| "client")?;
+        Ok(run_capped_throughput_probe(
+            &client,
+            url.as_str(),
+            bytes,
+            Duration::from_secs(timeout),
+            &ExitCheckCancelToken::default(),
+        )
+        .await)
+    }
+    .await;
+    core.shutdown().await;
+    result
+}
+
 async fn run_capped_throughput_probe(
     client: &reqwest::Client,
     url: &str,

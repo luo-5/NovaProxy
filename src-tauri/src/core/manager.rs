@@ -582,6 +582,10 @@ impl CoreManager {
         self.state.lock().active_clash_api_secret.clone()
     }
 
+    #[cfg(feature = "cli")]
+    pub(crate) fn record_mode(&self, mode: crate::model::RoutingMode) {
+        self.state.lock().active_routing_mode = Some(mode);
+    }
     pub fn active_routing_mode(&self) -> Option<crate::model::RoutingMode> {
         self.state.lock().active_routing_mode
     }
@@ -718,6 +722,11 @@ impl CoreManager {
     pub fn mark_config_dirty(&self) {
         let mut guard = self.state.lock();
         guard.config_generation = guard.config_generation.wrapping_add(1);
+    }
+
+    /// Keep a restore transaction mutually exclusive with core start, stop and recovery.
+    pub(crate) fn try_lock_lifecycle(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        self.lifecycle_lock.try_lock().ok()
     }
 
     pub fn is_config_dirty(&self) -> bool {
@@ -860,7 +869,7 @@ impl CoreManager {
             .collect()
     }
 
-    fn build_scene_reconcile_targets(
+    pub(crate) fn build_scene_reconcile_targets(
         core: CoreType,
         routing: &RoutingSettings,
         nodes: &[ProxyNode],
@@ -873,6 +882,11 @@ impl CoreManager {
         } else {
             None
         };
+        let (auto, direct) = if core == CoreType::Mihomo {
+            ("AUTO", "DIRECT")
+        } else {
+            ("auto", "direct")
+        };
         routing
             .scene_groups
             .iter()
@@ -882,39 +896,29 @@ impl CoreManager {
                         && g.target_mode == crate::model::routing::SceneTargetMode::Block)
             })
             .map(|g| {
-                let expected_candidates = match g.target_mode {
-                    crate::model::routing::SceneTargetMode::Direct => {
-                        vec!["direct".to_string(), "DIRECT".to_string()]
-                    }
-                    crate::model::routing::SceneTargetMode::Auto => {
-                        vec!["auto".to_string(), "AUTO".to_string()]
-                    }
-                    crate::model::routing::SceneTargetMode::Node => {
-                        let mut cands = Vec::new();
-                        if let Some(ref tid) = g.target_node_id {
-                            if let Some(ref names) = mihomo_names {
-                                if let Some(mn) = names.get(tid) {
-                                    cands.push(mn.clone());
-                                }
-                            }
-                            cands.push(tid.clone());
-                            if let Some(n) = nodes.iter().find(|n| &n.id == tid) {
-                                if !n.name.trim().is_empty() && !cands.contains(&n.name) {
-                                    cands.push(n.name.clone());
-                                }
-                            }
-                        }
-                        if cands.is_empty() {
-                            cands.push("auto".to_string());
-                            cands.push("AUTO".to_string());
-                        }
-                        cands
-                    }
-                    crate::model::routing::SceneTargetMode::Block => vec!["REJECT".to_string()],
+                // Alternate spellings and raw node names may select a different outbound.
+                // Only send the exact tag generated for the running engine.
+                let target = match g.target_mode {
+                    crate::model::routing::SceneTargetMode::Direct => direct.to_owned(),
+                    crate::model::routing::SceneTargetMode::Auto => g
+                        .target_group_id
+                        .as_deref()
+                        .map(crate::service::groups::tag)
+                        .unwrap_or_else(|| auto.to_owned()),
+                    crate::model::routing::SceneTargetMode::Node => g
+                        .target_node_id
+                        .as_ref()
+                        .and_then(|id| match &mihomo_names {
+                            Some(names) => names.get(id),
+                            None => nodes.iter().find(|n| n.id == *id).map(|n| &n.id),
+                        })
+                        .cloned()
+                        .unwrap_or_else(|| auto.to_owned()),
+                    crate::model::routing::SceneTargetMode::Block => "REJECT".to_owned(),
                 };
                 SceneReconcileTarget {
                     group_tag: g.id.clone(),
-                    expected_candidates,
+                    expected_candidates: vec![target],
                 }
             })
             .collect()
@@ -2236,14 +2240,12 @@ impl CoreManager {
                     Duration::from_millis(400),
                 )
                 .await;
-                for (group_tag, prev, selected) in healed {
+                if !healed.is_empty() {
                     self.emit_log(
                         Some(core),
                         LogStream::System,
                         LogLevel::Warn,
-                        format!(
-                            "[Scene Guard] Scene selector '{group_tag}' drifted (was '{prev}'); reconciled to '{selected}'"
-                        ),
+                        format!("[Scene Guard] Reconciled {} scene selectors", healed.len()),
                     );
                 }
             }
@@ -2814,6 +2816,34 @@ mod tests {
         DnsSettings, ProtocolConfig, RoutingMode, RoutingSettings, ShadowsocksRConfig,
         TransportConfig, VlessConfig,
     };
+
+    #[test]
+    fn scene_group_targets_only_use_engine_specific_tags() {
+        let mut node = crate::parser::parse_share_link("socks5://example.org:1080").unwrap();
+        node.name = "AUTO".to_owned();
+        let mut routing = RoutingSettings {
+            scene_routing_enabled: true,
+            scene_groups: crate::model::default_scene_groups(),
+            ..Default::default()
+        };
+        routing.scene_groups[1].target_mode = crate::model::SceneTargetMode::Direct;
+        routing.scene_groups[2].target_mode = crate::model::SceneTargetMode::Node;
+        routing.scene_groups[2].target_node_id = Some(node.id.clone());
+        for (core, expected) in [
+            (CoreType::Mihomo, ["AUTO", "DIRECT", "AUTO (2)"]),
+            (CoreType::SingBox, ["auto", "direct", node.id.as_str()]),
+        ] {
+            let targets = CoreManager::build_scene_reconcile_targets(
+                core,
+                &routing,
+                std::slice::from_ref(&node),
+            );
+            assert_eq!(targets.len(), 3);
+            for (target, tag) in targets.iter().zip(expected) {
+                assert_eq!(target.expected_candidates, [tag]);
+            }
+        }
+    }
 
     #[test]
     fn test_lifecycle_state_machine_transitions() {
@@ -3529,7 +3559,8 @@ mod tests {
 
     #[test]
     fn test_plan_start_request_missing_active_node_fails_closed() {
-        let mgr = CoreManager::new(std::env::temp_dir(), std::env::temp_dir());
+        let work = crate::test_support::WorkDir::new();
+        let mgr = CoreManager::new(std::env::temp_dir(), &work.0);
         let nodes = vec![ProxyNode {
             id: "node-jp".to_string(),
             name: "JP-Node".to_string(),

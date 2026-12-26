@@ -6,12 +6,12 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 export function formatBytes(bytes: number, decimals = 2) {
-  if (!bytes || bytes <= 0) return "0 B";
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   const k = 1024;
-  const dm = decimals < 0 ? 0 : decimals;
+  const dm = Math.max(0, Math.min(100, decimals));
   const sizes = ["B", "KB", "MB", "GB", "TB", "PB"];
   const i = Math.floor(Math.log(bytes) / Math.log(k));
-  const idx = Math.min(i, sizes.length - 1);
+  const idx = Math.max(0, Math.min(i, sizes.length - 1));
   return parseFloat((bytes / Math.pow(k, idx)).toFixed(dm)) + " " + sizes[idx];
 }
 
@@ -151,7 +151,10 @@ export function getProtocolBadge(protocol: string): {
 export function formatRelativeTime(
   timestampSec: number | null | undefined
 ): string {
-  if (!timestampSec || isNaN(timestampSec) || timestampSec <= 0) return "Never";
+  if (!timestampSec || !Number.isFinite(timestampSec) || timestampSec <= 0) return "Never";
+  // Older database rows store milliseconds, matching the scheduler's compatibility path.
+  if (timestampSec > 10_000_000_000) timestampSec = Math.floor(timestampSec / 1000);
+  if (timestampSec > 8_640_000_000_000) return "Never";
   const now = Math.floor(Date.now() / 1000);
   const diff = now - timestampSec;
   if (diff < -5) {

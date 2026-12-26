@@ -273,12 +273,19 @@ async fn test_live_github_app_update_download_verify_and_nsis_args() {
         check.expected_sha256,
         check.can_auto_install
     );
-    assert!(check.can_auto_install);
     assert!(check.asset_name.is_some());
-    assert!(check
-        .expected_sha256
-        .as_ref()
-        .is_some_and(|h| h.len() == 64));
+    if check.has_update {
+        assert!(check.can_auto_install);
+        assert!(check
+            .expected_sha256
+            .as_ref()
+            .is_some_and(|h| h.len() == 64));
+    } else {
+        // The current version skips checksum prefetch. The explicit download
+        // below must still verify the signed manifest and the installer.
+        assert!(!check.can_auto_install);
+        assert!(check.expected_sha256.is_none());
+    }
 
     let updates_dir = std::env::temp_dir().join(format!(
         "novaproxy_live_update_test_{}",
@@ -308,6 +315,10 @@ async fn test_live_github_app_update_download_verify_and_nsis_args() {
         progress_count
     );
     assert!(downloaded.installer_path.is_file());
+    assert_eq!(downloaded.sha256.len(), 64);
+    if let Some(hash) = check.expected_sha256 {
+        assert!(downloaded.sha256.eq_ignore_ascii_case(&hash));
+    }
     assert!(saw_verifying);
     assert!(progress_count >= 2);
     verify_installer_file_magic(
@@ -441,4 +452,109 @@ async fn test_root_tun_bridge_config_schema_and_singbox_check() {
     }
 
     let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_linux_proxy_restores_independent_backends_and_retries() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    // Keep environment changes and desktop command doubles local to the child.
+    if std::env::var_os("NVP_TEST_DESKTOP_CHILD").is_none() {
+        let root = std::env::temp_dir().join(format!("nvp-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        for (name, script) in [
+            (
+                "gsettings",
+                r#"#!/bin/sh
+file="$HOME/$2.$3"
+case "$1" in
+get) if test -e "$file"; then /bin/cat "$file"; else echo "''"; fi ;;
+set) printf '%s' "$4" > "$file" ;;
+esac
+"#,
+            ),
+            (
+                "kreadconfig6",
+                r#"#!/bin/sh
+if test -e "$HOME/$6"; then /bin/cat "$HOME/$6"; else echo "$8"; fi
+"#,
+            ),
+            (
+                "kwriteconfig6",
+                r#"#!/bin/sh
+test "$1" = "--version" && exit 0
+if test "$7" = "--delete"; then /bin/rm -f "$HOME/$6"; else printf '%s' "$7" > "$HOME/$6"; fi
+"#,
+            ),
+        ] {
+            let path = root.join(name);
+            fs::write(&path, script).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "test_linux_proxy_restores_independent_backends_and_retries",
+            ])
+            .env("PATH", &root)
+            .env("HOME", &root)
+            .env("XDG_CONFIG_HOME", &root)
+            .env("DBUS_SESSION_BUS_ADDRESS", "test")
+            .env("NVP_TEST_DESKTOP_CHILD", "yes")
+            .status()
+            .unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    let root = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let path = root.join("environment.d/99-novaproxy.conf");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let original = b"# local preferences\nHTTP_PROXY=http://old:8989\nEXTRA=keep\n";
+    fs::write(&path, original).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    let settings = [
+        ("org.gnome.system.proxy.mode", "'auto'"),
+        ("org.gnome.system.proxy.https.host", "'private'"),
+        (
+            "org.gnome.system.proxy.ignore-hosts",
+            "['internal', 'localhost']",
+        ),
+        ("ProxyType", "2"),
+        ("httpProxy", "http://other:8070"),
+    ];
+    for (key, value) in settings {
+        fs::write(root.join(key), value).unwrap();
+    }
+    let manager = SystemProxyManager::new();
+    manager.set_proxy("127.0.0.1:17890", None).unwrap();
+    manager.set_proxy("127.0.0.1:17891", None).unwrap();
+    assert_eq!(fs::read_to_string(root.join("ProxyType")).unwrap(), "1");
+    assert_eq!(
+        fs::read_to_string(root.join("org.gnome.system.proxy.mode")).unwrap(),
+        "manual"
+    );
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(manager.restore_original().is_err());
+    assert!(manager.is_active());
+    fs::remove_dir(&path).unwrap();
+    manager.restore_original().unwrap();
+    assert!(!manager.is_active());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    for (key, value) in settings {
+        assert_eq!(fs::read_to_string(root.join(key)).unwrap(), value);
+    }
+    assert!(!root.join("socksProxy").exists());
+    fs::remove_file(&path).unwrap();
+    manager.set_proxy("127.0.0.1:17892", None).unwrap();
+    drop(manager);
+    assert!(!path.exists());
 }

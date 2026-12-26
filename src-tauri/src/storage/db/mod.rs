@@ -1,3 +1,4 @@
+mod backup;
 mod groups;
 mod latency;
 mod migrations;

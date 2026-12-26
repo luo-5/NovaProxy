@@ -35,9 +35,12 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": [
-      "resources/cores/*"
-    ],
+    "resources": {
+      "resources/cores/*": "resources/cores/",
+      "../LICENSE": "licenses/LICENSE",
+      "../docs/THIRD_PARTY_LICENSES.md": "licenses/THIRD_PARTY_LICENSES.md",
+      "../docs/CORE_SOURCE_OFFER.md": "licenses/CORE_SOURCE_OFFER.md"
+    },
     "windows": {
       "nsis": {
         "compression": "lzma",

@@ -495,12 +495,14 @@ export async function getDefaultSceneGroups(): Promise<SceneGroup[]> {
 export async function switchSceneGroupTarget(
   sceneId: string,
   targetMode: SceneTargetMode,
-  targetNodeId?: string | null
+  targetNodeId?: string | null,
+  targetGroupId?: string | null
 ): Promise<SceneSwitchResult> {
   return await trackedInvoke<SceneSwitchResult>("switch_scene_group_target", {
     sceneId,
     targetMode,
     targetNodeId: targetNodeId ?? null,
+    targetGroupId: targetGroupId ?? null,
   });
 }
 
@@ -684,8 +686,26 @@ export async function testAllNodesLatency(
   });
 }
 
-export async function listGroups(): Promise<NodeGroup[]> {
-  return await trackedInvoke<NodeGroup[]>("list_groups");
+export async function listGroups(resolveMembers = false): Promise<NodeGroup[]> {
+  return trackedInvoke<NodeGroup[]>("list_groups", { resolveMembers });
+}
+
+export function savePolicyGroup(group: NodeGroup) {
+  return trackedInvoke<NodeGroup>("upsert_node_group", { group });
+}
+
+export function removePolicyGroup(id: string) {
+  return trackedInvoke<void>("delete_node_group", { id });
+}
+
+export function previewPolicyMembers(group: NodeGroup) {
+  return trackedInvoke<string[]>("preview_node_group_members", { group });
+}
+
+export type PolicySelections = Record<string, { now: string; delay: number | null }>;
+
+export function getPolicySelections() {
+  return trackedInvoke<PolicySelections>("get_group_runtime_selection");
 }
 
 export async function selectActiveNode(id: string): Promise<void> {
@@ -697,7 +717,33 @@ export async function getCoreTraffic(): Promise<CoreTraffic> {
 }
 
 export async function getCoreConnections(): Promise<CoreConnectionsReport> {
-  return await trackedInvoke<CoreConnectionsReport>("get_core_connections");
+  // Cores differ in how they encode absent fields and numeric ports.
+  const raw = await trackedInvoke<CoreConnectionsReport | null>("get_core_connections");
+  const bytes = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0;
+  const connections: ConnectionItem[] = [];
+  for (const row of Array.isArray(raw?.connections) ? raw.connections : []) {
+    if (typeof row?.id !== "string" || !row.id.trim()) continue;
+    const metadata: ConnectionMetadata = {};
+    for (const key of ["network", "type", "sourceIP", "destinationIP", "host", "dnsMode", "process", "processPath"] as const) {
+      const field = row.metadata?.[key];
+      if (typeof field === "string") metadata[key] = field;
+    }
+    for (const key of ["sourcePort", "destinationPort"] as const) {
+      const port = row.metadata?.[key];
+      if (typeof port === "string" || typeof port === "number") metadata[key] = String(port);
+    }
+    connections.push({
+      id: row.id,
+      metadata,
+      upload: bytes(row.upload),
+      download: bytes(row.download),
+      start: typeof row.start === "string" ? row.start : "",
+      chains: Array.isArray(row.chains) ? row.chains.filter((v) => typeof v === "string") : [],
+      rule: typeof row.rule === "string" ? row.rule : "",
+      rulePayload: typeof row.rulePayload === "string" ? row.rulePayload : undefined,
+    });
+  }
+  return { connections, uploadTotal: bytes(raw?.uploadTotal), downloadTotal: bytes(raw?.downloadTotal) };
 }
 
 export async function closeCoreConnection(id?: string): Promise<void> {

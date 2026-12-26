@@ -576,130 +576,78 @@ mod linux_proxy {
         })
     }
 
-    fn write_env_conf(host: &str, port: u16, bypass: &[String]) {
-        let Some(path) = env_conf_path() else {
-            return;
-        };
-        if let Some(dir) = path.parent() {
-            if std::fs::create_dir_all(dir).is_err() {
-                return;
-            }
-        }
-        let host_for_url = if host.contains(':') && !host.starts_with('[') {
-            format!("[{host}]")
+    const GNOME_KEYS: [(&str, &str); 8] = [
+        ("org.gnome.system.proxy.http", "host"),
+        ("org.gnome.system.proxy.http", "port"),
+        ("org.gnome.system.proxy.https", "host"),
+        ("org.gnome.system.proxy.https", "port"),
+        ("org.gnome.system.proxy.socks", "host"),
+        ("org.gnome.system.proxy.socks", "port"),
+        ("org.gnome.system.proxy", "ignore-hosts"),
+        ("org.gnome.system.proxy", "mode"),
+    ];
+    const KDE_KEYS: [&str; 5] = [
+        "httpProxy",
+        "httpsProxy",
+        "socksProxy",
+        "NoProxyFor",
+        "ProxyType",
+    ];
+    const KDE_ARGS: [&str; 5] = ["--file", "kioslaverc", "--group", "Proxy Settings", "--key"];
+
+    // The public status report is lossy. Preserve each backend independently,
+    // including a missing environment file and the original GNOME GVariants.
+    type EnvFile = (std::path::PathBuf, Option<(Vec<u8>, u32)>);
+    #[derive(Clone, Default)]
+    pub(super) struct Baseline {
+        env: Option<EnvFile>,
+        gnome: Option<Vec<String>>,
+        kde: Option<(&'static str, Vec<Option<String>>)>,
+    }
+
+    fn run(cmd: &mut Command) -> Result<(), SystemError> {
+        if cmd.output()?.status.success() {
+            Ok(())
         } else {
-            host.to_string()
-        };
-        let http = format!("http://{host_for_url}:{port}");
-        let socks = format!("socks5://{host_for_url}:{port}");
-        let no_proxy = bypass.join(",");
-        let content = format!(
-            "HTTP_PROXY={http}\nHTTPS_PROXY={http}\nALL_PROXY={socks}\nNO_PROXY={no_proxy}\nhttp_proxy={http}\nhttps_proxy={http}\nall_proxy={socks}\nno_proxy={no_proxy}\n"
-        );
-        let _ = std::fs::write(path, content);
-    }
-
-    fn remove_env_conf() {
-        if let Some(path) = env_conf_path() {
-            let _ = std::fs::remove_file(path);
+            Err(SystemError::General(
+                "Could not update desktop proxy settings".into(),
+            ))
         }
     }
 
-    pub fn set(server: &str, bypass_str: &str) -> Result<(), SystemError> {
-        let (host, port) = split_host_port(server);
-        let port_str = port.to_string();
-        let bypass = normalize_bypass_domains(bypass_str);
-        write_env_conf(&host, port, &bypass);
+    fn put_env(path: &std::path::Path, data: &[u8], mode: u32) -> std::io::Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_file_name(format!(".novaproxy-{}", uuid::Uuid::new_v4()));
+        let mut f = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        let result = (|| {
+            f.write_all(data)?;
+            f.set_permissions(std::fs::Permissions::from_mode(mode & 0o777))?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, path)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(tmp);
+        }
+        result
+    }
 
+    fn remove_env(path: &std::path::Path) -> std::io::Result<()> {
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
+    fn notify_kde() {
         if has_dbus_session() {
-            let formatted_ignore = format!(
-                "[{}]",
-                bypass
-                    .iter()
-                    .map(|s| format!("'{}'", s.replace('\'', "")))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-            let _ = Command::new("gsettings")
-                .args(["set", "org.gnome.system.proxy", "mode", "manual"])
-                .status();
-            for proto in ["http", "https", "socks"] {
-                let schema = format!("org.gnome.system.proxy.{proto}");
-                let _ = Command::new("gsettings")
-                    .args(["set", &schema, "host", &host])
-                    .status();
-                let _ = Command::new("gsettings")
-                    .args(["set", &schema, "port", &port_str])
-                    .status();
-            }
-            let _ = Command::new("gsettings")
-                .args([
-                    "set",
-                    "org.gnome.system.proxy",
-                    "ignore-hosts",
-                    &formatted_ignore,
-                ])
-                .status();
-        }
-
-        if let Some(kw) = find_kwriteconfig() {
-            let host_for_url = if host.contains(':') && !host.starts_with('[') {
-                format!("[{host}]")
-            } else {
-                host.clone()
-            };
-            let proxy_url = format!("http://{host_for_url}:{port}");
-            let socks_url = format!("socks://{host_for_url}:{port}");
-            let no_proxy = bypass.join(",");
-            for args in [
-                vec![
-                    "--file",
-                    "kioslaverc",
-                    "--group",
-                    "Proxy Settings",
-                    "--key",
-                    "ProxyType",
-                    "1",
-                ],
-                vec![
-                    "--file",
-                    "kioslaverc",
-                    "--group",
-                    "Proxy Settings",
-                    "--key",
-                    "httpProxy",
-                    &proxy_url,
-                ],
-                vec![
-                    "--file",
-                    "kioslaverc",
-                    "--group",
-                    "Proxy Settings",
-                    "--key",
-                    "httpsProxy",
-                    &proxy_url,
-                ],
-                vec![
-                    "--file",
-                    "kioslaverc",
-                    "--group",
-                    "Proxy Settings",
-                    "--key",
-                    "socksProxy",
-                    &socks_url,
-                ],
-                vec![
-                    "--file",
-                    "kioslaverc",
-                    "--group",
-                    "Proxy Settings",
-                    "--key",
-                    "NoProxyFor",
-                    &no_proxy,
-                ],
-            ] {
-                let _ = Command::new(kw).args(&args).status();
-            }
             let _ = Command::new("dbus-send")
                 .args([
                     "--type=signal",
@@ -707,14 +655,161 @@ mod linux_proxy {
                     "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
                     "string:",
                 ])
-                .status();
+                .output();
+        }
+    }
+
+    impl Baseline {
+        pub(super) fn capture() -> Result<Self, SystemError> {
+            use std::os::unix::fs::PermissionsExt;
+            let env = if let Some(path) = env_conf_path() {
+                let old = match std::fs::symlink_metadata(&path) {
+                    Ok(meta) if meta.is_file() => {
+                        Some((std::fs::read(&path)?, meta.permissions().mode()))
+                    }
+                    Ok(_) => {
+                        return Err(SystemError::General(
+                            "Expected regular environment config file".into(),
+                        ))
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(e.into()),
+                };
+                Some((path, old))
+            } else {
+                None
+            };
+            let gnome = if has_dbus_session() {
+                GNOME_KEYS
+                    .iter()
+                    .map(|(schema, key)| {
+                        let result = Command::new("gsettings")
+                            .args(["get", schema, key])
+                            .output()
+                            .ok()?;
+                        result.status.success().then(|| {
+                            String::from_utf8_lossy(&result.stdout)
+                                .trim_end()
+                                .to_owned()
+                        })
+                    })
+                    .collect::<Option<Vec<_>>>()
+            } else {
+                None
+            };
+            let kde = find_kwriteconfig()
+                .zip(find_kreadconfig())
+                .and_then(|(write, read)| {
+                    let absent = uuid::Uuid::new_v4().to_string();
+                    let values = KDE_KEYS
+                        .iter()
+                        .map(|key| {
+                            let result = Command::new(read)
+                                .args(KDE_ARGS)
+                                .args([*key, "--default", &absent])
+                                .output()
+                                .ok()?;
+                            if !result.status.success() {
+                                return None;
+                            }
+                            let v = String::from_utf8_lossy(&result.stdout)
+                                .trim_end_matches('\n')
+                                .to_owned();
+                            Some((v != absent).then_some(v))
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    Some((write, values))
+                });
+            if env.is_none() && gnome.is_none() && kde.is_none() {
+                return Err(SystemError::General(
+                    "No available proxy settings backend".into(),
+                ));
+            }
+            Ok(Self { env, gnome, kde })
         }
 
-        Ok(())
+        pub(super) fn apply(&self, target: Option<(&str, &str)>) -> Result<(), SystemError> {
+            let mut result = Ok(());
+            let mut record = |r: Result<(), SystemError>| {
+                if result.is_ok() {
+                    result = r;
+                }
+            };
+            let (host, port) = target.map(|(s, _)| split_host_port(s)).unwrap_or_default();
+            let bypass = target
+                .map(|(_, b)| normalize_bypass_domains(b))
+                .unwrap_or_default();
+            let addr = if host.contains(':') && !host.starts_with('[') {
+                format!("[{host}]:{port}")
+            } else {
+                format!("{host}:{port}")
+            };
+            let http = format!("http://{addr}");
+            let ignore = bypass.join(",");
+            if let Some((path, old)) = &self.env {
+                let r = if target.is_some() {
+                    let socks = format!("socks5://{addr}");
+                    let content=format!("HTTP_PROXY={http}\nHTTPS_PROXY={http}\nALL_PROXY={socks}\nNO_PROXY={ignore}\nhttp_proxy={http}\nhttps_proxy={http}\nall_proxy={socks}\nno_proxy={ignore}\n");
+                    put_env(path, content.as_bytes(), 0o600)
+                } else if let Some((bytes, mode)) = old {
+                    put_env(path, bytes, *mode)
+                } else {
+                    remove_env(path)
+                };
+                record(r.map_err(SystemError::from));
+            }
+            if let Some(old) = &self.gnome {
+                let list = format!(
+                    "[{}]",
+                    bypass
+                        .iter()
+                        .map(|s| format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'")))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                for ((schema, key), value) in GNOME_KEYS.into_iter().zip(old) {
+                    let new = match key {
+                        "host" => host.clone(),
+                        "port" => port.to_string(),
+                        "ignore-hosts" => list.clone(),
+                        _ => "manual".to_string(),
+                    };
+                    record(run(Command::new("gsettings").args([
+                        "set",
+                        schema,
+                        key,
+                        if target.is_some() { &new } else { value },
+                    ])));
+                }
+            }
+            if let Some((bin, old)) = &self.kde {
+                let values = [
+                    http.clone(),
+                    http,
+                    format!("socks://{addr}"),
+                    ignore,
+                    "1".into(),
+                ];
+                for ((key, value), new) in KDE_KEYS.into_iter().zip(old).zip(values) {
+                    let v = if target.is_some() {
+                        Some(new.as_str())
+                    } else {
+                        value.as_deref()
+                    };
+                    record(run(Command::new(bin)
+                        .args(KDE_ARGS)
+                        .args([key, v.unwrap_or("--delete")])));
+                }
+                notify_kde();
+            }
+            result
+        }
     }
 
     pub fn clear() -> Result<(), SystemError> {
-        remove_env_conf();
+        if let Some(path) = env_conf_path() {
+            remove_env(&path)?;
+        }
         if has_dbus_session() {
             let _ = Command::new("gsettings")
                 .args(["set", "org.gnome.system.proxy", "mode", "none"])
@@ -732,16 +827,7 @@ mod linux_proxy {
                     "0",
                 ])
                 .status();
-            if has_dbus_session() {
-                let _ = Command::new("dbus-send")
-                    .args([
-                        "--type=signal",
-                        "/KIO/Scheduler",
-                        "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
-                        "string:",
-                    ])
-                    .status();
-            }
+            notify_kde();
         }
         Ok(())
     }
@@ -749,8 +835,14 @@ mod linux_proxy {
 
 type AppliedProxyTarget = (String, Option<String>);
 
+#[cfg(target_os = "linux")]
+type Baseline = linux_proxy::Baseline;
+#[cfg(not(target_os = "linux"))]
+type Baseline = SysProxySnapshot;
+
 struct SystemProxyInner {
-    baseline: parking_lot::Mutex<Option<SysProxySnapshot>>,
+    operation: parking_lot::Mutex<()>,
+    baseline: parking_lot::Mutex<Option<Baseline>>,
     is_active: AtomicBool,
     last_applied: parking_lot::Mutex<Option<AppliedProxyTarget>>,
 }
@@ -768,6 +860,9 @@ impl SystemProxyInner {
             return Ok(());
         };
 
+        #[cfg(target_os = "linux")]
+        snap.apply(None)?;
+        #[cfg(not(target_os = "linux"))]
         restore_os_proxy_snapshot(&snap)?;
 
         *self.baseline.lock() = None;
@@ -804,6 +899,7 @@ impl SystemProxyManager {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(SystemProxyInner {
+                operation: parking_lot::Mutex::new(()),
                 baseline: parking_lot::Mutex::new(None),
                 is_active: AtomicBool::new(false),
                 last_applied: parking_lot::Mutex::new(None),
@@ -936,15 +1032,25 @@ impl SystemProxyManager {
         server: &str,
         custom_bypass: Option<&str>,
     ) -> Result<SysProxySnapshot, SystemError> {
+        let _operation = self.inner.operation.lock();
+        self.set_locked(server, custom_bypass)
+    }
+
+    fn set_locked(
+        &self,
+        server: &str,
+        custom_bypass: Option<&str>,
+    ) -> Result<SysProxySnapshot, SystemError> {
         {
-            let mut base_guard = self.inner.baseline.lock();
-            if base_guard.is_none() {
-                if let Ok(cur) = Self::query_current() {
-                    *base_guard = Some(cur);
-                }
+            let mut baseline = self.inner.baseline.lock();
+            if baseline.is_none() {
+                #[cfg(target_os = "linux")]
+                let original = Baseline::capture()?;
+                #[cfg(not(target_os = "linux"))]
+                let original = Self::query_current()?;
+                *baseline = Some(original);
             }
         }
-
         let bypass_str = custom_bypass.unwrap_or(DEFAULT_BYPASS);
 
         #[cfg(target_os = "windows")]
@@ -1040,7 +1146,19 @@ impl SystemProxyManager {
         }
         #[cfg(target_os = "linux")]
         {
-            linux_proxy::set(server, bypass_str)?;
+            let result = self
+                .inner
+                .baseline
+                .lock()
+                .as_ref()
+                .expect("baseline captured")
+                .apply(Some((server, bypass_str)));
+            if let Err(err) = result {
+                // Keep ownership if rollback fails, so shutdown can retry it.
+                self.inner.is_active.store(true, Ordering::SeqCst);
+                let _ = self.inner.restore_original();
+                return Err(err);
+            }
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         {
@@ -1055,6 +1173,7 @@ impl SystemProxyManager {
 
     /// Disables system proxy
     pub fn clear_proxy(&self) -> Result<SysProxySnapshot, SystemError> {
+        let _operation = self.inner.operation.lock();
         clear_os_proxy()?;
         *self.inner.last_applied.lock() = None;
         self.inner.is_active.store(false, Ordering::SeqCst);
@@ -1065,11 +1184,13 @@ impl SystemProxyManager {
     /// If NovaProxy never modified the system proxy during this session, returns `Ok(())`
     /// without clobbering any pre-existing external proxy configuration.
     pub fn restore_original(&self) -> Result<(), SystemError> {
+        let _operation = self.inner.operation.lock();
         self.inner.restore_original()
     }
 
     /// Re-applies the last proxy configuration (e.g. after a Wi-Fi/ethernet switch).
     pub fn reapply_active(&self) -> Result<(), SystemError> {
+        let _operation = self.inner.operation.lock();
         if !self.is_active() {
             return Ok(());
         }
@@ -1082,7 +1203,7 @@ impl SystemProxyManager {
         #[cfg(not(target_os = "windows"))]
         {
             if let Some((server, bypass)) = last {
-                self.set_proxy(&server, bypass.as_deref())?;
+                self.set_locked(&server, bypass.as_deref())?;
             }
             Ok(())
         }
@@ -1133,6 +1254,7 @@ fn clear_os_proxy() -> Result<(), SystemError> {
     Ok(())
 }
 
+#[cfg(not(target_os = "linux"))]
 fn restore_os_proxy_snapshot(snap: &SysProxySnapshot) -> Result<(), SystemError> {
     #[cfg(target_os = "windows")]
     {
@@ -1250,38 +1372,6 @@ fn restore_os_proxy_snapshot(snap: &SysProxySnapshot) -> Result<(), SystemError>
             }
         }
     }
-    #[cfg(target_os = "linux")]
-    {
-        if snap.enabled {
-            if let Some(ref srv) = snap.server {
-                linux_proxy::set(srv, snap.bypass.as_deref().unwrap_or(DEFAULT_BYPASS))?;
-            }
-        } else {
-            linux_proxy::clear()?;
-            // Preserve GNOME original ignore-hosts list when restoring disabled proxy state.
-            if let Some(ref byp) = snap.bypass {
-                let domains = normalize_bypass_domains(byp);
-                if !domains.is_empty() {
-                    let formatted_ignore = format!(
-                        "[{}]",
-                        domains
-                            .iter()
-                            .map(|s| format!("'{}'", s.replace('\'', "")))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    );
-                    let _ = std::process::Command::new("gsettings")
-                        .args([
-                            "set",
-                            "org.gnome.system.proxy",
-                            "ignore-hosts",
-                            &formatted_ignore,
-                        ])
-                        .status();
-                }
-            }
-        }
-    }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = snap;
@@ -1328,12 +1418,7 @@ mod tests {
     #[test]
     fn test_clone_drop_does_not_clear_active_proxy_and_restore_resets_active() {
         let manager = SystemProxyManager::new();
-        *manager.inner.baseline.lock() = Some(SysProxySnapshot {
-            enabled: true,
-            server: Some("corp-proxy.local:8080".to_string()),
-            bypass: Some("localhost".to_string()),
-            auto_config_url: None,
-        });
+        *manager.inner.baseline.lock() = Some(Baseline::default());
         manager.inner.is_active.store(true, Ordering::SeqCst);
 
         // Dropping a clone must NOT invoke restore_original or clear active flag

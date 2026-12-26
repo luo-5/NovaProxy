@@ -1,0 +1,5 @@
+Manage proxy nodes and subscriptions on your own device. Choose a node, organize automatic selection groups and route services with custom rules. Transfer configuration between devices using a password-protected backup.
+
+NovaProxy is an MIT-licensed client with a multi-core architecture. The store Lite variant for 64-bit ARM bundles sing-box only. Protocol availability depends on the installed cores. Third-party cores and the Android tunnel library have separate licenses.
+
+Settings and node data stay in a local database. Subscription refreshes, network tests and proxy traffic contact the configured servers. NovaProxy does not provide a proxy subscription. Android requires VPN permission for device traffic routing. This variant receives updates through the app store.

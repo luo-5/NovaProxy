@@ -124,3 +124,11 @@ describe("Frontend Utility Functions", () => {
     expect(res).toBe("py-1 px-4");
   });
 });
+
+it("formats partial byte rates and legacy subscription dates without invalid units or dates", () => {
+  expect(formatSpeed(0.5)).toBe("0.5 B/s");
+  expect(formatBytes(Infinity)).toBe("0 B");
+  expect(formatRelativeTime(Date.now() - 120_000)).toBe("2m ago");
+  expect(formatRelativeTime(Number.MAX_SAFE_INTEGER)).toBe("Never");
+  expect(formatRelativeTime(Infinity)).toBe("Never");
+});

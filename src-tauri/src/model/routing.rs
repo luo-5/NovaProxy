@@ -127,6 +127,9 @@ pub struct SceneGroup {
     pub target_mode: SceneTargetMode,
     #[serde(default)]
     pub target_node_id: Option<String>,
+    // In Auto mode, an explicit policy group overrides the global URL test.
+    #[serde(default)]
+    pub target_group_id: Option<String>,
     #[serde(default)]
     pub builtin_domains: Vec<String>,
 }
@@ -150,6 +153,7 @@ pub fn default_scene_groups() -> Vec<SceneGroup> {
             preset: true,
             target_mode: SceneTargetMode::Auto,
             target_node_id: None,
+            target_group_id: None,
             builtin_domains: vec![
                 "openai.com".to_string(),
                 "chatgpt.com".to_string(),
@@ -169,6 +173,7 @@ pub fn default_scene_groups() -> Vec<SceneGroup> {
             preset: true,
             target_mode: SceneTargetMode::Auto,
             target_node_id: None,
+            target_group_id: None,
             builtin_domains: vec![
                 "youtube.com".to_string(),
                 "youtu.be".to_string(),
@@ -187,6 +192,7 @@ pub fn default_scene_groups() -> Vec<SceneGroup> {
             preset: true,
             target_mode: SceneTargetMode::Auto,
             target_node_id: None,
+            target_group_id: None,
             builtin_domains: vec![
                 "github.com".to_string(),
                 "githubusercontent.com".to_string(),
@@ -264,6 +270,12 @@ pub fn normalize_scene_groups(groups: &[SceneGroup]) -> Vec<SceneGroup> {
             preset: g.preset,
             target_mode: g.target_mode,
             target_node_id,
+            target_group_id: g
+                .target_group_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| g.target_mode == SceneTargetMode::Auto && !id.is_empty())
+                .map(str::to_string),
             builtin_domains: seen_domains.into_iter().collect(),
         });
     }

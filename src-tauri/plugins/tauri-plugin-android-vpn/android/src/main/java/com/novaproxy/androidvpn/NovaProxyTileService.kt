@@ -123,11 +123,14 @@ class NovaProxyTileService : TileService() {
         }
 
         internal fun stopAllActiveTunnelsDirect(appCtx: Context, reason: String = "Stopped from Quick Settings / Widget") {
-            val hadVpn = NovaProxyVpnService.isRunningFlag.get() || NovaProxyVpnService.activeInstance != null
-            val hadRoot = NovaProxyRootService.isRunningFlag.get() || RootProxyManager.hasStateFiles(appCtx)
+            val hadVpn = NovaProxyVpnService.isRunningFlag.get() ||
+                NovaProxyVpnService.activeInstance != null || NovaProxyVpnService.starts.hasPending()
+            val hadRoot = NovaProxyRootService.isRunningFlag.get() ||
+                NovaProxyRootService.activeInstance != null ||
+                NovaProxyRootService.starts.hasPending() || RootProxyManager.hasStateFiles(appCtx)
             NovaProxyVpnService.stopActiveInstanceAndAwait(3000L)
-            if (hadRoot) {
-                NovaProxyRootService.stopActiveInstanceAndAwait(5000L)
+            val rootStopped = NovaProxyRootService.stopActiveInstanceAndAwait(5000L)
+            if (hadRoot && rootStopped && RootProxyManager.hasStateFiles(appCtx)) {
                 RootProxyManager.teardown(appCtx)
             }
             resetTrafficMeta()

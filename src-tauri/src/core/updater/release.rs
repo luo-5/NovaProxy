@@ -14,7 +14,7 @@ pub const UPDATER_MINISIGN_PUBLIC_KEY: &str =
 
 /// Verifies `sums_bytes` against `sig_text` using classic Minisign Ed25519 verification before
 /// parsing and returning the uppercase SHA-256 digest for `asset_name`.
-pub(super) fn verify_signed_checksums_for_asset(
+pub(crate) fn verify_signed_checksums_for_asset(
     sums_bytes: &[u8],
     sig_text: &str,
     public_key_b64: &str,

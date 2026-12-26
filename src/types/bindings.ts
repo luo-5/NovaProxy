@@ -68,7 +68,7 @@ export type Subscription = { id: string, name: string, url: string, enabled: boo
 
 export type GroupType = "selector" | "urltest" | "fallback" | "loadbalance";
 
-export type NodeGroup = { id: string, name: string, group_type: GroupType, node_ids: Array<string>, test_url: string | null, interval_secs: number | null, sort_order: number, };
+export type NodeGroup = { id: string, name: string, group_type: GroupType, node_ids: Array<string>, test_url: string | null, interval_secs: number | null, sort_order: number, filter_regex: string | null, exclude_regex: string | null, subscription_id: string | null, tolerance_ms: number | null, is_user_defined: boolean, };
 
 export type LatencyRecord = { id: number, node_id: string, tested_at: number, latency_ms: number | null, test_type: string, error_msg: string | null, };
 
@@ -184,7 +184,7 @@ export type RuleItem = { id: string, enabled: boolean, rule_type: RuleType, patt
 
 export type SceneTargetMode = "auto" | "node" | "direct" | "block";
 
-export type SceneGroup = { id: string, name: string, enabled: boolean, preset: boolean, target_mode: SceneTargetMode, target_node_id: string | null, builtin_domains: Array<string>, };
+export type SceneGroup = { id: string, name: string, enabled: boolean, preset: boolean, target_mode: SceneTargetMode, target_node_id: string | null, target_group_id: string | null, builtin_domains: Array<string>, };
 
 export type SceneSwitchResult = { hot_switched: boolean, requires_restart: boolean, target_label: string, };
 
@@ -194,7 +194,7 @@ export type DnsStrategy = "prefer_ipv4" | "prefer_ipv6" | "ipv4_only" | "ipv6_on
 
 export type DnsSettings = { enabled: boolean, fake_ip: boolean, fake_ip_range: string, domestic_dns: Array<string>, remote_dns: Array<string>, fallback_dns: Array<string>, strategy: DnsStrategy, disable_ipv6: boolean, auto_adapt_node_dns: boolean, };
 
-export type PlatformInfo = { os: string, arch: string, is_mobile: boolean, supports_system_proxy: boolean, supports_autostart: boolean, supports_tray: boolean, supports_screen_qr: boolean, supports_core_update: boolean, supports_tun: boolean, distro: string | null, supports_linux_setcap: boolean, is_debug_build: boolean, build_channel: string, };
+export type PlatformInfo = { os: string, arch: string, is_mobile: boolean, supports_system_proxy: boolean, supports_autostart: boolean, supports_tray: boolean, supports_screen_qr: boolean, supports_core_update: boolean, supports_tun: boolean, distro: string | null, supports_linux_setcap: boolean, is_debug_build: boolean, build_channel: string, distribution_channel: string, supports_in_app_update: boolean, };
 
 export type SysProxySnapshot = { enabled: boolean, server: string | null, bypass: string | null, auto_config_url: string | null, };
 

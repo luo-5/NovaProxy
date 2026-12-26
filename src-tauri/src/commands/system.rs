@@ -26,7 +26,7 @@ pub async fn set_sysproxy(
 ) -> Result<SysProxySnapshot, String> {
     let state = state.inner().clone();
     run_blocking(move || {
-        let mut settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
+        let settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
         let status = state.core_manager.status();
         let is_running = matches!(status.lifecycle, CoreLifecycleState::Running);
 
@@ -83,13 +83,15 @@ pub async fn set_sysproxy(
             }
         };
 
-        settings.system_proxy = enabled;
-        if let Err(err) = state.db.save_app_settings(&settings) {
+        if let Err(err) = crate::service::settings::apply_app_settings_patch(
+            &state,
+            serde_json::json!({"system_proxy":enabled}),
+        ) {
             // Roll back OS proxy change if persisting preference failed.
             if enabled && state.sysproxy_manager.is_active() {
                 let _ = state.sysproxy_manager.restore_original();
             }
-            return Err(err.to_string());
+            return Err(err);
         }
 
         Ok(snap)

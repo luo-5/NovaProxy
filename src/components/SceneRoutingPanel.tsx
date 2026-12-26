@@ -5,6 +5,8 @@ import { Plus, Trash2, Check, Layers } from "./icons/SketchIcons";
 import {
   getDefaultSceneGroups,
   listNodes,
+  listGroups,
+  type NodeGroup,
   saveRoutingSettings,
   switchSceneGroupTarget,
   type ProxyNode,
@@ -43,6 +45,7 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
   supportsClashApi,
 }) => {
   const { t } = useTranslation();
+  const [policies, setPolicies] = useState<NodeGroup[]>([]);
   const [nodes, setNodes] = useState<ProxyNode[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [domainDraft, setDomainDraft] = useState<string>("");
@@ -75,6 +78,11 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
+    listGroups()
+      .then((list) => {
+        if (!cancelled) setPolicies(list.filter((g) => g.is_user_defined));
+      })
+      .catch(() => {});
     listNodes()
       .then((list) => {
         if (!cancelled) {
@@ -175,6 +183,7 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
     enqueueMutation(async () => {
       let targetMode: SceneTargetMode = "auto";
       let targetNodeId: string | null = null;
+      const targetGroupId = rawVal.startsWith("group:") ? rawVal.slice(6) : null;
       if (rawVal === "auto") {
         targetMode = "auto";
       } else if (rawVal === "direct") {
@@ -186,14 +195,14 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
         targetNodeId = rawVal.slice(5);
       }
       try {
-        const res = await switchSceneGroupTarget(sceneId, targetMode, targetNodeId);
+        const res = await switchSceneGroupTarget(sceneId, targetMode, targetNodeId, targetGroupId);
         const current = latestRoutingRef.current;
         const currentGroups = current.scene_groups ?? [];
         const nextRouting: RoutingSettings = {
           ...current,
           scene_groups: currentGroups.map((g) =>
             g.id === sceneId
-              ? { ...g, target_mode: targetMode, target_node_id: targetNodeId }
+              ? { ...g, target_mode: targetMode, target_node_id: targetNodeId, target_group_id: targetGroupId }
               : g
           ),
         };
@@ -261,6 +270,7 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
         preset: false,
         target_mode: "auto",
         target_node_id: null,
+        target_group_id: null,
         builtin_domains: [],
       };
       const updated: RoutingSettings = {
@@ -315,6 +325,7 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
     });
 
   const selectValueFor = (scene: SceneGroup): string => {
+    if (scene.target_mode === "auto" && scene.target_group_id) return `group:${scene.target_group_id}`;
     if (scene.target_mode === "direct") return "direct";
     if (scene.target_mode === "block") return "block";
     if (scene.target_mode === "node" && scene.target_node_id) {
@@ -419,6 +430,13 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
                       <option value="auto">{t("sceneRouting.targetAuto")}</option>
                       <option value="direct">{t("rules.actionDirect")}</option>
                       <option value="block">{t("rules.actionBlock")}</option>
+                      {policies.length > 0 && (
+                        <optgroup label={t("policy.title")}>
+                          {policies.map((g) => (
+                            <option key={g.id} value={`group:${g.id}`}>{g.name}</option>
+                          ))}
+                        </optgroup>
+                      )}
                       {nodes.map((n) => (
                         <option key={n.id} value={`node:${n.id}`}>
                           {n.name}

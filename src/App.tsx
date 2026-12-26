@@ -292,11 +292,16 @@ export const App: React.FC = () => {
   );
 
   useEffect(() => {
+    let disposed = false;
+    const initial = useAppStore.getState();
     getPlatformInfo()
-      .then(setPlatformInfo)
+      .then((platform) => { if (!disposed) setPlatformInfo(platform); })
       .catch(() => undefined);
     getAppSettings()
-      .then((s) => {
+      .then((settings) => {
+        if (disposed) return;
+        // A dashboard refresh or edit can complete before startup IPC.
+        const s = useAppStore.getState().appSettings ?? settings;
         setAppSettings(s);
         setTheme(s.theme === "light" ? "light" : "dark");
         setUiTheme(normalizeUiTheme(s.ui_theme));
@@ -311,8 +316,13 @@ export const App: React.FC = () => {
       .catch(() => undefined);
     // F-08: Hydrate initial core status globally so Sidebar/other pages are always in sync
     coreStatus()
-      .then(setCoreStatus)
+      .then((status) => {
+        if (!disposed && useAppStore.getState().coreStatus === initial.coreStatus) {
+          setCoreStatus(status);
+        }
+      })
       .catch(() => undefined);
+    return () => { disposed = true; };
   }, [
     i18n,
     setPlatformInfo,
@@ -330,6 +340,7 @@ export const App: React.FC = () => {
     let disposed = false;
     const unlisteners: Array<() => void> = [];
 
+    let failoverSequence = 0;
     onCoreStatusChange((status) => {
       if (disposed) return;
       setCoreStatus(status);
@@ -352,13 +363,18 @@ export const App: React.FC = () => {
 
     onCoreFailover((ev) => {
       if (disposed) return;
+      const sequence = ++failoverSequence;
+      const before = useAppStore.getState();
       void Promise.all([getAppSettings(), listNodes(), coreStatus()])
         .then(([settings, nodes, status]) => {
-          if (disposed) return;
-          setAppSettings(settings);
-          setCoreStatus(status);
-          const nextNode = nodes.find((n) => n.id === ev.new_node_id) ?? null;
-          setActiveNode(nextNode);
+          if (disposed || sequence !== failoverSequence) return;
+          const current = useAppStore.getState();
+          if (current.appSettings === before.appSettings) setAppSettings(settings);
+          if (current.coreStatus === before.coreStatus) setCoreStatus(status);
+          const latest = useAppStore.getState().coreStatus;
+          if (latest?.lifecycle.state !== "running" || current.activeNode !== before.activeNode) return;
+          const selected = latest.runtime_active_node_id ?? ev.new_node_id;
+          setActiveNode(nodes.find((n) => n.id === selected) ?? null);
         })
         .catch(() => undefined);
       showDropToast({

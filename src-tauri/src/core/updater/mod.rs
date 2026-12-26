@@ -2,7 +2,7 @@ mod asset;
 mod core_update;
 mod download;
 mod installer;
-mod release;
+pub(crate) mod release;
 #[cfg(test)]
 mod tests;
 

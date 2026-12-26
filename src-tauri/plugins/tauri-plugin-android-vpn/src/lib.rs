@@ -273,6 +273,19 @@ impl<R: Runtime> AndroidVpn<R> {
         }
     }
 
+    #[cfg(target_os = "android")]
+    pub fn distribution_channel(&self) -> Result<String, String> {
+        #[derive(Deserialize)]
+        struct Distribution {
+            channel: String,
+        }
+        let response: Distribution = self
+            .handle
+            .run_mobile_plugin("getDistributionChannel", serde_json::json!({}))
+            .map_err(|e| e.to_string())?;
+        Ok(response.channel)
+    }
+
     pub fn get_or_create_master_key(&self) -> Result<String, String> {
         #[cfg(target_os = "android")]
         {

@@ -99,7 +99,7 @@ pub fn parse_release_checksum_for_asset(text: &str, asset_name: &str) -> Option<
             continue;
         }
         // Standard sha256sum format: `<64-hex><spaces>[*]<filename (may contain spaces)>`
-        if trimmed.len() > 65 {
+        if trimmed.len() > 65 && trimmed.is_char_boundary(64) {
             let (hash_part, rest) = trimmed.split_at(64);
             if hash_part.chars().all(|c| c.is_ascii_hexdigit())
                 && rest.starts_with(|c: char| c.is_whitespace())

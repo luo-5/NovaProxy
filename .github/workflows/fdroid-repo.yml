@@ -1,0 +1,155 @@
+name: Publish F-Droid repository
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing signed NovaProxy release tag, including v
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: novaproxy-fdroid-pages
+  cancel-in-progress: false
+
+jobs:
+  index:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check inputs and install index tools
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Expected a vX.Y.Z release"; exit 1; }
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fdroidserver minisign apksigner aapt default-jdk-headless
+      - name: Verify the signed manifest and selected APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          ANDROID_EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_EXPECTED_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${ANDROID_EXPECTED_CERT_SHA256:?Missing ANDROID_EXPECTED_CERT_SHA256}"
+          apk="NovaProxy-${TAG#v}-android-arm64-v8a-fdroid-lite.apk"
+          work="$RUNNER_TEMP/fdroid"
+          mkdir -p "$work/repo"
+          cd "$work"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p SHA256SUMS.txt -p SHA256SUMS.txt.minisig
+          minisign -V -P RWQDL6pvZZUxLxuPVqO5zNg/0OdFs1hHN1Pyw2Pdq+2C0yzHnEYlI1Mr \
+            -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig
+          awk -v file="$apk" 'NF == 2 && $2 == file {print $1 "  " file; n++} END {if(n != 1) exit 1}' \
+            SHA256SUMS.txt > selected.sha256
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$apk"
+          sha256sum --check --strict selected.sha256
+          cert=$(apksigner verify --print-certs "$apk" | awk -F': ' '/^Signer #1 certificate SHA-256 digest:/ {print tolower($2)}')
+          expected=$(printf '%s' "$ANDROID_EXPECTED_CERT_SHA256" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')
+          [[ "$cert" =~ ^[0-9a-f]{64}$ && "$cert" = "$expected" ]]
+          badging=$(aapt dump badging "$apk")
+          grep -Fq "package: name='com.novaproxy.app'" <<< "$badging"
+          grep -Fq "versionName='${TAG#v}'" <<< "$badging"
+          if grep -Fq REQUEST_INSTALL_PACKAGES <<< "$badging"; then exit 1; fi
+          mv "$apk" repo/
+      - name: Sign F-Droid index
+        env:
+          FDROID_KEYSTORE_BASE64: ${{ secrets.FDROID_KEYSTORE_BASE64 }}
+          FDROID_KEYSTORE_PASSWORD: ${{ secrets.FDROID_KEYSTORE_PASSWORD }}
+          FDROID_KEY_ALIAS: ${{ secrets.FDROID_KEY_ALIAS }}
+          FDROID_KEY_PASSWORD: ${{ secrets.FDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${FDROID_KEYSTORE_BASE64:?Missing FDROID_KEYSTORE_BASE64}"
+          : "${FDROID_KEYSTORE_PASSWORD:?Missing FDROID_KEYSTORE_PASSWORD}"
+          : "${FDROID_KEY_ALIAS:?Missing FDROID_KEY_ALIAS}"
+          : "${FDROID_KEY_PASSWORD:?Missing FDROID_KEY_PASSWORD}"
+          cd "$RUNNER_TEMP/fdroid"
+          cp "$GITHUB_WORKSPACE/fastlane/metadata/android/en-US/images/icon.png" icon.png
+          mkdir -p metadata/com.novaproxy.app
+          cp -r "$GITHUB_WORKSPACE/fastlane/metadata/android/." metadata/com.novaproxy.app/
+          cat > metadata/com.novaproxy.app.yml <<'EOF'
+          Categories:
+            - Internet
+          License: MIT
+          Name: NovaProxy
+          SourceCode: https://github.com/luo-5/NovaProxy
+          IssueTracker: https://github.com/luo-5/NovaProxy/issues
+          EOF
+          umask 077
+          trap 'rm -f repo.jks config.yml' EXIT
+          printf '%s' "$FDROID_KEYSTORE_BASE64" | base64 --decode > repo.jks
+          unset FDROID_KEYSTORE_BASE64
+          cat >config.yml <<EOF
+          repo_url: https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/fdroid/repo
+          repo_name: NovaProxy
+          repo_description: Official NovaProxy Lite releases for Android arm64
+          repo_icon: icon.png
+          archive_older: 0
+          keystore: repo.jks
+          keystorepass: {env: FDROID_KEYSTORE_PASSWORD}
+          repo_keyalias: {env: FDROID_KEY_ALIAS}
+          keypass: {env: FDROID_KEY_PASSWORD}
+          EOF
+          umask 022
+          fdroid update --create-metadata
+          for item in index-v1.jar entry.jar index-v2.json; do test -s "repo/$item"; done
+          python3 - <<'PY'
+          import json, pathlib
+          packages = json.loads(pathlib.Path("repo/index-v2.json").read_text())["packages"]
+          if not packages.get("com.novaproxy.app", {}).get("versions"):
+              raise SystemExit("NovaProxy missing from signed repository")
+          PY
+          mkdir -p "$RUNNER_TEMP/site/fdroid"
+          cp -r repo "$RUNNER_TEMP/site/fdroid/"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+      - name: Mirror only the public repository to gh-pages
+        uses: actions/upload-artifact@v7
+        with:
+          name: public-fdroid-repository
+          path: ${{ runner.temp }}/site/fdroid/repo/
+          if-no-files-found: error
+  deploy:
+    needs: index
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: public-fdroid-repository
+          path: ${{ runner.temp }}/public
+      - name: Record the static site on gh-pages without force pushing
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code origin refs/heads/gh-pages >/dev/null; then
+            git fetch origin refs/heads/gh-pages
+            git switch --detach FETCH_HEAD
+          else
+            git switch --orphan gh-pages
+          fi
+          if [[ -L fdroid || -L fdroid/repo ]]; then exit 1; fi
+          git rm --ignore-unmatch -r -- fdroid/repo
+          mkdir -p fdroid/repo
+          cp -r "$RUNNER_TEMP/public/." fdroid/repo/
+          touch .nojekyll
+          git add -f -- .nojekyll fdroid/repo
+          git -c user.name=github-actions -c user.email=github-actions[bot]@users.noreply.github.com \
+            commit --allow-empty -m "Update signed NovaProxy F-Droid index"
+          git push origin HEAD:refs/heads/gh-pages
+      - name: Publish on GitHub Pages
+        id: pages
+        uses: actions/deploy-pages@v4

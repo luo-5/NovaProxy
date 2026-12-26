@@ -7,6 +7,13 @@ impl Database {
     // ==================== Routing Rules CRUD ====================
 
     pub fn upsert_routing_rule(&self, rule: &RuleItem) -> StorageResult<()> {
+        Self::upsert_routing_rule_conn(&self.conn.lock(), rule)
+    }
+
+    pub(super) fn upsert_routing_rule_conn(
+        conn: &rusqlite::Connection,
+        rule: &RuleItem,
+    ) -> StorageResult<()> {
         let (action_str, action_target) = match &rule.action {
             RuleAction::Proxy => ("proxy", None),
             RuleAction::Direct => ("direct", None),
@@ -14,7 +21,6 @@ impl Database {
             RuleAction::Tag(t) => ("tag", Some(t.clone())),
         };
 
-        let conn = self.conn.lock();
         conn.execute(
             "INSERT INTO routing_rules (
                 id, enabled, rule_type, pattern, action, action_target, description, sort_order
@@ -42,7 +48,12 @@ impl Database {
     }
 
     pub fn list_routing_rules(&self) -> StorageResult<Vec<RuleItem>> {
-        let conn = self.conn.lock();
+        Self::list_routing_rules_conn(&self.conn.lock())
+    }
+
+    pub(super) fn list_routing_rules_conn(
+        conn: &rusqlite::Connection,
+    ) -> StorageResult<Vec<RuleItem>> {
         let mut stmt = conn.prepare(
             "SELECT id, enabled, rule_type, pattern, action, action_target, description, sort_order
              FROM routing_rules ORDER BY sort_order ASC, created_at ASC",
