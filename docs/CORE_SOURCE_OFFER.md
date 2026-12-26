@@ -16,12 +16,12 @@ Values below match [`cores.lock.json`](../cores.lock.json):
 | **mihomo** | `v1.19.35` | **GPL-3.0-or-later** | https://github.com/MetaCubeX/mihomo | [`v1.19.35`](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35) | Unmodified official upstream release binary | `EF7DD4DFD66A3C0F89325B6A69A946CA0962F5419C2E35DF70D64647CDE5DC6A` (`windows-amd64-compatible-v1.19.35.zip`) |
 | **Xray-core** | `v26.11.9` | **MPL-2.0** | https://github.com/XTLS/Xray-core | [`v26.11.9`](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9) | Unmodified official upstream release binary | `1262522266337B824F07BEB8E1375786B437683B3890105469088F8E17E0A69D` (`Xray-windows-64.zip`) |
 
-Additional bundled non-GPL components:
+Additional bundled non-GPL-3.0 components:
 
 | Component | License | Upstream Source | Usage |
 | --- | --- | --- | --- |
-| **Wintun** | MIT / BSD | https://git.zx2c4.com/wintun/ | Windows TUN adapter DLL (`wintun.dll`) |
-| **hev-socks5-tunnel** | MIT | https://github.com/heiher/hev-socks5-tunnel | Android `VpnService` tun2socks JNI library (`libhev-socks5-tunnel.so`) |
+| **Wintun** | **WireGuard LLC Prebuilt Binaries License** (source: **GPL-2.0**) | https://git.zx2c4.com/wintun/ | Unmodified official Microsoft-signed `wintun.dll` redistributed under the Wintun Prebuilt Binaries License (accessed solely via the public `wintun.h` API; no modification or reverse engineering) |
+| **hev-socks5-tunnel** | **MIT** (bundles BSD-3-Clause `lwIP`) | https://github.com/heiher/hev-socks5-tunnel | Android `VpnService` tun2socks JNI library (`libhev-socks5-tunnel.so`) |
 
 ---
 

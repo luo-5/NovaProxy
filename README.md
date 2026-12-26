@@ -203,7 +203,7 @@ NovaProxy 源码基于 **MIT License** 开源。集成或调用的三方开源�
 - **sing-box**：[GPL-3.0-or-later](https://github.com/SagerNet/sing-box/blob/main/LICENSE)
 - **mihomo**：[GPL-3.0-or-later](https://github.com/MetaCubeX/mihomo/blob/Alpha/LICENSE)
 - **Xray-core**：[MPL-2.0](https://github.com/XTLS/Xray-core/blob/main/LICENSE)
-- **Wintun**：[MIT License](https://git.zx2c4.com/wintun/about/)
+- **Wintun**：[WireGuard LLC Prebuilt Binaries License](https://www.wintun.net/)（源码为 [GPL-2.0](https://git.zx2c4.com/wintun/about/)）
 - **hev-socks5-tunnel**：[MIT License](https://github.com/heiher/hev-socks5-tunnel/blob/main/LICENSE)
 
 详见 [`docs/THIRD_PARTY_LICENSES.md`](docs/THIRD_PARTY_LICENSES.md) 与内核源码获取要约 [`docs/CORE_SOURCE_OFFER.md`](docs/CORE_SOURCE_OFFER.md)。

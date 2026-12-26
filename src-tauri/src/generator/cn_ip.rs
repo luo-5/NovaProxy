@@ -1,4 +1,5 @@
-//! Offline China Mainland GeoIP matcher compiled from MetaCubeX geoip-cn CIDRs.
+//! Offline China Mainland GeoIP matcher compiled from `gaoyifan/china-operator-ip`
+//! (MIT License, Copyright (c) 2017 Yifan Gao; `ip-lists` @ `d3b9d8d54f13`, 2026-12-26).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -57,7 +58,7 @@ pub fn is_cn_ip(ip: IpAddr) -> bool {
     }
 }
 
-static CN_IPV4_RANGES: [(u32, u32); 2808] = [
+static CN_IPV4_RANGES: [(u32, u32); 2794] = [
     (0x01010800, 0x010108ff),
     (0x01020400, 0x010204ff),
     (0x01080100, 0x010801ff),
@@ -220,7 +221,8 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x2be72000, 0x2be723ff),
     (0x2be72900, 0x2be729ff),
     (0x2be72e00, 0x2be72fff),
-    (0x2be76000, 0x2be763ff),
+    (0x2be76000, 0x2be760ff),
+    (0x2be76300, 0x2be763ff),
     (0x2be76700, 0x2be767ff),
     (0x2be79000, 0x2be7abff),
     (0x2bef7800, 0x2bef7bff),
@@ -238,7 +240,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x2bf11000, 0x2bf113ff),
     (0x2bf13000, 0x2bf133ff),
     (0x2bf14c00, 0x2bf14fff),
-    (0x2bf1b400, 0x2bf1b7ff),
+    (0x2bf1a800, 0x2bf1b7ff),
     (0x2bf1d000, 0x2bf1f3ff),
     (0x2bf24800, 0x2bf24bff),
     (0x2bf25400, 0x2bf257ff),
@@ -277,7 +279,6 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x2bf8f400, 0x2bf8f7ff),
     (0x2bf98800, 0x2bf98bff),
     (0x2bf99000, 0x2bf993ff),
-    (0x2bf9a800, 0x2bf9abff),
     (0x2bf9c000, 0x2bf9c3ff),
     (0x2bf9ec00, 0x2bf9efff),
     (0x2bfa0400, 0x2bfa07ff),
@@ -315,7 +316,6 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x2bffb800, 0x2bffbbff),
     (0x2bffc000, 0x2bffc3ff),
     (0x2bffc800, 0x2bffcbff),
-    (0x2bffd400, 0x2bffd7ff),
     (0x2bffe000, 0x2bffe7ff),
     (0x2c1e7800, 0x2c1e78ff),
     (0x2d28c000, 0x2d28ffff),
@@ -388,6 +388,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x31400000, 0x315fffff),
     (0x31700000, 0x317bffff),
     (0x318c0000, 0x318dffff),
+    (0x319b0000, 0x319bffff),
     (0x31d00000, 0x31d3ffff),
     (0x31dd1a00, 0x31dd1bff),
     (0x31dd4000, 0x31dd5fff),
@@ -444,7 +445,6 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x3b6f1100, 0x3b6f13ff),
     (0x3b6f1500, 0x3b6f16ff),
     (0x3b6f1800, 0x3b6f1bff),
-    (0x3b6f2000, 0x3b6f20ff),
     (0x3b6f2300, 0x3b6f23ff),
     (0x3b6f2800, 0x3b6f2fff),
     (0x3b6f4000, 0x3b6f69ff),
@@ -486,8 +486,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x3cc20000, 0x3cc3ffff),
     (0x3cc80000, 0x3cc800ff),
     (0x3cc82300, 0x3cc823ff),
-    (0x3ccc0000, 0x3cccdf5f),
-    (0x3cccdf61, 0x3cdfffff),
+    (0x3ccc0000, 0x3cdfffff),
     (0x3ce80000, 0x3ce8ffff),
     (0x3ceb0000, 0x3cebffff),
     (0x3cf58000, 0x3cf5ffff),
@@ -536,7 +535,6 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x51ad1c00, 0x51ad1cff),
     (0x529c0000, 0x529dffff),
     (0x5ebf0000, 0x5ebf7fff),
-    (0x5f520800, 0x5f5209ff),
     (0x65010000, 0x650103ff),
     (0x6502ac00, 0x6502afff),
     (0x65040000, 0x6507ffff),
@@ -544,7 +542,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x65218000, 0x6523ffff),
     (0x65244000, 0x65244fff),
     (0x65248000, 0x6525ffff),
-    (0x65270000, 0x6528ffff),
+    (0x6527e000, 0x6527efff),
     (0x652a0000, 0x652bffff),
     (0x65319400, 0x653195ff),
     (0x6531ce00, 0x6531d0ff),
@@ -679,8 +677,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x67243c00, 0x67243fff),
     (0x67246000, 0x672463ff),
     (0x67248400, 0x67248bff),
-    (0x6724a400, 0x6724a508),
-    (0x6724a50a, 0x6724afff),
+    (0x6724a400, 0x6724afff),
     (0x6724c000, 0x6724d3ff),
     (0x6724dc00, 0x6724dfff),
     (0x67250c00, 0x672513ff),
@@ -736,7 +733,6 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x6734ac00, 0x6734b3ff),
     (0x6734c400, 0x6734c7ff),
     (0x67357c00, 0x67357eff),
-    (0x6735d000, 0x6735d0ff),
     (0x6735d300, 0x6735d3ff),
     (0x67363000, 0x673633ff),
     (0x6737ac00, 0x6737afff),
@@ -832,7 +828,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x6760d600, 0x6760d7ff),
     (0x6760e000, 0x6760e1ff),
     (0x67613c00, 0x67613cff),
-    (0x67617000, 0x676171ff),
+    (0x67617000, 0x676173ff),
     (0x67619000, 0x676193ff),
     (0x67622c00, 0x67622fff),
     (0x67625c00, 0x676263ff),
@@ -907,6 +903,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x678bd400, 0x678bd5ff),
     (0x678c0e00, 0x678c0fff),
     (0x678d0a00, 0x678d0bff),
+    (0x678e5200, 0x678e52ff),
     (0x678e6000, 0x678e61ff),
     (0x678eea00, 0x678eebff),
     (0x678f1000, 0x678f13ff),
@@ -974,12 +971,12 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x67c45800, 0x67c45fff),
     (0x67c50000, 0x67c503ff),
     (0x67c5e400, 0x67c5e7ff),
-    (0x67c63c00, 0x67c63fff),
+    (0x67c63c00, 0x67c63dff),
     (0x67c67c00, 0x67c67fff),
     (0x67c88800, 0x67c897ff),
-    (0x67c8dc00, 0x67c8e0ff),
+    (0x67c8dc00, 0x67c8e1ff),
     (0x67c8e400, 0x67c8e4ff),
-    (0x67c8e800, 0x67c8e8ff),
+    (0x67c8e800, 0x67c8eaff),
     (0x67c9c000, 0x67c9c0ff),
     (0x67c9c400, 0x67c9c4ff),
     (0x67c9c800, 0x67c9c8ff),
@@ -1029,7 +1026,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x67dbb800, 0x67dbbbff),
     (0x67dc3400, 0x67dc43ff),
     (0x67dc5c00, 0x67dc5fff),
-    (0x67dc7c00, 0x67dc9bff),
+    (0x67dc7c00, 0x67dc9dff),
     (0x67dca000, 0x67dca7ff),
     (0x67dcf000, 0x67dcf3ff),
     (0x67dd8c00, 0x67dd8fff),
@@ -1049,7 +1046,6 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x67e38800, 0x67e38bff),
     (0x67e3e400, 0x67e3e7ff),
     (0x67e48800, 0x67e48bff),
-    (0x67e4a000, 0x67e4a3ff),
     (0x67e4cc00, 0x67e4cdff),
     (0x67e4d000, 0x67e4d3ff),
     (0x67e4e400, 0x67e4e7ff),
@@ -1067,6 +1063,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x67e90400, 0x67e907ff),
     (0x67e93400, 0x67e937ff),
     (0x67e98000, 0x67e983ff),
+    (0x67e98800, 0x67e988ff),
     (0x67e98a00, 0x67e98aff),
     (0x67e9a200, 0x67e9a3ff),
     (0x67e9e400, 0x67e9e7ff),
@@ -1141,7 +1138,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x67fb6000, 0x67fb63ff),
     (0x67fb7c00, 0x67fb7fff),
     (0x67fba000, 0x67fba3ff),
-    (0x67fbcc00, 0x67fbccff),
+    (0x67fbcc00, 0x67fbcdff),
     (0x67fbcf00, 0x67fbcfff),
     (0x67fbf000, 0x67fbf3ff),
     (0x67fc2400, 0x67fc27ff),
@@ -1190,7 +1187,8 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x6e100000, 0x6e13ffff),
     (0x6e280000, 0x6e2800ff),
     (0x6e280d00, 0x6e2810ff),
-    (0x6e288000, 0x6e2bffff),
+    (0x6e288000, 0x6e2a10ff),
+    (0x6e2a1200, 0x6e2bffff),
     (0x6e330000, 0x6e34cae7),
     (0x6e34cae9, 0x6e35ffff),
     (0x6e380000, 0x6e41ffff),
@@ -1245,9 +1243,13 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x6fe45000, 0x6fe453ff),
     (0x6fe50000, 0x6fe7ffff),
     (0x6feb9c00, 0x6feba5ff),
-    (0x6feba900, 0x6febaeff),
+    (0x6febaa00, 0x6febaeff),
     (0x6febb200, 0x6febb6ff),
     (0x70000000, 0x7043ffff),
+    (0x70496000, 0x704968ff),
+    (0x70496a00, 0x704971ff),
+    (0x70497300, 0x704974ff),
+    (0x70497600, 0x70497fff),
     (0x704a0000, 0x704affff),
     (0x70500000, 0x7067ffff),
     (0x706d8000, 0x706dffff),
@@ -1261,9 +1263,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x71180000, 0x711bffff),
     (0x711f6000, 0x711f7fff),
     (0x711f9000, 0x711fffff),
-    (0x712c0000, 0x712d63ff),
-    (0x712d6600, 0x712d73ff),
-    (0x712d7800, 0x712d7bff),
+    (0x712c0000, 0x712d7bff),
     (0x712d8000, 0x712f6eff),
     (0x712f7000, 0x712fbfff),
     (0x712fc800, 0x712fdfff),
@@ -1414,7 +1414,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x74d62000, 0x74d63fff),
     (0x74d68000, 0x74d686ff),
     (0x74da0000, 0x74da5fff),
-    (0x74da8000, 0x74da97ff),
+    (0x74da8000, 0x74da9bff),
     (0x74e00000, 0x74efffff),
     (0x74f20000, 0x74f2ffff),
     (0x74f60000, 0x74f9ffff),
@@ -1457,9 +1457,9 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x757e0000, 0x757effff),
     (0x75800000, 0x7586bfff),
     (0x7586d400, 0x7586d5ff),
-    (0x7586da00, 0x7586dbff),
     (0x7586de00, 0x7586dfff),
-    (0x7586e800, 0x75bfffff),
+    (0x7586e800, 0x7586edff),
+    (0x7586ef00, 0x75bfffff),
     (0x76180000, 0x7619ffff),
     (0x761a2000, 0x761a23ff),
     (0x761a3000, 0x761a33ff),
@@ -1766,8 +1766,8 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x7ae00000, 0x7af7ffff),
     (0x7af83000, 0x7af83bff),
     (0x7b040000, 0x7b0fffff),
-    (0x7b31c000, 0x7b31c3ff),
-    (0x7b31e700, 0x7b31e7ff),
+    (0x7b31c000, 0x7b31c4ff),
+    (0x7b31e700, 0x7b31e8ff),
     (0x7b31f000, 0x7b31f0ff),
     (0x7b31f200, 0x7b31f3ff),
     (0x7b31f500, 0x7b31f5ff),
@@ -1812,7 +1812,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x7c0e0c00, 0x7c0e0dff),
     (0x7c0e0f00, 0x7c0e0fff),
     (0x7c0e1600, 0x7c0e16ff),
-    (0x7c0e3400, 0x7c0e37ff),
+    (0x7c0e3400, 0x7c0e38ff),
     (0x7c0e4000, 0x7c0e7fff),
     (0x7c0ee000, 0x7c0effff),
     (0x7c100000, 0x7c11ffff),
@@ -1883,7 +1883,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x84ed8600, 0x84ed86ff),
     (0x86af0000, 0x86afffff),
     (0x8afc4800, 0x8afc49ff),
-    (0x8b053c00, 0x8b053fff),
+    (0x8afc7600, 0x8afc76ff),
     (0x8b090000, 0x8b09fbff),
     (0x8b810000, 0x8b81ffff),
     (0x8b940000, 0x8b94ffff),
@@ -1925,7 +1925,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x90000000, 0x9000ffff),
     (0x90070000, 0x90077fff),
     (0x900c0000, 0x900cffff),
-    (0x90249300, 0x902493ff),
+    (0x90249200, 0x902493ff),
     (0x90304000, 0x903043ff),
     (0x9030d400, 0x9030d7ff),
     (0x90340000, 0x9034ffff),
@@ -1985,11 +1985,8 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x9d0a2300, 0x9d0a23ff),
     (0x9d0a7000, 0x9d0a71ff),
     (0x9d0f5e00, 0x9d0f5fff),
-    (0x9d0f6800, 0x9d0f69ff),
     (0x9d120000, 0x9d12ffff),
-    (0x9d14f600, 0x9d14f7ff),
     (0x9d3d0000, 0x9d3dffff),
-    (0x9d42a400, 0x9d42a5ff),
     (0x9d771c00, 0x9d771fff),
     (0x9d77ac00, 0x9d77afff),
     (0x9d77fc00, 0x9d77ffff),
@@ -2002,8 +1999,6 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0x9f1b0000, 0x9f1bffff),
     (0x9f4b0000, 0x9f4bffff),
     (0x9fe20000, 0x9fe2ffff),
-    (0xa0134c00, 0xa0134dff),
-    (0xa013d000, 0xa013d2ff),
     (0xa0141200, 0xa01413ff),
     (0xa016bc00, 0xa016bcff),
     (0xa016f400, 0xa016f5ff),
@@ -2021,6 +2016,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0xa1a31c00, 0xa1a31dff),
     (0xa1bd0000, 0xa1bdffff),
     (0xa1cf0000, 0xa1cfffff),
+    (0xa204a800, 0xa204a8ff),
     (0xa20e0000, 0xa20e27ff),
     (0xa20e2b00, 0xa20e2fff),
     (0xa20e3400, 0xa20e3bff),
@@ -2029,6 +2025,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0xa3000000, 0xa300ffff),
     (0xa32f0400, 0xa32f07ff),
     (0xa3341c00, 0xa3341dff),
+    (0xa334f600, 0xa334f7ff),
     (0xa3352c00, 0xa3352fff),
     (0xa3353c00, 0xa3353fff),
     (0xa3355800, 0xa3355fff),
@@ -2043,6 +2040,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0xa3b10000, 0xa3b1ffff),
     (0xa3b30000, 0xa3b3ffff),
     (0xa3cc0000, 0xa3ccffff),
+    (0xa3df4800, 0xa3df49ff),
     (0xa3e32800, 0xa3e329ff),
     (0xa3e40000, 0xa3e4ffff),
     (0xa3f4f600, 0xa3f4f6ff),
@@ -2078,7 +2076,6 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0xafbcbc00, 0xafbcbfff),
     (0xafbe1800, 0xafbe1fff),
     (0xafbe7e00, 0xafbe7fff),
-    (0xb2ec2600, 0xb2ec27ff),
     (0xb44c1000, 0xb44fffff),
     (0xb4540000, 0xb455ffff),
     (0xb4586000, 0xb458bfff),
@@ -2100,7 +2097,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0xb4b88000, 0xb4b89bff),
     (0xb4b8a000, 0xb4b8bbff),
     (0xb4b8c000, 0xb4b8ffff),
-    (0xb4ba2600, 0xb4ba2cff),
+    (0xb4ba2600, 0xb4ba26ff),
     (0xb4bc1000, 0xb4bc2fff),
     (0xb4c8fc00, 0xb4c9ffff),
     (0xb4cb0000, 0xb4cb04ff),
@@ -2116,8 +2113,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0xb6306000, 0xb63077ff),
     (0xb6320800, 0xb6320fff),
     (0xb6327000, 0xb6327fff),
-    (0xb6337200, 0xb63376ff),
-    (0xb6337a00, 0xb6337cff),
+    (0xb6330000, 0xb633ffff),
     (0xb6360000, 0xb6367fff),
     (0xb63d0000, 0xb63d3fff),
     (0xb63d8000, 0xb63d9fff),
@@ -2159,7 +2155,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0xc1770f00, 0xc1770fff),
     (0xc1771100, 0xc17711ff),
     (0xc1771300, 0xc17716ff),
-    (0xc1771900, 0xc17719ff),
+    (0xc1771800, 0xc17719ff),
     (0xc1771c00, 0xc1771eff),
     (0xc28aca00, 0xc28acbff),
     (0xc28af500, 0xc28af5ff),
@@ -2192,8 +2188,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0xca2f6800, 0xca2f6fff),
     (0xca371b00, 0xca371bff),
     (0xca39c000, 0xca39c1ff),
-    (0xca39c400, 0xca39caff),
-    (0xca39cc00, 0xca39cdff),
+    (0xca39c400, 0xca39cdff),
     (0xca3bd500, 0xca3bd7ff),
     (0xca3c7000, 0xca3c7fff),
     (0xca3c8400, 0xca3c87ff),
@@ -2291,7 +2286,6 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0xcb0d5100, 0xcb0d51ff),
     (0xcb0f0000, 0xcb0f0fff),
     (0xcb0f7200, 0xcb0f72ff),
-    (0xcb193400, 0xcb1934ff),
     (0xcb19d000, 0xcb19dfff),
     (0xcb203000, 0xcb2031ff),
     (0xcb204400, 0xcb2045ff),
@@ -2446,8 +2440,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0xcb6b0d00, 0xcb6b0dff),
     (0xcb6b1400, 0xcb6b18ff),
     (0xcb6b1a00, 0xcb6b3fff),
-    (0xcb6b4600, 0xcb6b46ff),
-    (0xcb6b4800, 0xcb6b57ff),
+    (0xcb6b4600, 0xcb6b57ff),
     (0xcb6b6000, 0xcb6b61ff),
     (0xcb6b7000, 0xcb6b7dff),
     (0xcb6ea000, 0xcb6ebfff),
@@ -2501,7 +2494,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0xcbc27b00, 0xcbc27cff),
     (0xcbc34000, 0xcbc35fff),
     (0xcbc37100, 0xcbc372ff),
-    (0xcbc37600, 0xcbc377ff),
+    (0xcbc37600, 0xcbc376ff),
     (0xcbc38000, 0xcbc407ff),
     (0xcbcaec00, 0xcbcaedff),
     (0xcbcd4000, 0xcbcd5fff),
@@ -2591,17 +2584,11 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0xd3668000, 0xd36687ff),
     (0xd3669000, 0xd36697ff),
     (0xd3669c00, 0xd366afff),
-    (0xd366c000, 0xd366c1ff),
+    (0xd366bc00, 0xd366c1ff),
     (0xd366d000, 0xd366dfff),
     (0xd366f000, 0xd366f8ff),
     (0xd3670000, 0xd367ffff),
-    (0xd3880000, 0xd38fffff),
-    (0xd3900900, 0xd3900aff),
-    (0xd3900c00, 0xd39014ff),
-    (0xd3901600, 0xd39016ff),
-    (0xd3901800, 0xd39018ff),
-    (0xd3901b00, 0xd3901dff),
-    (0xd3902000, 0xd39061ff),
+    (0xd3880000, 0xd39061ff),
     (0xd3906400, 0xd3906eff),
     (0xd3907000, 0xd39070ff),
     (0xd3907200, 0xd39073ff),
@@ -2626,7 +2613,8 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0xd39a4000, 0xd39a5fff),
     (0xd39a8000, 0xd39affff),
     (0xd39b1000, 0xd39b3fff),
-    (0xd39b5000, 0xd39bb3ff),
+    (0xd39b5000, 0xd39b7fff),
+    (0xd39ba000, 0xd39bb3ff),
     (0xd39bb800, 0xd39bbfff),
     (0xd39be000, 0xd39becff),
     (0xd39bf000, 0xd39c1fff),
@@ -2704,8 +2692,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0xdaf08000, 0xdaf0abff),
     (0xdaf0b000, 0xdaf0bfff),
     (0xdaf11000, 0xdaf11bff),
-    (0xdaf16000, 0xdaf16fff),
-    (0xdaf17100, 0xdaf176ff),
+    (0xdaf16000, 0xdaf176ff),
     (0xdaf17900, 0xdaf2ffff),
     (0xdaf40000, 0xdaf41fff),
     (0xdaf42c00, 0xdaf42fff),
@@ -2756,7 +2743,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0xdc719600, 0xdc719aff),
     (0xdc72fa00, 0xdc72fbff),
     (0xdc9a0000, 0xdc9a13ff),
-    (0xdc9a4000, 0xdc9a53ff),
+    (0xdc9a4000, 0xdc9a55ff),
     (0xdc9a7400, 0xdc9a75ff),
     (0xdc9a8000, 0xdc9a8fff),
     (0xdc9a9300, 0xdc9a93ff),
@@ -2833,7 +2820,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0xdf7a1200, 0xdf7a17ff),
     (0xdf7a1a00, 0xdf7a1bff),
     (0xdf7a1d00, 0xdf7a1dff),
-    (0xdf7bb000, 0xdf7bb7ff),
+    (0xdf7bb000, 0xdf7bb6ff),
     (0xdf7bc600, 0xdf7bc7ff),
     (0xdf7bce00, 0xdf81ffff),
     (0xdf900000, 0xdfa017ff),
@@ -2868,7 +2855,7 @@ static CN_IPV4_RANGES: [(u32, u32); 2808] = [
     (0xdffffc00, 0xdffffdff),
 ];
 
-static CN_IPV6_RANGES: [(u128, u128); 871] = [
+static CN_IPV6_RANGES: [(u128, u128); 874] = [
     (
         0x20010250000000000000000000000000,
         0x200102547fffffffffffffffffffffff,
@@ -2950,6 +2937,10 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
         0x24005a00ffffffffffffffffffffffff,
     ),
     (
+        0x24005a60000200000000000000000000,
+        0x24005a600002ffffffffffffffffffff,
+    ),
+    (
         0x24006000000000000000000000000000,
         0x24006000ffffffffffffffffffffffff,
     ),
@@ -2979,7 +2970,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x240079c0160400000000000000000000,
-        0x240079c01604ffffffffffffffffffff,
+        0x240079c01605ffffffffffffffffffff,
     ),
     (
         0x24007fc0000000000000000000000000,
@@ -3028,6 +3019,10 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     (
         0x24008200000000000000000000000000,
         0x24008200ffffffffffffffffffffffff,
+    ),
+    (
+        0x240089c0101300000000000000000000,
+        0x240089c01013ffffffffffffffffffff,
     ),
     (
         0x240089c0105000000000000000000000,
@@ -3179,7 +3174,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x2400a860000100000000000000000000,
-        0x2400a8600009ffffffffffffffffffff,
+        0x2400a860000affffffffffffffffffff,
     ),
     (
         0x2400a980000000000000000000000000,
@@ -3838,10 +3833,6 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
         0x240375800013ffffffffffffffffffff,
     ),
     (
-        0x24038080010100000000000000000000,
-        0x240380800101ffffffffffffffffffff,
-    ),
-    (
         0x24038c00000000000000000000000000,
         0x24038c00ffffffffffffffffffffffff,
     ),
@@ -3944,6 +3935,10 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     (
         0x24043700000000000000000000000000,
         0x240437000000ffffffffffffffffffff,
+    ),
+    (
+        0x24044540000000000000000000000000,
+        0x240445400000ffffffffffffffffffff,
     ),
     (
         0x24044dc0000000000000000000000000,
@@ -4634,10 +4629,6 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
         0x24088333ffffffffffffffffffffffff,
     ),
     (
-        0x24088338000000000000000000000000,
-        0x24088338ffffffffffffffffffffffff,
-    ),
-    (
         0x24088340000000000000000000000000,
         0x24088340ffffffffffffffffffffffff,
     ),
@@ -4999,7 +4990,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x2408840d020000000000000000000000,
-        0x2408840d023fffffffffffffffffffff,
+        0x2408840d025fffffffffffffffffffff,
     ),
     (
         0x2408840d040000000000000000000000,
@@ -5015,7 +5006,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x2408840d0f0000000000000000000000,
-        0x2408840d0f3fffffffffffffffffffff,
+        0x2408840d0f5fffffffffffffffffffff,
     ),
     (
         0x2408840d110000000000000000000000,
@@ -5031,7 +5022,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x2408840d1c0000000000000000000000,
-        0x2408840d1c3fffffffffffffffffffff,
+        0x2408840d1c5fffffffffffffffffffff,
     ),
     (
         0x2408840d1e0000000000000000000000,
@@ -5047,7 +5038,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x2408840d290000000000000000000000,
-        0x2408840d293fffffffffffffffffffff,
+        0x2408840d295fffffffffffffffffffff,
     ),
     (
         0x2408840d2b0000000000000000000000,
@@ -5063,7 +5054,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x2408840d360000000000000000000000,
-        0x2408840d363fffffffffffffffffffff,
+        0x2408840d365fffffffffffffffffffff,
     ),
     (
         0x2408840d380000000000000000000000,
@@ -5079,7 +5070,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x2408840d500000000000000000000000,
-        0x2408840d503fffffffffffffffffffff,
+        0x2408840d505fffffffffffffffffffff,
     ),
     (
         0x2408840d520000000000000000000000,
@@ -5095,7 +5086,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x2408840d5d0000000000000000000000,
-        0x2408840d5d3fffffffffffffffffffff,
+        0x2408840d5d5fffffffffffffffffffff,
     ),
     (
         0x2408840d5f0000000000000000000000,
@@ -5111,7 +5102,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x2408840d6a0000000000000000000000,
-        0x2408840d6a3fffffffffffffffffffff,
+        0x2408840d6a5fffffffffffffffffffff,
     ),
     (
         0x2408840d6c0000000000000000000000,
@@ -5127,7 +5118,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x2408840d770000000000000000000000,
-        0x2408840d773fffffffffffffffffffff,
+        0x2408840d775fffffffffffffffffffff,
     ),
     (
         0x2408840d790000000000000000000000,
@@ -5143,7 +5134,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x2408840d840000000000000000000000,
-        0x2408840d843fffffffffffffffffffff,
+        0x2408840d845fffffffffffffffffffff,
     ),
     (
         0x2408840d860000000000000000000000,
@@ -5159,7 +5150,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x2408840d910000000000000000000000,
-        0x2408840d913fffffffffffffffffffff,
+        0x2408840d915fffffffffffffffffffff,
     ),
     (
         0x2408840d930000000000000000000000,
@@ -5175,7 +5166,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x2408840d9e0000000000000000000000,
-        0x2408840d9e3fffffffffffffffffffff,
+        0x2408840d9e5fffffffffffffffffffff,
     ),
     (
         0x2408840da00000000000000000000000,
@@ -5191,7 +5182,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x2408840dab0000000000000000000000,
-        0x2408840dab3fffffffffffffffffffff,
+        0x2408840dab5fffffffffffffffffffff,
     ),
     (
         0x2408840dad0000000000000000000000,
@@ -5207,7 +5198,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x2408840db80000000000000000000000,
-        0x2408840db83fffffffffffffffffffff,
+        0x2408840db85fffffffffffffffffffff,
     ),
     (
         0x2408840dba0000000000000000000000,
@@ -5223,7 +5214,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x2408840dc50000000000000000000000,
-        0x2408840dc53fffffffffffffffffffff,
+        0x2408840dc55fffffffffffffffffffff,
     ),
     (
         0x2408840dc70000000000000000000000,
@@ -5239,7 +5230,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x2408840dd20000000000000000000000,
-        0x2408840dd23fffffffffffffffffffff,
+        0x2408840dd25fffffffffffffffffffff,
     ),
     (
         0x2408840dd40000000000000000000000,
@@ -5255,7 +5246,7 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x2408840dde0000000000000000000000,
-        0x2408840dde3fffffffffffffffffffff,
+        0x2408840dde5fffffffffffffffffffff,
     ),
     (
         0x2408840edd0000000000000000000000,
@@ -5652,6 +5643,10 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     (
         0x24088a02b11000000000000000000000,
         0x24088a02b12fffffffffffffffffffff,
+    ),
+    (
+        0x24088a03ef0000000000000000000000,
+        0x24088a03efffffffffffffffffffffff,
     ),
     (
         0x24088a04800000000000000000000000,
@@ -6107,6 +6102,14 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
     ),
     (
         0x240aa031000000000000000000000000,
+        0x240aa54cffffffffffffffffffffffff,
+    ),
+    (
+        0x240aa54e000000000000000000000000,
+        0x240aa7b3ffffffffffffffffffffffff,
+    ),
+    (
+        0x240aa7b5000000000000000000000000,
         0x240aa801ffffffffffffffffffffffff,
     ),
     (
@@ -6310,10 +6313,6 @@ static CN_IPV6_RANGES: [(u128, u128); 871] = [
         0x2a051085ffffffffffffffffffffffff,
     ),
     (
-        0x2a069801002000000000000000000000,
-        0x2a0698010020ffffffffffffffffffff,
-    ),
-    (
         0x2a0cb641057300000000000000000000,
         0x2a0cb6410573ffffffffffffffffffff,
     ),
@@ -6377,6 +6376,7 @@ mod tests {
         assert!(is_cn_ip("8.138.152.20".parse().unwrap()));
         assert!(is_cn_ip("223.5.5.5".parse().unwrap()));
         assert!(is_cn_ip("119.29.29.29".parse().unwrap()));
+        assert!(is_cn_ip("114.114.114.114".parse().unwrap()));
         assert!(!is_cn_ip("1.1.1.1".parse().unwrap()));
         assert!(!is_cn_ip("8.8.8.8".parse().unwrap()));
         assert!(!is_cn_ip("103.226.153.1".parse().unwrap()));
