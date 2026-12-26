@@ -3533,7 +3533,8 @@ mod tests {
 
     #[test]
     fn test_plan_start_request_missing_active_node_fails_closed() {
-        let mgr = CoreManager::new(std::env::temp_dir(), std::env::temp_dir());
+        let work = crate::test_support::WorkDir::new();
+        let mgr = CoreManager::new(std::env::temp_dir(), &work.0);
         let nodes = vec![ProxyNode {
             id: "node-jp".to_string(),
             name: "JP-Node".to_string(),

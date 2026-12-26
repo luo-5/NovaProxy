@@ -433,7 +433,11 @@ mod tests {
     #[test]
     fn permission_and_symlink() {
         use std::os::unix::fs::{symlink, PermissionsExt};
-        let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        // The private writer also hardens its parent. Never pass the shared temp dir.
+        let temp = std::env::temp_dir();
+        let mode = fs::metadata(&temp).unwrap().permissions().mode();
+        let dir = crate::test_support::WorkDir::new();
+        let path = dir.0.join("key");
         atomic_write_private_file(&path, &[32; 32]).unwrap();
         assert_eq!(*read_key(&path).unwrap(), [32; 32]);
         let link = path.with_extension("link");
@@ -442,6 +446,8 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(read_key(&path).is_err());
         fs::remove_file(link).unwrap();
-        fs::remove_file(path).unwrap()
+        fs::remove_file(path).unwrap();
+        drop(dir);
+        assert_eq!(fs::metadata(temp).unwrap().permissions().mode(), mode)
     }
 }

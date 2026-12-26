@@ -1136,7 +1136,8 @@ mod tests {
     #[tokio::test]
     async fn test_health_monitor_default_disabled_emits_alert_without_switching() {
         let db = Database::open_in_memory().unwrap();
-        let core_manager = CoreManager::new(std::env::temp_dir(), std::env::temp_dir());
+        let work = crate::test_support::WorkDir::new();
+        let core_manager = CoreManager::new(std::env::temp_dir(), &work.0);
 
         insert_test_sub(&db, "sub-1");
         let node1 = make_test_node(
@@ -1182,7 +1183,8 @@ mod tests {
     #[tokio::test]
     async fn test_health_monitor_failover_strict_region_isolation_and_preserves_preferred() {
         let db = Database::open_in_memory().unwrap();
-        let core_manager = CoreManager::new(std::env::temp_dir(), std::env::temp_dir());
+        let work = crate::test_support::WorkDir::new();
+        let core_manager = CoreManager::new(std::env::temp_dir(), &work.0);
 
         insert_test_sub(&db, "sub-a");
         insert_test_sub(&db, "sub-b");
@@ -1245,7 +1247,8 @@ mod tests {
     #[tokio::test]
     async fn test_health_monitor_overseas_refuses_only_domestic_candidate() {
         let db = Database::open_in_memory().unwrap();
-        let core_manager = CoreManager::new(std::env::temp_dir(), std::env::temp_dir());
+        let work = crate::test_support::WorkDir::new();
+        let core_manager = CoreManager::new(std::env::temp_dir(), &work.0);
 
         insert_test_sub(&db, "sub-a");
         let us_node = make_test_node("us-1", "US Node", "103.226.153.1", Some(160), Some("sub-a"));
@@ -1271,7 +1274,8 @@ mod tests {
     #[tokio::test]
     async fn test_health_monitor_cooldown_and_suppression_prevent_flapping() {
         let db = Database::open_in_memory().unwrap();
-        let core_manager = CoreManager::new(std::env::temp_dir(), std::env::temp_dir());
+        let work = crate::test_support::WorkDir::new();
+        let core_manager = CoreManager::new(std::env::temp_dir(), &work.0);
 
         let node1 = make_test_node("flap-1", "Flap Node 1", "103.226.153.1", Some(100), None);
         let node2 = make_test_node("flap-2", "Flap Node 2", "103.226.153.2", Some(20), None);
@@ -1368,7 +1372,8 @@ mod tests {
     #[tokio::test]
     async fn test_deleted_runtime_node_increments_failure_instead_of_stalling_health_monitor() {
         let db = Database::open_in_memory().unwrap();
-        let core_manager = CoreManager::new(std::env::temp_dir(), std::env::temp_dir());
+        let work = crate::test_support::WorkDir::new();
+        let core_manager = CoreManager::new(std::env::temp_dir(), &work.0);
         let remaining = make_test_node("node-keep", "Keep Node", "103.226.153.2", Some(45), None);
         db.upsert_node(&remaining).unwrap();
 

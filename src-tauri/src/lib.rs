@@ -15,3 +15,6 @@ mod gui;
 pub mod service;
 #[cfg(feature = "gui")]
 pub use gui::*;
+
+#[cfg(test)]
+mod test_support;

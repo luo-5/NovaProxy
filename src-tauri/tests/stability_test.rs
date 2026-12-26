@@ -1,3 +1,6 @@
+#[path = "../src/test_support.rs"]
+mod test_support;
+
 use novaproxy_lib::core::hot_reload::{
     try_hot_reload_config, try_hot_switch_proxy, try_smart_hot_switch,
 };
@@ -121,7 +124,8 @@ async fn test_hot_reload_offline_graceful_error() {
 #[tokio::test]
 async fn test_health_monitor_failover_integration() {
     let db = Database::open_in_memory().unwrap();
-    let core_manager = CoreManager::new(std::env::temp_dir(), std::env::temp_dir());
+    let work = crate::test_support::WorkDir::new();
+    let core_manager = CoreManager::new(std::env::temp_dir(), &work.0);
 
     let node1 = ProxyNode {
         id: "fail-1".into(),
@@ -493,7 +497,8 @@ async fn test_wave3_db_ports_deeplink_telemetry_health_and_hot_switch() {
     direct_settings.routing_mode = RoutingMode::Direct;
     direct_settings.active_node_id = Some("n3".to_string());
     db.save_app_settings(&direct_settings).unwrap();
-    let cm = CoreManager::new(std::env::temp_dir(), std::env::temp_dir());
+    let work = crate::test_support::WorkDir::new();
+    let cm = CoreManager::new(std::env::temp_dir(), &work.0);
     let hm = HealthMonitor::new(db.clone(), cm);
     let check = hm.check_once().await.unwrap();
     assert!(check.success);
