@@ -1836,9 +1836,11 @@ impl CoreManager {
             && matches!(core, CoreType::SingBox | CoreType::Mihomo);
 
         let primary_log_seq = self.logs.latest_seq();
-        let mut primary_pipe_handles: Option<Vec<tokio::task::JoinHandle<()>>> = None;
 
-        let mut child: PrimaryChild = if use_tun_helper {
+        let (mut child, mut primary_pipe_handles): (
+            PrimaryChild,
+            Option<Vec<tokio::task::JoinHandle<()>>>,
+        ) = if use_tun_helper {
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             {
                 let mgr_for_log = self.clone();
@@ -1890,7 +1892,7 @@ impl CoreManager {
                         handle.pid()
                     ),
                 );
-                PrimaryChild::Helper(handle)
+                (PrimaryChild::Helper(handle), None)
             }
             #[cfg(not(any(target_os = "windows", target_os = "macos")))]
             {
@@ -1944,8 +1946,11 @@ impl CoreManager {
             }
 
             // 5. Attach primary stdout and stderr readers to ring buffer + event sink
-            primary_pipe_handles = Some(self.attach_pipe_readers(core, &mut local_child));
-            PrimaryChild::Local(Box::new(local_child))
+            let pipe_handles = self.attach_pipe_readers(core, &mut local_child);
+            (
+                PrimaryChild::Local(Box::new(local_child)),
+                Some(pipe_handles),
+            )
         };
 
         let pid = child.id().unwrap_or(0);

@@ -16,6 +16,7 @@ pub use deeplink::*;
 pub use elevation::*;
 pub use helper_client::*;
 pub use helper_protocol::*;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub use helper_server::*;
 pub use network::*;
 pub use service::*;
