@@ -68,6 +68,8 @@ struct LocalMem(*mut c_void);
 impl Drop for LocalMem {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: this guard uniquely owns the non-null security descriptor
+            // allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
             unsafe {
                 LocalFree(self.0);
             }
@@ -93,7 +95,8 @@ fn create_pipe_instance(
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     let sddl_wide: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
     let mut sd: *mut c_void = std::ptr::null_mut();
-    // SDDL_REVISION_1 == 1
+    // SAFETY: the SID-validated SDDL is NUL-terminated, sd is writable,
+    // and the optional size pointer is null. Revision 1 is SDDL_REVISION_1.
     let ok = unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             sddl_wide.as_ptr(),
@@ -111,8 +114,8 @@ fn create_pipe_instance(
         lp_security_descriptor: sd,
         b_inherit_handle: 0,
     };
-    // SAFETY: `sa` and the underlying SD allocation remain alive for the duration of
-    // `create_with_security_attributes_raw`.
+    // SAFETY: sa has the C layout and size of SECURITY_ATTRIBUTES. Its
+    // descriptor stays owned by _sd_guard until this synchronous call returns.
     unsafe {
         opts.create_with_security_attributes_raw(
             pipe_name,

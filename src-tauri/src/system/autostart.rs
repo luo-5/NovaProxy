@@ -4,13 +4,13 @@
 //! - Linux: ~/.config/autostart/novaproxy.desktop
 //! - Android: Managed by OS (returns false / unsupported)
 
-use super::sysproxy::SystemError;
 #[cfg(target_os = "windows")]
-use std::ffi::c_void;
+use super::sysproxy::win32::{RegistryKey, KEY_READ, KEY_SET_VALUE};
+use super::sysproxy::SystemError;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::path::PathBuf;
 #[cfg(target_os = "windows")]
-use std::ptr::null_mut;
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 #[cfg(target_os = "windows")]
 const RUN_KEY_NAME: &str = "NovaProxy";
@@ -23,69 +23,6 @@ const LINUX_AUTOSTART_FILENAME: &str = "novaproxy.desktop";
 
 #[cfg(target_os = "linux")]
 const LINUX_AUTOSTART_NAME: &str = "NovaProxy";
-
-#[cfg(target_os = "windows")]
-mod win32 {
-    use super::*;
-
-    pub type Hkey = *mut c_void;
-    pub type Long = i32;
-    pub type Dword = u32;
-
-    pub const HKEY_CURRENT_USER: Hkey = 0x8000_0001_usize as Hkey;
-    pub const KEY_READ: Dword = 0x20019;
-    pub const KEY_SET_VALUE: Dword = 0x0002;
-    pub const REG_SZ: Dword = 1;
-
-    #[link(name = "advapi32")]
-    extern "system" {
-        pub fn RegCreateKeyExW(
-            h_key: Hkey,
-            lp_sub_key: *const u16,
-            reserved: Dword,
-            lp_class: *const u16,
-            dw_options: Dword,
-            sam_desired: Dword,
-            lp_security_attributes: *mut c_void,
-            phk_result: *mut Hkey,
-            lpdw_disposition: *mut Dword,
-        ) -> Long;
-
-        pub fn RegOpenKeyExW(
-            h_key: Hkey,
-            lp_sub_key: *const u16,
-            ul_options: Dword,
-            sam_desired: Dword,
-            phk_result: *mut Hkey,
-        ) -> Long;
-
-        pub fn RegQueryValueExW(
-            h_key: Hkey,
-            lp_value_name: *const u16,
-            lp_reserved: *mut Dword,
-            lp_type: *mut Dword,
-            lp_data: *mut u8,
-            lpcb_data: *mut Dword,
-        ) -> Long;
-
-        pub fn RegSetValueExW(
-            h_key: Hkey,
-            lp_value_name: *const u16,
-            reserved: Dword,
-            dw_type: Dword,
-            lp_data: *const u8,
-            cb_data: Dword,
-        ) -> Long;
-
-        pub fn RegDeleteValueW(h_key: Hkey, lp_value_name: *const u16) -> Long;
-
-        pub fn RegCloseKey(h_key: Hkey) -> Long;
-    }
-
-    pub fn to_wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-}
 
 #[cfg(target_os = "macos")]
 fn macos_plist_path() -> Result<PathBuf, SystemError> {
@@ -108,32 +45,10 @@ fn linux_desktop_entry_path() -> Result<PathBuf, SystemError> {
 pub fn is_autostart_enabled() -> Result<bool, SystemError> {
     #[cfg(target_os = "windows")]
     {
-        use win32::*;
-        let subkey = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
-        let mut hkey: Hkey = null_mut();
-
-        unsafe {
-            let status = RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey);
-            if status != 0 {
-                return Ok(false);
-            }
-
-            let name_wide = to_wide(RUN_KEY_NAME);
-            let mut val_type: Dword = 0;
-            let mut data_len: Dword = 0;
-
-            let ret = RegQueryValueExW(
-                hkey,
-                name_wide.as_ptr(),
-                null_mut(),
-                &mut val_type,
-                null_mut(),
-                &mut data_len,
-            );
-
-            RegCloseKey(hkey);
-
-            Ok(ret == 0 && val_type == REG_SZ && data_len > 0)
+        match RegistryKey::open(RUN_KEY, KEY_READ) {
+            Ok(key) => Ok(key.string(RUN_KEY_NAME)?.is_some_and(|s| !s.is_empty())),
+            Err(SystemError::Registry(_, 2)) => Ok(false),
+            Err(err) => Err(err),
         }
     }
     #[cfg(target_os = "macos")]
@@ -168,65 +83,18 @@ pub fn is_autostart_enabled() -> Result<bool, SystemError> {
 pub fn set_autostart(enabled: bool) -> Result<bool, SystemError> {
     #[cfg(target_os = "windows")]
     {
-        use win32::*;
-        let subkey = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
-        let mut hkey: Hkey = null_mut();
-
-        unsafe {
-            let name_wide = to_wide(RUN_KEY_NAME);
-
-            if enabled {
-                let mut disposition: Dword = 0;
-                let status = RegCreateKeyExW(
-                    HKEY_CURRENT_USER,
-                    subkey.as_ptr(),
-                    0,
-                    null_mut(),
-                    0,
-                    KEY_SET_VALUE | KEY_READ,
-                    null_mut(),
-                    &mut hkey,
-                    &mut disposition,
-                );
-                if status != 0 {
-                    return Err(SystemError::Registry(
-                        "RegCreateKeyExW".into(),
-                        status as u32,
-                    ));
-                }
-
-                let current_exe = std::env::current_exe()?;
-                let command_line = format!("\"{}\" --minimized", current_exe.to_string_lossy());
-                let val_wide = to_wide(&command_line);
-
-                let set_res = RegSetValueExW(
-                    hkey,
-                    name_wide.as_ptr(),
-                    0,
-                    REG_SZ,
-                    val_wide.as_ptr() as *const u8,
-                    (val_wide.len() * 2) as Dword,
-                );
-                RegCloseKey(hkey);
-
-                if set_res != 0 {
-                    return Err(SystemError::Registry(
-                        "RegSetValueExW".into(),
-                        set_res as u32,
-                    ));
-                }
-            } else {
-                let status = RegOpenKeyExW(
-                    HKEY_CURRENT_USER,
-                    subkey.as_ptr(),
-                    0,
-                    KEY_SET_VALUE | KEY_READ,
-                    &mut hkey,
-                );
-                if status == 0 {
-                    let _ = RegDeleteValueW(hkey, name_wide.as_ptr());
-                    RegCloseKey(hkey);
-                }
+        if enabled {
+            let exe = std::env::current_exe()?;
+            let path = exe
+                .to_str()
+                .ok_or_else(|| SystemError::General("Invalid executable path".into()))?;
+            RegistryKey::create(RUN_KEY)?
+                .set_string(RUN_KEY_NAME, &format!("\"{path}\" --minimized"))?;
+        } else {
+            match RegistryKey::open(RUN_KEY, KEY_SET_VALUE) {
+                Ok(key) => key.delete(RUN_KEY_NAME)?,
+                Err(SystemError::Registry(_, 2)) => (),
+                Err(err) => return Err(err),
             }
         }
         Ok(enabled)

@@ -1,3 +1,4 @@
+import { redactSensitiveText } from "../../lib/diagnosticText";
 import { useMemo } from "react";
 import { useAppStore } from "../../stores/appStore";
 import {
@@ -190,7 +191,7 @@ export function useDashboard() {
           setIsElevated(postCap.elevated);
           void getComponentsHealth().then(setHealth).catch(() => {});
           if (!postCap.ready) {
-            setErrorMsg(postCap.message);
+            setErrorMsg(redactSensitiveText(postCap.message));
             return;
           }
         } else if (!isLinux && !readyNow) {

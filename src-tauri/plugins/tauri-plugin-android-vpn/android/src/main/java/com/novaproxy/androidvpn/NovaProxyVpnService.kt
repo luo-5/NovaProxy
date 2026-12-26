@@ -94,7 +94,7 @@ class NovaProxyVpnService : VpnService() {
                 lastNotifyKey = key
                 lastNotifyAtMs.set(now)
             } catch (ex: Exception) {
-                Log.w(TAG, "Failed to update VPN notification: ${ex.message}")
+                Log.w(TAG, "Failed to update VPN notification: ${ex.javaClass.simpleName}")
             }
         }
         internal val starts = TunnelStarts()
@@ -125,7 +125,7 @@ class NovaProxyVpnService : VpnService() {
             val finishedCleanly = try {
                 future.get(timeoutMs, TimeUnit.MILLISECONDS)
             } catch (ex: Exception) {
-                Log.w(TAG, "Timed out or interrupted waiting for VPN tunnel stop: ${ex.message}")
+                Log.w(TAG, "Timed out or interrupted waiting for VPN tunnel stop: ${ex.javaClass.simpleName}")
                 false
             }
             return finishedCleanly
@@ -259,7 +259,7 @@ class NovaProxyVpnService : VpnService() {
                 defaultFile.absolutePath
             }
         } catch (ex: Exception) {
-            Log.w(TAG, "Invalid hev log file path (${ex.message}); falling back to default")
+            Log.w(TAG, "Invalid hev log file path (${ex.javaClass.simpleName}); falling back to default")
             defaultFile.absolutePath
         }
     }
@@ -284,7 +284,7 @@ class NovaProxyVpnService : VpnService() {
                 }
             }
         } catch (ex: Exception) {
-            Log.w(TAG, "Failed to rotate hev tunnel log: ${ex.message}")
+            Log.w(TAG, "Failed to rotate hev tunnel log: ${ex.javaClass.simpleName}")
         }
     }
 
@@ -475,7 +475,7 @@ class NovaProxyVpnService : VpnService() {
                             builder.addAllowedApplication(pkg)
                             accepted++
                         } catch (ex: Exception) {
-                            Log.w(TAG, "addAllowedApplication($pkg) failed: ${ex.message}")
+                            Log.w(TAG, "addAllowedApplication failed: ${ex.javaClass.simpleName}")
                         }
                     }
                     check(accepted > 0) { "No selected application could be added to the VPN" }
@@ -484,7 +484,7 @@ class NovaProxyVpnService : VpnService() {
                     try {
                         builder.addDisallowedApplication(packageName)
                     } catch (ex: Exception) {
-                        Log.w(TAG, "addDisallowedApplication(self) failed: ${ex.message}")
+                        Log.w(TAG, "addDisallowedApplication(self) failed: ${ex.javaClass.simpleName}")
                     }
                     for (pkg in perAppPackages.asSequence().map { it.trim() }.filter { it.isNotEmpty() && it != packageName }.distinct()) {
                         try {
@@ -499,7 +499,7 @@ class NovaProxyVpnService : VpnService() {
                         // Exempt NovaProxy and child proxy binaries to eliminate loopback routing loops.
                         builder.addDisallowedApplication(packageName)
                     } catch (ex: Exception) {
-                        Log.w(TAG, "addDisallowedApplication failed: ${ex.message}")
+                        Log.w(TAG, "addDisallowedApplication failed: ${ex.javaClass.simpleName}")
                     }
                 }
             }
@@ -559,7 +559,7 @@ class NovaProxyVpnService : VpnService() {
             cfgFile.writeText(tunnelCfg, Charsets.UTF_8)
 
             val rawFd = pfd.fd
-            Log.i(TAG, "Starting TProxyService on fd=$rawFd port=$mixedPort ipv6=$ipv6 dns=$dnsServer")
+            Log.i(TAG, "Starting TProxyService")
             // TProxyStartService is non-blocking: it spawns the native pthread and returns true/false immediately.
             val started = TProxyService.TProxyStartService(cfgFile.absolutePath, rawFd)
             if (!started) {
@@ -619,7 +619,7 @@ class NovaProxyVpnService : VpnService() {
             NovaProxyTileService.requestSync(applicationContext)
             startWatchdog(sessionId)
         } catch (ex: Exception) {
-            Log.e(TAG, "Failed to start Android VPN tunnel: ${ex.message}", ex)
+            Log.e(TAG, "Failed to start Android VPN tunnel: ${ex.javaClass.simpleName}")
             starts.complete(requestId, "Failed to start Android VPN tunnel: ${ex.message}")
             stopTunnelInternal()
             stopIfIdle()
@@ -719,7 +719,7 @@ class NovaProxyVpnService : VpnService() {
                 TProxyService.TProxyStopService()
             } catch (t: Throwable) {
                 clean = false
-                Log.w(TAG, "TProxyStopService threw: ${t.message}")
+                Log.w(TAG, "TProxyStopService threw: ${t.javaClass.simpleName}")
             }
         }
 

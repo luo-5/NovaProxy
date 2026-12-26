@@ -1,3 +1,5 @@
+import { redactSensitiveText } from "./diagnosticText";
+
 /** Wait for platform detection so a store build never starts a background GitHub check. */
 export function supportsInAppUpdate(
   platform: { supports_in_app_update: boolean; distribution_channel: string } | null | undefined
@@ -90,6 +92,7 @@ export function reduceAppUpdateProgress(
   event: AppUpdateProgressPayload
 ): AppUpdateUiState {
   const stage = parseStage(event.stage);
+  const message = event.message == null ? null : redactSensitiveText(event.message);
   const terminal =
     stage === "failed" || stage === "cancelled" || stage === "permission_required";
   const isLaunching = stage === "launching";
@@ -110,10 +113,10 @@ export function reduceAppUpdateProgress(
     downloadedBytes: nextDownloaded,
     totalBytes: nextTotal,
     percent: nextPercent,
-    error: stage === "failed" ? event.message ?? prev.error : null,
+    error: stage === "failed" ? message ?? prev.error : null,
     notice:
       stage === "permission_required" || stage === "launching" || stage === "cancelled"
-        ? event.message ?? prev.notice
+        ? message ?? prev.notice
         : null,
   };
 }
@@ -129,7 +132,7 @@ export function reduceAppUpdateInstallResult(
       stage: "permission_required",
       percent: 100,
       error: null,
-      notice: result.message,
+      notice: redactSensitiveText(result.message),
     };
   }
   return {
@@ -138,7 +141,7 @@ export function reduceAppUpdateInstallResult(
     stage: "launching",
     percent: 100,
     error: null,
-    notice: result.message,
+    notice: redactSensitiveText(result.message),
   };
 }
 
@@ -146,7 +149,7 @@ export function reduceAppUpdateError(
   prev: AppUpdateUiState,
   err: unknown
 ): AppUpdateUiState {
-  const msg = String(err);
+  const msg = redactSensitiveText(err);
   const cancelled = msg.toLowerCase().includes("cancel");
   return {
     ...prev,

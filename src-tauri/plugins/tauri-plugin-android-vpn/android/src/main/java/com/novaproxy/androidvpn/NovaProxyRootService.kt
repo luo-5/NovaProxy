@@ -88,7 +88,7 @@ class NovaProxyRootService : Service() {
                 lastNotifyKey = key
                 lastNotifyAtMs.set(now)
             } catch (ex: Exception) {
-                Log.w(TAG, "Failed to update Root TUN notification: ${ex.message}")
+                Log.w(TAG, "Failed to update Root TUN notification: ${ex.javaClass.simpleName}")
             }
         }
 
@@ -117,7 +117,7 @@ class NovaProxyRootService : Service() {
             val finishedCleanly = try {
                 future.get(timeoutMs, TimeUnit.MILLISECONDS)
             } catch (ex: Exception) {
-                Log.w(TAG, "Timed out or interrupted waiting for root TUN stop: ${ex.message}")
+                Log.w(TAG, "Timed out or interrupted waiting for root TUN stop: ${ex.javaClass.simpleName}")
                 false
             }
             return finishedCleanly
@@ -378,7 +378,7 @@ class NovaProxyRootService : Service() {
             val result = RootProxyManager.start(this, mixedPort, ipv6, mtu, logLevel, perAppMode, perAppPackages)
             if (result.isFailure) {
                 val errMsg = result.exceptionOrNull()?.message ?: "Failed to start root TUN bridge"
-                Log.e(TAG, errMsg)
+                Log.e(TAG, "Failed to start root TUN bridge (${result.exceptionOrNull()?.javaClass?.simpleName})")
                 synchronized(stateLock) {
                     isRunningFlag.set(false)
                     tornDown = true
@@ -423,7 +423,7 @@ class NovaProxyRootService : Service() {
             NovaProxyTileService.requestSync(applicationContext)
             startWatchdog(sessionId)
         } catch (ex: Exception) {
-            Log.e(TAG, "Failed to start Android root TUN: ${ex.message}", ex)
+            Log.e(TAG, "Failed to start Android root TUN: ${ex.javaClass.simpleName}")
             RootProxyManager.teardown(this)
             synchronized(stateLock) {
                 isRunningFlag.set(false)
@@ -526,11 +526,11 @@ class NovaProxyRootService : Service() {
                 val res = RootProxyManager.teardown(this)
                 if (res.code != 0) {
                     clean = false
-                    Log.w(TAG, "Root teardown returned exit ${res.code}")
+                    Log.w(TAG, "Root teardown failed")
                 }
             } catch (t: Throwable) {
                 clean = false
-                Log.w(TAG, "RootProxyManager.teardown threw: ${t.message}")
+                Log.w(TAG, "RootProxyManager.teardown threw: ${t.javaClass.simpleName}")
             }
         }
         NovaProxyTileService.resetTrafficMeta()

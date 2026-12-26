@@ -145,52 +145,77 @@ pub fn detect_windows_ipv4_forwarding_interfaces() -> Vec<String> {
             ) -> u32;
         }
 
+        struct InterfaceTable(*mut MibIpInterfaceTable);
+        impl Drop for InterfaceTable {
+            fn drop(&mut self) {
+                // SAFETY: Each successful GetIpInterfaceTable allocation enters
+                // one guard and is released by its matching FreeMibTable call.
+                unsafe {
+                    FreeMibTable(self.0.cast());
+                }
+            }
+        }
+
         let mut table_ptr: *mut MibIpInterfaceTable = std::ptr::null_mut();
+        // SAFETY: AF_INET is supported. table_ptr is a writable pointer slot
+        // whose result is only consumed on success and after a null check.
         let rc = unsafe { GetIpInterfaceTable(AF_INET, &mut table_ptr) };
         if rc != NO_ERROR || table_ptr.is_null() {
             return Vec::new();
         }
 
+        let table = InterfaceTable(table_ptr);
         let mut results = Vec::new();
-        unsafe {
-            let count = (*table_ptr).num_entries as usize;
-            let first = (*table_ptr).table.as_ptr();
-            let rows = std::slice::from_raw_parts(first, count);
-            for row in rows {
-                if row.forwarding_enabled == 0 || row.connected == 0 {
-                    continue;
-                }
-                let if_type = ((row.interface_luid >> 48) & 0xFFFF) as u16;
-                if if_type == IF_TYPE_SOFTWARE_LOOPBACK {
-                    continue;
-                }
-                let mut alias_buf = [0u16; NDIS_IF_MAX_STRING_SIZE + 1];
-                let alias = if ConvertInterfaceLuidToAlias(
+        // SAFETY: Iphlpapi returns a repr(C) header followed by num_entries
+        // consecutive, aligned rows in this same allocation. Keep the guard
+        // live for the slice, and do not borrow the one-element placeholder.
+        let rows = unsafe {
+            let count = (*table.0).num_entries as usize;
+            if count == 0
+                || count > (isize::MAX as usize) / std::mem::size_of::<MibIpInterfaceRow>()
+            {
+                return results;
+            }
+            let first = std::ptr::addr_of!((*table.0).table).cast::<MibIpInterfaceRow>();
+            std::slice::from_raw_parts(first, count)
+        };
+        for row in rows {
+            if row.forwarding_enabled == 0 || row.connected == 0 {
+                continue;
+            }
+            let if_type = ((row.interface_luid >> 48) & 0xFFFF) as u16;
+            if if_type == IF_TYPE_SOFTWARE_LOOPBACK {
+                continue;
+            }
+            let mut alias_buf = [0u16; NDIS_IF_MAX_STRING_SIZE + 1];
+            // SAFETY: The LUID is borrowed from a live row. The writable
+            // UTF-16 array length is passed in code units, including NUL space.
+            let alias = if unsafe {
+                ConvertInterfaceLuidToAlias(
                     &row.interface_luid,
                     alias_buf.as_mut_ptr(),
                     alias_buf.len(),
-                ) == NO_ERROR
-                {
-                    let nul = alias_buf
-                        .iter()
-                        .position(|&c| c == 0)
-                        .unwrap_or(alias_buf.len());
-                    String::from_utf16_lossy(&alias_buf[..nul])
-                } else {
-                    format!("ifIndex#{}", row.interface_index)
-                };
-                let lower = alias.to_ascii_lowercase();
-                if lower.contains("novaproxy-tun")
-                    || lower.contains("loopback")
-                    || lower.contains("vethernet")
-                {
-                    continue;
-                }
-                if !results.contains(&alias) {
-                    results.push(alias);
-                }
+                )
+            } == NO_ERROR
+            {
+                let nul = alias_buf
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(alias_buf.len());
+                String::from_utf16_lossy(&alias_buf[..nul])
+            } else {
+                format!("ifIndex#{}", row.interface_index)
+            };
+            let lower = alias.to_ascii_lowercase();
+            if lower.contains("novaproxy-tun")
+                || lower.contains("loopback")
+                || lower.contains("vethernet")
+            {
+                continue;
             }
-            FreeMibTable(table_ptr as *mut std::ffi::c_void);
+            if !results.contains(&alias) {
+                results.push(alias);
+            }
         }
         results
     }

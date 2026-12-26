@@ -1,5 +1,6 @@
 use super::ProcessError;
 use std::ffi::c_void;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null_mut;
 
 type Handle = *mut c_void;
@@ -63,7 +64,6 @@ extern "system" {
         b_inherit_handle: Bool,
         dw_process_id: Dword,
     ) -> Handle;
-    fn CloseHandle(h_object: Handle) -> Bool;
     fn GetLastError() -> Dword;
 }
 
@@ -71,15 +71,14 @@ extern "system" {
 /// When this handle is closed (including when the parent UI process crashes or is killed),
 /// Windows automatically terminates all assigned child processes.
 pub struct JobObject {
-    handle: Handle,
+    handle: OwnedHandle,
 }
-
-// Safety: Win32 Job Object HANDLE is thread-safe for kernel operations.
-unsafe impl Send for JobObject {}
-unsafe impl Sync for JobObject {}
 
 impl JobObject {
     pub fn new() -> Result<Self, ProcessError> {
+        // SAFETY: null attributes and name request an anonymous job. Take sole
+        // ownership of the non-null kernel handle before configuring it. The
+        // repr(C) limits structure matches the class and remains live for its byte size.
         unsafe {
             let handle = CreateJobObjectW(null_mut(), null_mut());
             if handle.is_null() {
@@ -89,11 +88,12 @@ impl JobObject {
                 )));
             }
 
+            let handle = OwnedHandle::from_raw_handle(handle);
             let mut info = JobObjectExtendedLimitInformation::default();
             info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 
             let ok = SetInformationJobObject(
-                handle,
+                handle.as_raw_handle(),
                 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
                 &info as *const _ as *const c_void,
                 std::mem::size_of::<JobObjectExtendedLimitInformation>() as Dword,
@@ -101,7 +101,6 @@ impl JobObject {
 
             if ok == 0 {
                 let err = GetLastError();
-                CloseHandle(handle);
                 return Err(ProcessError::JobObjectError(format!(
                     "SetInformationJobObject failed with error {}",
                     err
@@ -113,6 +112,8 @@ impl JobObject {
     }
 
     pub fn assign_pid(&self, pid: u32) -> Result<(), ProcessError> {
+        // SAFETY: OpenProcess takes scalar arguments. A successful return is
+        // an owned kernel handle. Both handles remain live through assignment.
         unsafe {
             let proc_handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
             if proc_handle.is_null() {
@@ -123,9 +124,10 @@ impl JobObject {
                 )));
             }
 
-            let ok = AssignProcessToJobObject(self.handle, proc_handle);
+            let proc_handle = OwnedHandle::from_raw_handle(proc_handle);
+            let ok =
+                AssignProcessToJobObject(self.handle.as_raw_handle(), proc_handle.as_raw_handle());
             let err = GetLastError();
-            CloseHandle(proc_handle);
 
             if ok == 0 {
                 return Err(ProcessError::JobObjectError(format!(
@@ -142,19 +144,9 @@ impl JobObject {
     }
 
     pub fn terminate(&self) {
+        // SAFETY: self borrows the live job handle and termination does not close it.
         unsafe {
-            let _ = TerminateJobObject(self.handle, 1);
-        }
-    }
-}
-
-impl Drop for JobObject {
-    fn drop(&mut self) {
-        if !self.handle.is_null() {
-            unsafe {
-                let _ = CloseHandle(self.handle);
-            }
-            self.handle = null_mut();
+            let _ = TerminateJobObject(self.handle.as_raw_handle(), 1);
         }
     }
 }

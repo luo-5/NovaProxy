@@ -193,19 +193,24 @@ pub fn build_core_run_command_with_role(
     configure_command_no_window(&mut cmd);
     apply_go_runtime_memory_limits(&mut cmd, is_upstream);
     cmd.current_dir(work_dir);
-    cmd.kill_on_drop(true);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
 
     #[cfg(unix)]
+    cmd.process_group(0);
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: The post-fork closure performs only the prctl syscall with scalar
+    // arguments. It acquires no locks, allocates nothing and cannot unwind.
     unsafe {
         cmd.pre_exec(|| {
-            // Isolate into its own process group so JobObject cleanup can terminate the tree.
-            let _ = libc::setpgid(0, 0);
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            {
-                let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-            }
+            let _ = libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGKILL as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+            );
             Ok(())
         });
     }

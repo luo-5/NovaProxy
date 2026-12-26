@@ -1,5 +1,5 @@
 fn main() -> std::process::ExitCode {
-    // Before creating threads or binding the socket. Children inherit private defaults.
+    // SAFETY: this valid mode mask is applied before spawning threads or opening files.
     #[cfg(unix)]
     unsafe {
         libc::umask(0o077);

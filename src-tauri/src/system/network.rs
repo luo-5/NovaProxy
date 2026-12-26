@@ -63,15 +63,17 @@ fn has_meaningful_route_change(prev: &OutboundRouteSnapshot, next: &OutboundRout
 
 #[cfg(target_os = "windows")]
 mod win32 {
+    use parking_lot::Mutex;
+    use std::collections::HashMap;
     use std::ffi::c_void;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, LazyLock, Weak};
 
     pub type Handle = *mut c_void;
     pub type Dword = u32;
-    pub type MibChangeCallback = unsafe extern "system" fn(
-        caller_context: *mut c_void,
-        row: *const c_void,
-        notification_type: u32,
-    );
+    pub type MibChangeCallback =
+        extern "system" fn(caller_context: *mut c_void, row: *const c_void, notification_type: u32);
 
     pub const AF_UNSPEC: u16 = 0;
     pub const NO_ERROR: u32 = 0;
@@ -118,25 +120,102 @@ mod win32 {
             b_wait_all: i32,
             dw_milliseconds: u32,
         ) -> u32;
-        pub fn CloseHandle(h_object: Handle) -> i32;
     }
 
-    /// Lock-free Win32 callback invoked by IP Helper when an interface state changes.
+    fn new_event() -> std::io::Result<OwnedHandle> {
+        // SAFETY: both optional pointers may be null for an unnamed event with
+        // default security. The caller owns a successful return value.
+        let raw = unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
+        if raw.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: this newly created, non-null event is uniquely owned and
+        // released by CloseHandle through OwnedHandle on all exit paths.
+        Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+    }
+
+    // Use an opaque cookie instead of passing an event handle directly. A late
+    // callback (even if cancellation fails) cannot signal a closed or recycled
+    // handle. No registry lock is held while cancelling or notifying.
+    static NEXT_COOKIE: AtomicUsize = AtomicUsize::new(1);
+    static CHANGE_EVENTS: LazyLock<Mutex<HashMap<usize, Weak<OwnedHandle>>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    fn notify_change(cookie: *mut c_void) {
+        let event = CHANGE_EVENTS
+            .lock()
+            .get(&(cookie as usize))
+            .and_then(Weak::upgrade);
+        if let Some(event) = event {
+            // SAFETY: the strong reference keeps the manual-reset event open
+            // through SetEvent, including concurrent listener shutdown.
+            unsafe { SetEvent(event.as_raw_handle()) };
+        }
+    }
+
+    pub(super) struct NetworkEvents<'a> {
+        pub(super) stop: OwnedHandle,
+        pub(super) change: Arc<OwnedHandle>,
+        pub(super) cookie: usize,
+        stop_slot: &'a Mutex<Option<usize>>,
+        pub(super) interface: Handle,
+        pub(super) address: Handle,
+    }
+
+    impl<'a> NetworkEvents<'a> {
+        pub(super) fn new(stop_slot: &'a Mutex<Option<usize>>) -> std::io::Result<Self> {
+            let stop = new_event()?;
+            let change = Arc::new(new_event()?);
+            let cookie = NEXT_COOKIE.fetch_add(1, Ordering::Relaxed);
+            CHANGE_EVENTS.lock().insert(cookie, Arc::downgrade(&change));
+            Ok(Self {
+                stop,
+                change,
+                cookie,
+                stop_slot,
+                interface: std::ptr::null_mut(),
+                address: std::ptr::null_mut(),
+            })
+        }
+    }
+
+    impl Drop for NetworkEvents<'_> {
+        fn drop(&mut self) {
+            CHANGE_EVENTS.lock().remove(&self.cookie);
+            // Cancel from the listener thread, never the MIB callback thread.
+            for registration in [self.interface, self.address] {
+                if !registration.is_null() {
+                    // SAFETY: the registration was returned by a successful Notify*
+                    // call and is consumed once, before its event is released.
+                    let rc = unsafe { CancelMibChangeNotify2(registration) };
+                    if rc != NO_ERROR {
+                        tracing::warn!(code = rc, "Could not cancel network notifications");
+                    }
+                }
+            }
+            let mut slot = self.stop_slot.lock();
+            if *slot == Some(self.stop.as_raw_handle() as usize) {
+                *slot = None;
+            }
+        }
+    }
+
+    /// Win32 callback invoked by IP Helper when an interface state changes.
     /// Ignores `MibInitialNotification` (3).
-    pub unsafe extern "system" fn on_mib_interface_change(
+    pub extern "system" fn on_mib_interface_change(
         caller_context: *mut c_void,
         _row: *const c_void,
         notification_type: u32,
     ) {
         if !caller_context.is_null() && notification_type != MIB_INITIAL_NOTIFICATION {
-            SetEvent(caller_context as Handle);
+            notify_change(caller_context);
         }
     }
 
-    /// Lock-free Win32 callback invoked by IP Helper when a unicast IP is added or removed.
+    /// Win32 callback invoked by IP Helper when a unicast IP is added or removed.
     /// Ignores `MibParameterNotification` (0, e.g., frequent IPv6 RA lifetime refreshes) and
     /// `MibInitialNotification` (3).
-    pub unsafe extern "system" fn on_mib_unicast_ip_change(
+    pub extern "system" fn on_mib_unicast_ip_change(
         caller_context: *mut c_void,
         _row: *const c_void,
         notification_type: u32,
@@ -144,8 +223,23 @@ mod win32 {
         if !caller_context.is_null()
             && (notification_type == MIB_ADD_INSTANCE || notification_type == MIB_DELETE_INSTANCE)
         {
-            SetEvent(caller_context as Handle);
+            notify_change(caller_context);
         }
+    }
+
+    #[test]
+    fn drop_unpublishes_events_before_closing_handles() {
+        let slot = Mutex::new(None);
+        let events = NetworkEvents::new(&slot).unwrap();
+        let cookie = events.cookie;
+        *slot.lock() = Some(events.stop.as_raw_handle() as usize);
+        let change = Arc::downgrade(&events.change);
+        assert!(CHANGE_EVENTS.lock().contains_key(&cookie));
+        drop(events);
+        assert!(slot.lock().is_none());
+        assert!(!CHANGE_EVENTS.lock().contains_key(&cookie));
+        assert!(change.upgrade().is_none());
+        notify_change(cookie as *mut c_void);
     }
 }
 
@@ -266,6 +360,8 @@ impl NetworkChangeListener {
             let guard = self.stop_event.lock();
             if let Some(raw_h) = *guard {
                 if raw_h != 0 {
+                    // SAFETY: the slot lock prevents the listener from removing
+                    // and closing the published handle during SetEvent.
                     unsafe {
                         win32::SetEvent(raw_h as win32::Handle);
                     }
@@ -291,55 +387,52 @@ impl NetworkChangeListener {
                 #[cfg(target_os = "windows")]
                 {
                     use win32::*;
-                    let stop_h =
-                        unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
-                    let change_h =
-                        unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
-
-                    if stop_h.is_null() || change_h.is_null() {
-                        if !stop_h.is_null() {
-                            unsafe { CloseHandle(stop_h) };
+                    use std::os::windows::io::AsRawHandle;
+                    let mut events = match NetworkEvents::new(&listener.stop_event) {
+                        Ok(events) => events,
+                        Err(err) => {
+                            listener.running.store(false, Ordering::SeqCst);
+                            tracing::error!(error = %err, "CreateEventW failed for network change listener");
+                            return;
                         }
-                        if !change_h.is_null() {
-                            unsafe { CloseHandle(change_h) };
-                        }
-                        listener.running.store(false, Ordering::SeqCst);
-                        tracing::error!("CreateEventW failed for network change listener");
-                        return;
-                    }
+                    };
+                    let stop_h = events.stop.as_raw_handle();
+                    let change_h = events.change.as_raw_handle();
 
                     {
                         let mut guard = listener.stop_event.lock();
                         *guard = Some(stop_h as usize);
                         if !listener.running.load(Ordering::SeqCst) {
+                            // SAFETY: events owns this non-null manual-reset event.
                             unsafe { SetEvent(stop_h) };
                         }
                     }
 
-                    let mut if_notify_handle: Handle = std::ptr::null_mut();
-                    let mut ip_notify_handle: Handle = std::ptr::null_mut();
-
+                    // SAFETY: the callback uses the system ABI, the output slot
+                    // is writable and the cookie is opaque and never dereferenced.
                     let rc_if = unsafe {
                         NotifyIpInterfaceChange(
                             AF_UNSPEC,
                             on_mib_interface_change,
-                            change_h as *const std::ffi::c_void,
+                            events.cookie as *const std::ffi::c_void,
                             0,
-                            &mut if_notify_handle,
+                            &mut events.interface,
                         )
                     };
                     if rc_if != NO_ERROR {
                         tracing::warn!(code = rc_if, "NotifyIpInterfaceChange registration failed");
-                        if_notify_handle = std::ptr::null_mut();
+                        events.interface = std::ptr::null_mut();
                     }
 
+                    // SAFETY: a separate writable slot receives this registration.
+                    // The static callback looks up the opaque cookie before use.
                     let rc_ip = unsafe {
                         NotifyUnicastIpAddressChange(
                             AF_UNSPEC,
                             on_mib_unicast_ip_change,
-                            change_h as *const std::ffi::c_void,
+                            events.cookie as *const std::ffi::c_void,
                             0,
-                            &mut ip_notify_handle,
+                            &mut events.address,
                         )
                     };
                     if rc_ip != NO_ERROR {
@@ -347,12 +440,14 @@ impl NetworkChangeListener {
                             code = rc_ip,
                             "NotifyUnicastIpAddressChange registration failed"
                         );
-                        ip_notify_handle = std::ptr::null_mut();
+                        events.address = std::ptr::null_mut();
                     }
 
                     let mut last_snapshot = probe_outbound_route_snapshot();
                     let handles = [stop_h, change_h];
                     while listener.running.load(Ordering::SeqCst) {
+                        // SAFETY: handles contains exactly two live event handles
+                        // owned by events for the entire blocking wait.
                         let wait_res =
                             unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
 
@@ -360,11 +455,13 @@ impl NetworkChangeListener {
                             break;
                         } else if wait_res == WAIT_OBJECT_0 + 1 {
                             // Coalesce burst IP/interface events over 1200ms while remaining stoppable
+                            // SAFETY: the single stop handle remains live during this wait.
                             let stop_during_debounce =
                                 unsafe { WaitForMultipleObjects(1, &stop_h, 0, 1200) };
                             if stop_during_debounce == WAIT_OBJECT_0 {
                                 break;
                             }
+                            // SAFETY: events still owns the live change event.
                             unsafe {
                                 ResetEvent(change_h);
                             }
@@ -406,30 +503,6 @@ impl NetworkChangeListener {
                         }
                     }
 
-                    // CRITICAL: Cancel MIB notifications BEFORE closing `change_h`, because
-                    // `CancelMibChangeNotify2` waits for any in-flight callback to finish.
-                    if !if_notify_handle.is_null() {
-                        unsafe {
-                            let _ = CancelMibChangeNotify2(if_notify_handle);
-                        }
-                    }
-                    if !ip_notify_handle.is_null() {
-                        unsafe {
-                            let _ = CancelMibChangeNotify2(ip_notify_handle);
-                        }
-                    }
-
-                    // Hold stop_event lock while clearing and closing stop_h so stop() never calls SetEvent on a closed handle
-                    {
-                        let mut guard = listener.stop_event.lock();
-                        *guard = None;
-                        unsafe {
-                            CloseHandle(stop_h);
-                        }
-                    }
-                    unsafe {
-                        CloseHandle(change_h);
-                    }
                 }
 
                 #[cfg(not(target_os = "windows"))]

@@ -704,3 +704,19 @@ fn basic_with_multibyte_prefix_preserves_diagnostic_context() {
     assert!(clean.contains("连接状态"));
     assert!(!clean.contains("abcdefgh1234"));
 }
+
+#[test]
+fn redact_unlabelled_identifiers_and_subscription_paths() {
+    let id = "aabbCCdd-1234-4321-9999-00112233aaff";
+    assert_eq!(
+        sanitize_log_message(&format!("连接 {id} → {id}")),
+        "连接 ***REDACTED*** → ***REDACTED***"
+    );
+    let url = crate::parser::redact_url_query(
+        "https://name:cred@example.org/download/opaque?key=value#note",
+    );
+    assert!(url.contains("example.org"));
+    for text in ["name", "cred", "opaque", "value", "note"] {
+        assert!(!url.contains(text));
+    }
+}

@@ -178,8 +178,15 @@ pub fn replace_file_safely(temp_path: &Path, target: &Path) -> std::io::Result<(
         .chain(std::iter::once(0))
         .collect();
 
+    if src_wide[..src_wide.len() - 1].contains(&0) || dst_wide[..dst_wide.len() - 1].contains(&0) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "NUL in file path",
+        ));
+    }
     let mut last_err = None;
     for attempt in 0..6u32 {
+        // SAFETY: both vectors contain one trailing NUL and are held for the synchronous call.
         let ok = unsafe {
             MoveFileExW(
                 src_wide.as_ptr(),
@@ -347,7 +354,10 @@ mod windows_acl {
                 buffer_len,
                 &mut returned,
             );
-            if queried == 0 {
+            if queried == 0
+                || returned < std::mem::size_of::<SidPtr>() as Dword
+                || returned > buffer_len
+            {
                 return None;
             }
             let sid: SidPtr = buffer[0] as SidPtr;
@@ -370,6 +380,7 @@ mod windows_acl {
     /// # Safety
     ///
     /// `ptr` must be non-null and address a valid, NUL-terminated UTF-16 buffer.
+    // SAFETY: only called with a live ConvertSidToStringSidW allocation.
     unsafe fn read_wide_string(ptr: WideStringPtr) -> String {
         // SAFETY: the caller guarantees a valid NUL-terminated buffer; the scan stops at the
         // terminator, so every read stays inside that buffer.
@@ -406,6 +417,12 @@ mod windows_acl {
             .chain(std::iter::once(0))
             .collect();
 
+        if sddl.contains('\0') || path_wide[..path_wide.len() - 1].contains(&0) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "NUL in ACL input",
+            ));
+        }
         // SAFETY: `sddl_wide` and `path_wide` are valid NUL-terminated UTF-16 buffers that stay
         // alive for every call. Each return value is checked; `sd` (allocated with `LocalAlloc`)
         // is released by `LocalMem`, and the DACL handed to `SetNamedSecurityInfoW` points inside

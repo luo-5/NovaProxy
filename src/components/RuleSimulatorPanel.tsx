@@ -1,3 +1,4 @@
+import { redactSensitiveText } from "../lib/diagnosticText";
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Search, ChevronDown, ChevronUp, AlertTriangle } from "./icons/SketchIcons";
@@ -172,20 +173,20 @@ export const RuleSimulatorPanel: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-xs font-mono font-semibold text-foreground break-all">
-                {result.normalized_host}
+                {redactSensitiveText(result.normalized_host)}
                 {result.resolved_port ? `:${result.resolved_port}` : ""}{" "}
                 <span className="text-[10px] font-normal text-muted-foreground">
                   ({result.detected_kind})
                 </span>
               </div>
               <div className="text-[11px] text-muted-foreground mt-0.5">
-                {localizeCaveat(result.matched_rule_summary)}
+                {redactSensitiveText(localizeCaveat(result.matched_rule_summary))}
               </div>
             </div>
             <span className={`sketch-badge text-[11px] font-mono ${actionBadgeClass(result.final_action)}`}>
               {result.final_action === "unknown"
                 ? t("ruleSimulator.unknownAction")
-                : result.resolved_target_label}
+                : redactSensitiveText(result.resolved_target_label)}
             </span>
           </div>
 
@@ -199,7 +200,7 @@ export const RuleSimulatorPanel: React.FC = () => {
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                 <div className="space-y-0.5">
                   {visibleCaveats.map((c, idx) => (
-                    <div key={idx}>{localizeCaveat(c)}</div>
+                    <div key={idx}>{redactSensitiveText(localizeCaveat(c))}</div>
                   ))}
                 </div>
               </div>
@@ -218,7 +219,7 @@ export const RuleSimulatorPanel: React.FC = () => {
               <ul className="mt-1.5 space-y-1 text-[11px] font-mono text-muted-foreground">
                 {result.trace.map((step, idx) => (
                   <li key={idx}>
-                    [{step.matched ? t("ruleSimulator.traceHit") : t("ruleSimulator.traceInfo")}] {step.stage}: {step.detail}
+                    [{step.matched ? t("ruleSimulator.traceHit") : t("ruleSimulator.traceInfo")}] {step.stage}: {redactSensitiveText(step.detail)}
                   </li>
                 ))}
               </ul>

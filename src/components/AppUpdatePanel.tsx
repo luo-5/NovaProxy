@@ -1,3 +1,4 @@
+import { redactSensitiveText } from "../lib/diagnosticText";
 import React from "react";
 import { useTranslation } from "react-i18next";
 import { open as openExternalUrl } from "@tauri-apps/plugin-shell";
@@ -55,11 +56,11 @@ export const AppUpdatePanel: React.FC<AppUpdatePanelProps> = ({
     try {
       const res = await startAppUpdate(useProxy);
       if (res && onMessage) {
-        onMessage(res.message);
+        onMessage(redactSensitiveText(res.message));
       }
     } catch (err) {
       if (onMessage) {
-        onMessage(String(err));
+        onMessage(redactSensitiveText(err));
       }
     }
   };

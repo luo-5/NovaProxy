@@ -154,7 +154,8 @@ pub async fn spawn(ctx: &Context) -> Result<ipc::Client> {
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
-            // setsid is async-signal-safe.
+            // SAFETY: the child captures no parent state. Between fork and exec
+            // it only calls async-signal-safe setsid and reads errno on failure.
             unsafe {
                 p.pre_exec(|| {
                     if libc::setsid() < 0 {

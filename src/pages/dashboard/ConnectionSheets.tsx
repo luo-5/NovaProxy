@@ -1,3 +1,4 @@
+import { redactSensitiveText } from "../../lib/diagnosticText";
 import { Shield, AlertTriangle } from "../../components/icons/SketchIcons";
 import {
   setSysproxy, getHelperServiceInfo, installTunService, requestAdminRelaunch,
@@ -190,7 +191,7 @@ export function ConnectionSheets({ state }: { state: DashboardState }) {
                       const refreshed = await getHelperServiceInfo().catch(() => null);
                       if (refreshed) setHelperInfo(refreshed);
                       if (!nextStatus.ready) {
-                        setErrorMsg(nextStatus.message);
+                        setErrorMsg(redactSensitiveText(nextStatus.message));
                         return;
                       }
                       setElevationPrompt({ open: false, autoConnect: false });

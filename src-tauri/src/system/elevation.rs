@@ -78,10 +78,6 @@ mod win32 {
     extern "system" {
         pub fn ShellExecuteExW(p_exec_info: *mut ShellExecuteInfoW) -> Bool;
     }
-
-    pub fn to_wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -220,6 +216,9 @@ pub fn is_elevated() -> bool {
     #[cfg(target_os = "windows")]
     {
         use win32::*;
+        // SAFETY: The pseudo-handle is borrowed. OpenProcessToken writes to an
+        // initialized out pointer, and the returned handle is closed once. The
+        // repr(C) token buffer has the requested size and is distinct from ret_len.
         unsafe {
             let mut token: *mut c_void = null_mut();
             if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
@@ -238,15 +237,19 @@ pub fn is_elevated() -> bool {
 
             CloseHandle(token);
 
-            success != 0 && elevation.token_is_elevated != 0
+            success != 0
+                && ret_len as usize == std::mem::size_of::<TokenElevation>()
+                && elevation.token_is_elevated != 0
         }
     }
     #[cfg(target_os = "macos")]
     {
+        // SAFETY: geteuid reads the effective user ID with no pointer arguments or preconditions.
         unsafe { libc::geteuid() == 0 }
     }
     #[cfg(target_os = "linux")]
     {
+        // SAFETY: geteuid reads the effective user ID with no pointer arguments or preconditions.
         (unsafe { libc::geteuid() == 0 }) || linux_has_cap_net_admin()
     }
     #[cfg(target_os = "android")]
@@ -302,16 +305,22 @@ pub fn relaunch_as_admin(args: &[&str]) -> Result<(), SystemError> {
         use win32::*;
 
         let current_exe = std::env::current_exe()?;
-        let exe_wide = to_wide(&current_exe.to_string_lossy());
-        let verb_wide = to_wide("runas");
+        use super::sysproxy::win32::to_wide;
+        use std::os::windows::ffi::OsStrExt;
+        let exe_wide: Vec<_> = current_exe.as_os_str().encode_wide().chain([0]).collect();
+        let verb_wide = to_wide("runas")?;
 
         let args_combined = args
             .iter()
             .map(|a| quote_windows_arg(a))
             .collect::<Vec<_>>()
             .join(" ");
-        let params_wide = to_wide(&args_combined);
+        let params_wide = to_wide(&args_combined)?;
 
+        // SAFETY: The executable is an OS path, and arguments reject embedded NULs.
+        // Each terminated buffer lives through the synchronous ShellExecuteExW call.
+        // The sized repr(C) structure owns no pointers after the call, and any
+        // successful SEE_MASK_NOCLOSEPROCESS output is closed exactly once.
         unsafe {
             let mut info = ShellExecuteInfoW {
                 cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,

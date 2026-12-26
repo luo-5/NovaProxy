@@ -116,7 +116,7 @@ class NovaProxyTileService : TileService() {
                         ComponentName(appCtx, NovaProxyTileService::class.java)
                     )
                 } catch (ex: Exception) {
-                    Log.w(TAG, "requestListeningState failed: ${ex.message}")
+                    Log.w(TAG, "requestListeningState failed: ${ex.javaClass.simpleName}")
                 }
             }
             NovaProxyWidgetProvider.requestUpdate(appCtx, force = true)
@@ -250,7 +250,7 @@ class NovaProxyTileService : TileService() {
                 startActivityAndCollapse(launchIntent)
             }
         } catch (ex: Exception) {
-            Log.w(TAG, "Failed to launch NovaProxy from QS tile: ${ex.message}")
+            Log.w(TAG, "Failed to launch NovaProxy from QS tile: ${ex.javaClass.simpleName}")
             syncTileWithRuntime()
         }
     }

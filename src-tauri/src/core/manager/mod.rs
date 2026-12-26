@@ -733,19 +733,23 @@ impl CoreManager {
 async fn gracefully_stop_child(child: &mut tokio::process::Child) {
     #[cfg(unix)]
     {
-        if let Some(pid) = child.id() {
-            let raw = pid as i32;
-            if raw > 0 {
-                unsafe {
-                    let _ = libc::kill(-raw, libc::SIGTERM);
+        if let Some(raw) = child
+            .id()
+            .and_then(|pid| libc::pid_t::try_from(pid).ok())
+            .filter(|&pid| pid > 1)
+        {
+            // SAFETY: The child still owns its unreaped PID. Values >1 can be
+            // negated without overflow or selecting kill's special -1/0 modes.
+            unsafe {
+                if libc::kill(-raw, libc::SIGTERM) != 0 {
                     let _ = libc::kill(raw, libc::SIGTERM);
                 }
             }
         }
-        if tokio::time::timeout(Duration::from_secs(2), child.wait())
-            .await
-            .is_ok()
-        {
+        if matches!(
+            tokio::time::timeout(Duration::from_secs(2), child.wait()).await,
+            Ok(Ok(_))
+        ) {
             return;
         }
     }

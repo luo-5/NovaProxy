@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use super::LogStream;
 
-/// Substrings that must appear (ASCII case-insensitively) for any redaction pass to match.
+/// Case-insensitive triggers for keyed fields and URI redaction. Bare UUIDs are handled separately.
 /// A negative match lets an owned ring message pass through without a copy.
 const SANITIZE_TRIGGER_TOKENS: &[&str] = &[
     "://",
@@ -377,6 +377,18 @@ fn sanitize_config_text_inner(raw: &str) -> String {
 }
 
 fn sanitize_log_message_inner(input: Cow<'_, str>) -> String {
+    let mut input = input;
+    if input.len() >= 36 && input.contains('-') {
+        static UUID: OnceLock<Option<regex::Regex>> = OnceLock::new();
+        let Some(re) = UUID.get_or_init(|| {
+            regex::Regex::new(r"(?i-u)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}").ok()
+        }) else {
+            return REDACTION_ERROR_PLACEHOLDER.to_owned();
+        };
+        if let Cow::Owned(clean) = re.replace_all(&input, "***REDACTED***") {
+            input = Cow::Owned(clean);
+        }
+    }
     if !needs_redaction(&input) {
         return input.into_owned();
     }

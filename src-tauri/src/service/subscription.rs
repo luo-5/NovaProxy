@@ -119,17 +119,14 @@ pub async fn refresh_subscription_by_id(
             core_manager.telemetry().record_subscription_refresh(false);
             tracing::warn!(
                 target: "novaproxy::subscription",
-                "Failed to refresh subscription '{}': {}",
-                sub.name,
-                err
+                "Failed to refresh subscription"
             );
             return Err(err.to_string());
         }
     };
     tracing::info!(
         target: "novaproxy::subscription",
-        "Refreshed subscription '{}': {} nodes",
-        sub.name,
+        "Refreshed subscription: {} nodes",
         report.nodes.len()
     );
 
@@ -270,8 +267,7 @@ pub async fn import_local_config_file(
         state.core_manager.mark_config_dirty();
         tracing::info!(
             target: "novaproxy::import",
-            "Imported local config file '{}' ({} nodes, replaced={})",
-            res.subscription.name,
+            "Imported local config file ({} nodes, replaced={})",
             res.report.nodes.len(),
             res.replaced_existing
         );

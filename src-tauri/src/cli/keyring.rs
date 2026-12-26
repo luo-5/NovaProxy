@@ -48,8 +48,9 @@ fn private(p: &Path) -> Result<Zeroizing<Vec<u8>>> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if !matches!(m.mode() & 0o7777, 0o400 | 0o600)
-            || (m.uid() != 0 && m.uid() != unsafe { libc::geteuid() })
+        if m.nlink() != 1
+            || !matches!(m.mode() & 0o7777, 0o400 | 0o600)
+            || (m.uid() != 0 && m.uid() != crate::cli::effective_uid())
         {
             return Err(auth());
         }
@@ -440,6 +441,11 @@ mod tests {
         let path = dir.0.join("key");
         atomic_write_private_file(&path, &[32; 32]).unwrap();
         assert_eq!(*read_key(&path).unwrap(), [32; 32]);
+        let alias = path.with_extension("hardlink");
+        fs::hard_link(&path, &alias).unwrap();
+        assert!(read_key(&path).is_err());
+        assert!(read_key(&alias).is_err());
+        fs::remove_file(alias).unwrap();
         let link = path.with_extension("link");
         symlink(&path, &link).unwrap();
         assert!(read_key(&link).is_err());

@@ -130,7 +130,7 @@ pub fn grant(_s: &Value, _print: bool) -> Result<Value> {
 pub fn grant(installed: &Value, print: bool) -> Result<Value> {
     use std::os::unix::fs::MetadataExt;
     let caps = "cap_net_admin,cap_net_raw,cap_net_bind_service=+eip";
-    let root = unsafe { libc::geteuid() } == 0;
+    let root = crate::cli::effective_uid() == 0;
     let mut out = Vec::new();
     for row in installed.as_array().ok_or_else(offline)? {
         if !matches!(row["core"].as_str(), Some("sing-box" | "mihomo")) {

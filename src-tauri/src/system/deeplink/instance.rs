@@ -8,11 +8,14 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 #[cfg(all(unix, not(target_os = "android")))]
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "windows")]
-use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(target_os = "windows")]
+use std::{
+    os::windows::io::{FromRawHandle, OwnedHandle},
+    ptr::null_mut,
+};
 
 const FOCUS_COMMAND: &str = "__NOVAPROXY_FOCUS__";
 pub const INSTANCE_IPC_FILENAME: &str = "instance_ipc.json";
@@ -33,9 +36,9 @@ pub enum SingleInstanceOutcome {
 
 struct GuardInner {
     #[cfg(target_os = "windows")]
-    mutex_handle: isize,
+    _mutex_handle: OwnedHandle,
     #[cfg(all(unix, not(target_os = "android")))]
-    lock_file: Option<File>,
+    _lock_file: Option<File>,
     running: Arc<AtomicBool>,
     listen_port: u16,
 }
@@ -69,8 +72,7 @@ impl SingleInstanceGuard {
     /// Shuts down the IPC listener, removes the endpoint file, and releases the OS single-instance lock
     /// so an elevated child process can take ownership cleanly.
     pub fn release_lock(&self) {
-        #[allow(unused_mut)]
-        let Some(mut guard) = self.inner.lock().take() else {
+        let Some(guard) = self.inner.lock().take() else {
             return;
         };
         guard.running.store(false, Ordering::SeqCst);
@@ -80,24 +82,9 @@ impl SingleInstanceGuard {
         );
         let _ = std::fs::remove_file(&self.endpoint_file);
 
-        #[cfg(target_os = "windows")]
-        if guard.mutex_handle != 0 {
-            unsafe {
-                CloseHandle(guard.mutex_handle as *mut std::ffi::c_void);
-            }
-            guard.mutex_handle = 0;
-        }
-
-        #[cfg(all(unix, not(target_os = "android")))]
-        {
-            // B-08: Never unlink the flock file; unlinking creates an inode split race where two
-            // instances can simultaneously hold LOCK_EX on different inodes with the same path.
-            if let Some(f) = guard.lock_file.take() {
-                unsafe {
-                    libc::flock(f.as_raw_fd(), libc::LOCK_UN);
-                }
-            }
-        }
+        // Closing the owned mutex or file releases the lock, even during unwinding.
+        // Keep the flock path linked to avoid concurrent locks on different inodes.
+        drop(guard);
     }
 }
 
@@ -124,7 +111,6 @@ extern "system" {
         lp_name: *const u16,
     ) -> *mut std::ffi::c_void;
     fn GetLastError() -> u32;
-    fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
     fn LocalFree(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
 }
 
@@ -290,7 +276,7 @@ where
     let _ = mutex_name;
 
     #[cfg(target_os = "windows")]
-    let mutex_handle: isize = {
+    let mutex_handle = {
         use crate::system::sysproxy::win32::to_wide;
         const ERROR_ACCESS_DENIED: u32 = 5;
         const ERROR_ALREADY_EXISTS: u32 = 183;
@@ -299,8 +285,20 @@ where
         // Grant Authenticated Users & Administrators SYNCHRONIZE/MUTEX access inside the
         // session-scoped `Local\` namespace so a non-elevated second instance can observe
         // an elevated primary instance cleanly instead of bypassing single-instance enforcement.
-        let sddl_wide = to_wide("D:(A;;0x001F0001;;;AU)(A;;0x001F0001;;;BA)(A;;0x001F0001;;;SY)");
+        let sddl_wide = to_wide("D:(A;;0x001F0001;;;AU)(A;;0x001F0001;;;BA)(A;;0x001F0001;;;SY)")?;
+        struct Descriptor(*mut std::ffi::c_void);
+        impl Drop for Descriptor {
+            fn drop(&mut self) {
+                // SAFETY: This guard uniquely owns a successful SDDL conversion's
+                // LocalAlloc buffer. CreateMutexW has finished using it.
+                unsafe {
+                    LocalFree(self.0);
+                }
+            }
+        }
         let mut sd_ptr: *mut std::ffi::c_void = null_mut();
+        // SAFETY: sddl_wide is NUL-terminated and remains live. sd_ptr is a
+        // writable pointer slot and the optional length output is omitted.
         let has_sd = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 sddl_wide.as_ptr(),
@@ -310,6 +308,7 @@ where
             ) != 0
                 && !sd_ptr.is_null()
         };
+        let _descriptor = has_sd.then_some(sd_ptr).map(Descriptor);
         let mut sec_attr = SecurityAttributes {
             n_length: std::mem::size_of::<SecurityAttributes>() as u32,
             lp_security_descriptor: sd_ptr,
@@ -321,75 +320,38 @@ where
             null_mut()
         };
 
-        let wide_name = to_wide(mutex_name);
-        let mut acquired = 0isize;
-        let mut forwarded = false;
-        for attempt in 0..=max_retries {
-            let handle = unsafe { CreateMutexW(sa_ptr, 0, wide_name.as_ptr()) };
-            let err = unsafe { GetLastError() };
-            if handle.is_null() {
-                if err == ERROR_ACCESS_DENIED || err == ERROR_ALREADY_EXISTS {
-                    if attempt < max_retries {
-                        std::thread::sleep(Duration::from_millis(150));
-                        continue;
-                    }
-                    if forward_to_ipc_endpoint(&endpoint_file, deep_link) {
-                        forwarded = true;
-                        break;
-                    }
-                    if has_sd {
-                        unsafe {
-                            LocalFree(sd_ptr);
-                        }
-                    }
-                    return Err(SystemError::General(
-                        "Existing instance holds mutex but did not acknowledge IPC handoff"
-                            .to_string(),
-                    ));
+        let wide_name = to_wide(mutex_name)?;
+        let mut attempts_remaining = max_retries;
+        loop {
+            // SAFETY: sa_ptr is null or points to a sized SECURITY_ATTRIBUTES with
+            // live descriptor. The mutex name is terminated. Read last error
+            // on this thread before any other API call can overwrite it.
+            let (raw, err) =
+                unsafe { (CreateMutexW(sa_ptr, 0, wide_name.as_ptr()), GetLastError()) };
+            if !raw.is_null() {
+                // SAFETY: CreateMutexW returns an owned CloseHandle-compatible
+                // handle on every success, including ERROR_ALREADY_EXISTS.
+                let owned = unsafe { OwnedHandle::from_raw_handle(raw) };
+                if err != ERROR_ALREADY_EXISTS {
+                    break owned;
                 }
-                if has_sd {
-                    unsafe {
-                        LocalFree(sd_ptr);
-                    }
-                }
+            } else if !matches!(err, ERROR_ACCESS_DENIED | ERROR_ALREADY_EXISTS) {
                 return Err(SystemError::General(format!(
-                    "CreateMutexW failed with Win32 error {}",
-                    err
+                    "CreateMutexW failed with Win32 error {err}"
                 )));
             }
-            if err == ERROR_ALREADY_EXISTS {
-                unsafe {
-                    CloseHandle(handle);
-                }
-                if attempt < max_retries {
-                    std::thread::sleep(Duration::from_millis(150));
-                    continue;
-                }
-                if forward_to_ipc_endpoint(&endpoint_file, deep_link) {
-                    forwarded = true;
-                    break;
-                }
-                if has_sd {
-                    unsafe {
-                        LocalFree(sd_ptr);
-                    }
-                }
-                return Err(SystemError::General(
-                    "Existing instance holds mutex but did not acknowledge IPC handoff".to_string(),
-                ));
+            if attempts_remaining > 0 {
+                attempts_remaining -= 1;
+                std::thread::sleep(Duration::from_millis(150));
+                continue;
             }
-            acquired = handle as isize;
-            break;
-        }
-        if has_sd {
-            unsafe {
-                LocalFree(sd_ptr);
+            if forward_to_ipc_endpoint(&endpoint_file, deep_link) {
+                return Ok(SingleInstanceOutcome::ForwardedToExisting);
             }
+            return Err(SystemError::General(
+                "Existing instance holds mutex but did not acknowledge IPC handoff".to_string(),
+            ));
         }
-        if forwarded {
-            return Ok(SingleInstanceOutcome::ForwardedToExisting);
-        }
-        acquired
     };
 
     #[cfg(all(unix, not(target_os = "android")))]
@@ -404,6 +366,8 @@ where
                 .write(true)
                 .truncate(false)
                 .open(&lp)?;
+            // SAFETY: f retains the live descriptor until the call returns. The
+            // operation requests a nonblocking exclusive lock and takes no pointer.
             let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
             if rc != 0 {
                 drop(f);
@@ -433,9 +397,9 @@ where
     Ok(SingleInstanceOutcome::Primary(SingleInstanceGuard {
         inner: parking_lot::Mutex::new(Some(GuardInner {
             #[cfg(target_os = "windows")]
-            mutex_handle,
+            _mutex_handle: mutex_handle,
             #[cfg(all(unix, not(target_os = "android")))]
-            lock_file,
+            _lock_file: lock_file,
             running,
             listen_port,
         })),

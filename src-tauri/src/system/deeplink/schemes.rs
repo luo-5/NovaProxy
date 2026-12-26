@@ -1,10 +1,10 @@
 //! URL scheme registration and ownership checks.
 use super::UrlSchemeStatus;
+#[cfg(target_os = "windows")]
+use crate::system::sysproxy::win32::{RegistryKey, KEY_READ, KEY_SET_VALUE};
 use crate::system::sysproxy::SystemError;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
-#[cfg(target_os = "windows")]
-use std::ptr::null_mut;
 
 #[cfg(target_os = "linux")]
 const LINUX_DESKTOP_FILENAME: &str = "novaproxy.desktop";
@@ -95,7 +95,12 @@ pub fn register_url_schemes_with_options(register_clash: bool) -> Result<(), Sys
     #[cfg(target_os = "windows")]
     {
         let current_exe = std::env::current_exe()?;
-        let cmd = format!("\"{}\" \"%1\"", current_exe.to_string_lossy());
+        let cmd = format!(
+            "\"{}\" \"%1\"",
+            current_exe
+                .to_str()
+                .ok_or_else(|| SystemError::General("Invalid executable path".into()))?
+        );
 
         register_single_scheme("novaproxy", "NovaProxy Protocol", &cmd)?;
         if register_clash {
@@ -121,7 +126,12 @@ pub fn set_clash_url_scheme(enabled: bool) -> Result<UrlSchemeStatus, SystemErro
     #[cfg(target_os = "windows")]
     {
         let current_exe = std::env::current_exe()?;
-        let cmd = format!("\"{}\" \"%1\"", current_exe.to_string_lossy());
+        let cmd = format!(
+            "\"{}\" \"%1\"",
+            current_exe
+                .to_str()
+                .ok_or_else(|| SystemError::General("Invalid executable path".into()))?
+        );
         if enabled {
             register_single_scheme("clash", "Clash Protocol (NovaProxy)", &cmd)?;
         } else if is_scheme_owned_by_us("clash") {
@@ -175,65 +185,12 @@ pub fn get_url_scheme_status() -> Result<UrlSchemeStatus, SystemError> {
 
 #[cfg(target_os = "windows")]
 fn read_scheme_command(scheme: &str) -> Option<String> {
-    use crate::system::sysproxy::win32::*;
-
-    let subkey = format!(r"Software\Classes\{}\shell\open\command", scheme);
-    let subkey_wide = to_wide(&subkey);
-    let mut hkey: Hkey = null_mut();
-
-    let status = unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            subkey_wide.as_ptr(),
-            0,
-            KEY_READ,
-            &mut hkey,
-        )
-    };
-    if status != 0 || hkey.is_null() {
-        return None;
-    }
-
-    let empty = [0u16];
-    let mut val_type: Dword = 0;
-    let mut data_len: Dword = 0;
-    let q1 = unsafe {
-        RegQueryValueExW(
-            hkey,
-            empty.as_ptr(),
-            null_mut(),
-            &mut val_type,
-            null_mut(),
-            &mut data_len,
-        )
-    };
-    if q1 != 0 || data_len < 2 {
-        unsafe {
-            RegCloseKey(hkey);
-        }
-        return None;
-    }
-
-    let mut buf: Vec<u16> = vec![0u16; (data_len as usize).div_ceil(2)];
-    let q2 = unsafe {
-        RegQueryValueExW(
-            hkey,
-            empty.as_ptr(),
-            null_mut(),
-            &mut val_type,
-            buf.as_mut_ptr() as *mut u8,
-            &mut data_len,
-        )
-    };
-    unsafe {
-        RegCloseKey(hkey);
-    }
-    if q2 != 0 {
-        return None;
-    }
-
-    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    Some(String::from_utf16_lossy(&buf[..end]))
+    let subkey = format!(r"Software\Classes\{scheme}\shell\open\command");
+    RegistryKey::open(&subkey, KEY_READ)
+        .ok()?
+        .string("")
+        .ok()
+        .flatten()
 }
 
 #[cfg(target_os = "windows")]
@@ -253,39 +210,12 @@ fn is_scheme_owned_by_us(scheme: &str) -> bool {
 
 #[cfg(target_os = "windows")]
 fn unregister_single_scheme(scheme: &str) -> Result<(), SystemError> {
-    use crate::system::sysproxy::win32::*;
-    #[link(name = "advapi32")]
-    extern "system" {
-        fn RegDeleteTreeW(hKey: Hkey, lpSubKey: *const u16) -> Long;
-    }
-    const DELETE_ACCESS: Dword = 0x0001_0000;
-    let classes_wide = to_wide(r"Software\Classes");
-    let scheme_wide = to_wide(scheme);
-    let mut classes_key: Hkey = null_mut();
-    let status = unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            classes_wide.as_ptr(),
-            0,
-            KEY_SET_VALUE | KEY_READ | DELETE_ACCESS,
-            &mut classes_key,
-        )
-    };
-    if status == 0 && !classes_key.is_null() {
-        let del_rc = unsafe {
-            let rc = RegDeleteTreeW(classes_key, scheme_wide.as_ptr());
-            RegCloseKey(classes_key);
-            rc
-        };
-        if del_rc != 0 && del_rc != 2 {
-            // 2 = ERROR_FILE_NOT_FOUND
-            return Err(SystemError::Registry(
-                format!("RegDeleteTreeW({scheme})"),
-                del_rc as u32,
-            ));
-        }
-    }
-    Ok(())
+    const DELETE_ACCESS: u32 = 0x0001_0000;
+    RegistryKey::open(
+        r"Software\Classes",
+        KEY_READ | KEY_SET_VALUE | DELETE_ACCESS,
+    )?
+    .delete_tree(scheme)
 }
 
 #[cfg(target_os = "windows")]
@@ -294,79 +224,9 @@ fn register_single_scheme(
     description: &str,
     open_cmd: &str,
 ) -> Result<(), SystemError> {
-    use crate::system::sysproxy::win32::*;
-
-    unsafe {
-        let base_path = format!(r"Software\Classes\{}", scheme);
-        let base_wide = to_wide(&base_path);
-        let mut hkey: Hkey = null_mut();
-
-        let status = RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            base_wide.as_ptr(),
-            0,
-            KEY_SET_VALUE | KEY_READ,
-            &mut hkey,
-        );
-
-        let key_to_use = if status != 0 {
-            let mut created: Hkey = null_mut();
-            #[link(name = "advapi32")]
-            extern "system" {
-                fn RegCreateKeyW(hKey: Hkey, lpSubKey: *const u16, phkResult: *mut Hkey) -> i32;
-            }
-            if RegCreateKeyW(HKEY_CURRENT_USER, base_wide.as_ptr(), &mut created) != 0 {
-                return Ok(());
-            }
-            created
-        } else {
-            hkey
-        };
-
-        let desc_wide = to_wide(description);
-        RegSetValueExW(
-            key_to_use,
-            null_mut(),
-            0,
-            REG_SZ,
-            desc_wide.as_ptr() as *const u8,
-            (desc_wide.len() * 2) as Dword,
-        );
-
-        let proto_wide = to_wide("URL Protocol");
-        let empty_wide = to_wide("");
-        RegSetValueExW(
-            key_to_use,
-            proto_wide.as_ptr(),
-            0,
-            REG_SZ,
-            empty_wide.as_ptr() as *const u8,
-            (empty_wide.len() * 2) as Dword,
-        );
-
-        RegCloseKey(key_to_use);
-
-        let cmd_path = format!(r"Software\Classes\{}\shell\open\command", scheme);
-        let cmd_wide = to_wide(&cmd_path);
-        let mut cmd_key: Hkey = null_mut();
-
-        #[link(name = "advapi32")]
-        extern "system" {
-            fn RegCreateKeyW(hKey: Hkey, lpSubKey: *const u16, phkResult: *mut Hkey) -> i32;
-        }
-        if RegCreateKeyW(HKEY_CURRENT_USER, cmd_wide.as_ptr(), &mut cmd_key) == 0 {
-            let val_wide = to_wide(open_cmd);
-            RegSetValueExW(
-                cmd_key,
-                null_mut(),
-                0,
-                REG_SZ,
-                val_wide.as_ptr() as *const u8,
-                (val_wide.len() * 2) as Dword,
-            );
-            RegCloseKey(cmd_key);
-        }
-    }
-
-    Ok(())
+    let path = format!(r"Software\Classes\{scheme}");
+    let base = RegistryKey::create(&path)?;
+    base.set_string("", description)?;
+    base.set_string("URL Protocol", "")?;
+    RegistryKey::create(&format!(r"{path}\shell\open\command"))?.set_string("", open_cmd)
 }

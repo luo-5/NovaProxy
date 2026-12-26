@@ -155,7 +155,14 @@ fn launch_windows_installer_via_shell_execute(
 
     let to_wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
     let verb_w = to_wide("open");
-    let file_w = to_wide(&installer_path.to_string_lossy());
+    use std::os::windows::ffi::OsStrExt;
+    let mut file_w: Vec<u16> = installer_path.as_os_str().encode_wide().collect();
+    if file_w.is_empty() || file_w.contains(&0) || dir_arg.is_some_and(|arg| arg.contains('\0')) {
+        return Err(UpdaterError::LaunchFailed(
+            "Invalid installer path or argument".into(),
+        ));
+    }
+    file_w.push(0);
     let params_w = dir_arg.map(to_wide);
     let params_ptr = params_w.as_ref().map_or(null(), |v| v.as_ptr());
 

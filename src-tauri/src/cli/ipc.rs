@@ -23,7 +23,7 @@ pub fn path(args: &Cli, dir: &Path) -> PathBuf {
             if let Some(p) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
                 if p.is_absolute()
                     && p.symlink_metadata()
-                        .is_ok_and(|m| m.is_dir() && m.uid() == unsafe { libc::geteuid() })
+                        .is_ok_and(|m| m.is_dir() && m.uid() == crate::cli::effective_uid())
                 {
                     return p.join("novaproxy/cli.sock");
                 }
@@ -66,7 +66,7 @@ pub fn directory(path: &Path) -> Result<()> {
     }
     #[cfg(unix)]
     {
-        if m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o1000 != 0 {
+        if m.uid() != crate::cli::effective_uid() || m.mode() & 0o1000 != 0 {
             return Err(denied());
         }
         if m.mode() & 0o777 != 0o700 {
@@ -118,7 +118,7 @@ fn peer(stream: &Stream) -> Result<()> {
     #[cfg(unix)]
     {
         let uid = stream.peer_cred()?.uid();
-        if uid != 0 && uid != unsafe { libc::geteuid() } {
+        if uid != 0 && uid != crate::cli::effective_uid() {
             return Err(denied());
         }
     }

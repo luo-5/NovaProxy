@@ -15,6 +15,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 
 fn is_root() -> bool {
+    // SAFETY: geteuid has no pointer arguments or ownership preconditions.
     unsafe { libc::geteuid() == 0 }
 }
 

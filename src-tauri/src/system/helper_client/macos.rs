@@ -453,6 +453,7 @@ pub fn install_or_sync_helper_service(
 ) -> Result<HelperServiceInfo, String> {
     let helper_exe = resolve_bundled_helper_exe(cores_dir, override_cores_dir)
         .ok_or_else(|| "novaproxy-helper binary not found in this installation".to_string())?;
+    // SAFETY: geteuid returns a scalar and requires no caller-owned storage.
     let owner_uid = unsafe { libc::geteuid() };
     let pick_core = |name: &str| -> Option<PathBuf> {
         override_cores_dir

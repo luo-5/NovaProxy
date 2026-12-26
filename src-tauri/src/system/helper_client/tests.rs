@@ -60,6 +60,8 @@ fn pid_is_alive(pid: u32) -> bool {
     }
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     const STILL_ACTIVE: u32 = 259;
+    // SAFETY: query rights suffice for GetExitCodeProcess, code is writable
+    // and we close the non-null process handle exactly once after the query.
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {

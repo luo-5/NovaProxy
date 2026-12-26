@@ -1,3 +1,4 @@
+import { redactSensitiveText } from "./diagnosticText";
 import { create } from "zustand";
 
 export type ToastTone = "info" | "success" | "warn" | "error";
@@ -50,7 +51,8 @@ export const useToastStore = create<ToastState>((set) => ({
   items: [],
   announcement: null,
   pushToast: ({ message, tone = "info", durationMs, action, dedupeKey }) => {
-    const cleanMessage = message.trim();
+    const cleanMessage = redactSensitiveText(message.trim());
+    if (action) action = { ...action, label: redactSensitiveText(action.label) };
     if (!cleanMessage) return "";
 
     const resolvedDuration =

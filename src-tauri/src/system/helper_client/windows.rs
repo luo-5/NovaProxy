@@ -7,7 +7,8 @@ use crate::system::helper_protocol::{
 use crate::system::service::{query_service_state, ServiceState};
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
-use std::ffi::c_void;
+use std::ffi::{c_void, OsStr};
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -57,6 +58,8 @@ struct ProcessHandleGuard(*mut c_void);
 impl Drop for ProcessHandleGuard {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: SEE_MASK_NOCLOSEPROCESS transferred this non-null process
+            // handle to the guard, which releases it exactly once.
             unsafe {
                 CloseHandle(self.0);
             }
@@ -64,8 +67,13 @@ impl Drop for ProcessHandleGuard {
     }
 }
 
-fn to_wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
+fn to_wide(s: &OsStr) -> Result<Vec<u16>, String> {
+    let mut wide: Vec<_> = s.encode_wide().collect();
+    if wide.contains(&0) {
+        return Err("Helper invocation contains an interior NUL".into());
+    }
+    wide.push(0);
+    Ok(wide)
 }
 
 fn quote_windows_arg(arg: &str) -> String {
@@ -107,15 +115,18 @@ fn run_elevated_and_wait(exe: &Path, args: &[String], timeout: Duration) -> Resu
         return Ok(status.code().unwrap_or(1) as u32);
     }
 
-    let exe_wide = to_wide(&exe.to_string_lossy());
-    let verb_wide = to_wide("runas");
+    let exe_wide = to_wide(exe.as_os_str())?;
+    let verb_wide = to_wide(OsStr::new("runas"))?;
     let joined = args
         .iter()
         .map(|a| quote_windows_arg(a))
         .collect::<Vec<_>>()
         .join(" ");
-    let params_wide = to_wide(&joined);
+    let params_wide = to_wide(OsStr::new(&joined))?;
 
+    // SAFETY: the C-layout struct is fully initialized. All UTF-16 strings
+    // remain live through ShellExecuteExW. The guard keeps the returned handle
+    // open for the wait and exit-code read into a writable DWORD.
     unsafe {
         let mut info = ShellExecuteInfoW {
             cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
@@ -153,7 +164,7 @@ fn run_elevated_and_wait(exe: &Path, args: &[String], timeout: Duration) -> Resu
             return Ok(0);
         }
         let _guard = ProcessHandleGuard(info.h_process);
-        let wait_ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+        let wait_ms = timeout.as_millis().min(u128::from(u32::MAX - 1)) as u32;
         let wait_res = WaitForSingleObject(info.h_process, wait_ms);
         if wait_res != WAIT_OBJECT_0 {
             return Err("Timed out waiting for NovaProxyHelper elevated setup".to_string());
@@ -715,4 +726,20 @@ pub fn uninstall_helper_service(
         override_cores_dir,
         work_dir,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helper_utf16_requires_one_terminal_nul() {
+        assert!(to_wide(OsStr::new("a\0b")).is_err());
+        let wide = to_wide(OsStr::new("测试🌏")).unwrap();
+        assert_eq!(wide.last(), Some(&0));
+        assert_eq!(
+            String::from_utf16(&wide[..wide.len() - 1]).unwrap(),
+            "测试🌏"
+        );
+    }
 }

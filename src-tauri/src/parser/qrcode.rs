@@ -26,7 +26,7 @@ pub fn encode_qr_svg(content: &str) -> ParseResult<String> {
 
 /// Encodes a `ProxyNode`'s share link into an SVG QR code string
 pub fn encode_node_qr_svg(node: &ProxyNode) -> ParseResult<String> {
-    let uri = node_to_share_link(node)?;
+    let uri = zeroize::Zeroizing::new(node_to_share_link(node)?);
     encode_qr_svg(&uri)
 }
 
@@ -56,9 +56,10 @@ pub fn encode_qr_png_bytes(content: &str) -> ParseResult<Vec<u8>> {
     Ok(buf.into_inner())
 }
 
+const MAX_QR_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+
 /// Decodes all QR code payloads found in an image byte buffer (PNG, JPEG, BMP, WebP)
 pub fn decode_qr_from_image_bytes(image_bytes: &[u8]) -> ParseResult<Vec<String>> {
-    const MAX_QR_IMAGE_BYTES: usize = 8 * 1024 * 1024;
     if image_bytes.len() > MAX_QR_IMAGE_BYTES {
         return Err(ParseError::QrCode(
             "QR image exceeds maximum allowed size of 8 MiB".to_string(),
@@ -115,6 +116,61 @@ pub fn decode_qr_from_gray_image(gray: GrayImage) -> ParseResult<Vec<String>> {
     Ok(results)
 }
 
+// Capture tools create a file by name. Restrict the directory before invoking
+// the tool, even when the caller inherited a permissive umask.
+#[cfg(all(feature = "gui", any(target_os = "linux", target_os = "macos")))]
+struct ScreenCapture(std::path::PathBuf);
+
+#[cfg(all(feature = "gui", any(target_os = "linux", target_os = "macos")))]
+impl ScreenCapture {
+    fn create() -> ParseResult<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = std::env::temp_dir().join(format!("novaproxy_qr_{}", uuid::Uuid::new_v4()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|_| {
+                ParseError::QrCode("Failed to create private screenshot directory".into())
+            })?;
+        Ok(Self(dir.join("screen.png")))
+    }
+
+    fn decode(&self) -> ParseResult<Vec<String>> {
+        use std::io::Read;
+        let mut bytes = zeroize::Zeroizing::new(Vec::new());
+        std::fs::File::open(&self.0)
+            .and_then(|file| {
+                file.take(MAX_QR_IMAGE_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)
+            })
+            .map_err(|_| ParseError::QrCode("Failed to read screenshot".into()))?;
+        decode_qr_from_image_bytes(&bytes)
+    }
+}
+
+#[cfg(all(feature = "gui", any(target_os = "linux", target_os = "macos")))]
+impl Drop for ScreenCapture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        if let Some(dir) = self.0.parent() {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
+
+#[cfg(all(feature = "gui", test, any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn screenshot_cleanup_on_decode_error() {
+    use std::os::unix::fs::MetadataExt;
+    let capture = ScreenCapture::create().unwrap();
+    let dir = capture.0.parent().unwrap().to_owned();
+    assert_eq!(dir.metadata().unwrap().mode() & 0o077, 0);
+    std::fs::write(&capture.0, b"").unwrap();
+    assert!(capture.decode().is_err());
+    drop(capture);
+    assert!(!dir.exists());
+}
+
 /// Captures the current desktop screen and decodes any visible QR codes
 #[cfg(feature = "gui")]
 pub fn decode_qr_from_screen() -> ParseResult<Vec<String>> {
@@ -125,25 +181,24 @@ pub fn decode_qr_from_screen() -> ParseResult<Vec<String>> {
     }
     #[cfg(target_os = "macos")]
     {
-        let tmp = std::env::temp_dir().join(format!("novaproxy_qr_{}.png", uuid::Uuid::new_v4()));
+        let capture = ScreenCapture::create()?;
+        let tmp = &capture.0;
         let status = std::process::Command::new("screencapture")
             .args(["-x", "-t", "png"])
-            .arg(&tmp)
+            .arg(tmp)
             .status()
             .map_err(|e| ParseError::QrCode(format!("screencapture failed: {e}")))?;
-        let bytes = std::fs::read(&tmp)
-            .map_err(|e| ParseError::QrCode(format!("Failed to read screenshot: {e}")));
-        let _ = std::fs::remove_file(&tmp);
         if !status.success() {
             return Err(ParseError::QrCode(
                 "macOS screen capture failed".to_string(),
             ));
         }
-        decode_qr_from_image_bytes(&bytes?)
+        capture.decode()
     }
     #[cfg(target_os = "linux")]
     {
-        let tmp = std::env::temp_dir().join(format!("novaproxy_qr_{}.png", uuid::Uuid::new_v4()));
+        let capture = ScreenCapture::create()?;
+        let tmp = &capture.0;
         let tmp_str = tmp.to_string_lossy().to_string();
         let candidates: [(&str, Vec<&str>); 5] = [
             ("spectacle", vec!["-b", "-n", "-o", &tmp_str]),
@@ -162,15 +217,11 @@ pub fn decode_qr_from_screen() -> ParseResult<Vec<String>> {
             }
         }
         if !captured {
-            let _ = std::fs::remove_file(&tmp);
             return Err(ParseError::QrCode(
                 "No Linux screen capture tool succeeded (install grim, gnome-screenshot, scrot, or imagemagick)".to_string(),
             ));
         }
-        let bytes = std::fs::read(&tmp)
-            .map_err(|e| ParseError::QrCode(format!("Failed to read screenshot: {e}")));
-        let _ = std::fs::remove_file(&tmp);
-        decode_qr_from_image_bytes(&bytes?)
+        capture.decode()
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
@@ -246,6 +297,9 @@ mod win32_screen_capture {
     }
 
     pub fn capture_virtual_screen_gray() -> ParseResult<GrayImage> {
+        // SAFETY: screen dimensions are positive and capped before GDI allocation.
+        // The 32-bpp uncompressed top-down bitmap uses exactly four bytes per pixel.
+        // The bitmap is unselected before readback and the DCs and bitmap outlive it.
         unsafe {
             let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
             let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -258,6 +312,15 @@ mod win32_screen_capture {
                 ));
             }
 
+            let byte_len = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|n| n.checked_mul(4))
+                .filter(|&n| n <= 256 * 1024 * 1024)
+                .ok_or_else(|| ParseError::QrCode("Virtual screen exceeds capture limit".into()))?;
+            let mut bgra = zeroize::Zeroizing::new(Vec::<u8>::new());
+            bgra.try_reserve_exact(byte_len)
+                .map_err(|_| ParseError::QrCode("Screen capture allocation failed".into()))?;
+            bgra.resize(byte_len, 0);
             let hdc_screen = GetDC(null_mut());
             if hdc_screen.is_null() {
                 return Err(ParseError::QrCode("GetDC(NULL) failed".to_string()));
@@ -279,7 +342,12 @@ mod win32_screen_capture {
             }
 
             let old_obj = SelectObject(hdc_mem, hbm);
-            let blt_ok = BitBlt(hdc_mem, 0, 0, width, height, hdc_screen, x, y, SRCCOPY);
+            let copied = if old_obj.is_null() {
+                false
+            } else {
+                let ok = BitBlt(hdc_mem, 0, 0, width, height, hdc_screen, x, y, SRCCOPY);
+                !SelectObject(hdc_mem, old_obj).is_null() && ok != 0
+            };
 
             let mut bmi = BitmapInfoHeader {
                 bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
@@ -296,10 +364,7 @@ mod win32_screen_capture {
                 bi_clr_important: 0,
             };
 
-            let pixel_count = (width as usize) * (height as usize);
-            let mut bgra = vec![0u8; pixel_count * 4];
-
-            let lines = if blt_ok != 0 {
+            let lines = if copied {
                 GetDIBits(
                     hdc_mem,
                     hbm,
@@ -313,18 +378,17 @@ mod win32_screen_capture {
                 0
             };
 
-            SelectObject(hdc_mem, old_obj);
-            DeleteObject(hbm);
             DeleteDC(hdc_mem);
+            DeleteObject(hbm);
             ReleaseDC(null_mut(), hdc_screen);
 
-            if lines == 0 {
+            if lines != height {
                 return Err(ParseError::QrCode(
                     "Failed to capture screen bitmap bits".to_string(),
                 ));
             }
 
-            let mut luma = Vec::with_capacity(pixel_count);
+            let mut luma = Vec::with_capacity(byte_len / 4);
             for chunk in bgra.as_chunks::<4>().0 {
                 let b = chunk[0] as u32;
                 let g = chunk[1] as u32;

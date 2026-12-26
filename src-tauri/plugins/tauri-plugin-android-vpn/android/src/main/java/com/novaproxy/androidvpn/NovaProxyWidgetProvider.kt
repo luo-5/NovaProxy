@@ -88,7 +88,7 @@ class NovaProxyWidgetProvider : AppWidgetProvider() {
                 try {
                     manager.updateAppWidget(id, views)
                 } catch (ex: Exception) {
-                    Log.w(TAG, "updateAppWidget($id) failed: ${ex.message}")
+                    Log.w(TAG, "updateAppWidget failed: ${ex.javaClass.simpleName}")
                 }
             }
         }
@@ -250,7 +250,7 @@ class NovaProxyWidgetToggleActivity : android.app.Activity() {
                 NovaProxyWidgetProvider.requestUpdate(appCtx, force = true)
             }
         } catch (ex: Exception) {
-            Log.w("NovaProxyWidget", "Widget toggle activity failed: ${ex.message}")
+            Log.w("NovaProxyWidget", "Widget toggle activity failed: ${ex.javaClass.simpleName}")
             NovaProxyWidgetProvider.requestUpdate(appCtx, force = true)
         } finally {
             finish()

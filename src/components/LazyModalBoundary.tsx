@@ -1,6 +1,7 @@
 import React, { Component, ErrorInfo, ReactNode, Suspense, useState } from "react";
 import { AlertTriangle, Loader2, RefreshCw, X } from "./icons/SketchIcons";
 import i18n from "../i18n";
+import { redactSensitiveText } from "../lib/diagnosticText";
 import { logFrontendEvent } from "../lib/ipc";
 
 interface BoundaryProps {
@@ -11,23 +12,20 @@ interface BoundaryProps {
 
 interface BoundaryState {
   hasError: boolean;
-  error: Error | null;
+  error: string | null;
 }
 
 class ModalErrorBoundary extends Component<BoundaryProps, BoundaryState> {
   public state: BoundaryState = { hasError: false, error: null };
 
   public static getDerivedStateFromError(error: Error): BoundaryState {
-    return { hasError: true, error };
+    return { hasError: true, error: redactSensitiveText(error.message) };
   }
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error("Lazy modal failed to load or render:", error, errorInfo);
-    void logFrontendEvent(
-      "error",
-      "LazyModalBoundary",
-      `${error.name}: ${error.message}`
-    );
+    const message = redactSensitiveText(error);
+    console.error("Lazy modal failed to load or render:", message, redactSensitiveText(errorInfo.componentStack ?? ""));
+    void logFrontendEvent("error", "LazyModalBoundary", message);
   }
 
   private handleRetry = () => {
@@ -59,7 +57,7 @@ class ModalErrorBoundary extends Component<BoundaryProps, BoundaryState> {
               )}
             </div>
             <p className="text-xs text-muted-foreground break-words">
-              {this.state.error?.message || i18n.t("errorBoundary.subtitle")}
+              {this.state.error || i18n.t("errorBoundary.subtitle")}
             </p>
             <div className="flex items-center justify-end gap-2">
               {this.props.onClose && (

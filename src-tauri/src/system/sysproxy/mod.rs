@@ -314,7 +314,7 @@ impl SystemProxyManager {
 
 fn clear_os_proxy() -> Result<(), SystemError> {
     #[cfg(target_os = "windows")]
-    windows::clear();
+    windows::clear()?;
     #[cfg(target_os = "macos")]
     {
         macos::clear()?;

@@ -9,8 +9,9 @@ use crate::system::helper_protocol::{
 };
 use std::ffi::CString;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,6 +51,8 @@ fn restrict_helper_socket(sock_path: &Path, owner_uid: Option<u32>) -> std::io::
                 "helper socket path contains interior NUL",
             )
         })?;
+        // SAFETY: CString rejects interior NUL and remains live through chown.
+        // The all-ones gid requests no group change.
         let rc = unsafe { libc::chown(c_path.as_ptr(), uid, !0 as libc::gid_t) };
         if rc != 0 {
             return Err(std::io::Error::last_os_error());
@@ -100,27 +103,22 @@ fn restore_work_dir_cache_ownership(work_dir: &Path, owner_uid: Option<u32>) {
     let Some(uid) = owner_uid else {
         return;
     };
-    let cache_path = work_dir.join("cache.db");
-    let Ok(c_path) = CString::new(cache_path.as_os_str().as_bytes()) else {
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(work_dir.join("cache.db"))
+    else {
         return;
     };
-    unsafe {
-        let fd = libc::open(
-            c_path.as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        );
-        if fd < 0 {
-            return;
+    let Ok(metadata) = file.metadata() else {
+        return;
+    };
+    if metadata.is_file() && metadata.nlink() == 1 && metadata.uid() == 0 {
+        // SAFETY: file owns the same descriptor checked by metadata() and stays
+        // open throughout fchown. The all-ones gid preserves its existing group.
+        if unsafe { libc::fchown(file.as_raw_fd(), uid, !0 as libc::gid_t) } != 0 {
+            tracing::warn!("Could not restore helper cache ownership");
         }
-        let mut st = std::mem::MaybeUninit::<libc::stat>::zeroed();
-        if libc::fstat(fd, st.as_mut_ptr()) == 0 {
-            let st = st.assume_init();
-            let is_reg = (st.st_mode & libc::S_IFMT) == libc::S_IFREG;
-            if is_reg && st.st_nlink == 1 && st.st_uid == 0 {
-                let _ = libc::fchown(fd, uid, !0 as libc::gid_t);
-            }
-        }
-        let _ = libc::close(fd);
     }
 }
 
@@ -186,6 +184,8 @@ struct UmaskGuard(libc::mode_t);
 
 impl UmaskGuard {
     fn push(mask: libc::mode_t) -> Self {
+        // SAFETY: umask accepts a scalar mask. The guard spans only synchronous
+        // listener setup, before this server starts accepting client tasks.
         let prev = unsafe { libc::umask(mask) };
         Self(prev)
     }
@@ -193,6 +193,7 @@ impl UmaskGuard {
 
 impl Drop for UmaskGuard {
     fn drop(&mut self) {
+        // SAFETY: self.0 is the previous mask returned by umask for this guard.
         unsafe {
             libc::umask(self.0);
         }
@@ -200,10 +201,12 @@ impl Drop for UmaskGuard {
 }
 
 fn kill_process_group(pid: u32, force: bool) {
-    if pid == 0 || pid > i32::MAX as u32 {
+    if pid <= 1 || pid > i32::MAX as u32 {
         return;
     }
     let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
+    // SAFETY: the validated child PID fits pid_t and its negation selects
+    // only its process group. Neither 0 nor -1 can reach kill.
     unsafe {
         let _ = libc::kill(-(pid as i32), sig);
         let _ = libc::kill(pid as i32, sig);
@@ -364,12 +367,7 @@ async fn handle_client(stream: UnixStream, state: Arc<ServerState>) {
             cmd.stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .env("NOVAPROXY_CORES_DIR", &state.cfg.cores_dir);
-            unsafe {
-                cmd.pre_exec(|| {
-                    let _ = libc::setpgid(0, 0);
-                    Ok(())
-                });
-            }
+            cmd.process_group(0);
 
             let mut child = match cmd.spawn() {
                 Ok(c) => c,

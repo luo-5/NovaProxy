@@ -4,6 +4,7 @@ import type {
   CoreLogEntry, CoreStartRequest, CoreStatusInfo, FailoverEvent, HealthAlertEvent,
   LogFileInfo, LogLevel, TelemetrySummary, TrafficStatsSummary,
 } from "../../types/bindings";
+import { sanitizeFrontendDiagnosticText } from "../diagnosticText";
 import { trackedInvoke } from "./transport";
 
 export async function getCoreDefaultConfig(mixedPort?: number): Promise<string> {
@@ -170,8 +171,8 @@ export async function logFrontendEvent(
 ): Promise<void> {
   await invoke<void>("log_frontend_event", {
     level,
-    component,
-    message,
+    component: sanitizeFrontendDiagnosticText(component),
+    message: sanitizeFrontendDiagnosticText(message),
   }).catch(() => {});
 }
 

@@ -1,3 +1,4 @@
+import { redactSensitiveText } from "../../lib/diagnosticText";
 import { Shield, ExternalLink, RefreshCw, Download, Link2 } from "../../components/icons/SketchIcons";
 import { SkinCornerOrnaments, SkinDivider } from "../../components/SkinDecor";
 import { requestAdminRelaunch } from "../../lib/ipc";
@@ -140,8 +141,8 @@ export function SystemSettings({ state }: { state: SettingsState }) {
                 </div>
                 <p className="text-[11px] text-muted-foreground">
                   {helperInfo?.supported && helperInfo.needs_sync
-                    ? helperInfo.detail
-                    : wintunStatus?.message ?? t("common.loading")}
+                    ? redactSensitiveText(helperInfo.detail)
+                    : redactSensitiveText(wintunStatus?.message ?? t("common.loading"))}
                 </p>
                 {readinessPartialError && (
                   <p className="text-[11px] text-[color:var(--sketch-amber-ink)]">

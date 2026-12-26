@@ -1,6 +1,7 @@
 use crate::model::ProxyNode;
 use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
+use zeroize::Zeroizing;
 
 use super::{Database, StorageResult};
 
@@ -17,7 +18,7 @@ impl Database {
         node: &ProxyNode,
     ) -> StorageResult<()> {
         let fingerprint = node.compute_fingerprint();
-        let plain_json = serde_json::to_string(node)?;
+        let plain_json = Zeroizing::new(serde_json::to_string(node)?);
         let node_json = self.encrypt_secret(&plain_json)?;
         let now = Utc::now().timestamp();
         conn.prepare_cached(
@@ -87,7 +88,7 @@ impl Database {
 
         match row {
             Some((stored_json, latency_ms, sort_order)) => {
-                let json_str = self.decrypt_secret(&stored_json)?;
+                let json_str = Zeroizing::new(self.decrypt_secret(&stored_json)?);
                 let mut node: ProxyNode = serde_json::from_str(&json_str)?;
                 node.latency = latency_ms;
                 node.sort_order = sort_order;
@@ -139,7 +140,7 @@ impl Database {
         let mut nodes = Vec::new();
         for row in rows {
             let (row_id, stored_json, latency_ms, sort_order) = row?;
-            let json_str = self.decrypt_secret(&stored_json)?;
+            let json_str = Zeroizing::new(self.decrypt_secret(&stored_json)?);
             match serde_json::from_str::<ProxyNode>(&json_str) {
                 Ok(mut node) => {
                     node.latency = latency_ms;
@@ -179,7 +180,7 @@ impl Database {
         let mut nodes = Vec::new();
         for row in rows {
             let (row_id, stored_json, latency_ms, sort_order) = row?;
-            let json_str = self.decrypt_secret(&stored_json)?;
+            let json_str = Zeroizing::new(self.decrypt_secret(&stored_json)?);
             match serde_json::from_str::<ProxyNode>(&json_str) {
                 Ok(mut node) => {
                     node.latency = latency_ms;
@@ -223,6 +224,7 @@ impl Database {
                 let Ok(node_json) = self.decrypt_secret(&stored_json) else {
                     continue;
                 };
+                let node_json = Zeroizing::new(node_json);
                 if let Ok(parsed) = serde_json::from_str::<ProxyNode>(&node_json) {
                     if let Some(dp) = parsed
                         .dialer_proxy
@@ -313,7 +315,7 @@ impl Database {
             let mut list = Vec::new();
             for row in rows {
                 let (stored_json, latency_ms, sort_order) = row?;
-                let json_str = self.decrypt_secret(&stored_json)?;
+                let json_str = Zeroizing::new(self.decrypt_secret(&stored_json)?);
                 if let Ok(mut node) = serde_json::from_str::<ProxyNode>(&json_str) {
                     node.latency = latency_ms;
                     node.sort_order = sort_order;
@@ -391,7 +393,7 @@ impl Database {
             let mut list = Vec::new();
             for row in rows {
                 let (stored_json, latency_ms, sort_order) = row?;
-                let json_str = self.decrypt_secret(&stored_json)?;
+                let json_str = Zeroizing::new(self.decrypt_secret(&stored_json)?);
                 if let Ok(mut node) = serde_json::from_str::<ProxyNode>(&json_str) {
                     node.latency = latency_ms;
                     node.sort_order = sort_order;
@@ -428,7 +430,7 @@ impl Database {
                 max_sort_order += 1;
                 node.sort_order = max_sort_order;
             }
-            let plain_json = serde_json::to_string(&node)?;
+            let plain_json = Zeroizing::new(serde_json::to_string(&node)?);
             let node_json = self.encrypt_secret(&plain_json)?;
             tx.execute(
                 "INSERT INTO nodes (

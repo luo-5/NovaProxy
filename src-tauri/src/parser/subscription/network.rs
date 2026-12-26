@@ -79,10 +79,13 @@ pub fn is_private_or_local_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// Redacts query parameters and userinfo from a URL before including it in logs or error messages.
+/// Redacts path credentials, query parameters, fragments and userinfo from a URL before including it in logs or error messages.
 pub fn redact_url_query(raw: &str) -> String {
     match reqwest::Url::parse(raw) {
-        Ok(mut u) => {
+        Ok(mut u) if matches!(u.scheme(), "https" | "http") => {
+            if u.path() != "/" {
+                u.set_path("/[REDACTED]");
+            }
             if !u.username().is_empty() {
                 let _ = u.set_username("***");
             }
@@ -95,7 +98,7 @@ pub fn redact_url_query(raw: &str) -> String {
             u.set_fragment(None);
             u.to_string()
         }
-        Err(_) => "<invalid-url>".to_string(),
+        _ => "<invalid-url>".to_string(),
     }
 }
 
@@ -456,11 +459,11 @@ pub async fn fetch_and_parse_subscription_with_options(
                         user_info.home_url = Some(web_url);
                     }
 
-                    let mut raw_bytes = Vec::new();
+                    let mut raw_bytes = zeroize::Zeroizing::new(Vec::new());
                     while let Some(chunk) = resp
                         .chunk()
                         .await
-                        .map_err(|e| ParseError::Network(e.to_string()))?
+                        .map_err(|e| ParseError::Network(e.without_url().to_string()))?
                     {
                         if raw_bytes.len().saturating_add(chunk.len()) > MAX_SUBSCRIPTION_BYTES {
                             return Err(ParseError::Network(format!(
@@ -481,7 +484,8 @@ pub async fn fetch_and_parse_subscription_with_options(
             Err(e) => {
                 last_err = Some(ParseError::Network(format!(
                     "Request to {} failed: {}",
-                    safe_url_display, e
+                    safe_url_display,
+                    e.without_url()
                 )));
             }
         }

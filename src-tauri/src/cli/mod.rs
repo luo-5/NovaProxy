@@ -22,6 +22,12 @@ use std::{
 pub use tui::restore_terminal;
 use zeroize::Zeroizing;
 
+#[cfg(unix)]
+fn effective_uid() -> libc::uid_t {
+    // SAFETY: POSIX geteuid has no arguments, memory requirements or failure case.
+    unsafe { libc::geteuid() }
+}
+
 #[derive(Debug)]
 struct Error(u8, String);
 type Result<T> = std::result::Result<T, Error>;

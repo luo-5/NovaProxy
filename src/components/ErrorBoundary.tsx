@@ -1,6 +1,7 @@
 import { Component, ErrorInfo, ReactNode } from "react";
 import { AlertTriangle, RefreshCw, Copy, Check } from "./icons/SketchIcons";
 import i18n from "../i18n";
+import { redactSensitiveText } from "../lib/diagnosticText";
 import { logFrontendEvent } from "../lib/ipc";
 import { writeClipboardText } from "../lib/clipboard";
 
@@ -11,8 +12,8 @@ interface Props {
 
 interface State {
   hasError: boolean;
-  error: Error | null;
-  errorInfo: ErrorInfo | null;
+  error: { name: string; message: string; stack: string } | null;
+  componentStack: string | null;
   copied: boolean;
 }
 
@@ -22,27 +23,29 @@ export class ErrorBoundary extends Component<Props, State> {
   public state: State = {
     hasError: false,
     error: null,
-    errorInfo: null,
+    componentStack: null,
     copied: false,
   };
 
   public static getDerivedStateFromError(error: Error): State {
     return {
       hasError: true,
-      error,
-      errorInfo: null,
+      error: {
+        name: redactSensitiveText(error.name),
+        message: redactSensitiveText(error.message),
+        stack: redactSensitiveText(error.stack ?? ""),
+      },
+      componentStack: null,
       copied: false,
     };
   }
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error("Uncaught runtime error in React UI:", error, errorInfo);
-    void logFrontendEvent(
-      "error",
-      "ErrorBoundary",
-      `${error.name}: ${error.message}${errorInfo.componentStack ? ` | ${errorInfo.componentStack.trim().slice(0, 400)}` : ""}`
-    );
-    this.setState({ errorInfo });
+    const componentStack = redactSensitiveText(errorInfo.componentStack ?? "");
+    const message = redactSensitiveText(error);
+    console.error("Uncaught runtime error in React UI:", message, componentStack);
+    void logFrontendEvent("error", "ErrorBoundary", componentStack ? `${message} | ${componentStack.trim()}` : message);
+    this.setState({ componentStack });
   }
 
   public componentWillUnmount() {
@@ -57,8 +60,8 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   private handleCopy = async () => {
-    const { error, errorInfo } = this.state;
-    const text = `[NovaProxy Error Report]\nError: ${error?.message}\nStack: ${error?.stack}\nComponent Stack: ${errorInfo?.componentStack}`;
+    const { error, componentStack } = this.state;
+    const text = `[NovaProxy Error Report]\nError: ${error?.message}\nStack: ${error?.stack}\nComponent Stack: ${componentStack}`;
     try {
       await writeClipboardText(text);
       this.setState({ copied: true });
@@ -81,7 +84,7 @@ export class ErrorBoundary extends Component<Props, State> {
     this.setState({
       hasError: false,
       error: null,
-      errorInfo: null,
+      componentStack: null,
       copied: false,
     });
   };
@@ -110,10 +113,10 @@ export class ErrorBoundary extends Component<Props, State> {
             </div>
 
             <div className="mb-4 rounded-sketch-control sketch-hatch-soft border border-ink/40 p-3 font-mono text-xs text-[color:var(--sketch-red-ink)] overflow-x-auto max-h-48 select-text">
-              <p className="font-bold">{this.state.error?.toString()}</p>
-              {this.state.errorInfo?.componentStack && (
+              <p className="font-bold">{this.state.error && `${this.state.error.name}: ${this.state.error.message}`}</p>
+              {this.state.componentStack && (
                 <pre className="mt-2 text-[11px] text-muted-foreground whitespace-pre-wrap">
-                  {this.state.errorInfo.componentStack}
+                  {this.state.componentStack}
                 </pre>
               )}
             </div>

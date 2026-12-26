@@ -1,3 +1,4 @@
+import { redactSensitiveText } from "../lib/diagnosticText";
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -216,7 +217,7 @@ export const NodeExitCheckModal: React.FC<NodeExitCheckModalProps> = ({
                 </div>
               ) : (
                 <div className="text-xs text-[color:var(--sketch-amber-ink)]">
-                  {report.ip_error ?? t("exitCheck.statusError")}
+                  {redactSensitiveText(report.ip_error ?? t("exitCheck.statusError"))}
                 </div>
               )}
             </div>
@@ -250,7 +251,7 @@ export const NodeExitCheckModal: React.FC<NodeExitCheckModalProps> = ({
                             svc.region ?? null,
                           ]
                             .filter(Boolean)
-                            .join(" · ") || svc.note || "--"}
+                            .join(" · ") || redactSensitiveText(svc.note || "--")}
                         </div>
                       </div>
                       <span className={`sketch-badge text-[10px] shrink-0 ${badge.cls}`}>
@@ -271,7 +272,7 @@ export const NodeExitCheckModal: React.FC<NodeExitCheckModalProps> = ({
                   </div>
                   <div className="text-[10px] font-mono text-muted-foreground mt-0.5">
                     {report.throughput.error
-                      ? report.throughput.error
+                      ? redactSensitiveText(report.throughput.error)
                       : `${formatBytes(report.throughput.bytes_downloaded)} · ${
                           report.throughput.duration_ms
                         } ms`}

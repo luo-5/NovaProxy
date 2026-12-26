@@ -8,7 +8,7 @@ use novaproxy_lib::system::helper_server::{run_helper_pipe_server, HelperServerC
 use novaproxy_lib::system::is_elevated;
 use novaproxy_lib::system::service::SERVICE_NAME;
 use std::collections::BTreeMap;
-use std::ffi::c_void;
+use std::ffi::{c_void, OsString};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -60,6 +60,7 @@ struct ServiceStatus {
 #[repr(C)]
 struct ServiceTableEntryW {
     lp_service_name: *mut u16,
+    // SAFETY: the SCM invokes this system-ABI callback with its own argv storage.
     lp_service_proc: Option<unsafe extern "system" fn(Dword, *mut *mut u16)>,
 }
 
@@ -132,6 +133,7 @@ extern "system" {
     fn StartServiceCtrlDispatcherW(lp_service_start_table: *const ServiceTableEntryW) -> Bool;
     fn RegisterServiceCtrlHandlerExW(
         lp_service_name: *const u16,
+        // SAFETY: the system-ABI handler receives borrowed SCM event and context pointers.
         lp_handler_proc: unsafe extern "system" fn(Dword, Dword, *mut c_void, *mut c_void) -> Dword,
         lp_context: *mut c_void,
     ) -> ServiceStatusHandle;
@@ -156,6 +158,7 @@ struct ScHandle(Handle);
 impl Drop for ScHandle {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: ScHandle uniquely owns a handle returned by the SCM APIs.
             unsafe {
                 CloseServiceHandle(self.0);
             }
@@ -163,15 +166,23 @@ impl Drop for ScHandle {
     }
 }
 
-fn to_wide(s: &str) -> Vec<u16> {
+fn last_error() -> Dword {
+    // SAFETY: GetLastError reads only thread-local state on the calling thread.
+    unsafe { GetLastError() }
+}
+
+// For source-controlled service labels. Dynamic paths use path_to_wide instead.
+fn to_wide(s: &'static str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn path_to_wide(p: &Path) -> Vec<u16> {
-    p.as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect()
+fn path_to_wide(p: &Path) -> Result<Vec<u16>, String> {
+    let mut wide: Vec<_> = p.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err("Service path contains an interior NUL".into());
+    }
+    wide.push(0);
+    Ok(wide)
 }
 
 static SERVICE_SHUTDOWN: OnceLock<Arc<Notify>> = OnceLock::new();
@@ -199,11 +210,15 @@ fn report_service_status(current_state: Dword, exit_code: Dword, wait_hint_ms: D
         },
         dw_wait_hint: wait_hint_ms,
     };
+    // SAFETY: the SCM owns the non-null registered status handle for this
+    // service lifetime. The initialized SERVICE_STATUS is borrowed for this call.
     unsafe {
         SetServiceStatus(raw_handle as ServiceStatusHandle, &status);
     }
 }
 
+// SAFETY: SCM supplies the control code. Neither optional event data nor the
+// null context passed during registration is dereferenced or retained.
 unsafe extern "system" fn service_ctrl_handler(
     dw_control: Dword,
     _dw_event_type: Dword,
@@ -215,6 +230,8 @@ unsafe extern "system" fn service_ctrl_handler(
             report_service_status(SERVICE_STOP_PENDING, NO_ERROR, 5000);
             if let Some(notify) = SERVICE_SHUTDOWN.get() {
                 notify.notify_waiters();
+                // Keep the stop request even if the server is still starting.
+                notify.notify_one();
             }
             NO_ERROR
         }
@@ -222,13 +239,19 @@ unsafe extern "system" fn service_ctrl_handler(
     }
 }
 
+// SAFETY: registered in the dispatcher table with the SCM entry-point ABI.
+// The argv storage belongs to the SCM and is never accessed.
 unsafe extern "system" fn service_main(_argc: Dword, _argv: *mut *mut u16) {
     let name_wide = to_wide(SERVICE_NAME);
-    let handle = RegisterServiceCtrlHandlerExW(
-        name_wide.as_ptr(),
-        service_ctrl_handler,
-        std::ptr::null_mut(),
-    );
+    // SAFETY: the constant service name is NUL-terminated and live here.
+    // The callback has static lifetime and requires no context pointer.
+    let handle = unsafe {
+        RegisterServiceCtrlHandlerExW(
+            name_wide.as_ptr(),
+            service_ctrl_handler,
+            std::ptr::null_mut(),
+        )
+    };
     if handle.is_null() {
         return;
     }
@@ -298,17 +321,19 @@ pub fn run_service_mode() -> Result<(), String> {
             lp_service_proc: None,
         },
     ];
+    // SAFETY: table ends with a null sentinel. It and the NUL-terminated
+    // name outlive the blocking dispatcher call, and service_main is static.
     let ok = unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) };
     if ok == 0 {
         return Err(format!(
             "StartServiceCtrlDispatcherW failed (error {})",
-            unsafe { GetLastError() }
+            last_error()
         ));
     }
     Ok(())
 }
 
-fn stop_existing_service(svc: Handle) -> Result<(), String> {
+fn stop_existing_service(svc: &ScHandle) -> Result<(), String> {
     let mut status = ServiceStatus {
         dw_service_type: 0,
         dw_current_state: 0,
@@ -318,19 +343,28 @@ fn stop_existing_service(svc: Handle) -> Result<(), String> {
         dw_check_point: 0,
         dw_wait_hint: 0,
     };
+    // SAFETY: the borrowed ScHandle keeps the service open. status is an
+    // exclusively borrowed C-layout output buffer for both synchronous calls.
     unsafe {
-        if QueryServiceStatus(svc, &mut status) == 0 || status.dw_current_state == SERVICE_STOPPED {
+        if QueryServiceStatus(svc.0, &mut status) == 0 {
+            return Err(format!(
+                "QueryServiceStatus failed (error {})",
+                last_error()
+            ));
+        }
+        if status.dw_current_state == SERVICE_STOPPED {
             return Ok(());
         }
-        let _ = ControlService(svc, SERVICE_CONTROL_STOP, &mut status);
+        let _ = ControlService(svc.0, SERVICE_CONTROL_STOP, &mut status);
     }
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut delay = Duration::from_millis(150);
     while Instant::now() < deadline {
         std::thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now())));
         delay = (delay * 2).min(Duration::from_secs(1));
+        // SAFETY: svc still borrows the open service and status is writable.
         unsafe {
-            if QueryServiceStatus(svc, &mut status) != 0
+            if QueryServiceStatus(svc.0, &mut status) != 0
                 && status.dw_current_state == SERVICE_STOPPED
             {
                 return Ok(());
@@ -418,14 +452,16 @@ pub fn run_install(args: &[String]) -> Result<(), String> {
     let installed_helper = root.join("novaproxy-helper.exe");
 
     // Stop existing service before replacing binaries.
+    // SAFETY: null names select the local default database. A successful
+    // handle is transferred directly to ScHandle.
     let scm = unsafe { OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_ALL_ACCESS) };
     if scm.is_null() {
-        return Err(format!("OpenSCManagerW failed (error {})", unsafe {
-            GetLastError()
-        }));
+        return Err(format!("OpenSCManagerW failed (error {})", last_error()));
     }
     let scm = ScHandle(scm);
     let svc_name_wide = to_wide(SERVICE_NAME);
+    // SAFETY: scm remains open and the terminated SERVICE_NAME buffer
+    // is live during OpenServiceW. ScHandle takes ownership on success.
     let existing_raw = unsafe { OpenServiceW(scm.0, svc_name_wide.as_ptr(), SERVICE_ALL_ACCESS) };
     let existing = if existing_raw.is_null() {
         None
@@ -433,7 +469,7 @@ pub fn run_install(args: &[String]) -> Result<(), String> {
         Some(ScHandle(existing_raw))
     };
     if let Some(ref svc) = existing {
-        stop_existing_service(svc.0)?;
+        stop_existing_service(svc)?;
     }
 
     // Create admin-only protected directories.
@@ -495,11 +531,16 @@ pub fn run_install(args: &[String]) -> Result<(), String> {
     apply_windows_sddl_dacl(&policy_path, HELPER_ADMIN_ONLY_FILE_SDDL)
         .map_err(|e| format!("Protect policy.json ACL: {e}"))?;
 
-    let bin_cmd = format!("\"{}\" service", installed_helper.to_string_lossy());
-    let bin_cmd_wide = to_wide(&bin_cmd);
+    let mut bin_cmd = OsString::from("\"");
+    bin_cmd.push(&installed_helper);
+    bin_cmd.push("\" service");
+    let bin_cmd_wide = path_to_wide(Path::new(&bin_cmd))?;
     let display_wide = to_wide("NovaProxy TUN Helper Service");
 
     let svc = if let Some(existing_svc) = existing {
+        // SAFETY: existing_svc owns the service. Command and display names
+        // are NUL-terminated and borrowed until the call returns. Unchanged
+        // optional settings permit null pointers.
         let ok = unsafe {
             ChangeServiceConfigW(
                 existing_svc.0,
@@ -516,12 +557,16 @@ pub fn run_install(args: &[String]) -> Result<(), String> {
             )
         };
         if ok == 0 {
-            return Err(format!("ChangeServiceConfigW failed (error {})", unsafe {
-                GetLastError()
-            }));
+            return Err(format!(
+                "ChangeServiceConfigW failed (error {})",
+                last_error()
+            ));
         }
         existing_svc
     } else {
+        // SAFETY: scm owns the manager handle. Name, display and command
+        // buffers are live and terminated. Optional inputs are null and
+        // the new service handle is transferred to ScHandle on success.
         let created = unsafe {
             CreateServiceW(
                 scm.0,
@@ -540,9 +585,7 @@ pub fn run_install(args: &[String]) -> Result<(), String> {
             )
         };
         if created.is_null() {
-            return Err(format!("CreateServiceW failed (error {})", unsafe {
-                GetLastError()
-            }));
+            return Err(format!("CreateServiceW failed (error {})", last_error()));
         }
         ScHandle(created)
     };
@@ -553,6 +596,8 @@ pub fn run_install(args: &[String]) -> Result<(), String> {
     let desc = ServiceDescriptionW {
         lp_description: desc_wide.as_mut_ptr(),
     };
+    // SAFETY: the info level selects SERVICE_DESCRIPTIONW. desc and the
+    // NUL-terminated text it references live through this synchronous call.
     unsafe {
         let _ = ChangeServiceConfig2W(
             svc.0,
@@ -561,9 +606,10 @@ pub fn run_install(args: &[String]) -> Result<(), String> {
         );
     }
 
+    // SAFETY: svc is open. A zero argument count permits a null argv pointer.
     let started = unsafe { StartServiceW(svc.0, 0, std::ptr::null()) };
     if started == 0 {
-        let err = unsafe { GetLastError() };
+        let err = last_error();
         const ERROR_SERVICE_ALREADY_RUNNING: u32 = 1056;
         if err != ERROR_SERVICE_ALREADY_RUNNING {
             return Err(format!("StartServiceW failed (error {err})"));
@@ -582,6 +628,7 @@ pub fn run_install(args: &[String]) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut delay = Duration::from_millis(150);
     while Instant::now() < deadline {
+        // SAFETY: svc owns this service handle and status is a writable SERVICE_STATUS.
         unsafe {
             if QueryServiceStatus(svc.0, &mut status) != 0
                 && status.dw_current_state == SERVICE_RUNNING
@@ -600,28 +647,31 @@ pub fn run_uninstall() -> Result<(), String> {
         return Err("Uninstalling NovaProxyHelper requires Administrator privileges".to_string());
     }
 
+    // SAFETY: null names select the local default database. A successful
+    // handle is transferred directly to ScHandle.
     let scm = unsafe { OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_ALL_ACCESS) };
     if scm.is_null() {
-        return Err(format!("OpenSCManagerW failed (error {})", unsafe {
-            GetLastError()
-        }));
+        return Err(format!("OpenSCManagerW failed (error {})", last_error()));
     }
     let scm = ScHandle(scm);
     let svc_name_wide = to_wide(SERVICE_NAME);
+    // SAFETY: scm remains open and the terminated SERVICE_NAME buffer
+    // is live during OpenServiceW. ScHandle takes ownership on success.
     let svc_raw = unsafe { OpenServiceW(scm.0, svc_name_wide.as_ptr(), SERVICE_ALL_ACCESS) };
     if svc_raw.is_null() {
-        let err = unsafe { GetLastError() };
+        let err = last_error();
         if err != ERROR_SERVICE_DOES_NOT_EXIST {
             return Err(format!("OpenServiceW failed (error {err})"));
         }
     } else {
         let svc = ScHandle(svc_raw);
-        if let Err(err) = stop_existing_service(svc.0) {
+        if let Err(err) = stop_existing_service(&svc) {
             eprintln!("Warning during uninstall: {err}; proceeding to mark service for deletion");
         }
+        // SAFETY: svc is an open service handle and remains owned until Drop.
         let ok = unsafe { DeleteService(svc.0) };
         if ok == 0 {
-            let err = unsafe { GetLastError() };
+            let err = last_error();
             const ERROR_SERVICE_MARKED_FOR_DELETE: u32 = 1072;
             if err != ERROR_SERVICE_DOES_NOT_EXIST && err != ERROR_SERVICE_MARKED_FOR_DELETE {
                 return Err(format!("DeleteService failed (error {err})"));
@@ -644,8 +694,10 @@ pub fn run_uninstall() -> Result<(), String> {
                 }
             }
         }
-        if let Some(exe) = self_exe {
-            let exe_w = path_to_wide(&exe);
+        if let Some(exe) = self_exe.filter(|exe| exe.parent() == Some(root.as_path())) {
+            let exe_w = path_to_wide(&exe)?;
+            // SAFETY: exe_w is a live terminated path. Null destination with
+            // MOVEFILE_DELAY_UNTIL_REBOOT requests removal at reboot.
             unsafe {
                 let _ = MoveFileExW(
                     exe_w.as_ptr(),
@@ -654,7 +706,9 @@ pub fn run_uninstall() -> Result<(), String> {
                 );
             }
         }
-        let root_w = path_to_wide(&root);
+        let root_w = path_to_wide(&root)?;
+        // SAFETY: the terminated directory path is live and null destination
+        // requests removal of the empty directory at reboot.
         unsafe {
             let _ = MoveFileExW(
                 root_w.as_ptr(),
