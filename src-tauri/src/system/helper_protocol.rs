@@ -1164,7 +1164,18 @@ mod tests {
 
     #[test]
     fn test_helper_needs_sync_detects_version_path_and_hash_drift() {
-        let work = Path::new(r"C:\Users\Test\AppData\Local\NovaProxy\runtime");
+        #[cfg(target_os = "windows")]
+        let (work, matching_work_dir, other_work_dir) = (
+            Path::new(r"C:\Users\Test\AppData\Local\NovaProxy\runtime"),
+            r"\\?\C:\Users\Test\AppData\Local\NovaProxy\runtime\".to_string(),
+            r"C:\Users\Other\AppData\Local\NovaProxy\runtime".to_string(),
+        );
+        #[cfg(not(target_os = "windows"))]
+        let (work, matching_work_dir, other_work_dir) = (
+            Path::new("/Users/Test/Library/Application Support/NovaProxy/runtime"),
+            "/Users/Test/Library/Application Support/NovaProxy/runtime/".to_string(),
+            "/Users/Other/Library/Application Support/NovaProxy/runtime".to_string(),
+        );
         let mut local = BTreeMap::new();
         local.insert(CoreType::SingBox, "abc123".to_string());
 
@@ -1175,11 +1186,15 @@ mod tests {
                 core: CoreType::SingBox,
                 sha256: "abc123".to_string(),
             }],
-            allowed_work_dir: r"\\?\C:\Users\Test\AppData\Local\NovaProxy\runtime\".to_string(),
+            allowed_work_dir: matching_work_dir,
             running_core: None,
             running_pid: None,
         };
         assert!(!helper_needs_sync("0.1.31", work, &local, &matching));
+
+        let mut drifted_work = matching.clone();
+        drifted_work.allowed_work_dir = other_work_dir;
+        assert!(helper_needs_sync("0.1.31", work, &local, &drifted_work));
 
         assert!(helper_needs_sync("0.1.32", work, &local, &matching));
 
