@@ -1517,10 +1517,17 @@ pub async fn test_nodes_batch_with_dns(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::process::find_available_port;
     use crate::model::{ProtocolConfig, ProtocolType, Socks5Config};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpSocket};
+
+    // Hold the ephemeral port without listening so a concurrent probe cannot claim it.
+    fn reserved_socket() -> (TcpSocket, u16) {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        (socket, port)
+    }
 
     #[tokio::test]
     async fn test_tcp_ping_loopback_success_and_refused() {
@@ -1535,7 +1542,7 @@ mod tests {
             .expect("loopback tcp ping should succeed");
         assert!(ok_ms >= 0);
 
-        let free_port = find_available_port(39100, false).unwrap();
+        let (_reservation, free_port) = reserved_socket();
         let err = tcp_ping("127.0.0.1", free_port, Duration::from_millis(500)).await;
         assert!(err.is_err());
     }
@@ -2441,15 +2448,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_is_loopback_tcp_listening_does_not_bind_free_port() {
-        let free_port = find_available_port(39400, false).expect("find free port");
+        let (socket, free_port) = reserved_socket();
         assert!(
             !is_loopback_tcp_listening(free_port).await,
             "free port must report not listening"
         );
-        // Must remain immediately bindable since probing never binds the port.
-        let listener = TcpListener::bind(("127.0.0.1", free_port))
-            .await
-            .expect("free port must remain bindable after probe");
+        let listener = socket.listen(8).expect("reserved port must remain usable");
         assert!(
             is_loopback_tcp_listening(free_port).await,
             "bound listener must report listening"

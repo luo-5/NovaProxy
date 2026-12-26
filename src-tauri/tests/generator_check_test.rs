@@ -1275,9 +1275,6 @@ async fn test_routing_modes_fakeip_custom_geosite_geoip_and_unsupported_error_gu
 async fn test_mihomo_ss_obfs_map_duplicate_multiline_names_and_singbox_port_range() {
     let sb_bin = locate_core(CoreType::SingBox);
     let mh_bin = locate_core(CoreType::Mihomo);
-    if !sb_bin.exists() || !mh_bin.exists() {
-        return;
-    }
 
     let temp_dir = std::env::temp_dir().join("novaproxy_test_fixes_regressions");
     std::fs::create_dir_all(&temp_dir).unwrap();
@@ -1374,18 +1371,32 @@ async fn test_mihomo_ss_obfs_map_duplicate_multiline_names_and_singbox_port_rang
         Some(&ss_obfs_b.id),
     )
     .expect("generate mihomo ss obfs yaml");
-    assert!(mh_cfg.contains("plugin: obfs"));
-    assert!(mh_cfg.contains("mode: \"http\""));
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&mh_cfg).expect("valid Mihomo YAML");
+    let ss = yaml["proxies"]
+        .as_sequence()
+        .expect("proxy list")
+        .iter()
+        .find(|proxy| proxy["server"] == ss_obfs_b.server.as_str())
+        .expect("active Shadowsocks proxy");
+    assert_eq!(ss["plugin"], "obfs");
+    assert_eq!(ss["plugin-opts"]["mode"], "http");
+    assert_eq!(ss["plugin-opts"]["host"], "cdn.example.invalid");
     assert!(!mh_cfg.contains("missing-dialer-id"));
 
-    let mh_path = temp_dir.join("mh_ss_obfs_fix.yaml");
-    std::fs::write(&mh_path, mh_cfg.as_bytes()).unwrap();
-    check_core_config(CoreType::Mihomo, &mh_bin, &mh_path, &temp_dir)
-        .await
-        .expect("mihomo -t must accept SS obfs plugin-opts map + multiline escaped name");
+    if mh_bin.exists() {
+        let mh_path = temp_dir.join("mh_ss_obfs_fix.yaml");
+        std::fs::write(&mh_path, mh_cfg.as_bytes()).unwrap();
+        check_core_config(CoreType::Mihomo, &mh_bin, &mh_path, &temp_dir)
+            .await
+            .expect("mihomo -t must accept SS obfs plugin-opts map + multiline escaped name");
+    }
 
     let mut sb_nodes = sample_test_nodes();
-    sb_nodes[0].dialer_proxy = Some("missing-dialer-id".to_string());
+    sb_nodes
+        .iter_mut()
+        .find(|node| node.id == "node-vless")
+        .expect("VLESS fixture")
+        .dialer_proxy = Some("missing-dialer-id".to_string());
     let sb_err = generate_core_config(
         CoreType::SingBox,
         &sb_nodes,
@@ -1423,11 +1434,13 @@ async fn test_mihomo_ss_obfs_map_duplicate_multiline_names_and_singbox_port_rang
     assert!(sb_cfg.contains("8000:9000"));
     assert!(!sb_cfg.contains("missing-dialer-id"));
 
-    let sb_path = temp_dir.join("sb_port_range_fix.json");
-    std::fs::write(&sb_path, sb_cfg.as_bytes()).unwrap();
-    check_core_config(CoreType::SingBox, &sb_bin, &sb_path, &temp_dir)
-        .await
-        .expect("sing-box check must accept normalized port_range 8000:9000");
+    if sb_bin.exists() {
+        let sb_path = temp_dir.join("sb_port_range_fix.json");
+        std::fs::write(&sb_path, sb_cfg.as_bytes()).unwrap();
+        check_core_config(CoreType::SingBox, &sb_bin, &sb_path, &temp_dir)
+            .await
+            .expect("sing-box check must accept normalized port_range 8000:9000");
+    }
 }
 
 #[tokio::test]
