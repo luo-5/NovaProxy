@@ -425,7 +425,7 @@ pub fn generate_multi_core_relay_with_resolved_ips(
     )?;
 
     let primary_active_tag = match primary_core {
-        CoreType::Mihomo => mihomo::resolve_mihomo_proxy_names(&merged_nodes)
+        CoreType::Mihomo => mihomo::resolve_mihomo_proxy_names_for_routing(&merged_nodes, routing)
             .get(&relay_node.id)
             .cloned()
             .unwrap_or_else(|| relay_node.name.clone()),

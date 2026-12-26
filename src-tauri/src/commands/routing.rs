@@ -301,64 +301,86 @@ pub async fn switch_scene_group_target(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let (prev_mode, target_label, clash_target_candidates) = run_blocking(move || {
-        let mut routing = db.get_routing_settings().map_err(|e| e.to_string())?;
-        let nodes = db.list_nodes().map_err(|e| e.to_string())?;
-        let Some(scene) = routing
-            .scene_groups
-            .iter_mut()
-            .find(|g| g.id == clean_scene_id)
-        else {
-            return Err(format!("Scene group '{clean_scene_id}' not found"));
-        };
-        let prev = scene.target_mode;
-        scene.target_mode = target_mode;
-        scene.target_node_id = if target_mode == crate::model::SceneTargetMode::Node {
-            clean_node_id.clone()
-        } else {
-            None
-        };
-        let (label, candidates) = match target_mode {
-            crate::model::SceneTargetMode::Auto => (
-                "AUTO".to_string(),
-                vec!["auto".to_string(), "AUTO".to_string()],
-            ),
-            crate::model::SceneTargetMode::Direct => (
-                "DIRECT".to_string(),
-                vec!["direct".to_string(), "DIRECT".to_string()],
-            ),
-            crate::model::SceneTargetMode::Block => {
-                ("REJECT".to_string(), vec!["REJECT".to_string()])
-            }
-            crate::model::SceneTargetMode::Node => {
-                let node = clean_node_id
-                    .as_deref()
-                    .and_then(|nid| nodes.iter().find(|n| n.id == nid))
-                    .ok_or_else(|| "Selected target node not found".to_string())?;
-                let mut mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names(&nodes);
-                let mut cands = Vec::with_capacity(3);
-                if let Some(mname) = mihomo_names.remove(&node.id) {
-                    cands.push(mname);
+    let (prev_mode, scene_routing_enabled, scene_enabled, target_label, clash_target_candidates) =
+        run_blocking(move || {
+            let mut routing = db.get_routing_settings().map_err(|e| e.to_string())?;
+            let nodes = db.list_nodes().map_err(|e| e.to_string())?;
+            let scene_routing_enabled = routing.scene_routing_enabled;
+            let Some(scene) = routing
+                .scene_groups
+                .iter_mut()
+                .find(|g| g.id == clean_scene_id)
+            else {
+                return Err(format!("Scene group '{clean_scene_id}' not found"));
+            };
+            let prev = scene.target_mode;
+            let scene_enabled = scene.enabled;
+            scene.target_mode = target_mode;
+            scene.target_node_id = if target_mode == crate::model::SceneTargetMode::Node {
+                clean_node_id.clone()
+            } else {
+                None
+            };
+            routing.scene_groups =
+                crate::model::routing::normalize_scene_groups(&routing.scene_groups);
+            let (label, candidates) = match target_mode {
+                crate::model::SceneTargetMode::Auto => (
+                    "AUTO".to_string(),
+                    vec!["auto".to_string(), "AUTO".to_string()],
+                ),
+                crate::model::SceneTargetMode::Direct => (
+                    "DIRECT".to_string(),
+                    vec!["direct".to_string(), "DIRECT".to_string()],
+                ),
+                crate::model::SceneTargetMode::Block => {
+                    ("REJECT".to_string(), vec!["REJECT".to_string()])
                 }
-                cands.push(node.id.clone());
-                cands.push(node.name.clone());
-                (node.name.clone(), cands)
-            }
-        };
-        routing.scene_groups = crate::model::routing::normalize_scene_groups(&routing.scene_groups);
-        db.save_routing_settings(&routing)
-            .map_err(|e| e.to_string())?;
-        Ok((prev, label, candidates))
-    })
-    .await?;
+                crate::model::SceneTargetMode::Node => {
+                    let node = clean_node_id
+                        .as_deref()
+                        .and_then(|nid| nodes.iter().find(|n| n.id == nid))
+                        .ok_or_else(|| "Selected target node not found".to_string())?;
+                    let mut mihomo_names =
+                        crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(
+                            &nodes, &routing,
+                        );
+                    let mut cands = Vec::with_capacity(3);
+                    if let Some(mname) = mihomo_names.remove(&node.id) {
+                        cands.push(mname);
+                    }
+                    cands.push(node.id.clone());
+                    cands.push(node.name.clone());
+                    (node.name.clone(), cands)
+                }
+            };
+            db.save_routing_settings(&routing)
+                .map_err(|e| e.to_string())?;
+            Ok((
+                prev,
+                scene_routing_enabled,
+                scene_enabled,
+                label,
+                candidates,
+            ))
+        })
+        .await?;
 
     let status = core_manager.status();
     let is_running = matches!(status.lifecycle, CoreLifecycleState::Running);
+    let active_in_rule_mode =
+        core_manager.active_routing_mode() == Some(crate::model::RoutingMode::Rule);
     let involves_singbox_block = status.active_core == Some(CoreType::SingBox)
         && (prev_mode == crate::model::SceneTargetMode::Block
             || target_mode == crate::model::SceneTargetMode::Block);
+    let clean_scene_id_for_api = scene_id.trim();
 
-    if is_running && status.supports_clash_api && !involves_singbox_block {
+    if is_running
+        && status.supports_clash_api
+        && scene_routing_enabled
+        && scene_enabled
+        && active_in_rule_mode
+        && !involves_singbox_block
+    {
         if let Some(port) = status.actual_clash_api_port {
             let secret = core_manager.active_clash_api_secret();
             let ordered: Vec<&str> = match status.active_core {
@@ -373,7 +395,7 @@ pub async fn switch_scene_group_target(
                 if crate::core::hot_reload::try_hot_switch_proxy(
                     port,
                     secret.as_deref(),
-                    &scene_id,
+                    clean_scene_id_for_api,
                     candidate,
                 )
                 .await
@@ -389,12 +411,27 @@ pub async fn switch_scene_group_target(
         }
     }
 
-    core_manager.mark_config_dirty();
+    let affects_runtime = scene_routing_enabled && scene_enabled && active_in_rule_mode;
+    if affects_runtime {
+        core_manager.mark_config_dirty();
+    }
     Ok(crate::model::SceneSwitchResult {
         hot_switched: false,
-        requires_restart: is_running,
+        requires_restart: is_running && affects_runtime,
         target_label,
     })
+}
+
+pub(super) fn resolve_simulator_ipv4_only(
+    app_settings: &AppSettings,
+    dns: &DnsSettings,
+    nodes: &[ProxyNode],
+    active_id: Option<&str>,
+) -> bool {
+    let active_node = active_id
+        .and_then(|id| nodes.iter().find(|n| n.id == id || n.name == id))
+        .or_else(|| nodes.first());
+    crate::generator::dns::resolve_effective_ipv4_only_dns(app_settings, dns, active_node).1
 }
 
 #[tauri::command]
@@ -410,16 +447,15 @@ pub async fn simulate_routing_rule(
             return Err("Routing rule simulator is disabled".to_string());
         }
         let nodes = db.list_nodes().map_err(|e| e.to_string())?;
+        let dns = db.get_dns_settings().map_err(|e| e.to_string())?;
         let mut routing = db.get_routing_settings().map_err(|e| e.to_string())?;
         routing.mode = app_settings.routing_mode;
         let active_id = core_manager
             .status()
             .runtime_active_node_id
-            .or(app_settings.active_node_id);
-        let ipv4_only = active_id
-            .as_deref()
-            .and_then(|id| nodes.iter().find(|n| n.id == id || n.name == id))
-            .is_some_and(|n| n.ipv4_only_egress.unwrap_or(false));
+            .or(app_settings.active_node_id.clone());
+        let ipv4_only =
+            resolve_simulator_ipv4_only(&app_settings, &dns, &nodes, active_id.as_deref());
         crate::generator::rule_simulator::simulate_routing_rule(
             &input,
             &routing,

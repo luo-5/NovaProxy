@@ -8,8 +8,8 @@
 //! - Exit IP / location results are NEVER persisted to SQLite or application log files.
 //! - Never attempts to bypass CAPTCHAs or anti-bot challenges.
 
-use crate::core::{CoreLifecycleState, CoreManager};
-use crate::model::{AppSettings, DnsSettings, ProxyNode};
+use crate::core::{CoreLifecycleState, CoreManager, CoreStatusInfo};
+use crate::model::{AppSettings, DnsSettings, ProxyNode, RoutingMode};
 use crate::monitor::latency::spawn_single_node_ephemeral_socks;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -560,8 +560,27 @@ async fn run_capped_throughput_probe(
     }
 }
 
+/// Determines whether the live running core's `mixed-in` inbound can be reused directly for
+/// probing `target_node_id`.
+///
+/// Only `RoutingMode::Global` guarantees that every probe domain (ipwho.is, chatgpt.com,
+/// claude.ai, netflix.com, speed.cloudflare.com) actually traverses `target_node_id` without
+/// being diverted to `DIRECT` (Direct mode / CN rules) or another scene/custom outbound.
+pub(crate) fn should_reuse_running_core_for_exit_check(
+    status: &CoreStatusInfo,
+    is_config_dirty: bool,
+    active_routing_mode: Option<RoutingMode>,
+    target_node_id: &str,
+) -> bool {
+    matches!(status.lifecycle, CoreLifecycleState::Running)
+        && !is_config_dirty
+        && active_routing_mode == Some(RoutingMode::Global)
+        && status.runtime_active_node_id.as_deref() == Some(target_node_id)
+        && (status.local_sysproxy_port.is_some() || status.actual_mixed_port.is_some())
+}
+
 /// Runs an on-demand exit health check for `node` through either the active running core
-/// (if currently serving `node`) or an isolated ephemeral single-node core.
+/// (only when currently running in Global mode on `node`) or an isolated ephemeral single-node core.
 pub async fn check_node_exit_health_impl(
     core_manager: &CoreManager,
     node: &ProxyNode,
@@ -576,10 +595,12 @@ pub async fn check_node_exit_health_impl(
     }
     let started = Instant::now();
     let status = core_manager.status();
-    let reuse_running = matches!(status.lifecycle, CoreLifecycleState::Running)
-        && !core_manager.is_config_dirty()
-        && status.runtime_active_node_id.as_deref() == Some(node.id.as_str())
-        && (status.local_sysproxy_port.is_some() || status.actual_mixed_port.is_some());
+    let reuse_running = should_reuse_running_core_for_exit_check(
+        &status,
+        core_manager.is_config_dirty(),
+        core_manager.active_routing_mode(),
+        &node.id,
+    );
 
     let mut ephemeral = None;
     let proxy_url = if reuse_running {
@@ -830,5 +851,53 @@ mod tests {
             "expected instant cancel, took {elapsed:?}"
         );
         server.abort();
+    }
+
+    #[test]
+    fn test_should_reuse_running_core_only_in_global_mode() {
+        let mut status = CoreStatusInfo {
+            lifecycle: CoreLifecycleState::Running,
+            runtime_active_node_id: Some("node-1".to_string()),
+            actual_mixed_port: Some(7890),
+            ..Default::default()
+        };
+        assert!(should_reuse_running_core_for_exit_check(
+            &status,
+            false,
+            Some(RoutingMode::Global),
+            "node-1"
+        ));
+        // Direct and Rule modes must NOT reuse the running core's mixed-in (could divert to DIRECT or scene nodes).
+        assert!(!should_reuse_running_core_for_exit_check(
+            &status,
+            false,
+            Some(RoutingMode::Rule),
+            "node-1"
+        ));
+        assert!(!should_reuse_running_core_for_exit_check(
+            &status,
+            false,
+            Some(RoutingMode::Direct),
+            "node-1"
+        ));
+        assert!(!should_reuse_running_core_for_exit_check(
+            &status,
+            true,
+            Some(RoutingMode::Global),
+            "node-1"
+        ));
+        assert!(!should_reuse_running_core_for_exit_check(
+            &status,
+            false,
+            Some(RoutingMode::Global),
+            "node-2"
+        ));
+        status.lifecycle = CoreLifecycleState::Stopped;
+        assert!(!should_reuse_running_core_for_exit_check(
+            &status,
+            false,
+            Some(RoutingMode::Global),
+            "node-1"
+        ));
     }
 }

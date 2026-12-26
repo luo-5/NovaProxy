@@ -264,17 +264,19 @@ pub(crate) fn pick_fallback_node<'a>(
 }
 
 pub(super) fn clear_stale_active_node(state: &AppState, deleted_node_id: Option<&str>) {
-    if let Ok(mut settings) = state.db.get_app_settings() {
+    let db = &state.db;
+    let _ = db.modify_app_settings_atomic(false, false, |settings| {
         let should_clear = match (deleted_node_id, settings.active_node_id.as_deref()) {
             (Some(target), Some(active)) => target == active,
-            (None, Some(active)) => matches!(state.db.get_node(active), Ok(None)),
+            (None, Some(active)) => matches!(db.get_node(active), Ok(None)),
             _ => false,
         };
         if should_clear {
             settings.active_node_id = None;
-            let _ = state.db.save_app_settings(&settings);
+            return Ok((true, ()));
         }
-    }
+        Ok((false, ()))
+    });
 }
 
 fn stored_active_node_is_valid(nodes: &[ProxyNode], stored: Option<&str>) -> bool {
@@ -309,35 +311,49 @@ pub(super) fn resolve_persisted_active_node_id(
 /// Clears a stored `active_node_id` that matches neither a node id nor a node name.
 /// Name matches stay selected, unlike `clear_stale_active_node(None)` which only looks up by id.
 fn clear_unresolvable_active_node(state: &AppState) {
-    if let (Ok(mut settings), Ok(nodes)) = (state.db.get_app_settings(), state.db.list_nodes()) {
-        let has_stored = settings
-            .active_node_id
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|id| !id.is_empty());
-        if has_stored && !stored_active_node_is_valid(&nodes, settings.active_node_id.as_deref()) {
-            settings.active_node_id = None;
-            let _ = state.db.save_app_settings(&settings);
-        }
-    }
+    let Ok(nodes) = state.db.list_nodes() else {
+        return;
+    };
+    let _ = state
+        .db
+        .modify_app_settings_atomic(false, false, |settings| {
+            let has_stored = settings
+                .active_node_id
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|id| !id.is_empty());
+            if has_stored
+                && !stored_active_node_is_valid(&nodes, settings.active_node_id.as_deref())
+            {
+                settings.active_node_id = None;
+                return Ok((true, ()));
+            }
+            Ok((false, ()))
+        });
 }
 
 /// Keeps SQLite `active_node_id` aligned with the node that actually started when the
 /// stored selection was unset or stale.
 fn persist_started_active_node(state: &AppState, runtime_active_node_id: Option<&str>) {
-    if let (Ok(mut settings), Ok(nodes)) = (state.db.get_app_settings(), state.db.list_nodes()) {
-        if stored_active_node_is_valid(&nodes, settings.active_node_id.as_deref()) {
-            return;
-        }
-        if let Some(chosen) = resolve_persisted_active_node_id(
-            &nodes,
-            settings.active_node_id.as_deref(),
-            runtime_active_node_id,
-        ) {
-            settings.active_node_id = Some(chosen);
-            let _ = state.db.save_app_settings(&settings);
-        }
-    }
+    let Ok(nodes) = state.db.list_nodes() else {
+        return;
+    };
+    let _ = state
+        .db
+        .modify_app_settings_atomic(false, false, |settings| {
+            if stored_active_node_is_valid(&nodes, settings.active_node_id.as_deref()) {
+                return Ok((false, ()));
+            }
+            if let Some(chosen) = resolve_persisted_active_node_id(
+                &nodes,
+                settings.active_node_id.as_deref(),
+                runtime_active_node_id,
+            ) {
+                settings.active_node_id = Some(chosen);
+                return Ok((true, ()));
+            }
+            Ok((false, ()))
+        });
 }
 
 pub(super) fn rollback_proxies_on_failure(app: &AppHandle, state: &AppState) {
@@ -679,17 +695,50 @@ pub async fn core_restart(
 ) -> Result<CoreStatusInfo, String> {
     let mut req = request.unwrap_or_default();
     let auto_planned = req.config_json.is_none();
+    let prev_status = state.core_manager.status();
+    let mut preserved_failover: Option<(String, String, Option<String>)> = None;
     if auto_planned {
         clear_unresolvable_active_node(&state);
+        // NP-B-06: While auto-failover is active and the user hasn't manually changed their
+        // preferred node, preserve the healthy runtime fallback node across core restarts
+        // instead of silently snapping back onto the known-unhealthy preferred node.
+        let active_override: Option<String> = if prev_status.is_failover_active {
+            match (
+                prev_status.preferred_node_id.as_deref(),
+                prev_status.runtime_active_node_id.as_deref(),
+                state.db.get_app_settings().ok(),
+            ) {
+                (Some(pref), Some(runtime_id), Some(cur_settings))
+                    if cur_settings.active_node_id.as_deref() == Some(pref)
+                        && matches!(state.db.get_node(runtime_id), Ok(Some(_))) =>
+                {
+                    preserved_failover = Some((
+                        pref.to_string(),
+                        runtime_id.to_string(),
+                        prev_status.failover_reason.clone(),
+                    ));
+                    Some(runtime_id.to_string())
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         req = plan_core_request_with_auto_download(
             &state,
             req.core_type,
             req.mixed_port,
             req.allow_lan,
             req.auto_port_fallback,
-            None,
+            active_override.as_deref(),
         )
         .await?;
+        if let Some((pref_id, runtime_id, reason)) = preserved_failover.take() {
+            req.preferred_node_id = Some(pref_id);
+            req.runtime_active_node_id = Some(runtime_id);
+            req.is_failover_active = true;
+            req.failover_reason = reason;
+        }
     }
     ensure_required_cores_installed(&state, &req).await?;
     // Only stop the Android VPN once planning and required core availability have succeeded
@@ -772,7 +821,9 @@ pub async fn test_node_latency(
     };
 
     let mihomo_proxy_name = if state.core_manager.status().active_core == Some(CoreType::Mihomo) {
-        crate::generator::mihomo::resolve_mihomo_proxy_names(&all_nodes).remove(&node.id)
+        let routing = state.db.get_routing_settings().unwrap_or_default();
+        crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(&all_nodes, &routing)
+            .remove(&node.id)
     } else {
         None
     };
@@ -863,6 +914,7 @@ pub async fn select_active_node(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<(), String> {
+    let _hot_switch_guard = state.core_manager.lock_hot_switch().await;
     let settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
     let status = state.core_manager.status();
 
@@ -902,7 +954,10 @@ pub async fn select_active_node(
                 status.actual_clash_api_port,
                 nodes.iter().find(|n| n.id == id),
             ) {
-                let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names(&nodes);
+                let routing = state.db.get_routing_settings().unwrap_or_default();
+                let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(
+                    &nodes, &routing,
+                );
                 let mut candidate_storage: Vec<String> = Vec::with_capacity(3);
                 if matches!(active_core, CoreType::Mihomo) {
                     if let Some(mname) = mihomo_names.get(&node.id) {

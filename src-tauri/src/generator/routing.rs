@@ -104,6 +104,12 @@ fn tun_bypass_processes() -> &'static [&'static str] {
     }
 }
 
+fn sorted_custom_rules(rules: &[RuleItem]) -> Vec<&RuleItem> {
+    let mut sorted: Vec<&RuleItem> = rules.iter().collect();
+    sorted.sort_by_key(|r| r.sort_order);
+    sorted
+}
+
 fn normalize_geosite_tag(pattern: &str) -> String {
     let cleaned = pattern
         .trim()
@@ -262,7 +268,7 @@ pub fn generate_singbox_route_with_verified_rulesets(
                 } else {
                     Vec::new()
                 };
-            for item in &routing.custom_rules {
+            for item in sorted_custom_rules(&routing.custom_rules) {
                 if !item.enabled || item.pattern.trim().is_empty() {
                     continue;
                 }
@@ -689,8 +695,9 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
 
     let mut extra_geosite_tags = BTreeSet::new();
     let mut extra_geoip_tags = BTreeSet::new();
+    let ordered_custom_rules = sorted_custom_rules(&routing.custom_rules);
     if routing.mode == RoutingMode::Rule {
-        for item in &routing.custom_rules {
+        for item in &ordered_custom_rules {
             let clean_pat = item.pattern.trim();
             if !item.enabled || clean_pat.is_empty() {
                 continue;
@@ -883,7 +890,7 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
                 out.push_str("  - IP-CIDR,fe80::/10,DIRECT,no-resolve\n");
             }
 
-            for item in &routing.custom_rules {
+            for item in &ordered_custom_rules {
                 let clean_pat = item.pattern.trim();
                 if !item.enabled || clean_pat.is_empty() {
                     continue;
@@ -1046,17 +1053,19 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
 
             if routing.scene_routing_enabled {
                 for scene in routing.scene_groups.iter().filter(|g| g.enabled) {
-                    let target = match scene.target_mode {
-                        crate::model::routing::SceneTargetMode::Direct => "DIRECT",
-                        crate::model::routing::SceneTargetMode::Block => "REJECT",
-                        crate::model::routing::SceneTargetMode::Auto
-                        | crate::model::routing::SceneTargetMode::Node => {
-                            if valid_targets.is_some_and(|vt| !vt.contains(scene.id.as_str())) {
-                                proxy_tag
-                            } else {
-                                scene.id.as_str()
-                            }
+                    // Always route through the Mihomo `select` scene group whenever it exists in
+                    // `proxy-groups` (including initial Direct/Block scenes) so runtime Clash API
+                    // hot-switching between Direct/Block/Auto/Node takes effect immediately.
+                    let target = if valid_targets.is_some_and(|vt| !vt.contains(scene.id.as_str()))
+                    {
+                        match scene.target_mode {
+                            crate::model::routing::SceneTargetMode::Direct => "DIRECT",
+                            crate::model::routing::SceneTargetMode::Block => "REJECT",
+                            crate::model::routing::SceneTargetMode::Auto
+                            | crate::model::routing::SceneTargetMode::Node => proxy_tag,
                         }
+                    } else {
+                        scene.id.as_str()
                     };
                     for d in &scene.builtin_domains {
                         let cleaned = d
@@ -1166,7 +1175,7 @@ pub fn generate_xray_routing_with_targets(
                 }));
             }
 
-            for item in &routing.custom_rules {
+            for item in sorted_custom_rules(&routing.custom_rules) {
                 let clean_pat = item.pattern.trim();
                 if !item.enabled || clean_pat.is_empty() {
                     continue;
@@ -1847,7 +1856,74 @@ mod tests {
             Some(&valid_tags),
         );
         assert!(mh_on.contains("DOMAIN-SUFFIX,openai.com,scene-ai"));
+        // When scene-streaming is absent from valid_tags, falls back statically to REJECT
         assert!(mh_on.contains("DOMAIN-SUFFIX,netflix.com,REJECT"));
+
+        // When Mihomo emits all scene select groups (including initial Direct/Block scenes),
+        // rules must point to the scene group ID so runtime Clash API hot-switching works.
+        let mut mh_valid_tags = valid_tags.clone();
+        mh_valid_tags.insert("scene-streaming".to_string());
+        routing.scene_groups[2].target_mode = SceneTargetMode::Direct;
+        let mh_hot = generate_mihomo_rules_yaml_with_targets(
+            &routing,
+            "PROXY",
+            false,
+            None,
+            Some(&mh_valid_tags),
+        );
+        assert!(mh_hot.contains("DOMAIN-SUFFIX,netflix.com,scene-streaming"));
+        assert!(mh_hot.contains("DOMAIN-SUFFIX,github.com,scene-general"));
+
+        // Custom rules must honor sort_order consistently across sing-box, mihomo, and xray
+        let unordered_routing = RoutingSettings {
+            custom_rules: vec![
+                RuleItem {
+                    id: "later".to_string(),
+                    enabled: true,
+                    rule_type: RuleType::Domain,
+                    pattern: "order-test.example.com".to_string(),
+                    action: RuleAction::Direct,
+                    description: None,
+                    sort_order: 20,
+                },
+                RuleItem {
+                    id: "earlier".to_string(),
+                    enabled: true,
+                    rule_type: RuleType::Domain,
+                    pattern: "order-test.example.com".to_string(),
+                    action: RuleAction::Block,
+                    description: None,
+                    sort_order: 5,
+                },
+            ],
+            ..Default::default()
+        };
+        let mh_sorted = generate_mihomo_rules_yaml(&unordered_routing, "PROXY");
+        let idx_reject = mh_sorted
+            .find("DOMAIN,order-test.example.com,REJECT")
+            .unwrap();
+        let idx_direct = mh_sorted
+            .find("DOMAIN,order-test.example.com,DIRECT")
+            .unwrap();
+        assert!(idx_reject < idx_direct);
+
+        let sb_sorted = generate_singbox_route(&unordered_routing, "proxy");
+        let sb_rules_sorted = sb_sorted["rules"].as_array().unwrap();
+        let sb_pos_reject = sb_rules_sorted
+            .iter()
+            .position(|r| {
+                r.get("domain") == Some(&json!(["order-test.example.com"]))
+                    && r.get("action") == Some(&json!("reject"))
+            })
+            .unwrap();
+        let sb_pos_direct = sb_rules_sorted
+            .iter()
+            .position(|r| {
+                r.get("domain") == Some(&json!(["order-test.example.com"]))
+                    && r.get("outbound") == Some(&json!("direct"))
+            })
+            .unwrap();
+        assert!(sb_pos_reject < sb_pos_direct);
 
         let xr_on = generate_xray_routing_with_targets(&routing, "proxy", Some(&valid_tags));
         let xr_rules = xr_on["rules"].as_array().unwrap();

@@ -386,6 +386,11 @@ pub fn generate_singbox_config_with_resolved_ips(
 
     // Proxy groups
     let mut group_tags = Vec::new();
+    let mut used_outbound_tags: HashSet<String> = ["proxy", "auto", "direct", "block"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    used_outbound_tags.extend(all_proxy_tags.iter().cloned());
 
     // Auto urltest group (strictly isolated from ChinaMainland / manual LAN nodes)
     let node_by_id: HashMap<&str, &ProxyNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
@@ -422,6 +427,9 @@ pub fn generate_singbox_config_with_resolved_ips(
 
     // User-defined groups
     for g in groups {
+        if !used_outbound_tags.insert(g.id.clone()) {
+            continue;
+        }
         let members: Vec<String> = g
             .node_ids
             .iter()
@@ -514,6 +522,9 @@ pub fn generate_singbox_config_with_resolved_ips(
             if scene.target_mode == crate::model::routing::SceneTargetMode::Block {
                 // Never emit deprecated `type: "block"` outbound in sing-box 1.14;
                 // routing rules pointing to Block scenes emit `action: "reject"` directly.
+                continue;
+            }
+            if !used_outbound_tags.insert(scene.id.clone()) {
                 continue;
             }
             let mut scene_outbounds = vec!["auto".to_string()];
@@ -1982,5 +1993,60 @@ mod tests {
         } else {
             assert!(local_sp.is_none());
         }
+    }
+
+    #[test]
+    fn test_singbox_prevents_duplicate_scene_and_node_outbound_tags() {
+        let mut routing = RoutingSettings {
+            scene_routing_enabled: true,
+            scene_groups: crate::model::routing::default_scene_groups(),
+            ..Default::default()
+        };
+        // Inject a duplicate scene ID and a colliding node ID
+        routing.scene_groups.push(routing.scene_groups[0].clone());
+        let colliding_node = ProxyNode {
+            id: "scene-streaming".to_string(),
+            name: "Colliding Node".to_string(),
+            server: "198.51.100.10".to_string(),
+            port: 443,
+            protocol: crate::model::ProtocolType::Trojan,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::Trojan(crate::model::TrojanConfig {
+                password: "secret".to_string(),
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+        let cfg: Value = serde_json::from_str(
+            &generate_singbox_config(
+                &[colliding_node],
+                &[],
+                &AppSettings::default(),
+                &DnsSettings::default(),
+                &routing,
+                Some("scene-streaming"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let tags: Vec<&str> = cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|o| o.get("tag").and_then(|t| t.as_str()))
+            .collect();
+        let unique: HashSet<&str> = tags.iter().copied().collect();
+        assert_eq!(
+            tags.len(),
+            unique.len(),
+            "sing-box outbounds must never contain duplicate tags: {tags:?}"
+        );
     }
 }

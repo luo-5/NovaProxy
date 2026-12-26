@@ -180,6 +180,11 @@ struct RecorderInner {
 pub struct TrafficStatsRecorder {
     db: Database,
     inner: Arc<Mutex<RecorderInner>>,
+    /// Serializes SQLite flush/query/clear operations so a concurrent `clear_all()` can never
+    /// race with an in-flight `flush()` and allow cleared historical bytes to reappear, and
+    /// `query_summary()` never observes a dip between taking `pending` and committing SQLite.
+    db_io_lock: Arc<Mutex<()>>,
+    started: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
 }
 
@@ -195,6 +200,8 @@ impl TrafficStatsRecorder {
                 pending: BTreeMap::new(),
                 last_flush: Instant::now(),
             })),
+            db_io_lock: Arc::new(Mutex::new(())),
+            started: Arc::new(AtomicBool::new(false)),
             stop_flag: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -202,6 +209,13 @@ impl TrafficStatsRecorder {
     /// Starts the background sampling loop (idempotent per instance).
     pub fn start_loop(&self, core_manager: CoreManager) {
         self.stop_flag.store(false, Ordering::SeqCst);
+        if self
+            .started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
         let recorder = self.clone();
         tauri::async_runtime::spawn(async move {
             loop {
@@ -244,6 +258,7 @@ impl TrafficStatsRecorder {
                 }
                 tokio::time::sleep(Self::SAMPLE_INTERVAL).await;
             }
+            recorder.started.store(false, Ordering::SeqCst);
         });
     }
 
@@ -268,6 +283,7 @@ impl TrafficStatsRecorder {
 
     /// Flushes pending in-memory deltas to SQLite without losing counts if the DB write fails.
     pub fn flush(&self) -> Result<(), String> {
+        let _io_guard = self.db_io_lock.lock();
         let batch = {
             let mut guard = self.inner.lock();
             if guard.pending.is_empty() {
@@ -297,6 +313,7 @@ impl TrafficStatsRecorder {
     }
 
     pub fn query_summary(&self, recent_days: u32) -> Result<TrafficStatsSummary, String> {
+        let _io_guard = self.db_io_lock.lock();
         let pending_snapshot = self.inner.lock().pending.clone();
         self.db
             .get_traffic_stats_summary(recent_days, Some(&pending_snapshot))
@@ -304,6 +321,7 @@ impl TrafficStatsRecorder {
     }
 
     pub fn clear_all(&self) -> Result<(), String> {
+        let _io_guard = self.db_io_lock.lock();
         {
             let mut guard = self.inner.lock();
             guard.pending.clear();
@@ -446,5 +464,35 @@ mod tests {
         recorder.clear_all().unwrap();
         let cleared = recorder.query_summary(7).unwrap();
         assert!(cleared.all_time_totals.is_zero());
+
+        // Stress concurrent flush() + clear_all() + query_summary(): once clear_all completes
+        // with no new samples ingested afterwards, a subsequent query_summary must remain zero.
+        let r1 = recorder.clone();
+        let r2 = recorder.clone();
+        for i in 0..20u64 {
+            recorder.record_sample(
+                sess,
+                RoutingMode::Rule,
+                &json!({ "uploadTotal": i * 100, "downloadTotal": i * 200, "connections": [] }),
+            );
+            let h1 = std::thread::spawn({
+                let r = r1.clone();
+                move || {
+                    let _ = r.flush();
+                }
+            });
+            let h2 = std::thread::spawn({
+                let r = r2.clone();
+                move || {
+                    let _ = r.clear_all();
+                }
+            });
+            let _ = h1.join();
+            let _ = h2.join();
+        }
+        recorder.clear_all().unwrap();
+        recorder.flush().unwrap();
+        let after = recorder.query_summary(7).unwrap();
+        assert!(after.all_time_totals.is_zero());
     }
 }

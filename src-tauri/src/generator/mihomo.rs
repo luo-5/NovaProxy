@@ -24,14 +24,16 @@ pub enum MihomoGeneratorError {
     Format(String),
 }
 
-/// Computes the exact deduplicated Mihomo YAML proxy name mapping (`node.id -> yaml_name`)
-/// used during config generation so Clash API hot-switching and latency queries stay in sync.
-pub fn resolve_mihomo_proxy_names(nodes: &[ProxyNode]) -> HashMap<String, String> {
+fn resolve_mihomo_proxy_names_with_reserved(
+    nodes: &[ProxyNode],
+    reserved: &HashSet<String>,
+) -> HashMap<String, String> {
     let mut used_names: HashSet<String> =
         ["PROXY", "AUTO", "FALLBACK", "DIRECT", "REJECT", "GLOBAL"]
             .iter()
             .map(|s| s.to_string())
             .collect();
+    used_names.extend(reserved.iter().cloned());
     let mut id_to_name: HashMap<String, String> = HashMap::with_capacity(nodes.len());
 
     for node in nodes {
@@ -51,6 +53,34 @@ pub fn resolve_mihomo_proxy_names(nodes: &[ProxyNode]) -> HashMap<String, String
     }
 
     id_to_name
+}
+
+fn active_scene_reserved_names(routing: &RoutingSettings) -> HashSet<String> {
+    if !routing.scene_routing_enabled {
+        return HashSet::new();
+    }
+    routing
+        .scene_groups
+        .iter()
+        .filter(|g| g.enabled)
+        .map(|g| g.id.clone())
+        .collect()
+}
+
+/// Computes the exact deduplicated Mihomo YAML proxy name mapping (`node.id -> yaml_name`)
+/// used during config generation so Clash API hot-switching and latency queries stay in sync.
+pub fn resolve_mihomo_proxy_names(nodes: &[ProxyNode]) -> HashMap<String, String> {
+    resolve_mihomo_proxy_names_with_reserved(nodes, &HashSet::new())
+}
+
+/// Variant of [`resolve_mihomo_proxy_names`] that also reserves enabled scene policy group IDs
+/// so a node named e.g. `scene-ai` is disambiguated instead of shadowing the scene group.
+pub fn resolve_mihomo_proxy_names_for_routing(
+    nodes: &[ProxyNode],
+    routing: &RoutingSettings,
+) -> HashMap<String, String> {
+    let reserved = active_scene_reserved_names(routing);
+    resolve_mihomo_proxy_names_with_reserved(nodes, &reserved)
 }
 
 pub fn generate_mihomo_config(
@@ -223,9 +253,10 @@ pub fn generate_mihomo_config_with_verified_rulesets(
         settings.tun_mode,
     ));
 
-    // 3. Proxies section (ensure unique YAML proxy names)
+    // 3. Proxies section (ensure unique YAML proxy names, reserving active scene group IDs)
     out.push_str("proxies:\n");
-    let id_to_name = resolve_mihomo_proxy_names(nodes);
+    let scene_reserved = active_scene_reserved_names(routing);
+    let id_to_name = resolve_mihomo_proxy_names_with_reserved(nodes, &scene_reserved);
     let candidate_names: Vec<String> = nodes
         .iter()
         .map(|n| {
@@ -240,6 +271,7 @@ pub fn generate_mihomo_config_with_verified_rulesets(
             .iter()
             .map(|s| s.to_string())
             .collect();
+    used_names.extend(scene_reserved.iter().cloned());
     used_names.extend(candidate_names.iter().cloned());
 
     let mut valid_proxy_names = Vec::new();
@@ -470,9 +502,10 @@ pub fn generate_mihomo_config_with_verified_rulesets(
 
     // Opt-in scene-based policy groups (disabled by default)
     let mut scene_group_names = Vec::new();
+    let mut emitted_scene_ids = HashSet::new();
     if routing.scene_routing_enabled {
         for scene in routing.scene_groups.iter().filter(|g| g.enabled) {
-            if !group_used.insert(scene.id.clone()) {
+            if !emitted_scene_ids.insert(scene.id.clone()) {
                 continue;
             }
             let preferred = match scene.target_mode {
@@ -2096,5 +2129,70 @@ mod tests {
             Some(&empty),
         )
         .is_err());
+    }
+
+    #[test]
+    fn test_mihomo_scene_groups_reserve_names_and_route_direct_block_via_group() {
+        let mut scenes = crate::model::routing::default_scene_groups();
+        scenes[0].target_mode = crate::model::routing::SceneTargetMode::Direct;
+        scenes[1].target_mode = crate::model::routing::SceneTargetMode::Block;
+        let routing = RoutingSettings {
+            scene_routing_enabled: true,
+            scene_groups: scenes,
+            ..Default::default()
+        };
+        // Node named identically to a scene ID must be disambiguated so scene-ai group is never shadowed.
+        let node = ProxyNode {
+            id: "node-1".to_string(),
+            name: "scene-ai".to_string(),
+            server: "198.51.100.10".to_string(),
+            port: 443,
+            protocol: crate::model::ProtocolType::Trojan,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::Trojan(crate::model::TrojanConfig {
+                password: "secret".to_string(),
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+        let cfg = generate_mihomo_config(
+            &[node],
+            &[],
+            &AppSettings::default(),
+            &DnsSettings::default(),
+            &routing,
+            Some("node-1"),
+        )
+        .unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&cfg).unwrap();
+        let proxies = parsed["proxies"].as_sequence().unwrap();
+        assert_eq!(proxies[0]["name"].as_str(), Some("scene-ai (2)"));
+        let groups = parsed["proxy-groups"].as_sequence().unwrap();
+        let ai_group = groups
+            .iter()
+            .find(|g| g["name"].as_str() == Some("scene-ai"))
+            .expect("scene-ai select group must exist");
+        assert_eq!(
+            ai_group["proxies"].as_sequence().unwrap()[0].as_str(),
+            Some("DIRECT")
+        );
+        let stream_group = groups
+            .iter()
+            .find(|g| g["name"].as_str() == Some("scene-streaming"))
+            .expect("scene-streaming select group must exist");
+        assert_eq!(
+            stream_group["proxies"].as_sequence().unwrap()[0].as_str(),
+            Some("REJECT")
+        );
+        // Rules for initial Direct/Block scenes still route through their select group so hot-switch works
+        assert!(cfg.contains("DOMAIN-SUFFIX,openai.com,scene-ai"));
+        assert!(cfg.contains("DOMAIN-SUFFIX,netflix.com,scene-streaming"));
     }
 }

@@ -218,6 +218,108 @@ mod wave1_tests {
             Some("id-first")
         );
     }
+
+    #[test]
+    fn test_resolve_simulator_ipv4_only_matches_effective_dns_policy() {
+        let trojan = ProxyNode {
+            id: "n1".to_string(),
+            name: "Trojan".to_string(),
+            server: "198.51.100.1".to_string(),
+            port: 443,
+            protocol: crate::model::ProtocolType::Trojan,
+            tls: None,
+            transport: None,
+            settings: crate::model::ProtocolConfig::Trojan(crate::model::TrojanConfig {
+                password: "pw".to_string(),
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+        let wg_v4 = ProxyNode {
+            id: "wg1".to_string(),
+            name: "WG-V4".to_string(),
+            server: "198.51.100.2".to_string(),
+            port: 51820,
+            protocol: crate::model::ProtocolType::WireGuard,
+            tls: None,
+            transport: None,
+            settings: crate::model::ProtocolConfig::WireGuard(crate::model::WireGuardConfig {
+                private_key: "priv".to_string(),
+                public_key: "pub".to_string(),
+                preshared_key: None,
+                local_address: vec!["10.0.0.2/32".to_string()],
+                mtu: None,
+                reserved: None,
+                workers: None,
+                persistent_keepalive: None,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 1,
+            multiplex: None,
+            ipv4_only_egress: None,
+        };
+        let nodes = vec![trojan, wg_v4];
+
+        let mut settings = AppSettings {
+            ipv6: true,
+            ..Default::default()
+        };
+        let mut dns = DnsSettings::default();
+        assert!(!super::routing::resolve_simulator_ipv4_only(
+            &settings,
+            &dns,
+            &nodes,
+            Some("n1")
+        ));
+
+        // 1. settings.ipv6 == false
+        settings.ipv6 = false;
+        assert!(super::routing::resolve_simulator_ipv4_only(
+            &settings,
+            &dns,
+            &nodes,
+            Some("n1")
+        ));
+        settings.ipv6 = true;
+
+        // 2. dns.disable_ipv6 == true
+        dns.disable_ipv6 = true;
+        assert!(super::routing::resolve_simulator_ipv4_only(
+            &settings,
+            &dns,
+            &nodes,
+            Some("n1")
+        ));
+        dns.disable_ipv6 = false;
+
+        // 3. dns.strategy == Ipv4Only
+        dns.strategy = crate::model::DnsStrategy::Ipv4Only;
+        assert!(super::routing::resolve_simulator_ipv4_only(
+            &settings,
+            &dns,
+            &nodes,
+            Some("n1")
+        ));
+        dns.strategy = crate::model::DnsStrategy::PreferIpv4;
+
+        // 4. IPv4-only WireGuard node
+        assert!(super::routing::resolve_simulator_ipv4_only(
+            &settings,
+            &dns,
+            &nodes,
+            Some("wg1")
+        ));
+    }
 }
 
 #[cfg(test)]

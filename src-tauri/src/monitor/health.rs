@@ -284,7 +284,10 @@ impl HealthMonitor {
                 }
             }
         }
-        let mixed_port = core_status.actual_mixed_port.unwrap_or(settings.mixed_port);
+        let mixed_port = core_status
+            .local_sysproxy_port
+            .or(core_status.actual_mixed_port)
+            .unwrap_or(settings.mixed_port);
         probe_url_via_socks_proxy(mixed_port, probe_url, self.probe_timeout).await
     }
 
@@ -317,10 +320,27 @@ impl HealthMonitor {
 
         self.sync_failure_context(&runtime_id, core_status.started_at);
 
-        let node = self
-            .db
-            .get_node(&runtime_id)?
-            .ok_or_else(|| HealthError::General(format!("Active node not found: {runtime_id}")))?;
+        let Some(node) = self.db.get_node(&runtime_id)? else {
+            // NP-B-02: Never silently drop health monitoring when the live runtime node was
+            // deleted or pruned by a subscription refresh; count it as a probe failure so
+            // auto-failover or health alerts can recover/notify instead of stalling forever.
+            let count = self.consecutive_failures.fetch_add(1, Ordering::SeqCst) + 1;
+            let threshold = self.effective_failure_threshold(&settings);
+            let err_msg = format!(
+                "Active runtime node '{}' was removed from database (failure {}/{})",
+                runtime_id, count, threshold
+            );
+            tracing::warn!(target: "monitor::health", "{}", err_msg);
+            let res = HealthCheckResult {
+                node_id: runtime_id.clone(),
+                node_name: runtime_id,
+                latency_ms: None,
+                success: false,
+                error: Some(err_msg),
+            };
+            *self.last_result.write() = Some(res.clone());
+            return Ok(res);
+        };
 
         if self.is_suppressed() {
             return Ok(HealthCheckResult {
@@ -337,9 +357,12 @@ impl HealthMonitor {
             let region = detect_node_region(&node.server, &resolved_ips);
             let (primary_url, secondary_url) = resolve_health_probe_urls(&node, &resolved_ips);
             let mihomo_name = if core_status.active_core == Some(CoreType::Mihomo) {
+                let routing = self.db.get_routing_settings().unwrap_or_default();
                 self.db.list_nodes().ok().and_then(|all_nodes| {
-                    crate::generator::mihomo::resolve_mihomo_proxy_names(&all_nodes)
-                        .remove(&node.id)
+                    crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(
+                        &all_nodes, &routing,
+                    )
+                    .remove(&node.id)
                 })
             } else {
                 None
@@ -446,9 +469,24 @@ impl HealthMonitor {
         is_failover: bool,
         failover_reason: Option<&str>,
     ) -> Result<Option<CoreStatusInfo>, HealthError> {
+        let _hot_switch_guard = self.core_manager.lock_hot_switch().await;
         let live_status = self.core_manager.status();
         if !matches!(live_status.lifecycle, CoreLifecycleState::Running) {
             return Ok(None);
+        }
+        // Abort if the user manually selected a different node while we were probing.
+        if let Ok(latest_settings) = self.db.get_app_settings() {
+            if let Some(ref latest_pref) = latest_settings.active_node_id {
+                if !preferred_id.is_empty() && latest_pref != preferred_id {
+                    tracing::debug!(
+                        target: "monitor::health",
+                        "Skipping failover/failback switch: user preference changed ('{}' -> '{}')",
+                        preferred_id,
+                        latest_pref
+                    );
+                    return Ok(None);
+                }
+            }
         }
 
         let effective_mode = self
@@ -502,7 +540,9 @@ impl HealthMonitor {
             if let (Some(active_core), Some(clash_port)) =
                 (live_status.active_core, live_status.actual_clash_api_port)
             {
-                let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names(all_nodes);
+                let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(
+                    all_nodes, &routing,
+                );
                 let mut candidate_storage: Vec<String> = Vec::with_capacity(3);
                 if matches!(active_core, CoreType::Mihomo) {
                     if let Some(mname) = mihomo_names.get(&target.id) {
@@ -697,7 +737,11 @@ impl HealthMonitor {
         let mut chosen: Option<ProxyNode> = None;
         if core_was_running {
             let runtime_secret = self.core_manager.active_clash_api_secret();
-            let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names(&all_nodes);
+            let routing_for_names = self.db.get_routing_settings().unwrap_or_default();
+            let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(
+                &all_nodes,
+                &routing_for_names,
+            );
             for (cand, _, _) in candidates.iter().take(5) {
                 let cand_ips = resolve_node_ips_for_probe(cand).await;
                 let cand_region = detect_node_region(&cand.server, &cand_ips);
@@ -833,6 +877,16 @@ impl HealthMonitor {
         let all_nodes = self.db.list_nodes()?;
         let Some(pref_node) = all_nodes.iter().find(|n| n.id == preferred_id).cloned() else {
             self.preferred_recovery_streak.store(0, Ordering::SeqCst);
+            if !runtime_id.is_empty() && all_nodes.iter().any(|n| n.id == runtime_id) {
+                tracing::info!(
+                    target: "monitor::health",
+                    "Preferred node '{}' no longer exists; promoting healthy runtime node '{}'",
+                    preferred_id,
+                    runtime_id
+                );
+                self.core_manager
+                    .clear_deleted_preferred_failover(&runtime_id);
+            }
             return Ok(None);
         };
         let runtime_name = all_nodes
@@ -844,7 +898,11 @@ impl HealthMonitor {
         let pref_ips = resolve_node_ips_for_probe(&pref_node).await;
         let probe_url = resolve_health_probe_url(&pref_node, &pref_ips);
         let runtime_secret = self.core_manager.active_clash_api_secret();
-        let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names(&all_nodes);
+        let routing_for_names = self.db.get_routing_settings().unwrap_or_default();
+        let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(
+            &all_nodes,
+            &routing_for_names,
+        );
 
         let recovered_now = if let Some(clash_port) = status.actual_clash_api_port {
             let mut cands_ref: Vec<&str> = Vec::with_capacity(3);
@@ -971,9 +1029,32 @@ impl HealthMonitor {
             // Only check when the core is actually running
             let status = self.core_manager.status();
             if matches!(status.lifecycle, CoreLifecycleState::Running) {
-                let _ = self.check_once().await;
-                let _ = self.evaluate_failover().await;
-                let _ = self.evaluate_failback().await;
+                if let Err(err) = self.check_once().await {
+                    tracing::warn!(target: "monitor::health", "Health check failed: {}", err);
+                }
+                match self.evaluate_failover().await {
+                    Ok(_) => {}
+                    Err(HealthError::NoHealthyNode) => {
+                        tracing::debug!(
+                            target: "monitor::health",
+                            "Failover skipped: no healthy compatible fallback node available"
+                        );
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            target: "monitor::health",
+                            "Failover evaluation failed: {}",
+                            err
+                        );
+                    }
+                }
+                if let Err(err) = self.evaluate_failback().await {
+                    tracing::warn!(
+                        target: "monitor::health",
+                        "Failback evaluation failed: {}",
+                        err
+                    );
+                }
             }
         }
 
@@ -1282,5 +1363,45 @@ mod tests {
         let overseas_urls = resolve_health_probe_urls(&cn_node, &[]);
         assert_eq!(overseas_urls.0, DEFAULT_LATENCY_TEST_URL);
         assert_eq!(overseas_urls.1, DEFAULT_SECONDARY_OVERSEAS_PROBE_URL);
+    }
+
+    #[tokio::test]
+    async fn test_deleted_runtime_node_increments_failure_instead_of_stalling_health_monitor() {
+        let db = Database::open_in_memory().unwrap();
+        let core_manager = CoreManager::new(std::env::temp_dir(), std::env::temp_dir());
+        let remaining = make_test_node("node-keep", "Keep Node", "103.226.153.2", Some(45), None);
+        db.upsert_node(&remaining).unwrap();
+
+        let mut settings = db.get_app_settings().unwrap();
+        settings.active_node_id = Some("node-deleted".into());
+        settings.auto_failover_enabled = true;
+        settings.failover_failure_threshold = 2;
+        db.save_app_settings(&settings).unwrap();
+
+        let monitor = HealthMonitor::new(db, core_manager).with_config(
+            Duration::from_millis(50),
+            Duration::from_millis(100),
+            2,
+        );
+
+        let r1 = monitor
+            .check_once()
+            .await
+            .expect("deleted runtime node should yield failure result, not stall with Err");
+        assert!(!r1.success);
+        assert_eq!(monitor.get_consecutive_failures(), 1);
+
+        let r2 = monitor.check_once().await.unwrap();
+        assert!(!r2.success);
+        assert_eq!(monitor.get_consecutive_failures(), 2);
+
+        // Threshold met -> failover selects the remaining healthy candidate
+        let ev = monitor
+            .evaluate_failover()
+            .await
+            .unwrap()
+            .expect("should failover away from deleted node");
+        assert_eq!(ev.previous_node_id, "node-deleted");
+        assert_eq!(ev.new_node_id, "node-keep");
     }
 }

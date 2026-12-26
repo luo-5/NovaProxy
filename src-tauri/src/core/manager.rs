@@ -492,8 +492,9 @@ struct StateInner {
     stopping_intentionally: bool,
     active_instance_id: u64,
     last_start_request: Option<CoreStartRequest>,
-    crash_count: u32,
-    last_crash_at: Option<i64>,
+    /// Sliding-window crash timestamps (epoch ms) over the last 10 minutes so periodic crashes
+    /// spaced >60s apart cannot loop auto-heal indefinitely.
+    crash_timestamps: std::collections::VecDeque<i64>,
     auto_heal: bool,
     config_generation: u64,
     started_generation: Option<u64>,
@@ -513,6 +514,8 @@ pub struct CoreManager {
     work_dir: PathBuf,
     state: Arc<Mutex<StateInner>>,
     lifecycle_lock: Arc<AsyncMutex<()>>,
+    /// Serializes manual Clash API hot-switches against automatic failover/failback switches.
+    hot_switch_lock: Arc<AsyncMutex<()>>,
     child_holder: Arc<AsyncMutex<Option<RunningChild>>>,
     stop_notify: Arc<Notify>,
     instance_seq: Arc<AtomicU64>,
@@ -541,8 +544,7 @@ impl CoreManager {
                 stopping_intentionally: false,
                 active_instance_id: 0,
                 last_start_request: None,
-                crash_count: 0,
-                last_crash_at: None,
+                crash_timestamps: std::collections::VecDeque::new(),
                 auto_heal: true,
                 config_generation: 1,
                 started_generation: None,
@@ -554,6 +556,7 @@ impl CoreManager {
                 ipv6_egress_error_count: 0,
             })),
             lifecycle_lock: Arc::new(AsyncMutex::new(())),
+            hot_switch_lock: Arc::new(AsyncMutex::new(())),
             child_holder: Arc::new(AsyncMutex::new(None)),
             stop_notify: Arc::new(Notify::new()),
             instance_seq: Arc::new(AtomicU64::new(1)),
@@ -642,10 +645,38 @@ impl CoreManager {
         self.emit_status(&snap);
     }
 
+    /// Acquires the shared hot-switch serialization lock used by manual `select_active_node`
+    /// and background `HealthMonitor` failover/failback switches.
+    pub async fn lock_hot_switch(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.hot_switch_lock.clone().lock_owned().await
+    }
+
+    /// Promotes the live failover node when the original `preferred_node_id` has been deleted
+    /// from the database so UI failover banners do not stay stuck forever waiting for a ghost node.
+    pub fn clear_deleted_preferred_failover(&self, active_runtime_id: &str) {
+        let snap = {
+            let mut guard = self.state.lock();
+            if !guard.status.is_failover_active
+                || guard.status.runtime_active_node_id.as_deref() != Some(active_runtime_id)
+            {
+                return;
+            }
+            guard.status.preferred_node_id = Some(active_runtime_id.to_string());
+            guard.status.is_failover_active = false;
+            guard.status.failover_reason = None;
+            if let Some(ref mut last_req) = guard.last_start_request {
+                last_req.preferred_node_id = Some(active_runtime_id.to_string());
+                last_req.is_failover_active = false;
+                last_req.failover_reason = None;
+            }
+            guard.status.clone()
+        };
+        self.emit_status(&snap);
+    }
+
     pub fn reset_crash_count(&self) {
         let mut guard = self.state.lock();
-        guard.crash_count = 0;
-        guard.last_crash_at = None;
+        guard.crash_timestamps.clear();
     }
 
     /// Bumps the configuration generation counter after DB edits (nodes, routing, DNS, settings)
@@ -804,14 +835,18 @@ impl CoreManager {
             return Vec::new();
         }
         let mihomo_names = if core == CoreType::Mihomo {
-            Some(crate::generator::mihomo::resolve_mihomo_proxy_names(nodes))
+            Some(crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(nodes, routing))
         } else {
             None
         };
         routing
             .scene_groups
             .iter()
-            .filter(|g| g.enabled && g.target_mode != crate::model::routing::SceneTargetMode::Block)
+            .filter(|g| {
+                g.enabled
+                    && !(core == CoreType::SingBox
+                        && g.target_mode == crate::model::routing::SceneTargetMode::Block)
+            })
             .map(|g| {
                 let expected_candidates = match g.target_mode {
                     crate::model::routing::SceneTargetMode::Direct => {
@@ -841,7 +876,7 @@ impl CoreManager {
                         }
                         cands
                     }
-                    crate::model::routing::SceneTargetMode::Block => Vec::new(),
+                    crate::model::routing::SceneTargetMode::Block => vec!["REJECT".to_string()],
                 };
                 SceneReconcileTarget {
                     group_tag: g.id.clone(),
@@ -1154,7 +1189,9 @@ impl CoreManager {
         let expected_proxy_tags = match selection.core {
             CoreType::SingBox => vec![node.id.clone()],
             CoreType::Mihomo => {
-                let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names(nodes);
+                let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(
+                    nodes, routing,
+                );
                 let mut tags = Vec::with_capacity(3);
                 if let Some(mname) = mihomo_names.get(&node.id) {
                     tags.push(mname.clone());
@@ -2318,15 +2355,9 @@ impl CoreManager {
                             (false, None, 0, 0, false)
                         } else {
                             let now = Utc::now().timestamp_millis();
-                            if let Some(last) = guard.last_crash_at {
-                                if now - last > 60_000 {
-                                    guard.crash_count = 0;
-                                }
-                            }
-                            guard.crash_count += 1;
-                            guard.last_crash_at = Some(now);
-
-                            let count = guard.crash_count;
+                            let (recent_1m, recent_10m, allow_recovery) =
+                                record_crash_in_sliding_window(&mut guard.crash_timestamps, now);
+                            let count = recent_1m as u32;
                             let auto_heal = guard.auto_heal;
                             let req = guard.last_start_request.clone();
 
@@ -2355,22 +2386,22 @@ impl CoreManager {
                             );
                             self.emit_status(&snap);
 
-                            if auto_heal && count <= 3 && req.is_some() {
-                                let backoff = match count {
+                            if auto_heal && allow_recovery && req.is_some() {
+                                let backoff = match recent_1m {
                                     1 => 1000,
                                     2 => 2000,
                                     _ => 4000,
                                 };
-                                (true, req, backoff, count, false)
+                                (true, req, backoff, count.max(1), false)
                             } else {
-                                if count > 3 {
+                                if !allow_recovery {
                                     self.emit_log(
                                         Some(core),
                                         LogStream::System,
                                         LogLevel::Error,
                                         format!(
-                                            "[Supervisor] Core {} crashed {} times in 60s. Auto-recovery suspended.",
-                                            core, count
+                                            "[Supervisor] Core {} crashed {} times in 60s ({} times in 10m). Auto-recovery suspended.",
+                                            core, recent_1m, recent_10m
                                         ),
                                     );
                                 }
@@ -2527,8 +2558,7 @@ impl CoreManager {
                 }
                 _ => {
                     guard.stopping_intentionally = true;
-                    guard.crash_count = 0;
-                    guard.last_crash_at = None;
+                    guard.crash_timestamps.clear();
                     guard
                         .status
                         .lifecycle
@@ -2628,6 +2658,33 @@ impl CoreManager {
 }
 
 const STARTUP_FAILURE_DETAIL_MAX_CHARS: usize = 280;
+
+const AUTO_HEAL_SHORT_WINDOW_MS: i64 = 60_000;
+const AUTO_HEAL_LONG_WINDOW_MS: i64 = 600_000;
+const AUTO_HEAL_MAX_CRASHES_1M: usize = 3;
+const AUTO_HEAL_MAX_CRASHES_10M: usize = 6;
+
+/// Records a crash timestamp into the sliding 10-minute history and returns
+/// `(crashes_in_1m, crashes_in_10m, allow_auto_recovery)`.
+fn record_crash_in_sliding_window(
+    timestamps: &mut std::collections::VecDeque<i64>,
+    now_ms: i64,
+) -> (usize, usize, bool) {
+    while timestamps
+        .front()
+        .is_some_and(|&ts| now_ms.saturating_sub(ts) > AUTO_HEAL_LONG_WINDOW_MS)
+    {
+        timestamps.pop_front();
+    }
+    timestamps.push_back(now_ms);
+    let recent_1m = timestamps
+        .iter()
+        .filter(|&&ts| now_ms.saturating_sub(ts) <= AUTO_HEAL_SHORT_WINDOW_MS)
+        .count();
+    let recent_10m = timestamps.len();
+    let allow = recent_1m <= AUTO_HEAL_MAX_CRASHES_1M && recent_10m <= AUTO_HEAL_MAX_CRASHES_10M;
+    (recent_1m, recent_10m, allow)
+}
 
 fn normalize_and_truncate_detail(raw: &str) -> Option<String> {
     let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -2729,6 +2786,25 @@ mod tests {
             .unwrap();
         state.transition_to(CoreLifecycleState::Starting).unwrap();
         state.transition_to(CoreLifecycleState::Running).unwrap();
+    }
+
+    #[test]
+    fn test_auto_heal_sliding_window_circuit_breaks_periodic_crashes() {
+        let mut history = std::collections::VecDeque::new();
+        // Crashes spaced 61s apart evade a naive 60s gap reset, but must trip the 10-minute cap (>6).
+        for i in 0..6i64 {
+            let (c1m, c10m, allow) = record_crash_in_sliding_window(&mut history, i * 61_000);
+            assert_eq!(c1m, 1);
+            assert_eq!(c10m, (i + 1) as usize);
+            assert!(allow, "crash #{i} should still allow recovery");
+        }
+        let (c1m, c10m, allow) = record_crash_in_sliding_window(&mut history, 6 * 61_000);
+        assert_eq!(c1m, 1);
+        assert_eq!(c10m, 7);
+        assert!(
+            !allow,
+            "7th crash within 10 minutes must trip auto-heal circuit breaker"
+        );
     }
 
     #[test]

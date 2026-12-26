@@ -155,7 +155,10 @@ pub async fn refresh_subscription_by_id(
 
     let core_status = core_manager.status();
     let local_port = if matches!(core_status.lifecycle, CoreLifecycleState::Running) {
-        core_status.actual_mixed_port.or(core_status.requested_port)
+        core_status
+            .local_sysproxy_port
+            .or(core_status.actual_mixed_port)
+            .or(core_status.requested_port)
     } else {
         None
     };
