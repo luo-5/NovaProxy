@@ -664,3 +664,21 @@ async fn test_cache_only_rewrite_does_not_download_missing_rulesets() {
     assert!(!cache_dir.join("custom-geosite-google.srs").exists());
     let _ = std::fs::remove_dir_all(&root_dir);
 }
+
+#[tokio::test]
+async fn staged_geox_mutations_do_not_corrupt_the_verified_cache() {
+    let temp = crate::test_support::WorkDir::new();
+    let cache = temp.0.join("cache");
+    let work = temp.0.join("work");
+    let key = "mihomo-geoip-dat";
+    let bytes = b"verified geo";
+    let mut lock = load_ruleset_lock().unwrap();
+    let entry = lock.rulesets.get_mut(key).unwrap();
+    *entry = make_entry("https://example.org/geoip.dat".into(), bytes);
+    let stored = save_verified_ruleset_for_entry(&cache, key, entry, bytes).unwrap();
+    let dest = ensure_staged_geox_file(&cache, &work, key, "geoip.dat", None, &lock, false)
+        .await
+        .unwrap();
+    std::fs::write(&dest, b"interrupted write").unwrap();
+    assert_eq!(std::fs::read(&stored).unwrap(), bytes);
+}

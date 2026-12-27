@@ -1,50 +1,17 @@
 use super::*;
 
-fn stage_verified_file(cached_path: &Path, dest_path: &Path) -> Result<(), String> {
-    if cached_path == dest_path {
-        return Ok(());
-    }
-    if let Some(parent) = dest_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
-        }
-    }
-    if dest_path.exists() {
-        let _ = std::fs::remove_file(dest_path);
-    }
-    if std::fs::hard_link(cached_path, dest_path).is_ok() {
-        crate::storage::atomic::set_owner_only_file_perms(dest_path);
-        return Ok(());
-    }
-    let temp_name = format!(
-        "{}.tmp.{}",
-        dest_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("ruleset"),
-        uuid::Uuid::new_v4()
-    );
-    let temp_path = dest_path.with_file_name(temp_name);
-    if let Err(e) = std::fs::copy(cached_path, &temp_path) {
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(format!(
-            "Failed to stage verified ruleset to {}: {e}",
-            dest_path.display()
-        ));
-    }
-    if dest_path.exists() {
-        let _ = std::fs::remove_file(dest_path);
-    }
-    if let Err(e) = std::fs::rename(&temp_path, dest_path) {
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(format!(
-            "Failed to finalize staged ruleset at {}: {e}",
-            dest_path.display()
-        ));
-    }
-    crate::storage::atomic::set_owner_only_file_perms(dest_path);
-    Ok(())
+// A runtime core may rewrite its working file. Never alias the independently
+// verified cache inode. Check the exact bytes being staged before replacement.
+fn stage_verified_file(
+    cached_path: &Path,
+    dest_path: &Path,
+    key: &str,
+    entry: &RulesetEntry,
+) -> Result<(), String> {
+    let bytes = std::fs::read(cached_path).map_err(|_| format!("无法读取规则集 {key}"))?;
+    verify_ruleset_bytes_for_entry(key, entry, &bytes)?;
+    crate::storage::atomic::atomic_write_private_file(dest_path, &bytes)
+        .map_err(|_| format!("无法写入规则集 {key}"))
 }
 
 pub(super) fn sanitize_custom_ruleset_key(tag: &str) -> Result<String, String> {
@@ -304,8 +271,12 @@ pub(super) async fn ensure_staged_geox_file(
         ensure_verified_ruleset_with_lock(cache_dir, key, override_url, lock, allow_http_loopback)
             .await?;
     let dest_stage = dest_path.clone();
-    tokio::task::spawn_blocking(move || stage_verified_file(&cached_path, &dest_stage))
-        .await
-        .map_err(|e| format!("Failed to join ruleset staging task: {e}"))??;
+    let key = key.to_owned();
+    let entry = entry.clone();
+    tokio::task::spawn_blocking(move || {
+        stage_verified_file(&cached_path, &dest_stage, &key, &entry)
+    })
+    .await
+    .map_err(|e| format!("Failed to join ruleset staging task: {e}"))??;
     Ok(dest_path)
 }
