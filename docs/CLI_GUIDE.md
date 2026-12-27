@@ -160,11 +160,26 @@ novaproxy-cli backup import profile.nvpbackup --mode merge
 
 输入独立的备份口令，至少 8 个字符，导出时输入两次。无人值守或 `--json` 时由凭据管理工具注入 `NOVAPROXY_BACKUP_PASSPHRASE`，缺失时返回 4。请勿写进命令历史、服务定义或镜像。使用 PBKDF2-HMAC-SHA256 600000 轮和 AES-256-GCM，文件上限 16 MiB。预检只返回摘要。导入前先停止守护进程与其他使用同一数据库的客户端。合并会保留本机偏好。完全替换需显式传入 `--mode replace -y`，操作前请备份目标设备。设备主密钥和运行时密钥不会随文件迁移。
 
+## 判断当前实例的状态
+
+`status --json` 和 `doctor --json` 返回当前内核的 `instance_id`。它只在本次守护进程内有意义。新实例即使复用同一个 PID 和端口，也应重新读取连接列表。`startup_timing` 按毫秒记录配置准备、等待规则集、内核预检和启动就绪耗时。自动换核或使用双核中继时，`selection_notice` 会解释选择原因。
+
+使用连接数之前请先看 `running`、`supports_clash_api` 和 `connections_available`。支持该接口的内核运行时，`conn ls --json` 返回空数组表示本次查询没有匹配项，接口超时、HTTP 失败或响应无效时退出码为 5。独立 Xray 没有 Clash 接口，出于兼容性仍返回空数组，此时无法判断实际连接数。
+
 ## 缓存与自更新
 
 首次启动时，全局和直连模式不拉取分流数据。规则模式优先复用通过校验的缓存，启动时为缺失规则集共留 2 秒网络等待时间。如果提示“基础分流”，已启用的国内直连会用内置 IP 网段和 `.cn` 域名补足缺失项。依赖缺失列表的广告拦截和自定义规则暂不生效，请先确认这符合你的分流需求。
 
-启动后程序会通过当前本机代理补拉一次。用 `status` 或 `doctor` 查看进展。补齐后运行 `novaproxy-cli restart` 应用完整规则。若补拉失败，可用 `ruleset ls` 确认缺失项，再按需更新。未校验通过的缓存不会交给内核。修复时保留的 `.corrupt-*` 文件不参与匹配。
+启动后程序会通过当前本机代理补拉一次。`status --json` 和 `doctor --json` 的 `ruleset_phase` 描述当前实例使用的规则，`ruleset_degraded_items` 列出本次启动时缺失的类别。停服后不再返回阶段。
+
+| 阶段 | 含义与操作 |
+| --- | --- |
+| `complete` | 当前模式所需规则已就绪。全局、直连不要求规则模式的缓存齐全。 |
+| `fallback_refilling` | 正在补拉，当前使用基础分流。 |
+| `refilled_pending_restart` | 缓存已补齐，`ruleset_requires_restart=true`。在方便中断连接时执行 `novaproxy-cli restart`。 |
+| `fallback_failed` | 补拉全部或部分失败，仍使用基础分流。可用 `ruleset ls` 核查锁定条目，更新后重启内核。 |
+
+补拉不会自动重启。未校验通过的缓存不会交给内核。修复时保留的 `.corrupt-*` 文件不参与匹配。
 
 `ruleset ls` 显示锁定条目、镜像与本地校验结果。用 `ruleset update KEY` 或 `ruleset update --all --no-proxy` 更新，完整性校验失败会拒绝写入。用 `ruleset clear -y` 清理。Linux amd64 和 arm64 可用 `self-update --check` 检查发布清单，使用 `self-update` 确认安装，自动化需加 `-y`。`self-update`、`core update` 和 `ruleset update` 默认优先复用当前守护进程中正在运行的代理，支持局域网认证与 Xray 的 `socks5h` 入口。代理未启动时使用直连。指定 `--proxy` 后若无代理则报错，`--no-proxy` 则强制直连。只有签名、匹配的 CLI 包摘要和版本探测通过才会替换程序。安装目录需可写，原程序保留为 `novaproxy-cli.bak`。更新后请重启守护进程，内核另行维护。
 

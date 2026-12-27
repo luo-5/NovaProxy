@@ -293,10 +293,15 @@ pub fn status(v: &Value) -> String {
     } else {
         "○ 已停止"
     };
+    let connections = if v["running"] == true && v["connections_available"] == false {
+        "连接列表不可用".to_string()
+    } else {
+        format!("{} 个连接", v["connections"])
+    };
     let mut message = format!(
         "NovaProxy {state}  {} · {} · {}  {}  进程 {}\n\
          127.0.0.1:{}  TUN {}  系统代理 {}  后台 {}  故障转移 {}\n\
-         ↑ {}/s  ↓ {}/s  累计 ↑ {} ↓ {}  {} 个连接  {}s",
+         ↑ {}/s  ↓ {}/s  累计 ↑ {} ↓ {}  {connections}  {}s",
         text(&v["node"]),
         text(&v["core"]),
         mode,
@@ -311,13 +316,22 @@ pub fn status(v: &Value) -> String {
         bytes(&v["speed"]["down"]),
         bytes(&v["up"]),
         bytes(&v["down"]),
-        v["connections"],
         text(&v["uptime"])
     );
+    append_runtime_notices(&mut message, v);
+    message
+}
+
+fn append_runtime_notices(message: &mut String, v: &Value) {
+    if let Some(notice) = v["selection_notice"].as_str() {
+        message.push_str(&format!("\n[提示] {notice}"));
+    }
     if let Some(warning) = v["ruleset_warning"].as_str() {
         message.push_str(&format!("\n[提示] {warning}"));
+        if v["ruleset_requires_restart"] == true {
+            message.push_str(" 请运行 novaproxy-cli restart。");
+        }
     }
-    message
 }
 
 fn diagnosis_reason(code: &str) -> Option<&'static str> {
@@ -335,7 +349,9 @@ fn diagnosis_reason(code: &str) -> Option<&'static str> {
 
 fn cache_summary(cache: &Value) -> String {
     if cache["unavailable"] == true {
-        return "[提示] 无法读取规则集缓存，请检查路径和权限".into();
+        let mut message = String::from("[提示] 无法读取规则集缓存，请检查路径和权限");
+        append_runtime_notices(&mut message, cache);
+        return message;
     }
     let missing = cache["missing"].as_array().map_or(0, Vec::len);
     let corrupt = cache["corrupt"].as_array().map_or(0, Vec::len);
@@ -350,9 +366,7 @@ fn cache_summary(cache: &Value) -> String {
             cache["corrupt"]
         ));
     }
-    if let Some(warning) = cache["ruleset_warning"].as_str() {
-        message.push_str(&format!("\n[提示] {warning}"));
-    }
+    append_runtime_notices(&mut message, cache);
     message
 }
 
@@ -463,6 +477,20 @@ pub fn print(v: Value, json: bool, color: bool) {
     }
     if let Some(obj) = v.as_object() {
         for (k, val) in obj {
+            if v.get("integrity").is_some() {
+                if k == "selection_notice" {
+                    println!("[提示] {}", text(val));
+                    continue;
+                }
+                if k.starts_with("ruleset_")
+                    || matches!(
+                        k.as_str(),
+                        "instance_id" | "selection_reason" | "startup_timing"
+                    )
+                {
+                    continue;
+                }
+            }
             if k == "rulesets" && v.get("integrity").is_some() {
                 println!("{}", cache_summary(val));
                 continue;
@@ -537,6 +565,18 @@ mod tests {
             assert!(text.contains("故障转移 关"));
             assert!(!text.contains("true") && !text.contains("false"));
         }
+    }
+
+    #[test]
+    fn status_and_doctor_describe_cached_but_inactive_rules() {
+        let mut value = json!({"valid":3, "running":true, "ruleset_warning":"仍使用基础分流", "ruleset_requires_restart":true});
+        for line in [status(&value), cache_summary(&value)] {
+            assert!(line.contains("仍使用基础分流") && line.contains("novaproxy-cli restart"));
+        }
+        value["ruleset_requires_restart"] = json!(false);
+        value["ruleset_warning"] = Value::Null;
+        assert!(!status(&value).contains("提示"));
+        assert!(!cache_summary(&value).contains("restart"));
     }
 
     #[test]
