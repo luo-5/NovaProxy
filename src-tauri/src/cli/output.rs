@@ -305,7 +305,7 @@ pub fn status(v: &Value) -> String {
     } else {
         "○ 已停止"
     };
-    format!(
+    let mut message = format!(
         "NovaProxy {state}  {} · {} · {}  {}  进程 {}\n\
          127.0.0.1:{}  TUN {}  系统代理 {}  后台 {}  故障转移 {}\n\
          ↑ {}/s  ↓ {}/s  累计 ↑ {} ↓ {}  {} 个连接  {}s",
@@ -325,7 +325,11 @@ pub fn status(v: &Value) -> String {
         bytes(&v["down"]),
         v["connections"],
         text(&v["uptime"])
-    )
+    );
+    if let Some(warning) = v["ruleset_warning"].as_str() {
+        message.push_str(&format!("\n[提示] {warning}"));
+    }
+    message
 }
 
 fn diagnosis_reason(code: &str) -> Option<&'static str> {
@@ -357,6 +361,9 @@ fn cache_summary(cache: &Value) -> String {
             "  {}，请运行 ruleset update <规则集名>",
             cache["corrupt"]
         ));
+    }
+    if let Some(warning) = cache["ruleset_warning"].as_str() {
+        message.push_str(&format!("\n[提示] {warning}"));
     }
     message
 }

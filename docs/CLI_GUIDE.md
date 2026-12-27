@@ -162,6 +162,10 @@ novaproxy-cli backup import profile.nvpbackup --mode merge
 
 ## 缓存与自更新
 
+首次启动时，全局和直连模式不拉取分流数据。规则模式优先复用通过校验的缓存，启动时为缺失规则集共留 2 秒网络等待时间。如果提示“基础分流”，已启用的国内直连会用内置 IP 网段和 `.cn` 域名补足缺失项。依赖缺失列表的广告拦截和自定义规则暂不生效，请先确认这符合你的分流需求。
+
+启动后程序会通过当前本机代理补拉一次。用 `status` 或 `doctor` 查看进展。补齐后运行 `novaproxy-cli restart` 应用完整规则。若补拉失败，可用 `ruleset ls` 确认缺失项，再按需更新。未校验通过的缓存不会交给内核。修复时保留的 `.corrupt-*` 文件不参与匹配。
+
 `ruleset ls` 显示锁定条目、镜像与本地校验结果。用 `ruleset update KEY` 或 `ruleset update --all --no-proxy` 更新，完整性校验失败会拒绝写入。用 `ruleset clear -y` 清理。Linux amd64 和 arm64 可用 `self-update --check` 检查发布清单，使用 `self-update` 确认安装，自动化需加 `-y`。`self-update`、`core update` 和 `ruleset update` 默认优先复用当前守护进程中正在运行的代理，支持局域网认证与 Xray 的 `socks5h` 入口。代理未启动时使用直连。指定 `--proxy` 后若无代理则报错，`--no-proxy` 则强制直连。只有签名、匹配的 CLI 包摘要和版本探测通过才会替换程序。安装目录需可写，原程序保留为 `novaproxy-cli.bak`。更新后请重启守护进程，内核另行维护。
 
 ## Docker Compose

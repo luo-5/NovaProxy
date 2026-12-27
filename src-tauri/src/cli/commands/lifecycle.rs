@@ -155,7 +155,7 @@ pub async fn status(rt: &Runtime) -> Result<Value> {
         .local_sysproxy_port
         .or(st.actual_mixed_port)
         .unwrap_or(a.mixed_port);
-    Ok(json!({
+    let mut result = json!({
         "running": running(s),
         "daemon": rt.online,
         "scene_routing_enabled": s.db.scene_routing_enabled()?,
@@ -179,7 +179,75 @@ pub async fn status(rt: &Runtime) -> Result<Value> {
         "connections": conn["connections"].as_array().map_or(0,Vec::len),
         "up": conn["uploadTotal"],
         "down": conn["downloadTotal"],
-    }))
+    });
+    if let Some(warning) = s.core_manager.ruleset_warning() {
+        result["ruleset_warning"] = json!(warning);
+    }
+    Ok(result)
+}
+
+async fn activate_mihomo_global(s: &AppState) -> bool {
+    let snapshot = s.core_manager.switch_snapshot();
+    if snapshot.status.active_core != Some(CoreType::Mihomo)
+        || s.core_manager.active_routing_mode() != Some(RoutingMode::Rule)
+    {
+        return false;
+    }
+    // Crash recovery replays the last rendered request. Plan Global now so a
+    // subsequent recovery cannot restore Rule and contact its mirrors.
+    let Ok(recovery) = runtime::plan_core_request_with_auto_download(
+        s,
+        Some(CoreType::Mihomo),
+        snapshot.status.requested_port,
+        None,
+        None,
+        snapshot.status.runtime_active_node_id.as_deref(),
+    )
+    .await
+    else {
+        return false;
+    };
+    let Some(_session) = s.core_manager.try_lock_lifecycle() else {
+        return false;
+    };
+    if recovery.core_type != Some(CoreType::Mihomo)
+        || recovery.routing_mode != Some(RoutingMode::Global)
+        || recovery.upstream_core_type != snapshot.status.upstream_core
+        || !s.core_manager.switch_is_current(&snapshot, false)
+    {
+        return false;
+    }
+    let Some((port, secret)) = runtime::resolve_running_clash_api(s) else {
+        return false;
+    };
+    // Mihomo initializes GLOBAL to DIRECT. Bind it to the live PROXY selector
+    // (including any failover) and verify readback BEFORE enabling global mode.
+    if crate::core::hot_reload::try_hot_switch_proxy(port, secret.as_deref(), "GLOBAL", "PROXY")
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+    else {
+        return false;
+    };
+    let mut req = client
+        .patch(format!("http://127.0.0.1:{port}/configs"))
+        .json(&json!({"mode": RoutingMode::Global}));
+    if let Some(token) = secret {
+        req = req.bearer_auth(token);
+    }
+    if !req.send().await.is_ok_and(|r| r.status().is_success())
+        || !s.core_manager.switch_is_current(&snapshot, false)
+    {
+        return false;
+    }
+    s.core_manager.record_global_mode(recovery);
+    true
 }
 
 pub async fn mode(s: &AppState, new: Option<String>) -> Result<Value> {
@@ -191,30 +259,14 @@ pub async fn mode(s: &AppState, new: Option<String>) -> Result<Value> {
     if old == mode {
         return Ok(json!(mode));
     }
+    let clean = !s.core_manager.is_config_dirty();
     patch(s, json!({"routing_mode":mode}))?;
     if running(s) {
-        // sing-box has static routing rules and Direct omits proxy outbounds.
-        let hot = if let Some((port, secret)) = runtime::resolve_running_clash_api(s) {
-            let mut req = reqwest::Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(2))
-                .build()
-                .safe("客户端错误")?
-                .patch(format!("http://127.0.0.1:{port}/configs"))
-                .json(&json!({"mode":mode}));
-            if let Some(token) = secret {
-                req = req.bearer_auth(token)
-            }
-            req.send().await.is_ok_and(|r| r.status().is_success())
-                && s.core_manager.status().active_core == Some(CoreType::Mihomo)
-                && old == RoutingMode::Rule
-                && mode != RoutingMode::Direct
-        } else {
-            false
-        };
-        if hot {
-            s.core_manager.record_mode(mode)
-        } else if runtime::core_restart(&(), s, None).await.is_err() {
+        let hot = clean
+            && old == RoutingMode::Rule
+            && mode == RoutingMode::Global
+            && activate_mihomo_global(s).await;
+        if !hot && runtime::core_restart(&(), s, None).await.is_err() {
             patch(s, json!({"routing_mode":old}))?;
             return Err(failed("路由重载失败"));
         }

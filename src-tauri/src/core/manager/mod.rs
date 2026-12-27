@@ -466,8 +466,18 @@ impl CoreManager {
     }
 
     #[cfg(feature = "cli")]
-    pub(crate) fn record_mode(&self, mode: crate::model::RoutingMode) {
-        self.state.lock().active_routing_mode = Some(mode);
+    pub(crate) fn record_global_mode(&self, mut recovery: CoreStartRequest) {
+        let mut guard = self.state.lock();
+        guard.active_routing_mode = Some(RoutingMode::Global);
+        guard.ruleset_warning = None;
+        recovery
+            .preferred_node_id
+            .clone_from(&guard.status.preferred_node_id);
+        recovery.is_failover_active = guard.status.is_failover_active;
+        recovery
+            .failover_reason
+            .clone_from(&guard.status.failover_reason);
+        guard.last_start_request = Some(recovery);
     }
 
     pub fn ruleset_warning(&self) -> Option<&'static str> {

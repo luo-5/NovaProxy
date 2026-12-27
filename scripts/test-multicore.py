@@ -122,25 +122,31 @@ def port():
         return s.getsockname()[1]
 
 
+def crash_owned_child(daemon, cli, pids, core):
+    """Signal only the selected fixture child, pinned against PID reuse."""
+    status = cli("status")
+    pid = status["pid"]
+    if not status["running"] or pid not in pids or pid <= 1:
+        raise RuntimeError("unexpected process identity")
+    fd = os.pidfd_open(pid)
+    try:
+        proc = Path(f"/proc/{pid}")
+        parent = next(line.split()[1] for line in (proc / "status").read_text().splitlines()
+                      if line.startswith("PPid:"))
+        if daemon.poll() is not None or int(parent) != daemon.pid:
+            raise RuntimeError("not the test daemon's child")
+        if not (proc / "exe").samefile(CORES / core):
+            raise RuntimeError("not the selected core executable")
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
+    finally:
+        os.close(fd)
+    return pid
+
+
 def crash_cycle(daemon, cli, pids, forward, expected):
     """Kill only this fixture daemon's own child, pinned against PID reuse."""
     for attempt in range(1, 5):
-        status = cli("status")
-        pid = status["pid"]
-        if not status["running"] or pid not in pids or pid <= 1:
-            raise RuntimeError("unexpected process identity")
-        fd = os.pidfd_open(pid)
-        try:
-            proc = Path(f"/proc/{pid}")
-            parent = next(line.split()[1] for line in (proc / "status").read_text().splitlines()
-                          if line.startswith("PPid:"))
-            if daemon.poll() is not None or int(parent) != daemon.pid:
-                raise RuntimeError("not the test daemon's child")
-            if not (proc / "exe").samefile(CORES / "sing-box"):
-                raise RuntimeError("not the selected sing-box executable")
-            signal.pidfd_send_signal(fd, signal.SIGKILL)
-        finally:
-            os.close(fd)
+        pid = crash_owned_child(daemon, cli, pids, "sing-box")
         if attempt <= 3:
             def recovered():
                 state = cli("status")
@@ -201,7 +207,7 @@ def check_cold_config(runtime, core, rule):
         assert not any((runtime / f).exists() for f in ("country.mmdb", "geoip.dat", "geosite.dat"))
 
 
-def cold_starts(core, root, cli, pids, forward, upstream, alternate):
+def cold_starts(core, root, cli, pids, forward, upstream, alternate, daemon):
     """Run only inside an explicitly offline fixture with loopback available."""
     runtime = root / "runtime"
     cache = runtime / "rulesets"
@@ -243,6 +249,15 @@ def cold_starts(core, root, cli, pids, forward, upstream, alternate):
                 cli("mode", "global")
                 switched = cli("status")
                 assert switched["pid"] == result["pid"] and "ruleset_warning" not in switched
+                forward(alternate)
+                # Recovery must not resurrect the old rule plan or refill its providers.
+                old_pid = crash_owned_child(daemon, cli, pids, core)
+                def restarted():
+                    state = cli("status")
+                    return state["pid"] if state["running"] and state["pid"] != old_pid else None
+
+                pids.add(wait_for(restarted))
+                check_cold_config(runtime, core, False)
                 forward(alternate)
                 cli("use", "alpha")
                 forward(upstream)
@@ -303,8 +318,8 @@ def exercise(core, a, b, target, relay=None, offline=False):
         if offline:
             cli("node", "add", f"socks5://{HOST}:{a.server_address[1]}#alpha", "--use")
             cli("node", "add", f"socks5://{HOST}:{b.server_address[1]}#beta")
-            with local_daemon(root, cli, pids):
-                cold_starts(core, root, cli, pids, forward, a, b)
+            with local_daemon(root, cli, pids) as daemon:
+                cold_starts(core, root, cli, pids, forward, a, b, daemon)
             return
         cli("config", "set", "dns.enabled", "false")
         # Supply a local scene and disable external rule providers in this fixture DB.
