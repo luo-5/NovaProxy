@@ -167,3 +167,56 @@ async fn sigkill_recovers_three_times_then_opens_the_one_minute_breaker() {
     assert!(!path.exists());
     result.expect("recovery must finish within one minute");
 }
+
+#[tokio::test]
+async fn cancelled_preflight_scrubs_config_before_queued_restarts() {
+    let path = std::env::temp_dir().join(format!("novaproxy-cancel-{}", uuid::Uuid::new_v4()));
+    DirBuilder::new().mode(0o700).create(&path).unwrap();
+    let _work = WorkDir(path.clone());
+    let binary = path.join(CoreType::SingBox.binary_name());
+    fs::write(&binary, "#!/bin/sh\nexec sleep 20\n").unwrap();
+    fs::set_permissions(&binary, Permissions::from_mode(0o700)).unwrap();
+    let manager = CoreManager::new(&path, &path);
+    let config = path.join("runtime_sing-box.json");
+    let request = CoreStartRequest {
+        core_type: Some(CoreType::SingBox),
+        auto_port_fallback: Some(true),
+        ..Default::default()
+    };
+
+    timeout(Duration::from_secs(15), async {
+        for _ in 0..5 {
+            let mut start = manager.start(request.clone());
+            tokio::select! {
+                biased;
+                result = &mut start => panic!("preflight completed unexpectedly: {result:?}"),
+                _ = async { while !config.is_file() { tokio::task::yield_now().await; } } => {}
+            }
+            assert_eq!(manager.status().lifecycle, CoreLifecycleState::Starting);
+            drop(start);
+            assert!(!config.exists(), "cancelled check left its runtime config");
+            assert_eq!(manager.status().lifecycle, CoreLifecycleState::Stopped);
+        }
+
+        fs::write(&binary, CORE).unwrap();
+        let mut previous = None;
+        for _ in 0..5 {
+            let (started, stopped, stopped_again) = tokio::join!(
+                biased;
+                manager.start(request.clone()), manager.stop(), manager.stop()
+            );
+            let running = started.unwrap();
+            assert!(running.instance_id.is_some() && running.instance_id != previous);
+            previous = running.instance_id;
+            for status in [stopped.unwrap(), stopped_again.unwrap()] {
+                assert_eq!(status.lifecycle, CoreLifecycleState::Stopped);
+                assert!(status.instance_id.is_none() && status.ruleset_phase.is_none());
+                assert!(status.pid.is_none());
+            }
+            assert!(!config.exists());
+            TcpListener::bind(("127.0.0.1", running.actual_mixed_port.unwrap())).unwrap();
+        }
+    })
+    .await
+    .expect("cancel and restart stress loop");
+}

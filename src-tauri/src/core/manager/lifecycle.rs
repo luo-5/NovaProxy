@@ -22,6 +22,40 @@ pub(super) async fn listener_ready(port: u16, budget: Duration) -> bool {
     .is_ok()
 }
 
+// Dropping an IPC task skips the code after its current await. The caller
+// still holds lifecycle_lock when this guard runs, before any queued restart.
+struct TransitionGuard<'a>(&'a CoreManager);
+
+impl Drop for TransitionGuard<'_> {
+    fn drop(&mut self) {
+        let manager = self.0;
+        let (phase, core) = {
+            let state = manager.state.lock();
+            (state.status.lifecycle.clone(), state.status.active_core)
+        };
+        match phase {
+            CoreLifecycleState::Starting => {
+                // Unpublished children are owned by the dropped start future.
+                let _ = manager.finish_stop(core);
+            }
+            CoreLifecycleState::Stopping => {
+                // The supervisor may still hold the child. A queued stop/start
+                // can resume teardown first, so recheck under the same mutex.
+                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                    let manager = manager.clone();
+                    runtime.spawn(async move {
+                        let _lock = manager.lifecycle_lock.lock().await;
+                        if manager.state.lock().status.lifecycle == CoreLifecycleState::Stopping {
+                            let _ = manager.terminate_session(core).await;
+                        }
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl CoreManager {
     pub(super) fn start_locked_boxed(
         &self,
@@ -65,6 +99,7 @@ impl CoreManager {
         let upstream_core = req.upstream_core_type;
         let config_gen_ms = req.config_gen_ms;
         let mut metrics = super::preflight::StartMetrics::default();
+        let _transition = TransitionGuard(self);
         let result = self
             .start_locked_impl(req, target_generation, start, &mut metrics)
             .await;
@@ -565,6 +600,7 @@ impl CoreManager {
             let mut guard = self.state.lock();
             match guard.status.lifecycle {
                 CoreLifecycleState::Stopped => return Ok(guard.status.clone()),
+                CoreLifecycleState::Stopping => (guard.status.active_core, None),
                 CoreLifecycleState::Crashed { .. } => {
                     guard.stopping_intentionally = true;
                     guard.crash_timestamps.clear();
@@ -593,6 +629,7 @@ impl CoreManager {
             }
         };
 
+        let _transition = TransitionGuard(self);
         // Capture exact last selected outbound from sing-box BEFORE terminating so clean restarts
         // on the same node preserve both FakeIP and RuleSet caches while switching nodes isolates cache_id.
         if current_core == Some(CoreType::SingBox) {
@@ -610,6 +647,13 @@ impl CoreManager {
             }
         }
 
+        self.terminate_session(current_core).await
+    }
+
+    async fn terminate_session(
+        &self,
+        current_core: Option<CoreType>,
+    ) -> Result<CoreStatusInfo, ManagerError> {
         self.stop_notify.notify_waiters();
 
         if let Some(mut running) = self.child_holder.lock().await.take() {
@@ -628,7 +672,10 @@ impl CoreManager {
             running._job.terminate();
         }
 
-        // Both core processes have exited: remove the runtime configs that embed node credentials.
+        self.finish_stop(current_core)
+    }
+
+    fn finish_stop(&self, current_core: Option<CoreType>) -> Result<CoreStatusInfo, ManagerError> {
         self.cleanup_runtime_configs();
 
         let stopped_status = {

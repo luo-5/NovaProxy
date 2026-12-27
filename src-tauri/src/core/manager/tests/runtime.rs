@@ -462,3 +462,36 @@ async fn cold_start_intent_and_phase() {
         }
     }
 }
+
+#[tokio::test]
+async fn cancelled_stop_finishes_even_if_child_holder_was_busy() {
+    let work = crate::test_support::WorkDir::new();
+    let mgr = CoreManager::new(&work.0, &work.0);
+    for retry in [true, false] {
+        mgr.update_lifecycle(CoreLifecycleState::Starting).unwrap();
+        mgr.update_lifecycle(CoreLifecycleState::Running).unwrap();
+        let holder = mgr.child_holder.lock().await;
+        let mut stop = Box::pin(mgr.stop());
+        tokio::select! {
+            biased;
+            _ = &mut stop => panic!("child holder is still locked"),
+            _ = std::future::ready(()) => {}
+        }
+        assert_eq!(mgr.status().lifecycle, CoreLifecycleState::Stopping);
+        let mut changes = mgr.status_changes();
+        drop(stop);
+        drop(holder);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            if retry {
+                mgr.stop()
+                    .await
+                    .expect("shutdown must be able to resume an interrupted stop");
+            }
+            while mgr.status().lifecycle != CoreLifecycleState::Stopped {
+                changes.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("interrupted stop should finish without another command");
+    }
+}
