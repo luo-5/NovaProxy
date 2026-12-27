@@ -23,6 +23,8 @@ import {
 } from "./SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
+const PAGE_SIZE = 60;
+
 export interface QuickNodeSheetProps {
   isOpen: boolean;
   nodes: ProxyNode[];
@@ -54,10 +56,13 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
   const isMoonlit = useIsMoonlitSketch();
   const [searchQuery, setSearchQuery] = useState("");
   const [sortByLatency, setSortByLatency] = useState(false);
+  const [page, setPage] = useState<number | null>(null);
+  const filtersRef = useRef<HTMLDivElement | null>(null);
   const activeRowRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setSearchQuery("");
+    setPage(null);
   }, [isOpen]);
 
   const filteredNodes = useMemo(() => {
@@ -103,14 +108,32 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
 
   const fastestNode = useMemo(() => pickFastestNode(filteredNodes), [filteredNodes]);
 
+  const activeIndex = useMemo(
+    () => isOpen && activeNodeId ? nodes.findIndex((node) => node.id === activeNodeId) : -1,
+    [isOpen, nodes, activeNodeId]
+  );
+
   // Dashboard traffic updates continue while the sheet is closed. Skip the
   // active-node scan and row construction, keeping sort state for reopening.
   if (!isOpen) return null;
 
   const isSwitching = switchingId !== null;
-  const activeNode = activeNodeId
-    ? nodes.find((node) => node.id === activeNodeId) ?? null
-    : null;
+  const activeNode = nodes[activeIndex];
+  const pages = Math.max(1, Math.ceil(filteredNodes.length / PAGE_SIZE));
+  const initialPage = sortByLatency || searchQuery ? 0 : Math.floor(Math.max(activeIndex, 0) / PAGE_SIZE);
+  const current = Math.min(page ?? initialPage, pages - 1);
+  const pageNodes = filteredNodes.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE);
+
+  const goToPage = (next: number) => {
+    setPage(next);
+    const body = filtersRef.current?.parentElement;
+    if (body) body.scrollTop = 0;
+  };
+
+  const updateSearch = (query: string) => {
+    setSearchQuery(query);
+    goToPage(0);
+  };
 
   const handleSelectFastest = () => {
     if (isSwitching) return;
@@ -133,7 +156,10 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setSortByLatency((v) => !v)}
+            onClick={() => {
+              setSortByLatency((v) => !v);
+              goToPage(0);
+            }}
             aria-pressed={sortByLatency}
             title={t("proxies.sortLatency")}
             className={`sketch-btn text-xs px-2 ${
@@ -199,18 +225,18 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
     >
       {/* Compact search input when > 5 nodes */}
       {nodes.length > 5 && (
-        <div className="sticky top-0 z-10 -mx-3 -mt-3 px-3 pt-3 pb-2 bg-[color:var(--paper)]">
+        <div ref={filtersRef} className="sticky top-0 z-10 -mx-3 -mt-3 px-3 pt-3 pb-2 bg-[color:var(--paper)]">
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
             <input
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => updateSearch(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Escape" && !isImeComposing(e) && searchQuery) {
                   e.preventDefault();
                   e.stopPropagation();
-                  setSearchQuery("");
+                  updateSearch("");
                 }
               }}
               aria-label={t("proxies.searchPlaceholder")}
@@ -220,7 +246,7 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
             {searchQuery && (
               <button
                 type="button"
-                onClick={() => setSearchQuery("")}
+                onClick={() => updateSearch("")}
                 aria-label={t("common.clearSearch")}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
               >
@@ -228,6 +254,15 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
               </button>
             )}
           </div>
+          {pages > 1 && (
+            <div className="flex items-center justify-between gap-2 pt-1.5 text-xs">
+              <button type="button" className="sketch-btn" disabled={current === 0}
+                onClick={() => goToPage(current - 1)}>{t("policy.previous")}</button>
+              <span role="status" className="tabular-nums">{current + 1} / {pages}</span>
+              <button type="button" className="sketch-btn" disabled={current + 1 >= pages}
+                onClick={() => goToPage(current + 1)}>{t("policy.next")}</button>
+            </div>
+          )}
         </div>
       )}
 
@@ -249,7 +284,7 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
           </button>
         </div>
       ) : (
-        filteredNodes.map((node) => {
+        pageNodes.map((node) => {
           const isActive = node.id === activeNodeId;
           const isNodeSwitching = node.id === switchingId;
           const isTesting = testingIds.has(node.id);

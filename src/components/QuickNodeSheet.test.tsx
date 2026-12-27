@@ -32,5 +32,13 @@ describe("dashboard quick node switcher", () => {
     expect(open).toContain("Node 4998");
     expect(open).toContain("Node 4999");
     expect(read).toHaveBeenCalled();
+    expect(open).not.toContain("上一页");
+
+    const large = renderToStaticMarkup(<QuickNodeSheet {...props} nodes={nodes} isOpen />);
+    expect(large.match(/role="button"/g)).toHaveLength(20);
+    expect(large).toContain("84 / 84");
+    expect(large).toContain("Node 4999");
+    expect(large).not.toContain("Node 0<");
+    expect(large).toContain("上一页");
   });
 });
