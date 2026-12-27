@@ -389,7 +389,7 @@ fn parse_xray_inner(
                 .get("reserved")
                 .and_then(Value::as_array)
                 .and_then(|arr| {
-                    if arr.len() < 3 {
+                    if arr.len() != 3 {
                         return None;
                     }
                     let byte = |i: usize| arr[i].as_u64().and_then(|v| u8::try_from(v).ok());
@@ -412,7 +412,7 @@ fn parse_xray_inner(
                     local_address,
                     reserved,
                     mtu: j_u16(settings, "mtu"),
-                    workers: None,
+                    workers: j_u16(settings, "workers").and_then(|v| u8::try_from(v).ok()),
                     persistent_keepalive: j_u16(peer, "keepAlive").filter(|&v| v > 0),
                 }),
             )

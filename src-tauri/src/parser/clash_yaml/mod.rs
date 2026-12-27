@@ -374,20 +374,14 @@ fn parse_clash_transport(map: &serde_yaml::Mapping) -> Option<TransportConfig> {
 fn parse_clash_wireguard_reserved(map: &serde_yaml::Mapping) -> Option<[u8; 3]> {
     let val = map.get(Value::String("reserved".to_string()))?;
     if let Some(seq) = val.as_sequence() {
-        if seq.len() >= 3 {
+        if seq.len() == 3 {
             let b0 = seq[0].as_u64().and_then(|v| u8::try_from(v).ok())?;
             let b1 = seq[1].as_u64().and_then(|v| u8::try_from(v).ok())?;
             let b2 = seq[2].as_u64().and_then(|v| u8::try_from(v).ok())?;
             return Some([b0, b1, b2]);
         }
     } else if let Some(s) = val.as_str() {
-        let parts: Vec<u8> = s
-            .split(',')
-            .filter_map(|p| p.trim().parse::<u8>().ok())
-            .collect();
-        if parts.len() >= 3 {
-            return Some([parts[0], parts[1], parts[2]]);
-        }
+        return crate::parser::wireguard::parse_reserved_bytes(s);
     }
     None
 }

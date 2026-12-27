@@ -8,16 +8,13 @@ use crate::parser::uri_common::{
 use url::Url;
 use uuid::Uuid;
 
-fn parse_reserved_bytes(raw: &str) -> Option<[u8; 3]> {
-    let nums: Vec<u8> = raw
-        .split(',')
-        .filter_map(|s| s.trim().parse::<u8>().ok())
-        .collect();
-    if nums.len() == 3 {
-        Some([nums[0], nums[1], nums[2]])
-    } else {
-        None
+pub(super) fn parse_reserved_bytes(raw: &str) -> Option<[u8; 3]> {
+    let mut parts = raw.split(',');
+    let mut bytes = [0; 3];
+    for byte in &mut bytes {
+        *byte = parts.next()?.trim().parse().ok()?;
     }
+    parts.next().is_none().then_some(bytes)
 }
 
 /// AmneziaWG obfuscation parameters (`Jc`, `Jmin`, `Jmax`, `S1`, `S2`, `H1`..`H4`)
@@ -360,9 +357,10 @@ pub fn parse_wg_conf(conf: &str) -> ParseResult<ProxyNode> {
     let mut name = None;
     let mut awg = AwgFields::default();
 
+    let mut seen_peer = false;
     for raw_line in conf.lines() {
         let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('[') {
+        if line.is_empty() {
             continue;
         }
         if let Some(comment) = line.strip_prefix('#') {
@@ -374,6 +372,17 @@ pub fn parse_wg_conf(conf: &str) -> ParseResult<ProxyNode> {
         }
         // Strip inline `#` comments (WireGuard keys/endpoints never contain `#`)
         let clean_line = line.split('#').next().unwrap_or(line).trim();
+        // A ProxyNode has a single peer. Mixing later endpoints and keys with
+        // earlier optional fields would create a peer absent from the source.
+        if clean_line.eq_ignore_ascii_case("[Peer]") {
+            if seen_peer {
+                return Err(ParseError::InvalidUri(
+                    "WireGuard 配置包含多个对端，请将每个对端拆成独立配置后导入".into(),
+                ));
+            }
+            seen_peer = true;
+            continue;
+        }
         if let Some((k, v)) = clean_line.split_once('=') {
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim();
@@ -526,4 +535,60 @@ pub fn to_uri(node: &ProxyNode) -> ParseResult<String> {
         "wireguard://{user}@{host}:{}?{query}#{remarks}",
         node.port
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generator::generate_core_config;
+    use crate::model::{AppSettings, CoreType, DnsSettings, RoutingSettings};
+    use crate::parser::parse_subscription_content;
+
+    #[test]
+    fn wireguard_json_round_trip_retains_workers_and_peer_keepalive() {
+        let node = parse("wg://private@[2001:db8::1]:51821?publickey=peer&psk=shared&address=10.0.0.2/32,fd00::1/128&reserved=0,100,255&workers=3&keepalive=25&mtu=1350").unwrap();
+        for core in [CoreType::SingBox, CoreType::Xray] {
+            let config = generate_core_config(
+                core,
+                std::slice::from_ref(&node),
+                &[],
+                &AppSettings::default(),
+                &DnsSettings::default(),
+                &RoutingSettings::default(),
+                Some(&node.id),
+            )
+            .unwrap();
+            let report = parse_subscription_content(&config).unwrap();
+            assert_eq!(report.nodes.len(), 1, "{core}");
+            let parsed = &report.nodes[0];
+            assert_eq!(parsed.server, node.server, "{core}");
+            assert_eq!(parsed.port, node.port, "{core}");
+            assert_eq!(parsed.settings, node.settings, "{core}");
+        }
+    }
+
+    #[test]
+    fn wireguard_config_never_combines_different_peers() {
+        let config = "[Interface]\nPrivateKey=local\n[Peer]\nPublicKey=one\nPresharedKey=shared\nEndpoint=192.0.2.1:51820\n[Peer] # second\nPublicKey=two\nEndpoint=192.0.2.2:51821";
+        assert!(parse_wg_conf(config).is_err());
+        assert!(parse_subscription_content(config).is_err());
+    }
+
+    #[test]
+    fn reserved_bytes_require_exactly_three_valid_octets_across_formats() {
+        assert_eq!(parse_reserved_bytes(" 0, 100, 255 "), Some([0, 100, 255]));
+        for invalid in ["1,2,3,4", "1,2,,3", "1,2,256,3"] {
+            assert_eq!(parse_reserved_bytes(invalid), None);
+        }
+        for config in [
+            r#"{"outbounds":[{"protocol":"wireguard","settings":{"secretKey":"local","peers":[{"publicKey":"remote","endpoint":"192.0.2.1:51820"}],"reserved":[1,2,3,4]}}]}"#,
+            r#"{"endpoints":[{"type":"wireguard","private_key":"local","peers":[{"address":"192.0.2.1","port":51820,"public_key":"remote","reserved":[1,2,3,4]}]}]}"#,
+            "proxies:\n  - {type: wireguard, name: test, server: 192.0.2.1, port: 51820, private-key: local, public-key: remote, ip: 10.0.0.2, reserved: [1,2,3,4]}",
+            "proxies:\n  - {type: wireguard, name: test, server: 192.0.2.1, port: 51820, private-key: local, public-key: remote, ip: 10.0.0.2, reserved: '1,2,256,3'}",
+        ] {
+            let report = parse_subscription_content(config).unwrap();
+            let ProtocolConfig::WireGuard(wg) = &report.nodes[0].settings else { panic!("expected WireGuard") };
+            assert_eq!(wg.reserved, None);
+        }
+    }
 }

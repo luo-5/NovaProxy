@@ -172,7 +172,7 @@ fn parse_sb_multiplex(obj: &Map<String, Value>) -> Option<MultiplexConfig> {
 
 fn j_reserved(obj: &Map<String, Value>) -> Option<[u8; 3]> {
     let arr = obj.get("reserved")?.as_array()?;
-    if arr.len() < 3 {
+    if arr.len() != 3 {
         return None;
     }
     let byte = |i: usize| arr[i].as_u64().and_then(|v| u8::try_from(v).ok());

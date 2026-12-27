@@ -270,7 +270,9 @@ pub(super) fn parse_sb_outbound(
                     reserved: j_reserved(obj).or_else(|| first_peer.and_then(j_reserved)),
                     mtu: j_u16(obj, "mtu"),
                     workers: j_u16(obj, "workers").and_then(|v| u8::try_from(v).ok()),
-                    persistent_keepalive: j_u16(obj, "persistent_keepalive")
+                    persistent_keepalive: first_peer
+                        .and_then(|p| j_u16(p, "persistent_keepalive_interval"))
+                        .or_else(|| j_u16(obj, "persistent_keepalive"))
                         .or_else(|| first_peer.and_then(|p| j_u16(p, "persistent_keepalive")))
                         .filter(|&v| v > 0),
                 }),
