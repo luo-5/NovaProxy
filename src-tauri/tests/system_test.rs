@@ -12,12 +12,9 @@ use novaproxy_lib::system::sysproxy::SystemProxyManager;
 use novaproxy_lib::system::tun::TunSettings;
 use std::path::PathBuf;
 
-fn locate_core(core: CoreType) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("resources")
-        .join("cores")
-        .join(core.binary_name())
-}
+#[path = "support/core_binary.rs"]
+mod core_binary;
+use core_binary::locate_core;
 
 #[test]
 fn test_deep_link_parsing() {

@@ -1,5 +1,7 @@
 //! Deterministic interoperability checks over valid inputs. URI representation,
 //! planner support and acceptance by an installed binary are distinct contracts.
+#[path = "support/core_binary.rs"]
+mod core_binary;
 #[path = "protocol_matrix/cores.rs"]
 mod cores;
 #[path = "protocol_matrix/roundtrip.rs"]

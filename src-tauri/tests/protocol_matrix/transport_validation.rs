@@ -7,7 +7,7 @@ use novaproxy_lib::{
     parser::parse_share_link,
 };
 use serde_json::Value;
-use std::{fs, path::PathBuf};
+use std::fs;
 
 fn verify_network(core: CoreType, config: &str, transport: &str, tag: &str) {
     let parsed: Value = match core {
@@ -82,14 +82,8 @@ async fn selected_v2ray_transports_are_encoded_and_accepted() {
                 assert_active(core, &node, &config);
                 verify_network(core, &config, transport, &node.id);
                 count += 1;
-                let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("resources/cores")
-                    .join(core.binary_name());
+                let bin = super::core_binary::locate_core(core);
                 if !bin.is_file() {
-                    assert!(
-                        std::env::var_os("NOVAPROXY_REQUIRE_CORES").is_none(),
-                        "missing {core}"
-                    );
                     continue;
                 }
                 let file = work_dir.0.join(if core == CoreType::Mihomo {

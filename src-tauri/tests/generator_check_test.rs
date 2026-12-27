@@ -13,22 +13,10 @@ use novaproxy_lib::model::routing::{DnsSettings, RoutingSettings, RuleAction, Ru
 use novaproxy_lib::model::settings::{AppSettings, LogLevel, RoutingMode};
 use novaproxy_lib::model::subscription::{GroupType, NodeGroup};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
-fn locate_core(core: CoreType) -> PathBuf {
-    let bundled = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("resources")
-        .join("cores")
-        .join(core.binary_name());
-    if bundled.exists() {
-        return bundled;
-    }
-    let fallback = PathBuf::from("/data/projects/cores-arm64").join(core.binary_name());
-    if fallback.exists() {
-        return fallback;
-    }
-    bundled
-}
+#[path = "support/core_binary.rs"]
+mod core_binary;
+use core_binary::locate_core;
 
 fn seed_mihomo_test_rulesets(work_dir: &std::path::Path) {
     let ruleset_dir = work_dir.join("ruleset");
@@ -1304,11 +1292,9 @@ async fn test_auto_adapt_node_dns_with_singbox_check() {
     let _ = std::fs::remove_dir_all(&temp_dir);
     std::fs::create_dir_all(&temp_dir).unwrap();
 
-    let cores_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("resources")
-        .join("cores");
-    let singbox_bin = cores_dir.join(CoreType::SingBox.binary_name());
-    let mgr = CoreManager::new(&cores_dir, &temp_dir);
+    let singbox_bin = locate_core(CoreType::SingBox);
+    let cores_dir = singbox_bin.parent().unwrap();
+    let mgr = CoreManager::new(cores_dir, &temp_dir);
 
     let cn_wg = ProxyNode {
         id: "node-cn-wg".to_string(),
