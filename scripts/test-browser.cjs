@@ -6,7 +6,7 @@
 const { chromium } = require("playwright-core");
 const { readFile } = require("node:fs/promises");
 const path = require("node:path");
-const dist = process.env.DIST || path.resolve(__dirname, "../dist");
+const dist = path.resolve(process.env.DIST || path.join(__dirname, "../dist"));
 const skins = ["architectural-sketch", "soft-sketch", "classic-modern", "moonlit-sketch", "v10-clean"];
 const widths = [
   [360, 800],
@@ -228,7 +228,7 @@ async function open(browser, options) {
   await page.route("**/*", serve);
   await page.addInitScript(mock, options);
   await page.goto("http://localhost/index.html");
-  await page.waitForSelector("main button:visible", { timeout: 4000 });
+  await page.waitForSelector("main button:visible");
   return page;
 }
 async function bench(browser) {
@@ -288,7 +288,6 @@ async function audit(browser, options) {
   const label = [skin, theme, width, state].join(" ");
   const errors = [];
   const page = await open(browser, { ...options, errors });
-  page.setDefaultTimeout(6500);
   const check = (cond, detail) => {
     if (!cond) errors.push(detail);
   };
@@ -307,8 +306,19 @@ async function audit(browser, options) {
       ][tab];
       if (tab === 3) await page.getByRole("button", { name: "添加订阅", exact: true }).first().waitFor();
       if (tab !== 5 || state !== "empty") await page.waitForFunction((key) => window.calls[key], command);
-      if (tab === 5 && state === "empty")
-        await page.waitForFunction(() => document.querySelector("main").innerText.includes("代理服务未启动"));
+      // IPC invocation only means the request started. Wait for the UI outcome
+      // before sampling layout or pressing a button disabled until data arrives.
+      if (tab === 2 && state === "loaded")
+        await page.waitForFunction(() => document.querySelector("main").innerText.includes("512"));
+      if (tab === 5) {
+        if (state === "empty")
+          await page.waitForFunction(() => document.querySelector("main").innerText.includes("代理服务未启动"));
+        else if (state === "failure")
+          await page.locator("main [role=status]").filter({ hasText: "连接列表刷新失败" }).first().waitFor();
+        else
+          await page.locator('main button[aria-label="断开"]').nth(state === "loaded" ? 79 : 2).waitFor();
+      }
+      if (tab === 7) await page.getByRole("switch", { name: "开机自动启动" }).first().waitFor();
       await page.evaluate(
         () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
       );
