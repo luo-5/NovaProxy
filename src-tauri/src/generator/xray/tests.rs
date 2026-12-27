@@ -291,3 +291,236 @@ fn test_xray_allow_lan_mandatory_auth_and_loopback_sysproxy() {
         assert!(local_sp.is_none());
     }
 }
+
+#[test]
+fn test_xray_26_flat_outbound_settings_roundtrip_and_redaction() {
+    use crate::model::{
+        HttpConfig, ProtocolType, ShadowsocksConfig, Socks5Config, TrojanConfig, VmessConfig,
+    };
+    use crate::monitor::redact_json_value;
+    use crate::parser::xray_json::parse_xray_config;
+    use std::collections::BTreeMap;
+
+    let mut headers = BTreeMap::new();
+    headers.insert("X-Audit".to_string(), "ok".to_string());
+
+    let nodes = vec![
+        ProxyNode {
+            id: "flat-vless".to_string(),
+            name: "VLESS".to_string(),
+            server: "vless.example.invalid".to_string(),
+            port: 443,
+            protocol: ProtocolType::Vless,
+            tls: Some(TlsConfig {
+                enabled: true,
+                server_name: Some("vless.example.invalid".to_string()),
+                ..TlsConfig::default()
+            }),
+            transport: None,
+            settings: ProtocolConfig::Vless(VlessConfig {
+                uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+                flow: Some("xtls-rprx-vision".to_string()),
+                encryption: "none".to_string(),
+                packet_encoding: None,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 0,
+            multiplex: None,
+            ipv4_only_egress: None,
+        },
+        ProxyNode {
+            id: "flat-vmess".to_string(),
+            name: "VMess".to_string(),
+            server: "vmess.example.invalid".to_string(),
+            port: 443,
+            protocol: ProtocolType::Vmess,
+            tls: Some(TlsConfig {
+                enabled: true,
+                server_name: Some("vmess.example.invalid".to_string()),
+                ..TlsConfig::default()
+            }),
+            transport: None,
+            settings: ProtocolConfig::Vmess(VmessConfig {
+                uuid: "22222222-2222-2222-2222-222222222222".to_string(),
+                alter_id: 2,
+                security: "auto".to_string(),
+                global_padding: None,
+                authenticated_length: None,
+                packet_encoding: None,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 1,
+            multiplex: None,
+            ipv4_only_egress: None,
+        },
+        ProxyNode {
+            id: "flat-trojan".to_string(),
+            name: "Trojan".to_string(),
+            server: "trojan.example.invalid".to_string(),
+            port: 443,
+            protocol: ProtocolType::Trojan,
+            tls: Some(TlsConfig {
+                enabled: true,
+                server_name: Some("trojan.example.invalid".to_string()),
+                ..TlsConfig::default()
+            }),
+            transport: None,
+            settings: ProtocolConfig::Trojan(TrojanConfig {
+                password: "trojan-secret-pw".to_string(),
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 2,
+            multiplex: None,
+            ipv4_only_egress: None,
+        },
+        ProxyNode {
+            id: "flat-ss".to_string(),
+            name: "Shadowsocks".to_string(),
+            server: "ss.example.invalid".to_string(),
+            port: 8388,
+            protocol: ProtocolType::Shadowsocks,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::Shadowsocks(ShadowsocksConfig {
+                method: "aes-256-gcm".to_string(),
+                password: "ss-secret-pw".to_string(),
+                plugin: None,
+                plugin_opts: None,
+                uot: Some(true),
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 3,
+            multiplex: None,
+            ipv4_only_egress: None,
+        },
+        ProxyNode {
+            id: "flat-socks".to_string(),
+            name: "SOCKS5".to_string(),
+            server: "socks.example.invalid".to_string(),
+            port: 1080,
+            protocol: ProtocolType::Socks5,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::Socks5(Socks5Config {
+                username: Some("s5user".to_string()),
+                password: Some("s5-secret-pass".to_string()),
+                udp: true,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 4,
+            multiplex: None,
+            ipv4_only_egress: None,
+        },
+        ProxyNode {
+            id: "flat-http".to_string(),
+            name: "HTTP".to_string(),
+            server: "http.example.invalid".to_string(),
+            port: 8080,
+            protocol: ProtocolType::Http,
+            tls: None,
+            transport: None,
+            settings: ProtocolConfig::Http(HttpConfig {
+                username: Some("huser".to_string()),
+                password: Some("http-secret-pass".to_string()),
+                headers,
+            }),
+            subscription_id: None,
+            group_id: None,
+            latency: None,
+            dialer_proxy: None,
+            preferred_core: None,
+            sort_order: 5,
+            multiplex: None,
+            ipv4_only_egress: None,
+        },
+    ];
+
+    let cfg_str = generate_xray_config(
+        &nodes,
+        &AppSettings::default(),
+        &RoutingSettings::default(),
+        Some("flat-ss"),
+    )
+    .expect("generate xray config for all 6 protocols");
+    let mut cfg: Value = serde_json::from_str(&cfg_str).unwrap();
+    let obs = cfg["outbounds"].as_array().unwrap();
+    for proto in ["vless", "vmess", "trojan", "shadowsocks", "socks", "http"] {
+        let ob = obs
+            .iter()
+            .find(|o| o["protocol"] == proto)
+            .unwrap_or_else(|| panic!("missing outbound for {proto}"));
+        let settings = ob["settings"].as_object().unwrap();
+        assert!(
+            !settings.contains_key("vnext"),
+            "{proto} must not emit vnext"
+        );
+        assert!(
+            !settings.contains_key("servers"),
+            "{proto} must not emit servers"
+        );
+        assert!(settings.contains_key("address"), "{proto} missing address");
+        assert!(settings.contains_key("port"), "{proto} missing port");
+    }
+
+    let http_ob = obs.iter().find(|o| o["protocol"] == "http").unwrap();
+    assert_eq!(http_ob["settings"]["headers"], json!({ "X-Audit": "ok" }));
+    assert_eq!(http_ob["settings"]["pass"], json!("http-secret-pass"));
+    let vmess_ob = obs.iter().find(|o| o["protocol"] == "vmess").unwrap();
+    assert_eq!(vmess_ob["settings"]["alterId"], json!(2));
+
+    let (parsed, warnings) = parse_xray_config(cfg.as_object().unwrap()).unwrap();
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(parsed.len(), 6);
+    assert!(parsed.iter().any(|n| matches!(
+        &n.settings,
+        ProtocolConfig::Shadowsocks(ss) if ss.password == "ss-secret-pw" && ss.uot == Some(true)
+    )));
+    assert!(parsed.iter().any(|n| matches!(
+        &n.settings,
+        ProtocolConfig::Socks5(s5) if s5.username.as_deref() == Some("s5user") && s5.password.as_deref() == Some("s5-secret-pass")
+    )));
+    assert!(parsed.iter().any(|n| matches!(
+        &n.settings,
+        ProtocolConfig::Http(h) if h.username.as_deref() == Some("huser") && h.password.as_deref() == Some("http-secret-pass")
+    )));
+    assert!(parsed.iter().any(|n| matches!(
+        &n.settings,
+        ProtocolConfig::Vmess(vm) if vm.alter_id == 2 && vm.uuid == "22222222-2222-2222-2222-222222222222"
+    )));
+
+    redact_json_value(&mut cfg);
+    let redacted_str = serde_json::to_string(&cfg).unwrap();
+    for secret in [
+        "11111111-1111-1111-1111-111111111111",
+        "22222222-2222-2222-2222-222222222222",
+        "trojan-secret-pw",
+        "ss-secret-pw",
+        "s5-secret-pass",
+        "http-secret-pass",
+    ] {
+        assert!(
+            !redacted_str.contains(secret),
+            "redacted JSON leaked secret {secret}"
+        );
+    }
+}

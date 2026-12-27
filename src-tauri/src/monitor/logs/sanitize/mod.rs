@@ -175,7 +175,9 @@ pub fn redact_json_value(value: &mut serde_json::Value) {
                         }
                     }
                 }
-                if is_sensitive_key_normalized(&norm) {
+                if is_sensitive_key_normalized(&norm)
+                    || matches!(norm.as_str(), "pass" | "pwd" | "cookie")
+                {
                     let is_empty = match v {
                         serde_json::Value::Null => true,
                         serde_json::Value::String(s) => s.is_empty() || s == "***REDACTED***",

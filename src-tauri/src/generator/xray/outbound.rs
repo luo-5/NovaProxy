@@ -60,7 +60,9 @@ pub(super) fn compile_xray_outbound(
 
     match &node.settings {
         ProtocolConfig::Vless(vl) => {
-            let mut user_obj = json!({
+            let mut settings_obj = json!({
+                "address": node.server,
+                "port": node.port,
                 "id": vl.uuid,
                 "encryption": vl.encryption
             });
@@ -77,7 +79,7 @@ pub(super) fn compile_xray_outbound(
                 if !f.is_empty() {
                     let is_vision = f.to_ascii_lowercase().contains("vision");
                     if !is_vision || (is_raw_tcp && has_tls_or_reality) {
-                        user_obj["flow"] = json!(f);
+                        settings_obj["flow"] = json!(f);
                     }
                 }
             }
@@ -85,39 +87,27 @@ pub(super) fn compile_xray_outbound(
             let mut ob = json!({
                 "tag": tag,
                 "protocol": "vless",
-                "settings": {
-                    "vnext": [
-                        {
-                            "address": node.server,
-                            "port": node.port,
-                            "users": [ user_obj ]
-                        }
-                    ]
-                }
+                "settings": settings_obj
             });
 
             ob["streamSettings"] = compile_xray_stream_settings(node, dialer.as_deref());
             Some(ob)
         }
         ProtocolConfig::Vmess(vm) => {
-            let user_obj = json!({
+            let mut settings_obj = json!({
+                "address": node.server,
+                "port": node.port,
                 "id": vm.uuid,
-                "alterId": vm.alter_id,
                 "security": vm.security
             });
+            if vm.alter_id > 0 {
+                settings_obj["alterId"] = json!(vm.alter_id);
+            }
 
             let mut ob = json!({
                 "tag": tag,
                 "protocol": "vmess",
-                "settings": {
-                    "vnext": [
-                        {
-                            "address": node.server,
-                            "port": node.port,
-                            "users": [ user_obj ]
-                        }
-                    ]
-                }
+                "settings": settings_obj
             });
 
             ob["streamSettings"] = compile_xray_stream_settings(node, dialer.as_deref());
@@ -128,13 +118,9 @@ pub(super) fn compile_xray_outbound(
                 "tag": tag,
                 "protocol": "trojan",
                 "settings": {
-                    "servers": [
-                        {
-                            "address": node.server,
-                            "port": node.port,
-                            "password": tr.password
-                        }
-                    ]
+                    "address": node.server,
+                    "port": node.port,
+                    "password": tr.password
                 }
             });
 
@@ -146,15 +132,11 @@ pub(super) fn compile_xray_outbound(
                 "tag": tag,
                 "protocol": "shadowsocks",
                 "settings": {
-                    "servers": [
-                        {
-                            "address": node.server,
-                            "port": node.port,
-                            "method": ss.method,
-                            "password": ss.password,
-                            "uot": ss.uot.unwrap_or(false)
-                        }
-                    ]
+                    "address": node.server,
+                    "port": node.port,
+                    "method": ss.method,
+                    "password": ss.password,
+                    "uot": ss.uot.unwrap_or(false)
                 }
             });
             if let Some(dp) = dialer {
@@ -331,23 +313,21 @@ pub(super) fn compile_xray_outbound(
             Some(ob)
         }
         ProtocolConfig::Socks5(s5) => {
-            let mut server_obj = json!({
+            let mut settings_obj = json!({
                 "address": node.server,
                 "port": node.port
             });
             if let Some(u) = &s5.username {
                 if !u.is_empty() {
-                    server_obj["users"] =
-                        json!([{ "user": u, "pass": s5.password.as_deref().unwrap_or("") }]);
+                    settings_obj["user"] = json!(u);
+                    settings_obj["pass"] = json!(s5.password.as_deref().unwrap_or(""));
                 }
             }
 
             let mut ob = json!({
                 "tag": tag,
                 "protocol": "socks",
-                "settings": {
-                    "servers": [ server_obj ]
-                }
+                "settings": settings_obj
             });
             if let Some(dp) = dialer {
                 ob["streamSettings"] = json!({
@@ -357,20 +337,16 @@ pub(super) fn compile_xray_outbound(
             Some(ob)
         }
         ProtocolConfig::Http(http) => {
-            let mut server_obj = json!({
+            let mut settings_obj = json!({
                 "address": node.server,
                 "port": node.port
             });
             if let Some(u) = &http.username {
                 if !u.is_empty() {
-                    server_obj["users"] =
-                        json!([{ "user": u, "pass": http.password.as_deref().unwrap_or("") }]);
+                    settings_obj["user"] = json!(u);
+                    settings_obj["pass"] = json!(http.password.as_deref().unwrap_or(""));
                 }
             }
-
-            let mut settings_obj = json!({
-                "servers": [ server_obj ]
-            });
             let mut safe_headers = Map::new();
             for (k, v) in &http.headers {
                 let kt = k.trim();

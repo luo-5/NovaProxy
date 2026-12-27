@@ -221,7 +221,7 @@ fn predict(
         }
         if let Some((_, scene)) = scene {
             scene.target_mode == SceneTargetMode::Auto
-                && scene.target_group_id.as_deref() == Some(g.id.as_str())
+                && scene.target_group_id.as_deref().map(str::trim) == Some(g.id.as_str())
         } else {
             tag.is_some_and(|t| {
                 if g.is_user_defined {
@@ -685,5 +685,52 @@ mod tests {
         assert_eq!(report["dns"]["remote"][0], "DoH");
         assert!(!report.to_string().contains("only-for-test"));
         assert!(report["online"].is_null());
+    }
+
+    #[test]
+    fn scene_policy_group_populates_group_index_and_members() {
+        let tmp = crate::test_support::WorkDir::new();
+        let db = Database::open_in_memory().unwrap();
+        let core = CoreManager::new(&tmp.0, &tmp.0);
+        let a = crate::parser::parse_share_link("socks5://a.example.org:1080#HK-01").unwrap();
+        db.upsert_node(&a).unwrap();
+        let mut settings = db.get_app_settings().unwrap();
+        settings.active_node_id = Some(a.id.clone());
+        settings.preferred_core = Some(CoreType::SingBox);
+        db.save_app_settings(&settings).unwrap();
+
+        let group = crate::model::NodeGroup {
+            id: "g-hk".into(),
+            name: "香港自动组".into(),
+            group_type: crate::model::GroupType::UrlTest,
+            filter_regex: Some("HK".into()),
+            is_user_defined: true,
+            ..Default::default()
+        };
+        db.save_user_group(&group, true).unwrap();
+
+        let mut routing = db.get_routing_settings().unwrap();
+        routing.scene_routing_enabled = true;
+        routing.scene_groups = crate::model::default_scene_groups();
+        routing.scene_groups[0].target_mode = SceneTargetMode::Auto;
+        routing.scene_groups[0].target_group_id = Some("g-hk".into());
+        db.save_routing_settings(&routing).unwrap();
+
+        let report = predict(
+            &db,
+            &core,
+            &RuleSimulationInput {
+                query: "api.openai.com".into(),
+                port: Some(443),
+                process_name: None,
+            },
+            "tcp",
+            true,
+        )
+        .unwrap();
+        assert_eq!(report["route"]["source"], "scene_group");
+        assert_eq!(report["route"]["scene_index"], 1);
+        assert_eq!(report["route"]["group_index"], 1);
+        assert_eq!(report["route"]["group_members"], 1);
     }
 }

@@ -38,3 +38,6 @@ Thumbs.db
 # Docker Compose local secrets
 /secrets/
 *.nvpbackup
+
+# Local remote Codex session marker (never commit)
+.codex_session_id

@@ -386,3 +386,98 @@ async fn test_download_206_bad_range_restarts_clean_and_size_limit_aborts() {
     server.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_resolve_core_archive_expected_sha256_api_digest_fallback_and_crosscheck() {
+    use super::core_update::resolve_core_archive_expected_sha256;
+
+    let asset = "mihomo-linux-amd64-compatible-v1.19.36.gz";
+    let sha_a = "fd5dffb1d8b3a9428fc63b42dc31c7620165cb46a76e0fe313eb1d41ef4d0f69";
+    let sha_a_upper = sha_a.to_ascii_uppercase();
+    let sha_b = "0000000000000000000000000000000000000000000000000000000000000001";
+    let sums = format!("{sha_a}  {asset}\n");
+    let api_a = format!("sha256:{sha_a}");
+    let api_b = format!("sha256:{sha_b}");
+
+    // (a) Standalone checksum file only (no API digest)
+    assert_eq!(
+        resolve_core_archive_expected_sha256(
+            CoreType::Mihomo,
+            "v1.19.36",
+            asset,
+            Some(("checksums.txt", &sums)),
+            None,
+        )
+        .unwrap(),
+        sha_a_upper
+    );
+
+    // (b) Standalone checksum file + matching API digest
+    assert_eq!(
+        resolve_core_archive_expected_sha256(
+            CoreType::Mihomo,
+            "v1.19.36",
+            asset,
+            Some(("checksums.txt", &sums)),
+            Some(&api_a),
+        )
+        .unwrap(),
+        sha_a_upper
+    );
+
+    // (c) Standalone checksum file + conflicting API digest fails closed with mismatch
+    assert!(matches!(
+        resolve_core_archive_expected_sha256(
+            CoreType::Mihomo,
+            "v1.19.36",
+            asset,
+            Some(("checksums.txt", &sums)),
+            Some(&api_b),
+        ),
+        Err(UpdaterError::ChecksumMismatch { .. })
+    ));
+
+    // (d) Missing standalone checksum file falls back to valid GitHub Release API sha256 digest
+    assert_eq!(
+        resolve_core_archive_expected_sha256(
+            CoreType::Mihomo,
+            "v1.19.36",
+            asset,
+            None,
+            Some(&api_a),
+        )
+        .unwrap(),
+        sha_a_upper
+    );
+    assert_eq!(
+        resolve_core_archive_expected_sha256(
+            CoreType::SingBox,
+            "v1.14.11",
+            "sing-box-1.14.11-linux-amd64.tar.gz",
+            None,
+            Some(&api_a),
+        )
+        .unwrap(),
+        sha_a_upper
+    );
+
+    // (e) Missing standalone checksum file + missing/invalid API digest stays fail-closed
+    for bad in [None, Some(""), Some("sha1:abcd"), Some("sha256:short")] {
+        assert!(matches!(
+            resolve_core_archive_expected_sha256(CoreType::Mihomo, "v1.19.36", asset, None, bad,),
+            Err(UpdaterError::ChecksumUnavailable(_))
+        ));
+    }
+
+    // (f) Present checksum file missing the target entry must NOT silently fall back
+    assert!(matches!(
+        resolve_core_archive_expected_sha256(
+            CoreType::Mihomo,
+            "v1.19.36",
+            asset,
+            Some(("checksums.txt", "deadbeef  other.gz\n")),
+            Some(&api_a),
+        ),
+        Err(UpdaterError::ChecksumUnavailable(_))
+    ));
+}

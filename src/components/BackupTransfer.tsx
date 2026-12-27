@@ -22,6 +22,39 @@ interface Preview extends Counts {
   warnings: string[];
 }
 
+export function BackupFilePicker({
+  label,
+  fileName,
+  onSelect,
+}: {
+  label: string;
+  fileName: string;
+  onSelect: (file?: File) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <label className={buttonStyle + " cursor-pointer inline-flex items-center"}>
+        <span>{label}</span>
+        <input
+          type="file"
+          aria-label={label}
+          accept=".nvpbackup,.json,application/json,application/octet-stream"
+          className="sr-only"
+          onChange={(event) => {
+            onSelect(event.currentTarget.files?.[0]);
+            event.currentTarget.value = "";
+          }}
+        />
+      </label>
+      {fileName && (
+        <span className="text-xs font-mono text-muted-foreground break-all" role="status">
+          {fileName}
+        </span>
+      )}
+    </div>
+  );
+}
+
 // Unmounting the sheet drops the encrypted buffer. The passphrase stays in
 // native password inputs, outside React state and diagnostic IPC tracing.
 export function BackupTransfer({ mobile = false }: { mobile?: boolean }) {
@@ -49,6 +82,7 @@ function TransferSheet({ close }: { close: () => void }) {
   const [mode, setMode] = useState<RestoreMode>("merge");
   const [ack, setAck] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [fileName, setFileName] = useState("");
   const [content, setContent] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [result, setResult] = useState<Counts | null>(null);
@@ -74,6 +108,7 @@ function TransferSheet({ close }: { close: () => void }) {
     if (busy || next === action) return;
     invalidate();
     clearPasswords();
+    setFileName("");
     setContent("");
     setMode("merge");
     setAction(next);
@@ -82,6 +117,7 @@ function TransferSheet({ close }: { close: () => void }) {
   async function chooseFile(file?: File) {
     if (!file) return;
     invalidate();
+    setFileName("");
     setContent("");
     if (file.size > maxBytes) {
       setMessage(t("backup.tooLarge"));
@@ -90,6 +126,7 @@ function TransferSheet({ close }: { close: () => void }) {
     setBusy(true);
     try {
       setContent(await file.text());
+      setFileName(file.name);
     } catch {
       setMessage(t("backup.fileError"));
     } finally {
@@ -124,6 +161,7 @@ function TransferSheet({ close }: { close: () => void }) {
         setPreview(await invoke<Preview>("preview_encrypted_backup_file", { content, passphrase }));
       } else {
         setResult(await invoke<Counts>("import_encrypted_backup_file", { content, passphrase, mode }));
+        setFileName("");
         setContent("");
         clearPasswords();
       }
@@ -168,22 +206,24 @@ function TransferSheet({ close }: { close: () => void }) {
           </div>
           <p className="text-xs leading-relaxed text-muted-foreground">{t("backup.description")}</p>
           {!exporting && (
-            <label className="block space-y-1">
-              <span>{t("backup.file")}</span>
-              <input type="file" accept=".nvpbackup,.json,application/json,application/octet-stream"
-                className="block w-full text-xs"
-                onChange={(event) => {
-                  void chooseFile(event.currentTarget.files?.[0]);
-                  event.currentTarget.value = "";
-                }} />
-            </label>
+            <BackupFilePicker
+              label={t("backup.file")}
+              fileName={fileName}
+              onSelect={(file) => {
+                void chooseFile(file);
+              }}
+            />
           )}
           {(!exporting || exported) && (
             <label className="block space-y-1">
               <span>{exported ? t("backup.saved") : t("backup.paste")}</span>
               <textarea readOnly={exported} spellCheck={false} rows={3} value={content}
                 className={inputStyle + " font-mono break-all"} maxLength={maxBytes + 1}
-                onChange={(event) => { invalidate(); setContent(event.target.value); }} />
+                onChange={(event) => {
+                  invalidate();
+                  setFileName("");
+                  setContent(event.target.value);
+                }} />
             </label>
           )}
           {exported ? (

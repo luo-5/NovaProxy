@@ -215,17 +215,32 @@ impl Database {
             &mut data.routing_settings.custom_rules,
             |r| &r.id,
             |r| &mut r.id,
-            |r| {
-                r.description
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| format!("name:{s}"))
-                    .unwrap_or_else(|| format!("{}:{}", r.rule_type.as_str(), r.pattern.trim()))
-            },
+            rule_merge_key,
         );
+        if !rules.is_empty() {
+            let mut next_order = rules
+                .iter()
+                .map(|r| r.sort_order)
+                .max()
+                .map_or(0, |m| m.saturating_add(1));
+            for rule in &mut data.routing_settings.custom_rules {
+                rule.sort_order = next_order;
+                next_order = next_order.saturating_add(1);
+            }
+        }
         Ok(())
     }
+}
+
+fn rule_merge_key(r: &RuleItem) -> String {
+    let pat = match r.rule_type {
+        RuleType::Domain | RuleType::DomainSuffix => {
+            r.pattern.trim().trim_matches('.').to_ascii_lowercase()
+        }
+        RuleType::DomainRegex | RuleType::ProcessName => r.pattern.trim().to_owned(),
+        _ => r.pattern.trim().to_ascii_lowercase(),
+    };
+    format!("{}:{pat}", r.rule_type.as_str())
 }
 
 // Fingerprints describe endpoints, not their dialer chains. If a new node's
@@ -507,5 +522,55 @@ mod tests {
         assert_eq!(added.dialer_proxy.as_deref(), Some("child"));
         assert_eq!(dest.get_app_settings().unwrap(), app);
         assert_eq!(dest.list_nodes().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn merge_preserves_preset_and_shared_description_rules() {
+        let source = Database::open_in_memory().unwrap();
+        let dest = Database::open_in_memory().unwrap();
+        let preset = crate::service::routing_presets::RoutingPreset::find("dev").unwrap();
+        let added = preset.merge(&source, false).unwrap();
+        assert_eq!(added.len(), 8);
+        for (idx, pattern) in ["a.example.org", "b.example.org"].iter().enumerate() {
+            source
+                .upsert_routing_rule(&RuleItem {
+                    id: format!("work-{idx}"),
+                    enabled: true,
+                    rule_type: RuleType::DomainSuffix,
+                    pattern: (*pattern).into(),
+                    action: RuleAction::Proxy,
+                    description: Some("工作".into()),
+                    sort_order: 10 + idx as i32,
+                })
+                .unwrap();
+        }
+        let local = RuleItem {
+            id: "local-0".into(),
+            enabled: true,
+            rule_type: RuleType::DomainSuffix,
+            pattern: "local.invalid".into(),
+            action: RuleAction::Direct,
+            description: Some("工作".into()),
+            sort_order: 5,
+        };
+        dest.upsert_routing_rule(&local).unwrap();
+
+        let first = dest
+            .apply_backup(source.backup_snapshot().unwrap(), BackupRestoreMode::Merge)
+            .unwrap();
+        assert_eq!(first.rules, 10);
+        let merged = dest.list_routing_rules().unwrap();
+        assert_eq!(merged.len(), 11);
+        assert_eq!(merged[0], local);
+        assert!(merged[1..]
+            .iter()
+            .enumerate()
+            .all(|(i, r)| { r.sort_order == 6 + i as i32 }));
+
+        let second = dest
+            .apply_backup(source.backup_snapshot().unwrap(), BackupRestoreMode::Merge)
+            .unwrap();
+        assert_eq!(second.rules, 0);
+        assert_eq!(dest.list_routing_rules().unwrap().len(), 11);
     }
 }

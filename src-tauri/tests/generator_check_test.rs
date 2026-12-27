@@ -1887,11 +1887,8 @@ async fn test_wave2_generator_fixes_d02_to_d13_with_binary_checks() {
     );
     assert_eq!(xhttp_extra["xPaddingBytes"], "100-1000");
     // D-11: vision flow stripped for xhttp, DNS present, HTTP inbound on mixed_port present
-    assert!(
-        xray_json["outbounds"][0]["settings"]["vnext"][0]["users"][0]
-            .get("flow")
-            .is_none()
-    );
+    assert!(xray_json["outbounds"][0]["settings"].get("vnext").is_none());
+    assert!(xray_json["outbounds"][0]["settings"].get("flow").is_none());
     assert!(xray_json.get("dns").is_some());
     assert!(xray_json["inbounds"]
         .as_array()

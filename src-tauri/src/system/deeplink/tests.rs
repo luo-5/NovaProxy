@@ -1,5 +1,6 @@
 use super::instance::acquire_single_instance_with_mutex_name;
 use super::*;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -173,4 +174,33 @@ fn test_deeplink_uppercase_scheme_and_ipc_crlf_rejected() {
     assert!(!forward_to_ipc_endpoint(&ep_file, Some("line1\nline2")));
     assert!(!forward_to_ipc_endpoint(&ep_file, Some("line1\rline2")));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_instance_mutex_name_for_data_dir_isolation() {
+    use super::instance::instance_mutex_name_for_data_dir;
+    let default_dir = PathBuf::from(r"C:\Users\Alice\AppData\Local\NovaProxy");
+    let same_dir = PathBuf::from(r"C:\Users\Alice\AppData\Local\NovaProxy\");
+    let custom_a = PathBuf::from(r"C:\Temp\NovaProxy-A");
+    let custom_b = PathBuf::from(r"C:\Temp\NovaProxy-B");
+
+    let default_name = instance_mutex_name_for_data_dir(&default_dir, &default_dir);
+    assert_eq!(default_name, r"Local\NovaProxy_SingleInstance_Mutex_v1");
+    assert_eq!(
+        instance_mutex_name_for_data_dir(&same_dir, &default_dir),
+        default_name
+    );
+
+    let name_a = instance_mutex_name_for_data_dir(&custom_a, &default_dir);
+    let name_b = instance_mutex_name_for_data_dir(&custom_b, &default_dir);
+    assert_ne!(name_a, default_name);
+    assert_ne!(name_b, default_name);
+    assert_ne!(name_a, name_b);
+    if cfg!(target_os = "windows") {
+        let custom_a_case = PathBuf::from("c:/temp/novaproxy-a/");
+        assert_eq!(
+            instance_mutex_name_for_data_dir(&custom_a_case, &default_dir),
+            name_a
+        );
+    }
 }

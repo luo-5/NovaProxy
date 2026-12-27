@@ -58,7 +58,7 @@ Compared to the official desktop `sing-box v1.14.10` release (`with_gvisor,with_
 - 16 KB ELF page alignment (`arm64` and `amd64`):
   `-extldflags=-Wl,-z,max-page-size=16384` and `CGO_LDFLAGS=-Wl,-z,max-page-size=16384`
 
-Android `libmihomo.so` and `libxray.so` are unmodified official upstream binaries for each target ABI fetched via [`scripts/fetch-cores.sh`](../scripts/fetch-cores.sh) (with `xray` omitted on 32-bit `armeabi-v7a` if no upstream release binary is published).
+Default `lite` Android release APKs bundle the trimmed source-built `libsingbox.so` together with unmodified official upstream `libxray.so` on 64-bit ABIs (`arm64-v8a`, `x86_64`, and `universal`); 32-bit `armeabi-v7a` omits `libxray.so` when no upstream 32-bit binary is published. The F-Droid lite variant (`*-fdroid-lite.apk`) bundles only the trimmed source-built `libsingbox.so`. Unmodified official upstream `libmihomo.so` is omitted from default `lite` release artifacts and is only bundled when building explicitly with `--core-mode full` via [`scripts/fetch-cores.sh`](../scripts/fetch-cores.sh).
 
 ---
 

@@ -23,7 +23,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && install -d -m700 -o novaproxy -g novaproxy /var/lib/novaproxy
 COPY --from=builder /out /opt/novaproxy
 COPY LICENSE docs/THIRD_PARTY_LICENSES.md docs/CORE_SOURCE_OFFER.md /opt/novaproxy/licenses/
-COPY --chmod=755 scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod 755 /usr/local/bin/docker-entrypoint.sh
 ENV NOVAPROXY_DATA_DIR=/var/lib/novaproxy PATH="/opt/novaproxy:${PATH}"
 USER novaproxy
 EXPOSE 7890/tcp

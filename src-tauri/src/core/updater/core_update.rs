@@ -17,7 +17,8 @@ use super::asset::{
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::asset::{
-    parse_release_checksum_for_asset, sanitize_asset_filename, select_checksum_asset,
+    parse_github_asset_sha256_digest, parse_release_checksum_for_asset, sanitize_asset_filename,
+    select_checksum_asset,
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::compute_file_sha256_async;
@@ -375,8 +376,10 @@ impl CoreUpdater {
 
     /// Downloads & extracts a candidate binary update to temp staging BEFORE stopping the live core
     /// (allowing the download itself to traverse the currently running local proxy).
-    /// When the upstream GitHub Release publishes an official checksum asset (`.dgst` / `SHA256SUMS`),
-    /// the downloaded archive is strictly verified against that SHA-256 digest before extraction.
+    /// Fails closed on integrity: uses an official release checksum asset (`.dgst` / `SHA256SUMS`)
+    /// when published (cross-checked against GitHub API `asset.digest` if present), and falls back
+    /// to the official GitHub Release API `asset.digest` (`sha256:<64-hex>`) when the upstream
+    /// release omits standalone checksum files (e.g. Mihomo / newer sing-box).
     pub async fn download_core_candidate(
         &self,
         core: CoreType,
@@ -420,38 +423,41 @@ impl CoreUpdater {
                 }
             })?;
 
-            // Fail closed: require an official SHA-256 checksum asset in the GitHub Release.
-            let cs_asset = select_checksum_asset(&release.assets, &asset.name).ok_or_else(|| {
-                UpdaterError::ChecksumUnavailable(format!(
-                    "Release '{}' for {} does not publish an official SHA-256 checksum asset for '{}'",
-                    release.tag_name, core, asset.name
-                ))
-            })?;
-
-            let resp = client
-                .get(&cs_asset.browser_download_url)
-                .send()
-                .await
-                .and_then(|r| r.error_for_status())
-                .map_err(|e| {
-                    UpdaterError::ChecksumUnavailable(format!(
-                        "Failed to download checksum asset '{}': {}",
-                        cs_asset.name, e
-                    ))
-                })?;
-            let txt = resp.text().await.map_err(|e| {
-                UpdaterError::ChecksumUnavailable(format!(
-                    "Failed to read checksum asset '{}': {}",
-                    cs_asset.name, e
-                ))
-            })?;
-            let expected_archive_sha256 = parse_release_checksum_for_asset(&txt, &asset.name)
-                .ok_or_else(|| {
-                    UpdaterError::ChecksumUnavailable(format!(
-                        "Checksum asset '{}' does not contain a valid SHA-256 entry for '{}'",
-                        cs_asset.name, asset.name
-                    ))
-                })?;
+            // Fail closed: prefer an official standalone checksum asset (cross-checked against
+            // GitHub API `asset.digest` when both exist), and fall back to the authoritative
+            // GitHub API `asset.digest` when upstream omits standalone checksum files.
+            let cs_downloaded =
+                if let Some(cs_asset) = select_checksum_asset(&release.assets, &asset.name) {
+                    let resp = client
+                        .get(&cs_asset.browser_download_url)
+                        .send()
+                        .await
+                        .and_then(|r| r.error_for_status())
+                        .map_err(|e| {
+                            UpdaterError::ChecksumUnavailable(format!(
+                                "Failed to download checksum asset '{}': {}",
+                                cs_asset.name, e
+                            ))
+                        })?;
+                    let txt = resp.text().await.map_err(|e| {
+                        UpdaterError::ChecksumUnavailable(format!(
+                            "Failed to read checksum asset '{}': {}",
+                            cs_asset.name, e
+                        ))
+                    })?;
+                    Some((cs_asset.name.clone(), txt))
+                } else {
+                    None
+                };
+            let expected_archive_sha256 = resolve_core_archive_expected_sha256(
+                core,
+                &release.tag_name,
+                &asset.name,
+                cs_downloaded
+                    .as_ref()
+                    .map(|(name, txt)| (name.as_str(), txt.as_str())),
+                asset.digest.as_deref(),
+            )?;
 
             let safe_asset_name = sanitize_asset_filename(&asset.name)?;
             let temp_dir =
@@ -641,6 +647,39 @@ pub(super) fn copy_bounded<R: Read, W: std::io::Write>(
         )));
     }
     Ok(written)
+}
+
+#[cfg(any(test, not(any(target_os = "android", target_os = "ios"))))]
+pub(super) fn resolve_core_archive_expected_sha256(
+    core: CoreType,
+    tag_name: &str,
+    asset_name: &str,
+    checksum_asset_result: Option<(&str, &str)>,
+    api_digest_raw: Option<&str>,
+) -> Result<String, UpdaterError> {
+    let api_sha256 = parse_github_asset_sha256_digest(api_digest_raw);
+    if let Some((cs_name, txt)) = checksum_asset_result {
+        let file_sha256 = parse_release_checksum_for_asset(txt, asset_name).ok_or_else(|| {
+            UpdaterError::ChecksumUnavailable(format!(
+                "Checksum asset '{cs_name}' does not contain a valid SHA-256 entry for '{asset_name}'"
+            ))
+        })?;
+        if let Some(api_sha) = api_sha256 {
+            if !file_sha256.eq_ignore_ascii_case(&api_sha) {
+                return Err(UpdaterError::ChecksumMismatch {
+                    expected: file_sha256,
+                    actual: api_sha,
+                });
+            }
+        }
+        return Ok(file_sha256);
+    }
+    if let Some(api_sha) = api_sha256 {
+        return Ok(api_sha);
+    }
+    Err(UpdaterError::ChecksumUnavailable(format!(
+        "Release '{tag_name}' for {core} does not publish an official SHA-256 checksum asset or GitHub API sha256 digest for '{asset_name}'"
+    )))
 }
 
 #[cfg(any(test, not(any(target_os = "android", target_os = "ios"))))]

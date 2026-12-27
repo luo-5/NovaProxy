@@ -235,6 +235,52 @@ pub fn forward_to_ipc_endpoint(endpoint_file: &Path, deep_link: Option<&str>) ->
     reader.read_line(&mut ack).is_ok() && ack.trim() == "OK"
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn normalize_mutex_dir(path: &Path) -> String {
+    let resolved = std::fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_path_buf());
+    let mut normalized = resolved.to_string_lossy().replace('\\', "/");
+    if let Some(stripped) = normalized.strip_prefix("//?/") {
+        normalized = stripped.to_string();
+    }
+    while normalized.len() > 1 && normalized.ends_with('/') {
+        normalized.pop();
+    }
+    if cfg!(target_os = "windows") {
+        normalized = normalized.to_lowercase();
+    }
+    normalized
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn instance_mutex_name_for_data_dir(
+    app_data_dir: &Path,
+    default_data_dir: &Path,
+) -> String {
+    use sha2::{Digest, Sha256};
+    let base = if cfg!(target_os = "windows") {
+        #[cfg(target_os = "windows")]
+        {
+            INSTANCE_MUTEX_NAME
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            unreachable!()
+        }
+    } else {
+        r"Local\NovaProxy_SingleInstance_Mutex_v1"
+    };
+    let app_norm = normalize_mutex_dir(app_data_dir);
+    let default_norm = normalize_mutex_dir(default_data_dir);
+    if app_norm == default_norm {
+        return base.to_string();
+    }
+    let digest = Sha256::digest(app_norm.as_bytes());
+    let suffix = hex::encode(&digest[..8]);
+    format!("{base}_{suffix}")
+}
+
 /// Acquires a desktop single-instance lock or forwards the invocation to the live primary instance.
 /// When `wait_for_handoff` is true and an existing lock is held, retries up to 20 times (150ms apart)
 /// before forwarding/returning `ForwardedToExisting`.
@@ -248,14 +294,17 @@ where
     F: Fn(Option<String>) + Send + Sync + 'static,
 {
     #[cfg(target_os = "windows")]
-    let mutex_name = INSTANCE_MUTEX_NAME;
+    let mutex_name = instance_mutex_name_for_data_dir(
+        app_data_dir,
+        &crate::service::runtime::resolve_default_data_dir(),
+    );
     #[cfg(not(target_os = "windows"))]
     let mutex_name = "";
     acquire_single_instance_with_mutex_name(
         app_data_dir,
         deep_link,
         wait_for_handoff,
-        mutex_name,
+        &mutex_name,
         on_message,
     )
 }
