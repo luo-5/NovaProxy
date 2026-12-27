@@ -34,7 +34,7 @@ export function NodeGrid({ state }: { state: ProxiesState }) {
       ) : loadError && nodes.length === 0 ? null : nodes.length === 0 ? (
         <div className="sketch-card sketch-hatch-soft p-10 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center gap-3">
           {isMoonlit ? (
-            <SkinEmptyIllustration src={MOONLIT_ASSETS.heroes.empty} className="mb-1 max-w-[260px]" />
+            <SkinEmptyIllustration kind="empty" className="mb-1 max-w-[260px]" />
           ) : (
             <Server className="w-10 h-10 md:w-12 md:h-12 text-muted-foreground" />
           )}

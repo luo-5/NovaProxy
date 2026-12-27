@@ -19,13 +19,14 @@ import { getAppVersion } from "../lib/ipc";
 import { deferOverlayHistoryPop, pushOverlayBackHandler } from "../lib/mobileBackStack";
 import { SkinDivider, SkinIcon, useIsMoonlitSketch } from "./SkinDecor";
 import { SkinPickerModal } from "./SkinPickerModal";
-import { MOONLIT_ASSETS } from "../lib/skinAssets";
+import { CELESTIAL_ASSETS, MOONLIT_ASSETS } from "../lib/skinAssets";
 import { isTauriRuntime } from "../lib/runtime";
 
 export const Sidebar: React.FC = () => {
   const { t } = useTranslation();
   const {
     currentTab,
+    uiTheme,
     setCurrentTab,
     isConnected,
     coreStatus,
@@ -324,6 +325,10 @@ export const Sidebar: React.FC = () => {
           </nav>
         </div>
 
+        {uiTheme === "celestial-atlas" && (
+          <img src={CELESTIAL_ASSETS.heroes.sidebarEmblem} alt="" aria-hidden="true"
+            className="atlas-emblem pointer-events-none mx-auto select-none object-contain" />
+        )}
         {isMoonlit && (
           <div
             className="relative mt-auto hidden [@media(min-height:700px)]:flex flex-col"

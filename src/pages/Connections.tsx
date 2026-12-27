@@ -30,6 +30,7 @@ import {
   SkinOrnament,
   useDraftingKicker,
   useIsMoonlitSketch,
+  useHasIllustrations,
 } from "../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
@@ -54,6 +55,7 @@ export const Connections: React.FC = () => {
   const isPageVisible = usePageVisibility();
   const isStandaloneXray = isConnected && coreStatus !== null && !coreStatus.supports_clash_api;
   const isMoonlit = useIsMoonlitSketch();
+  const hasIllustrations = useHasIllustrations();
   const pageKicker = useDraftingKicker(t("art.connections"), t("art.connectionsClean"));
 
   const session = isConnected && !isStandaloneXray
@@ -370,8 +372,8 @@ export const Connections: React.FC = () => {
       {/* Connections List / Table */}
       {!isConnected ? (
         <div className="sketch-hatch-soft border border-ink/30 rounded-sketch p-8 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
-          {isMoonlit ? (
-            <SkinEmptyIllustration src={MOONLIT_ASSETS.misc.emptyConnections} className="mb-4 max-w-[260px]" />
+          {hasIllustrations ? (
+            <SkinEmptyIllustration kind="emptyConnections" className="mb-4 max-w-[260px]" />
           ) : (
             <Radio className="w-10 h-10 md:w-12 md:h-12 stroke-[1.5] mb-3 text-muted-foreground" />
           )}
@@ -390,8 +392,8 @@ export const Connections: React.FC = () => {
         </div>
       ) : refreshFailed && !connections.length ? null : connections.length === 0 ? (
         <div className="sketch-hatch-soft border border-ink/30 rounded-sketch p-8 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
-          {isMoonlit ? (
-            <SkinEmptyIllustration src={MOONLIT_ASSETS.misc.emptyConnections} className="mb-4 max-w-[260px]" />
+          {hasIllustrations ? (
+            <SkinEmptyIllustration kind="emptyConnections" className="mb-4 max-w-[260px]" />
           ) : (
             <Activity className="w-10 h-10 md:w-12 md:h-12 stroke-[1.5] mb-3 text-muted-foreground" />
           )}

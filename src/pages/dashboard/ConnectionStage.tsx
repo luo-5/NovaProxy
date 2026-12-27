@@ -1,10 +1,14 @@
 import { Power, Copy, Check } from "../../components/icons/SketchIcons";
 import { StructuralStudyArt } from "../../components/StructuralStudyArt";
-import { SkinCornerOrnaments, SkinPowerArtwork } from "../../components/SkinDecor";
-import { MOONLIT_ASSETS } from "../../lib/skinAssets";
+import { SkinCornerOrnaments, SkinDivider, SkinPowerArtwork } from "../../components/SkinDecor";
+import { ARCHITECTURAL_ASSETS, CELESTIAL_ASSETS, MOONLIT_ASSETS } from "../../lib/skinAssets";
+import { useAppStore } from "../../stores/appStore";
 import type { DashboardState } from "./useDashboard";
 
 export function ConnectionStage({ state }: { state: DashboardState }) {
+  const skin = useAppStore((s) => s.uiTheme);
+  const atlas = skin === "celestial-atlas";
+  const architectural = skin === "architectural-sketch";
   const {
     t, isMoonlit, isConnected, theme, busy, androidVpnStatus, errorMsg, portCopied,
     isAndroid, isAndroidRootTun, handleToggleConnect, activePort, copyProxyPort, proxyUrl,
@@ -243,35 +247,53 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
           </>
         ) : (
           <>
-            <div className="draft-registration hidden lg:block" aria-hidden="true">
-              <i className="tl" />
-              <i className="tr" />
-              <i className="br" />
-              <i className="bl" />
-            </div>
+            {architectural && (
+              <img src={ARCHITECTURAL_ASSETS.backdropElevation} alt="" aria-hidden="true"
+                className="study-elevation pointer-events-none absolute select-none" />
+            )}
+            {architectural || atlas ? (
+              <SkinCornerOrnaments layer="front" className="hidden lg:block" />
+            ) : (
+              <div className="draft-registration hidden lg:block" aria-hidden="true">
+                <i className="tl" />
+                <i className="tr" />
+                <i className="br" />
+                <i className="bl" />
+              </div>
+            )}
 
             {/* Editorial header strip (desktop + mobile) */}
-            <div className="relative z-10 flex w-full items-start justify-between gap-3 px-1 pt-0.5 lg:px-5 lg:pt-5">
+            <div className="stage-title relative z-10 flex w-full items-start justify-between gap-3 px-1 pt-0.5 lg:px-5 lg:pt-5">
               <div className="min-w-0">
                 <span className="block font-mono text-[9px] tracking-[1.2px] text-muted-foreground">
-                  {t("art.cover")}
+                  {atlas ? t("art.atlasChart") : t("art.cover")}
                 </span>
                 <h2 className="mt-0.5 font-serif text-[16px] font-semibold leading-tight text-foreground lg:text-[18px]">
-                  {t("art.study")}
+                  {atlas ? t("art.atlasTitle") : t("art.study")}
                 </h2>
               </div>
               <span className="shrink-0 whitespace-nowrap font-mono text-[9px] tracking-[1px] text-muted-foreground">
-                {t("art.plateNumber")}
+                {atlas ? t(isConnected ? "art.atlasConnected" : "art.atlasIdle") : t("art.plateNumber")}
               </span>
             </div>
 
-            {/* Isometric compass sketch centerpiece */}
-            <div className="relative z-0 flex min-h-0 flex-1 items-center justify-center -mt-3 -mb-4 lg:my-0 lg:px-4">
-              <StructuralStudyArt
-                connected={isConnected}
-                className="h-[225px] w-auto max-w-full sm:h-[260px] lg:h-auto lg:max-h-[calc(100dvh-13rem)] lg:w-full lg:max-w-[390px]"
-              />
+            <div className="stage-study relative z-0 flex min-h-0 flex-1 items-center justify-center -mt-3 -mb-4 lg:my-0 lg:px-4">
+              {atlas ? (
+                <picture className="atlas-voyage" aria-hidden="true">
+                  <source media="(max-width: 1023px)" srcSet={CELESTIAL_ASSETS.heroes.mobileHero} />
+                  <img
+                    alt="" draggable={false}
+                    src={isConnected ? CELESTIAL_ASSETS.heroes.desktopConnected : CELESTIAL_ASSETS.heroes.desktopIdle}
+                  />
+                </picture>
+              ) : (
+                <StructuralStudyArt
+                  connected={isConnected}
+                  className="h-[225px] w-auto max-w-full sm:h-[260px] lg:h-auto lg:max-h-[calc(100dvh-13rem)] lg:w-full lg:max-w-[390px]"
+                />
+              )}
             </div>
+            {(atlas || architectural) && <SkinDivider className="mb-3 hidden lg:flex" />}
 
             {/* Mobile bottom gradient fade into canvas */}
             <div
@@ -294,6 +316,7 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
                   }
                   className="editorial-power-ring h-12 w-12"
                 >
+                  <SkinPowerArtwork connected={isConnected} busy={isTransitioning} />
                   <Power className="h-4 w-4" aria-hidden="true" />
                 </button>
                 <div className="min-w-0">

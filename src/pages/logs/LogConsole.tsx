@@ -1,13 +1,13 @@
 import { Terminal, ArrowDownCircle } from "../../components/icons/SketchIcons";
-import { SkinEmptyIllustration } from "../../components/SkinDecor";
-import { MOONLIT_ASSETS } from "../../lib/skinAssets";
+import { SkinEmptyIllustration, useHasIllustrations } from "../../components/SkinDecor";
 import type { LogsState } from "./useLogs";
 
 export function LogConsole({ state }: { state: LogsState }) {
+  const hasIllustrations = useHasIllustrations();
   const {
     t, logs, verboseDiagnostics, viewMode, autoScroll, setAutoScroll, telemetry,
     diskFileContent, setShowAllLogs, logContainerRef, filteredLogs, handleCopySingleLog,
-    MOBILE_LOG_CAP, isLogsCapped, displayedLogs, isMoonlit, levelBadgeClass, hasLogFilters,
+    MOBILE_LOG_CAP, isLogsCapped, displayedLogs, levelBadgeClass, hasLogFilters,
     resetLogFilters, levelLabels,
   } = state;
   return (
@@ -74,9 +74,9 @@ export function LogConsole({ state }: { state: LogsState }) {
                     {t("common.resetFilters")}
                   </button>
                 </div>
-              ) : isMoonlit ? (
+              ) : hasIllustrations ? (
                 <div className="flex min-h-[220px] flex-col items-center justify-center gap-3 py-4 font-sans">
-                  <SkinEmptyIllustration src={MOONLIT_ASSETS.misc.emptyLogs} className="max-w-[240px]" />
+                  <SkinEmptyIllustration kind="emptyLogs" className="max-w-[240px]" />
                   <p className="max-w-sm text-center text-[11px] leading-relaxed text-muted-foreground">
                     {t("logs.consoleReady")}
                   </p>

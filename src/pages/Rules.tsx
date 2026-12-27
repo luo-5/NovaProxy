@@ -62,11 +62,10 @@ export const Rules: React.FC = () => {
       {/* Header & Tabs */}
       <div
         className={`flex flex-col md:flex-row md:flex-wrap md:items-end md:justify-between gap-3 md:gap-4 ${
-          isMoonlit ? "relative overflow-x-clip md:min-h-[120px]" : ""
+          isMoonlit ? "relative overflow-x-clip md:min-h-[120px]" : "relative skin-illustrated-header"
         }`}
       >
-        {/* Moonlit Sketch only: paper-plane banner drifts above the tabs, fading into the page. */}
-        <SkinPageBanner src={MOONLIT_ASSETS.misc.headerRules} className="bottom-10 hidden md:block" />
+        <SkinPageBanner kind="headerRules" className="bottom-10 hidden md:block" />
         <SkinOrnament
           src={MOONLIT_ASSETS.ornaments.featherLeft}
           className="absolute right-[21%] top-0 hidden h-20 w-16 opacity-[0.2] md:block"

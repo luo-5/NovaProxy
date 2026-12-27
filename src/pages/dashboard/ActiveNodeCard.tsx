@@ -1,5 +1,5 @@
 import { ArrowLeftRight, Power, Server, Sparkles, RefreshCw } from "../../components/icons/SketchIcons";
-import { SkinIcon, SkinPowerArtwork } from "../../components/SkinDecor";
+import { SkinCornerOrnaments, SkinIcon, SkinPowerArtwork } from "../../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../../lib/skinAssets";
 import type { DashboardState } from "./useDashboard";
 
@@ -12,7 +12,7 @@ export function ActiveNodeCard({ state }: { state: DashboardState }) {
   } = state;
   return (
     <>
-      {/* Mobile floating Power + Active Node fusion capsule (all 4 themes) */}
+      {/* Mobile floating Power + Active Node fusion capsule */}
       {!isMoonlit && (
         <section
           aria-label={t("dashboard.currentProxy")}
@@ -30,6 +30,7 @@ export function ActiveNodeCard({ state }: { state: DashboardState }) {
             }
             className="editorial-power-ring h-14 w-14 shrink-0"
           >
+            <SkinPowerArtwork connected={isConnected} busy={isTransitioning} />
             <Power className="h-5 w-5" aria-hidden="true" />
           </button>
 
@@ -82,9 +83,10 @@ export function ActiveNodeCard({ state }: { state: DashboardState }) {
         className={`relative z-10 min-w-0 p-3 lg:p-4 ${
           isMoonlit
             ? "moonlit-fusion-card -mt-10 lg:mt-0"
-            : "draft-card hidden lg:block"
+            : "draft-card isolate hidden lg:block"
         }`}
       >
+        {!isMoonlit && <SkinCornerOrnaments />}
         <div className="flex min-w-0 items-center gap-2.5 lg:gap-3">
           {isMoonlit && (
             <button

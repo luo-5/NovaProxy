@@ -37,7 +37,7 @@ export function SubscriptionCards({ state }: { state: SubscriptionsState }) {
       ) : loadError && subscriptions.length === 0 ? null : subscriptions.length === 0 ? (
         <div className="sketch-card sketch-hatch-soft p-12 text-center text-muted-foreground flex flex-col items-center justify-center gap-3">
           {isMoonlit ? (
-            <SkinEmptyIllustration src={MOONLIT_ASSETS.heroes.empty} className="mb-1 max-w-[260px]" />
+            <SkinEmptyIllustration kind="empty" className="mb-1 max-w-[260px]" />
           ) : (
             <Rss className="w-12 h-12 stroke-[1.5] text-muted-foreground" />
           )}

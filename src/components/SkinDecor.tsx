@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { ProtocolType } from "../lib/ipc";
-import { MOONLIT_ASSETS } from "../lib/skinAssets";
+import { ARCHITECTURAL_ASSETS as ARCH, CELESTIAL_ASSETS as ATLAS, MOONLIT_ASSETS } from "../lib/skinAssets";
 import { useAppStore } from "../stores/appStore";
 
 function joinClassNames(...values: Array<string | false | null | undefined>): string {
@@ -9,6 +9,41 @@ function joinClassNames(...values: Array<string | false | null | undefined>): st
 
 export function useIsMoonlitSketch(): boolean {
   return useAppStore((state) => state.uiTheme) === "moonlit-sketch";
+}
+
+// Only resolve assets for the active theme. Picker covers are deliberately separate.
+const artSets = {
+  "architectural-sketch": {
+    corner: ARCH.cornerDrafting,
+    stage: ARCH.cornerDrafting,
+    divider: ARCH.dividerScale,
+    active: ARCH.activeBlueprintStamp,
+    emptyConnections: ARCH.emptyConnections,
+    emptyLogs: ARCH.emptyLogs,
+    headerRules: ARCH.headerStudio,
+    headerSubs: ARCH.headerStudio,
+  },
+  "celestial-atlas": {
+    corner: ATLAS.ornaments.cornerAstrolabe,
+    stage: ATLAS.ornaments.cornerCompass,
+    divider: ATLAS.ornaments.dividerStars,
+    active: ATLAS.ornaments.activeWing,
+    emptyConnections: ATLAS.misc.emptyConnections,
+    emptyLogs: ATLAS.misc.emptyLogs,
+    headerRules: ATLAS.misc.headerRules,
+    headerSubs: ATLAS.misc.headerSubs,
+  },
+};
+
+function useArtwork() {
+  const theme = useAppStore((state) => state.uiTheme);
+  if (theme === "moonlit-sketch") return MOONLIT_ASSETS;
+  if (theme === "celestial-atlas" || theme === "architectural-sketch") return artSets[theme];
+  return null;
+}
+
+export function useHasIllustrations() {
+  return useArtwork() !== null;
 }
 
 export function useIsV10Clean(): boolean {
@@ -101,8 +136,9 @@ export function SkinIcon({
   className,
   imgClassName,
 }: SkinIconProps) {
-  const isMoonlit = useIsMoonlitSketch();
-  if (!isMoonlit) return <>{fallback}</>;
+  const theme = useAppStore((state) => state.uiTheme);
+  const atlasBrand = theme === "celestial-atlas" && asset === MOONLIT_ASSETS.misc.brandLogo;
+  if (!atlasBrand && theme !== "moonlit-sketch") return <>{fallback}</>;
 
   return (
     <span
@@ -110,13 +146,14 @@ export function SkinIcon({
       aria-hidden="true"
     >
       <img
-        src={asset}
+        src={atlasBrand ? ATLAS.misc.brandLogo : asset}
         alt=""
         aria-hidden="true"
         decoding="async"
         draggable={false}
         className={joinClassNames(
-          "moonlit-ink-asset h-full w-full object-contain",
+          !atlasBrand && "moonlit-ink-asset",
+          "h-full w-full object-contain",
           imgClassName
         )}
       />
@@ -135,8 +172,18 @@ export function SkinPowerArtwork({
   busy,
   className,
 }: SkinPowerArtworkProps) {
-  const isMoonlit = useIsMoonlitSketch();
-  if (!isMoonlit) return null;
+  const theme = useAppStore((state) => state.uiTheme);
+  if (theme === "celestial-atlas") {
+    const { powerRingIdle, powerRingBusy, powerRingConnected } = ATLAS.buttons;
+    return (
+      <img
+        alt="" aria-hidden="true" draggable={false}
+        src={busy ? powerRingBusy : connected ? powerRingConnected : powerRingIdle}
+        className={joinClassNames("atlas-power-rim pointer-events-none", busy && "atlas-turning")}
+      />
+    );
+  }
+  if (theme !== "moonlit-sketch") return null;
 
   const asset = busy
     ? MOONLIT_ASSETS.buttons.powerConnecting
@@ -197,9 +244,10 @@ export function SkinCornerOrnaments({
   positions = "all",
   layer = "back",
 }: SkinCornerOrnamentsProps) {
-  const isMoonlit = useIsMoonlitSketch();
-  if (!isMoonlit) return null;
-
+  const art = useArtwork();
+  if (!art) return null;
+  const moonlit = "ornaments" in art;
+  const src = moonlit ? CORNER_ASSETS[variant] : layer === "front" ? art.stage : art.corner;
   return (
     <span
       className={joinClassNames(
@@ -212,13 +260,14 @@ export function SkinCornerOrnaments({
       {CORNER_SETS[positions].map((position) => (
         <img
           key={position}
-          src={CORNER_ASSETS[variant]}
+          src={src}
           alt=""
           aria-hidden="true"
           decoding="async"
           draggable={false}
           className={joinClassNames(
-            "moonlit-ink-asset pointer-events-none absolute h-11 w-11 select-none object-contain opacity-[0.22] dark:opacity-[0.16]",
+            "pointer-events-none absolute select-none object-contain",
+            moonlit ? "moonlit-ink-asset h-11 w-11 opacity-[0.22] dark:opacity-[0.16]" : "skin-engraving skin-corner",
             CORNER_POSITIONS[position]
           )}
         />
@@ -227,10 +276,13 @@ export function SkinCornerOrnaments({
   );
 }
 
-/** Restrained rose-grey flourish reserved for the currently selected node. */
 export function SkinActiveNodeDecor() {
-  const isMoonlit = useIsMoonlitSketch();
-  if (!isMoonlit) return null;
+  const art = useArtwork();
+  if (!art) return null;
+  if ("active" in art) {
+    return <img alt="" aria-hidden="true" draggable={false} src={art.active}
+      className="skin-engraving skin-active-stamp pointer-events-none absolute select-none object-contain" />;
+  }
 
   return (
     <span
@@ -266,18 +318,19 @@ export function SkinActiveNodeDecor() {
 }
 
 interface SkinDividerProps {
-  variant?: "bow" | "diamond";
+  variant?: "bow" | "diamond" | "header";
   className?: string;
 }
 
 export function SkinDivider({ variant = "diamond", className }: SkinDividerProps) {
-  const isMoonlit = useIsMoonlitSketch();
-  if (!isMoonlit) return null;
+  const art = useArtwork();
+  if (!art || (variant === "header" && !("divider" in art))) return null;
 
-  const asset =
-    variant === "bow"
-      ? MOONLIT_ASSETS.ornaments.dividerRibbonBow
-      : MOONLIT_ASSETS.ornaments.dividerDiamondKnot;
+  const asset = "divider" in art
+    ? art.divider
+    : variant === "bow"
+      ? art.ornaments.dividerRibbonBow
+      : art.ornaments.dividerDiamondKnot;
 
   return (
     <div
@@ -293,14 +346,15 @@ export function SkinDivider({ variant = "diamond", className }: SkinDividerProps
         aria-hidden="true"
         decoding="async"
         draggable={false}
-        className="moonlit-ink-asset pointer-events-none h-4 max-w-full select-none object-contain md:h-5"
+        className={joinClassNames("pointer-events-none h-4 max-w-full select-none object-contain md:h-5",
+          "divider" in art ? "skin-engraving" : "moonlit-ink-asset")}
       />
     </div>
   );
 }
 
 interface SkinEmptyIllustrationProps {
-  src: string;
+  kind: "emptyConnections" | "emptyLogs" | "empty";
   /** Accessible description; omit (or pass "") for a purely decorative illustration. */
   alt?: string;
   caption?: string;
@@ -308,13 +362,17 @@ interface SkinEmptyIllustrationProps {
 }
 
 export function SkinEmptyIllustration({
-  src,
+  kind,
   alt = "",
   caption,
   className,
 }: SkinEmptyIllustrationProps) {
-  const isMoonlit = useIsMoonlitSketch();
-  if (!isMoonlit) return null;
+  const art = useArtwork();
+  if (!art) return null;
+  const moonlit = "heroes" in art;
+  const src = kind === "empty" ? (moonlit ? art.heroes.empty : null)
+    : moonlit ? art.misc[kind] : art[kind];
+  if (!src) return null;
 
   // Decorative by default: the surrounding empty-state copy already carries the meaning.
   const decorative = alt.trim().length === 0;
@@ -333,17 +391,18 @@ export function SkinEmptyIllustration({
           decoding="async"
           draggable={false}
           loading="lazy"
-          className="moonlit-ink-asset moonlit-empty-illustration mx-auto block max-h-56 w-full object-contain"
+          className={joinClassNames("mx-auto block max-h-56 w-full object-contain",
+            moonlit ? "moonlit-ink-asset moonlit-empty-illustration" : "skin-empty-art")}
         />
         {/* A single pencil sparkle drifting off the upper-right corner of the sketch. */}
-        <img
+        {moonlit && <img
           src={MOONLIT_ASSETS.ornaments.sparkleSingle}
           alt=""
           aria-hidden="true"
           decoding="async"
           draggable={false}
           className="moonlit-ink-asset moonlit-float pointer-events-none absolute right-[14%] top-0 h-5 w-5 select-none object-contain opacity-[0.38]"
-        />
+        />}
       </span>
       {caption && (
         <figcaption className="mt-2 text-center text-xs text-muted-foreground">
@@ -355,13 +414,17 @@ export function SkinEmptyIllustration({
 }
 
 interface SkinPageBannerProps {
-  src: string;
+  kind: "headerRules" | "headerSubs";
   className?: string;
 }
 
-export function SkinPageBanner({ src, className }: SkinPageBannerProps) {
-  const isMoonlit = useIsMoonlitSketch();
-  if (!isMoonlit) return null;
+export function SkinPageBanner({ kind, className }: SkinPageBannerProps) {
+  const art = useArtwork();
+  if (!art) return null;
+  if (!("misc" in art)) {
+    return <img alt="" aria-hidden="true" draggable={false} src={art[kind]}
+      className="skin-page-study pointer-events-none absolute right-0 top-0 hidden select-none object-contain object-right md:block" />;
+  }
 
   return (
     <div
@@ -372,7 +435,7 @@ export function SkinPageBanner({ src, className }: SkinPageBannerProps) {
       aria-hidden="true"
     >
       <img
-        src={src}
+        src={art.misc[kind]}
         alt=""
         aria-hidden="true"
         decoding="async"

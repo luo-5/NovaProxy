@@ -16,7 +16,7 @@ export const Dashboard: React.FC = () => {
     <div className="px-3.5 pt-0 pb-5 md:p-8 max-w-5xl mx-auto space-y-3 md:space-y-6 overflow-x-clip">
       <DashboardAlerts state={state} />
 
-      {/* Scheme 4 · Layered fixed background stage + scrolling foreground cards (all 4 themes) */}
+      {/* Scheme 4 · Layered fixed background stage + scrolling foreground cards */}
       <div className="block lg:grid lg:grid-cols-[minmax(320px,42%)_minmax(0,1fr)] lg:gap-5 lg:items-start">
         <ConnectionStage state={state} />
 

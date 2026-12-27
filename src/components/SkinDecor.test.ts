@@ -1,5 +1,24 @@
-import { describe, expect, it } from "vitest";
-import { getProtocolFrameVariant } from "./SkinDecor";
+import { readFileSync, readdirSync } from "node:fs";
+import { join, sep } from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { ARCHITECTURAL_ASSETS, CELESTIAL_ASSETS } from "../lib/skinAssets";
+import { UI_THEMES, type UiThemeId } from "../lib/themes";
+import {
+  getProtocolFrameVariant,
+  SkinActiveNodeDecor,
+  SkinCornerOrnaments,
+  SkinDivider,
+  SkinEmptyIllustration,
+  SkinPageBanner,
+  SkinPowerArtwork,
+} from "./SkinDecor";
+
+const state = vi.hoisted(() => ({ uiTheme: "architectural-sketch" as UiThemeId }));
+vi.mock("../stores/appStore", () => ({
+  useAppStore: (select: (s: typeof state) => unknown) => select(state),
+}));
 
 describe("Moonlit protocol frames", () => {
   it("maps protocol families to stable C04 variants", () => {
@@ -17,5 +36,71 @@ describe("Moonlit protocol frames", () => {
 
   it("uses a quiet deterministic frame for unknown protocols", () => {
     expect(getProtocolFrameVariant("future-protocol")).toBe("oval");
+  });
+});
+
+describe("Illustration delivery", () => {
+  it.each([
+    ["architectural-sketch", Object.values(ARCHITECTURAL_ASSETS), 8, 900_000],
+    ["celestial-atlas", Object.values(CELESTIAL_ASSETS).flatMap(Object.values), 18, 2_500_000],
+  ] as const)("keeps the %s manifest complete, transparent and within budget", (id, urls, count, budget) => {
+    const root = join(process.cwd(), "public", "themes", id);
+    const files = readdirSync(root, { recursive: true, encoding: "utf8" })
+      .filter((file) => file.endsWith(".webp"))
+      .map((file) => "/themes/" + id + "/" + file.split(sep).join("/"));
+    expect(new Set(urls)).toEqual(new Set(files));
+    expect(urls.length).toBe(count);
+    let bytes = 0;
+    for (const url of urls) {
+      const data = readFileSync(join(process.cwd(), "public", url));
+      bytes += data.length;
+      expect(data.toString("ascii", 8, 12)).toBe("WEBP");
+      if (!url.endsWith("/cover.webp")) {
+        // VP8X stores the alpha flag in bit 4 of the extended header.
+        expect(data.toString("ascii", 12, 16), url).toBe("VP8X");
+        expect(data[20] & 0x10, url).toBe(0x10);
+      }
+    }
+    expect(bytes).toBeLessThan(budget);
+  });
+
+  it.each(UI_THEMES)("only mounts ornaments belonging to $id", ({ id }) => {
+    state.uiTheme = id;
+    const html = [
+      createElement(SkinCornerOrnaments, { layer: "front" }),
+      createElement(SkinDivider, { variant: "diamond" }),
+      createElement(SkinActiveNodeDecor),
+      createElement(SkinEmptyIllustration, { kind: "emptyLogs" }),
+      createElement(SkinEmptyIllustration, { kind: "emptyConnections" }),
+      createElement(SkinPageBanner, { kind: "headerRules" }),
+      createElement(SkinPageBanner, { kind: "headerSubs" }),
+    ].map((node) => renderToStaticMarkup(node)).join("");
+    if (["classic-modern", "soft-sketch", "v10-clean"].includes(id)) {
+      expect(html).toBe("");
+    } else {
+      const images = [...html.matchAll(/<img [^>]*src="([^"]+)"[^>]*>/g)];
+      expect(images.length).toBeGreaterThanOrEqual(10);
+      for (const [tag, path] of images) {
+        expect(path.startsWith("/themes/" + id + "/")).toBe(true);
+        expect(tag).toContain('alt=""');
+        expect(tag).toContain('aria-hidden="true"');
+      }
+    }
+  });
+
+  it("shows exactly one brass ring and gives transitions precedence over connection state", () => {
+    const ring = (connected: boolean, busy: boolean) =>
+      renderToStaticMarkup(createElement(SkinPowerArtwork, { connected, busy }));
+    state.uiTheme = "celestial-atlas";
+    expect(ring(false, false)).toContain(CELESTIAL_ASSETS.buttons.powerRingIdle);
+    expect(ring(true, false)).toContain(CELESTIAL_ASSETS.buttons.powerRingConnected);
+    for (const connected of [true, false]) {
+      const html = ring(connected, true);
+      expect(html.match(/<img/g)).toHaveLength(1);
+      expect(html).toContain(CELESTIAL_ASSETS.buttons.powerRingBusy);
+      expect(html).toContain("atlas-turning");
+    }
+    state.uiTheme = "architectural-sketch";
+    expect(ring(true, false)).toBe("");
   });
 });

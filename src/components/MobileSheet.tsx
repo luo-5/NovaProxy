@@ -2,7 +2,7 @@ import React, { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2, X } from "./icons/SketchIcons";
 import { pushOverlayBackHandler } from "../lib/mobileBackStack";
-import { SkinOrnament } from "./SkinDecor";
+import { SkinDivider, SkinOrnament } from "./SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
 export interface MobileSheetProps {
@@ -140,6 +140,7 @@ const MobileSheetContent: React.FC<MobileSheetContentProps> = ({
         </div>
 
         <div className="relative flex shrink-0 items-center justify-between gap-3 border-b border-ink/35 px-4 py-3">
+          <SkinDivider variant="header" className="absolute inset-x-0 -bottom-2.5" />
           <SkinOrnament
             src={MOONLIT_ASSETS.ornaments.sparkleSingle}
             className="absolute -top-1 left-1.5 h-3 w-3 opacity-[0.24] md:left-1 md:top-1 md:h-2.5 md:w-2.5"
