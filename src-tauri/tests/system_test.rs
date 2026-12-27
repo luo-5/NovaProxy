@@ -10,7 +10,6 @@ use novaproxy_lib::system::deeplink::parse_deep_link;
 use novaproxy_lib::system::elevation::is_elevated;
 use novaproxy_lib::system::sysproxy::SystemProxyManager;
 use novaproxy_lib::system::tun::TunSettings;
-use std::path::PathBuf;
 
 #[path = "support/core_binary.rs"]
 mod core_binary;
@@ -456,6 +455,7 @@ async fn test_root_tun_bridge_config_schema_and_singbox_check() {
 fn test_linux_proxy_restores_independent_backends_and_retries() {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
     use std::process::Command;
     // Keep environment changes and desktop command doubles local to the child.
     if std::env::var_os("NVP_TEST_DESKTOP_CHILD").is_none() {
