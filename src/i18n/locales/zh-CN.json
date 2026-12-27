@@ -583,6 +583,7 @@
     "notConnectedDesc": "请先在仪表盘启动服务，即可实时监控网络会话",
     "noActiveTitle": "暂无活跃连接",
     "noActiveDesc": "当应用产生网络请求时，连接记录会实时展示在这里",
+    "refreshFailed": "连接列表刷新失败，当前数据可能已过期。请检查内核是否正在运行。",
     "closeFailed": "断开连接失败，请确认内核仍在运行后重试。",
     "closeAllTitle": "断开全部连接",
     "closeAllConfirm": "确定断开当前所有 {{count}} 条活跃网络连接吗？",

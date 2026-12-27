@@ -583,6 +583,7 @@
     "notConnectedDesc": "Start the core service on Dashboard to track real-time connections.",
     "noActiveTitle": "No Active Connections",
     "noActiveDesc": "Connections will appear here as network traffic routes through the client.",
+    "refreshFailed": "Could not refresh connections. Data may be out of date. Check that the core is running.",
     "closeFailed": "Could not close the connection. Check that the core is running and retry.",
     "closeAllTitle": "Close All Connections",
     "closeAllConfirm": "Close all {{count}} active network connections now?",

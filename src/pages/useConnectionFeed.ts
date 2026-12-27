@@ -8,9 +8,27 @@ import { toast } from "../lib/toastStore";
 
 const empty: CoreConnectionsReport = { connections: [], uploadTotal: 0, downloadTotal: 0 };
 
+// Match Tailwind md. The live feed can refresh 80 rows every 2.5s; mounting
+// two lists would also format, reconcile and retain every hidden row.
+export function useConnectionTable() {
+  const [query] = useState(() =>
+    typeof window === "undefined" ? null : window.matchMedia?.("(min-width: 768px)")
+  );
+  const [table, setTable] = useState(query?.matches ?? true);
+  useEffect(() => {
+    if (!query) return;
+    const sync = () => setTable(query.matches);
+    query.addEventListener("change", sync);
+    sync();
+    return () => query.removeEventListener("change", sync);
+  }, [query]);
+  return table;
+}
+
 export function useConnectionFeed(session: string | null, visible: boolean) {
   const { t } = useTranslation();
   const [report, setReport] = useState(empty);
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const [paused, setPaused] = useState(false);
   const [closing, setClosing] = useState(false);
   const [confirmCloseAllOpen, setConfirmCloseAllOpen] = useState(false);
@@ -19,6 +37,7 @@ export function useConnectionFeed(session: string | null, visible: boolean) {
 
   useEffect(() => {
     setReport(empty);
+    setRefreshFailed(false);
     setPaused(false);
     setClosing(false);
     setConfirmCloseAllOpen(false);
@@ -38,9 +57,13 @@ export function useConnectionFeed(session: string | null, visible: boolean) {
       const seq = generation.current;
       try {
         const snapshot = await getCoreConnections();
-        if (!cancelled && seq === generation.current) setReport(snapshot);
+        if (!cancelled && seq === generation.current) {
+          setReport(snapshot);
+          setRefreshFailed(false);
+        }
       } catch {
-        // Retain the previous snapshot until the next successful refresh.
+        // Keep the last snapshot, but never present a failed read as a healthy empty list.
+        if (!cancelled && seq === generation.current) setRefreshFailed(true);
       } finally {
         inFlight = false;
       }
@@ -76,7 +99,7 @@ export function useConnectionFeed(session: string | null, visible: boolean) {
     }
   };
 
-  return { ...report, paused, setPaused, closing, close, confirmCloseAllOpen, setConfirmCloseAllOpen };
+  return { ...report, refreshFailed, paused, setPaused, closing, close, confirmCloseAllOpen, setConfirmCloseAllOpen };
 }
 
 export function connectionAddress(host: string, port?: string) {

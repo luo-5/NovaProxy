@@ -17,7 +17,7 @@ import { writeClipboardText } from "../lib/clipboard";
 import { toast } from "../lib/toastStore";
 import { useAppStore } from "../stores/appStore";
 import { listNodes } from "../lib/ipc";
-import { connectionAddress, connectionPage, useConnectionFeed } from "./useConnectionFeed";
+import { connectionAddress, connectionPage, useConnectionFeed, useConnectionTable } from "./useConnectionFeed";
 import { formatConnectionChains } from "../lib/listHelpers";
 import { formatBytes } from "../lib/utils";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
@@ -50,6 +50,7 @@ function formatConnDuration(startIso?: string): string {
 export const Connections: React.FC = () => {
   const { t } = useTranslation();
   const { isConnected, coreStatus, activeNode } = useAppStore();
+  const showTable = useConnectionTable();
   const isPageVisible = usePageVisibility();
   const isStandaloneXray = isConnected && coreStatus !== null && !coreStatus.supports_clash_api;
   const isMoonlit = useIsMoonlitSketch();
@@ -59,7 +60,7 @@ export const Connections: React.FC = () => {
     ? [coreStatus?.active_core, coreStatus?.pid, coreStatus?.started_at, coreStatus?.actual_clash_api_port].join("/")
     : null;
   const {
-    connections, downloadTotal, uploadTotal, paused, setPaused, closing, close,
+    connections, downloadTotal, uploadTotal, refreshFailed, paused, setPaused, closing, close,
     confirmCloseAllOpen, setConfirmCloseAllOpen,
   } = useConnectionFeed(session, isPageVisible);
   const [nodeNameEntries, setNodeNameEntries] = useState<Array<[string, string]>>([]);
@@ -274,7 +275,7 @@ export const Connections: React.FC = () => {
                 selectedNetwork === "all" ? "sketch-segment-active" : ""
               }`}
             >
-              {t("common.all")} ({connections.length})
+              {t("common.all")}{showTable && ` (${connections.length})`}
             </button>
             <button
               type="button"
@@ -360,6 +361,12 @@ export const Connections: React.FC = () => {
         </div>
       )}
 
+      {refreshFailed && session && (
+        <p role="status" className="sketch-banner-warn text-xs p-3">
+          {t("connections.refreshFailed")}
+        </p>
+      )}
+
       {/* Connections List / Table */}
       {!isConnected ? (
         <div className="sketch-hatch-soft border border-ink/30 rounded-sketch p-8 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
@@ -381,7 +388,7 @@ export const Connections: React.FC = () => {
             {t("connections.xrayUnsupportedDesc")}
           </p>
         </div>
-      ) : connections.length === 0 ? (
+      ) : refreshFailed && !connections.length ? null : connections.length === 0 ? (
         <div className="sketch-hatch-soft border border-ink/30 rounded-sketch p-8 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
           {isMoonlit ? (
             <SkinEmptyIllustration src={MOONLIT_ASSETS.misc.emptyConnections} className="mb-4 max-w-[260px]" />
@@ -424,8 +431,7 @@ export const Connections: React.FC = () => {
                 onClick={() => setPage(page + 1)}>{t("policy.next")}</button>
             </nav>
           )}
-          {/* Mobile high-density 2-line card list */}
-          <div className="md:hidden sketch-card mobile-connection-list relative isolate divide-y divide-border/60">
+          {!showTable ? <div className="sketch-card mobile-connection-list relative isolate divide-y divide-border/60">
             <SkinCornerOrnaments variant="dotted" positions="diagonal" />
             {rows.map((c) => {
               const targetHost =
@@ -482,10 +488,7 @@ export const Connections: React.FC = () => {
                 </div>
               );
             })}
-          </div>
-
-          {/* Desktop Table */}
-          <div className="hidden md:block sketch-card relative isolate">
+          </div> : <div className="sketch-card relative isolate">
             <SkinCornerOrnaments variant="dotted" positions="diagonal" />
             <div
               role="region"
@@ -569,7 +572,7 @@ export const Connections: React.FC = () => {
                 </tbody>
               </table>
             </div>
-          </div>
+          </div>}
         </>
       )}
 

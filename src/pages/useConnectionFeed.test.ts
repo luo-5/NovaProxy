@@ -5,7 +5,7 @@ import { deferred, mountHook, unmountHook } from "../test/mountHook";
 import { closeCoreConnection, getCoreConnections, type CoreConnectionsReport } from "../lib/ipc";
 import { visibleInterval } from "../hooks/usePageVisibility";
 import { toast } from "../lib/toastStore";
-import { useConnectionFeed, connectionAddress, connectionPage } from "./useConnectionFeed";
+import { useConnectionFeed, useConnectionTable, connectionAddress, connectionPage } from "./useConnectionFeed";
 
 vi.mock("../lib/ipc", () => ({ closeCoreConnection: vi.fn(), getCoreConnections: vi.fn() }));
 vi.mock("../lib/toastStore", () => ({ toast: { show: vi.fn(), error: vi.fn() } }));
@@ -74,6 +74,40 @@ describe("live connection snapshots", () => {
     await act(async () => state().close("one"));
     expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("断开"));
     expect(state().connections).toHaveLength(1);
+  });
+
+  it("marks failed snapshots, retains healthy rows and clears the warning after recovery", async () => {
+    const fetch = vi.mocked(getCoreConnections);
+    fetch.mockRejectedValueOnce("offline").mockResolvedValueOnce(sample("ok"))
+      .mockRejectedValueOnce("offline").mockResolvedValueOnce(sample());
+    const state = await mountFeed();
+    expect(state().refreshFailed).toBe(true);
+    const refresh = vi.mocked(visibleInterval).mock.calls[0][0];
+    await act(async () => refresh());
+    expect(state().refreshFailed).toBe(false);
+    await act(async () => refresh());
+    expect(state().refreshFailed).toBe(true);
+    expect(state().connections[0].id).toBe("ok");
+    await act(async () => refresh());
+    expect(state().refreshFailed).toBe(false);
+    expect(state().connections).toEqual([]);
+  });
+
+  it("switches row layouts at md without retaining media listeners after unmount", async () => {
+    const media = { matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() };
+    const matchMedia = vi.fn(() => media);
+    const table = await mountHook(() => {
+      Object.assign(window, { matchMedia });
+      return useConnectionTable();
+    });
+    expect(matchMedia).toHaveBeenCalledWith("(min-width: 768px)");
+    expect(table()).toBe(false);
+    const sync = media.addEventListener.mock.calls[0][1];
+    media.matches = true;
+    await act(async () => sync());
+    expect(table()).toBe(true);
+    await unmountHook();
+    expect(media.removeEventListener).toHaveBeenCalledWith("change", sync);
   });
 
   it("bounds live rows, clamps a shrinking last page and keeps IPv6 copies unambiguous", () => {
