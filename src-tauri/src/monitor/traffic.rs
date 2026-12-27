@@ -5,9 +5,9 @@
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
-use tokio::sync::Notify;
+use tokio::sync::watch;
 #[cfg(test)]
 use ts_rs::TS;
 
@@ -35,8 +35,7 @@ fn shared_traffic_client() -> Option<reqwest::Client> {
 
 struct TrafficStreamState {
     key: (u16, String),
-    latest: TrafficSnapshot,
-    has_sample: bool,
+    latest: watch::Sender<Option<TrafficSnapshot>>,
     last_polled: Instant,
     generation: u64,
     backoff_until: Option<Instant>,
@@ -44,7 +43,6 @@ struct TrafficStreamState {
 
 struct StreamManager {
     state: Mutex<Option<TrafficStreamState>>,
-    sample_notify: Arc<Notify>,
     gen_seq: AtomicU64,
 }
 
@@ -52,8 +50,7 @@ fn stream_manager() -> &'static StreamManager {
     static MGR: OnceLock<StreamManager> = OnceLock::new();
     MGR.get_or_init(|| StreamManager {
         state: Mutex::new(None),
-        sample_notify: Arc::new(Notify::new()),
-        gen_seq: AtomicU64::new(1),
+        gen_seq: AtomicU64::new(0),
     })
 }
 
@@ -61,10 +58,8 @@ fn record_sample_if_generation(generation: u64, snapshot: TrafficSnapshot) {
     let mut guard = stream_manager().state.lock();
     if let Some(st) = guard.as_mut() {
         if st.generation == generation {
-            st.latest = snapshot;
-            st.has_sample = true;
+            st.latest.send_replace(Some(snapshot));
             st.backoff_until = None;
-            stream_manager().sample_notify.notify_waiters();
         }
     }
 }
@@ -74,12 +69,11 @@ fn clear_if_generation(generation: u64, backoff: Option<Duration>) {
     if let Some(st) = guard.as_mut() {
         if st.generation == generation {
             if let Some(dur) = backoff {
-                st.has_sample = false;
+                st.latest.send_replace(None);
                 st.backoff_until = Some(Instant::now() + dur);
             } else {
                 *guard = None;
             }
-            stream_manager().sample_notify.notify_waiters();
         }
     }
 }
@@ -173,84 +167,50 @@ pub async fn fetch_clash_traffic(
     let key = (clash_api_port, secret.clone());
     let mgr = stream_manager();
 
-    let (need_spawn, gen_id, cached_ready, in_backoff) = {
+    // Each reader owns its channel. A waiter keeps the final frame even if
+    // EOF drops the sender before the waiter gets scheduled again.
+    let (generation, mut samples, spawn) = {
         let mut guard = mgr.state.lock();
         let now = Instant::now();
-        match guard.as_mut() {
-            Some(st) if st.key == key => {
-                st.last_polled = now;
-                if let Some(until) = st.backoff_until {
-                    if now < until {
-                        (false, st.generation, None, true)
-                    } else {
-                        let gen_id = mgr.gen_seq.fetch_add(1, Ordering::SeqCst);
-                        *guard = Some(TrafficStreamState {
-                            key,
-                            latest: TrafficSnapshot::default(),
-                            has_sample: false,
-                            last_polled: now,
-                            generation: gen_id,
-                            backoff_until: None,
-                        });
-                        (true, gen_id, None, false)
-                    }
-                } else if st.has_sample {
-                    (false, st.generation, Some(st.latest), false)
-                } else {
-                    (false, st.generation, None, false)
-                }
+        let current = guard.as_mut().filter(|st| st.key == key);
+        if let Some(st) = current.as_ref() {
+            if st.backoff_until.is_some_and(|until| now < until) {
+                return TrafficSnapshot::default();
             }
-            _ => {
-                let gen_id = mgr.gen_seq.fetch_add(1, Ordering::SeqCst);
-                *guard = Some(TrafficStreamState {
-                    key,
-                    latest: TrafficSnapshot::default(),
-                    has_sample: false,
-                    last_polled: now,
-                    generation: gen_id,
-                    backoff_until: None,
-                });
-                (true, gen_id, None, false)
+        }
+        if let Some(st) = current.filter(|st| st.backoff_until.is_none()) {
+            st.last_polled = now;
+            let samples = st.latest.subscribe();
+            if let Some(snapshot) = *samples.borrow() {
+                return snapshot;
             }
+            (st.generation, samples, false)
+        } else {
+            let generation = mgr.gen_seq.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+            let (latest, samples) = watch::channel(None);
+            *guard = Some(TrafficStreamState {
+                key,
+                latest,
+                last_polled: now,
+                generation,
+                backoff_until: None,
+            });
+            (generation, samples, true)
         }
     };
-
-    if in_backoff {
+    if spawn {
+        spawn_traffic_stream_reader(clash_api_port, secret, generation);
+    }
+    let _ = tokio::time::timeout(Duration::from_millis(1400), samples.changed()).await;
+    if mgr.gen_seq.load(Ordering::SeqCst) != generation {
         return TrafficSnapshot::default();
     }
-    if let Some(snap) = cached_ready {
-        return snap;
-    }
-
-    // Register waiter BEFORE spawning so the first chunk can never fire a lost wakeup.
-    let notified = mgr.sample_notify.notified();
-    tokio::pin!(notified);
-    notified.as_mut().enable();
-
-    if need_spawn {
-        spawn_traffic_stream_reader(clash_api_port, secret, gen_id);
-    }
-
-    // Re-check once after enabling in case an existing reader populated between lock release & enable
-    {
-        let guard = mgr.state.lock();
-        if let Some(st) = guard.as_ref() {
-            if st.generation == gen_id && st.has_sample {
-                return st.latest;
-            }
-        }
-    }
-
-    // Wait briefly for the first NDJSON sample (or immediate failure notification)
-    let _ = tokio::time::timeout(Duration::from_millis(1400), notified).await;
-
-    let guard = mgr.state.lock();
-    guard
-        .as_ref()
-        .filter(|st| st.generation == gen_id && st.has_sample)
-        .map(|st| st.latest)
-        .unwrap_or_default()
+    let snapshot = *samples.borrow();
+    snapshot.unwrap_or_default()
 }
+
+#[cfg(test)]
+use crate::http_request;
 
 #[cfg(test)]
 mod tests {
@@ -258,31 +218,44 @@ mod tests {
     use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
+    // Serialize clients of the shared stream manager. Closing one stream must
+    // neither swallow its last frame nor hand that frame to a later poll.
     #[tokio::test]
-    async fn test_fetch_clash_traffic_reads_first_ndjson_chunk_without_waiting_eof() {
+    async fn traffic_handles_finite_responses_and_live_ndjson_without_waiting_for_eof() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-
+        let (finish, done) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
-            if let Ok((mut stream, _)) = listener.accept().await {
-                let mut req_buf = [0u8; 512];
-                let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut req_buf).await;
-                let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n";
-                let payload = "{\"up\":1234,\"down\":5678}\n";
-                let chunk = format!("{:x}\r\n{}\r\n", payload.len(), payload);
-                let _ = stream.write_all(header.as_bytes()).await;
-                let _ = stream.write_all(chunk.as_bytes()).await;
-                // Keep socket open without EOF to prove we parse immediately on first line
-                tokio::time::sleep(Duration::from_secs(5)).await;
+            for payload in ["{\"up\":1,\"down\":2}", "{\"up\":3,\"down\":4}\n"] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (line, body) = http_request::read(&mut stream).await.unwrap();
+                assert!(line.starts_with("GET /traffic "));
+                assert!(body.is_empty());
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
             }
+            let (mut stream, _) = listener.accept().await.unwrap();
+            http_request::read(&mut stream).await.unwrap();
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n";
+            let payload = "{\"up\":1234,\"down\":5678}\n";
+            let chunk = format!("{:x}\r\n{}\r\n", payload.len(), payload);
+            stream.write_all(header.as_bytes()).await.unwrap();
+            stream.write_all(chunk.as_bytes()).await.unwrap();
+            done.await.unwrap();
+            stream.write_all(b"0\r\n\r\n").await.unwrap();
+            stream.shutdown().await.unwrap();
         });
 
-        let started = std::time::Instant::now();
-        let snap = fetch_clash_traffic(port, None).await;
-        assert_eq!(snap.up, 1234);
-        assert_eq!(snap.down, 5678);
-        assert!(started.elapsed() < Duration::from_secs(1));
-
-        server.abort();
+        for (up, down) in [(1, 2), (3, 4), (1234, 5678)] {
+            let snap = fetch_clash_traffic(port, None).await;
+            assert_eq!(snap, TrafficSnapshot { up, down });
+        }
+        finish.send(()).unwrap();
+        server.await.unwrap();
     }
 }
