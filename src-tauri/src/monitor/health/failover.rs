@@ -6,13 +6,14 @@ use crate::core::manager::SwitchSnapshot;
 // A network change invalidates the entire probe, even if it takes longer
 // than the suppression window. Stopping the monitor sends the same signal.
 struct SwitchProbe {
+    inventory: ProbeWatch,
     session: SwitchSnapshot,
     wake: tokio::sync::watch::Receiver<()>,
 }
 
 impl SwitchProbe {
     fn interrupted(&self) -> bool {
-        self.wake.has_changed().unwrap_or(true)
+        self.wake.has_changed().unwrap_or(true) || self.inventory.invalid()
     }
 }
 
@@ -45,6 +46,7 @@ struct AppliedSwitch {
 impl HealthMonitor {
     fn switch_probe(&self) -> SwitchProbe {
         SwitchProbe {
+            inventory: ProbeWatch::new(&self.db, &self.core_manager),
             wake: self.wake.subscribe(),
             session: self.core_manager.switch_snapshot(),
         }
@@ -60,9 +62,11 @@ impl HealthMonitor {
         failover_reason: Option<&str>,
     ) -> Result<Option<AppliedSwitch>, HealthError> {
         let mut wake = probe.wake.clone();
+        let mut inventory = probe.inventory.clone();
         let (resolved_ips, _hot_switch_guard) = tokio::select! {
             biased;
             _ = wake.changed() => return Ok(None),
+            _ = inventory.changed() => return Ok(None),
             ready = async {
                 let ips = resolve_node_ips_for_probe(target).await;
                 (ips, self.core_manager.lock_hot_switch().await)
@@ -185,6 +189,39 @@ impl HealthMonitor {
         }))
     }
 
+    fn alert_without_switch(
+        &self,
+        runtime_id: &str,
+        runtime_name: &str,
+        failures: u32,
+        reason: String,
+    ) {
+        self.consecutive_failures.store(0, Ordering::SeqCst);
+        let now_ts = Utc::now().timestamp_millis();
+        let last_alert = self.last_alert_at.load(Ordering::SeqCst);
+        if last_alert != 0
+            && now_ts.saturating_sub(last_alert) < self.alert_cooldown.as_millis() as i64
+        {
+            return;
+        }
+        if self
+            .last_alert_at
+            .compare_exchange(last_alert, now_ts, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        tracing::warn!(target: "monitor::health", "{}", reason);
+        if let Some(ref cb) = self.on_health_alert {
+            cb(&HealthAlertEvent {
+                node_id: runtime_id.to_owned(),
+                node_name: runtime_name.to_owned(),
+                failure_count: failures,
+                reason,
+            });
+        }
+    }
+
     /// Evaluates if failover is required and temporarily switches to a safe, healthy node
     /// WITHOUT mutating the user's persisted `app_settings.active_node_id`.
     pub async fn evaluate_failover(&self) -> Result<Option<FailoverEvent>, HealthError> {
@@ -219,30 +256,16 @@ impl HealthMonitor {
         // Default-off auto-failover: emit an alert notification only, never silently switch nodes.
         // Reset the streak once the threshold is reached so passive monitoring returns to zero timers.
         if !settings.auto_failover_enabled {
-            self.consecutive_failures.store(0, Ordering::SeqCst);
             let runtime_name = self
                 .db
                 .node_display_name(Some(&runtime_id))?
                 .unwrap_or_else(|| "PROXY".into());
-            let now_ts = Utc::now().timestamp_millis();
-            let last_alert = self.last_alert_at.load(Ordering::SeqCst);
-            let alert_cd_ms = self.alert_cooldown.as_millis() as i64;
-            if last_alert == 0 || now_ts.saturating_sub(last_alert) >= alert_cd_ms {
-                self.last_alert_at.store(now_ts, Ordering::SeqCst);
-                let reason = format!(
-                    "Active node failed {} consecutive dual-target health checks (auto-failover is off)",
-                    failures
-                );
-                tracing::warn!(target: "monitor::health", "{}", reason);
-                if let Some(ref cb) = self.on_health_alert {
-                    cb(&HealthAlertEvent {
-                        node_id: runtime_id,
-                        node_name: runtime_name,
-                        failure_count: failures,
-                        reason,
-                    });
-                }
-            }
+            self.alert_without_switch(
+                &runtime_id,
+                &runtime_name,
+                failures,
+                format!("当前节点连续 {failures} 次健康检查失败，自动故障转移未开启"),
+            );
             return Ok(None);
         }
 
@@ -261,10 +284,6 @@ impl HealthMonitor {
         let runtime_name = runtime_node
             .map(|n| n.name.clone())
             .unwrap_or_else(|| "PROXY".into());
-
-        if all_nodes.is_empty() {
-            return Err(HealthError::NoHealthyNode);
-        }
 
         let current_ips = match runtime_node {
             Some(n) => resolve_node_ips_for_probe(n).await,
@@ -304,10 +323,6 @@ impl HealthMonitor {
                 .zip(n.subscription_id.as_deref())
                 .is_some_and(|(a, b)| a == b);
             candidates.push((n.clone(), cand_region, same_sub));
-        }
-
-        if candidates.is_empty() {
-            return Err(HealthError::NoHealthyNode);
         }
 
         // Rank: same subscription -> exact same region -> lowest positive latency
@@ -390,16 +405,19 @@ impl HealthMonitor {
             return Ok(None);
         }
         let Some(chosen) = chosen else {
+            self.alert_without_switch(
+                &runtime_id,
+                &runtime_name,
+                failures,
+                format!("当前节点连续 {failures} 次健康检查失败，暂无健康且兼容的备用节点"),
+            );
             return Err(HealthError::NoHealthyNode);
         };
         let preferred = failover_preference(&all_nodes, &settings, status, &chosen);
         let preferred_id = preferred.id.clone();
         let preferred_name = preferred.name.clone();
 
-        let reason = format!(
-            "Active node failed {} consecutive dual-target health checks",
-            failures
-        );
+        let reason = format!("当前节点连续 {failures} 次健康检查失败");
         tracing::info!("Auto-failover triggered after {failures} failures");
 
         let restarted_status = if core_was_running {
@@ -647,7 +665,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn network_change_or_stop_discards_a_queued_switch() {
+    async fn updates_manual_switch_network_change_or_stop_discard_a_queued_switch() {
         let work = crate::test_support::WorkDir::new();
         let manager = CoreManager::new(&work.0, &work.0);
         let db = Database::open_in_memory().unwrap();
@@ -655,7 +673,7 @@ mod tests {
         let monitor = HealthMonitor::new(db, manager.clone());
         let node = crate::parser::parse_share_link("socks5://127.0.0.1:1080#target").unwrap();
         let _busy = manager.lock_hot_switch().await;
-        for stop in [false, true] {
+        for event in ["edit", "refresh", "switch", "network", "stop"] {
             let probe = monitor.switch_probe();
             let pending = monitor.apply_runtime_node_switch(
                 &node,
@@ -671,13 +689,19 @@ mod tests {
                 _ = &mut pending => panic!("switch did not wait for the lock"),
                 _ = tokio::task::yield_now() => {}
             }
-            if stop {
-                monitor.stop();
-            } else {
-                monitor.notify_network_or_resume_event("test");
-                monitor
-                    .suppress_failover_until_ms
-                    .store(0, Ordering::SeqCst);
+            match event {
+                "edit" => monitor.db.upsert_node(&node).unwrap(),
+                "refresh" => super::super::tests::insert_test_sub(&monitor.db, "test"),
+                "switch" => {
+                    manager.record_hot_switch(CoreType::Mihomo, "target", Default::default())
+                }
+                "stop" => monitor.stop(),
+                _ => {
+                    monitor.notify_network_or_resume_event("test");
+                    monitor
+                        .suppress_failover_until_ms
+                        .store(0, Ordering::SeqCst);
+                }
             }
             assert!(probe.interrupted());
             tokio::select! {

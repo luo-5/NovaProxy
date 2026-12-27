@@ -9,8 +9,8 @@ use crate::generator::dns::{
 };
 use crate::model::{CoreType, ProxyNode, RoutingMode};
 use crate::monitor::latency::{
-    is_udp_only_node, probe_clash_api_delay, probe_url_via_socks_proxy, resolve_node_ips_for_probe,
-    tcp_ping, DEFAULT_LATENCY_TEST_URL,
+    active_probe_tag, is_udp_only_node, probe_clash_api_delay, resolve_node_ips_for_probe,
+    tcp_ping, ProbeWatch, DEFAULT_LATENCY_TEST_URL,
 };
 use crate::storage::Database;
 use chrono::Utc;
@@ -40,7 +40,7 @@ pub enum HealthError {
     Database(#[from] crate::storage::StorageError),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
-    #[error("No healthy fallback node available")]
+    #[error("暂无健康且兼容的备用节点")]
     NoHealthyNode,
     #[error("Monitor error: {0}")]
     General(String),

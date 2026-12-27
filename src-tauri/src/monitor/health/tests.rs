@@ -3,7 +3,7 @@ use crate::model::node::{ProtocolConfig, ProtocolType, ProxyNode, VlessConfig};
 use crate::model::subscription::Subscription;
 use std::sync::atomic::AtomicUsize;
 
-fn insert_test_sub(db: &Database, id: &str) {
+pub(super) fn insert_test_sub(db: &Database, id: &str) {
     db.upsert_subscription(&Subscription {
         id: id.to_string(),
         name: id.to_string(),
@@ -214,14 +214,22 @@ async fn test_health_monitor_overseas_refuses_only_domestic_candidate() {
     settings.auto_failover_enabled = true;
     db.save_app_settings(&settings).unwrap();
 
-    let monitor = HealthMonitor::new(db.clone(), core_manager).with_config(
-        Duration::from_millis(50),
-        Duration::from_millis(100),
-        4,
-    );
-    monitor.consecutive_failures.store(4, Ordering::SeqCst);
-    let err = monitor.evaluate_failover().await.unwrap_err();
-    assert!(matches!(err, HealthError::NoHealthyNode));
+    let alerts = Arc::new(AtomicUsize::new(0));
+    let count = alerts.clone();
+    let monitor = HealthMonitor::new(db.clone(), core_manager)
+        .with_config(Duration::from_millis(50), Duration::from_millis(100), 4)
+        .with_health_alert_callback(move |ev| {
+            assert!(ev.reason.contains("备用节点"));
+            assert_eq!(ev.node_id, "us-1");
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+    for _ in 0..2 {
+        monitor.consecutive_failures.store(4, Ordering::SeqCst);
+        let err = monitor.evaluate_failover().await.unwrap_err();
+        assert!(matches!(err, HealthError::NoHealthyNode));
+        assert_eq!(monitor.get_consecutive_failures(), 0);
+    }
+    assert_eq!(alerts.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
