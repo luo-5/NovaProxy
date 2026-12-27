@@ -529,7 +529,7 @@ pub async fn close_core_connection(
     id: Option<String>,
 ) -> Result<(), String> {
     let Some((port, secret)) = resolve_running_clash_api(&state) else {
-        return Ok(());
+        return Err("当前内核未提供连接管理接口".to_owned());
     };
     close_clash_connection(port, secret.as_deref(), id.as_deref()).await
 }

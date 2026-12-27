@@ -75,11 +75,9 @@ impl ConnectionTrafficDeltaTracker {
         };
         let conns = snapshot.get("connections").and_then(|v| v.as_array());
 
-        let session_changed = self.session_key != Some(session_key);
-        let counter_reset =
-            cur_total_up < self.prev_total_up || cur_total_down < self.prev_total_down;
-
-        if session_changed || counter_reset {
+        // Each direction can restart independently. Within a session the saturating
+        // differences below rebaseline only the counter that moved backwards.
+        if self.session_key != Some(session_key) {
             self.session_key = Some(session_key);
             self.prev_total_up = cur_total_up;
             self.prev_total_down = cur_total_down;
@@ -113,6 +111,9 @@ impl ConnectionTrafficDeltaTracker {
                 let Some(id) = c.get("id").and_then(|v| v.as_str()) else {
                     continue;
                 };
+                if id.is_empty() || next_seen.contains_key(id) {
+                    continue;
+                }
                 let up = c.get("upload").and_then(|v| v.as_u64()).unwrap_or(0);
                 let down = c.get("download").and_then(|v| v.as_u64()).unwrap_or(0);
                 let (prev_up, prev_down) = self.seen_conns.get(id).copied().unwrap_or((0, 0));
@@ -366,6 +367,53 @@ mod tests {
         assert!(ingest(json!({"uploadTotal":505})).is_zero());
         let delta = ingest(json!({"uploadTotal":520,"downloadTotal":660}));
         assert_eq!((delta.proxy_up, delta.proxy_down), (20, 60));
+    }
+
+    #[test]
+    fn one_counter_can_reset_without_losing_the_other_or_double_counting_duplicate_rows() {
+        let mut tracker = ConnectionTrafficDeltaTracker::default();
+        let mut ingest =
+            |v: serde_json::Value| tracker.ingest((Some(1), 9090), RoutingMode::Rule, &v);
+        ingest(json!({"uploadTotal":500,"downloadTotal":600}));
+        let direct = json!({"id":"d","upload":5,"download":10,"chains":["DIRECT"]});
+        let delta =
+            ingest(json!({"uploadTotal":5,"downloadTotal":660,"connections":[direct,direct]}));
+        assert_eq!(
+            (
+                delta.proxy_up,
+                delta.direct_up,
+                delta.proxy_down,
+                delta.direct_down
+            ),
+            (0, 0, 50, 10)
+        );
+        let next = ingest(json!({"uploadTotal":25,"downloadTotal":0}));
+        assert_eq!((next.proxy_up, next.proxy_down), (20, 0));
+        let resumed = ingest(json!({"uploadTotal":30,"downloadTotal":100}));
+        assert_eq!((resumed.proxy_up, resumed.proxy_down), (5, 100));
+    }
+
+    #[test]
+    fn pending_and_persisted_bytes_match_on_either_side_of_month_boundary() {
+        use chrono::Datelike;
+        let db = Database::open_in_memory().unwrap();
+        let recorder = TrafficStatsRecorder::new(db);
+        let first = Local::now().date_naive().with_day(1).unwrap();
+        let prev = first.pred_opt().unwrap();
+        for (date, bytes) in [(prev, 120), (first, 70)] {
+            recorder.inner.lock().pending.insert(
+                date.to_string(),
+                TrafficDelta {
+                    proxy_down: bytes,
+                    ..Default::default()
+                },
+            );
+        }
+        let pending = recorder.query_summary(32).unwrap();
+        assert_eq!(pending.month_totals.proxy_down, 70);
+        assert_eq!(pending.all_time_totals.proxy_down, 190);
+        recorder.flush().unwrap();
+        assert_eq!(recorder.query_summary(32).unwrap(), pending);
     }
 
     #[test]

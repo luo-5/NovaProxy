@@ -65,6 +65,9 @@ pub async fn close_clash_connection(
     id: Option<&str>,
 ) -> Result<(), String> {
     let url = match id {
+        Some(cid) if matches!(cid.trim(), "" | "." | "..") => {
+            return Err("请选择有效的连接".to_owned());
+        }
         Some(cid) => {
             let encoded = urlencoding::encode(cid);
             format!("http://127.0.0.1:{clash_api_port}/connections/{encoded}")
@@ -79,11 +82,14 @@ pub async fn close_clash_connection(
         req = req.bearer_auth(secret);
     }
 
-    let resp = req.send().await.map_err(|e| e.to_string())?;
-    if resp.status().is_success() || resp.status() == reqwest::StatusCode::NO_CONTENT {
+    let resp = req.send().await.map_err(|_| "无法连接到当前内核")?;
+    if resp.status().is_success() {
         Ok(())
     } else {
-        Err(format!("Clash API returned {}", resp.status()))
+        Err(format!(
+            "关闭连接失败，内核返回 HTTP {}",
+            resp.status().as_u16()
+        ))
     }
 }
 
@@ -92,6 +98,42 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn closing_one_connection_cannot_be_confused_with_closing_all() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for path in ["/connections/a%2Fb%3Fc", "/connections"] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                while !bytes.ends_with(b"\r\n") && bytes.len() < 512 {
+                    bytes.push(stream.read_u8().await.unwrap());
+                }
+                assert_eq!(
+                    String::from_utf8(bytes).unwrap(),
+                    format!("DELETE {path} HTTP/1.1\r\n")
+                );
+                stream
+                    .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+            }
+        });
+        for id in ["", "  ", ".", ".."] {
+            assert_eq!(
+                close_clash_connection(port, None, Some(id))
+                    .await
+                    .unwrap_err(),
+                "请选择有效的连接"
+            );
+        }
+        close_clash_connection(port, None, Some("a/b?c"))
+            .await
+            .unwrap();
+        close_clash_connection(port, None, None).await.unwrap();
+        server.await.unwrap();
+    }
 
     #[tokio::test]
     async fn test_fetch_and_close_clash_connections_mock_server() {
