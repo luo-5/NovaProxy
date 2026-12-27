@@ -1,3 +1,6 @@
+#[path = "../src/test_support.rs"]
+mod test_support;
+
 use novaproxy_lib::core::process::check_core_config;
 use novaproxy_lib::generator::generate_core_config;
 use novaproxy_lib::model::node::{
@@ -95,8 +98,7 @@ async fn test_tun_mode_config_generation_and_binary_check() {
     let sb_bin = locate_core(CoreType::SingBox);
     let mihomo_bin = locate_core(CoreType::Mihomo);
 
-    let temp_dir = std::env::temp_dir().join("novaproxy_test_tun_check");
-    std::fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = &crate::test_support::WorkDir::new().0;
     let ruleset_dir = temp_dir.join("ruleset");
     let _ = std::fs::create_dir_all(&ruleset_dir);
     let _ = std::fs::write(
@@ -166,7 +168,7 @@ async fn test_tun_mode_config_generation_and_binary_check() {
         let sb_path = temp_dir.join("sb_tun.json");
         std::fs::write(&sb_path, sb_cfg.as_bytes()).unwrap();
 
-        check_core_config(CoreType::SingBox, &sb_bin, &sb_path, &temp_dir)
+        check_core_config(CoreType::SingBox, &sb_bin, &sb_path, temp_dir)
             .await
             .expect("sing-box TUN config must pass validation");
     }
@@ -190,7 +192,7 @@ async fn test_tun_mode_config_generation_and_binary_check() {
         let mihomo_path = temp_dir.join("mihomo_tun.yaml");
         std::fs::write(&mihomo_path, mihomo_cfg.as_bytes()).unwrap();
 
-        check_core_config(CoreType::Mihomo, &mihomo_bin, &mihomo_path, &temp_dir)
+        check_core_config(CoreType::Mihomo, &mihomo_bin, &mihomo_path, temp_dir)
             .await
             .expect("mihomo TUN config must pass validation");
     }

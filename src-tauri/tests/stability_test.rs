@@ -224,9 +224,9 @@ fn test_network_listener_thread_lifecycle() {
     let handle = listener.clone().start().expect("spawn network listener");
     assert!(listener.is_running());
 
-    std::thread::sleep(Duration::from_millis(30));
+    // stop() also covers a worker that has not yet registered its OS callback.
     listener.stop();
-    let _ = handle.join();
+    handle.join().expect("network listener must exit cleanly");
     assert!(!listener.is_running());
 }
 

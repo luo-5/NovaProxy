@@ -1,3 +1,6 @@
+#[path = "../src/test_support.rs"]
+mod test_support;
+
 use novaproxy_lib::core::process::check_core_config;
 use novaproxy_lib::core::{CoreLifecycleState, CoreManager};
 use novaproxy_lib::model::{
@@ -8,14 +11,9 @@ use novaproxy_lib::storage::atomic::atomic_write_file;
 use novaproxy_lib::storage::Database;
 use novaproxy_lib::system::deeplink::parse_deep_link;
 use novaproxy_lib::system::sysproxy::SystemProxyManager;
-use std::path::PathBuf;
-use std::time::Duration;
-
-fn cores_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("resources")
-        .join("cores")
-}
+#[path = "support/core_binary.rs"]
+mod core_binary;
+use core_binary::locate_core;
 
 #[tokio::test]
 async fn test_e2e_deeplink_subscription_hy2_vless_reality_core_switch_and_clean_exit() {
@@ -129,9 +127,9 @@ proxy-groups:
 
     // 4. Plan & validate Hysteria2 hopping runtime config with real sing-box & mihomo binaries,
     //    then start CoreManager cleanly, switch to VLESS Reality, re-validate, and stop cleanly.
-    let work_dir = std::env::temp_dir().join("novaproxy_e2e_workflow");
-    let _ = std::fs::remove_dir_all(&work_dir);
-    let mgr = CoreManager::new(cores_dir(), work_dir.clone());
+    let work_dir = &crate::test_support::WorkDir::new().0;
+    let singbox_bin = locate_core(CoreType::SingBox);
+    let mgr = CoreManager::new(singbox_bin.parent().unwrap(), work_dir);
     let dns = DnsSettings::default();
     let routing = RoutingSettings {
         ads_block: false,
@@ -148,7 +146,6 @@ proxy-groups:
     };
 
     // Plan + core binary check for Hy2 (sing-box + mihomo)
-    std::fs::create_dir_all(&work_dir).expect("create work_dir");
     let ruleset_dir = work_dir.join("ruleset");
     let _ = std::fs::create_dir_all(&ruleset_dir);
     let _ = std::fs::write(
@@ -183,16 +180,11 @@ proxy-groups:
     assert!(hy2_cfg.contains("\"hop_interval\""));
     let hy2_sb_path = work_dir.join("hy2_singbox.json");
     atomic_write_file(&hy2_sb_path, hy2_cfg.as_bytes()).expect("write hy2 sing-box config");
-    check_core_config(
-        CoreType::SingBox,
-        &cores_dir().join(CoreType::SingBox.binary_name()),
-        &hy2_sb_path,
-        &work_dir,
-    )
-    .await
-    .expect("sing-box binary check for hy2");
+    check_core_config(CoreType::SingBox, &singbox_bin, &hy2_sb_path, work_dir)
+        .await
+        .expect("sing-box binary check for hy2");
 
-    let mihomo_bin = cores_dir().join(CoreType::Mihomo.binary_name());
+    let mihomo_bin = locate_core(CoreType::Mihomo);
     if mihomo_bin.exists() {
         let hy2_mihomo_req = mgr
             .plan_start_request(
@@ -213,7 +205,7 @@ proxy-groups:
         assert!(hy2_yaml.contains("hop-interval: 30"));
         let hy2_mihomo_path = work_dir.join("hy2_mihomo.yaml");
         atomic_write_file(&hy2_mihomo_path, hy2_yaml.as_bytes()).expect("write hy2 mihomo config");
-        check_core_config(CoreType::Mihomo, &mihomo_bin, &hy2_mihomo_path, &work_dir)
+        check_core_config(CoreType::Mihomo, &mihomo_bin, &hy2_mihomo_path, work_dir)
             .await
             .expect("mihomo check for hy2");
     } else {
@@ -256,14 +248,9 @@ proxy-groups:
     assert!(vless_cfg.contains("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"));
     let vless_sb_path = work_dir.join("vless_singbox.json");
     atomic_write_file(&vless_sb_path, vless_cfg.as_bytes()).expect("write vless sing-box config");
-    check_core_config(
-        CoreType::SingBox,
-        &cores_dir().join(CoreType::SingBox.binary_name()),
-        &vless_sb_path,
-        &work_dir,
-    )
-    .await
-    .expect("sing-box check for vless reality");
+    check_core_config(CoreType::SingBox, &singbox_bin, &vless_sb_path, work_dir)
+        .await
+        .expect("sing-box check for vless reality");
 
     let st_vless = mgr
         .restart(vless_req)
@@ -272,11 +259,10 @@ proxy-groups:
     assert_eq!(st_vless.lifecycle, CoreLifecycleState::Running);
     assert!(st_vless.pid.is_some());
 
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(mgr.status().pid, st_vless.pid);
     let stopped = mgr.stop().await.expect("graceful stop");
     assert_eq!(stopped.lifecycle, CoreLifecycleState::Stopped);
     assert!(stopped.pid.is_none());
-    let _ = std::fs::remove_dir_all(&work_dir);
 
     // 5. Capture OS proxy baseline, run one non-destructive toggle+restore cycle,
     //    and ensure original state is identically restored.

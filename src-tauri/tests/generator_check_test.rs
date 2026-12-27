@@ -1,3 +1,6 @@
+#[path = "../src/test_support.rs"]
+mod test_support;
+
 #[path = "support/generator_nodes.rs"]
 mod generator_nodes;
 use generator_nodes::{advanced_nodes, naive_node, sample_test_nodes};
@@ -42,8 +45,7 @@ async fn test_singbox_config_generation_and_binary_check() {
         return;
     }
 
-    let temp_dir = std::env::temp_dir().join("novaproxy_test_sb_check");
-    std::fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = &crate::test_support::WorkDir::new().0;
 
     let nodes = sample_test_nodes();
     let groups = vec![NodeGroup {
@@ -99,7 +101,7 @@ async fn test_singbox_config_generation_and_binary_check() {
     let cfg_path = temp_dir.join("singbox_gen_test.json");
     std::fs::write(&cfg_path, cfg_str.as_bytes()).unwrap();
 
-    check_core_config(CoreType::SingBox, &bin, &cfg_path, &temp_dir)
+    check_core_config(CoreType::SingBox, &bin, &cfg_path, temp_dir)
         .await
         .expect("sing-box configuration check must pass!");
 }
@@ -115,9 +117,8 @@ async fn test_mihomo_config_generation_and_binary_check() {
         return;
     }
 
-    let temp_dir = std::env::temp_dir().join("novaproxy_test_mihomo_check");
-    std::fs::create_dir_all(&temp_dir).unwrap();
-    seed_mihomo_test_rulesets(&temp_dir);
+    let temp_dir = &crate::test_support::WorkDir::new().0;
+    seed_mihomo_test_rulesets(temp_dir);
 
     let nodes = sample_test_nodes();
     let groups = vec![NodeGroup {
@@ -158,7 +159,7 @@ async fn test_mihomo_config_generation_and_binary_check() {
     let cfg_path = temp_dir.join("mihomo_gen_test.yaml");
     std::fs::write(&cfg_path, cfg_str.as_bytes()).unwrap();
 
-    check_core_config(CoreType::Mihomo, &bin, &cfg_path, &temp_dir)
+    check_core_config(CoreType::Mihomo, &bin, &cfg_path, temp_dir)
         .await
         .expect("mihomo configuration check must pass!");
 }
@@ -171,8 +172,7 @@ async fn test_xray_config_generation_and_binary_check() {
         return;
     }
 
-    let temp_dir = std::env::temp_dir().join("novaproxy_test_xray_check");
-    std::fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = &crate::test_support::WorkDir::new().0;
 
     // VLESS with XHTTP
     let node_xhttp = ProxyNode {
@@ -240,7 +240,7 @@ async fn test_xray_config_generation_and_binary_check() {
     let cfg_path = temp_dir.join("xray_gen_test.json");
     std::fs::write(&cfg_path, cfg_str.as_bytes()).unwrap();
 
-    check_core_config(CoreType::Xray, &bin, &cfg_path, &temp_dir)
+    check_core_config(CoreType::Xray, &bin, &cfg_path, temp_dir)
         .await
         .expect("xray configuration check must pass!");
 }
@@ -253,8 +253,7 @@ async fn test_multi_core_relay_cooperative_generation() {
         return;
     }
 
-    let temp_dir = std::env::temp_dir().join("novaproxy_test_relay_check");
-    std::fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = &crate::test_support::WorkDir::new().0;
 
     let upstream_xhttp = ProxyNode {
         id: "xray-upstream-1".to_string(),
@@ -323,14 +322,14 @@ async fn test_multi_core_relay_cooperative_generation() {
     // Validate upstream Xray config with Xray binary
     let xray_cfg_path = temp_dir.join("upstream_xray.json");
     std::fs::write(&xray_cfg_path, relay_bundle.upstream_config.as_bytes()).unwrap();
-    check_core_config(CoreType::Xray, &xray_bin, &xray_cfg_path, &temp_dir)
+    check_core_config(CoreType::Xray, &xray_bin, &xray_cfg_path, temp_dir)
         .await
         .expect("relay upstream Xray check must pass");
 
     // Validate primary sing-box config with sing-box binary
     let sb_cfg_path = temp_dir.join("primary_singbox.json");
     std::fs::write(&sb_cfg_path, relay_bundle.primary_config.as_bytes()).unwrap();
-    check_core_config(CoreType::SingBox, &sb_bin, &sb_cfg_path, &temp_dir)
+    check_core_config(CoreType::SingBox, &sb_bin, &sb_cfg_path, temp_dir)
         .await
         .expect("relay primary sing-box check must pass");
 }
@@ -344,9 +343,8 @@ async fn test_hysteria2_port_hopping_all_transports_and_naive_check() {
         return;
     }
 
-    let temp_dir = std::env::temp_dir().join("novaproxy_test_hy2_transports");
-    std::fs::create_dir_all(&temp_dir).unwrap();
-    seed_mihomo_test_rulesets(&temp_dir);
+    let temp_dir = &crate::test_support::WorkDir::new().0;
+    seed_mihomo_test_rulesets(temp_dir);
 
     // Hysteria2 with port hopping (ports + hop_interval)
     let hy2_hop = ProxyNode {
@@ -529,7 +527,7 @@ async fn test_hysteria2_port_hopping_all_transports_and_naive_check() {
     assert!(sb_cfg.contains("\"hop_interval\": \"30s\""));
     let sb_path = temp_dir.join("hy2_transports_sb.json");
     std::fs::write(&sb_path, sb_cfg.as_bytes()).unwrap();
-    check_core_config(CoreType::SingBox, &sb_bin, &sb_path, &temp_dir)
+    check_core_config(CoreType::SingBox, &sb_bin, &sb_path, temp_dir)
         .await
         .expect("sing-box check for hy2 port-hopping & transports must pass");
 
@@ -548,7 +546,7 @@ async fn test_hysteria2_port_hopping_all_transports_and_naive_check() {
     assert!(mh_cfg.contains("hop-interval: 30"));
     let mh_path = temp_dir.join("hy2_transports_mh.yaml");
     std::fs::write(&mh_path, mh_cfg.as_bytes()).unwrap();
-    check_core_config(CoreType::Mihomo, &mh_bin, &mh_path, &temp_dir)
+    check_core_config(CoreType::Mihomo, &mh_bin, &mh_path, temp_dir)
         .await
         .expect("mihomo check for hy2 port-hopping & transports must pass");
 
@@ -567,7 +565,7 @@ async fn test_hysteria2_port_hopping_all_transports_and_naive_check() {
     assert!(xr_cfg.contains("\"tcpSettings\""));
     let xr_path = temp_dir.join("transports_xray.json");
     std::fs::write(&xr_path, xr_cfg.as_bytes()).unwrap();
-    check_core_config(CoreType::Xray, &xray_bin, &xr_path, &temp_dir)
+    check_core_config(CoreType::Xray, &xray_bin, &xr_path, temp_dir)
         .await
         .expect("xray check for tcpSettings/ws/grpc/httpupgrade/mkcp must pass");
 
@@ -589,7 +587,7 @@ async fn test_hysteria2_port_hopping_all_transports_and_naive_check() {
     assert!(naive_cfg.contains("\"User-Agent\": \"Mozilla/5.0\""));
     let naive_path = temp_dir.join("naive_sb.json");
     std::fs::write(&naive_path, naive_cfg.as_bytes()).unwrap();
-    check_core_config(CoreType::SingBox, &sb_bin, &naive_path, &temp_dir)
+    check_core_config(CoreType::SingBox, &sb_bin, &naive_path, temp_dir)
         .await
         .expect("sing-box check for naive config must pass");
 }
@@ -602,9 +600,8 @@ async fn test_routing_modes_fakeip_custom_geosite_geoip_and_unsupported_error_gu
         return;
     }
 
-    let temp_dir = std::env::temp_dir().join("novaproxy_test_routing_guard");
-    std::fs::create_dir_all(&temp_dir).unwrap();
-    seed_mihomo_test_rulesets(&temp_dir);
+    let temp_dir = &crate::test_support::WorkDir::new().0;
+    seed_mihomo_test_rulesets(temp_dir);
 
     let nodes = sample_test_nodes();
     let settings = AppSettings {
@@ -658,7 +655,7 @@ async fn test_routing_modes_fakeip_custom_geosite_geoip_and_unsupported_error_gu
 
         let sb_path = temp_dir.join(format!("sb_mode_{mode:?}.json"));
         std::fs::write(&sb_path, sb_cfg.as_bytes()).unwrap();
-        check_core_config(CoreType::SingBox, &sb_bin, &sb_path, &temp_dir)
+        check_core_config(CoreType::SingBox, &sb_bin, &sb_path, temp_dir)
             .await
             .expect("sing-box routing mode check must pass");
 
@@ -675,7 +672,7 @@ async fn test_routing_modes_fakeip_custom_geosite_geoip_and_unsupported_error_gu
 
         let mh_path = temp_dir.join(format!("mh_mode_{mode:?}.yaml"));
         std::fs::write(&mh_path, mh_cfg.as_bytes()).unwrap();
-        check_core_config(CoreType::Mihomo, &mh_bin, &mh_path, &temp_dir)
+        check_core_config(CoreType::Mihomo, &mh_bin, &mh_path, temp_dir)
             .await
             .expect("mihomo routing mode check must pass");
     }
@@ -744,9 +741,8 @@ async fn test_mihomo_ss_obfs_map_duplicate_multiline_names_and_singbox_port_rang
     let sb_bin = locate_core(CoreType::SingBox);
     let mh_bin = locate_core(CoreType::Mihomo);
 
-    let temp_dir = std::env::temp_dir().join("novaproxy_test_fixes_regressions");
-    std::fs::create_dir_all(&temp_dir).unwrap();
-    seed_mihomo_test_rulesets(&temp_dir);
+    let temp_dir = &crate::test_support::WorkDir::new().0;
+    seed_mihomo_test_rulesets(temp_dir);
 
     let ss_obfs_a = ProxyNode {
         id: "dup-ss-11111111".to_string(),
@@ -854,7 +850,7 @@ async fn test_mihomo_ss_obfs_map_duplicate_multiline_names_and_singbox_port_rang
     if mh_bin.exists() {
         let mh_path = temp_dir.join("mh_ss_obfs_fix.yaml");
         std::fs::write(&mh_path, mh_cfg.as_bytes()).unwrap();
-        check_core_config(CoreType::Mihomo, &mh_bin, &mh_path, &temp_dir)
+        check_core_config(CoreType::Mihomo, &mh_bin, &mh_path, temp_dir)
             .await
             .expect("mihomo -t must accept SS obfs plugin-opts map + multiline escaped name");
     }
@@ -905,7 +901,7 @@ async fn test_mihomo_ss_obfs_map_duplicate_multiline_names_and_singbox_port_rang
     if sb_bin.exists() {
         let sb_path = temp_dir.join("sb_port_range_fix.json");
         std::fs::write(&sb_path, sb_cfg.as_bytes()).unwrap();
-        check_core_config(CoreType::SingBox, &sb_bin, &sb_path, &temp_dir)
+        check_core_config(CoreType::SingBox, &sb_bin, &sb_path, temp_dir)
             .await
             .expect("sing-box check must accept normalized port_range 8000:9000");
     }
@@ -917,9 +913,8 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
     let mh_bin = locate_core(CoreType::Mihomo);
     let xray_bin = locate_core(CoreType::Xray);
 
-    let temp_dir = std::env::temp_dir().join("novaproxy_test_new_protocols_check");
-    std::fs::create_dir_all(&temp_dir).unwrap();
-    seed_mihomo_test_rulesets(&temp_dir);
+    let temp_dir = &crate::test_support::WorkDir::new().0;
+    seed_mihomo_test_rulesets(temp_dir);
 
     let mux_cfg = Some(MultiplexConfig {
         enabled: true,
@@ -1146,7 +1141,7 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
     if sb_bin.exists() {
         let sb_path = temp_dir.join("sb_new_protocols.json");
         std::fs::write(&sb_path, sb_cfg.as_bytes()).unwrap();
-        check_core_config(CoreType::SingBox, &sb_bin, &sb_path, &temp_dir)
+        check_core_config(CoreType::SingBox, &sb_bin, &sb_path, temp_dir)
             .await
             .expect("trimmed sing-box check must pass even when inactive tailscale/tor exist");
     }
@@ -1182,7 +1177,7 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
     if mh_bin.exists() {
         let mh_path = temp_dir.join("mh_new_protocols.yaml");
         std::fs::write(&mh_path, mh_cfg.as_bytes()).unwrap();
-        check_core_config(CoreType::Mihomo, &mh_bin, &mh_path, &temp_dir)
+        check_core_config(CoreType::Mihomo, &mh_bin, &mh_path, temp_dir)
             .await
             .expect(
                 "mihomo -t for awg/trusttunnel/masque/sudoku/shadowtls/xhttp/ech/smux must pass",
@@ -1231,7 +1226,7 @@ async fn test_new_protocols_multiplex_ech_fragment_and_hy2_binary_checks() {
     if xray_bin.exists() {
         let xr_path = temp_dir.join("xray_new_protocols.json");
         std::fs::write(&xr_path, xr_cfg.as_bytes()).unwrap();
-        check_core_config(CoreType::Xray, &xray_bin, &xr_path, &temp_dir)
+        check_core_config(CoreType::Xray, &xray_bin, &xr_path, temp_dir)
             .await
             .expect("xray check for hy2/udphop/ech/fragment/dialerProxy must pass");
     }
@@ -1302,13 +1297,11 @@ async fn test_auto_adapt_node_dns_with_singbox_check() {
     use novaproxy_lib::core::CoreManager;
     use novaproxy_lib::model::WireGuardConfig;
 
-    let temp_dir = std::env::temp_dir().join("novaproxy_auto_dns_check");
-    let _ = std::fs::remove_dir_all(&temp_dir);
-    std::fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = &crate::test_support::WorkDir::new().0;
 
     let singbox_bin = locate_core(CoreType::SingBox);
     let cores_dir = singbox_bin.parent().unwrap();
-    let mgr = CoreManager::new(cores_dir, &temp_dir);
+    let mgr = CoreManager::new(cores_dir, temp_dir);
 
     let cn_wg = ProxyNode {
         id: "node-cn-wg".to_string(),
@@ -1412,7 +1405,7 @@ async fn test_auto_adapt_node_dns_with_singbox_check() {
     if singbox_bin.exists() {
         let p = temp_dir.join("cn_auto_dns.json");
         std::fs::write(&p, cn_cfg_str.as_bytes()).unwrap();
-        check_core_config(CoreType::SingBox, &singbox_bin, &p, &temp_dir)
+        check_core_config(CoreType::SingBox, &singbox_bin, &p, temp_dir)
             .await
             .expect("sing-box check for auto-adapted CN DNS must pass");
     }
@@ -1458,7 +1451,7 @@ async fn test_auto_adapt_node_dns_with_singbox_check() {
     if singbox_bin.exists() {
         let p = temp_dir.join("overseas_auto_dns.json");
         std::fs::write(&p, os_cfg_str.as_bytes()).unwrap();
-        check_core_config(CoreType::SingBox, &singbox_bin, &p, &temp_dir)
+        check_core_config(CoreType::SingBox, &singbox_bin, &p, temp_dir)
             .await
             .expect("sing-box check for auto-restored overseas DNS must pass");
     }
@@ -1521,7 +1514,7 @@ async fn test_auto_adapt_node_dns_with_singbox_check() {
     if singbox_bin.exists() {
         let p = temp_dir.join("cn_wg_tun.json");
         std::fs::write(&p, tun_cfg_str.as_bytes()).unwrap();
-        check_core_config(CoreType::SingBox, &singbox_bin, &p, &temp_dir)
+        check_core_config(CoreType::SingBox, &singbox_bin, &p, temp_dir)
             .await
             .expect("sing-box check for CN WG TUN with route_exclude_address must pass");
     }
@@ -1537,8 +1530,6 @@ async fn test_auto_adapt_node_dns_with_singbox_check() {
     } else {
         panic!("expected WireGuard config");
     }
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[tokio::test]
