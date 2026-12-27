@@ -118,22 +118,8 @@ async fn refresh_locked_subscription(
         );
     }
 
-    let core_status = core_manager.status();
-    let proxy = if matches!(
-        core_status.lifecycle,
-        crate::core::CoreLifecycleState::Running
-    ) {
-        let reader = db.clone();
-        let app = run_blocking(move || {
-            reader
-                .get_app_settings()
-                .map_err(|_| "无法读取代理设置".to_string())
-        })
-        .await?;
-        super::runtime::build_updater_proxy_url(&core_status, Some(&app))
-    } else {
-        None
-    };
+    let (core_status, listener) = core_manager.status_with_listener();
+    let proxy = super::runtime::build_updater_proxy_url(&core_status, listener.as_ref());
 
     let (report, user_info) = match fetch_with_runtime_proxy(&sub, proxy.as_deref(), 15, 2).await {
         Ok(res) => res,

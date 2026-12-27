@@ -457,3 +457,50 @@ fn reserved_mihomo_selector_names_cannot_match_an_unrelated_group() {
         .unwrap();
     assert_eq!(request.expected_proxy_tags, ["AUTO (2)"]);
 }
+
+#[test]
+fn live_listener_uses_launched_lan_settings_and_never_serializes_credentials() {
+    let root = crate::test_support::WorkDir::new();
+    let manager = CoreManager::new(&root.0, &root.0);
+    let node = crate::parser::parse_share_link("socks5://example.org:1080").unwrap();
+    let settings = AppSettings {
+        allow_lan: true,
+        allow_lan_username: "  user%40@local  ".into(),
+        allow_lan_password: "probe:fixture%20".into(),
+        http_port: Some(1081),
+        system_proxy: true,
+        ..Default::default()
+    };
+    let req = manager
+        .plan_start_request(
+            Some(CoreType::Xray),
+            None,
+            None,
+            None,
+            std::slice::from_ref(&node),
+            &[],
+            &settings,
+            &DnsSettings::default(),
+            &RoutingSettings::default(),
+            Some(&node.id),
+        )
+        .unwrap();
+    {
+        let mut guard = manager.state.lock();
+        guard.last_start_request = Some(req);
+        guard.status.lifecycle = CoreLifecycleState::Running;
+        guard.status.active_core = Some(CoreType::Xray);
+        guard.status.actual_mixed_port = Some(17891);
+    }
+    let (status, listener) = manager.status_with_listener();
+    assert!(!serde_json::to_string(&status)
+        .unwrap()
+        .contains("probe:fixture%20"));
+    let url = crate::service::runtime::build_updater_proxy_url(&status, listener.as_ref());
+    assert_eq!(
+        url.as_deref(),
+        Some("socks5h://user%2540%40local:probe%3Afixture%2520@127.0.0.1:17891")
+    );
+    manager.state.lock().status.lifecycle = CoreLifecycleState::Stopped;
+    assert!(manager.status_with_listener().1.is_none());
+}

@@ -98,16 +98,19 @@ pub fn build_updater_proxy_url(
             && !settings.allow_lan_username.trim().is_empty()
             && !settings.allow_lan_password.is_empty()
         {
-            let _ = url.set_username(settings.allow_lan_username.trim());
-            let _ = url.set_password(Some(&settings.allow_lan_password));
+            // URL setters preserve percent escapes. These values are raw credentials,
+            // so e.g. a literal "%20" must survive the proxy client's one decode.
+            let username = settings.allow_lan_username.trim().replace('%', "%25");
+            let password = settings.allow_lan_password.replace('%', "%25");
+            url.set_username(&username).ok()?;
+            url.set_password(Some(&password)).ok()?;
         }
     }
     Some(url.to_string())
 }
 
 pub(crate) fn resolve_running_updater_proxy_url(state: &AppState) -> Option<String> {
-    let status = state.core_manager.status();
-    let app_settings = state.db.get_app_settings().ok();
+    let (status, app_settings) = state.core_manager.status_with_listener();
     build_updater_proxy_url(&status, app_settings.as_ref())
 }
 

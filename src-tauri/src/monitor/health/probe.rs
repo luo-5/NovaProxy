@@ -51,7 +51,8 @@ impl HealthMonitor {
     pub async fn check_once(&self) -> Result<HealthCheckResult, HealthError> {
         let watch = ProbeWatch::new(&self.db, &self.core_manager);
         let settings = self.db.get_app_settings()?;
-        let core_status = self.core_manager.status();
+        let (core_status, listener) = self.core_manager.status_with_listener();
+        let live_settings = listener.as_ref().unwrap_or(&settings);
         let effective_mode = self
             .core_manager
             .active_routing_mode()
@@ -113,13 +114,13 @@ impl HealthMonitor {
             let resolved_ips = resolve_node_ips_for_probe(&node).await;
             let (primary_url, secondary_url) = resolve_health_probe_urls(&node, &resolved_ips);
             let first = self
-                .probe_single_url_for_node(&node, primary_url, &core_status, &settings)
+                .probe_single_url_for_node(&node, primary_url, &core_status, live_settings)
                 .await;
             if first.is_ok() || watch.invalid() {
                 first
             } else {
                 let second = self
-                    .probe_single_url_for_node(&node, secondary_url, &core_status, &settings)
+                    .probe_single_url_for_node(&node, secondary_url, &core_status, live_settings)
                     .await;
                 match (first, second) {
                     (_, Ok(ms)) => Ok(ms),

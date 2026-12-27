@@ -223,6 +223,12 @@ pub struct CoreStartRequest {
     pub clash_api_secret: Option<String>,
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
+    pub listener_system_proxy: bool,
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub listener_http_port: Option<u16>,
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
     pub allow_lan_username: Option<String>,
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
@@ -700,6 +706,31 @@ impl CoreManager {
 
     pub fn status(&self) -> CoreStatusInfo {
         self.state.lock().status.clone()
+    }
+
+    /// Keep the endpoint, scheme and LAN credentials from the same session.
+    /// SQLite may already contain a new password or port awaiting restart.
+    /// Credentials must never be added to the serialized status.
+    pub(crate) fn status_with_listener(&self) -> (CoreStatusInfo, Option<AppSettings>) {
+        let guard = self.state.lock();
+        let status = guard.status.clone();
+        let listener = guard
+            .last_start_request
+            .as_ref()
+            .filter(|_| matches!(status.lifecycle, CoreLifecycleState::Running))
+            .map(|req| AppSettings {
+                mixed_port: status
+                    .actual_mixed_port
+                    .or(req.mixed_port)
+                    .unwrap_or_default(),
+                system_proxy: req.listener_system_proxy,
+                http_port: req.listener_http_port,
+                allow_lan: req.allow_lan.unwrap_or_default(),
+                allow_lan_username: req.allow_lan_username.clone().unwrap_or_default(),
+                allow_lan_password: req.allow_lan_password.clone().unwrap_or_default(),
+                ..Default::default()
+            });
+        (status, listener)
     }
 
     pub fn logs(&self, since_seq: Option<u64>, limit: Option<usize>) -> Vec<CoreLogEntry> {

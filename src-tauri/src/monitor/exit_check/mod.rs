@@ -369,7 +369,7 @@ pub async fn check_node_exit_health_impl(
     }
     let started = Instant::now();
     let changes = core_manager.status_changes();
-    let status = core_manager.status();
+    let (status, listener) = core_manager.status_with_listener();
     let reuse_running = should_reuse_running_core_for_exit_check(
         &status,
         core_manager.is_config_dirty(),
@@ -379,7 +379,7 @@ pub async fn check_node_exit_health_impl(
 
     let mut ephemeral = None;
     let proxy_url = if reuse_running {
-        crate::service::runtime::build_updater_proxy_url(&status, Some(settings))
+        crate::service::runtime::build_updater_proxy_url(&status, listener.as_ref())
             .ok_or_else(|| "当前内核未提供可用的本地代理端口".to_owned())?
     } else {
         let spawned = spawn_single_node_ephemeral_socks(

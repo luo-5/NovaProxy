@@ -232,8 +232,11 @@ const VARS: [&str; 8] = [
     "NO_PROXY",
 ];
 fn variables(s: &AppState) -> Result<Vec<(String, String)>> {
-    let st = s.core_manager.status();
-    let a = s.db.get_app_settings()?;
+    let (st, listener) = s.core_manager.status_with_listener();
+    let a = match listener {
+        Some(live) => live,
+        None => s.db.get_app_settings()?,
+    };
     let port = st
         .local_sysproxy_port
         .or(st.actual_mixed_port)
@@ -245,7 +248,7 @@ fn variables(s: &AppState) -> Result<Vec<(String, String)>> {
     {
         format!(
             "{}:{}@",
-            urlencoding::encode(&a.allow_lan_username),
+            urlencoding::encode(a.allow_lan_username.trim()),
             urlencoding::encode(&a.allow_lan_password)
         )
     } else {
