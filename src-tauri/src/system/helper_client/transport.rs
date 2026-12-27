@@ -1,7 +1,11 @@
 //! Shared framing for the desktop Helper transports.
-use crate::system::helper_protocol::{HelperEvent, HelperRequest, MAX_IPC_LINE_BYTES};
+use crate::system::helper_protocol::{
+    HelperEvent, HelperPongData, HelperRequest, MAX_IPC_LINE_BYTES,
+};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 
 pub(super) async fn write_request(
     writer: &mut (impl AsyncWrite + Unpin),
@@ -23,18 +27,46 @@ pub(super) async fn write_request(
         .map_err(|_| "辅助服务连接已断开".into())
 }
 
-pub(super) async fn read_stop_reply(reader: impl AsyncRead + Unpin) -> Result<(), String> {
+// read_line also succeeds on a partial final line at EOF. All three commands
+// require the newline sent by the server before acknowledging success.
+async fn read_reply(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<HelperEvent, String> {
     let mut line = Vec::new();
-    BufReader::new(reader.take(MAX_IPC_LINE_BYTES as u64 + 1))
+    reader
+        .take(MAX_IPC_LINE_BYTES as u64 + 1)
         .read_until(b'\n', &mut line)
         .await
-        .map_err(|_| "读取辅助服务停止结果失败")?;
+        .map_err(|_| "读取辅助服务响应失败")?;
     if line.len() > MAX_IPC_LINE_BYTES || line.last() != Some(&b'\n') {
-        return Err("未收到完整的辅助服务停止确认".into());
+        return Err("未收到完整的辅助服务响应".into());
     }
     match serde_json::from_slice::<HelperEvent>(&line) {
-        Ok(HelperEvent::Stopped) => Ok(()),
-        Ok(HelperEvent::Error { message }) => Err(message),
+        Ok(HelperEvent::Error { message }) => Err(crate::monitor::sanitize_log_message(&message)),
+        Ok(event) => Ok(event),
+        Err(_) => Err("无法解析辅助服务响应".into()),
+    }
+}
+
+pub(super) async fn read_ping_reply(
+    reader: impl AsyncRead + Unpin,
+) -> Result<HelperPongData, String> {
+    match read_reply(&mut BufReader::new(reader)).await? {
+        HelperEvent::Pong(data) => Ok(data),
+        _ => Err("辅助服务未返回运行状态".into()),
+    }
+}
+
+pub(super) async fn read_start_reply(
+    reader: &mut (impl AsyncBufRead + Unpin),
+) -> Result<u32, String> {
+    match read_reply(reader).await? {
+        HelperEvent::Started { pid } if pid > 0 => Ok(pid),
+        _ => Err("辅助服务未确认启动".into()),
+    }
+}
+
+pub(super) async fn read_stop_reply(reader: impl AsyncRead + Unpin) -> Result<(), String> {
+    match read_reply(&mut BufReader::new(reader)).await? {
+        HelperEvent::Stopped => Ok(()),
         _ => Err("辅助服务未确认停止".into()),
     }
 }
@@ -50,6 +82,42 @@ pub(super) async fn finish_reader(mut reader: tokio::task::JoinHandle<()>, timeo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn ping_and_start_require_complete_replies_without_echoing_unexpected_logs() {
+        let pong = r#"{"event":"pong","protocol_version":1,"helper_version":"test","allowed_work_dir":"runtime"}"#;
+        assert!(read_ping_reply(pong.as_bytes()).await.is_err());
+        assert_eq!(
+            read_ping_reply(format!("{pong}\n").as_bytes())
+                .await
+                .unwrap()
+                .helper_version,
+            "test"
+        );
+        for frame in [
+            "{\"event\":\"started\",\"pid\":42}",
+            "{\"event\":\"started\",\"pid\":0}\n",
+            "{\"event\":\"log\",\"stream\":\"stdout\",\"line\":\"sample-private-log\"}\n",
+            "{\"event\":\"error\",\"message\":\"password=sample-private-log\"}\n",
+        ] {
+            let mut bytes = frame.as_bytes();
+            let start = read_start_reply(&mut bytes).await.unwrap_err();
+            let ping = read_ping_reply(frame.as_bytes()).await.unwrap_err();
+            assert!(!start.contains("sample-private-log") && !ping.contains("sample-private-log"));
+        }
+        let oversized = format!("{pong}{}\n", " ".repeat(MAX_IPC_LINE_BYTES - pong.len()));
+        assert!(read_ping_reply(oversized.as_bytes()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn start_preserves_buffered_followup_events() {
+        let frames = b"{\"event\":\"started\",\"pid\":42}\r\n{\"event\":\"log\",\"stream\":\"stdout\",\"line\":\"ready\"}\n";
+        let mut reader = BufReader::new(frames.as_slice());
+        assert_eq!(read_start_reply(&mut reader).await.unwrap(), 42);
+        assert!(
+            matches!(read_reply(&mut reader).await.unwrap(), HelperEvent::Log { line, .. } if line == "ready")
+        );
+    }
 
     #[tokio::test]
     async fn stop_requires_a_complete_matching_acknowledgement() {

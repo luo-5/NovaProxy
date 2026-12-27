@@ -1,4 +1,6 @@
-use super::transport::{finish_reader, read_stop_reply, write_request};
+use super::transport::{
+    finish_reader, read_ping_reply, read_start_reply, read_stop_reply, write_request,
+};
 use crate::model::CoreType;
 use crate::system::helper_protocol::{
     build_macos_osascript_admin_shell, compute_file_sha256_sync,
@@ -63,22 +65,7 @@ pub async fn ping_helper_on(sock_path: &str, timeout: Duration) -> Result<Helper
         let stream = connect_socket(sock_path, timeout).await?;
         let (read_half, mut write_half) = tokio::io::split(stream);
         write_request(&mut write_half, &HelperRequest::Ping).await?;
-        let mut reader = BufReader::new(read_half);
-        let mut line = String::new();
-        let n = reader
-            .read_line(&mut line)
-            .await
-            .map_err(|e| format!("Read Pong failed: {e}"))?;
-        if n == 0 {
-            return Err("macOS NovaProxyHelper closed socket before Pong".to_string());
-        }
-        match serde_json::from_str::<HelperEvent>(line.trim())
-            .map_err(|e| format!("Invalid Pong payload: {e}"))?
-        {
-            HelperEvent::Pong(data) => Ok(data),
-            HelperEvent::Error { message } => Err(message),
-            other => Err(format!("Unexpected helper reply to Ping: {other:?}")),
-        }
+        read_ping_reply(read_half).await
     })
     .await
     .map_err(|_| "Timed out waiting for macOS NovaProxyHelper Pong".to_string())?
@@ -160,21 +147,9 @@ impl HelperProcessHandle {
         .map_err(|_| "发送辅助服务启动请求超时")??;
 
         let mut reader = BufReader::with_capacity(64 * 1024, read_half);
-        let mut first_line = String::new();
-        let n = tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut first_line))
+        let pid = tokio::time::timeout(Duration::from_secs(10), read_start_reply(&mut reader))
             .await
-            .map_err(|_| "Timed out waiting for macOS NovaProxyHelper Started reply".to_string())?
-            .map_err(|e| format!("Failed reading Started reply: {e}"))?;
-        if n == 0 {
-            return Err("macOS NovaProxyHelper closed socket before starting core".to_string());
-        }
-        let pid = match serde_json::from_str::<HelperEvent>(first_line.trim())
-            .map_err(|e| format!("Invalid Started reply: {e}"))?
-        {
-            HelperEvent::Started { pid } => pid,
-            HelperEvent::Error { message } => return Err(message),
-            other => return Err(format!("Unexpected helper reply to Start: {other:?}")),
-        };
+            .map_err(|_| "等待辅助服务启动确认超时")??;
 
         let exit_state = Arc::new(Mutex::new(None));
         let exit_notify = Arc::new(Notify::new());
