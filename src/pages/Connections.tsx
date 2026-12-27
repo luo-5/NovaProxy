@@ -1,5 +1,5 @@
 import { isImeComposing } from "../lib/shortcuts";
-import React, { useEffect, useRef, useState, useMemo } from "react";
+import React, { useEffect, useState, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Activity,
@@ -16,17 +16,13 @@ import {
 import { writeClipboardText } from "../lib/clipboard";
 import { toast } from "../lib/toastStore";
 import { useAppStore } from "../stores/appStore";
-import {
-  getCoreConnections,
-  closeCoreConnection,
-  listNodes,
-  type ConnectionItem,
-} from "../lib/ipc";
+import { listNodes } from "../lib/ipc";
+import { connectionAddress, connectionPage, useConnectionFeed } from "./useConnectionFeed";
 import { formatConnectionChains } from "../lib/listHelpers";
 import { formatBytes } from "../lib/utils";
 import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { ConfirmSheet } from "../components/MobileSheet";
-import { usePageVisibility, visibleInterval } from "../hooks/usePageVisibility";
+import { usePageVisibility } from "../hooks/usePageVisibility";
 import {
   SkinCornerOrnaments,
   SkinDivider,
@@ -59,16 +55,19 @@ export const Connections: React.FC = () => {
   const isMoonlit = useIsMoonlitSketch();
   const pageKicker = useDraftingKicker(t("art.connections"), t("art.connectionsClean"));
 
-  const [connections, setConnections] = useState<ConnectionItem[]>([]);
+  const session = isConnected && !isStandaloneXray
+    ? [coreStatus?.active_core, coreStatus?.pid, coreStatus?.started_at, coreStatus?.actual_clash_api_port].join("/")
+    : null;
+  const {
+    connections, downloadTotal, uploadTotal, paused, setPaused, closing, close,
+    confirmCloseAllOpen, setConfirmCloseAllOpen,
+  } = useConnectionFeed(session, isPageVisible);
   const [nodeNameEntries, setNodeNameEntries] = useState<Array<[string, string]>>([]);
-  const [downloadTotal, setDownloadTotal] = useState<number>(0);
-  const [uploadTotal, setUploadTotal] = useState<number>(0);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [selectedNetwork, setSelectedNetwork] = useState<string>("all");
   const [sortMode, setSortMode] = useState<"newest" | "traffic">("newest");
-  const [paused, setPaused] = useState<boolean>(false);
-  const [confirmCloseAllOpen, setConfirmCloseAllOpen] = useState<boolean>(false);
-  const pollSeqRef = useRef<number>(0);
+  const [requestedPage, setPage] = useState(1);
+  useEffect(() => setPage(1), [session, searchQuery, selectedNetwork, sortMode]);
 
   useEffect(() => {
     if (!isConnected || !isPageVisible || isStandaloneXray) return;
@@ -99,78 +98,11 @@ export const Connections: React.FC = () => {
     return map;
   }, [nodeNameEntries, activeNode?.id, activeNode?.name]);
 
-  useEffect(() => {
-    if (!isConnected || isStandaloneXray) {
-      setConnections([]);
-      setDownloadTotal(0);
-      setUploadTotal(0);
-      return;
-    }
-    if (!isPageVisible || paused) {
-      return;
-    }
-
-    let cancelled = false;
-    let inFlight = false;
-
-    const fetchConns = () => {
-      if (inFlight || cancelled) return;
-      inFlight = true;
-      const reqSeq = ++pollSeqRef.current;
-      getCoreConnections()
-        .then((report) => {
-          if (cancelled || reqSeq !== pollSeqRef.current) return;
-          setConnections(report.connections || []);
-          setDownloadTotal(report.downloadTotal || 0);
-          setUploadTotal(report.uploadTotal || 0);
-        })
-        .catch(() => {})
-        .finally(() => {
-          inFlight = false;
-        });
-    };
-
-    fetchConns();
-    const stop = visibleInterval(fetchConns, 2500);
-    return () => {
-      cancelled = true;
-      stop();
-    };
-  }, [isConnected, isPageVisible, isStandaloneXray, paused]);
-
-  const showToast = (msg: string, tone: "info" | "success" | "warn" | "error" = "info") => {
-    toast.show({ message: msg, tone });
-  };
-
-  const handleCloseOne = async (id: string) => {
-    try {
-      pollSeqRef.current += 1;
-      await closeCoreConnection(id);
-      pollSeqRef.current += 1;
-      setConnections((prev) => prev.filter((c) => c.id !== id));
-      showToast(t("connections.connectionClosed"));
-    } catch (err) {
-      showToast(String(err));
-    }
-  };
-
-  const handleCloseAll = async () => {
-    try {
-      pollSeqRef.current += 1;
-      await closeCoreConnection();
-      pollSeqRef.current += 1;
-      setConnections([]);
-      showToast(t("connections.allConnectionsClosed"));
-    } catch (err) {
-      showToast(String(err));
-    }
-  };
-
   const handleCopyHost = (hostText: string) => {
     const selection = window.getSelection()?.toString();
     if (selection) return;
     void writeClipboardText(hostText)
-      .then(() => showToast(t("connections.hostCopied", { host: hostText })))
+      .then(() => toast.show({ message: t("connections.hostCopied", { host: hostText }) }))
       .catch(() => {});
   };
 
@@ -204,6 +136,11 @@ export const Connections: React.FC = () => {
       return true;
     });
 
+    // Each snapshot can contain thousands of rows. Parse each timestamp once.
+    const starts = new Map<string, number>();
+    if (sortMode === "newest") {
+      for (const row of list) starts.set(row.id, Date.parse(row.start) || 0);
+    }
     return list.sort((a, b) => {
       if (sortMode === "traffic") {
         const totalA = (a.download || 0) + (a.upload || 0);
@@ -211,21 +148,18 @@ export const Connections: React.FC = () => {
         if (totalB !== totalA) return totalB - totalA;
         return a.id.localeCompare(b.id);
       }
-      const tsA = a.start ? Date.parse(a.start) : 0;
-      const tsB = b.start ? Date.parse(b.start) : 0;
-      const safeA = Number.isNaN(tsA) ? 0 : tsA;
-      const safeB = Number.isNaN(tsB) ? 0 : tsB;
-      if (safeB !== safeA) return safeB - safeA;
-      return 0;
+      return (starts.get(b.id) ?? 0) - (starts.get(a.id) ?? 0);
     });
   }, [connections, selectedNetwork, searchQuery, sortMode, nodeNameById]);
+
+  const { page, count, rows } = connectionPage(filtered, requestedPage);
 
   return (
     <div className="p-3 md:p-8 max-w-5xl mx-auto space-y-3 md:space-y-6">
       <MobileHeaderActions>
         <button
           type="button"
-          disabled={!isConnected || connections.length === 0}
+          disabled={!isConnected || closing || connections.length === 0}
           onClick={() => setConfirmCloseAllOpen(true)}
           aria-label={t("connections.closeAll")}
           className="icon-hit-expand sketch-btn sketch-btn-danger px-2.5 text-xs"
@@ -268,7 +202,7 @@ export const Connections: React.FC = () => {
 
           <button
             type="button"
-            disabled={!isConnected || connections.length === 0}
+            disabled={!isConnected || closing || connections.length === 0}
             onClick={() => setConfirmCloseAllOpen(true)}
             className="sketch-btn sketch-btn-danger px-3 py-1.5 text-xs"
           >
@@ -387,7 +321,7 @@ export const Connections: React.FC = () => {
             onClick={() => {
               const next = !paused;
               setPaused(next);
-              if (next) showToast(t("connections.pollingPaused"), "info");
+              if (next) toast.show({ message: t("connections.pollingPaused") });
             }}
             className={`sketch-btn min-h-[36px] md:min-h-0 px-2.5 py-1 text-xs ${
               paused
@@ -481,10 +415,19 @@ export const Connections: React.FC = () => {
         </div>
       ) : (
         <>
+          {count > 1 && (
+            <nav aria-label={t("connections.title")} className="flex items-center justify-end gap-3 text-xs">
+              <button type="button" className="sketch-btn min-h-[40px] px-3" disabled={page === 1}
+                onClick={() => setPage(page - 1)}>{t("policy.previous")}</button>
+              <span className="tabular-nums">{page} / {count}</span>
+              <button type="button" className="sketch-btn min-h-[40px] px-3" disabled={page === count}
+                onClick={() => setPage(page + 1)}>{t("policy.next")}</button>
+            </nav>
+          )}
           {/* Mobile high-density 2-line card list */}
-          <div className="md:hidden sketch-card relative isolate divide-y divide-border/60">
+          <div className="md:hidden sketch-card mobile-connection-list relative isolate divide-y divide-border/60">
             <SkinCornerOrnaments variant="dotted" positions="diagonal" />
-            {filtered.map((c) => {
+            {rows.map((c) => {
               const targetHost =
                 c.metadata.host || c.metadata.destinationIP || t("settings.versionUnknown");
               const targetPort = c.metadata.destinationPort || "";
@@ -498,23 +441,19 @@ export const Connections: React.FC = () => {
                   <div className="flex-1 min-w-0 space-y-1">
                     {/* Line 1: target host + protocol pill + rule badge */}
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        onClick={() =>
-                          handleCopyHost(targetPort ? `${targetHost}:${targetPort}` : targetHost)
-                        }
-                        className="font-mono text-xs font-medium text-foreground truncate cursor-pointer hover:underline decoration-dotted"
-                        title={targetPort ? `${targetHost}:${targetPort}` : targetHost}
+                      <button
+                        type="button"
+                        onClick={() => handleCopyHost(connectionAddress(targetHost, targetPort))}
+                        className="min-w-0 font-mono text-xs text-left font-medium text-foreground truncate cursor-pointer hover:underline decoration-dotted"
+                        title={t("connections.copyHostHint", { host: connectionAddress(targetHost, targetPort) })}
                       >
-                        {targetHost}
-                        {targetPort && (
-                          <span className="text-muted-foreground font-normal">:{targetPort}</span>
-                        )}
-                      </span>
-                      <span className="sketch-badge font-mono text-[10px] shrink-0">
+                        {connectionAddress(targetHost, targetPort)}
+                      </button>
+                      <span className="sketch-badge font-mono text-[10px] shrink-0 max-w-[56px] truncate">
                         {net}
                       </span>
                       <span className="shrink-0 max-w-[96px] truncate px-1.5 py-0.5 rounded-sketch-control text-[10px] font-semibold bg-[color:var(--sketch-blue-soft)] text-[color:var(--sketch-blue-ink)] border border-[color:var(--sketch-blue)]">
-                        {c.rule || "Match"}
+                        {c.rule || t("diagnosis.labels.default_outbound")}
                       </span>
                     </div>
 
@@ -523,7 +462,7 @@ export const Connections: React.FC = () => {
                       <span className="truncate min-w-0">
                         {proc ? `${proc} · ${chain}` : chain}
                       </span>
-                      <span className="shrink-0 font-mono text-[11px] whitespace-nowrap">
+                      <span className="shrink-0 max-w-full truncate font-mono text-[11px]">
                         ↓{formatBytes(c.download)} ↑{formatBytes(c.upload)}
                         {duration ? ` · ${duration}` : ""}
                       </span>
@@ -532,7 +471,8 @@ export const Connections: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => handleCloseOne(c.id)}
+                    disabled={closing}
+                    onClick={() => void close(c.id)}
                     aria-label={t("connections.closeConn")}
                     title={t("connections.closeConn")}
                     className="touch-target shrink-0 flex items-center justify-center w-11 h-11 -mr-1.5 rounded-sketch-control text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
@@ -565,7 +505,7 @@ export const Connections: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">
-                  {filtered.map((c) => {
+                  {rows.map((c) => {
                     const targetHost =
                       c.metadata.host || c.metadata.destinationIP || t("settings.versionUnknown");
                     const targetPort = c.metadata.destinationPort || "";
@@ -573,24 +513,19 @@ export const Connections: React.FC = () => {
                     const chain = formatConnectionChains(c.chains, nodeNameById);
                     const proc = c.metadata.process;
                     const duration = formatConnDuration(c.start);
-                    const hostValue = targetPort ? `${targetHost}:${targetPort}` : targetHost;
+                    const hostValue = connectionAddress(targetHost, targetPort);
 
                     return (
                       <tr
                         key={c.id}
                         className="hover:bg-secondary/20 group"
                       >
-                        <td
-                          onClick={() => handleCopyHost(hostValue)}
-                          className="py-2.5 px-4 font-mono font-medium max-w-[260px] truncate cursor-pointer hover:underline decoration-dotted"
-                          title={t("connections.copyHostHint", { host: hostValue })}
-                        >
-                          <div className="truncate">
-                            <span>{targetHost}</span>
-                            {targetPort && (
-                              <span className="text-muted-foreground font-normal">:{targetPort}</span>
-                            )}
-                          </div>
+                        <td className="py-2.5 px-4 font-mono font-medium max-w-[260px]">
+                          <button type="button" onClick={() => handleCopyHost(hostValue)}
+                            className="block text-left w-full truncate cursor-pointer hover:underline decoration-dotted"
+                            title={t("connections.copyHostHint", { host: hostValue })}>
+                            {hostValue}
+                          </button>
                           {proc && (
                             <span className="block truncate font-sans text-[10px] font-normal text-muted-foreground mt-0.5">
                               {proc}
@@ -607,7 +542,7 @@ export const Connections: React.FC = () => {
                         </td>
                         <td className="py-2.5 px-3">
                           <span className="sketch-badge sketch-badge-blue text-[10px]">
-                            {c.rule || "Match"}
+                            {c.rule || t("diagnosis.labels.default_outbound")}
                           </span>
                         </td>
                         <td className="py-2.5 px-3 font-mono text-[11px] text-muted-foreground whitespace-nowrap">
@@ -619,7 +554,8 @@ export const Connections: React.FC = () => {
                         <td className="py-3 px-4 text-right">
                           <button
                             type="button"
-                            onClick={() => handleCloseOne(c.id)}
+                            disabled={closing}
+                            onClick={() => void close(c.id)}
                             title={t("connections.closeConn")}
                             aria-label={t("connections.closeConn")}
                             className="p-1 rounded-sketch-control text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
@@ -645,7 +581,7 @@ export const Connections: React.FC = () => {
         destructive
         onConfirm={() => {
           setConfirmCloseAllOpen(false);
-          void handleCloseAll();
+          void close();
         }}
         onCancel={() => setConfirmCloseAllOpen(false)}
       />

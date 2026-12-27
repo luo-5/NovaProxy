@@ -293,6 +293,11 @@
   transform: rotate(-0.35deg);
 }
 
+/* Rotating the outline of a tall connection list pushes it outside the viewport. */
+:root[data-ui-theme="v10-clean"] .mobile-connection-list::before {
+  transform: none;
+}
+
 :root[data-ui-theme="v10-clean"] .draft-card::after,
 :root[data-ui-theme="v10-clean"] .lg\:draft-card::after,
 :root[data-ui-theme="v10-clean"] .sketch-card::after,
