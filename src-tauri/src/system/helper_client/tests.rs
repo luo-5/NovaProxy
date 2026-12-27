@@ -1,8 +1,8 @@
 use super::*;
 use crate::model::CoreType;
-use crate::system::helper_protocol::{HelperLogStream, HelperPolicy, HELPER_PROTOCOL_VERSION};
+use crate::system::helper_protocol::{HelperPolicy, HelperPongData, HELPER_PROTOCOL_VERSION};
 use crate::system::helper_server::{run_helper_pipe_server, HelperServerConfig};
-use parking_lot::Mutex;
+use crate::test_support::WorkDir;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,7 +22,7 @@ fn copy_stub_singbox(dst_dir: &Path) -> Option<PathBuf> {
         return None;
     }
     let target = dst_dir.join("sing-box.exe");
-    std::fs::copy(&bundled, &target).ok()?;
+    std::fs::copy(&bundled, &target).expect("copy bundled sing-box fixture");
     Some(target)
 }
 
@@ -45,6 +45,33 @@ fn pick_free_port() -> u16 {
         .local_addr()
         .unwrap()
         .port()
+}
+
+async fn wait_for_pipe(pipe: &str) -> HelperPongData {
+    // The server scans the installed binaries before creating the pipe.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(pong) = ping_helper_on(pipe, Duration::from_secs(2)).await {
+                break pong;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("helper pipe did not respond to Ping")
+}
+
+async fn wait_for_listener(port: u16) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err()
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("helper-hosted sing-box did not start listening");
 }
 
 fn pid_is_alive(pid: u32) -> bool {
@@ -76,10 +103,8 @@ fn pid_is_alive(pid: u32) -> bool {
 
 #[tokio::test]
 async fn test_helper_pipe_ping_and_fail_closed_validation() {
-    let root = std::env::temp_dir().join(format!(
-        "novaproxy_helper_int_ping_{}",
-        uuid::Uuid::new_v4()
-    ));
+    let scratch = WorkDir::new();
+    let root = &scratch.0;
     let cores = root.join("cores");
     let runtime = root.join("runtime");
     let work = root.join("work");
@@ -106,11 +131,7 @@ async fn test_helper_pipe_ping_and_fail_closed_validation() {
         apply_admin_acl: false,
     };
     let srv = tokio::spawn(run_helper_pipe_server(cfg, shutdown.clone()));
-    tokio::time::sleep(Duration::from_millis(80)).await;
-
-    let pong = ping_helper_on(&pipe, Duration::from_secs(2))
-        .await
-        .expect("ping should succeed");
+    let pong = wait_for_pipe(&pipe).await;
     assert_eq!(pong.protocol_version, HELPER_PROTOCOL_VERSION);
     assert_eq!(pong.helper_version, "0.1.30-test");
 
@@ -148,16 +169,17 @@ async fn test_helper_pipe_ping_and_fail_closed_validation() {
     assert!(err_json.is_err());
 
     shutdown.notify_waiters();
-    let _ = tokio::time::timeout(Duration::from_secs(2), srv).await;
-    let _ = std::fs::remove_dir_all(&root);
+    tokio::time::timeout(Duration::from_secs(10), srv)
+        .await
+        .expect("helper server did not stop")
+        .expect("helper server task panicked")
+        .expect("helper server failed");
 }
 
 #[tokio::test]
 async fn test_helper_pipe_streams_logs_stops_cleanly_and_reaps_on_eof() {
-    let root = std::env::temp_dir().join(format!(
-        "novaproxy_helper_int_life_{}",
-        uuid::Uuid::new_v4()
-    ));
+    let scratch = WorkDir::new();
+    let root = &scratch.0;
     let cores = root.join("cores");
     let runtime = root.join("runtime");
     let work = root.join("work");
@@ -166,7 +188,6 @@ async fn test_helper_pipe_streams_logs_stops_cleanly_and_reaps_on_eof() {
     std::fs::create_dir_all(&work).unwrap();
 
     if copy_stub_singbox(&cores).is_none() {
-        let _ = std::fs::remove_dir_all(&root);
         return;
     }
 
@@ -187,46 +208,30 @@ async fn test_helper_pipe_streams_logs_stops_cleanly_and_reaps_on_eof() {
         apply_admin_acl: false,
     };
     let srv = tokio::spawn(run_helper_pipe_server(cfg, shutdown.clone()));
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    wait_for_pipe(&pipe).await;
 
     // 1. Graceful start -> stream logs -> Stop -> verify config scrubbed & process dead
-    let logs = Arc::new(Mutex::new(Vec::<(HelperLogStream, String)>::new()));
-    let logs_cb = logs.clone();
+    let first_log = Arc::new(Notify::new());
+    let logs_cb = first_log.clone();
     let port1 = pick_free_port();
     let mut handle = HelperProcessHandle::spawn_on(
         &pipe,
         CoreType::SingBox,
         minimal_singbox_config(port1),
         work.clone(),
-        move |stream, line| {
-            logs_cb.lock().push((stream, line));
-        },
+        move |_, _| logs_cb.notify_one(),
     )
     .await
     .expect("helper start sing-box");
     let pid1 = handle.pid();
     assert!(pid1 > 0);
 
-    let ready_deadline = Instant::now() + Duration::from_secs(5);
-    let mut port_ok = false;
-    while Instant::now() < ready_deadline {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port1))
-            .await
-            .is_ok()
-        {
-            port_ok = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(
-        port_ok,
-        "helper-hosted sing-box must listen on port {port1}"
-    );
-    assert!(
-        !logs.lock().is_empty(),
-        "helper must stream live stdout/stderr logs"
-    );
+    // Port readiness and delivery of the first buffered log are independent.
+    // notify_one retains a permit even when the log arrives before connect.
+    wait_for_listener(port1).await;
+    tokio::time::timeout(Duration::from_secs(10), first_log.notified())
+        .await
+        .expect("helper must stream live stdout/stderr logs");
 
     handle.kill_and_wait(Duration::from_secs(3)).await;
     let stop_deadline = Instant::now() + Duration::from_secs(3);
@@ -253,7 +258,7 @@ async fn test_helper_pipe_streams_logs_stops_cleanly_and_reaps_on_eof() {
     .await
     .expect("second helper start sing-box");
     let pid2 = handle2.pid();
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    wait_for_listener(port2).await;
     assert!(pid_is_alive(pid2));
 
     drop(handle2);
@@ -273,6 +278,9 @@ async fn test_helper_pipe_streams_logs_stops_cleanly_and_reaps_on_eof() {
     );
 
     shutdown.notify_waiters();
-    let _ = tokio::time::timeout(Duration::from_secs(2), srv).await;
-    let _ = std::fs::remove_dir_all(&root);
+    tokio::time::timeout(Duration::from_secs(10), srv)
+        .await
+        .expect("helper server did not stop")
+        .expect("helper server task panicked")
+        .expect("helper server failed");
 }
