@@ -80,19 +80,34 @@ pub async fn refresh_subscription_by_id(
     core_manager: &CoreManager,
     id: &str,
 ) -> Result<SubscriptionParseReport, String> {
-    let lock = subscription_refresh_mutex(id);
-    let _guard = lock.lock().await;
+    let (_guard, current) = begin_subscription_refresh(db, id).await?;
+    let sub = current.ok_or_else(|| "找不到此订阅，请刷新列表".to_string())?;
+    refresh_locked_subscription(db, core_manager, sub).await
+}
 
-    let db_for_read = db.clone();
-    let id_owned = id.to_string();
+/// Read the source only once and under the same lock as its download. A
+/// scheduled job can wait behind a manual refresh or a source edit.
+async fn begin_subscription_refresh(
+    db: &Database,
+    id: &str,
+) -> Result<(tokio::sync::OwnedMutexGuard<()>, Option<Subscription>), String> {
+    let guard = subscription_refresh_mutex(id).lock_owned().await;
+    let reader = db.clone();
+    let key = id.to_owned();
     let sub = run_blocking(move || {
-        db_for_read
-            .get_subscription(&id_owned)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("Subscription not found: {id_owned}"))
+        reader
+            .get_subscription(&key)
+            .map_err(|_| "无法读取订阅，请检查本地存储".to_string())
     })
     .await?;
+    Ok((guard, sub))
+}
 
+async fn refresh_locked_subscription(
+    db: &Database,
+    core_manager: &CoreManager,
+    sub: Subscription,
+) -> Result<SubscriptionParseReport, String> {
     if sub.url.starts_with(crate::parser::LOCAL_CONFIG_URL_PREFIX) {
         return Err(
             "Local imported config cannot be refreshed online; drag or select a local file to update it."
@@ -362,11 +377,13 @@ pub async fn run_scheduler(
     let mut next_slot = start;
     let mut schedule_changed = false;
     loop {
-        if schedule_changed || changed.has_changed().unwrap_or(false) {
+        // Acknowledge only the snapshot we are about to reconcile. A new
+        // edit during pruning must remain visible to the next iteration.
+        let unread = changed.borrow_and_update().has_changed();
+        if schedule_changed || unread {
             schedule_changed = false;
             prune_stale_retry_backoffs(db, &mut retry).await;
         }
-        changed.borrow_and_update();
         let reader = db.clone();
         let Ok(rows) =
             run_blocking(move || reader.refresh_schedule().map_err(|e| e.to_string())).await
@@ -414,21 +431,18 @@ pub async fn run_scheduler(
             Some(lock) => Some(lock.lock().await),
             None => None,
         };
+        let current = begin_subscription_refresh(db, id).await;
         if changed.has_changed().unwrap_or(true) {
             schedule_changed = true;
             continue;
         }
         // A local source may also carry an old periodic interval. Suppress
         // retries for this run without reading unrelated encrypted URLs.
-        let reader = db.clone();
-        let key = id.to_owned();
-        let current =
-            run_blocking(move || reader.get_subscription(&key).map_err(|e| e.to_string())).await;
         let now = chrono::Utc::now().timestamp();
         match current {
-            Ok(Some(sub)) if should_auto_refresh_subscription(&sub, now, startup) => {
+            Ok((_guard, Some(sub))) if should_auto_refresh_subscription(&sub, now, startup) => {
                 let fp = subscription_retry_fingerprint(&sub);
-                let result = refresh_subscription_by_id(db, core, id).await;
+                let result = refresh_locked_subscription(db, core, sub).await;
                 let finished = chrono::Utc::now().timestamp();
                 if startup {
                     if result.is_ok() {
@@ -521,6 +535,38 @@ mod schedule_tests {
         );
         retry.insert("a".into(), (1400, None));
         assert_eq!(next_refresh(&jobs, None, &retry), Some(("b", 1200, false)));
+    }
+
+    #[tokio::test]
+    async fn queued_schedule_rechecks_disabled_source_under_the_refresh_lock() {
+        let db = Database::open_in_memory().unwrap();
+        let mut sub: Subscription = serde_json::from_value(serde_json::json!({
+            "id":"waiting","url":"https://example.invalid/sub","name":"A","update_interval_mins":10
+        }))
+        .unwrap();
+        db.upsert_subscription(&sub).unwrap();
+        assert!(should_auto_refresh_subscription(&sub, 1000, false));
+        let changes = db.subscription_changes();
+        let lock = subscription_refresh_mutex(&sub.id);
+        let busy = lock.lock().await;
+        let job = begin_subscription_refresh(&db, "waiting");
+        tokio::pin!(job);
+        tokio::select! {
+            biased;
+            _ = &mut job => panic!("scheduler raced the manual refresh"),
+            _ = tokio::task::yield_now() => {}
+        }
+        sub.enabled = false;
+        db.upsert_subscription(&sub).unwrap();
+        drop(busy);
+        let (_guard, current) = job.await.unwrap();
+        assert!(changes.has_changed().unwrap());
+        assert!(lock.try_lock().is_err());
+        assert!(!should_auto_refresh_subscription(
+            &current.unwrap(),
+            1000,
+            false
+        ));
     }
 
     #[tokio::test]
