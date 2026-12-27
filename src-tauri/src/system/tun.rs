@@ -572,24 +572,22 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn test_check_wintun_status_detects_bundled_dll() {
-        let dir = std::env::temp_dir().join("novaproxy_test_wintun_probe");
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = &crate::test_support::WorkDir::new().0;
         let dll = dir.join("wintun.dll");
         std::fs::write(&dll, b"dummy").unwrap();
 
-        let status = check_wintun_status(&dir);
+        let status = check_wintun_status(dir);
         assert!(status.wintun_present);
         assert!(status
             .wintun_path
             .as_deref()
             .unwrap_or("")
             .ends_with("wintun.dll"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn test_check_wintun_status_with_dirs_override() {
-        let base = std::env::temp_dir().join("novaproxy_test_wintun_dirs");
+        let base = &crate::test_support::WorkDir::new().0;
         let bundled = base.join("bundled");
         let override_dir = base.join("override");
         let _ = std::fs::create_dir_all(&bundled);
@@ -613,7 +611,5 @@ mod tests {
             let status = check_wintun_status_with_dirs(&bundled, Some(&override_dir));
             assert!(!status.message.is_empty());
         }
-
-        let _ = std::fs::remove_dir_all(&base);
     }
 }

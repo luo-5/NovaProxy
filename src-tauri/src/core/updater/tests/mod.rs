@@ -18,9 +18,7 @@ use std::time::Duration;
 
 #[tokio::test]
 async fn test_rollback_when_candidate_binary_is_corrupted() {
-    let temp_dir = std::env::temp_dir().join("novaproxy_test_updater_rollback");
-    let _ = std::fs::remove_dir_all(&temp_dir);
-    std::fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = &crate::test_support::WorkDir::new().0;
 
     let target_bin = temp_dir.join("sing-box.exe");
     let original_bytes = b"ORIGINAL_WORKING_BINARY_PLACEHOLDER";
@@ -55,9 +53,7 @@ async fn test_rollback_when_candidate_binary_is_corrupted() {
 
 #[tokio::test]
 async fn test_checksum_mismatch_aborts_before_touching_target() {
-    let temp_dir = std::env::temp_dir().join("novaproxy_test_updater_hash");
-    let _ = std::fs::remove_dir_all(&temp_dir);
-    std::fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = &crate::test_support::WorkDir::new().0;
 
     let target_bin = temp_dir.join("xray.exe");
     std::fs::write(&target_bin, b"ORIGINAL").unwrap();

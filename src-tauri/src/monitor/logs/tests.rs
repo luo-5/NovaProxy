@@ -100,9 +100,8 @@ fn test_sanitize_log_message_redacts_secrets() {
 
 #[test]
 fn test_persistent_log_writer_and_tail_read() {
-    let dir = std::env::temp_dir().join("novaproxy_test_persistent_logs");
-    let _ = fs::remove_dir_all(&dir);
-    let writer = PersistentLogWriter::open(&dir).expect("open log writer");
+    let dir = &crate::test_support::WorkDir::new().0;
+    let writer = PersistentLogWriter::open(dir).expect("open log writer");
 
     let ring = LogRingBuffer::new(32);
     ring.attach_file_writer(writer);
@@ -116,14 +115,14 @@ fn test_persistent_log_writer_and_tail_read() {
     );
     ring.flush_file_writer();
 
-    let files = list_log_files(&dir);
+    let files = list_log_files(dir);
     assert!(files.iter().any(|f| f.name == "novaproxy.log"));
     assert!(files.iter().any(|f| f.name == "events.jsonl"));
 
-    let tail = read_log_file_tail(&dir, "novaproxy.log", 10).expect("read log tail");
+    let tail = read_log_file_tail(dir, "novaproxy.log", 10).expect("read log tail");
     assert!(tail.contains("[core::manager] (142ms)"));
     assert!(!tail.contains("secret_pw"));
-    let _ = fs::remove_dir_all(&dir);
+    drop(ring);
 }
 
 #[test]

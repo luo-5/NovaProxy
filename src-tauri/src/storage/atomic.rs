@@ -491,8 +491,7 @@ mod tests {
 
     #[test]
     fn test_atomic_write_file_creation_and_overwrite() {
-        let temp_dir = std::env::temp_dir().join("novaproxy_atomic_test");
-        let _ = std::fs::create_dir_all(&temp_dir);
+        let temp_dir = &crate::test_support::WorkDir::new().0;
         let test_file = temp_dir.join("test_file.txt");
 
         let data1 = b"Hello NovaProxy Phase P6!";
@@ -502,8 +501,6 @@ mod tests {
         let data2 = b"Overwritten atomically with new data!";
         atomic_write_file(&test_file, data2).expect("overwrite file 2");
         assert_eq!(std::fs::read(&test_file).unwrap(), data2);
-
-        let _ = std::fs::remove_file(&test_file);
     }
 
     #[cfg(unix)]
