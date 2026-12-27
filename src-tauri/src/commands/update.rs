@@ -662,6 +662,7 @@ mod tests {
             is_failover_active: false,
             failover_reason: None,
             ipv6_egress_warning: None,
+            ..Default::default()
         }
     }
 

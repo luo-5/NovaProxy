@@ -12,7 +12,7 @@ use serde_json::Value;
 #[test]
 fn runtime_events_preserve_nullability_and_discriminators() {
     let status = CoreStatusInfo::default();
-    let expected = json!({
+    let legacy = json!({
         "lifecycle":{"state":"stopped"}, "active_core":null, "supports_clash_api":false,
         "pid":null, "started_at":null, "requested_port":null, "actual_mixed_port":null,
         "local_sysproxy_port":null, "port_reassigned":false, "config_path":null,
@@ -20,6 +20,22 @@ fn runtime_events_preserve_nullability_and_discriminators() {
         "tun_routing_warning":null, "preferred_node_id":null, "runtime_active_node_id":null,
         "is_failover_active":false, "failover_reason":null, "ipv6_egress_warning":null
     });
+    assert_eq!(
+        serde_json::from_value::<CoreStatusInfo>(legacy.clone()).unwrap(),
+        status
+    );
+    let mut expected = legacy;
+    for field in [
+        "instance_id",
+        "startup_timing",
+        "selection_reason",
+        "ruleset_phase",
+        "ruleset_degraded_items",
+        "ruleset_warning",
+    ] {
+        expected[field] = json!(null);
+    }
+    expected["ruleset_requires_restart"] = json!(false);
     assert_eq!(json!(status), expected);
     assert_eq!(
         serde_json::from_value::<CoreStatusInfo>(expected).unwrap(),
@@ -40,6 +56,35 @@ fn runtime_events_preserve_nullability_and_discriminators() {
         }),
         json!({"up":42,"down":5_000_000_000u64})
     );
+}
+
+#[test]
+fn running_rule_phases_and_timings_round_trip_on_ipc() {
+    use novaproxy_lib::core::manager::RulesetPhase;
+    let mut wire = json!(CoreStatusInfo::default());
+    wire["lifecycle"] = json!({"state":"running"});
+    wire["instance_id"] = json!(19);
+    wire["startup_timing"] = json!({"config_prep_ms":7, "ruleset_wait_ms":1800,
+        "preflight_check_ms":22, "spawn_ready_ms":31, "total_ms":1860});
+    for (name, phase) in [
+        ("complete", RulesetPhase::Complete),
+        ("fallback_refilling", RulesetPhase::FallbackRefilling),
+        ("fallback_failed", RulesetPhase::FallbackFailed),
+        (
+            "refilled_pending_restart",
+            RulesetPhase::RefilledPendingRestart,
+        ),
+    ] {
+        wire["ruleset_phase"] = json!(name);
+        wire["ruleset_requires_restart"] = json!(phase == RulesetPhase::RefilledPendingRestart);
+        if phase != RulesetPhase::Complete {
+            wire["ruleset_degraded_items"] = json!(["cn-domain", "ads"]);
+            wire["ruleset_warning"] = json!("当前使用基础分流");
+        }
+        let status: CoreStatusInfo = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(status.ruleset_phase, Some(phase));
+        assert_eq!(json!(status), wire);
+    }
 }
 
 #[test]

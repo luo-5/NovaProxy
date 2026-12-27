@@ -346,51 +346,32 @@ fn persist_started_active_node(state: &AppState, runtime_active_node_id: Option<
 /// On desktop platforms (Windows/Linux/macOS), if a lean install lacks an optional secondary core
 /// (`xray` or `mihomo`) required by the selected node/protocol, automatically downloads and
 /// SHA-256 verifies it on demand before launching the core.
-/// Android is strictly W^X (nativeLibraryDir only) so this is a no-op there.
+/// Mobile platforms require bundled cores. Validate availability before stopping a live VPN.
 async fn ensure_required_cores_installed(
     state: &AppState,
     req: &CoreStartRequest,
 ) -> Result<(), String> {
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    {
-        let _ = (state, req);
-        Ok(())
+    for core in req.core_type.into_iter().chain(req.upstream_core_type) {
+        if state.core_manager.binary_path(core).is_file() {
+            continue;
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        return Err(selection::missing(&[core]));
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        download_required_core(state, core).await?;
     }
+    Ok(())
+}
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
-        let mut needed: Vec<CoreType> = Vec::with_capacity(2);
-        if let Some(primary) = req.core_type {
-            needed.push(primary);
-        }
-        if let Some(upstream) = req.upstream_core_type {
-            if !needed.contains(&upstream) {
-                needed.push(upstream);
-            }
-        }
-
-        for core in needed {
-            if state.core_manager.binary_path(core).exists() {
-                continue;
-            }
-            tracing::info!(
-                "Optional core '{}' not installed locally; downloading on demand with SHA-256 verification...",
-                core
-            );
-            let updater = build_core_updater(state);
-            let proxy_url = resolve_updater_proxy_url(state, None);
-            updater
-                .update_core(core, proxy_url.as_deref(), None)
-                .await
-                .map_err(|e| {
-                    format!(
-                        "Required core '{}' is not installed and automatic download failed: {}. You can install it manually in Settings -> Core Updates.",
-                        core, e
-                    )
-                })?;
-        }
-        Ok(())
-    }
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn download_required_core(state: &AppState, core: CoreType) -> Result<(), String> {
+    tracing::info!(%core, "Downloading required core on demand with SHA-256 verification");
+    let proxy_url = resolve_updater_proxy_url(state, None);
+    build_core_updater(state)
+        .update_core(core, proxy_url.as_deref(), None)
+        .await
+        .map(|_| ())
+        .map_err(|_| format!("core-selection:download:{core}"))
 }
 
 pub async fn plan_core_request_with_auto_download(
@@ -430,22 +411,7 @@ pub async fn plan_core_request_with_auto_download(
         Err(crate::core::ManagerError::Capability(
             crate::core::CapabilityError::NoAvailableCore { supported, .. },
         )) if !supported.is_empty() => {
-            let needed = supported[0];
-            tracing::info!(
-                "Active node requires optional core '{}'; downloading on demand with SHA-256 check...",
-                needed
-            );
-            let updater = build_core_updater(state);
-            let proxy_url = resolve_updater_proxy_url(state, None);
-            updater
-                .update_core(needed, proxy_url.as_deref(), None)
-                .await
-                .map_err(|e| {
-                    format!(
-                        "Selected node requires '{}' which is not installed and automatic download failed: {}",
-                        needed, e
-                    )
-                })?;
+            download_required_core(state, supported[0]).await?;
             state
                 .core_manager
                 .plan_start_request_with_resolved_ips(
@@ -461,9 +427,9 @@ pub async fn plan_core_request_with_auto_download(
                     active_node_id,
                     &resolved_ips,
                 )
-                .map_err(|e| e.to_string())
+                .map_err(selection::plan_error)
         }
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(selection::plan_error(e)),
     }?;
     req.planned_generation = Some(generation);
     Ok(req)
@@ -608,6 +574,9 @@ pub async fn core_restart(
 
 mod latency;
 pub use latency::test_node_latency;
+mod selection;
+#[cfg(feature = "cli")]
+pub(crate) use selection::selection_error_message;
 mod switching;
 pub use switching::{hot_switch_or_restart_node, resolve_running_clash_api};
 

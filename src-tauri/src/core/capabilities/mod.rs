@@ -28,6 +28,8 @@ pub enum CapabilityError {
         protocol: ProtocolType,
         transport: TransportKind,
     },
+    #[error("TUN requires sing-box or Mihomo as a primary router")]
+    MissingTunRouter,
     #[error("None of the supported cores ({supported:?}) for rule '{rule_id}' are currently installed/available")]
     NoAvailableCore {
         rule_id: String,
@@ -55,6 +57,14 @@ pub struct CapabilityRule {
 pub struct CoreCapabilities {
     pub version: String,
     pub rules: Vec<CapabilityRule>,
+}
+
+pub(crate) fn core_label(core: CoreType) -> &'static str {
+    match core {
+        CoreType::SingBox => "sing-box",
+        CoreType::Mihomo => "Mihomo",
+        CoreType::Xray => "Xray",
+    }
 }
 
 /// Reason why a particular core was chosen
@@ -184,11 +194,18 @@ impl CoreCapabilities {
                 });
             }
 
-            // Preferred core is either unsupported for this protocol/transport or not installed
+            // A valid but missing preference must not be reported as incompatible.
+            let reason = if effective_supported.contains(&pref) {
+                SelectionReason::FallbackToAvailableCore {
+                    primary_unavailable: pref,
+                }
+            } else {
+                SelectionReason::FallbackFromUnsupportedPreferred { requested: pref }
+            };
             if is_available(effective_default) {
                 return Ok(CoreSelection {
                     core: effective_default,
-                    reason: SelectionReason::FallbackFromUnsupportedPreferred { requested: pref },
+                    reason,
                     matched_rule_id: rule.id.clone(),
                     supported_cores: effective_supported,
                 });
@@ -197,7 +214,7 @@ impl CoreCapabilities {
             if let Some(&fallback) = effective_supported.iter().find(|&&c| is_available(c)) {
                 return Ok(CoreSelection {
                     core: fallback,
-                    reason: SelectionReason::FallbackFromUnsupportedPreferred { requested: pref },
+                    reason,
                     matched_rule_id: rule.id.clone(),
                     supported_cores: effective_supported,
                 });

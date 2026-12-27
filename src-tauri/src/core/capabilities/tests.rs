@@ -447,3 +447,20 @@ fn test_shadowsocks_with_sip003_plugin_excludes_xray() {
         }
     ));
 }
+
+#[test]
+fn a_missing_compatible_preference_is_not_a_transport_mismatch() {
+    let caps = CoreCapabilities::default_table();
+    let mut node = make_vless_node(None);
+    node.preferred_core = Some(CoreType::Xray);
+    let result = caps
+        .select_core_for_node(&node, None, &[CoreType::Mihomo])
+        .unwrap();
+    assert_eq!(result.core, CoreType::Mihomo);
+    assert_eq!(
+        result.reason,
+        SelectionReason::FallbackToAvailableCore {
+            primary_unavailable: CoreType::Xray
+        }
+    );
+}

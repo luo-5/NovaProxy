@@ -3,18 +3,58 @@
 
 use super::*;
 
+/// Per-attempt counters remain available even when preflight fails.
+#[derive(Default)]
+pub(super) struct StartMetrics {
+    pub(super) port_ms: u64,
+    pub(super) reassigned: bool,
+    pub(super) legacy_spawn: Option<Instant>,
+    pub(super) spawning: Option<Instant>,
+    wait: Duration,
+    checks: Duration,
+}
+
+impl StartMetrics {
+    pub(super) fn snapshot(&self, start: Instant) -> StartupTiming {
+        let now = Instant::now();
+        let total_ms = (now - start).as_millis() as u64;
+        let ruleset_wait_ms = self.wait.as_millis() as u64;
+        let preflight_check_ms = self.checks.as_millis() as u64;
+        let spawn_ready_ms = self.spawning.map_or(0, |t| (now - t).as_millis() as u64);
+        StartupTiming {
+            config_prep_ms: total_ms
+                .saturating_sub(ruleset_wait_ms + preflight_check_ms + spawn_ready_ms),
+            ruleset_wait_ms,
+            preflight_check_ms,
+            spawn_ready_ms,
+            total_ms,
+        }
+    }
+
+    async fn check(
+        &mut self,
+        core: CoreType,
+        bin: &Path,
+        config: &Path,
+        work: &Path,
+    ) -> Result<(), ProcessError> {
+        let started = Instant::now();
+        let result = check_core_config(core, bin, config, work).await;
+        self.checks += started.elapsed();
+        result
+    }
+}
+
 /// All inputs verified before creating either child process.
 pub(super) struct PreparedStart {
     pub(super) prepared_upstream: Option<(CoreType, PathBuf, PathBuf, u16)>,
     pub(super) port_res: crate::core::process::PortResolution,
-    pub(super) port_resolve_ms: u64,
     pub(super) actual_clash_api_port: Option<u16>,
     pub(super) local_sysproxy_port: Option<u16>,
     pub(super) expected_proxy_tags: Vec<String>,
     pub(super) binary_path: PathBuf,
     pub(super) config_path: PathBuf,
     pub(super) rulesets: crate::core::rulesets::StartupRulesets,
-    pub(super) spawn_timer: Instant,
 }
 
 impl CoreManager {
@@ -22,7 +62,7 @@ impl CoreManager {
         &self,
         req: &CoreStartRequest,
         core: CoreType,
-        record_start_err: &(dyn Fn(u64, u64, bool, &str) + Sync),
+        metrics: &mut StartMetrics,
     ) -> Result<PreparedStart, ManagerError> {
         let preferred_port = req.mixed_port.unwrap_or(7890);
         let allow_lan = req.allow_lan.unwrap_or(false);
@@ -50,6 +90,11 @@ impl CoreManager {
                 .status
                 .lifecycle
                 .transition_to(CoreLifecycleState::Starting)?;
+            guard.status.clear_session();
+            guard
+                .status
+                .selection_reason
+                .clone_from(&req.selection_reason);
             guard.status.active_core = Some(core);
             guard.status.sync_supports_clash_api();
             guard.status.pid = None;
@@ -110,7 +155,6 @@ impl CoreManager {
         if let Err(e) = std::fs::create_dir_all(&self.work_dir) {
             let msg = format!("Failed to prepare runtime dir: {e}");
             self.mark_crashed(Some(core), None, &msg);
-            record_start_err(0, 0, false, &msg);
             return Err(ManagerError::Io(e));
         }
 
@@ -135,7 +179,6 @@ impl CoreManager {
                 Ok(r) => r,
                 Err(e) => {
                     self.mark_crashed(Some(up_core), None, &e.to_string());
-                    record_start_err(0, 0, false, &e.to_string());
                     return Err(ManagerError::Process(e));
                 }
             };
@@ -163,14 +206,14 @@ impl CoreManager {
             }
             // WP-06: Verify default locked rulesets against rulesets.lock.json SHA-256
             // before writing the upstream runtime config or invoking the core.
-            up_port_res.config_content = match rulesets
+            let rewritten = rulesets
                 .prepare(up_core, &up_port_res.config_content, &self.work_dir)
-                .await
-            {
+                .await;
+            metrics.wait = rulesets.wait;
+            up_port_res.config_content = match rewritten {
                 Ok(verified_cfg) => verified_cfg,
                 Err(msg) => {
                     self.mark_crashed(Some(up_core), None, &msg);
-                    record_start_err(0, 0, false, &msg);
                     return Err(ManagerError::InvalidConfig(msg));
                 }
             };
@@ -188,14 +231,14 @@ impl CoreManager {
             ) {
                 let msg = format!("Failed to write upstream config: {e}");
                 self.mark_crashed(Some(up_core), None, &msg);
-                record_start_err(0, 0, false, &msg);
                 return Err(ManagerError::Io(e));
             }
             let up_bin = self.binary_path(up_core);
-            if let Err(e) = check_core_config(up_core, &up_bin, &up_cfg_path, &self.work_dir).await
+            if let Err(e) = metrics
+                .check(up_core, &up_bin, &up_cfg_path, &self.work_dir)
+                .await
             {
                 self.mark_crashed(Some(up_core), None, &e.to_string());
-                record_start_err(0, 0, false, &e.to_string());
                 return Err(ManagerError::Process(e));
             }
             self.emit_log(
@@ -223,16 +266,12 @@ impl CoreManager {
             Ok(res) => res,
             Err(e) => {
                 self.mark_crashed(Some(core), None, &e.to_string());
-                record_start_err(
-                    port_timer.elapsed().as_millis() as u64,
-                    0,
-                    false,
-                    &e.to_string(),
-                );
+                metrics.port_ms = port_timer.elapsed().as_millis() as u64;
                 return Err(ManagerError::Process(e));
             }
         };
-        let port_resolve_ms = port_timer.elapsed().as_millis() as u64;
+        metrics.port_ms = port_timer.elapsed().as_millis() as u64;
+        metrics.reassigned = port_res.reassigned;
         let actual_clash_api_port = extract_clash_api_port(core, &port_res.config_content);
         let local_sysproxy_port =
             crate::core::process::extract_local_sysproxy_port(core, &port_res.config_content);
@@ -273,14 +312,14 @@ impl CoreManager {
 
         // WP-06: Verify default locked rulesets against rulesets.lock.json SHA-256
         // and rewrite the runtime config to reference verified local files before check/spawn.
-        port_res.config_content = match rulesets
+        let rewritten = rulesets
             .prepare(core, &port_res.config_content, &self.work_dir)
-            .await
-        {
+            .await;
+        metrics.wait = rulesets.wait;
+        port_res.config_content = match rewritten {
             Ok(verified_cfg) => verified_cfg,
             Err(msg) => {
                 self.mark_crashed(Some(core), None, &msg);
-                record_start_err(port_resolve_ms, 0, port_res.reassigned, &msg);
                 return Err(ManagerError::InvalidConfig(msg));
             }
         };
@@ -300,21 +339,17 @@ impl CoreManager {
         ) {
             let msg = format!("Failed to write runtime config: {e}");
             self.mark_crashed(Some(core), None, &msg);
-            record_start_err(port_resolve_ms, 0, port_res.reassigned, &msg);
             return Err(ManagerError::Io(e));
         }
 
         // 3. Run pre-flight `check` command (`sing-box check`, `mihomo -t`, `xray run -test`)
-        let spawn_timer = Instant::now();
+        metrics.legacy_spawn = Some(Instant::now());
         let binary_path = self.binary_path(core);
-        if let Err(e) = check_core_config(core, &binary_path, &config_path, &self.work_dir).await {
+        if let Err(e) = metrics
+            .check(core, &binary_path, &config_path, &self.work_dir)
+            .await
+        {
             self.mark_crashed(Some(core), None, &e.to_string());
-            record_start_err(
-                port_resolve_ms,
-                spawn_timer.elapsed().as_millis() as u64,
-                port_res.reassigned,
-                &e.to_string(),
-            );
             return Err(ManagerError::Process(e));
         }
 
@@ -327,14 +362,12 @@ impl CoreManager {
         Ok(PreparedStart {
             prepared_upstream,
             port_res,
-            port_resolve_ms,
             actual_clash_api_port,
             local_sysproxy_port,
             expected_proxy_tags,
             binary_path,
             config_path,
             rulesets,
-            spawn_timer,
         })
     }
 }

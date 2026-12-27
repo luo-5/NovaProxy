@@ -821,6 +821,7 @@ async fn offline_start_uses_one_budget_for_both_cores_and_no_network_outside_rul
             .unwrap();
             assert!(!prepared.contains(&base));
             assert!(session.is_empty() && requests.is_empty());
+            assert!(session.wait.is_zero());
         }
         let raw = startup_config(core, RoutingMode::Rule, &base);
         let start = std::time::Instant::now();
@@ -849,6 +850,10 @@ async fn offline_start_uses_one_budget_for_both_cores_and_no_network_outside_rul
             "the third fetch must share the exhausted budget"
         );
         assert_eq!(session.len(), 3);
+        assert!(!session.wait.is_zero());
+        let mut degraded = session.degraded_items();
+        degraded.sort();
+        assert_eq!(degraded, ["ads", "cn-domain", "cn-ip"]);
         assert!(!prepared.contains(&base));
         assert!(prepared.contains("223.") && prepared.contains("2400:"));
         assert!(!prepared.contains("ads-domain") && !prepared.contains("geosite-ads"));
@@ -922,7 +927,7 @@ async fn offline_start_keeps_valid_sources_and_refills_only_missing_via_proxy() 
     )
     .await
     .unwrap();
-    assert_eq!(session.len(), 1);
+    assert_eq!(session.degraded_items(), ["cn-domain"]);
     assert_eq!(std::fs::read(&damaged).unwrap(), b"untrusted!!");
     assert!(!config.contains("untrusted") && !config.contains("sing-geosite-cn.srs"));
     assert!(config.contains("sing-geoip-cn.srs"));
@@ -956,5 +961,6 @@ async fn offline_start_keeps_valid_sources_and_refills_only_missing_via_proxy() 
     .await
     .unwrap();
     assert!(next.is_empty());
+    assert!(next.wait.is_zero());
     assert!(cfg.contains("sing-geosite-cn.srs") && !cfg.contains("inline"));
 }

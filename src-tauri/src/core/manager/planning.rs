@@ -1,6 +1,38 @@
 //! Select the primary engine, derive effective DNS settings and plan optional relay routes.
 
 use super::*;
+use crate::core::capabilities::{core_label, SelectionReason};
+
+impl CoreStatusInfo {
+    /// Only the node-facing engine participates in capability selection. The
+    /// primary router can still be the user's preference in a relay topology.
+    pub fn selection_notice(&self) -> Option<String> {
+        if self.lifecycle != CoreLifecycleState::Running {
+            return None;
+        }
+        let primary = self.active_core?;
+        let chosen = core_label(self.upstream_core.unwrap_or(primary));
+        let reason = match self.selection_reason.as_ref() {
+            Some(SelectionReason::FallbackFromUnsupportedPreferred { requested }) => Some(format!(
+                "首选内核 {} 不支持此节点的协议或传输配置",
+                core_label(*requested)
+            )),
+            Some(SelectionReason::FallbackToAvailableCore {
+                primary_unavailable,
+            }) => Some(format!("内核 {} 不可用", core_label(*primary_unavailable))),
+            _ => None,
+        };
+        match (reason, self.upstream_core) {
+            (Some(why), Some(_)) => Some(format!("{why}，已启用 {chosen} 上游中继")),
+            (Some(why), None) => Some(format!("{why}，已自动切换至 {chosen}")),
+            (None, Some(_)) => Some(format!(
+                "{} 负责分流，已启用 {chosen} 上游中继",
+                core_label(primary)
+            )),
+            (None, None) => None,
+        }
+    }
+}
 
 impl CoreManager {
     pub(crate) fn build_scene_reconcile_targets(
@@ -240,12 +272,7 @@ impl CoreManager {
                 .unwrap_or(CoreType::SingBox);
 
             if settings.tun_mode && chosen == CoreType::Xray {
-                chosen = pick_tun_primary().ok_or_else(|| {
-                    GeneratorError::Relay(
-                        "TUN mode requires sing-box or mihomo binary, which is not installed"
-                            .to_string(),
-                    )
-                })?;
+                chosen = pick_tun_primary().ok_or(CapabilityError::MissingTunRouter)?;
             }
 
             let config_json = generate_core_config_with_resolved_ips(
@@ -303,11 +330,7 @@ impl CoreManager {
                 } else if let Some(primary) = pick_tun_primary() {
                     Some((primary, CoreType::Xray))
                 } else if settings.tun_mode {
-                    return Err(GeneratorError::Relay(
-                        "Selected node requires Xray and TUN mode requires sing-box or mihomo as primary router"
-                            .to_string(),
-                    )
-                    .into());
+                    return Err(CapabilityError::MissingTunRouter.into());
                 } else {
                     None
                 }
@@ -345,6 +368,7 @@ impl CoreManager {
             )?;
             return Ok(CoreStartRequest {
                 core_type: Some(relay.primary_core),
+                selection_reason: Some(selection.reason),
                 config_json: Some(relay.primary_config),
                 mixed_port: req_port,
                 allow_lan: req_lan,
@@ -404,6 +428,7 @@ impl CoreManager {
             Self::build_scene_reconcile_targets(selection.core, routing, nodes, None);
         Ok(CoreStartRequest {
             core_type: Some(selection.core),
+            selection_reason: Some(selection.reason),
             config_json: Some(config_json),
             mixed_port: req_port,
             allow_lan: req_lan,

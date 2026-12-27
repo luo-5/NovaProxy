@@ -40,7 +40,7 @@ fn valid(n: &ProxyNode) -> Result<()> {
 async fn switch(s: &AppState, id: String) -> Result<()> {
     runtime::hot_switch_or_restart_node(&(), s, id)
         .await
-        .safe("切换失败，请检查节点和核心")
+        .map_err(|cause| selection_failure(&cause, "切换失败，请检查节点和核心"))
 }
 
 pub async fn nodes(s: &AppState, cmd: Node) -> Result<Value> {

@@ -23,6 +23,7 @@ use crate::model::{
     AppSettings, CoreType, DnsSettings, LogLevel, NodeGroup, ProxyNode, RoutingMode,
     RoutingSettings,
 };
+use crate::monitor::telemetry::StartupTiming;
 use crate::monitor::{
     CoreLogEntry, CoreStartSample, LogRingBuffer, LogStream, PersistentLogWriter, TelemetryTracker,
 };
@@ -140,6 +141,16 @@ pub(crate) struct RunningDns {
     pub tun: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RulesetPhase {
+    Complete,
+    FallbackRefilling,
+    RefilledPendingRestart,
+    FallbackFailed,
+}
+
 /// Snapshot of current core runtime status
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(TS))]
@@ -180,9 +191,52 @@ pub struct CoreStatusInfo {
     pub failover_reason: Option<String>,
     #[serde(default)]
     pub ipv6_egress_warning: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional, type = "number | null"))]
+    pub instance_id: Option<u64>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub startup_timing: Option<StartupTiming>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub selection_reason: Option<crate::core::SelectionReason>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub ruleset_phase: Option<RulesetPhase>,
+    #[serde(default)]
+    pub ruleset_requires_restart: bool,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub ruleset_degraded_items: Option<Vec<String>>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub ruleset_warning: Option<String>,
 }
 
 impl CoreStatusInfo {
+    fn clear_session(&mut self) {
+        self.instance_id = None;
+        self.startup_timing = None;
+        self.selection_reason = None;
+        self.ruleset_phase = None;
+        self.ruleset_warning = None;
+        self.ruleset_requires_restart = false;
+        self.ruleset_degraded_items = None;
+    }
+
+    fn begin_rulesets(&mut self, items: Vec<String>) {
+        self.ruleset_requires_restart = false;
+        if items.is_empty() {
+            self.ruleset_phase = Some(RulesetPhase::Complete);
+            self.ruleset_warning = None;
+            self.ruleset_degraded_items = None;
+        } else {
+            self.ruleset_phase = Some(RulesetPhase::FallbackRefilling);
+            self.ruleset_warning = Some("部分规则集未缓存或校验失败，已使用基础分流启动。缺失的广告和自定义规则暂不生效，正在通过本机代理补拉。".into());
+            self.ruleset_degraded_items = Some(items);
+        }
+    }
+
     /// Re-derives `supports_clash_api` from `active_core` (Xray exposes no Clash API).
     fn sync_supports_clash_api(&mut self) {
         self.supports_clash_api = self.active_core.is_some_and(|core| core != CoreType::Xray);
@@ -193,6 +247,9 @@ impl CoreStatusInfo {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(test, derive(TS))]
 pub struct CoreStartRequest {
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub selection_reason: Option<crate::core::SelectionReason>,
     #[serde(default)]
     pub core_type: Option<CoreType>,
     #[serde(default)]
@@ -269,6 +326,8 @@ pub struct CoreStartRequest {
 pub trait CoreEventSink: Send + Sync {
     fn on_log(&self, entry: &CoreLogEntry);
     fn on_status_change(&self, status: &CoreStatusInfo);
+    /// A cache update must never re-apply system proxy settings or restart Android VPN.
+    fn on_runtime_detail(&self, _status: &CoreStatusInfo) {}
 }
 
 /// Default no-op event sink for unit tests
@@ -376,7 +435,6 @@ struct StateInner {
     auto_heal: bool,
     config_generation: u64,
     started_generation: Option<u64>,
-    ruleset_warning: Option<&'static str>,
     active_effective_remote_dns: Option<Vec<String>>,
     active_effective_ipv6: bool,
     active_clash_api_secret: Option<String>,
@@ -429,7 +487,6 @@ impl CoreManager {
                 auto_heal: true,
                 config_generation: 1,
                 started_generation: None,
-                ruleset_warning: None,
                 active_effective_remote_dns: None,
                 active_effective_ipv6: true,
                 active_clash_api_secret: None,
@@ -469,7 +526,7 @@ impl CoreManager {
     pub(crate) fn record_global_mode(&self, mut recovery: CoreStartRequest) {
         let mut guard = self.state.lock();
         guard.active_routing_mode = Some(RoutingMode::Global);
-        guard.ruleset_warning = None;
+        guard.status.begin_rulesets(Vec::new());
         recovery
             .preferred_node_id
             .clone_from(&guard.status.preferred_node_id);
@@ -478,9 +535,12 @@ impl CoreManager {
             .failover_reason
             .clone_from(&guard.status.failover_reason);
         guard.last_start_request = Some(recovery);
+        let status = guard.status.clone();
+        drop(guard);
+        self.emit_runtime_detail(&status);
     }
 
-    pub fn ruleset_warning(&self) -> Option<&'static str> {
+    pub fn ruleset_warning(&self) -> Option<String> {
         let guard = self.state.lock();
         if !matches!(guard.status.lifecycle, CoreLifecycleState::Running)
             || matches!(
@@ -490,7 +550,7 @@ impl CoreManager {
         {
             return None;
         }
-        guard.ruleset_warning
+        guard.status.ruleset_warning.clone()
     }
 
     pub fn active_routing_mode(&self) -> Option<crate::model::RoutingMode> {
@@ -526,6 +586,10 @@ impl CoreManager {
     pub fn record_hot_switch(&self, core: CoreType, switched_tag: &str, req: CoreStartRequest) {
         let snap = {
             let mut guard = self.state.lock();
+            guard
+                .status
+                .selection_reason
+                .clone_from(&req.selection_reason);
             guard.last_start_request = Some(req);
             if !switched_tag.trim().is_empty() {
                 let tag = switched_tag.to_string();
@@ -556,6 +620,10 @@ impl CoreManager {
     ) {
         let snap = {
             let mut guard = self.state.lock();
+            guard
+                .status
+                .selection_reason
+                .clone_from(&req.selection_reason);
             guard.last_start_request = Some(req);
             guard.status.preferred_node_id = Some(preferred_id.to_string());
             guard.status.runtime_active_node_id = Some(runtime_id.to_string());
@@ -785,6 +853,12 @@ impl CoreManager {
         let _ = self.logs.push_with_level(core, stream, level, msg);
     }
 
+    fn emit_runtime_detail(&self, status: &CoreStatusInfo) {
+        self.status_changed.send_replace(());
+        let sink = self.event_sink.lock().clone();
+        sink.on_runtime_detail(status);
+    }
+
     fn emit_status(&self, status: &CoreStatusInfo) {
         self.status_changed.send_replace(());
         let sink = self.event_sink.lock().clone();
@@ -799,6 +873,7 @@ impl CoreManager {
                 guard.status.lifecycle,
                 CoreLifecycleState::Stopped | CoreLifecycleState::Crashed { .. }
             ) {
+                guard.status.clear_session();
                 guard.status.pid = None;
                 guard.status.upstream_pid = None;
             }

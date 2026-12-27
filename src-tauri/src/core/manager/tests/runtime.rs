@@ -263,6 +263,8 @@ async fn stop_cancels_inflight_ruleset_refill_and_closes_authenticated_proxy() {
     {
         let mut guard = mgr.state.lock();
         guard.active_instance_id = 17;
+        guard.status.instance_id = Some(17);
+        guard.status.begin_rulesets(vec!["ads".into()]);
         guard.status.lifecycle = CoreLifecycleState::Running;
         guard.status.active_core = Some(CoreType::SingBox);
         guard.status.actual_mixed_port = Some(proxy.local_addr().unwrap().port());
@@ -309,4 +311,80 @@ async fn stop_cancels_inflight_ruleset_refill_and_closes_authenticated_proxy() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn refill_changes_only_the_active_instances_pending_state() {
+    let tmp = crate::test_support::WorkDir::new();
+    let mgr = CoreManager::new(&tmp.0, &tmp.0);
+    #[derive(Default)]
+    struct Events {
+        detail: Mutex<Option<RulesetPhase>>,
+        lifecycle: AtomicU64,
+    }
+    impl CoreEventSink for Events {
+        fn on_log(&self, _: &CoreLogEntry) {}
+        fn on_status_change(&self, _: &CoreStatusInfo) {
+            self.lifecycle.fetch_add(1, Ordering::Relaxed);
+        }
+        fn on_runtime_detail(&self, status: &CoreStatusInfo) {
+            *self.detail.lock() = status.ruleset_phase;
+        }
+    }
+    let events = Arc::new(Events::default());
+    mgr.set_event_sink(events.clone());
+    let start_session = |id, items| {
+        let mut state = mgr.state.lock();
+        state.active_instance_id = id;
+        state.active_routing_mode = Some(RoutingMode::Rule);
+        state.status.lifecycle = CoreLifecycleState::Running;
+        state.status.pid = Some(42); // A PID may be reused.
+        state.status.instance_id = Some(id);
+        state.status.begin_rulesets(items);
+    };
+    start_session(1, vec!["ads".into()]);
+    let mut changes = mgr.status_changes();
+    assert_eq!(
+        mgr.status().ruleset_phase,
+        Some(RulesetPhase::FallbackRefilling)
+    );
+    mgr.finish_refill(1, CoreType::SingBox, 1, 1);
+    assert!(changes.has_changed().unwrap());
+    changes.borrow_and_update();
+    let pending = mgr.status();
+    assert_eq!(pending.pid, Some(42));
+    assert_eq!(pending.instance_id, Some(1));
+    assert_eq!(
+        pending.ruleset_phase,
+        Some(RulesetPhase::RefilledPendingRestart)
+    );
+    assert!(pending.ruleset_requires_restart);
+    assert_eq!(*events.detail.lock(), pending.ruleset_phase);
+    assert_eq!(events.lifecycle.load(Ordering::Relaxed), 0);
+    assert_eq!(pending.ruleset_degraded_items.unwrap(), ["ads"]);
+    assert!(pending.ruleset_warning.unwrap().contains("重启"));
+    mgr.finish_refill(1, CoreType::SingBox, 0, 1);
+    assert!(!changes.has_changed().unwrap());
+
+    start_session(2, vec!["cn-ip".into(), "cn-domain".into()]);
+    mgr.finish_refill(1, CoreType::SingBox, 1, 1);
+    assert!(!changes.has_changed().unwrap());
+    mgr.finish_refill(2, CoreType::SingBox, 1, 2);
+    let failed = mgr.status();
+    assert_eq!(failed.ruleset_phase, Some(RulesetPhase::FallbackFailed));
+    assert!(!failed.ruleset_requires_restart);
+    assert!(failed.ruleset_warning.unwrap().contains("部分"));
+
+    start_session(3, vec![]);
+    assert_eq!(mgr.status().ruleset_phase, Some(RulesetPhase::Complete));
+    assert!(mgr.status().ruleset_degraded_items.is_none());
+    assert!(mgr.ruleset_warning().is_none());
+    start_session(4, vec!["custom".into()]);
+    mgr.finish_refill(4, CoreType::SingBox, 1, 1);
+    let stopped = mgr.stop().await.unwrap();
+    mgr.finish_refill(4, CoreType::SingBox, 1, 1);
+    assert_eq!(stopped.ruleset_phase, None);
+    assert_eq!(mgr.status().instance_id, None);
+    assert!(!mgr.status().ruleset_requires_restart);
+    assert!(mgr.status().ruleset_warning.is_none());
 }

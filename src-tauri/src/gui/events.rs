@@ -25,8 +25,12 @@ impl CoreEventSink for TauriEventSink {
         let _ = self.app_handle.emit("core://log", entry);
     }
 
-    fn on_status_change(&self, status: &CoreStatusInfo) {
+    fn on_runtime_detail(&self, status: &CoreStatusInfo) {
         let _ = self.app_handle.emit("core://status", status);
+    }
+
+    fn on_status_change(&self, status: &CoreStatusInfo) {
+        self.on_runtime_detail(status);
         // Automatically roll back system proxy / Android VPN on unexpected crash so the host
         // never gets stranded pointing at a dead loopback port, and re-sync system proxy if
         // auto-recovery reassigned the mixed inbound port.

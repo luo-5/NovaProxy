@@ -60,7 +60,37 @@ impl CoreManager {
         req: CoreStartRequest,
         target_generation: u64,
     ) -> Result<CoreStatusInfo, ManagerError> {
-        let result = self.start_locked_impl(req, target_generation).await;
+        let start = Instant::now();
+        let core = req.core_type.unwrap_or(CoreType::SingBox);
+        let upstream_core = req.upstream_core_type;
+        let config_gen_ms = req.config_gen_ms;
+        let mut metrics = super::preflight::StartMetrics::default();
+        let result = self
+            .start_locked_impl(req, target_generation, start, &mut metrics)
+            .await;
+        let timing = result
+            .as_ref()
+            .ok()
+            .and_then(|s| s.startup_timing)
+            .unwrap_or_else(|| metrics.snapshot(start));
+        self.telemetry.record_core_start(CoreStartSample {
+            startup_timing: Some(timing),
+            timestamp: Utc::now().timestamp_millis(),
+            core,
+            upstream_core,
+            config_gen_ms,
+            port_resolve_ms: metrics.port_ms,
+            // Preserve the historical primary check + spawn interval.
+            spawn_ms: metrics.legacy_spawn.map_or(0, |t| {
+                timing
+                    .total_ms
+                    .saturating_sub((t - start).as_millis() as u64)
+            }),
+            total_ms: timing.total_ms,
+            port_reassigned: metrics.reassigned,
+            success: result.is_ok(),
+            error: result.as_ref().err().map(ToString::to_string),
+        });
         if result.is_err() {
             // The start attempt failed: scrub every runtime config written during it so node
             // credentials never linger on disk while no core is running.
@@ -73,49 +103,27 @@ impl CoreManager {
         &self,
         req: CoreStartRequest,
         target_generation: u64,
+        start: Instant,
+        metrics: &mut super::preflight::StartMetrics,
     ) -> Result<CoreStatusInfo, ManagerError> {
-        let start_total_timer = Instant::now();
-
         let core = req.core_type.unwrap_or(CoreType::SingBox);
-        let record_start_err = |port_ms: u64, spawn_ms: u64, reassigned: bool, err: &str| {
-            self.telemetry.record_core_start(CoreStartSample {
-                timestamp: Utc::now().timestamp_millis(),
-                core,
-                upstream_core: req.upstream_core_type,
-                config_gen_ms: req.config_gen_ms,
-                port_resolve_ms: port_ms,
-                spawn_ms,
-                total_ms: start_total_timer.elapsed().as_millis() as u64,
-                port_reassigned: reassigned,
-                success: false,
-                error: Some(err.to_string()),
-            });
-        };
-
         let PreparedStart {
             prepared_upstream,
             rulesets,
             port_res,
-            port_resolve_ms,
             actual_clash_api_port,
             local_sysproxy_port,
             expected_proxy_tags,
             binary_path,
             config_path,
-            spawn_timer,
-        } = self.prepare_start(&req, core, &record_start_err).await?;
+        } = self.prepare_start(&req, core, metrics).await?;
+        metrics.spawning = Some(Instant::now());
 
         // 4. Create shared Windows Job Object and spawn upstream + primary processes
         let job = match JobObject::new() {
             Ok(j) => j,
             Err(e) => {
                 self.mark_crashed(Some(core), None, &e.to_string());
-                record_start_err(
-                    port_resolve_ms,
-                    spawn_timer.elapsed().as_millis() as u64,
-                    port_res.reassigned,
-                    &e.to_string(),
-                );
                 return Err(ManagerError::Process(e));
             }
         };
@@ -142,12 +150,6 @@ impl CoreManager {
                 Err(e) => {
                     let reason = format!("Failed to spawn upstream {}: {}", up_core, e);
                     self.mark_crashed(Some(up_core), None, &reason);
-                    record_start_err(
-                        port_resolve_ms,
-                        spawn_timer.elapsed().as_millis() as u64,
-                        port_res.reassigned,
-                        &reason,
-                    );
                     return Err(ManagerError::Io(e));
                 }
             };
@@ -157,12 +159,6 @@ impl CoreManager {
                     let _ = up_proc.kill().await;
                     job.terminate();
                     self.mark_crashed(Some(up_core), None, &e.to_string());
-                    record_start_err(
-                        port_resolve_ms,
-                        spawn_timer.elapsed().as_millis() as u64,
-                        port_res.reassigned,
-                        &e.to_string(),
-                    );
                     return Err(ManagerError::Process(e));
                 }
                 upstream_pid = Some(up_pid);
@@ -187,12 +183,6 @@ impl CoreManager {
                 job.terminate();
                 let _ = up_proc.kill().await;
                 self.mark_crashed(Some(up_core), code, &reason);
-                record_start_err(
-                    port_resolve_ms,
-                    spawn_timer.elapsed().as_millis() as u64,
-                    port_res.reassigned,
-                    &reason,
-                );
                 return Err(ManagerError::Process(ProcessError::SpawnFailed(
                     std::io::Error::other(reason),
                 )));
@@ -252,12 +242,6 @@ impl CoreManager {
                         job.terminate();
                         let msg = format!("Failed to start {core} via NovaProxyHelper: {reason}");
                         self.mark_crashed(Some(core), None, &msg);
-                        record_start_err(
-                            port_resolve_ms,
-                            spawn_timer.elapsed().as_millis() as u64,
-                            port_res.reassigned,
-                            &msg,
-                        );
                         return Err(ManagerError::Process(ProcessError::SpawnFailed(
                             std::io::Error::other(msg),
                         )));
@@ -299,12 +283,6 @@ impl CoreManager {
                     job.terminate();
                     let reason = format!("Failed to spawn {}: {}", core, e);
                     self.mark_crashed(Some(core), None, &reason);
-                    record_start_err(
-                        port_resolve_ms,
-                        spawn_timer.elapsed().as_millis() as u64,
-                        port_res.reassigned,
-                        &reason,
-                    );
                     return Err(ManagerError::Io(e));
                 }
             };
@@ -318,12 +296,6 @@ impl CoreManager {
                     }
                     job.terminate();
                     self.mark_crashed(Some(core), None, &e.to_string());
-                    record_start_err(
-                        port_resolve_ms,
-                        spawn_timer.elapsed().as_millis() as u64,
-                        port_res.reassigned,
-                        &e.to_string(),
-                    );
                     return Err(ManagerError::Process(e));
                 }
             }
@@ -395,12 +367,6 @@ impl CoreManager {
                 let _ = up.kill().await;
             }
             self.mark_crashed(failed_core, code, &reason);
-            record_start_err(
-                port_resolve_ms,
-                spawn_timer.elapsed().as_millis() as u64,
-                port_res.reassigned,
-                &reason,
-            );
             return Err(ManagerError::Process(ProcessError::SpawnFailed(
                 std::io::Error::other(reason),
             )));
@@ -473,12 +439,6 @@ impl CoreManager {
                             core, err
                         );
                         self.mark_crashed(Some(core), None, &reason);
-                        record_start_err(
-                            port_resolve_ms,
-                            spawn_timer.elapsed().as_millis() as u64,
-                            port_res.reassigned,
-                            &reason,
-                        );
                         return Err(ManagerError::Process(ProcessError::SpawnFailed(
                             std::io::Error::other(reason),
                         )));
@@ -519,6 +479,7 @@ impl CoreManager {
         }
 
         // 6. Transition to Running (holding lifecycle_lock guarantees no interleaved stop())
+        let timing = metrics.snapshot(start);
         let transition_res = {
             let mut guard = self.state.lock();
             guard.active_instance_id = instance_id;
@@ -539,9 +500,17 @@ impl CoreManager {
                     guard.status.relay_port = actual_relay_port;
                     guard.status.actual_clash_api_port = actual_clash_api_port;
                     guard.started_generation = Some(target_generation);
-                    guard.ruleset_warning = (!rulesets.is_empty()).then_some(
-                        "部分规则集未缓存或校验失败，已使用基础分流启动。缺失的广告和自定义规则暂不生效，正在通过本机代理补拉。"
-                    );
+                    guard.status.instance_id = Some(instance_id);
+                    guard.status.startup_timing = Some(timing);
+                    let items = if matches!(
+                        guard.active_routing_mode,
+                        Some(RoutingMode::Global | RoutingMode::Direct)
+                    ) {
+                        Vec::new()
+                    } else {
+                        rulesets.degraded_items()
+                    };
+                    guard.status.begin_rulesets(items);
                     guard.status.clone()
                 })
         };
@@ -560,30 +529,15 @@ impl CoreManager {
         };
         self.emit_status(&running_status);
 
-        let total_ms = start_total_timer.elapsed().as_millis() as u64;
-        let spawn_ms = spawn_timer.elapsed().as_millis() as u64;
-        self.telemetry.record_core_start(CoreStartSample {
-            timestamp: Utc::now().timestamp_millis(),
-            core,
-            upstream_core: upstream_core_out,
-            config_gen_ms: req.config_gen_ms,
-            port_resolve_ms,
-            spawn_ms,
-            total_ms,
-            port_reassigned: port_res.reassigned,
-            success: true,
-            error: None,
-        });
-
         let _ = self.logs.push_detailed(
             Some(core),
             LogStream::System,
             LogLevel::Info,
             Some("core::manager".to_string()),
-            Some(total_ms),
+            Some(timing.total_ms),
             format!(
-                "Core {} is running (PID: {}, mixed port: {}, port_resolve: {}ms, check+spawn: {}ms)",
-                core, pid, port_res.actual_port, port_resolve_ms, spawn_ms
+                "Core {} is running (PID: {}, mixed port: {}, config: {}ms, rulesets: {}ms, check: {}ms, ready: {}ms)",
+                core, pid, port_res.actual_port, timing.config_prep_ms, timing.ruleset_wait_ms, timing.preflight_check_ms, timing.spawn_ready_ms
             ),
         );
 
@@ -625,6 +579,7 @@ impl CoreManager {
                         .status
                         .lifecycle
                         .transition_to(CoreLifecycleState::Stopping)?;
+                    guard.status.clear_session();
                     let snap = guard.status.clone();
                     let active_core = guard.status.active_core;
                     let clash_info = guard
@@ -682,6 +637,7 @@ impl CoreManager {
                 .status
                 .lifecycle
                 .transition_to(CoreLifecycleState::Stopped)?;
+            guard.status.clear_session();
             guard.active_instance_id = 0;
             guard.last_start_request = None;
             guard.active_clash_api_secret = None;

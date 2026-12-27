@@ -13,6 +13,13 @@ mod routing;
 mod ruleset;
 pub(super) mod system;
 mod telemetry;
+fn selection_failure(cause: &str, fallback: &str) -> Error {
+    Error(
+        1,
+        runtime::selection_error_message(cause).unwrap_or_else(|| fallback.into()),
+    )
+}
+
 fn running(s: &AppState) -> bool {
     matches!(
         s.core_manager.status().lifecycle,

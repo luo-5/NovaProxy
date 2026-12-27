@@ -99,6 +99,17 @@ fn test_plan_start_request_auto_and_multi_core_relay() {
         .expect("plan xhttp relay");
     assert_eq!(req_xhttp.core_type, Some(CoreType::SingBox));
     assert_eq!(req_xhttp.upstream_core_type, Some(CoreType::Xray));
+    let running = |req: &CoreStartRequest| CoreStatusInfo {
+        active_core: req.core_type,
+        upstream_core: req.upstream_core_type,
+        selection_reason: req.selection_reason.clone(),
+        lifecycle: CoreLifecycleState::Running,
+        ..Default::default()
+    };
+    assert_eq!(
+        running(&req_xhttp).selection_notice().as_deref(),
+        Some("sing-box 负责分流，已启用 Xray 上游中继")
+    );
     assert!(req_xhttp.upstream_config_json.is_some());
     assert!(req_xhttp.relay_port.is_some());
     assert!(req_xhttp.scene_reconcile_targets.is_empty());
@@ -170,6 +181,7 @@ fn test_plan_start_request_auto_and_multi_core_relay() {
         .expect("plan solo xray");
     assert_eq!(req_xray_solo.core_type, Some(CoreType::Xray));
     assert_eq!(req_xray_solo.upstream_core_type, None);
+    assert_eq!(running(&req_xray_solo).selection_notice(), None);
 
     // 3. XHTTP with explicit Xray + TUN=true upgrades to sing-box primary + xray upstream
     let mut tun_settings = settings.clone();
@@ -226,6 +238,13 @@ fn test_plan_start_request_auto_and_multi_core_relay() {
         .expect("plan ssr relay via sing-box");
     assert_eq!(req_ssr_relay.core_type, Some(CoreType::SingBox));
     assert_eq!(req_ssr_relay.upstream_core_type, Some(CoreType::Mihomo));
+    let mut status = running(&req_ssr_relay);
+    assert_eq!(
+        status.selection_notice().as_deref(),
+        Some("首选内核 sing-box 不支持此节点的协议或传输配置，已启用 Mihomo 上游中继")
+    );
+    status.lifecycle = CoreLifecycleState::Stopped;
+    assert_eq!(status.selection_notice(), None);
 }
 #[test]
 fn test_plan_start_request_missing_active_node_fails_closed() {
@@ -374,4 +393,35 @@ fn relay_reserves_the_effective_primary_port_and_controller() {
     assert_ne!(controller, mixed);
     let primary: serde_json::Value = serde_json::from_str(&req.config_json.unwrap()).unwrap();
     assert_eq!(primary["inbounds"][0]["listen_port"], mixed);
+}
+
+#[test]
+fn hot_switch_replaces_selection_reason_even_when_pid_is_unchanged() {
+    use crate::core::SelectionReason;
+    let work = crate::test_support::WorkDir::new();
+    let mgr = CoreManager::new(&work.0, &work.0);
+    {
+        let mut state = mgr.state.lock();
+        state.status.active_core = Some(CoreType::Mihomo);
+        state.status.lifecycle = CoreLifecycleState::Running;
+    }
+    let req = CoreStartRequest {
+        selection_reason: Some(SelectionReason::FallbackToAvailableCore {
+            primary_unavailable: CoreType::Xray,
+        }),
+        ..Default::default()
+    };
+    mgr.record_hot_switch(CoreType::Mihomo, "a", req);
+    assert_eq!(
+        mgr.status().selection_notice().as_deref(),
+        Some("内核 Xray 不可用，已自动切换至 Mihomo")
+    );
+    mgr.record_failover_hot_switch(
+        CoreType::Mihomo,
+        "a",
+        "b",
+        "timeout",
+        CoreStartRequest::default(),
+    );
+    assert_eq!(mgr.status().selection_notice(), None);
 }

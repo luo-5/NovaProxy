@@ -13,9 +13,29 @@ const MAX_START_SAMPLES: usize = 64;
 const MAX_CRASH_SAMPLES: usize = 32;
 const MAX_FRONTEND_ERRORS: usize = 64;
 
+/// Non-overlapping manager phases. Config generation precedes this interval and
+/// remains separately reported by config_gen_ms, including on recovery.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct StartupTiming {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub config_prep_ms: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub ruleset_wait_ms: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub preflight_check_ms: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub spawn_ready_ms: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub total_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(TS))]
 pub struct CoreStartSample {
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub startup_timing: Option<StartupTiming>,
     #[cfg_attr(test, ts(type = "number"))]
     pub timestamp: i64,
     pub core: CoreType,
@@ -385,8 +405,7 @@ impl TelemetryTracker {
             })
             .collect();
 
-        let insights =
-            build_optimization_insights(&g, avg_start, &latency_by_protocol, std::env::consts::OS);
+        let insights = build_optimization_insights(&g, avg_start, &latency_by_protocol);
 
         TelemetrySummary {
             os: std::env::consts::OS.to_string(),
@@ -411,28 +430,87 @@ impl TelemetryTracker {
     }
 }
 
-fn slow_startup_suggestion(os: &str) -> (&'static str, &'static str) {
-    match os {
-        "windows" => (
-            "若使用 Windows Defender，建议将 NovaProxy 核心目录加入扫描排除列表；若节点数超千条，可精简未使用的路由规则集。",
-            "Exclude NovaProxy core binaries from Windows Defender real-time scanning, or trim unused routing rule-sets for faster config checks.",
-        ),
-        "android" => (
-            "首次启动拉取远程规则集或受系统省电策略限制可能拉长耗时；建议允许 NovaProxy 后台无限制运行，并精简未使用的路由规则集。",
-            "Initial rule-set downloads or battery optimization can slow startup; allow unrestricted background execution and trim unused routing rule-sets.",
-        ),
-        _ => (
-            "首次启动拉取远程规则集、慢速存储或低功耗设备 I/O 可能拉长耗时；后续启动会复用本地缓存，也可精简未使用的路由规则集以提速。",
-            "Initial rule-set downloads, slow storage, or low-power device I/O can slow startup; subsequent launches reuse local caches, and trimming unused rule-sets helps further.",
-        ),
+// Do not attribute a slow legacy attempt to an unrelated, fast measured phase.
+// Keep the all-attempt average in the summary for existing consumers.
+fn startup_insight(
+    starts: &VecDeque<CoreStartSample>,
+    legacy_avg: u64,
+) -> Option<OptimizationInsight> {
+    let mut boundaries = StartupTiming::default();
+    let mut measured = 0;
+    for timing in starts.iter().filter_map(|s| s.startup_timing) {
+        measured += 1;
+        boundaries.total_ms = boundaries.total_ms.saturating_add(timing.total_ms);
+        boundaries.ruleset_wait_ms = boundaries
+            .ruleset_wait_ms
+            .saturating_add(timing.ruleset_wait_ms);
+        boundaries.config_prep_ms = boundaries
+            .config_prep_ms
+            .saturating_add(timing.config_prep_ms);
+        boundaries.preflight_check_ms = boundaries
+            .preflight_check_ms
+            .saturating_add(timing.preflight_check_ms);
+        boundaries.spawn_ready_ms = boundaries
+            .spawn_ready_ms
+            .saturating_add(timing.spawn_ready_ms);
     }
+    let wait = boundaries.ruleset_wait_ms;
+    let check = boundaries.preflight_check_ms;
+    let spawn = boundaries.spawn_ready_ms;
+    let prep = boundaries.config_prep_ms;
+    let average = boundaries
+        .total_ms
+        .checked_div(measured)
+        .unwrap_or(legacy_avg);
+    if average <= 2000 {
+        return None;
+    }
+    let avg_wait = wait.checked_div(measured).unwrap_or(0);
+    if wait > 0 && (wait >= check.max(spawn).max(prep) || average.saturating_sub(avg_wait) <= 2000)
+    {
+        return Some(OptimizationInsight {
+            code: "SLOW_RULESET_FETCH".into(),
+            severity: InsightSeverity::Info,
+            title_zh: "启动时等待规则集".into(),
+            title_en: "Waiting for rule sets during startup".into(),
+            metric: format!("avg {avg_wait} ms"),
+            suggestion_zh: "检查网络或在连接后更新规则集，下次启动可复用校验通过的缓存。".into(),
+            suggestion_en: "Check connectivity or update rule sets after connecting. The next start can reuse verified files.".into(),
+        });
+    }
+    let (zh, en) = if check > 0 && check >= spawn.max(prep) {
+        ("内核配置预检耗时较长，可对照日志检查规则和节点规模。", "Core configuration validation took longer. Check the rule and node counts in the logs.")
+    } else if spawn > 0 && spawn >= prep {
+        (
+            "内核进程启动到就绪耗时较长，请查看启动日志和监听端口状态。",
+            "Core launch and readiness took longer. Check startup logs and listening ports.",
+        )
+    } else if prep > 0 {
+        (
+            "启动配置准备耗时较长，可检查规则规模与端口分配记录。",
+            "Configuration preparation took longer. Review rule counts and port assignments.",
+        )
+    } else {
+        (
+            "旧记录缺少分段耗时，请对照下次启动的分段记录判断原因。",
+            "Older records lack phase timings. Review the next startup breakdown.",
+        )
+    };
+    Some(OptimizationInsight {
+        code: "SLOW_CORE_STARTUP".into(),
+        severity: InsightSeverity::Warn,
+        title_zh: "内核启动耗时偏高".into(),
+        title_en: "Elevated core startup duration".into(),
+        metric: format!("avg {} ms", average.saturating_sub(avg_wait)),
+        suggestion_zh: zh.into(),
+        suggestion_en: en.into(),
+    })
 }
 
 fn build_optimization_insights(
     g: &TelemetryInner,
     avg_start_ms: u64,
     latency_by_protocol: &[ProtocolLatencyStats],
-    os: &str,
 ) -> Vec<OptimizationInsight> {
     let mut insights = Vec::new();
 
@@ -460,18 +538,7 @@ fn build_optimization_insights(
         });
     }
 
-    if avg_start_ms > 2000 {
-        let (suggestion_zh, suggestion_en) = slow_startup_suggestion(os);
-        insights.push(OptimizationInsight {
-            code: "SLOW_CORE_STARTUP".to_string(),
-            severity: InsightSeverity::Warn,
-            title_zh: "内核启动与配置检查耗时偏高".to_string(),
-            title_en: "Elevated core startup duration".to_string(),
-            metric: format!("avg {} ms", avg_start_ms),
-            suggestion_zh: suggestion_zh.to_string(),
-            suggestion_en: suggestion_en.to_string(),
-        });
-    }
+    insights.extend(startup_insight(&g.starts, avg_start_ms));
 
     for stat in latency_by_protocol {
         if stat.total >= 3 && stat.timeouts > stat.total / 2 {
@@ -560,6 +627,7 @@ mod tests {
     fn test_telemetry_insights_generation() {
         let tracker = TelemetryTracker::new();
         tracker.record_core_start(CoreStartSample {
+            startup_timing: None,
             timestamp: 1000,
             core: CoreType::SingBox,
             upstream_core: None,
@@ -572,6 +640,7 @@ mod tests {
             error: None,
         });
         tracker.record_core_start(CoreStartSample {
+            startup_timing: None,
             timestamp: 2000,
             core: CoreType::SingBox,
             upstream_core: None,
@@ -608,19 +677,62 @@ mod tests {
             .insights
             .iter()
             .any(|i| i.code == "HIGH_TIMEOUT_HYSTERIA2"));
+
+        let mut measured = summary.recent_starts[0].clone();
+        measured.total_ms = 1900;
+        measured.startup_timing = Some(StartupTiming {
+            spawn_ready_ms: 1900,
+            total_ms: 1900,
+            ..Default::default()
+        });
+        tracker.record_core_start(measured);
+        let upgraded = tracker.summarize(None);
+        assert!(upgraded.avg_core_start_ms > 2000);
+        assert!(!upgraded
+            .insights
+            .iter()
+            .any(|i| i.code.starts_with("SLOW_")));
     }
 
     #[test]
-    fn test_slow_startup_suggestion_is_platform_aware() {
-        let (win_zh, win_en) = slow_startup_suggestion("windows");
-        assert!(win_zh.contains("Windows Defender"));
-        assert!(win_en.contains("Windows Defender"));
-
-        for os in ["linux", "macos", "android"] {
-            let (zh, en) = slow_startup_suggestion(os);
-            assert!(!zh.is_empty() && !en.is_empty());
-            assert!(!zh.contains("Windows Defender"), "unexpected hint for {os}");
-            assert!(!en.contains("Windows Defender"), "unexpected hint for {os}");
+    fn slow_startup_advice_distinguishes_wait_from_local_work() {
+        for (wait, check, spawn, code, hint) in [
+            (2800, 80, 20, "SLOW_RULESET_FETCH", "网络"),
+            (100, 2500, 100, "SLOW_CORE_STARTUP", "预检"),
+            (100, 100, 2500, "SLOW_CORE_STARTUP", "就绪"),
+            (100, 100, 100, "SLOW_CORE_STARTUP", "配置准备"),
+        ] {
+            let tracker = TelemetryTracker::new();
+            tracker.record_core_start(CoreStartSample {
+                timestamp: 1,
+                core: CoreType::SingBox,
+                upstream_core: None,
+                config_gen_ms: 0,
+                port_resolve_ms: 0,
+                spawn_ms: spawn,
+                total_ms: 3000,
+                port_reassigned: false,
+                success: true,
+                error: None,
+                startup_timing: Some(StartupTiming {
+                    ruleset_wait_ms: wait,
+                    preflight_check_ms: check,
+                    spawn_ready_ms: spawn,
+                    config_prep_ms: 3000 - wait - check - spawn,
+                    total_ms: 3000,
+                }),
+            });
+            let summary = tracker.summarize(None);
+            let insights: Vec<_> = summary
+                .insights
+                .iter()
+                .filter(|i| i.code.starts_with("SLOW_"))
+                .collect();
+            assert_eq!(insights.len(), 1);
+            assert_eq!(insights[0].code, code);
+            assert!(insights[0].suggestion_zh.contains(hint));
+            assert!(!insights[0].suggestion_en.contains("Defender"));
+            assert!(!insights[0].suggestion_en.contains("unrestricted"));
         }
     }
 

@@ -90,7 +90,9 @@ export type LogFileInfo = { name: string, size_bytes: number, modified_at: numbe
 
 export type DiagnosticBundleResult = { path: string, filename: string, size_bytes: number, };
 
-export type CoreStartSample = { timestamp: number, core: CoreType, upstream_core: CoreType | null, config_gen_ms: number, port_resolve_ms: number, spawn_ms: number, total_ms: number, port_reassigned: boolean, success: boolean, error: string | null, };
+export type StartupTiming = { config_prep_ms: number, ruleset_wait_ms: number, preflight_check_ms: number, spawn_ready_ms: number, total_ms: number, };
+
+export type CoreStartSample = { startup_timing?: StartupTiming | null, timestamp: number, core: CoreType, upstream_core: CoreType | null, config_gen_ms: number, port_resolve_ms: number, spawn_ms: number, total_ms: number, port_reassigned: boolean, success: boolean, error: string | null, };
 
 export type FailoverEvent = { previous_node_id: string, previous_node_name: string, new_node_id: string, new_node_name: string, preferred_node_id: string, preferred_node_name: string, is_failback: boolean, failure_count: number, reason: string, };
 
@@ -110,13 +112,15 @@ export type TelemetrySummary = { os: string, arch: string, log_dir: string, tota
 
 export type CoreLifecycleState = { "state": "stopped" } | { "state": "starting" } | { "state": "running" } | { "state": "stopping" } | { "state": "crashed", exit_code: number | null, reason: string, };
 
+export type RulesetPhase = "complete" | "fallback_refilling" | "refilled_pending_restart" | "fallback_failed";
+
 export type CoreStatusInfo = { lifecycle: CoreLifecycleState, active_core: CoreType | null, 
 /**
  * Whether the active primary core exposes a Clash API. Xray does not, so live traffic /
  * connection monitoring and hot node switching are unavailable under it (`false`);
  * sing-box and mihomo report `true`. Re-derived whenever `active_core` is assigned.
  */
-supports_clash_api: boolean, pid: number | null, started_at: number | null, requested_port: number | null, actual_mixed_port: number | null, local_sysproxy_port: number | null, port_reassigned: boolean, config_path: string | null, upstream_core: CoreType | null, upstream_pid: number | null, relay_port: number | null, actual_clash_api_port: number | null, tun_routing_warning: string | null, preferred_node_id: string | null, runtime_active_node_id: string | null, is_failover_active: boolean, failover_reason: string | null, ipv6_egress_warning: string | null, };
+supports_clash_api: boolean, pid: number | null, started_at: number | null, requested_port: number | null, actual_mixed_port: number | null, local_sysproxy_port: number | null, port_reassigned: boolean, config_path: string | null, upstream_core: CoreType | null, upstream_pid: number | null, relay_port: number | null, actual_clash_api_port: number | null, tun_routing_warning: string | null, preferred_node_id: string | null, runtime_active_node_id: string | null, is_failover_active: boolean, failover_reason: string | null, ipv6_egress_warning: string | null, instance_id?: number | null, startup_timing?: StartupTiming | null, selection_reason?: SelectionReason | null, ruleset_phase?: RulesetPhase | null, ruleset_requires_restart: boolean, ruleset_degraded_items?: Array<string> | null, ruleset_warning?: string | null, };
 
 export type CoreStartRequest = { core_type: CoreType | null, config_json: string | null, mixed_port: number | null, allow_lan: boolean | null, auto_port_fallback: boolean | null, upstream_core_type: CoreType | null, upstream_config_json: string | null, relay_port: number | null, };
 

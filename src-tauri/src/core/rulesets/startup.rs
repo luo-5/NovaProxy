@@ -8,6 +8,7 @@ const ATTEMPT: Duration = Duration::from_secs(1);
 
 pub(crate) struct StartupRulesets {
     deadline: Option<Instant>,
+    pub(crate) wait: Duration,
     pending: Vec<Source>,
 }
 
@@ -58,6 +59,7 @@ impl StartupRulesets {
     pub(crate) fn new() -> Self {
         Self {
             deadline: None,
+            wait: Duration::ZERO,
             pending: Vec::new(),
         }
     }
@@ -68,6 +70,7 @@ impl StartupRulesets {
         let entry = &cached_lock().unwrap().rulesets[key];
         Self {
             deadline: None,
+            wait: Duration::ZERO,
             pending: vec![Source {
                 key: key.into(),
                 url: entry.url.clone(),
@@ -75,6 +78,23 @@ impl StartupRulesets {
                 loopback: false,
             }],
         }
+    }
+
+    // A custom source's key may contain a user-chosen label. Export categories only.
+    pub(crate) fn degraded_items(&self) -> Vec<String> {
+        let mut items = Vec::new();
+        for source in &self.pending {
+            let name = match source.locked.as_ref().map(|_| source.key.as_str()) {
+                Some("sing-geosite-ads") | Some("clash-reject-txt") => "ads",
+                Some("sing-geosite-cn") | Some("clash-direct-txt") => "cn-domain",
+                Some("sing-geoip-cn") | Some("clash-cncidr-txt") => "cn-ip",
+                _ => "custom",
+            };
+            if !items.iter().any(|item| item == name) {
+                items.push(name.to_owned());
+            }
+        }
+        items
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -123,9 +143,9 @@ impl StartupRulesets {
         let now = Instant::now();
         let deadline = *self.deadline.get_or_insert(now + START_BUDGET);
         if now < deadline {
-            if let Ok(Ok(path)) =
-                timeout_at(deadline.min(now + ATTEMPT), source.fetch(dir, None)).await
-            {
+            let fetched = timeout_at(deadline.min(now + ATTEMPT), source.fetch(dir, None)).await;
+            self.wait += now.elapsed();
+            if let Ok(Ok(path)) = fetched {
                 return Some(path);
             }
         }

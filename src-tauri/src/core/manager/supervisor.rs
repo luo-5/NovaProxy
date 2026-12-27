@@ -12,14 +12,41 @@ impl CoreManager {
         if rulesets.is_empty() {
             return;
         }
+        let mut changes = self.status_changes();
         let (status, listener) = self.status_with_listener();
-        let Some(proxy) =
-            crate::service::runtime::build_updater_proxy_url(&status, listener.as_ref())
-        else {
+        if status.instance_id != Some(id)
+            || status.ruleset_phase != Some(RulesetPhase::FallbackRefilling)
+        {
             return;
-        };
+        }
         let total = rulesets.len();
-        let restored = rulesets.refill(&self.work_dir, &proxy).await;
+        let restored = if let Some(proxy) =
+            crate::service::runtime::build_updater_proxy_url(&status, listener.as_ref())
+        {
+            let refill = rulesets.refill(&self.work_dir, &proxy);
+            tokio::pin!(refill);
+            loop {
+                tokio::select! {
+                    count = &mut refill => break count,
+                    changed = changes.changed() => {
+                        let current = self.status();
+                        if changed.is_err() || current.instance_id != Some(id)
+                            || current.ruleset_phase != Some(RulesetPhase::FallbackRefilling) {
+                            return;
+                        }
+                    }
+                }
+            }
+        } else {
+            0
+        };
+        // Serialize publication with stop/restart and hot mode changes. The
+        // supervisor can cancel this wait on stop or child exit.
+        let _session = self.lifecycle_lock.lock().await;
+        self.finish_refill(id, core, restored, total);
+    }
+
+    pub(super) fn finish_refill(&self, id: u64, core: CoreType, restored: usize, total: usize) {
         let message = if restored == total {
             "规则集已补齐并通过校验。当前仍使用基础分流，重启内核后生效。"
         } else if restored > 0 {
@@ -27,16 +54,31 @@ impl CoreManager {
         } else {
             "规则集补拉失败，当前使用基础分流。请检查网络，更新规则集后重启内核。"
         };
-        {
+        let snapshot = {
             let mut state = self.state.lock();
             if state.active_instance_id != id
                 || state.stopping_intentionally
-                || state.active_routing_mode != Some(RoutingMode::Rule)
+                || state.status.instance_id != Some(id)
+                || state.status.lifecycle != CoreLifecycleState::Running
+                || state.status.ruleset_phase != Some(RulesetPhase::FallbackRefilling)
+                || matches!(
+                    state.active_routing_mode,
+                    Some(RoutingMode::Global | RoutingMode::Direct)
+                )
             {
                 return;
             }
-            state.ruleset_warning = Some(message);
-        }
+            // Only a new preflight can publish a complete configuration.
+            state.status.ruleset_warning = Some(message.to_owned());
+            state.status.ruleset_requires_restart = restored == total;
+            state.status.ruleset_phase = Some(if restored == total {
+                RulesetPhase::RefilledPendingRestart
+            } else {
+                RulesetPhase::FallbackFailed
+            });
+            state.status.clone()
+        };
+        self.emit_runtime_detail(&snapshot);
         self.emit_log(
             Some(core),
             LogStream::System,
@@ -133,6 +175,7 @@ impl CoreManager {
                                 exit_code: code,
                                 reason: reason.clone(),
                             });
+                        guard.status.clear_session();
                         guard.status.pid = None;
                         guard.status.upstream_pid = None;
                         let snap = guard.status.clone();
