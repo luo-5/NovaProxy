@@ -327,6 +327,28 @@ impl Database {
         })
     }
 
+    /// A queued selection may outlive a deletion or subscription refresh.
+    pub(crate) fn save_node_selection(&self, id: &str) -> Result<(), String> {
+        self.update_settings_in_tx(false, false, |tx, settings| {
+            if !node_id_exists(tx, id)? {
+                return Err("节点已不存在，请刷新列表后重新选择".into());
+            }
+            settings.active_node_id = Some(id.to_owned());
+            Ok((true, ()))
+        })
+    }
+
+    /// The fallback was ranked outside this transaction. Recheck the user's
+    /// preference, the original node and the candidate before committing it.
+    pub(crate) fn reconcile_refresh_selection(
+        &self,
+        previous: &str,
+        replacement: Option<&str>,
+    ) -> Result<(), String> {
+        self.reconcile_selection(Some(previous), replacement, true)
+            .map(|_| ())
+    }
+
     /// Keep valid IDs and legacy display names. Before launch, clear an obsolete
     /// selection. After launch, persist the chosen ID only if it is still available.
     /// Returns false when a fallback still needs to be selected.
@@ -335,7 +357,19 @@ impl Database {
         candidate: Option<&str>,
         clear_stale: bool,
     ) -> Result<bool, String> {
+        self.reconcile_selection(None, candidate, clear_stale)
+    }
+
+    fn reconcile_selection(
+        &self,
+        expected: Option<&str>,
+        candidate: Option<&str>,
+        clear_stale: bool,
+    ) -> Result<bool, String> {
         self.update_settings_in_tx(false, false, |tx, settings| {
+            if expected.is_some() && settings.active_node_id.as_deref() != expected {
+                return Ok((false, false));
+            }
             let stored = settings
                 .active_node_id
                 .as_deref()

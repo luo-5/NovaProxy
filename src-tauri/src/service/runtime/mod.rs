@@ -606,6 +606,4 @@ pub use latency::test_node_latency;
 mod switching;
 pub use switching::{hot_switch_or_restart_node, resolve_running_clash_api};
 
-#[cfg(test)]
-pub(super) use switching::save_selection;
 pub use switching::Platform;

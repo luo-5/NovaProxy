@@ -1,16 +1,5 @@
 use super::*;
 
-// Never query the database from inside its non-reentrant settings lock.
-pub(in crate::service) fn save_selection(
-    db: &crate::storage::Database,
-    id: &str,
-) -> Result<(), String> {
-    db.modify_app_settings_atomic(false, false, |settings| {
-        settings.active_node_id = Some(id.to_owned());
-        Ok((true, ()))
-    })
-}
-
 pub async fn hot_switch_or_restart_node(
     platform: &impl Platform,
     state: &AppState,
@@ -72,7 +61,7 @@ pub async fn hot_switch_or_restart_node(
         if let Some(core) = switch.hot_switched {
             // The selector already changed. Even a failed preference write
             // must leave runtime state and the Android tile on the live node.
-            let saved = save_selection(&state.db, &id);
+            let saved = state.db.save_node_selection(&id);
             state.core_manager.record_hot_switch(core, &id, planned);
             platform.tile(state, &id);
             return saved;
@@ -92,11 +81,11 @@ pub async fn hot_switch_or_restart_node(
             platform.rollback(state);
             return Err(err);
         }
-        save_selection(&state.db, &id)?;
+        state.db.save_node_selection(&id)?;
         return Ok(());
     }
 
-    save_selection(&state.db, &id)?;
+    state.db.save_node_selection(&id)?;
     platform.tile(state, &id);
     Ok(())
 }

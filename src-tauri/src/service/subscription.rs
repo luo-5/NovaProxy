@@ -167,13 +167,7 @@ async fn refresh_locked_subscription(
                 let preferred = prev_sub_id.as_deref().unwrap_or(&sub.id);
                 let replacement = pick_fallback_node(&all_nodes, Some(preferred), prev_region)
                     .map(|n| n.id.clone());
-                db_for_write.modify_app_settings_atomic(false, false, |settings| {
-                    if settings.active_node_id.as_deref() != Some(previous) {
-                        return Ok((false, ()));
-                    }
-                    settings.active_node_id = replacement;
-                    Ok((true, ()))
-                })?;
+                db_for_write.reconcile_refresh_selection(previous, replacement.as_deref())?;
             }
         }
         Ok(report)

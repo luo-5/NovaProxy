@@ -317,6 +317,47 @@ fn selection_cleanup_rechecks_reimported_ids_and_legacy_names() {
 }
 
 #[test]
+fn refresh_fallback_rechecks_names_and_both_ids_in_the_settings_transaction() {
+    let db = Database::open_in_memory().unwrap();
+    let mut old = sample_node("old", None);
+    old.name = "　旧线路　".into();
+    let next = sample_node("next", None);
+    db.upsert_node(&old).unwrap();
+    db.upsert_node(&next).unwrap();
+    let select = |value: &str| {
+        db.modify_app_settings_atomic(false, false, |s| {
+            s.active_node_id = Some(value.to_owned());
+            Ok((true, ()))
+        })
+        .unwrap()
+    };
+    let check = |before: &str, after: Option<&str>| {
+        db.reconcile_refresh_selection(before, Some(&next.id))
+            .unwrap();
+        assert_eq!(
+            db.get_app_settings().unwrap().active_node_id.as_deref(),
+            after
+        );
+    };
+
+    // Refreshing an unrelated source must preserve a valid legacy name.
+    select("旧线路");
+    check("旧线路", Some("旧线路"));
+    // A new command won the race after the fallback candidate was chosen.
+    select("manual");
+    check("old", Some("manual"));
+    // A second refresh reintroduced the original ID.
+    select("old");
+    check("old", Some("old"));
+    db.delete_node("old").unwrap();
+    check("old", Some("next"));
+    // The candidate disappeared too. Do not persist another dangling ID.
+    select("old");
+    db.delete_node("next").unwrap();
+    check("old", None);
+}
+
+#[test]
 fn subscription_refresh_preserves_surviving_groups_and_clears_deleted_references() {
     let (db, sub, mut report) = refresh_fixture();
     let group = NodeGroup {

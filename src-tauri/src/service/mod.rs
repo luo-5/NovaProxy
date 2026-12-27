@@ -104,10 +104,30 @@ mod tests {
             ..Default::default()
         };
         db.save_app_settings(&original).unwrap();
-        runtime::save_selection(&db, "test").unwrap();
+        let mut node = crate::parser::parse_share_link("socks5://example.org:1080#live").unwrap();
+        node.id = "test".into();
+        db.upsert_node(&node).unwrap();
+        db.save_node_selection("test").unwrap();
         let actual = db.get_app_settings().unwrap();
         assert_eq!(actual.active_node_id.as_deref(), Some("test"));
         assert_eq!(actual.mixed_port, 18888);
+    }
+    #[test]
+    fn node_selection_rejects_deleted_target_and_keeps_the_live_preference() {
+        let db = Database::open_in_memory().unwrap();
+        let current = crate::parser::parse_share_link("socks5://example.org:1080#live").unwrap();
+        let target = crate::parser::parse_share_link("socks5://example.org:1081#queued").unwrap();
+        db.upsert_node(&current).unwrap();
+        db.upsert_node(&target).unwrap();
+        db.save_node_selection(&current.id).unwrap();
+        db.delete_node(&target.id).unwrap();
+        let changes = db.settings_changes();
+        assert!(db.save_node_selection(&target.id).is_err());
+        assert_eq!(
+            db.get_app_settings().unwrap().active_node_id,
+            Some(current.id)
+        );
+        assert!(!changes.has_changed().unwrap());
     }
     #[test]
     fn qr_half_blocks_keep_quiet_zone() {
