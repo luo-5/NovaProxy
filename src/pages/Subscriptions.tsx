@@ -1,3 +1,4 @@
+import { SubscriptionRefreshSheet } from "../components/SubscriptionRefreshSheet";
 import { isImeComposing } from "../lib/shortcuts";
 import React, { lazy } from "react";
 import {
@@ -316,6 +317,7 @@ export const Subscriptions: React.FC = () => {
       )}
 
       <SubscriptionCards state={state} />
+      {state.review && <SubscriptionRefreshSheet review={state.review} />}
       {/* Add / Edit Subscription Modal (lazy-loaded on first open) */}
       {isAddOpen && (
         <LazyModalBoundary

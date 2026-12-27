@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore";
 import { readClipboardText, writeClipboardText } from "../../lib/clipboard";
 import { toast } from "../../lib/toastStore";
-import { importSmartPayload } from "../../lib/importPayload";
+import { useSubscriptionRefresh } from "../../hooks/useSubscriptionRefresh";
 import {
   getAppSettings, listNodes, listSubscriptions, listGroups, deleteNode, selectActiveNode,
   exportNodeLink, importConfigContent, scanMobileQr,
@@ -19,6 +19,7 @@ import { type SortOrderMode } from "./grid";
 export function useProxyActions() {
   const { t } = useTranslation();
   const isPageVisible = usePageVisibility();
+  const { review, importPayload } = useSubscriptionRefresh();
   const { activeNode, setActiveNode, isConnected, coreStatus, platformInfo, setCurrentTab, appSettings } = useAppStore();
   const exitCheckEnabled = Boolean(appSettings?.exit_check_enabled);
   const isNoClashApi = isConnected && coreStatus !== null && !coreStatus.supports_clash_api;
@@ -211,7 +212,8 @@ export function useProxyActions() {
         showToast(t("common.clipboardEmpty"));
         return;
       }
-      const outcome = await importSmartPayload(text);
+      const outcome = await importPayload(text);
+      if (outcome.kind === "cancelled") return;
       if (outcome.kind === "pending_deep_link") {
         showToast(t("deepLink.pendingConfirmation"));
         return;
@@ -239,7 +241,8 @@ export function useProxyActions() {
       if (res.cancelled || !res.content.trim()) {
         return;
       }
-      const outcome = await importSmartPayload(res.content);
+      const outcome = await importPayload(res.content);
+      if (outcome.kind === "cancelled") return;
       if (outcome.kind === "pending_deep_link") {
         showToast(t("deepLink.pendingConfirmation"));
         return;
@@ -267,7 +270,8 @@ export function useProxyActions() {
       if (res.cancelled || !res.content.trim()) {
         return;
       }
-      const outcome = await importSmartPayload(res.content);
+      const outcome = await importPayload(res.content);
+      if (outcome.kind === "cancelled") return;
       if (outcome.kind === "pending_deep_link") {
         showToast(t("deepLink.pendingConfirmation"));
         return;
@@ -400,7 +404,7 @@ export function useProxyActions() {
   };
 
   return {
-    t, activeNode, setActiveNode, isConnected, platformInfo, setCurrentTab,
+    t, activeNode, setActiveNode, isConnected, platformInfo, setCurrentTab, review,
     exitCheckEnabled, isNoClashApi, isMoonlit, pageKicker, nodes, setNodes, subscriptions,
     managingGroups, setManagingGroups, groups, setGroups, loading, loadError, testingAll,
     testingIds, testing, testMode, setTestMode, searchQuery, setSearchQuery,

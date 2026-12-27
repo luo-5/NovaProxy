@@ -3,14 +3,14 @@ import {
   handleDeepLinkUrl,
   importClipboardNodes,
   listSubscriptions,
-  refreshSubscription,
+  type SubscriptionParseReport,
   upsertSubscription,
   type PendingDeepLink,
   type Subscription,
 } from "./ipc";
 
 export interface SmartImportOutcome {
-  kind: "nodes" | "subscription" | "pending_deep_link";
+  kind: "nodes" | "subscription" | "pending_deep_link" | "cancelled";
   count: number;
   subscriptionName?: string;
   pending?: PendingDeepLink;
@@ -85,7 +85,10 @@ function buildNewSubscription(url: string): Subscription {
   };
 }
 
-export async function importSmartPayload(rawText: string): Promise<SmartImportOutcome> {
+export async function importSmartPayload(
+  rawText: string,
+  refresh: (id: string, name: string) => Promise<SubscriptionParseReport | null>
+): Promise<SmartImportOutcome> {
   const trimmed = rawText.trim();
   if (!trimmed) {
     throw new Error(i18n.t("common.clipboardEmpty"));
@@ -127,7 +130,8 @@ export async function importSmartPayload(rawText: string): Promise<SmartImportOu
       };
     }
     const targetSub = existing ?? (await upsertSubscription(buildNewSubscription(trimmed)));
-    const report = await refreshSubscription(targetSub.id);
+    const report = await refresh(targetSub.id, targetSub.name);
+    if (!report) return { kind: "cancelled", count: 0 };
     return {
       kind: "subscription",
       count: report.nodes.length,

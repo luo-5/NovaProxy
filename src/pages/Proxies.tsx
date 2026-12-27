@@ -1,3 +1,4 @@
+import { SubscriptionRefreshSheet } from "../components/SubscriptionRefreshSheet";
 import React from "react";
 import { Trash2, CheckSquare } from "../components/icons/SketchIcons";
 import { SkinIcon } from "../components/SkinDecor";
@@ -83,6 +84,7 @@ export const Proxies: React.FC = () => {
       <NodeGrid state={state} />
 
       <NodeSheets state={state} />
+      {state.review && <SubscriptionRefreshSheet review={state.review} />}
     </div>
   );
 };

@@ -74,6 +74,8 @@ export type {
   Subscription,
   SubscriptionFormat,
   SubscriptionParseReport,
+  SubscriptionRefreshPreview,
+  SubscriptionRefreshTicket,
   SubscriptionUserInfo,
   SudokuConfig,
   SysProxySnapshot,

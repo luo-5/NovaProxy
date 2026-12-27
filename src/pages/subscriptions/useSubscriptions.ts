@@ -4,12 +4,12 @@ import { useTranslation } from "react-i18next";
 import { toast } from "../../lib/toastStore";
 import { writeClipboardText } from "../../lib/clipboard";
 import {
-  getAppSettings, listNodes, listSubscriptions, deleteSubscription, refreshSubscription,
+  getAppSettings, listNodes, listSubscriptions, deleteSubscription,
   importConfigContent, scanScreenQr, scanMobileQr, pickMobileQrImage, upsertSubscription,
   type Subscription,
 } from "../../lib/ipc";
 import { readClipboardText } from "../../lib/clipboard";
-import { importSmartPayload } from "../../lib/importPayload";
+import { useSubscriptionRefresh } from "../../hooks/useSubscriptionRefresh";
 import { useAppStore } from "../../stores/appStore";
 import { resolveActiveNode } from "../../lib/listHelpers";
 import { useDraftingKicker, useIsMoonlitSketch, useIsV10Clean } from "../../components/SkinDecor";
@@ -17,6 +17,7 @@ import { useDraftingKicker, useIsMoonlitSketch, useIsV10Clean } from "../../comp
 export function useSubscriptions() {
   const { t } = useTranslation();
   const isPageVisible = usePageVisibility();
+  const { review, refresh, importPayload } = useSubscriptionRefresh();
   const { setActiveNode, setAppSettings, platformInfo } = useAppStore();
   const isMoonlit = useIsMoonlitSketch();
   const isV10Clean = useIsV10Clean();
@@ -135,12 +136,13 @@ export function useSubscriptions() {
   const handleRefreshSub = async (id: string) => {
     if (!reserve([id])) return;
     try {
-      const report = await refreshSubscription(id);
+      const report = await refresh(id, subscriptions.find((sub) => sub.id === id)?.name ?? "");
+      if (!report) return;
       await Promise.all([fetchSubs(), syncActiveNodeFromDb()]);
       window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       showToast(t("subscriptions.subUpdatedCount", { count: report.nodes.length }));
     } catch (err) {
-      showToast(t("subscriptions.subUpdateFailed", { err: String(err) }));
+      showToast(t("subscriptions.subUpdateFailed", { err: String(err) }), "warn");
     } finally {
       release([id]);
     }
@@ -164,14 +166,22 @@ export function useSubscriptions() {
     let succeededCount = 0;
     let failedCount = 0;
     let doneCount = 0;
+    let skippedCount = 0;
+    let lastError: string | undefined;
     try {
       for (const sub of targets) {
         try {
-          const report = await refreshSubscription(sub.id);
+          const report = await refresh(sub.id, sub.name);
+          if (!report) {
+            if (!mountedRef.current) return;
+            skippedCount += 1;
+            continue;
+          }
           totalImported += report.nodes.length;
           succeededCount += 1;
-        } catch {
+        } catch (error) {
           failedCount += 1;
+          lastError = String(error);
         } finally {
           doneCount += 1;
           setUpdateAllProgress({
@@ -183,14 +193,14 @@ export function useSubscriptions() {
       }
       await Promise.all([fetchSubs(), syncActiveNodeFromDb()]);
       window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
-      showToast(
-        t("subscriptions.allSubsUpdatedDetailed", {
-          updated: succeededCount,
-          total: targets.length,
-          nodes: totalImported,
-          failed: failedCount,
-        })
-      );
+      const summary = t("subscriptions.allSubsUpdatedDetailed", {
+        updated: succeededCount,
+        total: targets.length,
+        nodes: totalImported,
+        failed: failedCount,
+      });
+      const skipped = skippedCount ? t("subscriptions.review.skipped", { count: skippedCount }) : "";
+      showToast([summary, skipped, lastError].filter(Boolean).join(" "), failedCount ? "warn" : "info");
     } finally {
       release(ids);
       setUpdatingAll(false);
@@ -226,7 +236,8 @@ export function useSubscriptions() {
         showToast(t("common.clipboardEmpty"));
         return;
       }
-      const outcome = await importSmartPayload(text);
+      const outcome = await importPayload(text);
+      if (outcome.kind === "cancelled") return;
       if (outcome.kind === "pending_deep_link") {
         showToast(t("deepLink.pendingConfirmation"));
         return;
@@ -254,7 +265,8 @@ export function useSubscriptions() {
       if (res.cancelled || !res.content.trim()) {
         return;
       }
-      const outcome = await importSmartPayload(res.content);
+      const outcome = await importPayload(res.content);
+      if (outcome.kind === "cancelled") return;
       if (outcome.kind === "pending_deep_link") {
         showToast(t("deepLink.pendingConfirmation"));
         return;
@@ -282,7 +294,8 @@ export function useSubscriptions() {
       if (res.cancelled || !res.content.trim()) {
         return;
       }
-      const outcome = await importSmartPayload(res.content);
+      const outcome = await importPayload(res.content);
+      if (outcome.kind === "cancelled") return;
       if (outcome.kind === "pending_deep_link") {
         showToast(t("deepLink.pendingConfirmation"));
         return;
@@ -313,9 +326,13 @@ export function useSubscriptions() {
       }
       let count = 0;
       let pendingCount = 0;
+      let lastError: string | undefined;
       for (const text of found) {
-        const outcome = await importSmartPayload(text).catch(() => null);
-        if (!outcome) continue;
+        const outcome = await importPayload(text).catch((error) => {
+          lastError = String(error);
+          return null;
+        });
+        if (!outcome || outcome.kind === "cancelled") continue;
         if (outcome.kind === "pending_deep_link") pendingCount += 1;
         else count += outcome.count;
       }
@@ -324,11 +341,9 @@ export function useSubscriptions() {
         window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
         window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       }
-      if (count > 0 || pendingCount === 0) {
-        showToast(t("subscriptions.scanComplete", { count }));
-      } else {
-        showToast(t("deepLink.pendingConfirmation"));
-      }
+      if (count > 0) showToast(t("subscriptions.scanComplete", { count }));
+      else if (pendingCount > 0) showToast(t("deepLink.pendingConfirmation"));
+      if (lastError) showToast(t("subscriptions.scanFailed", { err: lastError }), "warn");
     } catch (err) {
       showToast(t("subscriptions.scanFailed", { err: String(err) }));
     }
@@ -381,7 +396,7 @@ export function useSubscriptions() {
   };
 
   return {
-    t, platformInfo, isMoonlit, isV10Clean, pageKicker, subscriptions, loading,
+    t, platformInfo, isMoonlit, isV10Clean, pageKicker, subscriptions, loading, review,
     updatingAll, updateAllProgress, updatingIds, isAddOpen, setIsAddOpen, editingSub,
     setEditingSub, pendingDeleteId, setPendingDeleteId, searchQuery, setSearchQuery,
     loadError, fileInputRef, fetchSubs, showToast, handleCopySubUrl, filteredSubscriptions,

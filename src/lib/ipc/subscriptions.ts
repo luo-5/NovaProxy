@@ -1,6 +1,6 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  LocalConfigImportResult, PendingDeepLink, Subscription, SubscriptionParseReport,
+  LocalConfigImportResult, PendingDeepLink, Subscription, SubscriptionParseReport, SubscriptionRefreshTicket,
 } from "../../types/bindings";
 import { trackedInvoke } from "./transport";
 
@@ -36,6 +36,20 @@ export async function refreshSubscription(
   id: string
 ): Promise<SubscriptionParseReport> {
   return await trackedInvoke<SubscriptionParseReport>("refresh_subscription", { id });
+}
+
+export function previewSubscriptionRefresh(id: string) {
+  return trackedInvoke<SubscriptionRefreshTicket>(
+    "preview_subscription_refresh", { id }
+  );
+}
+
+export function applySubscriptionRefresh(ticket: string, sourceRevision: string) {
+  return trackedInvoke<SubscriptionParseReport>("apply_subscription_refresh", { ticket, sourceRevision });
+}
+
+export function discardSubscriptionRefresh(ticket: string) {
+  return trackedInvoke<boolean>("discard_subscription_refresh", { ticket });
 }
 
 export async function handleDeepLinkUrl(

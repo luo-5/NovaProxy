@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { importSmartPayload } from "./importPayload";
+import { importSmartPayload as importWithRefresh } from "./importPayload";
 import * as ipc from "./ipc";
 
 vi.mock("./ipc", () => ({
@@ -9,6 +9,8 @@ vi.mock("./ipc", () => ({
   refreshSubscription: vi.fn(),
   upsertSubscription: vi.fn(),
 }));
+
+const importSmartPayload = (text: string) => importWithRefresh(text, ipc.refreshSubscription);
 
 describe("importSmartPayload", () => {
   beforeEach(() => {
@@ -141,9 +143,19 @@ describe("proxy QR and subscription disambiguation", () => {
     for (const url of [known, "https://user:fixture@edge.test:443", "https://edge.test:8443?token=test&type=tcp#sub", "https://edge.test:443/sub?type=tcp#sub"]) {
       expect((await importSmartPayload(url)).kind).toBe("subscription");
     }
-    expect(ipc.refreshSubscription).toHaveBeenCalledWith("known");
+    expect(ipc.refreshSubscription).toHaveBeenCalledWith("known", "known");
     expect(ipc.upsertSubscription).toHaveBeenCalledTimes(3);
     expect(ipc.importClipboardNodes).not.toHaveBeenCalled();
+  });
+
+  it("respects a cancelled preview when re-importing an existing subscription URL", async () => {
+    const known = "https://example.test/feed";
+    vi.mocked(ipc.listSubscriptions).mockResolvedValue([{ id: "existing", name: "feed", url: known } as never]);
+    const review = vi.fn().mockResolvedValue(null);
+    expect(await importWithRefresh(known, review)).toEqual({ kind: "cancelled", count: 0 });
+    expect(review).toHaveBeenCalledWith("existing", "feed");
+    expect(ipc.upsertSubscription).not.toHaveBeenCalled();
+    expect(ipc.refreshSubscription).not.toHaveBeenCalled();
   });
 
   it("never creates a duplicate when reading existing subscriptions failed", async () => {
