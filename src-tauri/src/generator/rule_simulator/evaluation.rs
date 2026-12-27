@@ -63,7 +63,8 @@ pub(crate) fn simulate_for_core(
     }
     .to_string();
 
-    let active_node_name = resolve_node_label(nodes, active_node_id, "PROXY");
+    // A direct or blocked query doesn't need to search the subscription.
+    let active_node_name = || resolve_node_label(nodes, active_node_id, "PROXY");
     let mut trace = Vec::new();
     let mut caveats = Vec::new();
 
@@ -108,6 +109,7 @@ pub(crate) fn simulate_for_core(
                 trace,
             });
         }
+        let active_node_name = active_node_name();
         trace.push(RuleEvaluationStep {
             stage: "mode".to_string(),
             matched: true,
@@ -163,14 +165,15 @@ pub(crate) fn simulate_for_core(
         }
     }
 
-    let xray_tags = xray.then(|| crate::generator::xray::outbound_tags(nodes));
+    // Only validate tags if the matched action actually names a target.
+    let xray_tags = || crate::generator::xray::outbound_tags(nodes);
     let xray_proxy = active_node_id.unwrap_or("proxy");
     let xray_outcome = |tag: &str| match tag {
         "direct" => ("direct".to_owned(), "DIRECT".to_owned()),
         "block" => ("block".to_owned(), "REJECT".to_owned()),
         _ => (
             "proxy".to_owned(),
-            resolve_node_label(nodes, Some(tag), &active_node_name),
+            resolve_node_label(nodes, Some(tag), &active_node_name()),
         ),
     };
 
@@ -189,12 +192,13 @@ pub(crate) fn simulate_for_core(
         }
         match rule_matches_locally(rule, &host, ip_opt, resolved_port, process, is_process_only) {
             Some(true) => {
-                let (action, target_label, fallback_note) = if let Some(tags) = &xray_tags {
+                let (action, target_label, fallback_note) = if xray {
+                    let tags = matches!(rule.action, RuleAction::Tag(_)).then(xray_tags);
                     let target = crate::generator::routing::xray::resolve_target(
                         &rule.action,
                         routing,
                         xray_proxy,
-                        Some(tags),
+                        tags.as_ref(),
                     );
                     let (action, label) = xray_outcome(target);
                     (action, label, None)
@@ -204,7 +208,6 @@ pub(crate) fn simulate_for_core(
                         routing,
                         nodes,
                         groups,
-                        &active_node_name,
                         primary,
                         active_node_id,
                     )
@@ -270,11 +273,12 @@ pub(crate) fn simulate_for_core(
                 .iter()
                 .find(|d| domain_suffix_matches(&host, d))
             {
-                let (action, target_label) = if let Some(tags) = &xray_tags {
+                let (action, target_label) = if xray {
+                    let tags = (scene.target_mode == SceneTargetMode::Node).then(xray_tags);
                     let target = crate::generator::routing::xray::resolve_xray_scene_target(
                         scene,
                         xray_proxy,
-                        Some(tags),
+                        tags.as_ref(),
                     );
                     let (action, label) = xray_outcome(target);
                     (action, format!("{} -> {label}", scene.name))
@@ -298,7 +302,7 @@ pub(crate) fn simulate_for_core(
                             let n = resolve_node_label(
                                 nodes,
                                 scene.target_node_id.as_deref(),
-                                &active_node_name,
+                                &active_node_name(),
                             );
                             ("scene".to_string(), format!("{} -> {n}", scene.name))
                         }
@@ -429,7 +433,7 @@ pub(crate) fn simulate_for_core(
     {
         "direct" => ("direct".to_string(), "DIRECT".to_string()),
         "block" | "reject" => ("block".to_string(), "REJECT".to_string()),
-        _ => ("proxy".to_string(), active_node_name),
+        _ => ("proxy".to_string(), active_node_name()),
     };
     trace.push(RuleEvaluationStep {
         stage: "default_outbound".to_string(),

@@ -356,3 +356,55 @@ fn test_process_only_query_and_inactive_scene_fallback() {
         Some("r-ip-after")
     );
 }
+
+#[test]
+fn xray_only_resolves_supported_named_rule_and_scene_targets() {
+    let mut nodes = sample_nodes();
+    let mut other = nodes[0].clone();
+    other.id = "other".into();
+    other.name = "Other".into();
+    nodes.push(other);
+    let mut routing = RoutingSettings {
+        scene_groups: default_scene_groups(),
+        custom_rules: vec![RuleItem {
+            id: "test".into(),
+            enabled: true,
+            rule_type: RuleType::Domain,
+            pattern: "test.example".into(),
+            action: RuleAction::Tag("other".into()),
+            description: None,
+            sort_order: 0,
+        }],
+        ..Default::default()
+    };
+    let evaluate = |routing: &RoutingSettings| {
+        simulate_for_core(
+            &RuleSimulationInput {
+                query: "test.example".into(),
+                process_name: None,
+                port: None,
+            },
+            routing,
+            &nodes,
+            &[],
+            Some("node-us"),
+            false,
+            Some(crate::model::CoreType::Xray),
+        )
+        .unwrap()
+        .resolved_target_label
+    };
+    assert_eq!(evaluate(&routing), "Other");
+    routing.custom_rules[0].action = RuleAction::Tag("missing".into());
+    assert_eq!(evaluate(&routing), "US-West");
+    routing.custom_rules.clear();
+    routing.scene_routing_enabled = true;
+    let scene = &mut routing.scene_groups[0];
+    scene.enabled = true;
+    scene.builtin_domains = vec!["test.example".into()];
+    scene.target_mode = SceneTargetMode::Node;
+    scene.target_node_id = Some("other".into());
+    assert!(evaluate(&routing).ends_with(" -> Other"));
+    routing.scene_groups[0].target_node_id = Some("missing".into());
+    assert!(evaluate(&routing).ends_with(" -> US-West"));
+}

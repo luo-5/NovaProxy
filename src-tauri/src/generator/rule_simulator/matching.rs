@@ -172,12 +172,12 @@ pub(super) fn resolve_action_outcome(
     routing: &RoutingSettings,
     nodes: &[ProxyNode],
     groups: &[NodeGroup],
-    active_node_name: &str,
     primary: Option<crate::model::CoreType>,
     active_id: Option<&str>,
 ) -> (String, String, Option<String>) {
+    let active_node_name = || resolve_node_label(nodes, active_id, "PROXY");
     match action {
-        RuleAction::Proxy => ("proxy".to_string(), active_node_name.to_string(), None),
+        RuleAction::Proxy => ("proxy".to_string(), active_node_name(), None),
         RuleAction::Direct => ("direct".to_string(), "DIRECT".to_string(), None),
         RuleAction::Block => ("block".to_string(), "REJECT".to_string(), None),
         RuleAction::Tag(tag) => {
@@ -199,7 +199,7 @@ pub(super) fn resolve_action_outcome(
                             let n = resolve_node_label(
                                 nodes,
                                 scene.target_node_id.as_deref(),
-                                active_node_name,
+                                &active_node_name(),
                             );
                             format!("{} -> {n}", scene.name)
                         }
@@ -216,7 +216,7 @@ pub(super) fn resolve_action_outcome(
                 "direct" => ("direct".to_string(), "DIRECT".to_string(), None),
                 "block" | "reject" => ("block".to_string(), "REJECT".to_string(), None),
                 "auto" => ("proxy".to_string(), "AUTO".to_string(), None),
-                "proxy" => ("proxy".to_string(), active_node_name.to_string(), None),
+                "proxy" => ("proxy".to_string(), active_node_name(), None),
                 _ => {
                     if let Some(node) = nodes.iter().find(|node| node.id == *tag) {
                         return ("proxy".to_string(), node.name.clone(), None);
@@ -237,9 +237,10 @@ pub(super) fn resolve_action_outcome(
                             return ("direct".into(), "DIRECT".into(), None);
                         }
                         if group.is_user_defined && !has_members {
+                            let active_node_name = active_node_name();
                             return (
                                 "proxy".to_string(),
-                                active_node_name.to_string(),
+                                active_node_name.clone(),
                                 Some(format!(
                                     "Policy group '{}' has no matching nodes; fell back to default proxy '{active_node_name}'",
                                     group.name
@@ -248,9 +249,10 @@ pub(super) fn resolve_action_outcome(
                         }
                         return ("proxy".to_string(), group.name.clone(), None);
                     }
+                    let active_node_name = active_node_name();
                     (
                         "proxy".to_string(),
-                        active_node_name.to_string(),
+                        active_node_name.clone(),
                         Some(format!(
                             "Scene group '{tag}' is inactive; fell back to default proxy '{active_node_name}'"
                         )),
