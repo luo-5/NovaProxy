@@ -123,6 +123,11 @@ async fn test_health_monitor_default_disabled_emits_alert_without_switching() {
     let failover = monitor.evaluate_failover().await.unwrap();
     assert!(failover.is_none());
     assert_eq!(alert_count.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        monitor.get_consecutive_failures(),
+        0,
+        "passive alert evaluation must reset streak so monitor returns to zero-timer idle"
+    );
 
     let current_settings = db.get_app_settings().unwrap();
     assert_eq!(current_settings.active_node_id, Some("node-1".into()));

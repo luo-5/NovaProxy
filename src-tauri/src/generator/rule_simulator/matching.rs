@@ -153,10 +153,24 @@ pub(super) fn resolve_node_label(
     fallback.to_string()
 }
 
+pub(super) fn resolve_scene_auto_label(
+    target_group_id: Option<&str>,
+    groups: &[NodeGroup],
+) -> String {
+    let Some(gid) = target_group_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "AUTO".to_string();
+    };
+    if let Some(group) = groups.iter().find(|g| g.id == gid) {
+        return group.name.clone();
+    }
+    crate::service::groups::tag(gid)
+}
+
 pub(super) fn resolve_action_outcome(
     action: &RuleAction,
     routing: &RoutingSettings,
     nodes: &[ProxyNode],
+    groups: &[NodeGroup],
     active_node_name: &str,
 ) -> (String, String, Option<String>) {
     match action {
@@ -176,11 +190,7 @@ pub(super) fn resolve_action_outcome(
                         SceneTargetMode::Auto => format!(
                             "{} -> {}",
                             scene.name,
-                            scene
-                                .target_group_id
-                                .as_deref()
-                                .map(crate::service::groups::tag)
-                                .unwrap_or_else(|| "AUTO".into())
+                            resolve_scene_auto_label(scene.target_group_id.as_deref(), groups)
                         ),
                         SceneTargetMode::Node => {
                             let n = resolve_node_label(
@@ -199,16 +209,46 @@ pub(super) fn resolve_action_outcome(
                 "block" | "reject" => ("block".to_string(), "REJECT".to_string(), None),
                 "auto" => ("proxy".to_string(), "AUTO".to_string(), None),
                 "proxy" => ("proxy".to_string(), active_node_name.to_string(), None),
-                _ => match nodes.iter().find(|node| node.id == *tag) {
-                    Some(node) => ("proxy".to_string(),node.name.clone(),None),
-                    None => (
+                _ => {
+                    if let Some(node) = nodes.iter().find(|node| node.id == *tag) {
+                        return ("proxy".to_string(), node.name.clone(), None);
+                    }
+                    if let Some(group) = groups.iter().find(|g| {
+                        if g.is_user_defined {
+                            crate::service::groups::tag(&g.id) == *tag || g.id == *tag
+                        } else {
+                            g.id == *tag
+                        }
+                    }) {
+                        let has_members = if group.is_user_defined {
+                            !crate::service::groups::resolve_group_member_node_ids(group, nodes)
+                                .is_empty()
+                        } else {
+                            group
+                                .node_ids
+                                .iter()
+                                .any(|id| nodes.iter().any(|n| &n.id == id))
+                        };
+                        if group.is_user_defined && !has_members {
+                            return (
+                                "proxy".to_string(),
+                                active_node_name.to_string(),
+                                Some(format!(
+                                    "Policy group '{}' has no matching nodes; fell back to default proxy '{active_node_name}'",
+                                    group.name
+                                )),
+                            );
+                        }
+                        return ("proxy".to_string(), group.name.clone(), None);
+                    }
+                    (
                         "proxy".to_string(),
                         active_node_name.to_string(),
                         Some(format!(
                             "Scene group '{tag}' is inactive; fell back to default proxy '{active_node_name}'"
                         )),
-                    ),
-                },
+                    )
+                }
             }
         }
     }

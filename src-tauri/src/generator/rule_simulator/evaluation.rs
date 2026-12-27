@@ -14,6 +14,7 @@ pub fn simulate_routing_rule(
         input,
         routing,
         nodes,
+        &[],
         active_node_id,
         ipv4_only_egress,
         None,
@@ -24,6 +25,7 @@ pub(crate) fn simulate_for_core(
     input: &RuleSimulationInput,
     routing: &RoutingSettings,
     nodes: &[ProxyNode],
+    groups: &[NodeGroup],
     active_node_id: Option<&str>,
     ipv4_only_egress: bool,
     primary: Option<crate::model::CoreType>,
@@ -197,7 +199,7 @@ pub(crate) fn simulate_for_core(
                     let (action, label) = xray_outcome(target);
                     (action, label, None)
                 } else {
-                    resolve_action_outcome(&rule.action, routing, nodes, &active_node_name)
+                    resolve_action_outcome(&rule.action, routing, nodes, groups, &active_node_name)
                 };
                 let summary = format!("{} {} -> {}", rule.rule_type.as_str(), rule.pattern, action);
                 trace.push(RuleEvaluationStep {
@@ -281,11 +283,7 @@ pub(crate) fn simulate_for_core(
                             format!(
                                 "{} -> {}",
                                 scene.name,
-                                scene
-                                    .target_group_id
-                                    .as_deref()
-                                    .map(crate::service::groups::tag)
-                                    .unwrap_or_else(|| "AUTO".into())
+                                resolve_scene_auto_label(scene.target_group_id.as_deref(), groups)
                             ),
                         ),
                         SceneTargetMode::Node => {

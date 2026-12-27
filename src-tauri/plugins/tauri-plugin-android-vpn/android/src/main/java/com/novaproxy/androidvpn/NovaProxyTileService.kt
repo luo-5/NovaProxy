@@ -34,16 +34,31 @@ class NovaProxyTileService : TileService() {
         @Volatile
         private var cachedSupportsSpeed: Boolean = true
 
-        fun saveTileMeta(context: Context, activeNodeName: String?, rootMode: Boolean?) {
+        fun saveTileMeta(
+            context: Context,
+            activeNodeName: String?,
+            rootMode: Boolean?,
+            clearBlankNodeName: Boolean = true
+        ): Boolean {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val normalized = activeNodeName?.trim()?.take(48)?.takeIf { it.isNotEmpty() }
+            val previous = prefs.getString(KEY_ACTIVE_NODE_NAME, null)?.takeIf { it.isNotBlank() }
+            var nameChanged = false
             val editor = prefs.edit()
-            if (activeNodeName != null) {
-                editor.putString(KEY_ACTIVE_NODE_NAME, activeNodeName.trim().take(48))
+            if (normalized != null) {
+                if (normalized != previous) {
+                    editor.putString(KEY_ACTIVE_NODE_NAME, normalized)
+                    nameChanged = true
+                }
+            } else if (clearBlankNodeName && previous != null) {
+                editor.remove(KEY_ACTIVE_NODE_NAME)
+                nameChanged = true
             }
             if (rootMode != null) {
                 editor.putBoolean(KEY_LAST_ROOT_MODE, rootMode)
             }
             editor.apply()
+            return nameChanged
         }
 
         internal fun getSavedActiveNodeName(context: Context): String? {

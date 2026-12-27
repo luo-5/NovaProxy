@@ -983,9 +983,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
     fun updateTrafficNotification(invoke: Invoke) {
         try {
             val args = invoke.parseArgs(UpdateTrafficNotificationArgs::class.java)
-            if (args.activeNodeName != null) {
-                NovaProxyTileService.saveTileMeta(activity, args.activeNodeName, null)
-            }
+            val nameChanged = NovaProxyTileService.saveTileMeta(activity, args.activeNodeName, null)
             val (upBps, downBps, supportsSpeed) = if (args.preserveRates) {
                 val cached = NovaProxyTileService.getCachedTraffic()
                 NovaProxyTileService.saveTrafficMeta(cached.first, cached.second, args.supportsSpeed)
@@ -994,13 +992,14 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                 NovaProxyTileService.saveTrafficMeta(args.upBps, args.downBps, args.supportsSpeed)
                 Triple(args.upBps, args.downBps, args.supportsSpeed)
             }
+            val forceRefresh = args.preserveRates || nameChanged
             if (NovaProxyVpnService.isRunningFlag.get()) {
                 NovaProxyVpnService.updateTrafficNotification(
                     args.activeNodeName,
                     upBps,
                     downBps,
                     supportsSpeed,
-                    force = args.preserveRates
+                    force = forceRefresh
                 )
             }
             if (NovaProxyRootService.isRunningFlag.get()) {
@@ -1009,10 +1008,14 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                     upBps,
                     downBps,
                     supportsSpeed,
-                    force = args.preserveRates
+                    force = forceRefresh
                 )
             }
-            NovaProxyWidgetProvider.requestUpdate(activity, force = args.preserveRates)
+            if (nameChanged) {
+                NovaProxyTileService.requestSync(activity)
+            } else {
+                NovaProxyWidgetProvider.requestUpdate(activity, force = args.preserveRates)
+            }
             invoke.resolve(JSObject().put("updated", true))
         } catch (ex: Exception) {
             invoke.reject("Failed to update traffic notification: ${ex.message}")

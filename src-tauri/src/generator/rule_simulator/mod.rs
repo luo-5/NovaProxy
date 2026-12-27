@@ -4,6 +4,7 @@ use crate::generator::cn_ip::{is_cn_ip, is_non_public_ip};
 use crate::model::node::ProxyNode;
 use crate::model::routing::{RoutingSettings, RuleAction, RuleItem, RuleType, SceneTargetMode};
 use crate::model::settings::RoutingMode;
+use crate::model::subscription::NodeGroup;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
@@ -46,7 +47,7 @@ pub struct RuleSimulationResult {
 mod matching;
 use matching::{
     domain_suffix_matches, parse_query_host_and_port, resolve_action_outcome, resolve_node_label,
-    rule_matches_locally,
+    resolve_scene_auto_label, rule_matches_locally,
 };
 mod evaluation;
 pub(crate) use evaluation::simulate_for_core;

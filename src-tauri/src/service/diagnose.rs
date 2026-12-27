@@ -45,12 +45,9 @@ fn normalize_target(raw: &str) -> Result<String, String> {
         return Err(INVALID.into());
     };
     if domain.len() > 253
+        || (!domain.contains('.') && uuid::Uuid::parse_str(&domain).is_ok())
         || domain.split('.').any(|label| {
-            label.is_empty()
-                || label.len() > 63
-                || label.starts_with('-')
-                || label.ends_with('-')
-                || uuid::Uuid::parse_str(label).is_ok()
+            label.is_empty() || label.len() > 63 || label.starts_with('-') || label.ends_with('-')
         })
     {
         return Err(INVALID.into());
@@ -193,6 +190,7 @@ fn predict(
         input,
         &routing,
         &nodes,
+        &policies,
         active.map(|n| n.id.as_str()),
         v4,
         primary,
@@ -225,16 +223,33 @@ fn predict(
             scene.target_mode == SceneTargetMode::Auto
                 && scene.target_group_id.as_deref() == Some(g.id.as_str())
         } else {
-            tag.is_some_and(|t| t == groups::tag(&g.id))
+            tag.is_some_and(|t| {
+                if g.is_user_defined {
+                    t == groups::tag(&g.id) || t == g.id
+                } else {
+                    t == g.id
+                }
+            })
         }
     });
+    let group_members = group.map(|(_, g)| {
+        if g.is_user_defined {
+            groups::resolve_group_member_node_ids(g, &nodes).len()
+        } else {
+            g.node_ids
+                .iter()
+                .filter(|id| nodes.iter().any(|n| &n.id == *id))
+                .count()
+        }
+    });
+    let has_non_empty_group = group_members.is_some_and(|count| count > 0);
     let explicit = scene.and_then(|(_, s)| {
         (s.target_mode == SceneTargetMode::Node)
             .then_some(s.target_node_id.as_deref())
             .flatten()
     });
     let destination = if matches!(result.final_action.as_str(), "direct" | "block" | "unknown")
-        || group.is_some()
+        || has_non_empty_group
         || scene.is_some_and(|(_, g)| {
             g.target_mode != SceneTargetMode::Node
                 && !(xray && g.target_mode == SceneTargetMode::Auto)
@@ -266,7 +281,17 @@ fn predict(
         tag.and_then(|t| nodes.iter().find(|n| n.id == t))
             .or(active)
     };
-    let (dialers, chain_state) = chain(destination, &nodes, upstream.or(primary));
+    // In two-tier cooperative relay, `upstream` (e.g. Xray) only drives the active relay node;
+    // explicit non-active destination nodes execute directly on `primary` (sing-box / mihomo).
+    let dest_engine = if upstream.is_some()
+        && destination.is_some()
+        && destination.map(|d| d.id.as_str()) == active.map(|a| a.id.as_str())
+    {
+        upstream
+    } else {
+        primary
+    };
+    let (dialers, chain_state) = chain(destination, &nodes, dest_engine);
     let (enabled, fake_ip) = dns_flags(
         primary,
         routing.mode,
@@ -288,7 +313,7 @@ fn predict(
             "rule_index":custom.map(|(i,_)|i+1),"rule_type":custom.map(|(_,r)|r.rule_type.as_str()),
             "scene_index":scene.map(|(i,_)|i+1),"scene_mode":scene.map(|(_,s)|s.target_mode),
             "group_index":group.map(|(i,_)|i+1),
-            "group_members":group.map(|(_,g)|groups::resolve_group_member_node_ids(g,&nodes).len()),
+            "group_members":group_members,
             "requires_runtime_ruleset":!result.ruleset_caveats.is_empty(),
             "trace":result.trace.iter().map(|s|json!({"stage":s.stage,"matched":s.matched})).collect::<Vec<_>>()},
         "engines":{"running":running,"plan_available":primary.is_some(),"primary":primary,"upstream":upstream,"protocol":destination.map(|n|n.protocol.as_str()),
@@ -430,7 +455,8 @@ mod tests {
                 port: Some(443),
             };
             let result =
-                simulate_for_core(&input, &routing, &[], None, true, Some(CoreType::Xray)).unwrap();
+                simulate_for_core(&input, &routing, &[], &[], None, true, Some(CoreType::Xray))
+                    .unwrap();
             assert_eq!(result.final_action, expected, "{query}");
             assert!(result.ruleset_caveats.is_empty());
         }
@@ -489,15 +515,129 @@ mod tests {
         assert_eq!(normalize_target("GitHub.com.").unwrap(), "github.com");
         assert_eq!(normalize_target("[::1]").unwrap(), "::1");
         assert!(normalize_target("例子.测试").unwrap().starts_with("xn--"));
+        assert_eq!(
+            normalize_target("550e8400-e29b-41d4-a716-446655440000.cfargotunnel.com").unwrap(),
+            "550e8400-e29b-41d4-a716-446655440000.cfargotunnel.com"
+        );
+        assert_eq!(
+            normalize_target("0123456789abcdef0123456789abcdef.cdn.example.com").unwrap(),
+            "0123456789abcdef0123456789abcdef.cdn.example.com"
+        );
         for bad in [
             "",
             "a..b",
             "https://example.org/key",
             "example.org:443",
             "x@y",
+            "550e8400-e29b-41d4-a716-446655440000",
         ] {
-            assert_eq!(normalize_target(bad).unwrap_err(), INVALID);
+            assert_eq!(normalize_target(bad).unwrap_err(), INVALID, "{bad}");
         }
+    }
+
+    #[test]
+    fn policy_group_rule_resolves_name_and_empty_group_falls_back_to_active_node() {
+        let tmp = crate::test_support::WorkDir::new();
+        let db = Database::open_in_memory().unwrap();
+        let core = CoreManager::new(&tmp.0, &tmp.0);
+        let a = crate::parser::parse_share_link("socks5://a.example.org:1080#HK-01").unwrap();
+        db.upsert_node(&a).unwrap();
+        let mut settings = db.get_app_settings().unwrap();
+        settings.active_node_id = Some(a.id.clone());
+        db.save_app_settings(&settings).unwrap();
+
+        let live_group = crate::model::NodeGroup {
+            id: "g-hk".into(),
+            name: "香港自动组".into(),
+            group_type: crate::model::GroupType::UrlTest,
+            filter_regex: Some("HK".into()),
+            is_user_defined: true,
+            ..Default::default()
+        };
+        let empty_group = crate::model::NodeGroup {
+            id: "g-empty".into(),
+            name: "空策略组".into(),
+            group_type: crate::model::GroupType::UrlTest,
+            filter_regex: Some("NOMATCH".into()),
+            is_user_defined: true,
+            sort_order: 1,
+            ..Default::default()
+        };
+        db.save_user_group(&live_group, true).unwrap();
+        db.save_user_group(&empty_group, true).unwrap();
+
+        let r_live = crate::model::RuleItem {
+            id: "r-live".into(),
+            enabled: true,
+            rule_type: crate::model::RuleType::DomainSuffix,
+            pattern: "live.example.net".into(),
+            action: RuleAction::Tag(groups::tag(&live_group.id)),
+            description: None,
+            sort_order: 0,
+        };
+        let r_empty = crate::model::RuleItem {
+            id: "r-empty".into(),
+            enabled: true,
+            rule_type: crate::model::RuleType::DomainSuffix,
+            pattern: "empty.example.net".into(),
+            action: RuleAction::Tag(groups::tag(&empty_group.id)),
+            description: None,
+            sort_order: 1,
+        };
+        db.upsert_routing_rule(&r_live).unwrap();
+        db.upsert_routing_rule(&r_empty).unwrap();
+
+        let routing = db.get_routing_settings().unwrap();
+        let groups_list = db.list_groups().unwrap();
+        let nodes_list = db.list_nodes().unwrap();
+
+        let sim_live = simulate_for_core(
+            &RuleSimulationInput {
+                query: "api.live.example.net".into(),
+                port: Some(443),
+                process_name: None,
+            },
+            &routing,
+            &nodes_list,
+            &groups_list,
+            Some(&a.id),
+            false,
+            Some(CoreType::SingBox),
+        )
+        .unwrap();
+        assert_eq!(sim_live.final_action, "proxy");
+        assert_eq!(sim_live.resolved_target_label, "香港自动组");
+        assert!(!sim_live.trace.iter().any(|s| s.detail.contains("inactive")));
+
+        let rep_live = predict(
+            &db,
+            &core,
+            &RuleSimulationInput {
+                query: "api.live.example.net".into(),
+                port: Some(443),
+                process_name: None,
+            },
+            "tcp",
+            true,
+        )
+        .unwrap();
+        assert_eq!(rep_live["route"]["group_members"], 1);
+        assert!(rep_live["engines"]["protocol"].is_null());
+
+        let rep_empty = predict(
+            &db,
+            &core,
+            &RuleSimulationInput {
+                query: "api.empty.example.net".into(),
+                port: Some(443),
+                process_name: None,
+            },
+            "tcp",
+            true,
+        )
+        .unwrap();
+        assert_eq!(rep_empty["route"]["group_members"], 0);
+        assert_eq!(rep_empty["engines"]["protocol"], "socks5");
     }
     #[test]
     fn preset_matches_without_printing_rule_or_credentials() {

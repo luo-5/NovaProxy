@@ -166,4 +166,29 @@ describe("foreground polling", () => {
     expect(native.stop).toHaveBeenCalledOnce();
     expect(native.isVisible).not.toHaveBeenCalled();
   });
+
+  it("self-heals visibility when an OS window restores from tray without a tray IPC event", async () => {
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    native.listen.mockResolvedValue(native.stop);
+    native.isVisible.mockResolvedValueOnce(false);
+    disposers.push(visibleInterval(poll, 1000));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readIsVisible()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Spurious focus while OS window is still hidden must NOT wake timers
+    native.isVisible.mockResolvedValueOnce(false);
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(readIsVisible()).toBe(false);
+    expect(poll).not.toHaveBeenCalled();
+
+    // OS restores window (e.g. Dock reopen / window manager restore) and dispatches focus
+    native.isVisible.mockResolvedValueOnce(true);
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readIsVisible()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(poll).toHaveBeenCalledTimes(1);
+  });
 });

@@ -9,7 +9,7 @@ use super::{Database, StorageError, StorageResult};
 impl Database {
     pub(super) fn notify_subscription_change(&self) {
         self.subscriptions_tx.send_replace(());
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.wake_subscription_peer();
     }
 

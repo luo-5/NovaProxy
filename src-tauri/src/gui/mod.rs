@@ -8,6 +8,8 @@ use crate::service::runtime::resolve_cores_dir_from_candidates;
 #[cfg(test)]
 use crate::service::subscription::should_auto_refresh_subscription;
 use crate::{commands, monitor, storage, system};
+#[cfg(target_os = "macos")]
+use deep_links::focus_main_window;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use deep_links::handle_incoming_deep_link;
 pub(crate) use deep_links::{
@@ -640,6 +642,10 @@ pub fn run() {
             app.run(|app_handle, event| match event {
                 RunEvent::Exit => {
                     perform_graceful_shutdown(app_handle);
+                }
+                #[cfg(target_os = "macos")]
+                RunEvent::Reopen { .. } => {
+                    focus_main_window(app_handle);
                 }
                 #[cfg(any(target_os = "macos", target_os = "ios"))]
                 RunEvent::Opened { urls } => {

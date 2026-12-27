@@ -72,7 +72,7 @@ pub(crate) fn drain_pending_deep_links() -> Vec<String> {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn focus_main_window(app: &AppHandle) {
+pub(super) fn focus_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         if win.show().is_ok() {

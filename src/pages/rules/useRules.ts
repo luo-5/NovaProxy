@@ -3,7 +3,9 @@ import { useTranslation } from "react-i18next";
 import {
   getRoutingSettings, saveRoutingSettings, listRoutingRules, upsertRoutingRule,
   deleteRoutingRule, reorderRoutingRules, getDnsSettings, saveDnsSettings,
+  listGroups, listNodes,
   type RoutingSettings, type RuleItem, type DnsSettings, type DnsStrategy,
+  type NodeGroup, type ProxyNode,
 } from "../../lib/ipc";
 import { reorderItemsById, reorderItemsByIndex } from "../../lib/listHelpers";
 import { useAppStore } from "../../stores/appStore";
@@ -38,14 +40,34 @@ export function useRules() {
   const [domesticDnsInput, setDomesticDnsInput] = useState<string>("");
   const [remoteDnsInput, setRemoteDnsInput] = useState<string>("");
   const [rulesetMirrorInput, setRulesetMirrorInput] = useState<string>("");
+  const [policyGroupMap, setPolicyGroupMap] = useState<Map<string, NodeGroup>>(() => new Map());
+  const [nodeMap, setNodeMap] = useState<Map<string, ProxyNode>>(() => new Map());
+
+  const computePolicyGroupTag = async (groupId: string): Promise<string | null> => {
+    try {
+      if (!globalThis.crypto?.subtle) return null;
+      const digest = await globalThis.crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(groupId)
+      );
+      const hex = Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+      return `grp-${hex}`;
+    } catch {
+      return null;
+    }
+  };
 
   const fetchAll = async () => {
     try {
       setLoadError(null);
-      const [rSettings, dSettings, rRules] = await Promise.all([
+      const [rSettings, dSettings, rRules, fetchedGroups, fetchedNodes] = await Promise.all([
         getRoutingSettings(),
         getDnsSettings(),
         listRoutingRules(),
+        listGroups(true).catch(() => [] as NodeGroup[]),
+        listNodes().catch(() => [] as ProxyNode[]),
       ]);
       routingSettingsRef.current = rSettings;
       setRoutingSettings(rSettings);
@@ -58,6 +80,24 @@ export function useRules() {
       setDomesticDnsInput(dSettings.domestic_dns.join(", "));
       setRemoteDnsInput(dSettings.remote_dns.join(", "));
       setRules(rRules);
+
+      const nextNodes = new Map<string, ProxyNode>();
+      for (const n of fetchedNodes) {
+        nextNodes.set(n.id, n);
+      }
+      setNodeMap(nextNodes);
+
+      const nextGroups = new Map<string, NodeGroup>();
+      await Promise.all(
+        fetchedGroups.map(async (g) => {
+          nextGroups.set(g.id, g);
+          if (g.is_user_defined) {
+            const tag = await computePolicyGroupTag(g.id);
+            if (tag) nextGroups.set(tag, g);
+          }
+        })
+      );
+      setPolicyGroupMap(nextGroups);
     } catch (err) {
       setLoadError(String(err));
     }
@@ -108,7 +148,36 @@ export function useRules() {
         searchText: `block reject ${t("rules.actionBlock")}`,
       };
     }
-    const targetId = rule.action.target ?? "";
+    const targetId = (rule.action.target ?? "").trim();
+    const lowerTarget = targetId.toLowerCase();
+    if (lowerTarget === "direct") {
+      return {
+        label: t("rules.actionDirect"),
+        style: "sketch-badge-green",
+        searchText: `direct ${t("rules.actionDirect")}`,
+      };
+    }
+    if (lowerTarget === "block" || lowerTarget === "reject") {
+      return {
+        label: t("rules.actionBlock"),
+        style: "sketch-badge-red",
+        searchText: `block reject ${t("rules.actionBlock")}`,
+      };
+    }
+    if (lowerTarget === "auto") {
+      return {
+        label: "AUTO",
+        style: "sketch-badge-blue",
+        searchText: "tag auto",
+      };
+    }
+    if (!targetId || lowerTarget === "proxy") {
+      return {
+        label: t("rules.actionProxy"),
+        style: "sketch-badge-blue",
+        searchText: `proxy ${t("rules.actionProxy")}`,
+      };
+    }
     const matchedScene = routingSettings?.scene_groups?.find((g) => g.id === targetId);
     const sceneActive = Boolean(routingSettings?.scene_routing_enabled && matchedScene?.enabled);
     if (matchedScene) {
@@ -121,11 +190,26 @@ export function useRules() {
         searchText: `tag scene ${targetId} ${matchedScene.name} ${displayName}`,
       };
     }
+    const matchedGroup = policyGroupMap.get(targetId);
+    if (matchedGroup) {
+      const groupHasMembers = !matchedGroup.is_user_defined || matchedGroup.node_ids.length > 0;
+      return {
+        label: matchedGroup.name,
+        style: groupHasMembers ? "sketch-badge-blue" : "sketch-badge-amber",
+        searchText: `tag group ${targetId} ${matchedGroup.id} ${matchedGroup.name}`,
+      };
+    }
+    const matchedNode = nodeMap.get(targetId);
+    if (matchedNode) {
+      return {
+        label: matchedNode.name,
+        style: "sketch-badge-blue",
+        searchText: `tag node ${targetId} ${matchedNode.name}`,
+      };
+    }
     return {
-      label: targetId
-        ? `${targetId} (${t("rules.inactiveSceneSuffix")})`
-        : t("rules.actionProxy"),
-      style: targetId ? "sketch-badge-amber" : "sketch-badge-blue",
+      label: `${targetId} (${t("rules.inactiveSceneSuffix")})`,
+      style: "sketch-badge-amber",
       searchText: `tag scene ${targetId}`,
     };
   };
@@ -271,6 +355,11 @@ export function useRules() {
         setDnsSettings(saved);
         setDomesticDnsInput(saved.domestic_dns.join(", "));
         setRemoteDnsInput(saved.remote_dns.join(", "));
+        const nextIpv6 = !(saved.disable_ipv6 || saved.strategy === "ipv4_only");
+        const latestApp = useAppStore.getState().appSettings;
+        if (latestApp && latestApp.ipv6 !== nextIpv6) {
+          useAppStore.getState().setAppSettings({ ...latestApp, ipv6: nextIpv6 });
+        }
         showToast(
           isConnected ? t("settings.restartNeededHint") : t("rules.dnsSaved")
         );

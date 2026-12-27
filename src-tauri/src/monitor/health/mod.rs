@@ -292,13 +292,19 @@ impl HealthMonitor {
                 self.consecutive_failures.store(0, Ordering::SeqCst);
                 self.preferred_recovery_streak.store(0, Ordering::SeqCst);
             }
+            // Once a warning-triggered probe confirms a real failure, space out
+            // follow-up confirmation checks at `check_interval` until the node
+            // recovers or the alert threshold is reached, then return to zero timers.
+            let confirming_alert =
+                passive && self.get_consecutive_failures() > 0 && !self.is_suppressed();
+            let arm_timer = periodic || confirming_alert;
             let before_sleep_ms = Utc::now().timestamp_millis();
             tokio::select! {
                 biased;
                 _ = wake.changed() => continue,
                 _ = core_changed.changed() => continue,
                 _ = settings_changed.changed() => continue,
-                _ = tokio::time::sleep(self.check_interval), if periodic => {},
+                _ = tokio::time::sleep(self.check_interval), if arm_timer => {},
                 _ = async { let _ = self.core_manager.logs_buffer().core_warnings().changed().await; }, if passive => {}
             }
             if !self.is_running() {
@@ -308,7 +314,7 @@ impl HealthMonitor {
                 .timestamp_millis()
                 .saturating_sub(before_sleep_ms);
             let resume_threshold_ms = (self.check_interval.as_millis() as i64) + 15_000;
-            if periodic && elapsed_wall_ms > resume_threshold_ms {
+            if arm_timer && elapsed_wall_ms > resume_threshold_ms {
                 self.notify_network_or_resume_event("system_sleep_resume");
             }
 

@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import {
   coreClearLogs, coreLogs, coreRestart, coreStart, coreStatus, coreStop,
   exportDiagnosticBundle, getAppSettings, getAppVersion, getCoreDefaultConfig,
-  getEffectiveRuntimeConfig, getLogFiles, getTelemetrySummary, logFrontendEvent, onCoreLog,
+  getEffectiveRuntimeConfig, getLogFiles, getSysproxyStatus, getTelemetrySummary, logFrontendEvent, onCoreLog,
   onCoreStatusChange, openLogDirectory, readLogFile, sanitizeFrontendDiagnosticText,
   type AppSettings, type CoreLogEntry, type CoreStatusInfo, type CoreType,
   type LogFileInfo, type LogLevel, type TelemetrySummary,
@@ -306,6 +306,23 @@ export function useLogs() {
     return mixedPort;
   };
 
+  const syncGlobalRuntimeStore = () => {
+    void getAppSettings()
+      .then((latest) => {
+        const store = useAppStore.getState();
+        store.setAppSettings(latest);
+        store.setSystemProxy(latest.system_proxy);
+        store.setTunMode(latest.tun_mode);
+        store.setRoutingMode(latest.routing_mode);
+      })
+      .catch(() => undefined);
+    void getSysproxyStatus()
+      .then((sp) => {
+        useAppStore.getState().setSystemProxy(sp.enabled);
+      })
+      .catch(() => undefined);
+  };
+
   const handleStart = async () => {
     setBusy(true);
     setErrorMsg(null);
@@ -320,6 +337,7 @@ export function useLogs() {
       });
       setStatus(s);
       setCoreStatus(s);
+      syncGlobalRuntimeStore();
       void refreshDiagnostics();
     } catch (err) {
       setErrorMsg(String(err));
@@ -336,6 +354,7 @@ export function useLogs() {
       const s = await coreStop();
       setStatus(s);
       setCoreStatus(s);
+      syncGlobalRuntimeStore();
       void refreshDiagnostics();
     } catch (err) {
       setErrorMsg(String(err));
@@ -358,6 +377,7 @@ export function useLogs() {
       });
       setStatus(s);
       setCoreStatus(s);
+      syncGlobalRuntimeStore();
       void refreshDiagnostics();
     } catch (err) {
       setErrorMsg(String(err));

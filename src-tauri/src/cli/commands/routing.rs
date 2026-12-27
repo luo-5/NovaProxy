@@ -197,10 +197,16 @@ fn field(k: &str) -> (&str, String) {
     let (group, key) = match k {
         "dns.remote" => ("dns", "remote_dns"),
         "dns.domestic" => ("dns", "domestic_dns"),
-        "dns.enabled" | "dns.strategy" | "dns.fake-ip" => ("dns", &k[4..]),
-        "ruleset-mirror" => ("routing", "ruleset_mirror_base"),
-        "scene-routing" => ("routing", "scene_routing_enabled"),
-        "mode" => ("app", "routing_mode"),
+        "dns.fallback" => ("dns", "fallback_dns"),
+        _ if k.starts_with("dns.") => ("dns", &k[4..]),
+        "ruleset-mirror" | "routing.ruleset-mirror" | "routing.ruleset-mirror-base" => {
+            ("routing", "ruleset_mirror_base")
+        }
+        "scene-routing" | "routing.scene-routing" | "routing.scene-routing-enabled" => {
+            ("routing", "scene_routing_enabled")
+        }
+        "mode" | "routing.mode" => ("app", "routing_mode"),
+        _ if k.starts_with("routing.") => ("routing", &k[8..]),
         "sysproxy" => ("app", "system_proxy"),
         "tun" => ("app", "tun_mode"),
         "core" => ("app", "preferred_core"),
@@ -270,8 +276,27 @@ pub async fn config(rt: &Runtime, c: Config) -> Result<Value> {
                     crate::generator::routing::normalize_ruleset_mirror_base(Some(&value))
                         .ok_or_else(|| invalid("镜像 URL 无效"))?
                 ),
-                "remote_dns" | "domestic_dns" => {
-                    json!(value.split(',').map(str::trim).collect::<Vec<_>>())
+                "remote_dns" | "domestic_dns" | "fallback_dns" => {
+                    let servers: Vec<&str> = value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if servers.is_empty()
+                        || servers
+                            .iter()
+                            .any(|s| s.chars().any(|c| c.is_control() || c.is_whitespace()))
+                    {
+                        return Err(invalid("至少需要一个有效的 DNS 服务器地址"));
+                    }
+                    json!(servers)
+                }
+                "default_outbound" => {
+                    let trimmed = value.trim();
+                    if !matches!(trimmed, "proxy" | "direct" | "block") {
+                        return Err(invalid("默认出站必须为 proxy、direct 或 block"));
+                    }
+                    json!(trimmed)
                 }
                 _ if prev.is_boolean() => json!(match value.as_str() {
                     "true" | "on" | "1" => true,
@@ -363,5 +388,104 @@ mod tests {
         assert_eq!(applied["added"], applied["rules"].as_array().unwrap().len());
         assert_eq!(execute(&["apply", "dev"]).unwrap()["added"], 0);
         assert!(execute(&["apply", "unknown"]).is_err());
+    }
+
+    #[tokio::test]
+    async fn config_set_rejects_empty_dns_and_supports_full_dns_and_routing_keys() {
+        let root = crate::test_support::WorkDir::new();
+        let db = crate::storage::Database::open_in_memory().unwrap();
+        let rt = Runtime {
+            state: AppState {
+                core_manager: crate::core::CoreManager::new(&root.0, root.0.join("runtime")),
+                sysproxy_manager: crate::system::SystemProxyManager::new(),
+                traffic_stats: monitor::TrafficStatsRecorder::new(db.clone()),
+                db,
+                app_data_dir: root.0.clone(),
+                app_update_cancel: Default::default(),
+                app_update_in_progress: Default::default(),
+                exit_check_cancel: Default::default(),
+                #[cfg(feature = "gui")]
+                deep_link_tickets: Default::default(),
+            },
+            online: false,
+            socket: root.0.join("cli.sock"),
+            mode: "file".to_string(),
+            key_path: Some(root.0.join("master.key")),
+            serial: Default::default(),
+        };
+
+        for bad_dns in ["", " , ", "1.1.1.1 bad", "1.1.1.1\n8.8.8.8"] {
+            assert!(
+                config(
+                    &rt,
+                    Config::Set {
+                        key: "dns.remote".into(),
+                        value: bad_dns.into(),
+                    }
+                )
+                .await
+                .is_err(),
+                "expected invalid dns.remote '{bad_dns}' to be rejected"
+            );
+        }
+
+        config(
+            &rt,
+            Config::Set {
+                key: "dns.remote".into(),
+                value: "https://1.1.1.1/dns-query, ".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            rt.state.db.get_dns_settings().unwrap().remote_dns,
+            vec!["https://1.1.1.1/dns-query".to_string()]
+        );
+        assert_eq!(
+            config(
+                &rt,
+                Config::Get {
+                    key: "dns.remote".into()
+                }
+            )
+            .await
+            .unwrap(),
+            json!(["https://1.1.1.1/***"])
+        );
+
+        for (key, val, expected) in [
+            ("dns.disable-ipv6", "true", json!(true)),
+            ("dns.auto-adapt-node-dns", "false", json!(false)),
+            ("routing.private-direct", "false", json!(false)),
+            ("routing.cn-direct", "false", json!(false)),
+            ("routing.ads-block", "false", json!(false)),
+            ("routing.default-outbound", "direct", json!("direct")),
+        ] {
+            config(
+                &rt,
+                Config::Set {
+                    key: key.into(),
+                    value: val.into(),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                config(&rt, Config::Get { key: key.into() }).await.unwrap(),
+                expected,
+                "{key}"
+            );
+        }
+
+        assert!(config(
+            &rt,
+            Config::Set {
+                key: "routing.default-outbound".into(),
+                value: "invalid".into(),
+            }
+        )
+        .await
+        .is_err());
     }
 }

@@ -278,6 +278,9 @@ pub async fn simulate_routing_rule_impl(
             return Err("Routing rule simulator is disabled".to_string());
         }
         let nodes = db.list_nodes().map_err(|e| e.to_string())?;
+        let groups = db
+            .list_groups()
+            .map_err(|_| "Could not read routing groups".to_owned())?;
         let dns = db.get_dns_settings().map_err(|e| e.to_string())?;
         let mut routing = db.get_routing_settings().map_err(|e| e.to_string())?;
         let (status, live_dns) = core_manager.diagnostic_snapshot();
@@ -306,9 +309,6 @@ pub async fn simulate_routing_rule_impl(
             // Avoid building a configuration on the common non-Xray path.
             let installed = core_manager.available_cores();
             if installed.is_empty() || installed.contains(&CoreType::Xray) {
-                let groups = db
-                    .list_groups()
-                    .map_err(|_| "Could not read routing groups".to_owned())?;
                 core_manager
                     .plan_start_request(
                         None,
@@ -329,7 +329,7 @@ pub async fn simulate_routing_rule_impl(
             }
         };
         crate::generator::rule_simulator::simulate_for_core(
-            &input, &routing, &nodes, active_id, ipv4_only, primary,
+            &input, &routing, &nodes, &groups, active_id, ipv4_only, primary,
         )
     })
     .await

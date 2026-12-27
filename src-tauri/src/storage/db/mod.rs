@@ -5,7 +5,7 @@ mod migrations;
 mod nodes;
 mod routing;
 mod settings;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod subscription_peer;
 mod subscriptions;
 #[cfg(test)]
@@ -117,7 +117,7 @@ pub struct Database {
     pub(super) conn: Arc<Mutex<Connection>>,
     settings_tx: tokio::sync::watch::Sender<()>,
     subscriptions_tx: tokio::sync::watch::Sender<()>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     subscription_daemon: Arc<std::sync::OnceLock<bool>>,
     node_edits_tx: tokio::sync::watch::Sender<()>,
     db_path: Option<PathBuf>,
@@ -175,7 +175,7 @@ impl Database {
             conn: Arc::new(Mutex::new(conn)),
             settings_tx: tokio::sync::watch::channel(()).0,
             subscriptions_tx: tokio::sync::watch::channel(()).0,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             subscription_daemon: Default::default(),
             node_edits_tx: tokio::sync::watch::channel(()).0,
             db_path: Some(path_ref.to_path_buf()),
@@ -205,7 +205,7 @@ impl Database {
             conn: Arc::new(Mutex::new(conn)),
             settings_tx: tokio::sync::watch::channel(()).0,
             subscriptions_tx: tokio::sync::watch::channel(()).0,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             subscription_daemon: Default::default(),
             node_edits_tx: tokio::sync::watch::channel(()).0,
             db_path: None,

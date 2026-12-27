@@ -276,10 +276,25 @@ pub async fn import_local_config_file(
     .await
 }
 
+const MAX_STARTUP_REFRESH_ATTEMPTS: u8 = 3;
+const STARTUP_REFRESH_RETRY_DELAY_SECS: i64 = 60;
+
+fn subscription_retry_fingerprint(sub: &Subscription) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    sub.url.trim().hash(&mut hasher);
+    sub.enabled.hash(&mut hasher);
+    sub.user_agent.as_deref().map(str::trim).hash(&mut hasher);
+    sub.update_interval_mins.hash(&mut hasher);
+    sub.use_proxy.hash(&mut hasher);
+    sub.allow_insecure_http.hash(&mut hasher);
+    hasher.finish()
+}
+
 fn next_refresh<'a>(
     rows: &'a [(String, u32, i64)],
     startup_at: Option<i64>,
-    retry: &HashMap<String, i64>,
+    retry: &HashMap<String, (i64, Option<u64>)>,
 ) -> Option<(&'a str, i64, bool)> {
     rows.iter()
         .filter_map(|(id, mins, updated)| {
@@ -289,10 +304,39 @@ fn next_refresh<'a>(
             } else {
                 normalize_unix_secs(*updated).saturating_add(i64::from(*mins) * 60)
             };
-            let due = due.max(*retry.get(id).unwrap_or(&0));
+            let due = due.max(retry.get(id).map_or(0, |&(d, _)| d));
             (due != i64::MAX).then_some((id.as_str(), due, startup))
         })
         .min_by_key(|(_, due, _)| *due)
+}
+
+async fn prune_stale_retry_backoffs(
+    db: &Database,
+    retry: &mut HashMap<String, (i64, Option<u64>)>,
+) {
+    retry.retain(|_, (due, _)| *due != i64::MAX);
+    let tracked: Vec<(String, u64)> = retry
+        .iter()
+        .filter_map(|(id, &(_, fp))| fp.map(|hash| (id.clone(), hash)))
+        .collect();
+    if tracked.is_empty() {
+        return;
+    }
+    let reader = db.clone();
+    let keep: std::collections::HashSet<String> = run_blocking(move || {
+        let mut unchanged = std::collections::HashSet::new();
+        for (id, prev_fp) in tracked {
+            if let Ok(Some(sub)) = reader.get_subscription(&id) {
+                if subscription_retry_fingerprint(&sub) == prev_fp {
+                    unchanged.insert(id);
+                }
+            }
+        }
+        Ok(unchanged)
+    })
+    .await
+    .unwrap_or_default();
+    retry.retain(|id, (_, fp)| fp.is_none() || keep.contains(id));
 }
 
 /// One scheduler per runtime. Subscribe before reading the snapshot so changes
@@ -306,15 +350,18 @@ pub async fn run_scheduler(
     use tokio::time::{sleep, Duration};
     let mut changed = db.subscription_changes();
     // Only the CLI daemon supplies a command serialization lock.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let _peer = db.listen_for_subscription_changes(serial.is_some());
     let start = chrono::Utc::now().timestamp() + 15;
     let mut startup_pending = None;
-    let mut retry: HashMap<String, i64> = HashMap::new();
+    let mut startup_attempts: HashMap<String, u8> = HashMap::new();
+    let mut retry: HashMap<String, (i64, Option<u64>)> = HashMap::new();
     let mut next_slot = start;
+    let mut schedule_changed = false;
     loop {
-        if changed.has_changed().unwrap_or(false) {
-            retry.retain(|_, due| *due != i64::MAX);
+        if schedule_changed || changed.has_changed().unwrap_or(false) {
+            schedule_changed = false;
+            prune_stale_retry_backoffs(db, &mut retry).await;
         }
         changed.borrow_and_update();
         let reader = db.clone();
@@ -322,10 +369,14 @@ pub async fn run_scheduler(
             run_blocking(move || reader.refresh_schedule().map_err(|e| e.to_string())).await
         else {
             tracing::warn!("Could not read subscription schedule");
-            tokio::select! { _ = sleep(Duration::from_secs(300)) => {}, _ = changed.changed() => {} }
+            tokio::select! {
+                _ = sleep(Duration::from_secs(300)) => {},
+                _ = changed.changed() => { schedule_changed = true; }
+            }
             continue;
         };
         retry.retain(|id, _| rows.iter().any(|(key, _, _)| key == id));
+        startup_attempts.retain(|id, _| rows.iter().any(|(key, _, _)| key == id));
         let now = chrono::Utc::now().timestamp();
         // Freeze the startup set. Edits later in this session should take
         // effect on the next launch, not trigger another startup pass.
@@ -345,14 +396,14 @@ pub async fn run_scheduler(
             if changed.changed().await.is_err() {
                 return;
             }
-            retry.retain(|_, due| *due != i64::MAX);
+            schedule_changed = true;
             continue;
         };
         let wait = due.max(next_slot).saturating_sub(now);
         if wait > 0 {
             tokio::select! {
                 _ = sleep(Duration::from_secs(wait as u64)) => {},
-                _ = changed.changed() => retry.retain(|_, due| *due != i64::MAX),
+                _ = changed.changed() => { schedule_changed = true; },
             }
             continue;
         }
@@ -361,6 +412,7 @@ pub async fn run_scheduler(
             None => None,
         };
         if changed.has_changed().unwrap_or(true) {
+            schedule_changed = true;
             continue;
         }
         // A local source may also carry an old periodic interval. Suppress
@@ -372,16 +424,38 @@ pub async fn run_scheduler(
         let now = chrono::Utc::now().timestamp();
         match current {
             Ok(Some(sub)) if should_auto_refresh_subscription(&sub, now, startup) => {
+                let fp = subscription_retry_fingerprint(&sub);
                 let result = refresh_subscription_by_id(db, core, id).await;
                 let finished = chrono::Utc::now().timestamp();
                 if startup {
-                    pending.remove(id);
+                    if result.is_ok() {
+                        pending.remove(id);
+                        startup_attempts.remove(id);
+                        retry.remove(id);
+                    } else {
+                        let attempts = startup_attempts
+                            .entry(id.to_owned())
+                            .and_modify(|n| *n = n.saturating_add(1))
+                            .or_insert(1);
+                        if *attempts >= MAX_STARTUP_REFRESH_ATTEMPTS {
+                            pending.remove(id);
+                            startup_attempts.remove(id);
+                            retry.remove(id);
+                        } else {
+                            next_slot = finished + 15;
+                            retry.insert(
+                                id.to_owned(),
+                                (finished + STARTUP_REFRESH_RETRY_DELAY_SECS, Some(fp)),
+                            );
+                        }
+                    }
                 } else {
                     next_slot = finished + 15;
-                    retry.insert(
-                        id.to_owned(),
-                        finished + if result.is_ok() { 15 } else { 300 },
-                    );
+                    if result.is_ok() {
+                        retry.insert(id.to_owned(), (finished + 15, None));
+                    } else {
+                        retry.insert(id.to_owned(), (finished + 300, Some(fp)));
+                    }
                 }
                 if result.is_ok() {
                     refreshed(id);
@@ -389,10 +463,11 @@ pub async fn run_scheduler(
             }
             Ok(_) => {
                 pending.remove(id);
-                retry.insert(id.to_owned(), i64::MAX);
+                startup_attempts.remove(id);
+                retry.insert(id.to_owned(), (i64::MAX, None));
             }
             Err(_) => {
-                retry.insert(id.to_owned(), now + 300);
+                retry.insert(id.to_owned(), (now + 300, None));
             }
         }
     }
@@ -441,7 +516,50 @@ mod schedule_tests {
             next_refresh(&jobs, Some(15), &retry),
             Some(("boot", 15, true))
         );
-        retry.insert("a".into(), 1400);
+        retry.insert("a".into(), (1400, None));
         assert_eq!(next_refresh(&jobs, None, &retry), Some(("b", 1200, false)));
+    }
+
+    #[tokio::test]
+    async fn edited_subscription_clears_error_backoff_without_resetting_siblings() {
+        let db = Database::open_in_memory().unwrap();
+        let mut sub_a: Subscription = serde_json::from_value(serde_json::json!({
+            "id":"a","url":"https://a.example.org/sub","name":"A","update_interval_mins":10
+        }))
+        .unwrap();
+        let mut sub_b: Subscription = serde_json::from_value(serde_json::json!({
+            "id":"b","url":"https://b.example.org/broken","name":"B","update_interval_mins":10
+        }))
+        .unwrap();
+        db.upsert_subscription(&sub_a).unwrap();
+        db.upsert_subscription(&sub_b).unwrap();
+
+        let mut retry = HashMap::from([
+            (
+                "a".to_string(),
+                (1500, Some(subscription_retry_fingerprint(&sub_a))),
+            ),
+            (
+                "b".to_string(),
+                (1500, Some(subscription_retry_fingerprint(&sub_b))),
+            ),
+            ("local".to_string(), (i64::MAX, None)),
+        ]);
+
+        // Unrelated metadata update on A must preserve both A's and B's failure backoffs,
+        // while dropping i64::MAX sentinels for re-evaluation.
+        sub_a.updated_at = Some(1700000600000);
+        db.upsert_subscription(&sub_a).unwrap();
+        prune_stale_retry_backoffs(&db, &mut retry).await;
+        assert!(retry.contains_key("a"));
+        assert!(retry.contains_key("b"));
+        assert!(!retry.contains_key("local"));
+
+        // Fixing B's URL (or use_proxy) immediately clears B's 5-minute backoff while keeping A's.
+        sub_b.url = "https://b.example.org/fixed".into();
+        db.upsert_subscription(&sub_b).unwrap();
+        prune_stale_retry_backoffs(&db, &mut retry).await;
+        assert!(retry.contains_key("a"));
+        assert!(!retry.contains_key("b"));
     }
 }
