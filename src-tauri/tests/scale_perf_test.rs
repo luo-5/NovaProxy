@@ -23,6 +23,12 @@ fn timed<T>(stage: &str, limit: u64, f: impl FnOnce() -> T) -> T {
     let value = f();
     let elapsed = start.elapsed();
     println!("scale {stage} {:.2} ms", elapsed.as_secs_f64() * 1000.);
+    #[cfg(target_os = "linux")]
+    if let Ok(stat) = std::fs::read_to_string("/proc/self/status") {
+        if let Some(line) = stat.lines().find(|line| line.starts_with("VmHWM:")) {
+            println!("peak {stage} {line}");
+        }
+    }
     assert!(
         elapsed < Duration::from_secs(limit),
         "{stage} took {elapsed:?}"
@@ -184,4 +190,240 @@ fn mixed_subscription_scale() {
     if work.exists() {
         std::fs::remove_dir_all(work).unwrap();
     }
+}
+
+/// Stress the whole import -> refresh -> simulation -> generation path using an
+/// on-disk encrypted profile. Run this test alone for process high-water marks.
+#[test]
+fn large_profile() {
+    use novaproxy_lib::storage::secrets::SecretBox;
+    let mut links = String::new();
+    for i in 0..5000 {
+        let scheme = [
+            "trojan://test-only@",
+            "socks5://",
+            "http://",
+            "trojan://test-only@",
+        ][i % 4];
+        writeln!(links, "{scheme}n{i}.example.org:443#zone-{}-{i}", i % 10).unwrap();
+    }
+    let encoded = STANDARD.encode(links);
+    let mut report = timed("base64-5000", 30, || {
+        parse_subscription_content(&encoded).unwrap()
+    });
+    assert_eq!(report.nodes.len(), 5000);
+    let dir = std::env::temp_dir().join(format!("scale-{}", uuid::Uuid::new_v4()));
+    let path = dir.join("db.sqlite");
+    let key = std::sync::Arc::new(SecretBox::generate().unwrap());
+    let open = || Database::open_with_secrets(&path, key.clone()).unwrap();
+    let db = timed("new-db", 10, open);
+    let sub: Subscription = serde_json::from_value(
+        serde_json::json!({"id":"load","name":"load","url":"https://example.org/feed"}),
+    )
+    .unwrap();
+    db.upsert_subscription(&sub).unwrap();
+    let initial = report.nodes.clone();
+    let first = timed("insert-5000", 60, || {
+        db.sync_subscription_nodes(&sub.id, initial).unwrap()
+    });
+    for n in report.nodes.iter_mut().step_by(10) {
+        n.port = 8443;
+    }
+    let refreshed = timed("refresh-5000", 60, || {
+        db.sync_subscription_nodes(&sub.id, report.nodes).unwrap()
+    });
+    assert!(first
+        .iter()
+        .map(|n| &n.id)
+        .eq(refreshed.iter().map(|n| &n.id)));
+    drop(first);
+    drop(db);
+    let db = timed("reopen-5000", 30, open);
+    let nodes = timed("decrypt-5000", 30, || db.list_nodes().unwrap());
+    assert_eq!(nodes, refreshed);
+    drop(refreshed);
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+    let groups: Vec<_> = (0..10)
+        .map(|i| NodeGroup {
+            id: format!("user-{i}"),
+            name: format!("Pool{i}"),
+            group_type: GroupType::UrlTest,
+            filter_regex: Some(format!("^zone-{i}-")),
+            subscription_id: Some(sub.id.clone()),
+            is_user_defined: true,
+            ..Default::default()
+        })
+        .collect();
+    let mut routing = RoutingSettings {
+        scene_routing_enabled: true,
+        scene_groups: default_scene_groups(),
+        custom_rules: (0..2000)
+            .map(|i| {
+                let regex = i % 20 == 0;
+                RuleItem {
+                    id: format!("bench-{i}"),
+                    enabled: true,
+                    rule_type: if regex {
+                        RuleType::DomainRegex
+                    } else {
+                        RuleType::Domain
+                    },
+                    pattern: if regex {
+                        format!("^r{i}[.]example[.]org$")
+                    } else {
+                        format!("r{i}.example.org")
+                    },
+                    action: RuleAction::Block,
+                    description: None,
+                    sort_order: i,
+                }
+            })
+            .collect(),
+        ..Default::default()
+    };
+    routing.scene_groups[0].target_group_id = Some(groups[0].id.clone());
+    let active = Some(nodes[0].id.as_str());
+    for core in [CoreType::SingBox, CoreType::Mihomo, CoreType::Xray] {
+        let cfg = timed(&format!("{}-5000", core.binary_name()), 60, || {
+            generate_core_config(
+                core,
+                &nodes,
+                &groups,
+                &AppSettings::default(),
+                &DnsSettings::default(),
+                &routing,
+                active,
+            )
+            .unwrap()
+        });
+        assert!(cfg.contains("n4999.example.org") && cfg.contains("r1999.example.org"));
+        if core != CoreType::Xray {
+            assert!(cfg.contains("grp-") && cfg.contains("scene-ai"));
+        }
+    }
+    let input = RuleSimulationInput {
+        query: "r1999.example.org".into(),
+        port: Some(443),
+        process_name: None,
+    };
+    timed("simulate-2000x25", 60, || {
+        for _ in 0..25 {
+            let outcome = simulate_routing_rule(&input, &routing, &nodes, active, false).unwrap();
+            assert_eq!(outcome.matched_rule_id.as_deref(), Some("bench-1999"));
+        }
+    });
+    let mut nodes = nodes;
+    for n in &mut nodes[..4999] {
+        n.name = "AUTO".into();
+    }
+    let names = timed("collision-4999", 60, || {
+        novaproxy_lib::generator::mihomo::resolve_mihomo_proxy_names(&nodes)
+    });
+    assert_eq!(names[&nodes[4998].id], "AUTO (5000)");
+    drop(names);
+    let hop = nodes[4999].name.clone();
+    for (i, n) in nodes[..4999].iter_mut().enumerate() {
+        n.name = format!("zone-{}-{i}", i % 10);
+        n.dialer_proxy = Some(hop.clone());
+    }
+    let cfg = timed("mihomo-named-dialer-4999", 60, || {
+        generate_core_config(
+            CoreType::Mihomo,
+            &nodes,
+            &groups,
+            &AppSettings::default(),
+            &DnsSettings::default(),
+            &routing,
+            Some(&nodes[0].id),
+        )
+        .unwrap()
+    });
+    assert_eq!(
+        cfg.matches(&format!("dialer-proxy: \"{hop}\"")).count(),
+        4999
+    );
+}
+
+#[path = "support/http_request.rs"]
+mod http_request;
+
+#[tokio::test]
+async fn high_connection_snapshot_and_telemetry() {
+    use novaproxy_lib::monitor::{telemetry::TelemetryTracker, try_fetch_clash_connections};
+    use tokio::io::AsyncWriteExt;
+    let rows = (0..1024)
+        .map(|i| {
+            serde_json::json!({
+                "id": format!("test-{i}"),
+                "upload": 123,
+                "download": 456,
+                "chains": ["PROXY", "test"],
+                "metadata": {
+                    "sourceIP": "127.0.0.1",
+                    "destinationIP": "2001:db8::1",
+                    "destinationPort": "443",
+                    "network": "tcp",
+                    "host": format!("n{i}.example.org")
+                },
+                "rule": "DomainSuffix"
+            })
+        })
+        .collect::<Vec<_>>();
+    let body = serde_json::json!({
+        "connections": rows,
+        "uploadTotal": 123 * 1024,
+        "downloadTotal": 456 * 1024
+    })
+    .to_string();
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let socket = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        for _ in 0..10 {
+            let (mut stream, _) = socket.accept().await.unwrap();
+            let (req, body) = http_request::read(&mut stream).await.unwrap();
+            assert!(req.starts_with("GET /connections ") && body.is_empty());
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
+        }
+    });
+    let start = Instant::now();
+    for _ in 0..10 {
+        let snapshot = try_fetch_clash_connections(port, None).await.unwrap();
+        assert_eq!(snapshot["connections"].as_array().unwrap().len(), 1024);
+        assert_eq!(
+            snapshot["connections"][1023]["metadata"]["host"],
+            "n1023.example.org"
+        );
+    }
+    server.await.unwrap();
+    println!("scale loopback-1024x10 {:?}", start.elapsed());
+    let telemetry = TelemetryTracker::new();
+    timed("telemetry-10000", 10, || {
+        for i in 0..10000 {
+            if i % 10 == 0 {
+                telemetry.record_latency_probe(
+                    ProtocolType::Trojan,
+                    None,
+                    Some("password=synthetic-only"),
+                );
+            } else {
+                telemetry.record_latency_probe(ProtocolType::Trojan, Some(33), None);
+            }
+        }
+    });
+    let report = telemetry.summarize(None);
+    let metric = &report.latency_by_protocol[0];
+    assert_eq!(metric.total, 10_000);
+    assert!(!metric
+        .last_error
+        .as_deref()
+        .unwrap()
+        .contains("synthetic-only"));
 }

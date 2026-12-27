@@ -63,4 +63,69 @@ mod tests {
         let result = copy_tail(Cursor::new(b"test\n"), 5, 10, &mut &mut storage[..]);
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WriteZero);
     }
+
+    #[test]
+    fn rotating_logs_export_all_sanitized_records() {
+        use crate::monitor::{list_log_files, LogRingBuffer, LogStream, PersistentLogWriter};
+        use std::time::Instant;
+        let dir = std::env::temp_dir().join(format!("logs-{}", uuid::Uuid::new_v4()));
+        let ring = LogRingBuffer::new(2000);
+        ring.attach_file_writer(PersistentLogWriter::open(&dir).unwrap());
+        let fields = [
+            "password=synthetic-only",
+            "Authorization: Bearer synthetic-only",
+            "socks5://synthetic-only@host:1080",
+            "https://example.org/api?token=synthetic-only",
+        ];
+        let padding = "z".repeat(400);
+        let start = Instant::now();
+        for i in 0..10_000 {
+            let row = ring.push(
+                None,
+                LogStream::System,
+                format!("{i} {padding} {}", fields[i % fields.len()]),
+            );
+            assert!(!row.message.contains("synthetic-only"));
+            if i % 1000 == 999 {
+                ring.flush_file_writer();
+            }
+        }
+        println!("scale rotate-10000 {:?}", start.elapsed());
+        assert_eq!(ring.len(), 2000);
+
+        let start = Instant::now();
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        let files = list_log_files(&dir);
+        for log in &files {
+            zip.start_file(&log.name, opts).unwrap();
+            copy_tail(
+                std::fs::File::open(dir.join(&log.name)).unwrap(),
+                log.size_bytes,
+                8 * 1024 * 1024,
+                &mut zip,
+            )
+            .unwrap();
+        }
+        let zip = zip.finish().unwrap();
+        println!(
+            "scale archive-10000 {:?} {} files {} bytes",
+            start.elapsed(),
+            files.len(),
+            zip.get_ref().len()
+        );
+        let mut archive = zip::ZipArchive::new(zip).unwrap();
+        let mut counts = [0; 2];
+        for i in 0..archive.len() {
+            let mut member = archive.by_index(i).unwrap();
+            let mut text = String::new();
+            member.read_to_string(&mut text).unwrap();
+            assert!(!text.contains("synthetic-only"));
+            counts[usize::from(member.name().ends_with(".jsonl"))] += text.lines().count();
+        }
+        assert_eq!(counts, [10_000, 10_000]);
+        drop(ring);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
