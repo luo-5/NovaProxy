@@ -301,7 +301,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             val perAppList = ArrayList(args.perAppPackages)
             if (args.rootMode) {
                 val vpnGuard = NovaProxyVpnService.starts.reserveStop("正在切换至 Root 模式")
-                val expectedEpoch = NovaProxyRootService.currentControlEpoch()
+                val launch = NovaProxyRootService.starts.reserveLaunch()
                 Thread({
                     val starts = NovaProxyRootService.starts
                     var dispatched: TunnelStarts.Request? = null
@@ -316,7 +316,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                             invoke.reject("Root 权限不可用或已被超级用户管理器拒绝")
                             return@Thread
                         }
-                        val req = starts.prepare(expectedEpoch)
+                        val req = starts.prepare(launch)
                         dispatched = req
                         val svcIntent = Intent(activity, NovaProxyRootService::class.java).apply {
                             action = NovaProxyRootService.ACTION_START
@@ -352,9 +352,9 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
 
             val rootGuard = NovaProxyRootService.starts.reserveStop("正在切换至 VPN 模式")
             val starts = NovaProxyVpnService.starts
-            val expectedEpoch = starts.epoch
+            val launch = starts.reserveLaunch()
             val launchVpn = {
-                val req = starts.prepare(expectedEpoch)
+                val req = starts.prepare(launch)
                 try {
                     val svcIntent = Intent(activity, NovaProxyVpnService::class.java).apply {
                         action = NovaProxyVpnService.ACTION_START

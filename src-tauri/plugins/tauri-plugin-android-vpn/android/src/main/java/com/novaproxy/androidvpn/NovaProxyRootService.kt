@@ -142,8 +142,6 @@ class NovaProxyRootService : Service() {
             }
         }
 
-        internal fun currentControlEpoch(): Long = starts.epoch
-
         fun getTrafficStats(): Pair<Long, Long> {
             return if (!isRunningFlag.get()) {
                 0L to 0L

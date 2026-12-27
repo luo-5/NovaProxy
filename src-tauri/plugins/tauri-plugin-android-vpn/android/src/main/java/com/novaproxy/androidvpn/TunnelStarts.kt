@@ -12,7 +12,15 @@ internal class TunnelStarts {
         var delivered = false
     }
 
-    // Stops invalidate permission waits (epoch). Any new start or stop also
+    // Permission checks and mode handoffs may finish in reverse order.
+    // Only the newest caller may convert its reservation into a service intent.
+    class Launch
+    private var reserved: Launch? = null
+
+    @Synchronized
+    fun reserveLaunch(): Launch = Launch().also { reserved = it }
+
+    // Stops invalidate delivered intents (epoch). Any new start or stop also
     // invalidates watchdogs that were armed for the preceding tunnel.
     @Volatile var revision = 0L
         private set
@@ -22,8 +30,9 @@ internal class TunnelStarts {
         private set
 
     @Synchronized
-    fun prepare(expectedEpoch: Long): Request {
-        if (epoch != expectedEpoch) throw TunnelFailure("隧道启动已取消")
+    fun prepare(launch: Launch): Request {
+        if (reserved !== launch) throw TunnelFailure("隧道启动已取消")
+        reserved = null
         pending?.let { complete(it.requestId, "已由新的隧道启动请求替换") }
         return Request(++revision, epoch).also { pending = it }
     }
@@ -61,6 +70,7 @@ internal class TunnelStarts {
     @Synchronized
     fun stop(reason: String, expectedRevision: Long? = null): Boolean {
         if (expectedRevision != null && revision != expectedRevision) return false
+        reserved = null
         epoch++
         lastStop = ++revision
         pending?.let { complete(it.requestId, reason) }

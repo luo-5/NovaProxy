@@ -20,13 +20,13 @@ fun main() {
     check(TunnelFailure.describe(error.exceptionOrNull(), "失败") == "请至少选择一个已安装且可代理的应用")
     println("TunnelFailure passed for system details, permissions, Root exit codes and app selection")
     val starts = TunnelStarts()
-    val timedOut = starts.prepare(starts.epoch)
+    val timedOut = starts.prepare(starts.reserveLaunch())
     check(starts.await(timedOut, 0) != null)
     check(!starts.isPending(timedOut.requestId, timedOut.expectedEpoch))
     check(!starts.complete(timedOut.requestId, null))
 
-    val old = starts.prepare(starts.epoch)
-    val replacement = starts.prepare(starts.epoch)
+    val old = starts.prepare(starts.reserveLaunch())
+    val replacement = starts.prepare(starts.reserveLaunch())
     check(starts.hasPending())
     check(starts.await(old, 0) != null)
     check(!starts.complete(old.requestId, null))
@@ -36,16 +36,28 @@ fun main() {
     check(starts.await(replacement, 0) == null)
     check(!starts.complete(replacement.requestId, "duplicate"))
 
-    val stopped = starts.prepare(starts.epoch)
+    val stopped = starts.prepare(starts.reserveLaunch())
+    val permissionWait = starts.reserveLaunch()
     starts.stop("stopped")
     check(starts.await(stopped, 0) == "stopped")
     check(!starts.complete(stopped.requestId, null))
-    check(runCatching { starts.prepare(stopped.expectedEpoch) }.isFailure)
+    check(runCatching { starts.prepare(permissionWait) }.isFailure)
+
+    // An older Root authorization can complete after a newer intent has
+    // already reached the service. It must not take over that request.
+    val delayed = starts.reserveLaunch()
+    val latest = starts.reserveLaunch()
+    val active = starts.prepare(latest)
+    check(starts.markDelivered(active.requestId, active.expectedEpoch))
+    check(runCatching { starts.prepare(delayed) }.isFailure)
+    check(runCatching { starts.prepare(latest) }.isFailure)
+    check(starts.isPending(active.requestId, active.expectedEpoch))
+    check(starts.complete(active.requestId, null))
 
     // A fresh launch must invalidate the earlier notification/tile stop watchdog
     // even when no explicit stop intervened.
     val guard = starts.revision
-    val relaunched = starts.prepare(starts.epoch)
+    val relaunched = starts.prepare(starts.reserveLaunch())
     check(starts.revision != guard)
     check(!starts.stop("delayed stop", guard))
     check(!starts.stoppedAfter(guard))
@@ -54,10 +66,10 @@ fun main() {
     val validGuard = starts.revision
     check(starts.stop("current stop", validGuard))
     check(starts.stoppedAfter(validGuard))
-    val delivered = starts.prepare(starts.epoch)
+    val delivered = starts.prepare(starts.reserveLaunch())
     check(!starts.stoppedAfter(validGuard))
     check(starts.markDelivered(delivered.requestId, delivered.expectedEpoch))
-    val inTransit = starts.prepare(starts.epoch)
+    val inTransit = starts.prepare(starts.reserveLaunch())
     check(!starts.markDelivered(delivered.requestId, delivered.expectedEpoch))
     starts.cancelDelivered()
     check(starts.isPending(inTransit.requestId, inTransit.expectedEpoch))
@@ -67,7 +79,7 @@ fun main() {
     check(!starts.complete(inTransit.requestId, null))
 
     val deferred = starts.reserveStop("停止")
-    val next = starts.prepare(starts.epoch)
+    val next = starts.prepare(starts.reserveLaunch())
     check(!starts.stop("旧停止", deferred))
     check(starts.complete(next.requestId, null))
     val serial = Executors.newSingleThreadExecutor()
@@ -78,7 +90,7 @@ fun main() {
         check(starts.submitCleanup(serial, guard) { true }.get(2, TimeUnit.SECONDS))
         serial.submit { release.await() }
         val cleanup = starts.submitCleanup(serial, guard) { error("清理操作不得越过新启动") }
-        val newer = starts.prepare(starts.epoch)
+        val newer = starts.prepare(starts.reserveLaunch())
         release.countDown()
         check(!cleanup.get(2, TimeUnit.SECONDS))
         check(starts.complete(newer.requestId, null))
@@ -88,7 +100,7 @@ fun main() {
     }
 
     repeat(200) {
-        val request = starts.prepare(starts.epoch)
+        val request = starts.prepare(starts.reserveLaunch())
         var accepted = false
         val worker = thread { accepted = starts.complete(request.requestId, null) }
         val result = starts.await(request, 0)
