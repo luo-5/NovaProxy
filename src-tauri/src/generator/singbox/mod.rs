@@ -26,6 +26,40 @@ pub enum SingBoxGeneratorError {
     Json(#[from] serde_json::Error),
 }
 
+pub(crate) fn is_runnable(n: &ProxyNode, active_node_id: Option<&str>) -> bool {
+    let is_active = active_node_id == Some(n.id.as_str());
+    if matches!(
+        n.transport_kind(),
+        TransportKind::Xhttp | TransportKind::Mkcp
+    ) {
+        return false;
+    }
+    if matches!(
+        n.settings,
+        ProtocolConfig::Tailscale(_) | ProtocolConfig::Tor(_)
+    ) {
+        return is_active;
+    }
+    if let ProtocolConfig::Shadowsocks(ref ss) = n.settings {
+        if let Some(ref p) = ss.plugin {
+            let norm = map_singbox_ss_plugin(p);
+            if norm.is_none() && !p.trim().is_empty() {
+                return false;
+            }
+        }
+    }
+    !matches!(
+        n.settings,
+        ProtocolConfig::ShadowsocksR(_)
+            | ProtocolConfig::Snell(_)
+            | ProtocolConfig::Mieru(_)
+            | ProtocolConfig::AmneziaWg(_)
+            | ProtocolConfig::TrustTunnel(_)
+            | ProtocolConfig::Masque(_)
+            | ProtocolConfig::Sudoku(_)
+    )
+}
+
 pub fn generate_singbox_config(
     nodes: &[ProxyNode],
     groups: &[NodeGroup],
@@ -205,39 +239,7 @@ pub fn generate_singbox_config_with_resolved_ips(
     // never fail validation when connecting to normal nodes.
     let runnable_tags: HashSet<String> = nodes
         .iter()
-        .filter(|n| {
-            let is_active = active_node_id == Some(n.id.as_str());
-            if matches!(
-                n.transport_kind(),
-                TransportKind::Xhttp | TransportKind::Mkcp
-            ) {
-                return false;
-            }
-            if matches!(
-                n.settings,
-                ProtocolConfig::Tailscale(_) | ProtocolConfig::Tor(_)
-            ) {
-                return is_active;
-            }
-            if let ProtocolConfig::Shadowsocks(ref ss) = n.settings {
-                if let Some(ref p) = ss.plugin {
-                    let norm = map_singbox_ss_plugin(p);
-                    if norm.is_none() && !p.trim().is_empty() {
-                        return false;
-                    }
-                }
-            }
-            !matches!(
-                n.settings,
-                ProtocolConfig::ShadowsocksR(_)
-                    | ProtocolConfig::Snell(_)
-                    | ProtocolConfig::Mieru(_)
-                    | ProtocolConfig::AmneziaWg(_)
-                    | ProtocolConfig::TrustTunnel(_)
-                    | ProtocolConfig::Masque(_)
-                    | ProtocolConfig::Sudoku(_)
-            )
-        })
+        .filter(|n| is_runnable(n, active_node_id))
         .map(|n| n.id.clone())
         .collect();
     // NP-P0-04: Fail closed if the active node's dialer_proxy chain is broken, cyclic, or unsupported.

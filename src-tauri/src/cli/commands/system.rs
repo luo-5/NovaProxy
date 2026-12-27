@@ -177,11 +177,17 @@ pub async fn doctor(rt: &Runtime, online: bool) -> Result<Value> {
         .actual_mixed_port
         .unwrap_or(app.mixed_port);
     let os = crate::system::detect_platform_info();
+    let work = s.core_manager.work_dir().to_path_buf();
+    let cache = tokio::task::spawn_blocking(move || super::ruleset::cache_report(&work))
+        .await
+        .safe("规则集检查未完成")?
+        .unwrap_or_else(|_| json!({"unavailable": true}));
     let mut v = json!({
         "platform": format!("{} {} {}",os.os,os.arch,os.distro.unwrap_or_default()),
         "directory": s.app_data_dir,
         "key": rt.mode,
         "integrity": s.db.check_integrity()?,
+        "rulesets": cache,
         "cores": core(s,Core::Ls).await?,
         "tun_ready": tun.ready,
         "elevated": tun.elevated,

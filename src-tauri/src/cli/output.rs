@@ -270,6 +270,39 @@ pub fn status(v: &Value) -> String {
     )
 }
 
+fn diagnosis_reason(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "empty_policy" => "策略组没有可用节点，回退到默认代理",
+        "empty_import" => "订阅组没有可用节点，内核将直连",
+        "missing_scene_group" => "找不到场景引用的策略组，无法生成配置",
+        "empty_scene_group" => "场景策略组没有可用节点，无法生成配置",
+        "scene_node_auto" => "场景节点不可用，回退到自动选择",
+        "inactive_target" => "指定目标未生效，回退到默认代理",
+        "xray_uses_active" => "独立 Xray 不支持策略组，将使用当前节点",
+        _ => return None,
+    })
+}
+
+fn cache_summary(cache: &Value) -> String {
+    if cache["unavailable"] == true {
+        return "[WARN] 无法读取规则集缓存，请检查路径和权限".into();
+    }
+    let missing = cache["missing"].as_array().map_or(0, Vec::len);
+    let corrupt = cache["corrupt"].as_array().map_or(0, Vec::len);
+    let prefix = if corrupt > 0 { "[FAIL]" } else { "[OK]" };
+    let mut message = format!(
+        "{prefix} 锁定规则集  有效 {}  未缓存 {missing}（按需下载）  损坏 {corrupt}",
+        text(&cache["valid"])
+    );
+    if corrupt > 0 {
+        message.push_str(&format!(
+            "  {}，请运行 ruleset update <规则集名>",
+            cache["corrupt"]
+        ));
+    }
+    message
+}
+
 pub fn print(v: Value, json: bool, color: bool) {
     if json {
         println!("{v}");
@@ -317,6 +350,12 @@ pub fn print(v: Value, json: bool, color: bool) {
             text(&route["group_index"]),
             text(&route["group_members"])
         );
+        if let Some(reason) = route["reason"].as_str().and_then(diagnosis_reason) {
+            println!("说明  {reason}");
+        }
+        if engines["plan_available"] == false {
+            println!("当前配置无法生成启动方案，以上结果仅供参考");
+        }
         if route["requires_runtime_ruleset"] == true {
             println!("部分规则集须由运行中的核心判定");
         }
@@ -371,6 +410,10 @@ pub fn print(v: Value, json: bool, color: bool) {
     }
     if let Some(obj) = v.as_object() {
         for (k, val) in obj {
+            if k == "rulesets" && v.get("integrity").is_some() {
+                println!("{}", cache_summary(val));
+                continue;
+            }
             let check = if v.get("integrity").is_some() {
                 match (k.as_str(), val.as_bool()) {
                     ("integrity" | "private", Some(false)) => "[FAIL] ",
@@ -417,6 +460,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cache_summary_only_flags_corruption_or_unavailable_checks() {
+        let mut summary = json!({"missing":["a"],"valid":1,"corrupt":[]});
+        assert!(cache_summary(&summary).starts_with("[OK]"));
+        summary["corrupt"] = json!(["broken"]);
+        assert!(cache_summary(&summary).starts_with("[FAIL]"));
+        assert!(cache_summary(&summary).contains("broken"));
+        assert!(cache_summary(&json!({"unavailable":true})).starts_with("[WARN]"));
+        assert!(diagnosis_reason("empty_import").unwrap().contains("直连"));
+        assert!(diagnosis_reason("untrusted text").is_none());
+    }
     #[test]
     fn width() {
         let rows = vec![

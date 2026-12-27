@@ -103,6 +103,33 @@ pub fn resolve_group_member_node_ids(g: &NodeGroup, nodes: &[ProxyNode]) -> Vec<
         .collect()
 }
 
+/// Count only the node IDs that can actually appear in a selector. A
+/// cooperative relay represents the active node by its local SOCKS outbound.
+pub(crate) fn runnable_member_count(
+    group: &NodeGroup,
+    nodes: &[ProxyNode],
+    primary: Option<CoreType>,
+    active: Option<&str>,
+) -> usize {
+    let members = resolve_group_member_node_ids(group, nodes);
+    let Some(core) = primary else {
+        return members.len();
+    };
+    let mut remaining: HashSet<_> = members.iter().map(String::as_str).collect();
+    nodes
+        .iter()
+        .filter(|n| {
+            remaining.remove(n.id.as_str())
+                && (Some(n.id.as_str()) == active
+                    || match core {
+                        CoreType::SingBox => crate::generator::singbox::is_runnable(n, active),
+                        CoreType::Mihomo => crate::generator::mihomo::is_runnable(n),
+                        CoreType::Xray => false,
+                    })
+        })
+        .count()
+}
+
 /// Fixed, engine-independent namespace. Imported names never determine a user group's tag.
 pub fn tag(id: &str) -> String {
     use sha2::{Digest, Sha256};

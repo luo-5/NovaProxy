@@ -79,9 +79,7 @@ fn chain<'a>(
     let mut protocols = Vec::new();
     let mut seen = std::collections::HashSet::new();
     while let Some(n) = node {
-        if !seen.insert(&n.id) {
-            return (protocols, "cycle");
-        }
+        seen.insert(&n.id);
         let Some(hop) = n
             .dialer_proxy
             .as_deref()
@@ -90,16 +88,32 @@ fn chain<'a>(
         else {
             break;
         };
-        if hop == "direct" && engine == Some(CoreType::Xray) {
+        if hop.eq_ignore_ascii_case("direct") && engine == Some(CoreType::Xray) {
             break;
         }
-        node = nodes
-            .iter()
-            .find(|n| n.id == hop)
-            .or_else(|| nodes.iter().rev().find(|n| n.name.trim() == hop));
+        node = nodes.iter().find(|n| n.id == hop).or_else(|| {
+            // Mihomo resolves the first matching name. The other generators
+            // collect a name map, so the last eligible duplicate wins.
+            let mut matches = nodes.iter().filter(|n| n.name.trim() == hop);
+            match engine {
+                Some(CoreType::Mihomo) => {
+                    matches.find(|n| crate::generator::mihomo::is_runnable(n))
+                }
+                Some(CoreType::SingBox) => {
+                    matches.rfind(|n| crate::generator::singbox::is_runnable(n, None))
+                }
+                Some(CoreType::Xray) => {
+                    matches.rfind(|n| crate::generator::xray::is_xray_supported(n))
+                }
+                None => matches.next_back(),
+            }
+        });
         let Some(next) = node else {
             return (protocols, "unresolved");
         };
+        if seen.contains(&next.id) {
+            return (protocols, "cycle");
+        }
         if protocols.len() >= 32 {
             return (protocols, "depth_limit");
         }
@@ -215,32 +229,25 @@ fn predict(
     let scene = routing.scene_groups.iter().enumerate().find(|(_, g)| {
         routing.scene_routing_enabled && g.enabled && Some(g.id.as_str()) == scene_key
     });
+    let scene_group = scene.and_then(|(_, s)| {
+        (s.target_mode == SceneTargetMode::Auto)
+            .then_some(s.target_group_id.as_deref())
+            .flatten()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+    });
     let group = policies.iter().enumerate().find(|(_, g)| {
         if xray {
             return false;
         }
-        if let Some((_, scene)) = scene {
-            scene.target_mode == SceneTargetMode::Auto
-                && scene.target_group_id.as_deref().map(str::trim) == Some(g.id.as_str())
+        if scene.is_some() {
+            g.is_user_defined && scene_group == Some(g.id.as_str())
         } else {
-            tag.is_some_and(|t| {
-                if g.is_user_defined {
-                    t == groups::tag(&g.id) || t == g.id
-                } else {
-                    t == g.id
-                }
-            })
+            tag.is_some_and(|t| t == g.id || (g.is_user_defined && t == groups::tag(&g.id)))
         }
     });
     let group_members = group.map(|(_, g)| {
-        if g.is_user_defined {
-            groups::resolve_group_member_node_ids(g, &nodes).len()
-        } else {
-            g.node_ids
-                .iter()
-                .filter(|id| nodes.iter().any(|n| &n.id == *id))
-                .count()
-        }
+        groups::runnable_member_count(g, &nodes, primary, active.map(|n| n.id.as_str()))
     });
     let has_non_empty_group = group_members.is_some_and(|count| count > 0);
     let explicit = scene.and_then(|(_, s)| {
@@ -248,7 +255,43 @@ fn predict(
             .then_some(s.target_node_id.as_deref())
             .flatten()
     });
-    let destination = if matches!(result.final_action.as_str(), "direct" | "block" | "unknown")
+    // Keep the reason a closed code. The simulator's human-readable trace
+    // may include node names, rule patterns and other imported text.
+    let route_reason = if result.final_action == "unknown" {
+        None
+    } else if xray && (scene_group.is_some() || tag.is_some_and(groups::is_tag)) {
+        Some("xray_uses_active")
+    } else if scene_group.is_some() && group.is_none() {
+        Some("missing_scene_group")
+    } else if scene_group.is_some() && group_members == Some(0) {
+        Some("empty_scene_group")
+    } else if group_members == Some(0) {
+        Some(if group.is_some_and(|(_, g)| g.is_user_defined) {
+            "empty_policy"
+        } else {
+            "empty_import"
+        })
+    } else if !xray
+        && scene.is_some_and(|(_, s)| s.target_mode == SceneTargetMode::Node)
+        && !nodes.iter().any(|n| Some(n.id.as_str()) == explicit)
+    {
+        Some("scene_node_auto")
+    } else if scene.is_none()
+        && group.is_none()
+        && !xray
+        && tag.is_some_and(|t| {
+            !matches!(
+                t.to_ascii_lowercase().as_str(),
+                "direct" | "reject" | "block" | "auto" | "proxy"
+            ) && !nodes.iter().any(|n| n.id == t)
+        })
+    {
+        Some("inactive_target")
+    } else {
+        None
+    };
+    let destination = if route_reason == Some("scene_node_auto")
+        || matches!(result.final_action.as_str(), "direct" | "block" | "unknown")
         || has_non_empty_group
         || scene.is_some_and(|(_, g)| {
             g.target_mode != SceneTargetMode::Node
@@ -313,7 +356,7 @@ fn predict(
             "rule_index":custom.map(|(i,_)|i+1),"rule_type":custom.map(|(_,r)|r.rule_type.as_str()),
             "scene_index":scene.map(|(i,_)|i+1),"scene_mode":scene.map(|(_,s)|s.target_mode),
             "group_index":group.map(|(i,_)|i+1),
-            "group_members":group_members,
+            "group_members":group_members, "reason":route_reason,
             "requires_runtime_ruleset":!result.ruleset_caveats.is_empty(),
             "trace":result.trace.iter().map(|s|json!({"stage":s.stage,"matched":s.matched})).collect::<Vec<_>>()},
         "engines":{"running":running,"plan_available":primary.is_some(),"primary":primary,"upstream":upstream,"protocol":destination.map(|n|n.protocol.as_str()),
@@ -463,6 +506,88 @@ mod tests {
         let mut a = crate::parser::parse_share_link("socks5://a.example.org:1080#first").unwrap();
         a.dialer_proxy = Some("direct".into());
         assert_eq!(chain(Some(&a), &[], Some(CoreType::Xray)).1, "ok");
+        a.dialer_proxy = Some(" DIRECT ".into());
+        assert_eq!(chain(Some(&a), &[], Some(CoreType::Xray)).1, "ok");
+    }
+
+    #[test]
+    fn chain_matches_engine_order_and_stops_before_repeating_the_cycle() {
+        let mut a = crate::parser::parse_share_link("socks5://a.example.org:1080#first").unwrap();
+        let b = crate::parser::parse_share_link("http://b.example.org:8080#same").unwrap();
+        let c = crate::parser::parse_share_link("socks5://c.example.org:1080#same").unwrap();
+        a.dialer_proxy = Some("same".into());
+        let mut nodes = [a.clone(), b, c];
+        assert_eq!(
+            chain(Some(&a), &nodes, Some(CoreType::Mihomo)),
+            (vec!["http"], "ok")
+        );
+        assert_eq!(
+            chain(Some(&a), &nodes, Some(CoreType::SingBox)),
+            (vec!["socks5"], "ok")
+        );
+        nodes[2].dialer_proxy = Some(a.id.clone());
+        assert_eq!(
+            chain(Some(&a), &nodes, Some(CoreType::SingBox)),
+            (vec!["socks5"], "cycle")
+        );
+        a.dialer_proxy = Some("missing".into());
+        assert_eq!(
+            chain(Some(&a), &nodes, Some(CoreType::SingBox)),
+            (vec![], "unresolved")
+        );
+    }
+
+    #[test]
+    fn imported_policy_counts_only_emitted_members_and_empty_means_direct() {
+        let tmp = crate::test_support::WorkDir::new();
+        let db = Database::open_in_memory().unwrap();
+        let core = CoreManager::new(&tmp.0, &tmp.0);
+        let a =
+            crate::parser::parse_share_link("socks5://a.example.org:1080#private-name").unwrap();
+        let b = crate::parser::parse_share_link(
+            "vless://11111111-2222-4333-8444-555555555555@b.example.org:443?type=xhttp#other",
+        )
+        .unwrap();
+        db.upsert_node(&a).unwrap();
+        db.upsert_node(&b).unwrap();
+        let mut settings = db.get_app_settings().unwrap();
+        settings.active_node_id = Some(a.id.clone());
+        settings.preferred_core = Some(CoreType::SingBox);
+        db.save_app_settings(&settings).unwrap();
+        let mut group = crate::model::NodeGroup {
+            id: "private-group".into(),
+            name: "private-label".into(),
+            node_ids: vec![a.id.clone(), a.id.clone(), b.id.clone(), "missing".into()],
+            ..Default::default()
+        };
+        db.upsert_group(&group).unwrap();
+        db.upsert_routing_rule(&crate::model::RuleItem {
+            id: "private-rule".into(),
+            enabled: true,
+            rule_type: crate::model::RuleType::Domain,
+            pattern: "example.test".into(),
+            action: RuleAction::Tag(group.id.clone()),
+            description: None,
+            sort_order: 0,
+        })
+        .unwrap();
+        let query = RuleSimulationInput {
+            query: "example.test".into(),
+            port: Some(443),
+            process_name: None,
+        };
+        let report = predict(&db, &core, &query, "tcp", true).unwrap();
+        assert_eq!(report["route"]["group_index"], 1);
+        assert_eq!(report["route"]["group_members"], 1);
+        assert!(report["route"]["reason"].is_null());
+        group.node_ids = vec![b.id];
+        db.upsert_group(&group).unwrap();
+        let report = predict(&db, &core, &query, "tcp", true).unwrap();
+        assert_eq!(report["route"]["group_members"], 0);
+        assert_eq!(report["route"]["action"], "direct");
+        assert_eq!(report["route"]["reason"], "empty_import");
+        assert!(report["engines"]["protocol"].is_null());
+        assert!(!report.to_string().contains("private-"));
     }
 
     #[test]
@@ -637,6 +762,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rep_empty["route"]["group_members"], 0);
+        assert_eq!(rep_empty["route"]["reason"], "empty_policy");
+        assert!(!rep_empty.to_string().contains(&empty_group.name));
         assert_eq!(rep_empty["engines"]["protocol"], "socks5");
     }
     #[test]

@@ -9,6 +9,48 @@ fn regular(path: &Path, dir: bool) -> Result<bool> {
         _ => Err(invalid("规则集路径异常，拒绝符号链接或特殊文件")),
     }
 }
+
+fn cached_status(
+    key: &str,
+    entry: &RulesetEntry,
+    path: &Path,
+    exists: bool,
+) -> Result<&'static str> {
+    if !exists {
+        return Ok("missing");
+    }
+    Ok(
+        if fs::metadata(path)?.len() == entry.size
+            && verify_ruleset_bytes(key, &fs::read(path)?).is_ok()
+        {
+            "valid"
+        } else {
+            "corrupt"
+        },
+    )
+}
+
+/// Read-only inventory. Missing entries may simply belong to an unused engine.
+/// Do not call the startup cache resolver here: it deletes damaged entries.
+pub(super) fn cache_report(work: &Path) -> Result<Value> {
+    let dir = work.join("rulesets");
+    regular(work, true)?;
+    regular(&dir, true)?;
+    let lock = load_ruleset_lock().safe("无法加载规则集清单")?;
+    let mut missing = Vec::new();
+    let mut corrupt = Vec::new();
+    let mut valid = 0;
+    for (key, entry) in lock.rulesets {
+        let path = cache_path_for_entry(&dir, &key, &entry).safe("规则集路径无效")?;
+        match cached_status(&key, &entry, &path, regular(&path, false)?)? {
+            "missing" => missing.push(key),
+            "corrupt" => corrupt.push(key),
+            _ => valid += 1,
+        }
+    }
+    Ok(json!({"valid": valid, "missing": missing, "corrupt": corrupt}))
+}
+
 pub async fn execute(s: &AppState, cmd: Ruleset) -> Result<Value> {
     let lock = load_ruleset_lock().safe("无法加载规则集清单")?;
     let work = s.core_manager.work_dir();
@@ -66,14 +108,8 @@ pub async fn execute(s: &AppState, cmd: Ruleset) -> Result<Value> {
             regular(&path, false)?;
             save_verified_ruleset(&dir, &key, &data).safe("规则集校验或保存失败")?;
             "valid"
-        } else if !exists {
-            "missing"
-        } else if fs::metadata(&path)?.len() == entry.size
-            && verify_ruleset_bytes(&key, &fs::read(path)?).is_ok()
-        {
-            "valid"
         } else {
-            "corrupt"
+            cached_status(&key, &entry, &path, exists)?
         };
         let origin = url::Url::parse(&url)
             .ok()
@@ -87,4 +123,37 @@ pub async fn execute(s: &AppState, cmd: Ruleset) -> Result<Value> {
         return Ok(json!({"removed":paths.len()}));
     }
     Ok(Value::Array(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doctor_distinguishes_missing_and_same_length_corruption_without_removing_files() {
+        let tmp = crate::test_support::WorkDir::new();
+        let lock = load_ruleset_lock().unwrap();
+        let initial = cache_report(&tmp.0).unwrap();
+        assert_eq!(
+            initial["missing"].as_array().unwrap().len(),
+            lock.rulesets.len()
+        );
+        assert!(!tmp.0.join("rulesets").exists());
+        let key = "sing-geosite-ads";
+        let entry = &lock.rulesets[key];
+        let path = cache_path_for_entry(&tmp.0.join("rulesets"), key, entry).unwrap();
+        fs::create_dir(path.parent().unwrap()).unwrap();
+        let data = vec![0; entry.size as usize];
+        fs::write(&path, &data).unwrap();
+        let report = cache_report(&tmp.0).unwrap();
+        assert_eq!(report["corrupt"], json!([key]));
+        assert_eq!(
+            report["missing"].as_array().unwrap().len(),
+            lock.rulesets.len() - 1
+        );
+        assert_eq!(report["valid"], 0);
+        assert_eq!(fs::read(&path).unwrap(), data);
+        let text = report.to_string();
+        assert!(!text.contains("://") && !text.contains(&entry.sha256));
+    }
 }

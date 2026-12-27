@@ -172,6 +172,8 @@ pub(super) fn resolve_action_outcome(
     nodes: &[ProxyNode],
     groups: &[NodeGroup],
     active_node_name: &str,
+    primary: Option<crate::model::CoreType>,
+    active_id: Option<&str>,
 ) -> (String, String, Option<String>) {
     match action {
         RuleAction::Proxy => ("proxy".to_string(), active_node_name.to_string(), None),
@@ -201,7 +203,12 @@ pub(super) fn resolve_action_outcome(
                             format!("{} -> {n}", scene.name)
                         }
                     };
-                    return ("scene".to_string(), label, None);
+                    let action = match scene.target_mode {
+                        SceneTargetMode::Direct => "direct",
+                        SceneTargetMode::Block => "block",
+                        _ => "scene",
+                    };
+                    return (action.to_string(), label, None);
                 }
             }
             match tag.trim().to_ascii_lowercase().as_str() {
@@ -220,15 +227,14 @@ pub(super) fn resolve_action_outcome(
                             g.id == *tag
                         }
                     }) {
-                        let has_members = if group.is_user_defined {
-                            !crate::service::groups::resolve_group_member_node_ids(group, nodes)
-                                .is_empty()
-                        } else {
-                            group
-                                .node_ids
-                                .iter()
-                                .any(|id| nodes.iter().any(|n| &n.id == id))
-                        };
+                        let has_members = crate::service::groups::runnable_member_count(
+                            group, nodes, primary, active_id,
+                        ) > 0;
+                        // Both generators retain an empty imported selector with
+                        // DIRECT as its only member. Empty user policies are omitted.
+                        if !group.is_user_defined && !has_members {
+                            return ("direct".into(), "DIRECT".into(), None);
+                        }
                         if group.is_user_defined && !has_members {
                             return (
                                 "proxy".to_string(),

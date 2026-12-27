@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn is_xray_supported(node: &ProxyNode) -> bool {
+pub(crate) fn is_xray_supported(node: &ProxyNode) -> bool {
     if matches!(
         node.transport_kind(),
         crate::model::node::TransportKind::Http | crate::model::node::TransportKind::Quic

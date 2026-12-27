@@ -199,7 +199,15 @@ pub(crate) fn simulate_for_core(
                     let (action, label) = xray_outcome(target);
                     (action, label, None)
                 } else {
-                    resolve_action_outcome(&rule.action, routing, nodes, groups, &active_node_name)
+                    resolve_action_outcome(
+                        &rule.action,
+                        routing,
+                        nodes,
+                        groups,
+                        &active_node_name,
+                        primary,
+                        active_node_id,
+                    )
                 };
                 let summary = format!("{} {} -> {}", rule.rule_type.as_str(), rule.pattern, action);
                 trace.push(RuleEvaluationStep {

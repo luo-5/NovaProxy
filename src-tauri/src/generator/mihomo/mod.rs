@@ -89,6 +89,16 @@ pub fn resolve_mihomo_proxy_names_for_routing(
     resolve_mihomo_proxy_names_with_reserved(nodes, &reserved)
 }
 
+pub(crate) fn is_runnable(n: &ProxyNode) -> bool {
+    !matches!(
+        n.settings,
+        ProtocolConfig::Tailscale(_) | ProtocolConfig::Tor(_)
+    ) && !matches!(
+        n.transport_kind(),
+        crate::model::node::TransportKind::Quic | crate::model::node::TransportKind::Mkcp
+    )
+}
+
 pub fn generate_mihomo_config(
     nodes: &[ProxyNode],
     groups: &[NodeGroup],
@@ -284,15 +294,7 @@ pub fn generate_mihomo_config_with_verified_rulesets(
     let mut valid_id_to_name = HashMap::with_capacity(nodes.len() + groups.len());
     let valid_supported_ids: HashSet<String> = nodes
         .iter()
-        .filter(|n| {
-            !matches!(
-                n.settings,
-                ProtocolConfig::Tailscale(_) | ProtocolConfig::Tor(_)
-            ) && !matches!(
-                n.transport_kind(),
-                crate::model::node::TransportKind::Quic | crate::model::node::TransportKind::Mkcp
-            )
-        })
+        .filter(|n| is_runnable(n))
         .map(|n| n.id.clone())
         .collect();
     // NP-P0-04: Fail closed if the active node's dialer_proxy chain is broken, cyclic, or unsupported.

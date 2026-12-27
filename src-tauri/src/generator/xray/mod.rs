@@ -317,7 +317,8 @@ pub fn generate_xray_config_with_dns(
 }
 
 mod outbound;
-use outbound::{compile_xray_outbound, is_xray_supported};
+use outbound::compile_xray_outbound;
+pub(crate) use outbound::is_xray_supported;
 mod stream;
 use stream::compile_xray_stream_settings;
 #[cfg(test)]
