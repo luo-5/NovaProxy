@@ -7,7 +7,7 @@ use crate::monitor::TelemetryTracker;
 use crate::system::sysproxy::SystemProxyManager;
 #[cfg(target_os = "windows")]
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 #[cfg(not(target_os = "windows"))]
 use std::time::Duration;
@@ -245,12 +245,26 @@ mod win32 {
 
 type ChangeCallback = Arc<dyn Fn() + Send + Sync>;
 
+const IDLE: u8 = 0;
+const RUNNING: u8 = 1;
+const STOPPING: u8 = 2;
+
+// Keep ownership until the watch loop and native registrations have exited.
+// The closure also drops this guard on a failed thread spawn or early return.
+struct ListenerWorker(Arc<AtomicU8>);
+
+impl Drop for ListenerWorker {
+    fn drop(&mut self) {
+        self.0.store(IDLE, Ordering::SeqCst);
+    }
+}
+
 pub struct NetworkChangeListener {
     #[cfg(not(target_os = "android"))]
     sysproxy: SystemProxyManager,
     telemetry: Option<TelemetryTracker>,
     on_change: Option<ChangeCallback>,
-    running: Arc<AtomicBool>,
+    worker_state: Arc<AtomicU8>,
     #[cfg(target_os = "windows")]
     stop_event: Arc<Mutex<Option<usize>>>,
     #[cfg(not(target_os = "windows"))]
@@ -267,7 +281,7 @@ impl NetworkChangeListener {
             sysproxy,
             telemetry: None,
             on_change: None,
-            running: Arc::new(AtomicBool::new(false)),
+            worker_state: Arc::new(AtomicU8::new(IDLE)),
             #[cfg(target_os = "windows")]
             stop_event: Arc::new(Mutex::new(None)),
             #[cfg(not(target_os = "windows"))]
@@ -381,16 +395,23 @@ impl NetworkChangeListener {
     }
 
     pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::SeqCst)
+        self.worker_state.load(Ordering::SeqCst) == RUNNING
     }
 
     pub fn stop(&self) {
-        self.running.store(false, Ordering::SeqCst);
+        #[cfg(target_os = "windows")]
+        let guard = self.stop_event.lock();
+        if self
+            .worker_state
+            .compare_exchange(RUNNING, STOPPING, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
         #[cfg(not(target_os = "windows"))]
         self.stop_event.notify_one();
         #[cfg(target_os = "windows")]
         {
-            let guard = self.stop_event.lock();
             if let Some(raw_h) = *guard {
                 if raw_h != 0 {
                     // SAFETY: the slot lock prevents the listener from removing
@@ -403,18 +424,28 @@ impl NetworkChangeListener {
         }
     }
 
-    pub fn start(self: Arc<Self>) -> Result<std::thread::JoinHandle<()>, std::io::Error> {
-        if self.running.swap(true, Ordering::SeqCst) {
+    fn claim_worker(&self) -> std::io::Result<ListenerWorker> {
+        if self
+            .worker_state
+            .compare_exchange(IDLE, RUNNING, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
                 "network listener already running",
             ));
         }
-        let listener = self.clone();
+        Ok(ListenerWorker(self.worker_state.clone()))
+    }
 
-        let spawned = std::thread::Builder::new()
+    pub fn start(self: Arc<Self>) -> Result<std::thread::JoinHandle<()>, std::io::Error> {
+        let worker = self.claim_worker()?;
+        let listener = self;
+
+        std::thread::Builder::new()
             .name("novaproxy-netchange".to_string())
             .spawn(move || {
+                let _worker = worker;
                 tracing::info!("Network change listener thread started");
 
                 #[cfg(target_os = "windows")]
@@ -424,7 +455,6 @@ impl NetworkChangeListener {
                     let mut events = match NetworkEvents::new(&listener.stop_event) {
                         Ok(events) => events,
                         Err(err) => {
-                            listener.running.store(false, Ordering::SeqCst);
                             tracing::error!(error = %err, "CreateEventW failed for network change listener");
                             return;
                         }
@@ -435,7 +465,7 @@ impl NetworkChangeListener {
                     {
                         let mut guard = listener.stop_event.lock();
                         *guard = Some(stop_h as usize);
-                        if !listener.running.load(Ordering::SeqCst) {
+                        if !listener.is_running() {
                             // SAFETY: events owns this non-null manual-reset event.
                             unsafe { SetEvent(stop_h) };
                         }
@@ -478,7 +508,7 @@ impl NetworkChangeListener {
 
                     let mut last_snapshot = listener.core_active().then(probe_outbound_route_snapshot);
                     let handles = [stop_h, change_h];
-                    while listener.running.load(Ordering::SeqCst) {
+                    while listener.is_running() {
                         // SAFETY: handles contains exactly two live event handles
                         // owned by events for the entire blocking wait.
                         let wait_res =
@@ -526,18 +556,12 @@ impl NetworkChangeListener {
                 match tokio::runtime::Builder::new_current_thread().enable_time().build() {
                     Ok(runtime) => runtime.block_on(listener.watch_routes()),
                     Err(err) => {
-                        listener.running.store(false, Ordering::SeqCst);
                         tracing::error!(error = %err, "Failed to start network listener runtime");
                     }
                 }
 
                 tracing::info!("Network change listener thread stopped");
-            });
-
-        if spawned.is_err() {
-            self.running.store(false, Ordering::SeqCst);
-        }
-        spawned
+            })
     }
 }
 
@@ -572,6 +596,24 @@ mod tests {
         assert!(!listener.is_running());
     }
 
+    #[test]
+    fn restarting_cannot_revive_a_listener_that_has_not_exited() {
+        let listener = Arc::new(NetworkChangeListener::new(SystemProxyManager::new()));
+        // Hold the exact slot used by the worker, avoiding a scheduling race.
+        let worker = listener.claim_worker().unwrap();
+        listener.stop();
+        assert!(!listener.is_running());
+        assert_eq!(
+            listener.clone().start().unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        drop(worker);
+        let next = listener.clone().start().expect("slot released");
+        listener.stop();
+        next.join().unwrap();
+        assert!(!listener.is_running());
+    }
+
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn stopped_core_waits_without_a_timer() {
@@ -579,7 +621,7 @@ mod tests {
         let manager = crate::core::CoreManager::new(std::env::temp_dir(), &work);
         let listener =
             NetworkChangeListener::new(SystemProxyManager::new()).with_core_activity(manager);
-        listener.running.store(true, Ordering::SeqCst);
+        let _worker = listener.claim_worker().unwrap();
         // Deliberately omit enable_time: constructing a timer in this state would panic.
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
