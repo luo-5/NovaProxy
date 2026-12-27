@@ -1,13 +1,21 @@
 // pnpm build, then NODE_PATH=<tools>/node_modules CHROMIUM=<path> node scripts/test-browser.cjs
 // Pass "bench" for 1024 connections (one warm-up and nine samples), or a
 // regular expression such as "v10-clean light 768 loaded" for a matrix subset.
+// "previews <directory> [filename-regexp]" captures the illustrated desktop/mobile review set.
 // Set DIST to compare an earlier production build with exactly the same fixture.
 // Uses an external playwright-core and an installed Chromium with Chinese fonts. No Tauri process required.
 const { chromium } = require("playwright-core");
-const { readFile } = require("node:fs/promises");
+const { mkdir, readFile } = require("node:fs/promises");
 const path = require("node:path");
 const dist = path.resolve(process.env.DIST || path.join(__dirname, "../dist"));
-const skins = ["architectural-sketch", "soft-sketch", "classic-modern", "moonlit-sketch", "v10-clean"];
+const skins = [
+  "architectural-sketch", "soft-sketch", "classic-modern", "moonlit-sketch", "v10-clean", "celestial-atlas",
+];
+const covers = [
+  "architectural-sketch/cover.webp",
+  "moonlit-sketch/heroes/A08.webp",
+  "celestial-atlas/heroes/cover.webp",
+];
 const widths = [
   [360, 800],
   [390, 844],
@@ -17,7 +25,7 @@ const widths = [
 ];
 const cases = ["empty", "loaded", "long", "failure"];
 
-function mock({ skin, theme, state }) {
+function mock({ skin, theme, state, preview }) {
   localStorage.setItem("novaproxy-ui-theme", skin);
   localStorage.setItem("novaproxy-theme", theme);
   const empty = state === "empty",
@@ -26,25 +34,27 @@ function mock({ skin, theme, state }) {
   const label = long ? "中文节点" + "EXTRA-LONG".repeat(24) + "很长的测试名称".repeat(10) : "测试";
   const server = long ? "2001:0db8:1234:0000:0000:0000:0abc:0def" : "demo.example.org";
   const rows = (n, fn) => Array.from({ length: empty ? 0 : busy ? n : 3 }, (_, i) => fn(i));
-  const nodes = rows(512, (i) => ({
+  const cities = ["东京", "香港", "新加坡", "首尔", "伦敦", "法兰克福", "悉尼", "洛杉矶"];
+  const protocols = ["vless", "trojan", "shadowsocks", "vmess", "hysteria2", "tuic", "vless", "trojan"];
+  const nodes = Array.from({ length: empty ? 0 : busy ? 512 : preview ? cities.length : 3 }, (_, i) => ({
     id: "n" + i,
-    name: label + i,
-    server,
+    name: preview ? cities[i] + " · " + String(i + 1).padStart(2, "0") : label + i,
+    server: preview ? "relay" + (i + 1) + ".example.org" : server,
     port: 443,
-    protocol: "trojan",
-    subscription_id: "s" + (i % 6),
-    latency: i + 1,
+    protocol: preview ? protocols[i] : "trojan",
+    subscription_id: "s" + (i % (preview ? 3 : 6)),
+    latency: preview ? [32, 18, 51, 46, 189, 163, 122, 141][i] : i + 1,
     sort_order: i,
-    settings: { kind: "trojan", password: "demo" },
+    settings: { kind: preview ? protocols[i] : "trojan", password: "demo" },
   }));
   const subscriptions = rows(6, (i) => ({
     id: "s" + i,
-    name: label + i,
+    name: preview ? ["星港专线", "远洋航线", "环太平洋"][i] : label + i,
     sort_order: i,
     enabled: true,
     url: "https://example.org/" + (long ? "path/".repeat(40) : "") + i,
     update_interval_mins: 60,
-    updated_at: 1732011000,
+    updated_at: preview ? Math.floor(Date.now() / 1000) - 1200 : 1732011000,
   }));
   const connections = rows(1024, (i) => ({
     id: "c" + i,
@@ -83,7 +93,7 @@ function mock({ skin, theme, state }) {
     id: "r" + i,
     enabled: true,
     rule_type: "domain",
-    pattern: label + i + ".org",
+    pattern: preview ? ["docs", "mail", "static"][i] + ".example.org" : label + i + ".org",
     sort_order: i,
     action: { type: "proxy" },
   }));
@@ -156,6 +166,19 @@ function mock({ skin, theme, state }) {
     take_pending_deep_links: [],
     get_autostart_status: false,
   };
+  if (preview && !empty) {
+    settings.system_proxy = true;
+    const running = state === "connected";
+    fixtures.get_sysproxy_status.enabled = running;
+    fixtures.get_traffic_stats.month_totals = { ...totals, proxy_down: 8421803072, proxy_up: 730144440 };
+    Object.assign(fixtures.core_status, {
+      lifecycle: { state: running ? "running" : state === "busy" ? "starting" : "stopped" },
+      supports_clash_api: running,
+      active_core: running ? "sing-box" : null,
+      pid: running ? 4276 : null,
+      started_at: running ? Math.floor(Date.now() / 1000) - 4742 : null,
+    });
+  }
   window.calls = {};
   const callbacks = new Map();
   const events = new Map();
@@ -189,6 +212,13 @@ function mock({ skin, theme, state }) {
       )
         throw "临时读取失败，请重试";
       if (name === "get_core_connections") window.feedStarted = performance.now();
+      if (preview && name === "get_core_traffic") {
+        const i = window.calls[name];
+        return {
+          down: Math.round((2.9 + 1.3 * Math.sin(i / 3) + Math.sin(i / 1.2)) * 1048576),
+          up: Math.round((0.7 + 0.45 * Math.cos(i / 2)) * 1048576),
+        };
+      }
       return fixtures[name] ?? null;
     },
   };
@@ -200,9 +230,11 @@ async function serve(route) {
   const file = path.resolve(dist, "." + url.pathname);
   if (!file.startsWith(dist + path.sep)) return route.abort();
   const ext = path.extname(file).slice(1);
-  if (!cache.has(file)) cache.set(file, readFile(file));
+  if (!cache.has(file)) cache.set(file, readFile(file).catch(() => null));
+  const body = await cache.get(file);
+  if (!body) return route.fulfill({ status: 404 });
   return route.fulfill({
-    body: await cache.get(file),
+    body,
     contentType: {
       html: "text/html",
       js: "text/javascript",
@@ -222,14 +254,60 @@ async function open(browser, options) {
     reducedMotion: "reduce",
   });
   page.on("pageerror", (e) => options.errors.push("error " + e.message));
+  page.on("requestfailed", (r) => {
+    if (r.resourceType() === "image" && !page.isClosed() && r.failure()?.errorText !== "net::ERR_ABORTED")
+      options.errors.push("image " + r.url());
+  });
   page.on("console", (e) => {
     if (["warning", "error"].includes(e.type())) options.errors.push(e.type() + " " + e.text().slice(0, 200));
   });
   await page.route("**/*", serve);
+  if (options.preview && options.state === "connected") await page.clock.install();
   await page.addInitScript(mock, options);
   await page.goto("http://localhost/index.html");
   await page.waitForSelector("main button:visible");
   return page;
+}
+// Wait for a stable frame and actual image decoding, including lazy images in a scrolled picker.
+async function ready() {
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  await document.fonts.ready;
+  await Promise.all([...document.images].filter((img) => img.checkVisibility()).map(async (img) => {
+    img.loading = "eager";
+    try {
+      await img.decode();
+    } catch {
+      if (img.isConnected) throw Error("Undecodable image: " + (img.currentSrc || img.src));
+    }
+  }));
+}
+
+// WCAG relative luminance for text tokens on their solid surfaces. Illustrated backdrops
+// and overlays still need visual review in the captured application.
+function palette() {
+  const probe = document.body.appendChild(document.createElement("span"));
+  const luminance = (token) => {
+    const value = getComputedStyle(document.documentElement).getPropertyValue("--" + token).trim();
+    const color = CSS.supports("color", value) ? value : "hsl(" + value + ")";
+    if (!CSS.supports("color", color)) throw Error("Missing or invalid token: " + token);
+    probe.style.color = color;
+    const channels = getComputedStyle(probe).color.match(/\d+/g).map((n) => n / 255);
+    if (channels.length !== 3) throw Error("Non-opaque token: " + token);
+    const [r, g, b] = channels.map((c) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  try {
+    return [
+      ["foreground", "background"], ["card-foreground", "card"], ["muted-foreground", "card"],
+      ["primary-foreground", "primary"], ["ink-hb", "paper"], ["status", "paper"],
+      ["sketch-green-ink", "paper"], ["accent-blue", "paper"],
+    ].map(([text, surface]) => {
+      const a = luminance(text), b = luminance(surface);
+      return { text, surface, ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) };
+    });
+  } finally {
+    probe.remove();
+  }
 }
 async function bench(browser) {
   for (const [width, height] of [widths[1], widths[4]]) {
@@ -282,7 +360,66 @@ async function bench(browser) {
     await page.close();
   }
 }
+async function previews(browser, directory, filter = ".") {
+  if (!directory) throw Error("Pass an output directory after previews");
+  await mkdir(directory, { recursive: true });
+  const files = new RegExp(filter);
+  let saved = 0;
+  for (const [prefix, skin] of [["arch", "architectural-sketch"], ["celestial", "celestial-atlas"]]) {
+    for (const theme of ["light", "dark"]) {
+      for (const [width, height] of [widths[4], widths[1]]) {
+        const mobile = width < 768;
+        const base = [prefix, theme, mobile ? "mobile" : "desktop"].join("-");
+        const scenes = [
+          ["connected", 1, mobile ? "dashboard-connected" : "dashboard", "停止服务"],
+          ["idle", 1, mobile ? "dashboard" : "dashboard-idle", "启动服务"],
+          ["connected", 2, "proxies", "东京 · 01"],
+          ["empty", 5, "connections-empty", "代理服务未启动"],
+          ["empty", 6, "logs-empty", "控制台已就绪"],
+          ["connected", 3, "subscriptions", "星港专线"],
+          ["connected", 4, "rules", "自定义分流规则"],
+          ["connected", 1, "skinpicker", "停止服务"],
+        ];
+        if (prefix === "celestial") scenes.push(["busy", 1, "dashboard-busy", "正在启动内核"]);
+        for (const [state, tab, scene, text] of scenes) {
+          const name = base + "-" + scene + ".png";
+          if (!files.test(name)) continue;
+          const errors = [];
+          const page = await open(browser, { skin, theme, width, height, state, preview: true, errors });
+          try {
+            await page.waitForFunction(() => window.calls.get_components_health);
+            if (tab !== 1) await page.keyboard.press("Control+" + tab);
+            await page.waitForFunction((text) => document.querySelector("main").innerText.includes(text), text);
+            if (tab === 1 && state === "connected") {
+              await page.waitForFunction(() => window.calls.get_core_traffic);
+              // Populate the real 30-sample history through the normal IPC polling path.
+              await page.clock.runFor(30000);
+            }
+            if (scene === "skinpicker") {
+              if (mobile) await page.getByRole("button", { name: "打开导航菜单", exact: true }).click();
+              await page.getByRole("button", { name: "界面主题风格", exact: true }).first().click();
+              await page.locator("dialog[open] button[aria-pressed]").first().waitFor();
+            }
+            await page.evaluate(ready);
+            if (!(await page.evaluate((id) => document.documentElement.dataset.uiTheme === id, skin)))
+              throw Error("Skin was not applied");
+            await page.screenshot({ path: path.join(directory, name), animations: "disabled" });
+            if (errors.length) throw Error(errors.join(", "));
+            console.log(name);
+            saved++;
+          } catch (error) {
+            throw Error(name + ": " + error.message);
+          } finally {
+            await page.close();
+          }
+        }
+      }
+    }
+  }
+  if (!saved) throw Error("No matching previews");
+}
 const counts = { pages: 0, sheets: 0, drawers: 0, toasts: 0 };
+let lowestContrast = Infinity;
 async function audit(browser, options) {
   const { skin, theme, width, state } = options;
   const label = [skin, theme, width, state].join(" ");
@@ -319,9 +456,7 @@ async function audit(browser, options) {
           await page.locator('main button[aria-label="断开"]').nth(state === "loaded" ? 79 : 2).waitFor();
       }
       if (tab === 7) await page.getByRole("switch", { name: "开机自动启动" }).first().waitFor();
-      await page.evaluate(
-        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
-      );
+      await page.evaluate(ready);
       const info = await page.evaluate(() => {
         const main = document.querySelector("main");
         const visible = (e) => e.checkVisibility() && e.getBoundingClientRect().width > 0;
@@ -343,7 +478,11 @@ async function audit(browser, options) {
             if (["scroll", "auto"].includes(getComputedStyle(p).overflowX)) return false;
           return true;
         });
+        const skin = document.documentElement.dataset.uiTheme;
         return {
+          inactive: [...document.images]
+            .map((img) => img.getAttribute("src"))
+            .filter((src) => src?.startsWith("/themes/") && !src.startsWith("/themes/" + skin + "/")),
           over: Math.max(
             ...[document.documentElement, document.body, main].map((x) => x.scrollWidth - x.clientWidth),
           ),
@@ -354,7 +493,7 @@ async function audit(browser, options) {
             (e) => visible(e) && e.scrollWidth > e.clientWidth + 1,
           ),
           visible: main.querySelectorAll('button[aria-label="断开"]').length,
-          skin: document.documentElement.dataset.uiTheme,
+          skin,
           dark: document.documentElement.classList.contains("dark"),
         };
       });
@@ -362,6 +501,7 @@ async function audit(browser, options) {
         console.log(label, tab, info.body.replaceAll("\n", " ").slice(0, 32), info.visible);
       counts.pages++;
       check(info.skin === skin && info.dark === (theme === "dark"), [tab, "skin"]);
+      check(!info.inactive.length, [tab, "inactive skin images", ...info.inactive.slice(0, 2)]);
       check(info.over <= 0, [tab, "overflow", info.over]);
       check(!info.unnamed.length, [tab, "unnamed", ...info.unnamed]);
       check(!info.cropped.length, [tab, "cropped", ...info.cropped]);
@@ -377,6 +517,10 @@ async function audit(browser, options) {
           "duplicate settings",
         ]);
       if (tab === 1) {
+        for (const pair of await page.evaluate(palette)) {
+          lowestContrast = Math.min(lowestContrast, pair.ratio);
+          check(pair.ratio >= 4.5, [tab, "contrast", pair]);
+        }
         await page.evaluate(() =>
           window.fire("core://health-alert", { node_name: "测试", failure_count: 3 }),
         );
@@ -421,8 +565,13 @@ async function audit(browser, options) {
             d && !d.querySelector("h2")?.textContent.includes("加载中") && d.contains(document.activeElement)
           );
         });
-        if (tab === 1)
-          check((await dialog.locator("button[aria-pressed]").count()) === 5, [tab, "skin count"]);
+        await page.evaluate(ready);
+        if (tab === 1) {
+          const cards = dialog.locator("button[aria-pressed]");
+          check((await cards.count()) === skins.length, [tab, "skin count"]);
+          for (const file of covers)
+            check((await cards.locator(`img[src="/themes/${file}"]`).count()) === 1, [tab, "cover", file]);
+        }
         const focus = () => dialog.evaluate((d) => d.contains(document.activeElement));
         check(await focus(), [tab, "initial focus"]);
         await page.keyboard.press("Tab");
@@ -471,6 +620,7 @@ async function audit(browser, options) {
   });
   try {
     if (process.argv[2] === "bench") return await bench(b);
+    if (process.argv[2] === "previews") return await previews(b, process.argv[3], process.argv[4]);
     const items = [];
     for (const skin of skins)
       for (const theme of ["light", "dark"])
@@ -493,7 +643,7 @@ async function audit(browser, options) {
         }
       }),
     );
-    console.log({ total: items.length, failed, ...counts });
+    console.log({ total: items.length, failed, ...counts, lowestContrast });
     if (failed || !items.length) process.exitCode = 1;
   } finally {
     await b.close();
