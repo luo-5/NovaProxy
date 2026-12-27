@@ -59,12 +59,13 @@ export const Connections: React.FC = () => {
   const pageKicker = useDraftingKicker(t("art.connections"), t("art.connectionsClean"));
 
   const session = isConnected && !isStandaloneXray
-    ? [coreStatus?.active_core, coreStatus?.pid, coreStatus?.started_at, coreStatus?.actual_clash_api_port].join("/")
+    ? [coreStatus?.instance_id, coreStatus?.active_core, coreStatus?.pid, coreStatus?.started_at, coreStatus?.actual_clash_api_port].join("/")
     : null;
   const {
-    connections, downloadTotal, uploadTotal, refreshFailed, paused, setPaused, closing, close,
+    connections, downloadTotal, uploadTotal, refreshFailed, paused, setPaused, closeDisabled, close,
+    hasSnapshot, staleSeconds, retry,
     confirmCloseAllOpen, setConfirmCloseAllOpen,
-  } = useConnectionFeed(session, isPageVisible);
+  } = useConnectionFeed(session, isPageVisible, coreStatus?.instance_id);
   const [nodeNameEntries, setNodeNameEntries] = useState<Array<[string, string]>>([]);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [selectedNetwork, setSelectedNetwork] = useState<string>("all");
@@ -91,7 +92,7 @@ export const Connections: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isConnected, isPageVisible, isStandaloneXray, activeNode?.id]);
+  }, [isConnected, isPageVisible, isStandaloneXray, activeNode?.id, coreStatus?.instance_id]);
 
   const nodeNameById = useMemo(() => {
     const map = new Map<string, string>(nodeNameEntries);
@@ -162,7 +163,7 @@ export const Connections: React.FC = () => {
       <MobileHeaderActions>
         <button
           type="button"
-          disabled={!isConnected || closing || connections.length === 0}
+          disabled={closeDisabled || connections.length === 0}
           onClick={() => setConfirmCloseAllOpen(true)}
           aria-label={t("connections.closeAll")}
           className="icon-hit-expand sketch-btn sketch-btn-danger px-2.5 text-xs"
@@ -187,7 +188,7 @@ export const Connections: React.FC = () => {
           <h2 className="text-2xl">{t("connections.title")}</h2>
           <p className="text-xs text-muted-foreground font-mono mt-1">
             {t("connections.subtitle")}
-            <span className="ml-2 tabular-nums">{connections.length}</span>
+            <span className="ml-2 tabular-nums">{hasSnapshot ? connections.length : "—"}</span>
           </p>
         </div>
 
@@ -195,17 +196,17 @@ export const Connections: React.FC = () => {
           <div className="flex items-center gap-4 text-xs font-mono tabular-nums bg-secondary/50 px-4 py-1.5 rounded-sketch-control border border-ink/30">
             <span className="flex items-center gap-1 text-[color:var(--sketch-blue-ink)]">
               <ArrowDown className="w-3.5 h-3.5" />
-              <span>{formatBytes(downloadTotal)}</span>
+              <span>{hasSnapshot ? formatBytes(downloadTotal) : "—"}</span>
             </span>
             <span className="flex items-center gap-1 text-[color:var(--sketch-green-ink)]">
               <ArrowUp className="w-3.5 h-3.5" />
-              <span>{formatBytes(uploadTotal)}</span>
+              <span>{hasSnapshot ? formatBytes(uploadTotal) : "—"}</span>
             </span>
           </div>
 
           <button
             type="button"
-            disabled={!isConnected || closing || connections.length === 0}
+            disabled={closeDisabled || connections.length === 0}
             onClick={() => setConfirmCloseAllOpen(true)}
             className="sketch-btn sketch-btn-danger px-3 py-1.5 text-xs"
           >
@@ -221,16 +222,16 @@ export const Connections: React.FC = () => {
         <div className="flex md:hidden items-center justify-between gap-2 pb-2 border-b border-border/60 text-xs">
           <span className="text-muted-foreground font-medium">
             {t("connections.activeCount")}:{" "}
-            <span className="font-mono font-semibold text-foreground">{connections.length}</span>
+            <span className="font-mono font-semibold text-foreground">{hasSnapshot ? connections.length : "—"}</span>
           </span>
           <div className="flex items-center gap-3 font-mono tabular-nums text-[11px]">
             <span className="flex items-center gap-0.5 text-[color:var(--sketch-blue-ink)]">
               <ArrowDown className="w-3 h-3" />
-              <span>{formatBytes(downloadTotal)}</span>
+              <span>{hasSnapshot ? formatBytes(downloadTotal) : "—"}</span>
             </span>
             <span className="flex items-center gap-0.5 text-[color:var(--sketch-green-ink)]">
               <ArrowUp className="w-3 h-3" />
-              <span>{formatBytes(uploadTotal)}</span>
+              <span>{hasSnapshot ? formatBytes(uploadTotal) : "—"}</span>
             </span>
           </div>
         </div>
@@ -277,7 +278,7 @@ export const Connections: React.FC = () => {
                 selectedNetwork === "all" ? "sketch-segment-active" : ""
               }`}
             >
-              {t("common.all")}{showTable && ` (${connections.length})`}
+              {t("common.all")}{showTable && hasSnapshot && ` (${connections.length})`}
             </button>
             <button
               type="button"
@@ -364,9 +365,14 @@ export const Connections: React.FC = () => {
       )}
 
       {refreshFailed && session && (
-        <p role="status" className="sketch-banner-warn text-xs p-3">
-          {t("connections.refreshFailed")}
-        </p>
+        <div role="status" className="sketch-banner-warn items-center justify-between gap-3 text-xs p-3">
+          <span>{staleSeconds === null
+            ? t("connections.refreshFailed")
+            : t("connections.refreshStale", { seconds: staleSeconds })}</span>
+          <button type="button" className="sketch-btn shrink-0 px-3 py-1 text-xs" onClick={retry}>
+            {t("common.retry")}
+          </button>
+        </div>
       )}
 
       {/* Connections List / Table */}
@@ -390,7 +396,9 @@ export const Connections: React.FC = () => {
             {t("connections.xrayUnsupportedDesc")}
           </p>
         </div>
-      ) : refreshFailed && !connections.length ? null : connections.length === 0 ? (
+      ) : refreshFailed && !connections.length ? null : !hasSnapshot ? (
+        <p role="status" className="text-center text-xs text-muted-foreground">{t("common.loading")}</p>
+      ) : connections.length === 0 ? (
         <div className="sketch-hatch-soft border border-ink/30 rounded-sketch p-8 md:p-12 text-center text-muted-foreground flex flex-col items-center justify-center">
           {hasIllustrations ? (
             <SkinEmptyIllustration kind="emptyConnections" className="mb-4 max-w-[260px]" />
@@ -479,7 +487,7 @@ export const Connections: React.FC = () => {
 
                   <button
                     type="button"
-                    disabled={closing}
+                    disabled={closeDisabled}
                     onClick={() => void close(c.id)}
                     aria-label={t("connections.closeConn")}
                     title={t("connections.closeConn")}
@@ -559,7 +567,7 @@ export const Connections: React.FC = () => {
                         <td className="py-3 px-4 text-right">
                           <button
                             type="button"
-                            disabled={closing}
+                            disabled={closeDisabled}
                             onClick={() => void close(c.id)}
                             title={t("connections.closeConn")}
                             aria-label={t("connections.closeConn")}

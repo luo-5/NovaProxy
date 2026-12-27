@@ -115,9 +115,13 @@ export async function getCoreTraffic(): Promise<CoreTraffic> {
   return await trackedInvoke<CoreTraffic>("get_core_traffic");
 }
 
-export async function getCoreConnections(): Promise<CoreConnectionsReport> {
+export async function getCoreConnections(expectedInstanceId?: number | null): Promise<CoreConnectionsReport> {
   // Cores differ in how they encode absent fields and numeric ports.
-  const raw = await trackedInvoke<CoreConnectionsReport | null>("get_core_connections");
+  const raw = await trackedInvoke<CoreConnectionsReport | null>("get_core_connections", { expectedInstanceId });
+  // Legacy stopped snapshots can be null, and idle Mihomo sends a null list.
+  if ((!raw && expectedInstanceId != null) || (raw && raw.connections !== null && !Array.isArray(raw.connections))) {
+    throw new Error("连接列表格式异常");
+  }
   const bytes = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0;
   const connections: ConnectionItem[] = [];
   for (const row of Array.isArray(raw?.connections) ? raw.connections : []) {
@@ -142,11 +146,12 @@ export async function getCoreConnections(): Promise<CoreConnectionsReport> {
       rulePayload: typeof row.rulePayload === "string" ? row.rulePayload : undefined,
     });
   }
+  if (raw?.connections?.length && !connections.length) throw new Error("连接列表格式异常");
   return { connections, uploadTotal: bytes(raw?.uploadTotal), downloadTotal: bytes(raw?.downloadTotal) };
 }
 
-export async function closeCoreConnection(id?: string): Promise<void> {
-  return await trackedInvoke<void>("close_core_connection", { id });
+export async function closeCoreConnection(id?: string, expectedInstanceId?: number | null): Promise<void> {
+  return await trackedInvoke<void>("close_core_connection", { id, expectedInstanceId });
 }
 
 export async function getTelemetrySummary(): Promise<TelemetrySummary> {

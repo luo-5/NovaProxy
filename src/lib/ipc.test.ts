@@ -11,7 +11,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(),
 }));
 
-import { getSubscriptionQuota, getCoreConnections, patchAppSettings, sanitizeFrontendDiagnosticText } from "./ipc";
+import { closeCoreConnection, getSubscriptionQuota, getCoreConnections, patchAppSettings, sanitizeFrontendDiagnosticText } from "./ipc";
 
 describe("ipc patchAppSettings serialization (F-02)", () => {
   it("serializes concurrent partial settings patches strictly in call order", async () => {
@@ -87,6 +87,19 @@ describe("getCoreConnections", () => {
     expect(report.connections[0]).toMatchObject({ id: "one", metadata: {}, chains: [], upload: 0 });
     expect(report.connections[1].metadata).toEqual({ destinationPort: "443" });
     expect(report.connections[1].chains).toEqual(["Proxy"]);
+  });
+
+  it("propagates a failed live read and binds all snapshot and close calls to the sampled instance", async () => {
+    invokeMock.mockRejectedValueOnce("HTTP 503");
+    await expect(getCoreConnections(91)).rejects.toBe("HTTP 503");
+    expect(invokeMock).toHaveBeenLastCalledWith("get_core_connections", { expectedInstanceId: 91 });
+    for (const payload of [null, {}, { connections: false }, { connections: [{}] }]) {
+      invokeMock.mockResolvedValueOnce(payload);
+      await expect(getCoreConnections(91)).rejects.toThrow("连接列表格式异常");
+    }
+    invokeMock.mockResolvedValueOnce(undefined);
+    await closeCoreConnection("one", 91);
+    expect(invokeMock).toHaveBeenLastCalledWith("close_core_connection", { id: "one", expectedInstanceId: 91 });
   });
 
   it("accepts a null connections list from an idle core", async () => {

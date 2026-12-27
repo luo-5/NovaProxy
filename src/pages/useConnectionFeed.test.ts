@@ -93,6 +93,79 @@ describe("live connection snapshots", () => {
     expect(state().connections).toEqual([]);
   });
 
+  it("separates stop, no first sample, healthy empty and stale rows with a working retry", async () => {
+    const time = vi.spyOn(Date, "now").mockReturnValue(1000);
+    try {
+      const fetch = vi.mocked(getCoreConnections);
+      fetch.mockRejectedValueOnce("offline").mockResolvedValueOnce(sample())
+        .mockResolvedValueOnce(sample("ok")).mockRejectedValueOnce("unavailable")
+        .mockResolvedValueOnce(sample("recovered"));
+      const state = await mountHook(() => {
+        const [session, setSession] = useState<string | null>(null);
+        return { ...useConnectionFeed(session, true, 17), setSession };
+      });
+      expect(fetch).not.toHaveBeenCalled();
+      expect(state()).toMatchObject({ hasSnapshot: false, refreshFailed: false, closeDisabled: true });
+      await act(async () => state().setSession("same"));
+      expect(fetch).toHaveBeenCalledWith(17);
+      expect(state()).toMatchObject({ hasSnapshot: false, refreshFailed: true, staleSeconds: null });
+      await act(async () => state().retry());
+      expect(state()).toMatchObject({ hasSnapshot: true, refreshFailed: false, connections: [] });
+      const refresh = vi.mocked(visibleInterval).mock.calls[0][0];
+      await act(async () => refresh());
+      const oldClose = state().close;
+      await act(async () => state().setConfirmCloseAllOpen(true));
+      time.mockReturnValue(9150);
+      await act(async () => refresh());
+      expect(state()).toMatchObject({
+        hasSnapshot: true, staleSeconds: 8, refreshFailed: true,
+        closeDisabled: true, confirmCloseAllOpen: false,
+      });
+      expect(state().connections.map((row) => row.id)).toEqual(["ok"]);
+      await act(async () => {
+        await state().close();
+        await state().close("ok");
+        await oldClose("ok");
+      });
+      expect(closeCoreConnection).not.toHaveBeenCalled();
+      await act(async () => state().retry());
+      expect(state()).toMatchObject({ hasSnapshot: true, closeDisabled: false, staleSeconds: null });
+      expect(state().connections[0].id).toBe("recovered");
+      await act(async () => state().setSession(null));
+      expect(state()).toMatchObject({ hasSnapshot: false, connections: [], refreshFailed: false });
+    } finally {
+      time.mockRestore();
+    }
+  });
+
+  it("clears old rows on the very first render of a new instance even when PID and port repeat", async () => {
+    const old = deferred<CoreConnectionsReport>();
+    const fresh = deferred<CoreConnectionsReport>();
+    vi.mocked(getCoreConnections).mockResolvedValueOnce(sample("old"))
+      .mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise);
+    const afterRestart: number[] = [];
+    const state = await mountHook(() => {
+      const [instance, restart] = useState(5);
+      const feed = useConnectionFeed("sing-box/42/200/9090", true, instance);
+      if (instance === 6) afterRestart.push(feed.connections.length);
+      return { ...feed, restart };
+    });
+    const oldClose = state().close;
+    vi.mocked(visibleInterval).mock.calls[0][0]();
+    await act(async () => state().restart(6));
+    expect(afterRestart[0]).toBe(0);
+    expect(state()).toMatchObject({ hasSnapshot: false, connections: [], closeDisabled: true });
+    await act(async () => fresh.resolve(sample("new")));
+    await act(async () => old.resolve(sample("late")));
+    expect(state().connections.map((row) => row.id)).toEqual(["new"]);
+    await act(async () => oldClose("old"));
+    expect(closeCoreConnection).not.toHaveBeenCalled();
+    vi.mocked(closeCoreConnection).mockResolvedValueOnce();
+    await act(async () => state().close("new"));
+    expect(closeCoreConnection).toHaveBeenCalledTimes(1);
+    expect(closeCoreConnection).toHaveBeenCalledWith("new", 6);
+  });
+
   it("switches row layouts at md without retaining media listeners after unmount", async () => {
     const media = { matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() };
     const matchMedia = vi.fn(() => media);
