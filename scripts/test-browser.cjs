@@ -584,6 +584,12 @@ async function audit(browser, options) {
             check(await cover.evaluateAll((images) =>
               images.length === 1 && !getComputedStyle(images[0]).filter.includes("invert(")),
               [tab, "missing, duplicate or inverted cover", file]);
+            if (file.startsWith("moonlit-sketch/")) {
+              // A08 is transparent graphite. It needs light paper even in a dark picker.
+              const paper = await cover.evaluate((img) => getComputedStyle(img).backgroundColor);
+              check(/^rgb\(/.test(paper) && paper.match(/\d+/g).every((v) => Number(v) > 165),
+                [tab, "moonlit cover paper", paper]);
+            }
           }
         }
         const focus = () => dialog.evaluate((d) => d.contains(document.activeElement));
