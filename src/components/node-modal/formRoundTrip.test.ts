@@ -148,6 +148,43 @@ describe("manual node submission", () => {
     } });
   });
 
+  it("keeps an implicit SNI and rebases a short ID edit on refreshed Reality parameters", () => {
+    const latest: ProxyNode = { ...imported, tls: { ...imported.tls!, reality: {
+      ...imported.tls!.reality!, public_key: "rotated", spider_x: "/new",
+    } } };
+    const edit = { ...hydrateFormFromNode(imported), server: "new.test", realityShortId: "a1" };
+    expect(submitNode(edit, imported, [latest])).toEqual({ ok: true, node: {
+      ...latest, server: edit.server, tls: { ...latest.tls, reality: { ...latest.tls?.reality, short_id: "a1" } },
+    } });
+  });
+
+  it.each<TransportConfig>([
+    { type: "ws", path: "/", host: "old.test", headers: { Host: "old.test", "X-Route": "old" },
+      max_early_data: 2048, early_data_header_name: "x-data" },
+    { type: "httpupgrade", path: "/", host: null, headers: { hOSt: "old.test", "X-Route": "old" } },
+  ])("clears $type Host aliases while retaining refreshed extra headers", (transport) => {
+    if (transport.type !== "ws" && transport.type !== "httpupgrade") throw new Error("unexpected transport");
+    const saved = { ...imported, transport };
+    const latest = { ...saved, transport: { ...transport, headers: { ...transport.headers, "X-Route": "new" } } };
+    const initial = hydrateFormFromNode(saved);
+    expect(initial.transHost).toBe("old.test");
+    const changed = { ...saved, transport: { ...transport, host: "new.test", headers: { Host: "new.test" } } };
+    expect(submitNode(initial, saved, [changed])).toEqual({ ok: true, node: changed });
+    expect(submitNode({ ...initial, transHost: "" }, saved, [latest])).toEqual({ ok: true, node: {
+      ...latest, transport: { ...transport, host: null, headers: { "X-Route": "new" } },
+    } });
+  });
+
+  it("distinguishes an explicit TCP host and path clear from untouched defaults", () => {
+    const saved: ProxyNode = { ...imported, transport: {
+      type: "tcp", header_type: "http", http_host: ["old.test"], http_path: "/old",
+    } };
+    const edit = { ...hydrateFormFromNode(saved), transHost: "", transPath: "" };
+    expect(submitNode(edit, saved)).toEqual({ ok: true, node: {
+      ...saved, transport: { type: "tcp", header_type: null, http_host: [], http_path: null },
+    } });
+  });
+
   it("does not resurrect a removed node or overwrite a changed protocol", () => {
     const edit = hydrateFormFromNode(imported);
     const changed = node({kind:"trojan", password: "fixture"});

@@ -284,8 +284,9 @@ export function hydrateFormFromNode(editNode: ProxyNode): NodeFormState {
         form.transPath = tr.http_path ?? "";
         break;
       case "ws":
+      case "httpupgrade":
         form.transPath = tr.path;
-        form.transHost = tr.host ?? "";
+        form.transHost = tr.host ?? Object.entries(tr.headers).find(([key]) => key.toLowerCase() === "host")?.[1] ?? "";
         break;
       case "grpc":
         form.transServiceName = tr.service_name;
@@ -293,10 +294,6 @@ export function hydrateFormFromNode(editNode: ProxyNode): NodeFormState {
         break;
       case "http":
         form.transHost = tr.host.join(", ");
-        form.transPath = tr.path;
-        break;
-      case "httpupgrade":
-        form.transHost = tr.host ?? "";
         form.transPath = tr.path;
         break;
       case "xhttp":

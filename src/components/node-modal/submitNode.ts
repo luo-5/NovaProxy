@@ -21,6 +21,7 @@ function project(form: NodeFormState, editNode?: ProxyNode | null): Submission {
     enabled: true, protocol: form.muxProtocol || "h2mux", max_connections: null, min_streams: null,
     padding: form.muxPadding, brutal_up_mbps: null, brutal_down_mbps: null,
   } : null;
+  const transport = buildTransportFromForm(form);
   const node: ProxyNode = {
     id: editNode?.id ?? `node-${Date.now()}`,
     name: form.name.trim() || `${form.protocol.toUpperCase()}-${cleanServer}`,
@@ -29,7 +30,9 @@ function project(form: NodeFormState, editNode?: ProxyNode | null): Submission {
     protocol: form.protocol,
     settings: mergeEditedProtocolSettings(editNode?.settings, built.settings),
     tls: mergeEditedTls(editNode?.tls, buildTlsFromForm(form, cleanServer, editNode)),
-    transport: mergeEditedTransport(editNode?.transport, buildTransportFromForm(form)),
+    // All TCP fields are represented by these controls. A fallback to old
+    // hosts/paths here would turn an explicit clear into a no-op.
+    transport: transport?.type === "tcp" ? transport : mergeEditedTransport(editNode?.transport, transport),
     multiplex: mergeEditedMultiplex(editNode?.multiplex, mux),
     subscription_id: editNode?.subscription_id ?? null,
     group_id: editNode?.group_id ?? null,
@@ -81,6 +84,10 @@ export function submitNode(
   const node = patchFields(latest, initial, edited);
   node.settings = patchFields(latest.settings, initial.settings, edited.settings);
   node.tls = patchOptional(latest.tls, initial.tls, edited.tls);
+  if (node.tls && latest.tls && initial.tls && edited.tls) {
+    node.tls.reality = patchOptional(latest.tls.reality, initial.tls.reality, edited.tls.reality);
+    if (!form.sni.trim() && !editNode.tls?.server_name) node.tls.server_name = latest.tls.server_name;
+  }
   node.multiplex = patchOptional(latest.multiplex, initial.multiplex, edited.multiplex);
   if (initial.transport?.type === edited.transport?.type) {
     if (latest.transport?.type === initial.transport?.type) {
@@ -89,6 +96,15 @@ export function submitNode(
       // An in-progress edit cannot safely merge into another transport shape.
       return { ok: false, errorKey: "proxies.staleNode" };
     }
+  }
+  // Imported WS/HTTPUpgrade configs may repeat the editable host in
+  // headers. Remove aliases on a host edit, preserving other refreshed keys.
+  const transport = node.transport;
+  if ((transport?.type === "ws" || transport?.type === "httpupgrade") &&
+      initial.transport?.type === transport.type && edited.transport?.type === transport.type &&
+      initial.transport.host !== edited.transport.host) {
+    const headers = Object.fromEntries(Object.entries(transport.headers).filter(([key]) => key.toLowerCase() !== "host"));
+    node.transport = { ...transport, headers };
   }
   return { ok: true, node };
 }
