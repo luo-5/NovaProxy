@@ -339,6 +339,12 @@ def roadmap():
 def exercise():
     port = free_port(int(os.environ.get("NVP_TEST_PORT", "0")))
     api = free_port()
+    for args in [
+        ("logs", "--clear", "--follow"), ("up", "--port", "0"),
+        ("rule", "test", "example.org", "--port", "0"),
+        ("restart", "-p", "0"), ("conn", "close"), ("sub", "update"),
+    ]:
+        assert cli("--json", *args, code=2)["code"] == 2
     assert cli("--json", "status", code=4)["code"] == 4
     cli("init", "--key-mode", "file")
     cli("config", "set", "clash-api-port", str(api))

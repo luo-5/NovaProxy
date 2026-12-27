@@ -335,11 +335,18 @@ pub async fn call(mut c: Client, cmd: &Cmd) -> Result<Value> {
         }
         send(&mut c.stream, v).await?;
         let mut r = read(&mut c.stream, 32 * 1024 * 1024).await?;
+        if r["id"] != 1 || (r["ok"] == true && r.get("result").is_none()) {
+            return Err(failed("守护进程响应格式或请求编号不匹配"));
+        }
         if r["ok"] == true {
             Ok(r["result"].take())
         } else {
             Err(Error(
-                r["code"].as_u64().unwrap_or(1) as u8,
+                r["code"]
+                    .as_u64()
+                    .and_then(|v| u8::try_from(v).ok())
+                    .filter(|code| *code != 0)
+                    .unwrap_or(1),
                 r["error"].as_str().unwrap_or("IPC 错误").into(),
             ))
         }
@@ -383,6 +390,29 @@ fn decode(v: &mut Value) -> Result<Cmd> {
         let c = serde_json::from_value::<Cmd>(params).map_err(|_| invalid("IPC 参数错误"))?;
         if v["method"] != method(&c) {
             return Err(invalid("IPC 方法不匹配"));
+        }
+        // IPC deserialization bypasses Clap's conflicts and value parsers.
+        match &c {
+            Cmd::Logs {
+                follow: true,
+                clear: true,
+                ..
+            } => return Err(invalid("跟踪日志时不能清空日志")),
+            Cmd::Up(Up { port: Some(0), .. })
+            | Cmd::Restart { port: Some(0), .. }
+            | Cmd::Rule(Rule::Test { port: 0, .. })
+            | Cmd::Diagnose { port: 0, .. } => return Err(invalid("端口须为 1 到 65535")),
+            Cmd::Conn(Conn::Close {
+                id_prefix: target,
+                all,
+            })
+            | Cmd::Sub(Sub::Update { sub: target, all })
+                if target.is_some() == *all
+                    || target.as_ref().is_some_and(|id| id.trim().is_empty()) =>
+            {
+                return Err(invalid("请指定一个目标或使用 --all"))
+            }
+            _ => {}
         }
         return Ok(c);
     }
@@ -655,7 +685,7 @@ mod tests {
                 assert!(matches!(decode(&mut req), Ok(Cmd::Status { .. })));
                 send(
                     &mut stream,
-                    json!({"ok":true,"result":{"running":running,"port":port}}),
+                    json!({"id":1,"ok":true,"result":{"running":running,"port":port}}),
                 )
                 .await
                 .unwrap();
@@ -667,7 +697,7 @@ mod tests {
                     );
                     send(
                         &mut stream,
-                        json!({"ok":true,"result":[["HTTPS_PROXY", url]]}),
+                        json!({"id":1,"ok":true,"result":[["HTTPS_PROXY", url]]}),
                     )
                     .await
                     .unwrap();
@@ -687,6 +717,42 @@ mod tests {
         assert!(!ctx.dir.join("novaproxy.db").exists());
         drop(server);
         fs::remove_dir_all(ctx.dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn malformed_or_mismatched_replies_never_report_success() {
+        let ctx = fixture();
+        let server = Server::bind(&ctx, false).await.unwrap();
+        for reply in [
+            json!({"id":2,"ok":true,"result":"wrong request"}),
+            json!({"id":1,"ok":false,"code":256,"error":"failed"}),
+            json!({"id":1,"ok":false,"code":0,"error":"failed"}),
+            json!({"id":1,"ok":true}),
+        ] {
+            let client = connect(&ctx).await.unwrap().unwrap();
+            let respond = async {
+                let (mut stream, _) = server.listener.accept().await.unwrap();
+                read(&mut stream, LIMIT).await.unwrap();
+                send(&mut stream, reply).await.unwrap();
+            };
+            let (result, ()) = tokio::join!(call(client, &Cmd::Ping), respond);
+            assert!(matches!(result, Err(Error(1, _))));
+        }
+        drop(server);
+        fs::remove_dir_all(&ctx.dir).unwrap();
+    }
+
+    #[test]
+    fn daemon_rejects_incompatible_log_actions() {
+        let cmd = Cmd::Logs {
+            follow: true,
+            clear: true,
+            file: true,
+            lines: 1,
+            level: None,
+        };
+        let mut request = json!({"id":1,"method":"cli.execute","params":cmd});
+        assert!(matches!(decode(&mut request), Err(Error(2, _))));
     }
 
     #[tokio::test]

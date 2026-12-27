@@ -33,7 +33,7 @@ pub struct Up {
     pub mode: Option<String>,
     #[arg(short,long,value_parser=["auto","sing-box","mihomo","xray"])]
     pub core: Option<String>,
-    #[arg(short, long)]
+    #[arg(short, long, value_parser = clap::value_parser!(u16).range(1..))]
     pub port: Option<u16>,
     #[arg(long,conflicts_with_all=["no_tun","sysproxy"])]
     pub tun: bool,
@@ -73,7 +73,7 @@ pub enum Cmd {
     Restart {
         #[arg(short,long,value_parser=["auto","sing-box","mihomo","xray"])]
         core: Option<String>,
-        #[arg(short, long)]
+        #[arg(short, long, value_parser = clap::value_parser!(u16).range(1..))]
         port: Option<u16>,
     },
     /// 连接状态与实时流量
@@ -175,7 +175,7 @@ pub enum Cmd {
         level: Option<String>,
         #[arg(long)]
         file: bool,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "follow")]
         clear: bool,
     },
     /// 设置与配置预览
@@ -378,7 +378,7 @@ pub enum Sub {
     },
     #[command(alias = "refresh")]
     Update {
-        #[arg(conflicts_with = "all")]
+        #[arg(conflicts_with = "all", required_unless_present = "all")]
         sub: Option<String>,
         #[arg(long)]
         all: bool,
@@ -411,7 +411,7 @@ pub enum Rule {
     },
     Test {
         target: String,
-        #[arg(long, default_value_t = 443)]
+        #[arg(long, default_value_t = 443, value_parser = clap::value_parser!(u16).range(1..))]
         port: u16,
         #[arg(long,default_value="tcp",value_parser=["tcp","udp"])]
         proto: String,
@@ -462,7 +462,7 @@ pub enum Conn {
         limit: usize,
     },
     Close {
-        #[arg(conflicts_with = "all")]
+        #[arg(conflicts_with = "all", required_unless_present = "all")]
         id_prefix: Option<String>,
         #[arg(long)]
         all: bool,
@@ -509,4 +509,30 @@ pub enum Tun {
         #[arg(long)]
         print_only: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn validate_complete_command_tree_and_reject_invalid_mutations_before_startup() {
+        Cli::command().debug_assert();
+        for arguments in [
+            &["logs", "--follow", "--clear"][..],
+            &["logs", "--file", "--clear", "-f"],
+            &["up", "--port", "0"],
+            &["restart", "-p", "0"],
+            &["rule", "test", "example.org", "--port", "0"],
+            &["conn", "close"],
+            &["sub", "update"],
+        ] {
+            assert!(
+                Cli::try_parse_from(["novaproxy-cli"].iter().chain(arguments)).is_err(),
+                "{arguments:?}"
+            );
+        }
+        assert!(Cli::try_parse_from(["novaproxy-cli", "logs", "--file", "-f"]).is_ok());
+    }
 }
