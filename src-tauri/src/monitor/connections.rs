@@ -107,17 +107,19 @@ mod tests {
             for path in ["/connections/a%2Fb%3Fc", "/connections"] {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut bytes = Vec::new();
-                while !bytes.ends_with(b"\r\n") && bytes.len() < 512 {
+                while !bytes.ends_with(b"\r\n\r\n") && bytes.len() < 4096 {
                     bytes.push(stream.read_u8().await.unwrap());
                 }
+                let request = String::from_utf8(bytes).unwrap();
                 assert_eq!(
-                    String::from_utf8(bytes).unwrap(),
-                    format!("DELETE {path} HTTP/1.1\r\n")
+                    request.split("\r\n").next(),
+                    Some(format!("DELETE {path} HTTP/1.1").as_str())
                 );
                 stream
                     .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
                     .await
                     .unwrap();
+                let _ = stream.shutdown().await;
             }
         });
         for id in ["", "  ", ".", ".."] {
