@@ -1,3 +1,4 @@
+use super::logs::{sanitize_component, sanitize_record};
 use crate::model::{CoreType, LogLevel, ProtocolType};
 use chrono::Utc;
 use parking_lot::{Mutex, RwLock};
@@ -167,7 +168,34 @@ impl TelemetryTracker {
     pub fn attach_storage_file(&self, path: std::path::PathBuf) {
         let mut storage = self.storage_path.lock();
         if let Ok(raw) = std::fs::read_to_string(&path) {
-            if let Ok(loaded) = serde_json::from_str::<TelemetryInner>(&raw) {
+            if let Ok(mut loaded) = serde_json::from_str::<TelemetryInner>(&raw) {
+                // Historical snapshots can predate the current redaction and
+                // retention policies. Apply both before making them visible.
+                loaded
+                    .starts
+                    .drain(..loaded.starts.len().saturating_sub(MAX_START_SAMPLES));
+                loaded
+                    .crashes
+                    .drain(..loaded.crashes.len().saturating_sub(MAX_CRASH_SAMPLES));
+                loaded.frontend_errors.drain(
+                    ..loaded
+                        .frontend_errors
+                        .len()
+                        .saturating_sub(MAX_FRONTEND_ERRORS),
+                );
+                for start in &mut loaded.starts {
+                    start.error = start.error.take().map(sanitize_record);
+                }
+                for crash in &mut loaded.crashes {
+                    crash.reason = sanitize_record(std::mem::take(&mut crash.reason));
+                }
+                for error in &mut loaded.frontend_errors {
+                    error.component = sanitize_component(std::mem::take(&mut error.component));
+                    error.message = sanitize_record(std::mem::take(&mut error.message));
+                }
+                for stats in loaded.latency_stats.values_mut() {
+                    stats.last_error = stats.last_error.take().map(sanitize_record);
+                }
                 let mut g = self.inner.write();
                 g.total_core_starts = g.total_core_starts.saturating_add(loaded.total_core_starts);
                 g.port_reassigned_count = g
@@ -217,10 +245,7 @@ impl TelemetryTracker {
     }
 
     pub fn record_core_start(&self, mut sample: CoreStartSample) {
-        sample.error = sample
-            .error
-            .as_deref()
-            .map(crate::monitor::logs::sanitize_log_message);
+        sample.error = sample.error.map(sanitize_record);
         {
             let mut g = self.inner.write();
             g.total_core_starts = g.total_core_starts.saturating_add(1);
@@ -255,7 +280,7 @@ impl TelemetryTracker {
             _ => {
                 entry.timeouts = entry.timeouts.saturating_add(1);
                 if let Some(err) = error {
-                    entry.last_error = Some(crate::monitor::logs::sanitize_log_message(err));
+                    entry.last_error = Some(sanitize_record(err.into()));
                 }
             }
         }
@@ -280,7 +305,7 @@ impl TelemetryTracker {
                 timestamp: Utc::now().timestamp_millis(),
                 core,
                 exit_code,
-                reason: crate::monitor::logs::sanitize_log_message(reason),
+                reason: sanitize_record(reason.into()),
             });
         }
         self.persist_snapshot();
@@ -319,8 +344,8 @@ impl TelemetryTracker {
             g.frontend_errors.push_back(FrontendErrorSample {
                 timestamp: Utc::now().timestamp_millis(),
                 level,
-                component: crate::monitor::logs::sanitize_log_message(&component.into()),
-                message: crate::monitor::logs::sanitize_log_message(&message.into()),
+                component: sanitize_component(component.into()),
+                message: sanitize_record(message.into()),
             });
         }
         self.persist_snapshot();
@@ -597,5 +622,36 @@ mod tests {
             assert!(!zh.contains("Windows Defender"), "unexpected hint for {os}");
             assert!(!en.contains("Windows Defender"), "unexpected hint for {os}");
         }
+    }
+
+    #[test]
+    fn restoring_legacy_telemetry_enforces_bounds_and_reapplies_current_redaction() {
+        let root = crate::test_support::WorkDir::new();
+        let path = root.0.join("telemetry.json");
+        let mut previous = TelemetryInner::default();
+        for ts in 0..MAX_FRONTEND_ERRORS + 3 {
+            previous.frontend_errors.push_back(FrontendErrorSample {
+                timestamp: ts as i64,
+                level: LogLevel::Error,
+                component: "token=old-fixture".into(),
+                message: "password=old-fixture".into(),
+            });
+        }
+        previous.crashes.push_back(CrashSample {
+            timestamp: 0,
+            core: CoreType::Xray,
+            exit_code: None,
+            reason: "password=old-fixture".into(),
+        });
+        std::fs::write(&path, serde_json::to_vec(&previous).unwrap()).unwrap();
+        let metrics = TelemetryTracker::new();
+        metrics.attach_storage_file(path.clone());
+        metrics.record_frontend_error(LogLevel::Warn, "app", "界".repeat(10000));
+        let raw = std::fs::read_to_string(path).unwrap();
+        assert!(!raw.contains("old-fixture"));
+        let current: TelemetryInner = serde_json::from_str(&raw).unwrap();
+        assert_eq!(current.frontend_errors.len(), MAX_FRONTEND_ERRORS);
+        assert_eq!(current.frontend_errors.front().unwrap().timestamp, 4);
+        assert!(current.frontend_errors.back().unwrap().message.len() <= 16 * 1024);
     }
 }
