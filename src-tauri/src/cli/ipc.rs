@@ -321,6 +321,17 @@ fn method(c: &Cmd) -> &'static str {
     }
 }
 
+fn reply_error(reply: &Value) -> Error {
+    Error(
+        reply["code"]
+            .as_u64()
+            .and_then(|v| u8::try_from(v).ok())
+            .filter(|code| *code != 0)
+            .unwrap_or(1),
+        reply["error"].as_str().unwrap_or("IPC 错误").into(),
+    )
+}
+
 pub async fn call(mut c: Client, cmd: &Cmd) -> Result<Value> {
     let long = matches!(
         cmd,
@@ -346,14 +357,7 @@ pub async fn call(mut c: Client, cmd: &Cmd) -> Result<Value> {
         if r["ok"] == true {
             Ok(r["result"].take())
         } else {
-            Err(Error(
-                r["code"]
-                    .as_u64()
-                    .and_then(|v| u8::try_from(v).ok())
-                    .filter(|code| *code != 0)
-                    .unwrap_or(1),
-                r["error"].as_str().unwrap_or("IPC 错误").into(),
-            ))
+            Err(reply_error(&r))
         }
     })
     .await
@@ -575,12 +579,22 @@ pub async fn follow(ctx: &Context, cmd: &Cmd) -> Result<u8> {
         if count == 0 {
             return Ok(0);
         }
-        if count > LIMIT {
-            return Err(offline());
+        if count > LIMIT || buf.last() != Some(&b'\n') {
+            return Err(failed("日志响应过长或不完整"));
         }
-        let v: Value = serde_json::from_slice(&buf).map_err(|_| offline())?;
-        if v["done"] == true {
+        let malformed = || failed("守护进程日志格式或请求编号不匹配");
+        let v: Value = serde_json::from_slice(&buf).map_err(|_| malformed())?;
+        if v["id"] != 1 {
+            return Err(malformed());
+        }
+        if v["ok"] == false {
+            return Err(reply_error(&v));
+        }
+        if v["done"] == true && v["ok"] == true {
             return Ok(0);
+        }
+        if v["event"] != "log" || !v["data"].is_string() {
+            return Err(malformed());
         }
         if ctx.args.json {
             println!("{v}")
@@ -766,6 +780,33 @@ mod tests {
         }
         drop(server);
         fs::remove_dir_all(&ctx.dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn log_follow_rejects_unterminated_mismatched_and_failed_frames() {
+        let mut ctx = fixture();
+        ctx.args.json = true;
+        let server = Server::bind(&ctx, false).await.unwrap();
+        let cmd = decode(&mut json!({"method":"logs.follow"})).unwrap();
+        for (frame, expected) in [
+            (b"{\"id\":1,\"done\":true,\"ok\":true}".as_slice(), 1),
+            (b"{\"id\":2,\"done\":true,\"ok\":true}\n", 1),
+            (b"{\"id\":1,\"ok\":false,\"code\":5,\"error\":\"closing\"}\n", 5),
+            (b"{\"id\":1,\"event\":\"log\"}\n", 1),
+            (b"{\"id\":1,\"event\":\"log\",\"data\":\"bad\xff\"}\n", 1),
+            (b"{\"id\":1,\"event\":\"log\",\"data\":\"line\"}\n{\"id\":1,\"done\":true,\"ok\":true}\n", 0),
+        ] {
+            let respond = async {
+                let (mut stream, _) = server.listener.accept().await.unwrap();
+                read(&mut stream, LIMIT).await.unwrap();
+                stream.write_all(frame).await.unwrap();
+                stream.shutdown().await.unwrap();
+            };
+            let (result, ()) = tokio::join!(follow(&ctx, &cmd), respond);
+            assert_eq!(result.unwrap_or_else(|err| err.0), expected);
+        }
+        drop(server);
+        fs::remove_dir_all(ctx.dir).unwrap();
     }
 
     #[test]
