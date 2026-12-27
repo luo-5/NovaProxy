@@ -137,17 +137,24 @@ class NovaProxyTileService : TileService() {
             NovaProxyWidgetProvider.requestUpdate(appCtx, force = true)
         }
 
-        internal fun stopAllActiveTunnelsDirect(appCtx: Context, reason: String = "Stopped from Quick Settings / Widget") {
+        internal fun stopAllActiveTunnelsDirect(appCtx: Context, expected: Pair<Long, Long>) {
+            if (currentTunnelRevisions() != expected) return
+            val reason = "已通过快捷设置或小组件断开连接"
             val hadVpn = NovaProxyVpnService.isRunningFlag.get() ||
                 NovaProxyVpnService.activeInstance != null || NovaProxyVpnService.starts.hasPending()
             val hadRoot = NovaProxyRootService.isRunningFlag.get() ||
                 NovaProxyRootService.activeInstance != null ||
                 NovaProxyRootService.starts.hasPending() || RootProxyManager.hasStateFiles(appCtx)
-            NovaProxyVpnService.stopActiveInstanceAndAwait(3000L)
-            val rootStopped = NovaProxyRootService.stopActiveInstanceAndAwait(5000L)
+            NovaProxyVpnService.stopActiveInstanceAndAwait(3000L, expected.first)
+            if (!NovaProxyVpnService.starts.stoppedAfter(expected.first)) return
+            val rootStopped = NovaProxyRootService.stopActiveInstanceAndAwait(5000L, expected.second)
+            fun stillStopped() = NovaProxyVpnService.starts.stoppedAfter(expected.first) &&
+                NovaProxyRootService.starts.stoppedAfter(expected.second)
+            if (!stillStopped()) return
             if (hadRoot && rootStopped && RootProxyManager.hasStateFiles(appCtx)) {
                 RootProxyManager.teardown(appCtx)
             }
+            if (!stillStopped()) return
             resetTrafficMeta()
             // Ensure Rust CoreManager stops too even when WebView was Doze-frozen during the 3.5s watchdog.
             if (hadVpn || hadRoot) {
@@ -160,8 +167,8 @@ class NovaProxyTileService : TileService() {
             }
         }
 
-        internal fun currentTunnelEpochs(): Pair<Long, Long> =
-            NovaProxyVpnService.currentControlEpoch() to NovaProxyRootService.currentControlEpoch()
+        internal fun currentTunnelRevisions(): Pair<Long, Long> =
+            NovaProxyVpnService.starts.revision to NovaProxyRootService.starts.revision
 
         internal fun isProxyRunning(): Boolean {
             return NovaProxyVpnService.isRunningFlag.get() ||
@@ -212,7 +219,7 @@ class NovaProxyTileService : TileService() {
         val zh = isZhLocale()
         if (isProxyRunning()) {
             updateTileUi(Tile.STATE_UNAVAILABLE, if (zh) "正在断开…" else "Stopping…")
-            val expectedEpochs = currentTunnelEpochs()
+            val expectedRevisions = currentTunnelRevisions()
             val dispatched = AndroidVpnPlugin.dispatchTileToggle(TILE_ACTION_STOP)
             val appCtx = applicationContext
             if (dispatched) {
@@ -224,14 +231,14 @@ class NovaProxyTileService : TileService() {
                     } catch (_: InterruptedException) {
                         return@Thread
                     }
-                    if (currentTunnelEpochs() == expectedEpochs && isProxyRunning()) {
-                        stopAllActiveTunnelsDirect(appCtx)
+                    if (currentTunnelRevisions() == expectedRevisions && isProxyRunning()) {
+                        stopAllActiveTunnelsDirect(appCtx, expectedRevisions)
                         requestSync(appCtx)
                     }
                 }, "novaproxy-tile-stop-guard").apply { isDaemon = true }.start()
             } else {
                 Thread({
-                    stopAllActiveTunnelsDirect(appCtx)
+                    stopAllActiveTunnelsDirect(appCtx, expectedRevisions)
                     requestSync(appCtx)
                 }, "novaproxy-tile-stop-direct").apply { isDaemon = true }.start()
             }

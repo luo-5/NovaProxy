@@ -109,8 +109,8 @@ class NovaProxyVpnService : VpnService() {
         }
 
         // Called from a background thread. Do not wait for native teardown on the UI thread.
-        fun stopActiveInstanceAndAwait(timeoutMs: Long = 3500L): Boolean {
-            starts.stop("Tunnel startup cancelled")
+        fun stopActiveInstanceAndAwait(timeoutMs: Long = 3500L, expectedRevision: Long? = null): Boolean {
+            if (!starts.stop("隧道启动已取消", expectedRevision)) return false
             val inst = activeInstance ?: return true
             val stopId = inst.latestStartId
             inst.cancelWatchdog()
@@ -130,8 +130,6 @@ class NovaProxyVpnService : VpnService() {
             }
             return finishedCleanly
         }
-
-        internal fun currentControlEpoch(): Long = starts.epoch
 
         fun getTrafficStats(): Pair<Long, Long> {
             return try {
@@ -168,7 +166,7 @@ class NovaProxyVpnService : VpnService() {
         if (intent == null || intent.action != ACTION_START) {
             val isUserStopAction = intent?.action == ACTION_STOP
             if (isUserStopAction) {
-                val expectedEpoch = starts.epoch
+                val guardRevision = starts.revision
                 val dispatched = AndroidVpnPlugin.dispatchTileToggle(NovaProxyTileService.TILE_ACTION_STOP)
                 if (dispatched) {
                     val appCtx = applicationContext
@@ -178,11 +176,13 @@ class NovaProxyVpnService : VpnService() {
                         } catch (_: InterruptedException) {
                             return@Thread
                         }
-                        if (activeInstance === this && latestStartId == startId && starts.epoch == expectedEpoch && isRunningFlag.get()) {
-                            starts.stop("Tunnel startup cancelled")
+                        if (activeInstance === this && latestStartId == startId && isRunningFlag.get() &&
+                            starts.stop("隧道启动已取消", guardRevision)
+                        ) {
                             stopRequested = true
                             isRunningFlag.set(false)
                             stopTunnelAsync {
+                                if (!starts.stoppedAfter(guardRevision)) return@stopTunnelAsync
                                 NovaProxyTileService.resetTrafficMeta()
                                 NovaProxyTileService.setPendingTileAction(NovaProxyTileService.TILE_ACTION_STOP)
                                 onVpnStateLost?.invoke("Disconnected from Android VPN notification")
@@ -196,7 +196,7 @@ class NovaProxyVpnService : VpnService() {
                 NovaProxyTileService.setPendingTileAction(NovaProxyTileService.TILE_ACTION_STOP)
                 onVpnStateLost?.invoke("Disconnected from Android VPN notification")
             }
-            starts.stop("Tunnel startup cancelled")
+            starts.stop("隧道启动已取消")
             stopRequested = true
             isRunningFlag.set(false)
             NovaProxyTileService.resetTrafficMeta()
@@ -206,6 +206,10 @@ class NovaProxyVpnService : VpnService() {
 
         val expectedEpoch = intent.getLongExtra(EXTRA_CONTROL_EPOCH, -1L)
         val requestId = intent.getLongExtra(EXTRA_START_REQUEST_ID, 0L)
+        if (!starts.markDelivered(requestId, expectedEpoch)) {
+            if (!starts.hasPending() && !isRunningFlag.get()) stopSelf(startId)
+            return START_NOT_STICKY
+        }
         val mixedPort = intent.getIntExtra(EXTRA_MIXED_PORT, 7890)
         val ipv6 = intent.getBooleanExtra(EXTRA_IPV6, false)
         val mtu = intent.getIntExtra(EXTRA_MTU, 1500)
@@ -698,13 +702,14 @@ class NovaProxyVpnService : VpnService() {
 
     override fun onRevoke() {
         Log.w(TAG, "VPN permission revoked by OS or another VPN app")
-        starts.stop("Tunnel startup cancelled")
+        starts.stop("隧道启动已取消")
         stopRequested = true
         isRunningFlag.set(false)
         NovaProxyTileService.resetTrafficMeta()
         val appCtx = applicationContext
         val startId = latestStartId
         stopTunnelAsync {
+            if (activeInstance !== this || latestStartId != startId) return@stopTunnelAsync
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
@@ -724,7 +729,7 @@ class NovaProxyVpnService : VpnService() {
 
     override fun onDestroy() {
         if (activeInstance === this) {
-            starts.stop("Tunnel startup cancelled")
+            starts.cancelDelivered()
             activeInstance = null
         }
         stopRequested = true

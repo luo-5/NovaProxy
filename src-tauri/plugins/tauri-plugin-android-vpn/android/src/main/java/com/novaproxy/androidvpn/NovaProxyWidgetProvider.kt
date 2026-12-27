@@ -155,7 +155,7 @@ class NovaProxyWidgetProvider : AppWidgetProvider() {
                 force = true,
                 overrideSubtitle = if (zh) "正在断开…" else "Stopping…"
             )
-            val expectedEpochs = NovaProxyTileService.currentTunnelEpochs()
+            val expectedRevisions = NovaProxyTileService.currentTunnelRevisions()
             val dispatched = AndroidVpnPlugin.dispatchTileToggle(NovaProxyTileService.TILE_ACTION_STOP)
             Thread({
                 try {
@@ -165,13 +165,13 @@ class NovaProxyWidgetProvider : AppWidgetProvider() {
                         } catch (_: InterruptedException) {
                             return@Thread
                         }
-                        if (NovaProxyTileService.currentTunnelEpochs() == expectedEpochs &&
+                        if (NovaProxyTileService.currentTunnelRevisions() == expectedRevisions &&
                             NovaProxyTileService.isProxyRunning()
                         ) {
-                            NovaProxyTileService.stopAllActiveTunnelsDirect(appCtx)
+                            NovaProxyTileService.stopAllActiveTunnelsDirect(appCtx, expectedRevisions)
                         }
                     } else {
-                        NovaProxyTileService.stopAllActiveTunnelsDirect(appCtx)
+                        NovaProxyTileService.stopAllActiveTunnelsDirect(appCtx, expectedRevisions)
                     }
                     NovaProxyTileService.requestSync(appCtx)
                 } finally {

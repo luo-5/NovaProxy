@@ -8,18 +8,23 @@ internal class TunnelStarts {
     class Request(val requestId: Long, val expectedEpoch: Long) {
         val done = CountDownLatch(1)
         var error: String? = null
+        var delivered = false
     }
 
-    private var sequence = 0L
+    // Stops invalidate permission waits (epoch). Any new start or stop also
+    // invalidates watchdogs that were armed for the preceding tunnel.
+    @Volatile var revision = 0L
+        private set
+    private var lastStop = 0L
     private var pending: Request? = null
     @Volatile var epoch = 0L
         private set
 
     @Synchronized
     fun prepare(expectedEpoch: Long): Request {
-        check(epoch == expectedEpoch) { "Tunnel start cancelled before dispatch" }
-        pending?.let { complete(it.requestId, "Tunnel start superseded") }
-        return Request(++sequence, epoch).also { pending = it }
+        check(epoch == expectedEpoch) { "隧道启动已取消" }
+        pending?.let { complete(it.requestId, "已由新的隧道启动请求替换") }
+        return Request(++revision, epoch).also { pending = it }
     }
 
     @Synchronized
@@ -28,6 +33,19 @@ internal class TunnelStarts {
     @Synchronized
     fun isPending(id: Long, expectedEpoch: Long): Boolean =
         expectedEpoch == epoch && pending?.requestId == id
+
+    @Synchronized
+    fun markDelivered(id: Long, expectedEpoch: Long): Boolean {
+        if (!isPending(id, expectedEpoch)) return false
+        pending?.delivered = true
+        return true
+    }
+
+    @Synchronized
+    fun cancelDelivered() {
+        // A new intent may be in transit when the previous service is destroyed.
+        if (pending?.delivered == true) stop("隧道服务已关闭，启动已取消")
+    }
 
     @Synchronized
     fun complete(id: Long, error: String?): Boolean {
@@ -40,19 +58,25 @@ internal class TunnelStarts {
     }
 
     @Synchronized
-    fun stop(reason: String) {
+    fun stop(reason: String, expectedRevision: Long? = null): Boolean {
+        if (expectedRevision != null && revision != expectedRevision) return false
         epoch++
+        lastStop = ++revision
         pending?.let { complete(it.requestId, reason) }
+        return true
     }
+
+    @Synchronized
+    fun stoppedAfter(guard: Long): Boolean = lastStop == guard + 1 && revision == lastStop
 
     fun await(request: Request, seconds: Long): String? {
         try {
             if (!request.done.await(seconds, TimeUnit.SECONDS)) {
                 // If completion won the race, retain the result it published.
-                complete(request.requestId, "Timed out waiting for tunnel startup")
+                complete(request.requestId, "等待隧道启动超时，请重试")
             }
         } catch (interrupted: InterruptedException) {
-            complete(request.requestId, "Tunnel startup interrupted")
+            complete(request.requestId, "隧道启动已中断")
             Thread.currentThread().interrupt()
         }
         return synchronized(this) { request.error }
