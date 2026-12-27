@@ -1,5 +1,6 @@
 """Offline release checks. All build inputs are synthetic, without signing material."""
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -18,11 +19,16 @@ class Contracts(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+        # Exercise checkout names with whitespace and a PowerShell quote.
+        self.scripts = self.root / "reviewer's checkout" / "scripts"
+        self.scripts.mkdir(parents=True)
+        for name in ("build.ps1", "sign-windows.ps1"):
+            shutil.copyfile(ROOT / "scripts" / name, self.scripts / name)
         self.release = self.root / "src-tauri/target" / TARGET / "release"
 
     def check_command(self, args, success):
         env = {k: v for k, v in os.environ.items() if not k.startswith("WINDOWS_SIGN_")}
-        env.update(LOCALAPPDATA=str(self.root), USERPROFILE=str(self.root),
+        env.update(NVP_TEST_SCRIPTS=str(self.scripts), LOCALAPPDATA=str(self.root), USERPROFILE=str(self.root),
                    REQUIRE_DESKTOP_SIGNING="false")
         run = subprocess.run(args, cwd=self.root, env=env, capture_output=True, text=True)
         self.assertEqual(run.returncode == 0, success, run.stdout + run.stderr)
@@ -41,8 +47,8 @@ class Contracts(unittest.TestCase):
                     Write-Host "mock call"
                     $global:LASTEXITCODE = [int]($global:count -eq %d)
                 }
-                & '%s' -Release
-            """ % (fail, ROOT / "scripts/build.ps1"), not fail)
+                & (Join-Path $env:NVP_TEST_SCRIPTS 'build.ps1') -Release
+            """ % fail, not fail)
             self.assertEqual(output.count("mock call"), calls)
             self.assertEqual("Build Completed" in output, not fail)
 
@@ -54,7 +60,7 @@ class Contracts(unittest.TestCase):
         self.assertEqual(indices, sorted(indices))
 
     def test_unsigned_windows_still_requires_complete_inputs(self):
-        script = "& '%s' -RustTarget %s" % (ROOT / "scripts/sign-windows.ps1", TARGET)
+        script = f"& (Join-Path $env:NVP_TEST_SCRIPTS 'sign-windows.ps1') -RustTarget {TARGET}"
         cores = self.root / "src-tauri/resources/cores"
         inputs = [self.release / "novaproxy.exe", self.release / "novaproxy-helper.exe",
                   cores / "novaproxy-helper.exe", cores / "wintun.dll", cores / "sing-box.exe"]
