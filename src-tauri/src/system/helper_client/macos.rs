@@ -1,3 +1,4 @@
+use super::transport::{finish_reader, read_stop_reply, write_request};
 use crate::model::CoreType;
 use crate::system::helper_protocol::{
     build_macos_osascript_admin_shell, compute_file_sha256_sync,
@@ -48,22 +49,6 @@ pub fn resolve_bundled_helper_exe(
     macos_bundled_helper_candidates(cores_dir, override_cores_dir, current_exe.as_deref())
         .into_iter()
         .find(|p| p.is_file())
-}
-
-async fn write_request(
-    writer: &mut WriteHalf<UnixStream>,
-    req: &HelperRequest,
-) -> Result<(), String> {
-    let mut line = serde_json::to_vec(req).map_err(|e| e.to_string())?;
-    line.push(b'\n');
-    writer
-        .write_all(&line)
-        .await
-        .map_err(|e| format!("Failed writing to helper socket: {e}"))?;
-    writer
-        .flush()
-        .await
-        .map_err(|e| format!("Failed flushing helper socket: {e}"))
 }
 
 async fn connect_socket(sock_path: &str, timeout: Duration) -> Result<UnixStream, String> {
@@ -120,10 +105,7 @@ pub async fn stop_helper_core_on(sock_path: &str, timeout: Duration) -> Result<(
         let stream = connect_socket(sock_path, timeout).await?;
         let (read_half, mut write_half) = tokio::io::split(stream);
         write_request(&mut write_half, &HelperRequest::Stop).await?;
-        let mut reader = BufReader::new(read_half);
-        let mut line = String::new();
-        let _ = reader.read_line(&mut line).await;
-        Ok(())
+        read_stop_reply(read_half).await
     })
     .await
     .map_err(|_| "Timed out stopping core via macOS NovaProxyHelper".to_string())?
@@ -170,7 +152,12 @@ impl HelperProcessHandle {
             config_content,
             work_dir: work_dir.to_string_lossy().to_string(),
         };
-        write_request(&mut write_half, &req).await?;
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            write_request(&mut write_half, &req),
+        )
+        .await
+        .map_err(|_| "发送辅助服务启动请求超时")??;
 
         let mut reader = BufReader::with_capacity(64 * 1024, read_half);
         let mut first_line = String::new();
@@ -287,18 +274,18 @@ impl HelperProcessHandle {
         let exit_fut = self.exit_notify.notified();
         tokio::pin!(exit_fut);
         exit_fut.as_mut().enable();
-        {
-            let mut w_guard = self.writer.lock().await;
-            if let Some(mut w) = w_guard.take() {
+        let _ = tokio::time::timeout(timeout, async {
+            if let Some(mut w) = self.writer.lock().await.take() {
                 let _ = write_request(&mut w, &HelperRequest::Stop).await;
                 let _ = w.shutdown().await;
             }
-        }
-        if self.try_wait().is_none() {
-            let _ = tokio::time::timeout(timeout, exit_fut).await;
-        }
+            if self.try_wait().is_none() {
+                exit_fut.await;
+            }
+        })
+        .await;
         if let Some(task) = self.reader_task.take() {
-            let _ = tokio::time::timeout(Duration::from_millis(300), task).await;
+            finish_reader(task, Duration::from_millis(300)).await;
         }
     }
 

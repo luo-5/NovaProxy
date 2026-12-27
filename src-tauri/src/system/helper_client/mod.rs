@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 use std::time::Duration;
 
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
+mod transport;
+
 #[cfg(target_os = "windows")]
 mod windows;
 
