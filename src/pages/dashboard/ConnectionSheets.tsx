@@ -119,11 +119,8 @@ export function ConnectionSheets({ state }: { state: DashboardState }) {
       {/* Elevation Prompt Confirmation Sheet (Windows/macOS) */}
       <MobileSheet
         isOpen={elevationPrompt.open}
-        onClose={() => {
-          if (!installingHelper) {
-            setElevationPrompt({ open: false, autoConnect: false });
-          }
-        }}
+        dismissDisabled={installingHelper}
+        onClose={() => setElevationPrompt({ open: false, autoConnect: false })}
         title={
           canInstallTunHelper
             ? t("dashboard.tunServiceModalTitle")

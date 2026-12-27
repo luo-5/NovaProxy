@@ -7,6 +7,7 @@ import { MOONLIT_ASSETS } from "../lib/skinAssets";
 
 export interface MobileSheetProps {
   isOpen: boolean;
+  dismissDisabled?: boolean;
   onClose: () => boolean | void;
   title: string;
   subtitle?: string;
@@ -29,6 +30,7 @@ type MobileSheetContentProps = Omit<MobileSheetProps, "isOpen">;
 
 const MobileSheetContent: React.FC<MobileSheetContentProps> = ({
   onClose,
+  dismissDisabled = false,
   title,
   subtitle,
   icon,
@@ -45,7 +47,7 @@ const MobileSheetContent: React.FC<MobileSheetContentProps> = ({
   const panelRef = useRef<HTMLDivElement>(null);
   const pointerDownOutsideRef = useRef(false);
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  onCloseRef.current = dismissDisabled ? () => false : onClose;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -159,7 +161,8 @@ const MobileSheetContent: React.FC<MobileSheetContentProps> = ({
             {headerActions}
             <button
               type="button"
-              onClick={onClose}
+              disabled={dismissDisabled}
+              onClick={() => onCloseRef.current()}
               aria-label={t("common.close")}
               className="touch-target flex items-center justify-center w-8 h-8 rounded-sketch-control text-muted-foreground hover:text-foreground hover:bg-secondary/80 transition-colors shrink-0"
             >
@@ -239,6 +242,7 @@ export const ConfirmSheet: React.FC<ConfirmSheetProps> = ({
   return (
     <MobileSheet
       isOpen={isOpen}
+      dismissDisabled={submitting}
       onClose={handleClose}
       title={title}
       size="sm"

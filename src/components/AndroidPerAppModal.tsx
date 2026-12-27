@@ -109,6 +109,8 @@ export const AndroidPerAppModal: React.FC<AndroidPerAppModalProps> = ({
     try {
       await onSave(mode, Array.from(selected).sort());
       onClose();
+    } catch {
+      // The settings page reports the error. Keep the selection available for retry.
     } finally {
       setSaving(false);
     }
@@ -123,9 +125,8 @@ export const AndroidPerAppModal: React.FC<AndroidPerAppModalProps> = ({
   return (
     <MobileSheet
       isOpen={isOpen}
-      onClose={() => {
-        if (!saving) onClose();
-      }}
+      dismissDisabled={saving}
+      onClose={onClose}
       title={t("settings.perAppTitle")}
       subtitle={t("settings.perAppSelectedCount", { count: selected.size })}
       icon={

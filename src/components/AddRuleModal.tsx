@@ -61,6 +61,7 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     if (!rulePattern.trim()) {
       setErrorMsg(t("rules.patternRequired"));
       return;
@@ -110,6 +111,7 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
   return (
     <MobileSheet
       isOpen={isOpen}
+      dismissDisabled={loading}
       onClose={onClose}
       title={isEditing ? t("rules.editRule") : t("rules.addRule")}
       icon={<Network className="w-4 h-4 text-primary" />}
@@ -118,6 +120,7 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
         <div className="flex justify-end gap-2">
           <button
             type="button"
+            disabled={loading}
             onClick={onClose}
             className="sketch-btn min-h-[44px] md:min-h-[36px] text-xs text-muted-foreground"
           >

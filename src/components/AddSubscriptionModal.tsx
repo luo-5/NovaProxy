@@ -91,6 +91,7 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     if (!url.trim()) {
       setErrorMsg(t("subscriptions.urlRequired"));
       return;
@@ -156,6 +157,7 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
   return (
     <MobileSheet
       isOpen={isOpen}
+      dismissDisabled={loading}
       onClose={onClose}
       title={isEditing ? t("subscriptions.editSub") : t("subscriptions.addSub")}
       icon={<Rss className="w-4 h-4 text-primary" />}
@@ -164,6 +166,7 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
         <div className="flex justify-end gap-2">
           <button
             type="button"
+            disabled={loading}
             onClick={onClose}
             className="sketch-btn min-h-[44px] md:min-h-[36px] text-xs text-muted-foreground"
           >

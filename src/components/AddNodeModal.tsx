@@ -136,7 +136,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
 
   const handleQuickImport = async () => {
     const trimmed = shareUri.trim();
-    if (!trimmed) return;
+    if (loading || !trimmed) return;
     setLoading(true);
     setErrorMsg(null);
     try {
@@ -153,6 +153,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
 
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     const cleanServer = form.server.trim();
     const parsedPort = Number(form.port);
     if (
@@ -238,6 +239,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
   return (
     <MobileSheet
       isOpen={isOpen}
+      dismissDisabled={loading}
       onClose={onClose}
       title={isEditing ? t("proxies.editNode") : t("proxies.addNode")}
       icon={
@@ -252,6 +254,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
         <div className="flex items-center justify-end gap-2">
           <button
             type="button"
+            disabled={loading}
             onClick={onClose}
             className="sketch-btn min-h-[44px] md:min-h-[36px] text-xs text-muted-foreground"
           >
@@ -288,6 +291,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
         <div className="sticky top-0 z-10 flex border-b border-ink/35 bg-card px-4 md:px-6 pt-1.5">
           <button
             type="button"
+            disabled={loading}
             onClick={() => {
               setTab("quick");
               setErrorMsg(null);
@@ -303,6 +307,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
           </button>
           <button
             type="button"
+            disabled={loading}
             onClick={() => {
               setTab("manual");
               setErrorMsg(null);
