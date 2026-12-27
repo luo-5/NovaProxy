@@ -13,6 +13,7 @@ use crate::model::node::{CoreType, ProxyNode};
 use crate::model::routing::{DnsSettings, RoutingSettings};
 use crate::model::settings::{AppSettings, RoutingMode};
 use crate::model::subscription::NodeGroup;
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use thiserror::Error;
 
@@ -26,6 +27,26 @@ pub enum GeneratorError {
     Xray(#[from] xray::XrayGeneratorError),
     #[error("Relay configuration error: {0}")]
     Relay(String),
+}
+
+/// Imported transports may store the host twice. Prefer the dedicated
+/// value and emit only one canonical Host, regardless of header casing.
+fn transport_headers<'a>(
+    host: Option<&'a str>,
+    headers: &'a BTreeMap<String, String>,
+) -> BTreeMap<&'a str, &'a str> {
+    let mut result = BTreeMap::new();
+    if let Some(host) = host {
+        result.insert("Host", host);
+    }
+    for (key, value) in headers {
+        if key.trim().eq_ignore_ascii_case("host") {
+            result.entry("Host").or_insert(value.as_str());
+        } else {
+            result.insert(key.as_str(), value.as_str());
+        }
+    }
+    result
 }
 
 fn is_safe_http_header_key(key: &str) -> bool {
@@ -522,4 +543,65 @@ pub fn generate_multi_core_relay_with_resolved_ips(
         relay_port,
         primary_active_tag,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::TransportConfig;
+    use crate::parser::{parse_share_link, parse_subscription_content};
+
+    #[test]
+    fn websocket_and_upgrade_headers_round_trip_with_one_explicit_host() {
+        let mut node = parse_share_link("trojan://sample@192.0.2.1:443").unwrap();
+        for upgrade in [false, true] {
+            let headers = [
+                ("hOsT".into(), "old.example".into()),
+                ("X-Example".into(), "keep".into()),
+            ]
+            .into();
+            let host = Some("new.example".into());
+            let path = "/test".into();
+            node.transport = Some(if upgrade {
+                TransportConfig::HttpUpgrade {
+                    host,
+                    path,
+                    headers,
+                }
+            } else {
+                TransportConfig::Ws {
+                    host,
+                    path,
+                    headers,
+                    max_early_data: None,
+                    early_data_header_name: None,
+                }
+            });
+            for core in [CoreType::SingBox, CoreType::Mihomo, CoreType::Xray] {
+                let config = generate_core_config(
+                    core,
+                    std::slice::from_ref(&node),
+                    &[],
+                    &AppSettings::default(),
+                    &DnsSettings::default(),
+                    &RoutingSettings::default(),
+                    Some(&node.id),
+                )
+                .unwrap();
+                assert!(!config.contains("old.example"), "{core}");
+                assert_eq!(config.matches("new.example").count(), 1, "{core}");
+                let report = parse_subscription_content(&config).unwrap();
+                let transport = report.nodes[0].transport.as_ref().unwrap();
+                let (host, headers) = match transport {
+                    TransportConfig::Ws { host, headers, .. } if !upgrade => (host, headers),
+                    TransportConfig::HttpUpgrade { host, headers, .. } if upgrade => {
+                        (host, headers)
+                    }
+                    _ => panic!("unexpected transport for {core}"),
+                };
+                assert_eq!(host.as_deref(), Some("new.example"), "{core}");
+                assert_eq!(headers["X-Example"], "keep", "{core}");
+            }
+        }
+    }
 }

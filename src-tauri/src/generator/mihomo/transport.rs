@@ -188,18 +188,15 @@ pub(super) fn append_mihomo_transport_yaml(s: &mut String, transport: Option<&Tr
             s.push_str("    network: ws\n");
             s.push_str("    ws-opts:\n");
             s.push_str(&format!("      path: \"{}\"\n", escape_yaml(path)));
-            let mut merged_headers = headers.clone();
-            if let Some(h) = host {
-                merged_headers.insert("Host".to_string(), h.clone());
-            }
+            let merged_headers = crate::generator::transport_headers(host.as_deref(), headers);
             if !merged_headers.is_empty() {
                 s.push_str("      headers:\n");
                 for (k, v) in merged_headers {
-                    if is_safe_http_header_key(&k) {
+                    if is_safe_http_header_key(k) {
                         s.push_str(&format!(
                             "        \"{}\": \"{}\"\n",
                             escape_yaml(k.trim()),
-                            escape_yaml(&v)
+                            escape_yaml(v)
                         ));
                     }
                 }
@@ -242,18 +239,15 @@ pub(super) fn append_mihomo_transport_yaml(s: &mut String, transport: Option<&Tr
             s.push_str("    ws-opts:\n");
             s.push_str(&format!("      path: \"{}\"\n", escape_yaml(path)));
             s.push_str("      v2ray-http-upgrade: true\n");
-            let mut merged_headers = headers.clone();
-            if let Some(h) = host {
-                merged_headers.insert("Host".to_string(), h.clone());
-            }
+            let merged_headers = crate::generator::transport_headers(host.as_deref(), headers);
             if !merged_headers.is_empty() {
                 s.push_str("      headers:\n");
                 for (k, v) in merged_headers {
-                    if is_safe_http_header_key(&k) {
+                    if is_safe_http_header_key(k) {
                         s.push_str(&format!(
                             "        \"{}\": \"{}\"\n",
                             escape_yaml(k.trim()),
-                            escape_yaml(&v)
+                            escape_yaml(v)
                         ));
                     }
                 }

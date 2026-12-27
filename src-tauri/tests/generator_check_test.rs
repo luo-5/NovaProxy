@@ -435,7 +435,11 @@ async fn test_hysteria2_port_hopping_all_transports_and_naive_check() {
         TransportConfig::Ws {
             path: "/ws".to_string(),
             host: Some("cdn.example.invalid".to_string()),
-            headers: BTreeMap::new(),
+            headers: [
+                ("hOsT".into(), "old.example".into()),
+                ("X-Example".into(), "keep".into()),
+            ]
+            .into(),
             max_early_data: Some(2048),
             early_data_header_name: Some("Sec-WebSocket-Protocol".to_string()),
         },
@@ -462,7 +466,11 @@ async fn test_hysteria2_port_hopping_all_transports_and_naive_check() {
         TransportConfig::HttpUpgrade {
             host: Some("example.invalid".to_string()),
             path: "/up".to_string(),
-            headers: BTreeMap::new(),
+            headers: [
+                ("hOsT".into(), "old.example".into()),
+                ("X-Example".into(), "keep".into()),
+            ]
+            .into(),
         },
     );
     let t_quic = make_vmess(

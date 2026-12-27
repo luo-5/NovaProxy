@@ -84,8 +84,13 @@ fn parse_stream_transport(stream: &Map<String, Value>) -> Option<TransportConfig
         .unwrap_or_else(|| "tcp".to_string());
 
     match network.as_str() {
-        "ws" | "websocket" => {
-            let opts = obj_at(stream, "wsSettings");
+        "ws" | "websocket" | "httpupgrade" => {
+            let opts = if network == "httpupgrade" {
+                obj_at(stream, "httpupgradeSettings")
+                    .or_else(|| obj_at(stream, "httpUpgradeSettings"))
+            } else {
+                obj_at(stream, "wsSettings")
+            };
             let mut headers = BTreeMap::new();
             if let Some(h) = opts.and_then(|o| obj_at(o, "headers")) {
                 for (k, v) in h {
@@ -100,10 +105,18 @@ fn parse_stream_transport(stream: &Map<String, Value>) -> Option<TransportConfig
                     .find(|(k, _)| k.eq_ignore_ascii_case("host"))
                     .map(|(_, v)| v.clone())
             });
+            let path = opts
+                .and_then(|o| j_string(o, "path"))
+                .unwrap_or_else(|| "/".to_string());
+            if network == "httpupgrade" {
+                return Some(TransportConfig::HttpUpgrade {
+                    host,
+                    path,
+                    headers,
+                });
+            }
             Some(TransportConfig::Ws {
-                path: opts
-                    .and_then(|o| j_string(o, "path"))
-                    .unwrap_or_else(|| "/".to_string()),
+                path,
                 host,
                 headers,
                 max_early_data: opts.and_then(|o| j_u32(o, "maxEarlyData")),
@@ -128,17 +141,6 @@ fn parse_stream_transport(stream: &Map<String, Value>) -> Option<TransportConfig
                     .and_then(|o| j_string(o, "path"))
                     .unwrap_or_else(|| "/".to_string()),
                 method: opts.and_then(|o| j_string(o, "method")),
-                headers: BTreeMap::new(),
-            })
-        }
-        "httpupgrade" => {
-            let opts = obj_at(stream, "httpupgradeSettings")
-                .or_else(|| obj_at(stream, "httpUpgradeSettings"));
-            Some(TransportConfig::HttpUpgrade {
-                host: opts.and_then(|o| j_string(o, "host")),
-                path: opts
-                    .and_then(|o| j_string(o, "path"))
-                    .unwrap_or_else(|| "/".to_string()),
                 headers: BTreeMap::new(),
             })
         }

@@ -100,23 +100,22 @@ pub(super) fn compile_xray_stream_settings(node: &ProxyNode, dialer_proxy: Optio
                 host,
                 headers,
                 ..
+            }
+            | TransportConfig::HttpUpgrade {
+                path,
+                host,
+                headers,
             } => {
-                // Xray 26.x uses a dedicated host field. Older imports may
-                // still carry a case variant of Host in the header map.
-                let mut ws_host = host.as_ref();
-                let mut ws_headers = Map::new();
-                for (key, value) in headers {
-                    if key.eq_ignore_ascii_case("host") {
-                        ws_host.get_or_insert(value);
-                    } else {
-                        ws_headers.insert(key.clone(), json!(value));
-                    }
+                // Xray 26.x uses a dedicated host field for both transports.
+                let mut headers = crate::generator::transport_headers(host.as_deref(), headers);
+                let mut options = json!({"path": path});
+                if let Some(host) = headers.remove("Host") {
+                    options["host"] = json!(host);
                 }
-                let mut ws = json!({ "path": path, "headers": ws_headers });
-                if let Some(h) = ws_host {
-                    ws["host"] = json!(h);
+                if !headers.is_empty() || network_str == "ws" {
+                    options["headers"] = json!(headers);
                 }
-                stream.insert("wsSettings".to_string(), ws);
+                stream.insert(format!("{network_str}Settings"), options);
             }
             TransportConfig::Grpc {
                 service_name,
@@ -190,15 +189,6 @@ pub(super) fn compile_xray_stream_settings(node: &ProxyNode, dialer_proxy: Optio
                     mkcp_obj["downlinkCapacity"] = json!(down);
                 }
                 stream.insert("kcpSettings".to_string(), mkcp_obj);
-            }
-            TransportConfig::HttpUpgrade { host, path, .. } => {
-                let mut up_obj = json!({
-                    "path": path
-                });
-                if let Some(h) = host {
-                    up_obj["host"] = json!(h);
-                }
-                stream.insert("httpupgradeSettings".to_string(), up_obj);
             }
             TransportConfig::Tcp {
                 header_type,

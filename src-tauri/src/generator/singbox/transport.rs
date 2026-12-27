@@ -182,10 +182,7 @@ pub(super) fn compile_singbox_transport(transport: &TransportConfig) -> Option<V
                 "type": "ws",
                 "path": path
             });
-            let mut all_headers = headers.clone();
-            if let Some(h) = host {
-                all_headers.insert("Host".to_string(), h.clone());
-            }
+            let all_headers = crate::generator::transport_headers(host.as_deref(), headers);
             if !all_headers.is_empty() {
                 ws_obj["headers"] = json!(all_headers);
             }
@@ -250,7 +247,8 @@ pub(super) fn compile_singbox_transport(transport: &TransportConfig) -> Option<V
                 "type": "httpupgrade",
                 "path": path
             });
-            if let Some(h) = host {
+            let mut headers = crate::generator::transport_headers(host.as_deref(), headers);
+            if let Some(h) = headers.remove("Host") {
                 up_obj["host"] = json!(h);
             }
             if !headers.is_empty() {
