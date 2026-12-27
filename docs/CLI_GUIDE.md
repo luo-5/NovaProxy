@@ -144,6 +144,10 @@ novaproxy-cli group show 备用
 novaproxy-cli scene set scene-ai auto --group 备用
 ```
 
+订阅的 `--interval` 以分钟为单位。0 表示手动，1 表示启动时刷新，定时刷新至少为 10 分钟。场景分流、出口体检、规则模拟器默认关闭。保存场景目标不会打开分流开关。启停场景分流时，若返回 `requires_restart=true`，可在方便中断连接时执行 `novaproxy-cli restart`。
+
+`rule test` 可按需模拟单条规则，不会启用图形界面入口。交互终端会在出口体检关闭时请求单次确认，脚本可用 `node check 1 --force` 明确执行一次。这两项操作都保留原来的开关状态。
+
 测速会启动临时核心，使用指定节点下载公网 HTTPS 内容，消耗实际流量。可用 `--url` 指定地址，最多读取 50000000 字节。策略组支持 `urltest`、`fallback`、`selector`、`loadbalance`，可用 `--nodes 1,2` 限定成员。sing-box 用测速优选替代有序容灾和负载均衡。需要启用场景分流才会应用场景目标。用 `scene set scene-ai auto` 解除绑定，再用 `group rm 备用 -y` 删除。
 
 ## 加密备份

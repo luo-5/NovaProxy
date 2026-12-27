@@ -312,7 +312,9 @@ def roadmap():
     assert cli("groups", "ls", "--json")[0]["nodes"] == 2
     cli("group", "edit", "pool", "--exclude", "乙")
     assert cli("group", "show", "pool", "--json")["members"] == ["香港甲"]
-    cli("scene", "set", "scene-ai", "auto", "--group", "pool")
+    scene = cli("scene", "set", "scene-ai", "auto", "--group", "pool", "--json")
+    assert not scene["hot_switched"] and not scene["requires_restart"]
+    assert cli("config", "get", "scene-routing", "--json") is False
     cli("group", "rm", "pool", "-y", code=2)
     cli("scene", "set", "scene-ai", "auto")
     out_dir = root / "exports"
@@ -334,6 +336,25 @@ def roadmap():
         assert len(cli("group", "ls", "--json", directory=dest)) == 1
     cli("group", "rm", "pool", "-y")
     print("OK edit, chain, speed limits, ruleset cache, update proxy refusal, groups and encrypted migration")
+
+
+def check_json_help_tree():
+    paths = [()]
+    for path in paths:
+        help_text = cli("--json", *path, "--help")
+        assert isinstance(help_text, str) and "novaproxy-cli" in help_text, path
+        in_commands = False
+        for line in help_text.splitlines():
+            if line in ("Commands:", "命令:", "子命令:", "命令：", "子命令："):
+                in_commands = True
+            elif in_commands and line and not line.startswith(" "):
+                break
+            elif in_commands:
+                match = re.match(r"^  ([a-z][-a-z0-9]*)(?:  |$)", line)
+                if match and match[1] != "help":
+                    paths.append((*path, match[1]))
+    assert len(paths) >= 83 and len(paths) == len(set(paths)), len(paths)
+    print(f"OK {len(paths)} JSON help paths")
 
 
 def exercise():
@@ -372,6 +393,10 @@ def exercise():
     cli("use", "香港", code=2)
     cli("node", "show", "1")
     cli("node", "show", "2", "--json")
+    for option in ("scene-routing", "exit-check", "rule-simulator"):
+        assert cli("config", "get", option, "--json") is False
+    assert cli("node", "check", "1", "--json", code=2)["code"] == 2
+    assert cli("config", "get", "exit-check", "--json") is False
     assert cli("node", "export", "1", "--json", code=2)["code"] == 2
     assert "█" in cli("node", "export", "1", "--qr")
     cli("sub", "add", f"https://example.org/{secret}?token={secret}", "--no-refresh")
@@ -414,6 +439,7 @@ def exercise():
     cli("mode", "rule")
     cli("rule", "add", "domain", "example.org", "block")
     assert cli("rule", "test", "example.org", "--json")["final_action"] == "block"
+    assert cli("config", "get", "rule-simulator", "--json") is False
     # Route through the live daemon without making any external network requests.
     before_pid = cli("status", "--json")["pid"]
     assert before_pid
@@ -430,6 +456,10 @@ def exercise():
     assert cli("diagnose", "api.github.com", "--json")["route"]["source"] == "custom_rule"
     assert cli("status", "--json")["pid"] == before_pid
     print("OK live diagnosis, preview and idempotent preset merge without implicit restart")
+    for action in ("enable", "disable"):
+        toggle = cli("scene", action, "--json")
+        assert toggle == {"enabled": action == "enable", "requires_restart": True}
+        assert cli("status", "--json")["pid"] == before_pid
     cli("scene", "ls")
     cli("conn", "ls")
     cli("logs", "-n", "20")
@@ -489,6 +519,7 @@ with contextlib.ExitStack() as stack:
         if tui_only:
             terminal_offline()
         else:
+            check_json_help_tree()
             exercise()
     finally:
         if (root / "daemon.json").exists():

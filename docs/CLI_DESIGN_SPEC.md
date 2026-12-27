@@ -321,17 +321,17 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
     - `node check [NODE]`（真实出口体检）：
       - 参数：`--speed`（附加下载速度测试）
       - 复用 `monitor::check_node_exit_health_impl`（包含已修复的独立临时核心防分流误测隔离逻辑），展示出口 IP、国家/地区、ISP、延迟、流媒体/AI 服务解锁结果（ChatGPT / Claude / Netflix / YouTube / Disney+ 等）。
-      - 注意：遵循默认简洁原则，若 `exit_check_enabled == false`，CLI 在交互 TTY 下询问是否启用或直接通过 `--force` 执行一次，不悄悄改写数据库默认值。
+      - 注意：遵循默认简洁原则，出口体检默认关闭。交互终端只询问是否执行本次体检，脚本可用 `--force` 执行一次。两种方式均保留原设置。
     - `node show <NODE>`：展示节点详细参数（密码/UUID/私钥默认脱敏为 `***`，显式加 `--reveal` 才展示明文）。
-    - `node export <NODE> --reveal` 导出标准分享链接。改用 `--qr` 在终端直接打印可被手机扫码导入的紧凑 Unicode 二维码！
+    - `node export <NODE> --reveal` 导出标准分享链接。也可单独传 `--qr` 打印二维码。两者均含真实凭据，互斥且必须选一项，遗漏时退出码为 2。
     - `node rm <NODE>`（别名：`del`, `delete`, `remove`）：删除节点（带 `-y/--yes` 跳过确认；自动清理失效 `active_node_id` 并标记配置脏）。
 
 #### D. 订阅管理（`sub`，别名：`subscription`, `subs`）
 11. **`sub <SUBCOMMAND>`**
     - `sub ls`：表格展示 `#`、`名称`、`节点数`、`已用/总流量`（含小型文本进度条 `[████░░] 62%`）、`到期时间`、`上次更新`、`脱敏链接`。
     - `sub add <URL>`：
-      - 参数：`-n, --name <NAME>`、`--proxy`（经当前代理拉取）、`--interval <MINS>`（`0` 手动 / `1` 启动刷新 / `>=60` 定时分钟）、`--allow-http`（显式允许明文 HTTP，保留 SSRF 内网拦截）、`--no-refresh`（只保存暂不拉取）
-      - 默认添加后立即拉取解析并汇报导入节点数与分组数。
+      - 参数：`-n, --name <NAME>`、`--proxy`（经当前代理拉取）、`--interval <MINS>`（`0` 手动 / `1` 启动刷新 / `>=10` 按分钟定时刷新）、`--allow-http`（显式允许明文 HTTP，保留 SSRF 内网拦截）、`--no-refresh`（只保存暂不拉取）
+      - 默认添加后立即拉取解析。`sub edit` 与 `sub add` 共用间隔校验。
     - `sub update [SUB]`（别名：`refresh`）：参数 `--all` 刷新全部已启用订阅，显示每个订阅刷新前后节点数变化与流量信息更新。
     - `sub rm <SUB>`：删除订阅及其关联节点（带 `-y/--yes` 确认，复用无死锁的 `clear_stale_active_node_in_db`）。
 
@@ -348,8 +348,8 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
       - 复用 `generator::rule_simulator::simulate_routing_rule`（含完整的 `ipv4_only` 生效策略计算），清晰输出：最终动作、命中的规则/场景、命中原因与实际出站节点。
 13. **`scene`（别名：`scenes`）**
     - `scene ls`：展示总开关状态及各场景（AI、流媒体、开发、游戏等）的启用状态、当前策略（`auto`/`direct`/`block`/`node:<name>`）。
-    - `scene enable` / `scene disable`：开启/关闭 `scene_routing_enabled`（若核心运行中提示或自动平滑重载）。
-    - `scene set <SCENE_ID> <auto|direct|block|node>`（参数：`--node <NODE>`）：复用 `switch_scene_group_target_impl`，支持运行中 Clash API 热切并明确汇报是否热切成功或需要重启。
+    - `scene enable` / `scene disable`：更改总开关。默认关闭。内核运行中返回 `requires_restart=true`，需手动重启。
+    - `scene set <SCENE_ID> <auto|direct|block|node>`（参数：`--node <NODE>`）：绑定策略组可用 `scene set <SCENE_ID> auto --group <GROUP>`，保存目标不会打开总开关。以 `hot_switched` 和 `requires_restart` 判断运行状态。
 
 #### F. 流量、连接与日志监控
 14. **`traffic`（别名：`stats`）**
@@ -371,7 +371,7 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
     - `config path`：打印数据目录、SQLite DB、日志目录、核心目录、IPC Socket、密钥模式与路径。
 18. **`core`（别名：`cores`）**
     - `core ls`：列出 `sing-box`、`mihomo`、`xray` 的安装状态、版本号、实际路径、Linux `CAP_NET_ADMIN` 能力状态。
-    - `core update [sing-box|mihomo|xray]`（参数：`--all`、`--check`、`--proxy`、`--no-proxy`）：复用 `CoreUpdater`（SHA-256 严格校验），非常适合 Linux 轻量包按需拉取可选内核。
+    - `core update [sing-box|mihomo|xray]`（参数：`--all`、`--check`、`--proxy`、`--no-proxy`）：复用 `CoreUpdater` 校验 SHA-256。与 `ruleset update`、`self-update` 一样，默认优先使用在线守护进程的代理，未运行时直连。`--proxy` 强制代理，`--no-proxy` 强制直连。
 19. **`tun`**
     - `tun status`：复用 `system::tun::check_wintun_status_with_context`，清晰汇报 `/dev/net/tun` 存在性、当前权限（root / `CAP_NET_ADMIN` / Helper）、就绪结论与一键修复建议。
     - `tun on` / `tun off`：切换 TUN 模式（互斥关闭 `system_proxy`），若核心正在运行则平滑重启生效（权限不足时提前拦截不破坏当前连接）。
