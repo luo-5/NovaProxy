@@ -1,9 +1,10 @@
 import { ArrowLeftRight, Power, Server, Sparkles, RefreshCw } from "../../components/icons/SketchIcons";
-import { SkinCornerOrnaments, SkinIcon, SkinPowerArtwork } from "../../components/SkinDecor";
+import { SkinCornerOrnaments, SkinIcon, SkinPowerArtwork, useStageIllustration } from "../../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../../lib/skinAssets";
 import type { DashboardState } from "./useDashboard";
 
 export function ActiveNodeCard({ state }: { state: DashboardState }) {
+  const illustration = useStageIllustration();
   const {
     t, isMoonlit, isConnected, activeNode, setCurrentTab, busy, androidVpnStatus, allNodes,
     setNodeSheetOpen, testingNodeIds, testingAllNodes, isAndroid, isAndroidRootTun, handleToggleConnect,
@@ -46,9 +47,11 @@ export function ActiveNodeCard({ state }: { state: DashboardState }) {
                 ? t("dashboard.clickToDisconnect")
                 : t("dashboard.clickToConnect")}
             </div>
-            <span className="mt-0.5 block text-[10px] text-muted-foreground">
-              {connectionLabel}
-            </span>
+            {!isTransitioning && (
+              <span className="mt-0.5 block text-[10px] text-muted-foreground">
+                {connectionLabel}
+              </span>
+            )}
           </div>
 
           <span
@@ -128,7 +131,12 @@ export function ActiveNodeCard({ state }: { state: DashboardState }) {
             </span>
             <span className="min-w-0 flex-1">
               <span className="mb-1 hidden items-center justify-between gap-2 lg:flex">
-                <span className="sketch-section-kicker">{t("art.activeRoute")}</span>
+                <span className="sketch-section-kicker inline-flex items-center gap-1">
+                  {activeNode && illustration?.seal && (
+                    <img src={illustration.seal} alt="" aria-hidden="true" className="size-3" />
+                  )}
+                  {t("art.activeRoute")}
+                </span>
                 <span
                   className={`text-[10px] font-medium ${
                     isConnected ? "text-[color:var(--status)]" : "text-muted-foreground"

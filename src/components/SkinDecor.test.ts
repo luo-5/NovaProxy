@@ -3,7 +3,7 @@ import { join, sep } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ARCHITECTURAL_ASSETS, CELESTIAL_ASSETS } from "../lib/skinAssets";
+import { ARCHITECTURAL_ASSETS, CELESTIAL_ASSETS, JADE_ASSETS } from "../lib/skinAssets";
 import { UI_THEMES, type UiThemeId } from "../lib/themes";
 import {
   getProtocolFrameVariant,
@@ -41,6 +41,7 @@ describe("Moonlit protocol frames", () => {
 
 describe("Illustration delivery", () => {
   it.each([
+    ["jade-landscape", Object.values(JADE_ASSETS).flatMap(Object.values), 18, 1_800_000],
     ["architectural-sketch", Object.values(ARCHITECTURAL_ASSETS), 8, 900_000],
     ["celestial-atlas", Object.values(CELESTIAL_ASSETS).flatMap(Object.values), 18, 2_500_000],
   ] as const)("keeps the %s manifest complete, transparent and within budget", (id, urls, count, budget) => {
@@ -88,17 +89,20 @@ describe("Illustration delivery", () => {
     }
   });
 
-  it("shows exactly one brass ring and gives transitions precedence over connection state", () => {
+  it.each([
+    ["celestial-atlas", CELESTIAL_ASSETS.buttons, "atlas-turning"],
+    ["jade-landscape", JADE_ASSETS.buttons, "jade-turning"],
+  ] as const)("shows one %s ring and gives transitions precedence over connection state", (id, buttons, animation) => {
     const ring = (connected: boolean, busy: boolean) =>
       renderToStaticMarkup(createElement(SkinPowerArtwork, { connected, busy }));
-    state.uiTheme = "celestial-atlas";
-    expect(ring(false, false)).toContain(CELESTIAL_ASSETS.buttons.powerRingIdle);
-    expect(ring(true, false)).toContain(CELESTIAL_ASSETS.buttons.powerRingConnected);
+    state.uiTheme = id;
+    expect(ring(false, false)).toContain(buttons.powerRingIdle);
+    expect(ring(true, false)).toContain(buttons.powerRingConnected);
     for (const connected of [true, false]) {
       const html = ring(connected, true);
       expect(html.match(/<img/g)).toHaveLength(1);
-      expect(html).toContain(CELESTIAL_ASSETS.buttons.powerRingBusy);
-      expect(html).toContain("atlas-turning");
+      expect(html).toContain(buttons.powerRingBusy);
+      expect(html).toContain(animation);
     }
     state.uiTheme = "architectural-sketch";
     expect(ring(true, false)).toBe("");

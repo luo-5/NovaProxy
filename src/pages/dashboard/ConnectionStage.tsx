@@ -1,19 +1,22 @@
 import { Power, Copy, Check } from "../../components/icons/SketchIcons";
 import { StructuralStudyArt } from "../../components/StructuralStudyArt";
-import { SkinCornerOrnaments, SkinDivider, SkinPowerArtwork } from "../../components/SkinDecor";
-import { ARCHITECTURAL_ASSETS, CELESTIAL_ASSETS, MOONLIT_ASSETS } from "../../lib/skinAssets";
+import { SkinCornerOrnaments, SkinDivider, SkinPowerArtwork, useStageIllustration } from "../../components/SkinDecor";
+import { ARCHITECTURAL_ASSETS, MOONLIT_ASSETS } from "../../lib/skinAssets";
 import { useAppStore } from "../../stores/appStore";
 import type { DashboardState } from "./useDashboard";
 
 export function ConnectionStage({ state }: { state: DashboardState }) {
   const skin = useAppStore((s) => s.uiTheme);
-  const atlas = skin === "celestial-atlas";
+  const illustration = useStageIllustration();
   const architectural = skin === "architectural-sketch";
   const {
     t, isMoonlit, isConnected, theme, busy, androidVpnStatus, errorMsg, portCopied,
     isAndroid, isAndroidRootTun, handleToggleConnect, activePort, copyProxyPort, proxyUrl,
     handleCopyProxyUrl, isTransitioning, connectionLabel, isTesting,
   } = state;
+  const plateLabel = illustration && (isTransitioning && illustration.busy
+    ? illustration.busy
+    : isConnected ? illustration.connected : illustration.idle);
   return (
     <>
       <section
@@ -251,8 +254,8 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
               <img src={ARCHITECTURAL_ASSETS.backdropElevation} alt="" aria-hidden="true"
                 className="study-elevation pointer-events-none absolute select-none" />
             )}
-            {architectural || atlas ? (
-              <SkinCornerOrnaments layer="front" className="hidden lg:block" />
+            {architectural || illustration ? (
+              <SkinCornerOrnaments layer="front" positions={skin === "jade-landscape" ? "start" : "all"} className="hidden lg:block" />
             ) : (
               <div className="draft-registration hidden lg:block" aria-hidden="true">
                 <i className="tl" />
@@ -266,24 +269,24 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
             <div className="stage-title relative z-10 flex w-full items-start justify-between gap-3 px-1 pt-0.5 lg:px-5 lg:pt-5">
               <div className="min-w-0">
                 <span className="block font-mono text-[9px] tracking-[1.2px] text-muted-foreground">
-                  {atlas ? t("art.atlasChart") : t("art.cover")}
+                  {t(illustration?.kicker ?? "art.cover")}
                 </span>
                 <h2 className="mt-0.5 font-serif text-[16px] font-semibold leading-tight text-foreground lg:text-[18px]">
-                  {atlas ? t("art.atlasTitle") : t("art.study")}
+                  {t(illustration?.title ?? "art.study")}
                 </h2>
               </div>
               <span className="shrink-0 whitespace-nowrap font-mono text-[9px] tracking-[1px] text-muted-foreground">
-                {atlas ? t(isConnected ? "art.atlasConnected" : "art.atlasIdle") : t("art.plateNumber")}
+                {t(plateLabel ?? "art.plateNumber")}
               </span>
             </div>
 
             <div className="stage-study relative z-0 flex min-h-0 flex-1 items-center justify-center -mt-3 -mb-4 lg:my-0 lg:px-4">
-              {atlas ? (
-                <picture className="atlas-voyage" aria-hidden="true">
-                  <source media="(max-width: 1023px)" srcSet={CELESTIAL_ASSETS.heroes.mobileHero} />
+              {illustration ? (
+                <picture className={illustration.picture} aria-hidden="true">
+                  <source media="(max-width: 1023px)" srcSet={illustration.heroes.mobileHero} />
                   <img
                     alt="" draggable={false}
-                    src={isConnected ? CELESTIAL_ASSETS.heroes.desktopConnected : CELESTIAL_ASSETS.heroes.desktopIdle}
+                    src={isConnected ? illustration.heroes.desktopConnected : illustration.heroes.desktopIdle}
                   />
                 </picture>
               ) : (
@@ -293,7 +296,7 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
                 />
               )}
             </div>
-            {(atlas || architectural) && <SkinDivider className="mb-3 hidden lg:flex" />}
+            {(illustration || architectural) && <SkinDivider className="mb-3 hidden lg:flex" />}
 
             {/* Mobile bottom gradient fade into canvas */}
             <div
@@ -331,9 +334,11 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
                       ? t("dashboard.clickToDisconnect")
                       : t("dashboard.clickToConnect")}
                   </div>
-                  <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">
-                    {connectionLabel}
-                  </span>
+                  {!isTransitioning && (
+                    <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">
+                      {connectionLabel}
+                    </span>
+                  )}
                 </div>
               </div>
 

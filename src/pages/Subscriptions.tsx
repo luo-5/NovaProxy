@@ -167,7 +167,7 @@ export const Subscriptions: React.FC = () => {
       </div>
 
       {/* Header */}
-      <div className={`hidden md:flex flex-wrap items-end justify-between gap-4 ${isMoonlit ? "relative min-h-[120px] overflow-x-clip" : "relative skin-illustrated-header"}`}>
+      <div className={`subscription-heading hidden md:flex flex-wrap items-end justify-between gap-4 ${isMoonlit ? "relative min-h-[120px] overflow-x-clip" : "relative skin-illustrated-header"}`}>
         <SkinPageBanner kind="headerSubs" className="bottom-8" />
         <div className="relative z-10 min-w-0">
           <p className="sketch-section-kicker mb-1.5">{pageKicker}</p>

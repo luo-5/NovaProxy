@@ -17,16 +17,15 @@ import {
 import { useAppStore, NavTab } from "../stores/appStore";
 import { getAppVersion } from "../lib/ipc";
 import { deferOverlayHistoryPop, pushOverlayBackHandler } from "../lib/mobileBackStack";
-import { SkinDivider, SkinIcon, useIsMoonlitSketch } from "./SkinDecor";
+import { SkinDivider, SkinIcon, useIsMoonlitSketch, useStageIllustration } from "./SkinDecor";
 import { SkinPickerModal } from "./SkinPickerModal";
-import { CELESTIAL_ASSETS, MOONLIT_ASSETS } from "../lib/skinAssets";
+import { MOONLIT_ASSETS } from "../lib/skinAssets";
 import { isTauriRuntime } from "../lib/runtime";
 
 export const Sidebar: React.FC = () => {
   const { t } = useTranslation();
   const {
     currentTab,
-    uiTheme,
     setCurrentTab,
     isConnected,
     coreStatus,
@@ -40,6 +39,7 @@ export const Sidebar: React.FC = () => {
   const [drawerExpanded, setDrawerExpanded] = useState<boolean>(false);
   const [skinPickerOpen, setSkinPickerOpen] = useState<boolean>(false);
   const isMoonlit = useIsMoonlitSketch();
+  const illustration = useStageIllustration();
 
   const drawerRef = useRef<HTMLDialogElement | null>(null);
   const sheetRef = useRef<HTMLElement | null>(null);
@@ -325,9 +325,9 @@ export const Sidebar: React.FC = () => {
           </nav>
         </div>
 
-        {uiTheme === "celestial-atlas" && (
-          <img src={CELESTIAL_ASSETS.heroes.sidebarEmblem} alt="" aria-hidden="true"
-            className="atlas-emblem pointer-events-none mx-auto select-none object-contain" />
+        {illustration && (
+          <img src={illustration.heroes.sidebarEmblem} alt="" aria-hidden="true"
+            className={`${illustration.prefix}-emblem pointer-events-none mx-auto select-none object-contain`} />
         )}
         {isMoonlit && (
           <div

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { ProtocolType } from "../lib/ipc";
-import { ARCHITECTURAL_ASSETS as ARCH, CELESTIAL_ASSETS as ATLAS, MOONLIT_ASSETS } from "../lib/skinAssets";
+import { ARCHITECTURAL_ASSETS as ARCH, CELESTIAL_ASSETS as ATLAS, JADE_ASSETS as JADE, MOONLIT_ASSETS } from "../lib/skinAssets";
 import { useAppStore } from "../stores/appStore";
 
 function joinClassNames(...values: Array<string | false | null | undefined>): string {
@@ -23,7 +23,43 @@ const artSets = {
     headerRules: ARCH.headerStudio,
     headerSubs: ARCH.headerStudio,
   },
+  "jade-landscape": {
+    corner: JADE.ornaments.cornerCloud,
+    stage: JADE.ornaments.cornerPine,
+    divider: JADE.ornaments.dividerScroll,
+    active: JADE.ornaments.activeSeal,
+    emptyConnections: JADE.misc.emptyConnections,
+    emptyLogs: JADE.misc.emptyLogs,
+    headerRules: JADE.misc.headerRules,
+    headerSubs: JADE.misc.headerSubs,
+    illustration: {
+      heroes: JADE.heroes,
+      buttons: JADE.buttons,
+      brand: JADE.misc.brandLogo,
+      seal: JADE.ornaments.activeSeal,
+      busy: "art.jadeBusy",
+      prefix: "jade",
+      picture: "jade-scroll",
+      kicker: "art.jadeScroll",
+      title: "settings.uiThemes.jadeLandscape.name",
+      idle: "art.jadeIdle",
+      connected: "art.jadeConnected",
+    },
+  },
   "celestial-atlas": {
+    illustration: {
+      heroes: ATLAS.heroes,
+      buttons: ATLAS.buttons,
+      brand: ATLAS.misc.brandLogo,
+      seal: null,
+      busy: null,
+      prefix: "atlas",
+      picture: "atlas-voyage",
+      kicker: "art.atlasChart",
+      title: "art.atlasTitle",
+      idle: "art.atlasIdle",
+      connected: "art.atlasConnected",
+    },
     corner: ATLAS.ornaments.cornerAstrolabe,
     stage: ATLAS.ornaments.cornerCompass,
     divider: ATLAS.ornaments.dividerStars,
@@ -33,13 +69,18 @@ const artSets = {
     headerRules: ATLAS.misc.headerRules,
     headerSubs: ATLAS.misc.headerSubs,
   },
-};
+} as const;
 
 function useArtwork() {
   const theme = useAppStore((state) => state.uiTheme);
   if (theme === "moonlit-sketch") return MOONLIT_ASSETS;
-  if (theme === "celestial-atlas" || theme === "architectural-sketch") return artSets[theme];
-  return null;
+  return theme === "architectural-sketch" || theme === "celestial-atlas" || theme === "jade-landscape"
+    ? artSets[theme] : null;
+}
+
+export function useStageIllustration() {
+  const art = useArtwork();
+  return art && "illustration" in art ? art.illustration : null;
 }
 
 export function useHasIllustrations() {
@@ -136,9 +177,11 @@ export function SkinIcon({
   className,
   imgClassName,
 }: SkinIconProps) {
-  const theme = useAppStore((state) => state.uiTheme);
-  const atlasBrand = theme === "celestial-atlas" && asset === MOONLIT_ASSETS.misc.brandLogo;
-  if (!atlasBrand && theme !== "moonlit-sketch") return <>{fallback}</>;
+  const art = useArtwork();
+  if (!art) return <>{fallback}</>;
+  const brand = "illustration" in art && asset === MOONLIT_ASSETS.misc.brandLogo
+    ? art.illustration.brand : null;
+  if (!brand && art !== MOONLIT_ASSETS) return <>{fallback}</>;
 
   return (
     <span
@@ -146,13 +189,13 @@ export function SkinIcon({
       aria-hidden="true"
     >
       <img
-        src={atlasBrand ? ATLAS.misc.brandLogo : asset}
+        src={brand ?? asset}
         alt=""
         aria-hidden="true"
         decoding="async"
         draggable={false}
         className={joinClassNames(
-          !atlasBrand && "moonlit-ink-asset",
+          !brand && "moonlit-ink-asset",
           "h-full w-full object-contain",
           imgClassName
         )}
@@ -172,18 +215,19 @@ export function SkinPowerArtwork({
   busy,
   className,
 }: SkinPowerArtworkProps) {
-  const theme = useAppStore((state) => state.uiTheme);
-  if (theme === "celestial-atlas") {
-    const { powerRingIdle, powerRingBusy, powerRingConnected } = ATLAS.buttons;
+  const art = useArtwork();
+  if (art && "illustration" in art) {
+    const { buttons, prefix } = art.illustration;
+    const { powerRingIdle, powerRingBusy, powerRingConnected } = buttons;
     return (
       <img
         alt="" aria-hidden="true" draggable={false}
         src={busy ? powerRingBusy : connected ? powerRingConnected : powerRingIdle}
-        className={joinClassNames("atlas-power-rim pointer-events-none", busy && "atlas-turning")}
+        className={joinClassNames(`${prefix}-power-rim pointer-events-none`, busy && `${prefix}-turning`)}
       />
     );
   }
-  if (theme !== "moonlit-sketch") return null;
+  if (art !== MOONLIT_ASSETS) return null;
 
   const asset = busy
     ? MOONLIT_ASSETS.buttons.powerConnecting
@@ -213,7 +257,7 @@ type CornerVariant = "lace" | "ribbon" | "leaf" | "dotted";
 interface SkinCornerOrnamentsProps {
   variant?: CornerVariant;
   className?: string;
-  positions?: "all" | "top" | "diagonal";
+  positions?: "all" | "top" | "diagonal" | "start";
   /** "back" keeps ink behind card content (-z-[1]); "front" places corners above full-bleed stage art (z-10). */
   layer?: "back" | "front";
 }
@@ -233,6 +277,7 @@ const CORNER_POSITIONS = {
 } as const;
 
 const CORNER_SETS = {
+  start: ["topLeft"],
   all: ["topLeft", "topRight", "bottomLeft", "bottomRight"],
   top: ["topLeft", "topRight"],
   diagonal: ["topLeft", "bottomRight"],
