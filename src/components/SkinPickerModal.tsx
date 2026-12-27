@@ -102,7 +102,7 @@ export const SkinPickerModal: React.FC<SkinPickerModalProps> = ({
       fullHeightOnMobile
       icon={
         <SkinIcon
-          asset={MOONLIT_ASSETS.misc.brandLogo}
+          role="brand"
           fallback={<Sparkles className="w-4 h-4 text-primary" aria-hidden="true" />}
           className="h-5 w-5"
         />

@@ -17,7 +17,7 @@ import {
 import { useAppStore, NavTab } from "../stores/appStore";
 import { getAppVersion } from "../lib/ipc";
 import { deferOverlayHistoryPop, pushOverlayBackHandler } from "../lib/mobileBackStack";
-import { SkinDivider, SkinIcon, useIsMoonlitSketch, useStageIllustration } from "./SkinDecor";
+import { SkinDivider, SkinIcon, useArtwork } from "./SkinDecor";
 import { SkinPickerModal } from "./SkinPickerModal";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
 import { isTauriRuntime } from "../lib/runtime";
@@ -38,8 +38,9 @@ export const Sidebar: React.FC = () => {
   const [appVersion, setAppVersion] = useState<string>("0.2.31");
   const [drawerExpanded, setDrawerExpanded] = useState<boolean>(false);
   const [skinPickerOpen, setSkinPickerOpen] = useState<boolean>(false);
-  const isMoonlit = useIsMoonlitSketch();
-  const illustration = useStageIllustration();
+  const stage = useArtwork()?.stage;
+  const isMoonlit = stage?.kind === "portrait";
+  const illustration = stage?.kind === "plate" ? stage : null;
 
   const drawerRef = useRef<HTMLDialogElement | null>(null);
   const sheetRef = useRef<HTMLElement | null>(null);
@@ -264,7 +265,7 @@ export const Sidebar: React.FC = () => {
               className="group relative flex h-9 w-9 shrink-0 items-center justify-center rounded-[5px] transition-all hover:scale-[1.04] hover:ring-2 hover:ring-[color:var(--accent-blue)]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--accent-blue)] active:scale-95 cursor-pointer"
             >
               <SkinIcon
-                asset={MOONLIT_ASSETS.misc.brandLogo}
+                role="brand"
                 fallback={
                   <img
                     src="/app-icon.png"
@@ -335,7 +336,7 @@ export const Sidebar: React.FC = () => {
             aria-hidden="true"
           >
             <img
-              src={MOONLIT_ASSETS.heroes.sidebarPeek}
+              src={stage.heroes.sidebarPeek}
               alt=""
               aria-hidden="true"
               decoding="async"
@@ -517,7 +518,7 @@ export const Sidebar: React.FC = () => {
                     className="group relative flex h-9 w-9 shrink-0 items-center justify-center rounded-[5px] transition-all hover:scale-[1.04] hover:ring-2 hover:ring-[color:var(--accent-blue)]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--accent-blue)] active:scale-95 cursor-pointer"
                   >
                     <SkinIcon
-                      asset={MOONLIT_ASSETS.misc.brandLogo}
+                      role="brand"
                       fallback={
                         <img
                           src="/app-icon.png"

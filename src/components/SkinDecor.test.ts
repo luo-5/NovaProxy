@@ -3,7 +3,7 @@ import { join, sep } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ARCHITECTURAL_ASSETS, CELESTIAL_ASSETS, JADE_ASSETS } from "../lib/skinAssets";
+import { ARCHITECTURAL_ASSETS, CELESTIAL_ASSETS, JADE_ASSETS, MOONLIT_ASSETS } from "../lib/skinAssets";
 import { UI_THEMES, type UiThemeId } from "../lib/themes";
 import {
   getProtocolFrameVariant,
@@ -11,6 +11,7 @@ import {
   SkinCornerOrnaments,
   SkinDivider,
   SkinEmptyIllustration,
+  SkinIcon,
   SkinPageBanner,
   SkinPowerArtwork,
 } from "./SkinDecor";
@@ -40,6 +41,21 @@ describe("Moonlit protocol frames", () => {
 });
 
 describe("Illustration delivery", () => {
+  it.each(UI_THEMES)("resolves the brand separately from Moonlit sprites for $id", ({ id }) => {
+    state.uiTheme = id;
+    const brands: Partial<Record<UiThemeId, string>> = {
+      "moonlit-sketch": MOONLIT_ASSETS.misc.brandLogo,
+      "celestial-atlas": CELESTIAL_ASSETS.misc.brandLogo,
+      "jade-landscape": JADE_ASSETS.misc.brandLogo,
+    };
+    const asset = MOONLIT_ASSETS.nav.dashboard;
+    const brand = renderToStaticMarkup(createElement(SkinIcon, { role: "brand", fallback: "default" }));
+    const sprite = renderToStaticMarkup(createElement(SkinIcon, { asset, fallback: "default" }));
+    expect(brand).toContain(brands[id] ?? "default");
+    expect(sprite).toContain(id === "moonlit-sketch" ? asset : "default");
+    expect(brand.includes("moonlit-ink-asset")).toBe(id === "moonlit-sketch");
+  });
+
   it.each([
     ["jade-landscape", Object.values(JADE_ASSETS).flatMap(Object.values), 18, 1_800_000],
     ["architectural-sketch", Object.values(ARCHITECTURAL_ASSETS), 8, 900_000],

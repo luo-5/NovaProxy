@@ -99,6 +99,7 @@ type AssetValues<T> = T extends string
   : { [K in keyof T]: AssetValues<T[K]> }[keyof T];
 
 export type MoonlitAssetPath = AssetValues<typeof MOONLIT_ASSETS>;
+export type MoonlitIconPath = Exclude<MoonlitAssetPath, typeof MOONLIT_ASSETS.misc.brandLogo>;
 export type MoonlitAssetGroup = keyof typeof MOONLIT_ASSETS;
 
 /** Artwork available only in Celestial Atlas, apart from the picker cover. */
@@ -174,3 +175,146 @@ export const ARCHITECTURAL_ASSETS = {
 export type CelestialAssetPath = AssetValues<typeof CELESTIAL_ASSETS>;
 export type JadeAssetPath = AssetValues<typeof JADE_ASSETS>;
 export type ArchitecturalAssetPath = AssetValues<typeof ARCHITECTURAL_ASSETS>;
+
+type SkinImage = `/themes/${string}/${string}.webp`;
+interface AssetTree {
+  readonly [key: string]: SkinImage | AssetTree;
+}
+export type CornerVariant = "lace" | "ribbon" | "leaf" | "dotted";
+
+interface IllustratedStage {
+  kind: "plate";
+  heroes: Record<"desktopIdle" | "desktopConnected" | "mobileHero" | "sidebarEmblem", SkinImage>;
+  prefix: string;
+  picture: string;
+  kicker: string;
+  title: string;
+  idle: string;
+  connected: string;
+  busy?: string;
+  seal?: SkinImage;
+  corners?: "all" | "start";
+}
+
+export interface SkinArtwork {
+  /** Full source inventory, including CSS tiles and theme-specific sprites. */
+  assets: AssetTree;
+  ink?: boolean;
+  cover?: SkinImage;
+  brand?: SkinImage;
+  stage?:
+    | { kind: "study"; backdrop: SkinImage }
+    | { kind: "portrait"; heroes: typeof MOONLIT_ASSETS.heroes; dark: SkinImage }
+    | IllustratedStage;
+  power?: Record<"idle" | "busy" | "connected", SkinImage>;
+  ornaments?: {
+    corner: SkinImage | Record<CornerVariant, SkinImage>;
+    front?: SkinImage;
+    divider: SkinImage | Record<"bow" | "diamond", SkinImage>;
+    active: SkinImage;
+    sparkle?: SkinImage;
+  };
+  empty?: { empty?: SkinImage; emptyConnections: SkinImage; emptyLogs: SkinImage };
+  headers?: { headerRules: SkinImage; headerSubs: SkinImage };
+}
+
+function illustratedPlate(
+  assets: typeof CELESTIAL_ASSETS | typeof JADE_ASSETS,
+  stage: Omit<IllustratedStage, "kind" | "heroes">,
+  ornaments: NonNullable<SkinArtwork["ornaments"]>,
+): SkinArtwork {
+  const { heroes, buttons, misc } = assets;
+  return {
+    assets,
+    cover: heroes.cover,
+    brand: misc.brandLogo,
+    stage: { kind: "plate", heroes, ...stage },
+    power: { idle: buttons.powerRingIdle, busy: buttons.powerRingBusy, connected: buttons.powerRingConnected },
+    ornaments,
+    empty: { emptyConnections: misc.emptyConnections, emptyLogs: misc.emptyLogs },
+    headers: { headerRules: misc.headerRules, headerSubs: misc.headerSubs },
+  };
+}
+
+/** A null entry intentionally uses the standard controls and CSS-only picker thumbnail. */
+export const SKIN_ARTWORK = {
+  "architectural-sketch": {
+    assets: ARCHITECTURAL_ASSETS,
+    cover: ARCHITECTURAL_ASSETS.cover,
+    stage: { kind: "study", backdrop: ARCHITECTURAL_ASSETS.backdropElevation },
+    ornaments: {
+      corner: ARCHITECTURAL_ASSETS.cornerDrafting,
+      divider: ARCHITECTURAL_ASSETS.dividerScale,
+      active: ARCHITECTURAL_ASSETS.activeBlueprintStamp,
+    },
+    empty: {
+      emptyConnections: ARCHITECTURAL_ASSETS.emptyConnections,
+      emptyLogs: ARCHITECTURAL_ASSETS.emptyLogs,
+    },
+    headers: { headerRules: ARCHITECTURAL_ASSETS.headerStudio, headerSubs: ARCHITECTURAL_ASSETS.headerStudio },
+  },
+  "soft-sketch": null,
+  "classic-modern": null,
+  "moonlit-sketch": {
+    assets: MOONLIT_ASSETS,
+    ink: true,
+    brand: MOONLIT_ASSETS.misc.brandLogo,
+    cover: MOONLIT_ASSETS.heroes.cover,
+    stage: { kind: "portrait", heroes: MOONLIT_ASSETS.heroes, dark: MOONLIT_ASSETS.misc.darkHero },
+    power: {
+      idle: MOONLIT_ASSETS.buttons.powerIdle,
+      busy: MOONLIT_ASSETS.buttons.powerConnecting,
+      connected: MOONLIT_ASSETS.buttons.powerConnected,
+    },
+    ornaments: {
+      corner: {
+        lace: MOONLIT_ASSETS.ornaments.cornerLaceSwirl,
+        ribbon: MOONLIT_ASSETS.ornaments.cornerRibbonBow,
+        leaf: MOONLIT_ASSETS.ornaments.cornerLeafSprig,
+        dotted: MOONLIT_ASSETS.ornaments.cornerDottedSwirl,
+      },
+      divider: {
+        bow: MOONLIT_ASSETS.ornaments.dividerRibbonBow,
+        diamond: MOONLIT_ASSETS.ornaments.dividerDiamondKnot,
+      },
+      active: MOONLIT_ASSETS.ornaments.ornamentRibbonBow,
+      sparkle: MOONLIT_ASSETS.ornaments.sparkleSingle,
+    },
+    empty: {
+      empty: MOONLIT_ASSETS.heroes.empty,
+      emptyConnections: MOONLIT_ASSETS.misc.emptyConnections,
+      emptyLogs: MOONLIT_ASSETS.misc.emptyLogs,
+    },
+    headers: { headerRules: MOONLIT_ASSETS.misc.headerRules, headerSubs: MOONLIT_ASSETS.misc.headerSubs },
+  },
+  "v10-clean": null,
+  "celestial-atlas": illustratedPlate(CELESTIAL_ASSETS, {
+    prefix: "atlas",
+    picture: "atlas-voyage",
+    kicker: "art.atlasChart",
+    title: "art.atlasTitle",
+    idle: "art.atlasIdle",
+    connected: "art.atlasConnected",
+  }, {
+    corner: CELESTIAL_ASSETS.ornaments.cornerAstrolabe,
+    front: CELESTIAL_ASSETS.ornaments.cornerCompass,
+    divider: CELESTIAL_ASSETS.ornaments.dividerStars,
+    active: CELESTIAL_ASSETS.ornaments.activeWing,
+  }),
+  "jade-landscape": illustratedPlate(JADE_ASSETS, {
+    prefix: "jade",
+    picture: "jade-scroll",
+    kicker: "art.jadeScroll",
+    title: "settings.uiThemes.jadeLandscape.name",
+    idle: "art.jadeIdle",
+    connected: "art.jadeConnected",
+    busy: "art.jadeBusy",
+    seal: JADE_ASSETS.ornaments.activeSeal,
+    corners: "start",
+  }, {
+    corner: JADE_ASSETS.ornaments.cornerCloud,
+    front: JADE_ASSETS.ornaments.cornerPine,
+    divider: JADE_ASSETS.ornaments.dividerScroll,
+    active: JADE_ASSETS.ornaments.activeSeal,
+  }),
+} as const satisfies Record<string, SkinArtwork | null>;

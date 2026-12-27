@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { ProtocolType } from "../lib/ipc";
-import { ARCHITECTURAL_ASSETS as ARCH, CELESTIAL_ASSETS as ATLAS, JADE_ASSETS as JADE, MOONLIT_ASSETS } from "../lib/skinAssets";
+import { SKIN_ARTWORK, type CornerVariant, type MoonlitIconPath, type SkinArtwork } from "../lib/skinAssets";
 import { useAppStore } from "../stores/appStore";
 
 function joinClassNames(...values: Array<string | false | null | undefined>): string {
@@ -12,75 +12,13 @@ export function useIsMoonlitSketch(): boolean {
 }
 
 // Only resolve assets for the active theme. Picker covers are deliberately separate.
-const artSets = {
-  "architectural-sketch": {
-    corner: ARCH.cornerDrafting,
-    stage: ARCH.cornerDrafting,
-    divider: ARCH.dividerScale,
-    active: ARCH.activeBlueprintStamp,
-    emptyConnections: ARCH.emptyConnections,
-    emptyLogs: ARCH.emptyLogs,
-    headerRules: ARCH.headerStudio,
-    headerSubs: ARCH.headerStudio,
-  },
-  "jade-landscape": {
-    corner: JADE.ornaments.cornerCloud,
-    stage: JADE.ornaments.cornerPine,
-    divider: JADE.ornaments.dividerScroll,
-    active: JADE.ornaments.activeSeal,
-    emptyConnections: JADE.misc.emptyConnections,
-    emptyLogs: JADE.misc.emptyLogs,
-    headerRules: JADE.misc.headerRules,
-    headerSubs: JADE.misc.headerSubs,
-    illustration: {
-      heroes: JADE.heroes,
-      buttons: JADE.buttons,
-      brand: JADE.misc.brandLogo,
-      seal: JADE.ornaments.activeSeal,
-      busy: "art.jadeBusy",
-      prefix: "jade",
-      picture: "jade-scroll",
-      kicker: "art.jadeScroll",
-      title: "settings.uiThemes.jadeLandscape.name",
-      idle: "art.jadeIdle",
-      connected: "art.jadeConnected",
-    },
-  },
-  "celestial-atlas": {
-    illustration: {
-      heroes: ATLAS.heroes,
-      buttons: ATLAS.buttons,
-      brand: ATLAS.misc.brandLogo,
-      seal: null,
-      busy: null,
-      prefix: "atlas",
-      picture: "atlas-voyage",
-      kicker: "art.atlasChart",
-      title: "art.atlasTitle",
-      idle: "art.atlasIdle",
-      connected: "art.atlasConnected",
-    },
-    corner: ATLAS.ornaments.cornerAstrolabe,
-    stage: ATLAS.ornaments.cornerCompass,
-    divider: ATLAS.ornaments.dividerStars,
-    active: ATLAS.ornaments.activeWing,
-    emptyConnections: ATLAS.misc.emptyConnections,
-    emptyLogs: ATLAS.misc.emptyLogs,
-    headerRules: ATLAS.misc.headerRules,
-    headerSubs: ATLAS.misc.headerSubs,
-  },
-} as const;
-
-function useArtwork() {
-  const theme = useAppStore((state) => state.uiTheme);
-  if (theme === "moonlit-sketch") return MOONLIT_ASSETS;
-  return theme === "architectural-sketch" || theme === "celestial-atlas" || theme === "jade-landscape"
-    ? artSets[theme] : null;
+export function useArtwork(): SkinArtwork | null {
+  return useAppStore((state) => SKIN_ARTWORK[state.uiTheme]);
 }
 
 export function useStageIllustration() {
-  const art = useArtwork();
-  return art && "illustration" in art ? art.illustration : null;
+  const stage = useArtwork()?.stage;
+  return stage?.kind === "plate" ? stage : null;
 }
 
 export function useHasIllustrations() {
@@ -164,24 +102,22 @@ export function SkinOrnament({ src, className }: SkinOrnamentProps) {
   );
 }
 
-interface SkinIconProps {
-  asset: string;
+type SkinIconProps = {
   fallback: ReactNode;
   className?: string;
   imgClassName?: string;
-}
+} & ({ role: "brand"; asset?: never } | { role?: "sprite"; asset: MoonlitIconPath });
 
 export function SkinIcon({
+  role,
   asset,
   fallback,
   className,
   imgClassName,
 }: SkinIconProps) {
   const art = useArtwork();
-  if (!art) return <>{fallback}</>;
-  const brand = "illustration" in art && asset === MOONLIT_ASSETS.misc.brandLogo
-    ? art.illustration.brand : null;
-  if (!brand && art !== MOONLIT_ASSETS) return <>{fallback}</>;
+  const src = role === "brand" ? art?.brand : art?.ink ? asset : null;
+  if (!src) return <>{fallback}</>;
 
   return (
     <span
@@ -189,13 +125,13 @@ export function SkinIcon({
       aria-hidden="true"
     >
       <img
-        src={brand ?? asset}
+        src={src}
         alt=""
         aria-hidden="true"
         decoding="async"
         draggable={false}
         className={joinClassNames(
-          !brand && "moonlit-ink-asset",
+          art?.ink && "moonlit-ink-asset",
           "h-full w-full object-contain",
           imgClassName
         )}
@@ -216,24 +152,18 @@ export function SkinPowerArtwork({
   className,
 }: SkinPowerArtworkProps) {
   const art = useArtwork();
-  if (art && "illustration" in art) {
-    const { buttons, prefix } = art.illustration;
-    const { powerRingIdle, powerRingBusy, powerRingConnected } = buttons;
+  if (!art?.power) return null;
+  const asset = busy ? art.power.busy : connected ? art.power.connected : art.power.idle;
+  if (art.stage?.kind === "plate") {
+    const { prefix } = art.stage;
     return (
       <img
         alt="" aria-hidden="true" draggable={false}
-        src={busy ? powerRingBusy : connected ? powerRingConnected : powerRingIdle}
+        src={asset}
         className={joinClassNames(`${prefix}-power-rim pointer-events-none`, busy && `${prefix}-turning`)}
       />
     );
   }
-  if (art !== MOONLIT_ASSETS) return null;
-
-  const asset = busy
-    ? MOONLIT_ASSETS.buttons.powerConnecting
-    : connected
-      ? MOONLIT_ASSETS.buttons.powerConnected
-      : MOONLIT_ASSETS.buttons.powerIdle;
 
   return (
     <img
@@ -252,8 +182,6 @@ export function SkinPowerArtwork({
   );
 }
 
-type CornerVariant = "lace" | "ribbon" | "leaf" | "dotted";
-
 interface SkinCornerOrnamentsProps {
   variant?: CornerVariant;
   className?: string;
@@ -261,13 +189,6 @@ interface SkinCornerOrnamentsProps {
   /** "back" keeps ink behind card content (-z-[1]); "front" places corners above full-bleed stage art (z-10). */
   layer?: "back" | "front";
 }
-
-const CORNER_ASSETS: Record<CornerVariant, string> = {
-  lace: MOONLIT_ASSETS.ornaments.cornerLaceSwirl,
-  ribbon: MOONLIT_ASSETS.ornaments.cornerRibbonBow,
-  leaf: MOONLIT_ASSETS.ornaments.cornerLeafSprig,
-  dotted: MOONLIT_ASSETS.ornaments.cornerDottedSwirl,
-};
 
 const CORNER_POSITIONS = {
   topLeft: "left-1 top-1",
@@ -290,9 +211,9 @@ export function SkinCornerOrnaments({
   layer = "back",
 }: SkinCornerOrnamentsProps) {
   const art = useArtwork();
-  if (!art) return null;
-  const moonlit = "ornaments" in art;
-  const src = moonlit ? CORNER_ASSETS[variant] : layer === "front" ? art.stage : art.corner;
+  if (!art?.ornaments) return null;
+  const { corner, front } = art.ornaments;
+  const src = layer === "front" && front ? front : typeof corner === "string" ? corner : corner[variant];
   return (
     <span
       className={joinClassNames(
@@ -312,7 +233,7 @@ export function SkinCornerOrnaments({
           draggable={false}
           className={joinClassNames(
             "pointer-events-none absolute select-none object-contain",
-            moonlit ? "moonlit-ink-asset h-11 w-11 opacity-[0.22] dark:opacity-[0.16]" : "skin-engraving skin-corner",
+            art.ink ? "moonlit-ink-asset h-11 w-11 opacity-[0.22] dark:opacity-[0.16]" : "skin-engraving skin-corner",
             CORNER_POSITIONS[position]
           )}
         />
@@ -323,9 +244,10 @@ export function SkinCornerOrnaments({
 
 export function SkinActiveNodeDecor() {
   const art = useArtwork();
-  if (!art) return null;
-  if ("active" in art) {
-    return <img alt="" aria-hidden="true" draggable={false} src={art.active}
+  if (!art?.ornaments) return null;
+  const { active, sparkle } = art.ornaments;
+  if (!sparkle) {
+    return <img alt="" aria-hidden="true" draggable={false} src={active}
       className="skin-engraving skin-active-stamp pointer-events-none absolute select-none object-contain" />;
   }
 
@@ -335,7 +257,7 @@ export function SkinActiveNodeDecor() {
       aria-hidden="true"
     >
       <img
-        src={MOONLIT_ASSETS.ornaments.ornamentRibbonBow}
+        src={active}
         alt=""
         aria-hidden="true"
         decoding="async"
@@ -343,7 +265,7 @@ export function SkinActiveNodeDecor() {
         className="moonlit-ink-asset pointer-events-none absolute -left-1 -top-1 h-8 w-8 select-none object-contain opacity-[0.24]"
       />
       <img
-        src={MOONLIT_ASSETS.ornaments.ornamentRibbonBow}
+        src={active}
         alt=""
         aria-hidden="true"
         decoding="async"
@@ -351,7 +273,7 @@ export function SkinActiveNodeDecor() {
         className="moonlit-ink-asset pointer-events-none absolute -right-1 -top-1 h-8 w-8 -scale-x-100 select-none object-contain opacity-[0.24]"
       />
       <img
-        src={MOONLIT_ASSETS.ornaments.sparkleSingle}
+        src={sparkle}
         alt=""
         aria-hidden="true"
         decoding="async"
@@ -369,13 +291,10 @@ interface SkinDividerProps {
 
 export function SkinDivider({ variant = "diamond", className }: SkinDividerProps) {
   const art = useArtwork();
-  if (!art || (variant === "header" && !("divider" in art))) return null;
-
-  const asset = "divider" in art
-    ? art.divider
-    : variant === "bow"
-      ? art.ornaments.dividerRibbonBow
-      : art.ornaments.dividerDiamondKnot;
+  const divider = art?.ornaments?.divider;
+  if (!divider) return null;
+  const asset = typeof divider === "string" ? divider : variant === "header" ? null : divider[variant];
+  if (!asset) return null;
 
   return (
     <div
@@ -392,7 +311,7 @@ export function SkinDivider({ variant = "diamond", className }: SkinDividerProps
         decoding="async"
         draggable={false}
         className={joinClassNames("pointer-events-none h-4 max-w-full select-none object-contain md:h-5",
-          "divider" in art ? "skin-engraving" : "moonlit-ink-asset")}
+          art?.ink ? "moonlit-ink-asset" : "skin-engraving")}
       />
     </div>
   );
@@ -413,10 +332,8 @@ export function SkinEmptyIllustration({
   className,
 }: SkinEmptyIllustrationProps) {
   const art = useArtwork();
-  if (!art) return null;
-  const moonlit = "heroes" in art;
-  const src = kind === "empty" ? (moonlit ? art.heroes.empty : null)
-    : moonlit ? art.misc[kind] : art[kind];
+  const src = art?.empty?.[kind];
+  const sparkle = art?.ornaments?.sparkle;
   if (!src) return null;
 
   // Decorative by default: the surrounding empty-state copy already carries the meaning.
@@ -437,11 +354,11 @@ export function SkinEmptyIllustration({
           draggable={false}
           loading="lazy"
           className={joinClassNames("mx-auto block max-h-56 w-full object-contain",
-            moonlit ? "moonlit-ink-asset moonlit-empty-illustration" : "skin-empty-art")}
+            art?.ink ? "moonlit-ink-asset moonlit-empty-illustration" : "skin-empty-art")}
         />
         {/* A single pencil sparkle drifting off the upper-right corner of the sketch. */}
-        {moonlit && <img
-          src={MOONLIT_ASSETS.ornaments.sparkleSingle}
+        {sparkle && <img
+          src={sparkle}
           alt=""
           aria-hidden="true"
           decoding="async"
@@ -465,9 +382,10 @@ interface SkinPageBannerProps {
 
 export function SkinPageBanner({ kind, className }: SkinPageBannerProps) {
   const art = useArtwork();
-  if (!art) return null;
-  if (!("misc" in art)) {
-    return <img alt="" aria-hidden="true" draggable={false} src={art[kind]}
+  const src = art?.headers?.[kind];
+  if (!src) return null;
+  if (!art?.ink) {
+    return <img alt="" aria-hidden="true" draggable={false} src={src}
       className="skin-page-study pointer-events-none absolute right-0 top-0 hidden select-none object-contain object-right md:block" />;
   }
 
@@ -480,7 +398,7 @@ export function SkinPageBanner({ kind, className }: SkinPageBannerProps) {
       aria-hidden="true"
     >
       <img
-        src={art.misc[kind]}
+        src={src}
         alt=""
         aria-hidden="true"
         decoding="async"

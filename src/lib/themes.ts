@@ -5,21 +5,14 @@
  * 1. Create `src/styles/themes/<your-theme>.css` defining Light
  *    `[data-ui-theme="<your-theme>"]` and Dark `:root.dark[data-ui-theme="<your-theme>"]`
  *    CSS variable & component overrides, then `@import` it in `src/styles/themes/index.css`.
- * 2. Append one entry below in `UI_THEMES` and add the ID to `UiThemeId`
- *    and the boot-time allowlist in `public/theme-init.js`.
+ * 2. Append metadata below and artwork (or null) in SKIN_ARTWORK. Keep the
+ *    boot-time allowlist in public/theme-init.js and scripts/test-browser.cjs in sync.
  * 3. Add matching `settings.uiThemes.<camelCase>.{name,desc,badge}` strings in
  *    `src/i18n/locales/zh-CN.json` and `src/i18n/locales/en-US.json`.
  */
-import { ARCHITECTURAL_ASSETS, CELESTIAL_ASSETS, JADE_ASSETS, MOONLIT_ASSETS } from "./skinAssets";
+import { SKIN_ARTWORK } from "./skinAssets";
 
-export type UiThemeId =
-  | "architectural-sketch"
-  | "soft-sketch"
-  | "classic-modern"
-  | "moonlit-sketch"
-  | "v10-clean"
-  | "celestial-atlas"
-  | "jade-landscape";
+export type UiThemeId = keyof typeof SKIN_ARTWORK;
 
 export type UiThemePreviewShape =
   | "architectural"
@@ -52,14 +45,13 @@ export interface UiThemeDefinition {
 
 export const DEFAULT_UI_THEME: UiThemeId = "architectural-sketch";
 
-export const UI_THEMES: readonly UiThemeDefinition[] = [
+const THEME_METADATA: readonly Omit<UiThemeDefinition, "coverImage">[] = [
   {
     id: "architectural-sketch",
     nameKey: "settings.uiThemes.architecturalSketch.name",
     descKey: "settings.uiThemes.architecturalSketch.desc",
     badgeKey: "settings.uiThemes.architecturalSketch.badge",
     previewShape: "architectural",
-    coverImage: ARCHITECTURAL_ASSETS.cover,
     swatches: {
       light: {
         canvas: "#EFEBE2",
@@ -123,7 +115,6 @@ export const UI_THEMES: readonly UiThemeDefinition[] = [
     descKey: "settings.uiThemes.moonlitSketch.desc",
     badgeKey: "settings.uiThemes.moonlitSketch.badge",
     previewShape: "moonlit",
-    coverImage: MOONLIT_ASSETS.heroes.cover,
     swatches: {
       light: {
         canvas: "#FAFAFB",
@@ -166,7 +157,6 @@ export const UI_THEMES: readonly UiThemeDefinition[] = [
     descKey: "settings.uiThemes.celestialAtlas.desc",
     badgeKey: "settings.uiThemes.celestialAtlas.badge",
     previewShape: "celestial",
-    coverImage: CELESTIAL_ASSETS.heroes.cover,
     swatches: {
       light: {
         canvas: "#F5F1E6",
@@ -188,7 +178,6 @@ export const UI_THEMES: readonly UiThemeDefinition[] = [
     descKey: "settings.uiThemes.jadeLandscape.desc",
     badgeKey: "settings.uiThemes.jadeLandscape.badge",
     previewShape: "jade",
-    coverImage: JADE_ASSETS.heroes.cover,
     swatches: {
       light: {
         canvas: "#F3EFE6",
@@ -205,6 +194,11 @@ export const UI_THEMES: readonly UiThemeDefinition[] = [
     },
   },
 ] as const;
+
+export const UI_THEMES: readonly UiThemeDefinition[] = THEME_METADATA.map((theme) => {
+  const coverImage = SKIN_ARTWORK[theme.id]?.cover;
+  return coverImage ? { ...theme, coverImage } : theme;
+});
 
 const UI_THEME_ID_SET = new Set<string>(UI_THEMES.map((item) => item.id));
 

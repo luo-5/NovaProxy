@@ -1,9 +1,10 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readFileSync, readdirSync } from "node:fs";
+import { resolve, sep } from "node:path";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import zhCN from "../i18n/locales/zh-CN.json";
 import enUS from "../i18n/locales/en-US.json";
+import { SKIN_ARTWORK } from "./skinAssets";
 import {
   DEFAULT_UI_THEME,
   UI_THEMES,
@@ -22,6 +23,41 @@ function readNestedKey(obj: Record<string, unknown>, path: string): unknown {
 }
 
 describe("UI theme registry", () => {
+  it("matches the boot allowlist, browser matrix, picker covers and on-disk artwork in both directions", () => {
+    // Read only the data literals. Importing the browser runner would start Chromium.
+    function literal(script: string, name: string) {
+      const source = readFileSync(resolve(__dirname, "../..", script), "utf8");
+      const match = source.match(new RegExp("\\b" + name + "\\s*=\\s*([^;]+);"));
+      if (!match) throw new Error(script + " missing " + name);
+      return JSON.parse(match[1].replace(/,\s*([}\]])/g, "$1"));
+    }
+    const ids = UI_THEMES.map(({ id }) => id);
+    expect(Object.keys(SKIN_ARTWORK)).toEqual(ids);
+    expect(literal("public/theme-init.js", "validUiThemes")).toEqual(
+      Object.fromEntries(ids.map((id) => [id, true]))
+    );
+    expect(literal("scripts/test-browser.cjs", "skins")).toEqual(ids);
+    expect(literal("scripts/test-browser.cjs", "covers")).toEqual(
+      UI_THEMES.flatMap(({ coverImage }) => coverImage ? [coverImage.replace(/^\/themes\//, "")] : [])
+    );
+
+    function paths(value: unknown): string[] {
+      if (typeof value === "string" && value.startsWith("/themes/")) return [value];
+      return value && typeof value === "object" ? Object.values(value).flatMap(paths) : [];
+    }
+    const declared = ids.flatMap((id) => {
+      const art = SKIN_ARTWORK[id];
+      const files = paths(art?.assets);
+      expect(new Set(paths(art)), id).toEqual(new Set(files));
+      expect(files.every((url) => url.startsWith("/themes/" + id + "/")), id).toBe(true);
+      return files;
+    });
+    const installed = readdirSync(resolve(__dirname, "../../public/themes"), { recursive: true, encoding: "utf8" })
+      .filter((file) => file.endsWith(".webp"))
+      .map((file) => "/themes/" + file.split(sep).join("/"));
+    expect(declared.sort()).toEqual(installed.sort());
+  });
+
   it("contains unique theme ids and includes the default theme", () => {
     const ids = UI_THEMES.map((t) => t.id);
     expect(new Set(ids).size).toBe(ids.length);

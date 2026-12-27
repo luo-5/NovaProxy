@@ -1,16 +1,16 @@
 import { Power, Copy, Check } from "../../components/icons/SketchIcons";
 import { StructuralStudyArt } from "../../components/StructuralStudyArt";
-import { SkinCornerOrnaments, SkinDivider, SkinPowerArtwork, useStageIllustration } from "../../components/SkinDecor";
-import { ARCHITECTURAL_ASSETS, MOONLIT_ASSETS } from "../../lib/skinAssets";
-import { useAppStore } from "../../stores/appStore";
+import { SkinCornerOrnaments, SkinDivider, SkinPowerArtwork, useArtwork } from "../../components/SkinDecor";
+import { MOONLIT_ASSETS } from "../../lib/skinAssets";
 import type { DashboardState } from "./useDashboard";
 
 export function ConnectionStage({ state }: { state: DashboardState }) {
-  const skin = useAppStore((s) => s.uiTheme);
-  const illustration = useStageIllustration();
-  const architectural = skin === "architectural-sketch";
+  const stage = useArtwork()?.stage;
+  const isMoonlit = stage?.kind === "portrait";
+  const illustration = stage?.kind === "plate" ? stage : null;
+  const architectural = stage?.kind === "study";
   const {
-    t, isMoonlit, isConnected, theme, busy, androidVpnStatus, errorMsg, portCopied,
+    t, isConnected, theme, busy, androidVpnStatus, errorMsg, portCopied,
     isAndroid, isAndroidRootTun, handleToggleConnect, activePort, copyProxyPort, proxyUrl,
     handleCopyProxyUrl, isTransitioning, connectionLabel, isTesting,
   } = state;
@@ -32,7 +32,7 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
             <div className="absolute inset-0" aria-hidden="true">
               {theme === "dark" ? (
                 <img
-                  src={MOONLIT_ASSETS.misc.darkHero}
+                  src={stage.dark}
                   alt=""
                   aria-hidden="true"
                   decoding="async"
@@ -43,13 +43,13 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
                 <picture aria-hidden="true">
                   <source
                     media="(max-width: 1023px)"
-                    srcSet={MOONLIT_ASSETS.heroes.mobilePortrait}
+                    srcSet={stage.heroes.mobilePortrait}
                   />
                   <img
                     src={
                       isConnected
-                        ? MOONLIT_ASSETS.heroes.desktopConnected
-                        : MOONLIT_ASSETS.heroes.desktopIdle
+                        ? stage.heroes.desktopConnected
+                        : stage.heroes.desktopIdle
                     }
                     alt=""
                     aria-hidden="true"
@@ -105,7 +105,7 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
                 {errorMsg && (
                   <div className="moonlit-stage-badge flex items-center gap-2 rounded-lg border border-[color:var(--key-line)] p-2 shadow-sm backdrop-blur-md">
                     <img
-                      src={MOONLIT_ASSETS.heroes.error}
+                      src={stage.heroes.error}
                       alt=""
                       aria-hidden="true"
                       decoding="async"
@@ -120,7 +120,7 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
                 {isTesting && (
                   <div className="moonlit-stage-badge flex items-center gap-2 rounded-lg border border-[color:var(--key-line)] p-2 shadow-sm backdrop-blur-md">
                     <img
-                      src={MOONLIT_ASSETS.heroes.testing}
+                      src={stage.heroes.testing}
                       alt=""
                       aria-hidden="true"
                       decoding="async"
@@ -251,11 +251,11 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
         ) : (
           <>
             {architectural && (
-              <img src={ARCHITECTURAL_ASSETS.backdropElevation} alt="" aria-hidden="true"
+              <img src={stage.backdrop} alt="" aria-hidden="true"
                 className="study-elevation pointer-events-none absolute select-none" />
             )}
             {architectural || illustration ? (
-              <SkinCornerOrnaments layer="front" positions={skin === "jade-landscape" ? "start" : "all"} className="hidden lg:block" />
+              <SkinCornerOrnaments layer="front" positions={illustration?.corners ?? "all"} className="hidden lg:block" />
             ) : (
               <div className="draft-registration hidden lg:block" aria-hidden="true">
                 <i className="tl" />
