@@ -354,13 +354,16 @@ impl BackupPayload {
         if app.mixed_port == 0 || app.clash_api_port == 0 {
             return Err(INVALID.into());
         }
-        if app
-            .active_node_id
-            .as_deref()
-            .is_some_and(|id| !nodes.contains(id))
-        {
-            app.active_node_id = self.nodes.first().map(|n| n.id.clone());
-            warnings.push("selection_reset");
+        if app.active_node_id.is_some() {
+            // Older databases also store names. Pin the same ID startup
+            // would select before moving the data to another device.
+            let selected = super::runtime::find_target_node(&self.nodes, app, None);
+            if selected.is_none() {
+                warnings.push("selection_reset");
+            }
+            app.active_node_id = selected
+                .or_else(|| self.nodes.first())
+                .map(|node| node.id.clone());
         }
         // Privileged actions and private local listener settings must be explicitly
         // configured on the new device. Never export Clash or LAN secrets.
@@ -661,6 +664,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn backup_resolves_legacy_active_names_like_startup_before_replacing() {
+        let db = seed();
+        let mut data = db.backup_snapshot().unwrap();
+        let mut target =
+            crate::parser::parse_share_link("socks5://example.org:1080#second").unwrap();
+        target.id = "selected".into();
+        data.nodes.push(target);
+        for stored in [" second ", " selected "] {
+            data.app_settings.active_node_id = Some(stored.into());
+            let preview = data.validate_and_clean().unwrap();
+            assert_eq!(
+                data.app_settings.active_node_id.as_deref(),
+                Some("selected")
+            );
+            assert!(!preview.warnings.contains(&"selection_reset"));
+        }
+        db.apply_backup(data, BackupRestoreMode::Replace).unwrap();
+        assert_eq!(
+            db.get_app_settings().unwrap().active_node_id.as_deref(),
+            Some("selected")
+        );
     }
 
     #[test]

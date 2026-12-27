@@ -215,8 +215,19 @@ impl Database {
                 )
             })
             .collect();
+        // A dangling source tag must not silently acquire a destination
+        // group just because the two databases reused an identifier.
+        let local_tags: HashSet<_> = groups
+            .iter()
+            .map(|g| crate::service::groups::tag(&g.id))
+            .collect();
         for rule in &mut data.routing_settings.custom_rules {
             if let RuleAction::Tag(tag) = &mut rule.action {
+                if local_tags.contains(tag) && !tags.contains_key(tag) {
+                    return Err(StorageError::NotFound(
+                        "备份中的规则引用了缺失的策略组".into(),
+                    ));
+                }
                 if let Some(mapped) = tags
                     .get(tag)
                     .or_else(|| node_map.get(tag))
@@ -364,6 +375,34 @@ mod tests {
             .is_err());
         assert_eq!(dest.list_subscriptions().unwrap(), vec![sub("local")]);
         assert_eq!(dest.get_app_settings_strict().unwrap(), app);
+    }
+
+    #[test]
+    fn orphan_policy_tags_cannot_capture_an_unrelated_destination_group() {
+        let src = Database::open_in_memory().unwrap();
+        let dest = Database::open_in_memory().unwrap();
+        dest.upsert_group(&NodeGroup {
+            id: "same-id".into(),
+            name: "local".into(),
+            is_user_defined: true,
+            ..Default::default()
+        })
+        .unwrap();
+        src.upsert_subscription(&sub("incoming")).unwrap();
+        let mut data = src.backup_snapshot().unwrap();
+        data.routing_settings.custom_rules.push(RuleItem {
+            id: "orphan".into(),
+            enabled: true,
+            rule_type: RuleType::Domain,
+            pattern: "example.org".into(),
+            action: RuleAction::Tag(crate::service::groups::tag("same-id")),
+            description: None,
+            sort_order: 0,
+        });
+        assert!(dest.apply_backup(data, BackupRestoreMode::Merge).is_err());
+        assert!(dest.list_subscriptions().unwrap().is_empty());
+        assert!(dest.list_routing_rules().unwrap().is_empty());
+        assert_eq!(dest.list_groups().unwrap()[0].name, "local");
     }
 
     #[test]
