@@ -9,7 +9,7 @@ pub async fn tcp_ping(host: &str, port: u16, timeout_duration: Duration) -> Resu
     let addr = format!("{formatted_host}:{port}");
     let connect_fut = tokio::net::TcpStream::connect(&addr);
     match tokio::time::timeout(timeout_duration, connect_fut).await {
-        Ok(Ok(_)) => Ok(start.elapsed().as_millis() as i64),
+        Ok(Ok(_)) => Ok(start.elapsed().as_millis().max(1) as i64),
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => Err("TCP connect timeout".to_string()),
     }
@@ -112,10 +112,19 @@ pub async fn probe_clash_api_delay(
         }
         let json: serde_json::Value =
             serde_json::from_slice(&body).map_err(|_| "Invalid Clash API delay response")?;
-        if let Some(delay) = json.get("delay").and_then(|v| v.as_i64()) {
-            return Ok(delay.max(1));
+        // A 200 response may still carry an error sentinel. Do not try a
+        // different alias after a measurement failed on a registered tag.
+        if ["message", "error"].iter().any(|field| {
+            json[*field]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty())
+        }) {
+            return Err("内核未能完成延迟测量".into());
         }
-        last_err = "Clash API returned no delay measurement".into();
+        return json["delay"]
+            .as_i64()
+            .filter(|&delay| delay > 0)
+            .ok_or_else(|| "内核没有返回有效延迟".into());
     }
 
     Err(last_err)
@@ -206,7 +215,6 @@ pub async fn probe_url_via_socks_proxy_warmed(
         .map_err(|e| e.to_string())?;
 
     // Step 1: warm up the proxy tunnel; fail fast on dead nodes without doubling timeout.
-    let start1 = Instant::now();
     let resp1 = client
         .get(test_url)
         .timeout(timeout_duration)
@@ -217,7 +225,6 @@ pub async fn probe_url_via_socks_proxy_warmed(
     if !status1.is_success() && !status1.is_redirection() {
         return Err(format!("Proxy URL test returned HTTP {}", status1));
     }
-    let cold_ms = start1.elapsed().as_millis().max(1) as i64;
     if resp1.content_length().is_some_and(|len| len <= 4096) {
         resp1
             .bytes()
@@ -231,12 +238,19 @@ pub async fn probe_url_via_socks_proxy_warmed(
         Ok(resp2) if resp2.status().is_success() || resp2.status().is_redirection() => {
             Ok(start2.elapsed().as_millis().max(1) as i64)
         }
-        _ => Ok(cold_ms),
+        Ok(resp) => Err(format!("测速请求返回 HTTP {}", resp.status())),
+        Err(error) => Err(error.without_url().to_string()),
     }
 }
 
 /// Returns true for protocols that operate strictly over UDP/QUIC where TCP SYN ping always fails.
 pub fn is_udp_only_node(node: &ProxyNode) -> bool {
+    if matches!(
+        node.transport_kind(),
+        crate::model::TransportKind::Mkcp | crate::model::TransportKind::Quic
+    ) {
+        return true;
+    }
     match &node.settings {
         crate::model::ProtocolConfig::WireGuard(_)
         | crate::model::ProtocolConfig::AmneziaWg(_)

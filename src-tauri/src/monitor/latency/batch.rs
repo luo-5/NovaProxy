@@ -1,6 +1,48 @@
 //! Batched measurements grouped by engine and bounded by probe concurrency.
 
 use super::*;
+
+/// Keep only a bounded number of jobs alive. Dropping a batch aborts every
+/// owned task (including any temporary core) instead of detaching JoinHandles.
+struct ProbeQueue<T> {
+    active: tokio::task::JoinSet<T>,
+    results: Vec<T>,
+    limit: usize,
+}
+
+impl<T: Send + 'static> ProbeQueue<T> {
+    fn new(limit: usize) -> Self {
+        Self {
+            active: tokio::task::JoinSet::new(),
+            results: Vec::new(),
+            limit: limit.max(1),
+        }
+    }
+
+    async fn push(&mut self, job: impl std::future::Future<Output = T> + Send + 'static) {
+        if self.active.len() >= self.limit {
+            self.collect_one().await;
+        }
+        self.active.spawn(job);
+    }
+
+    async fn collect_one(&mut self) {
+        if let Some(item) = self.active.join_next().await {
+            match item {
+                Ok(result) => self.results.push(result),
+                Err(_) => tracing::warn!("Latency probe task did not complete"),
+            }
+        }
+    }
+
+    async fn finish(mut self) -> Vec<T> {
+        while !self.active.is_empty() {
+            self.collect_one().await;
+        }
+        self.results
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn batch_probe_with_clash_api(
     engine: CoreType,
@@ -12,11 +54,8 @@ pub(super) async fn batch_probe_with_clash_api(
     timeout_duration: Duration,
     concurrency: usize,
 ) -> HashMap<String, Result<i64, String>> {
-    let sem = Arc::new(Semaphore::new(concurrency.max(1)));
-    let mut handles = Vec::with_capacity(nodes.len());
-
+    let mut jobs = ProbeQueue::new(concurrency);
     for node in nodes {
-        let permit_sem = sem.clone();
         let id = node.id.clone();
         let candidates = build_clash_delay_candidates(
             engine,
@@ -25,8 +64,7 @@ pub(super) async fn batch_probe_with_clash_api(
         );
         let secret_owned = secret.map(|s| s.to_string());
         let url_owned = test_url.to_string();
-        handles.push(tokio::spawn(async move {
-            let _permit = permit_sem.acquire_owned().await;
+        jobs.push(async move {
             let candidate_refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
             let res = probe_clash_api_delay(
                 clash_port,
@@ -37,16 +75,10 @@ pub(super) async fn batch_probe_with_clash_api(
             )
             .await;
             (id, res)
-        }));
+        })
+        .await;
     }
-
-    let mut out = HashMap::with_capacity(handles.len());
-    for h in handles {
-        if let Ok((id, res)) = h.await {
-            out.insert(id, res);
-        }
-    }
-    out
+    jobs.finish().await.into_iter().collect()
 }
 
 /// Tests all provided nodes concurrently and persists results to `Database`.
@@ -96,32 +128,24 @@ pub async fn test_nodes_batch_with_dns(
 
     let mut url_probe_nodes: Vec<ProxyNode> = Vec::new();
     if mode == LatencyTestMode::Tcp {
-        let sem = Arc::new(Semaphore::new(32));
-        let mut handles = Vec::with_capacity(nodes.len());
+        let mut jobs = ProbeQueue::new(32);
         for node in &nodes {
             if is_udp_only_node(node) {
-                // F-05: UDP-only nodes cannot be TCP-pinged; route them to URL proxy probing
                 url_probe_nodes.push(node.clone());
                 continue;
             }
-            let permit_sem = sem.clone();
             let id = node.id.clone();
             let server = node.server.clone();
             let port = node.port;
-            handles.push(tokio::spawn(async move {
-                let _permit = permit_sem.acquire_owned().await;
-                let res = tcp_ping(&server, port, timeout_duration).await;
-                (id, res)
-            }));
+            jobs.push(async move { (id, tcp_ping(&server, port, timeout_duration).await) })
+                .await;
         }
-        for h in handles {
-            if let Ok((id, res)) = h.await {
-                let (lat, err) = match res {
-                    Ok(ms) => (Some(ms), None),
-                    Err(e) => (None, Some(e)),
-                };
-                result_map.insert(id, (lat, err));
-            }
+        for (id, res) in jobs.finish().await {
+            let (lat, err) = match res {
+                Ok(ms) => (Some(ms), None),
+                Err(e) => (None, Some(e)),
+            };
+            result_map.insert(id, (lat, err));
         }
     } else {
         url_probe_nodes = nodes.clone();
@@ -156,20 +180,19 @@ pub async fn test_nodes_batch_with_dns(
         let mut node_resolved_ips: HashMap<String, Vec<IpAddr>> = HashMap::new();
         let mut node_regions: HashMap<String, NodeRegion> = HashMap::new();
         if !singbox_nodes.is_empty() || !mihomo_nodes.is_empty() {
-            let mut resolve_handles = Vec::new();
+            let mut jobs = ProbeQueue::new(32);
             for node in singbox_nodes.iter().chain(mihomo_nodes.iter()) {
                 let n = node.clone();
-                resolve_handles.push(tokio::spawn(async move {
+                jobs.push(async move {
                     let ips = resolve_node_ips_for_probe(&n).await;
                     let region = detect_node_region(&n.server, &ips);
                     (n.id, ips, region)
-                }));
+                })
+                .await;
             }
-            for h in resolve_handles {
-                if let Ok((id, ips, region)) = h.await {
-                    node_resolved_ips.insert(id.clone(), ips);
-                    node_regions.insert(id, region);
-                }
+            for (id, ips, region) in jobs.finish().await {
+                node_resolved_ips.insert(id.clone(), ips);
+                node_regions.insert(id, region);
             }
         }
 
@@ -396,18 +419,15 @@ pub async fn test_nodes_batch_with_dns(
         // Xray-exclusive nodes (XHTTP / mKCP) and `sing-box` custom `http://` probes:
         // bounded ephemeral warmed SOCKS probes
         if !direct_single_probe_nodes.is_empty() {
-            let sem = Arc::new(Semaphore::new(4));
             let all_nodes_arc = Arc::new(nodes.clone());
-            let mut handles = Vec::with_capacity(direct_single_probe_nodes.len());
+            let mut jobs = ProbeQueue::new(4);
             for node in direct_single_probe_nodes {
-                let permit_sem = sem.clone();
                 let cm = core_manager.clone();
                 let s = settings.clone();
                 let dns_clone = effective_base_dns.clone();
                 let url = test_url.to_string();
                 let all_ref = all_nodes_arc.clone();
-                handles.push(tokio::spawn(async move {
-                    let _permit = permit_sem.acquire_owned().await;
+                jobs.push(async move {
                     let res = test_single_node_latency_with_context(
                         &cm,
                         &node,
@@ -421,16 +441,15 @@ pub async fn test_nodes_batch_with_dns(
                     )
                     .await;
                     (node.id, res)
-                }));
+                })
+                .await;
             }
-            for h in handles {
-                if let Ok((id, res)) = h.await {
-                    let (lat, err) = match res {
-                        Ok(ms) => (Some(ms), None),
-                        Err(e) => (None, Some(e)),
-                    };
-                    result_map.insert(id, (lat, err));
-                }
+            for (id, res) in jobs.finish().await {
+                let (lat, err) = match res {
+                    Ok(ms) => (Some(ms), None),
+                    Err(e) => (None, Some(e)),
+                };
+                result_map.insert(id, (lat, err));
             }
         }
     }

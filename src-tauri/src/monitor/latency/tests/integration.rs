@@ -528,3 +528,118 @@ async fn test_is_loopback_tcp_listening_does_not_bind_free_port() {
     );
     drop(listener);
 }
+
+#[tokio::test]
+async fn failed_or_incomplete_clash_measurement_is_not_a_fast_proxy() {
+    for body in [
+        r#"{"delay":-1}"#,
+        r#"{"delay":0}"#,
+        r#"{"delay":25,"message":"timeout"}"#,
+    ] {
+        let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = api.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = api.accept().await.unwrap();
+            let _ = stream.read(&mut [0; 1024]).await.unwrap();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+        let result = probe_clash_api_delay(
+            port,
+            None,
+            &["test"],
+            DEFAULT_LATENCY_TEST_URL,
+            Duration::from_secs(1),
+        )
+        .await;
+        server.await.unwrap();
+        assert!(result.is_err(), "{body} was accepted as {result:?}");
+    }
+}
+
+#[tokio::test]
+async fn cancelled_batch_drops_queued_and_active_controller_requests() {
+    let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = api.local_addr().unwrap().port();
+    let nodes: Vec<_> = (0..5)
+        .map(|i| {
+            crate::parser::parse_share_link(&format!("socks5://127.0.0.1:108{i}#test{i}")).unwrap()
+        })
+        .collect();
+    let batch = tokio::spawn(async move {
+        batch_probe_with_clash_api(
+            CoreType::SingBox,
+            &nodes,
+            &HashMap::new(),
+            port,
+            None,
+            DEFAULT_LATENCY_TEST_URL,
+            Duration::from_secs(5),
+            1,
+        )
+        .await
+    });
+    let (mut stream, _) = tokio::time::timeout(Duration::from_secs(2), api.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut request = [0u8; 2048];
+    let n = stream.read(&mut request).await.unwrap();
+    assert!(n > 0);
+    batch.abort();
+    let _ = batch.await;
+    let closed =
+        tokio::time::timeout(Duration::from_secs(1), stream.read_to_end(&mut Vec::new())).await;
+    assert!(closed.is_ok(), "detached delay probe kept the request open");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(60), api.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn failed_warm_measurement_must_not_return_the_cold_sample() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut greeting = [0; 2];
+        sock.read_exact(&mut greeting).await.unwrap();
+        sock.read_exact(&mut vec![0; greeting[1] as usize])
+            .await
+            .unwrap();
+        sock.write_all(&[5, 0]).await.unwrap();
+        let mut request = [0; 4];
+        sock.read_exact(&mut request).await.unwrap();
+        let len = match request[3] {
+            1 => 4,
+            3 => sock.read_u8().await.unwrap() as usize,
+            _ => panic!("unexpected address"),
+        };
+        sock.read_exact(&mut vec![0; len + 2]).await.unwrap();
+        sock.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0])
+            .await
+            .unwrap();
+        for status in ["204 No Content", "503 Service Unavailable"] {
+            let mut data = Vec::new();
+            while !data.ends_with(b"\r\n\r\n") {
+                data.push(sock.read_u8().await.unwrap());
+            }
+            sock.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+        }
+    });
+    let result = probe_url_via_socks_proxy_warmed(
+        port,
+        "http://127.0.0.1:17003/test",
+        Duration::from_secs(2),
+    )
+    .await;
+    server.await.unwrap();
+    assert!(result.unwrap_err().contains("503"));
+}

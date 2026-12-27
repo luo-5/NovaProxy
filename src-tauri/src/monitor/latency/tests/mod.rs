@@ -410,3 +410,14 @@ fn test_prepare_ephemeral_singbox_probe_config_disables_cache_and_optional_auto_
     assert_eq!(batch_cfg["dns"]["servers"][0]["detour"], "auto");
     assert_eq!(batch_cfg["dns"]["servers"][1]["detour"], "direct");
 }
+
+#[test]
+fn udp_transports_promote_to_url_probes_even_for_tcp_capable_protocols() {
+    for transport in ["kcp", "quic", "ws"] {
+        let link = format!(
+            "vless://11111111-2222-4333-8444-555555555555@example.org:443?type={transport}#probe"
+        );
+        let node = crate::parser::parse_share_link(&link).unwrap();
+        assert_eq!(is_udp_only_node(&node), transport != "ws");
+    }
+}
