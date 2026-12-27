@@ -12,9 +12,10 @@
       "classic-modern": true,
       "moonlit-sketch": true,
       "v10-clean": true,
+      "celestial-atlas": true,
     };
     document.documentElement.dataset.uiTheme =
-      savedUiTheme && validUiThemes[savedUiTheme]
+      savedUiTheme && validUiThemes[savedUiTheme] === true
         ? savedUiTheme
         : "architectural-sketch";
 

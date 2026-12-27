@@ -76,6 +76,10 @@
     "hintFooter": "Single-key shortcuts pause while typing, composing with an IME, or when a modal dialog is open."
   },
   "art": {
+    "atlasTitle": "Celestial Atlas",
+    "atlasIdle": "Chart at rest",
+    "atlasConnected": "Route illuminated",
+    "atlasChart": "Nautical chart · 06",
     "liveSpeed": "LIVE / SPEED",
     "route": "ROUTE / 01",
     "trafficMode": "INTAKE / 02",
@@ -730,12 +734,12 @@
     "lightTheme": "Light Mode",
     "uiTheme": "Interface Style",
     "uiThemeDesc": "Mix any style with light or dark mode; extensible for more themes",
-    "skinPickerHint": "Choose an interface style; combine freely with light or dark mode",
+    "skinPickerHint": "Pair any skin with light or dark mode",
     "uiThemeActive": "Active",
     "uiThemes": {
       "architecturalSketch": {
         "name": "Architectural Sketch",
-        "desc": "Crisp drafting lines, corner crosshairs & blueprint-blue / pine-green cues",
+        "desc": "Ivory drafting paper, blueprint lines and watercolor elevations.",
         "badge": "Default"
       },
       "softSketch": {
@@ -757,6 +761,11 @@
         "name": "v10 Ink",
         "desc": "Warm notebook paper, vermillion margin, heavy ink lines, and drawn controls",
         "badge": "Ink"
+      },
+      "celestialAtlas": {
+        "name": "Celestial Atlas",
+        "desc": "A brass astrolabe and gilded routes across an ultramarine sky.",
+        "badge": "Art Skin"
       }
     },
     "language": "Language",

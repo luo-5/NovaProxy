@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import zhCN from "../i18n/locales/zh-CN.json";
 import enUS from "../i18n/locales/en-US.json";
@@ -29,7 +32,21 @@ describe("UI theme registry", () => {
       "classic-modern",
       "moonlit-sketch",
       "v10-clean",
+      "celestial-atlas",
     ]);
+  });
+
+  it("uses the same theme before React starts, including unknown stored values", () => {
+    const script = readFileSync(resolve(__dirname, "../../public/theme-init.js"), "utf8");
+    for (const saved of [...UI_THEMES.map(({ id }) => id), "constructor", "__proto__", null]) {
+      const dataset: { uiTheme?: string } = {};
+      runInNewContext(script, {
+        document: { documentElement: { dataset, style: {}, classList: { toggle() {} } } },
+        localStorage: { getItem: (key: string) => key === "novaproxy-ui-theme" ? saved : "dark" },
+        window: {},
+      });
+      expect(dataset.uiTheme).toBe(normalizeUiTheme(saved));
+    }
   });
 
   it("validates and normalizes known and unknown theme values", () => {
@@ -38,6 +55,7 @@ describe("UI theme registry", () => {
     expect(isValidUiTheme("classic-modern")).toBe(true);
     expect(isValidUiTheme("moonlit-sketch")).toBe(true);
     expect(isValidUiTheme("v10-clean")).toBe(true);
+    expect(isValidUiTheme("celestial-atlas")).toBe(true);
     expect(isValidUiTheme("unknown-theme")).toBe(false);
     expect(isValidUiTheme("")).toBe(false);
     expect(isValidUiTheme(null)).toBe(false);
@@ -47,6 +65,7 @@ describe("UI theme registry", () => {
     expect(normalizeUiTheme("classic-modern")).toBe("classic-modern");
     expect(normalizeUiTheme("moonlit-sketch")).toBe("moonlit-sketch");
     expect(normalizeUiTheme("v10-clean")).toBe("v10-clean");
+    expect(normalizeUiTheme("celestial-atlas")).toBe("celestial-atlas");
     expect(normalizeUiTheme("non-existent")).toBe(DEFAULT_UI_THEME);
     expect(normalizeUiTheme(undefined)).toBe(DEFAULT_UI_THEME);
 
@@ -82,10 +101,22 @@ describe("UI theme registry", () => {
       },
     });
 
-    expect(getUiThemeById("architectural-sketch").coverImage).toBeUndefined();
+    expect(getUiThemeById(DEFAULT_UI_THEME).coverImage).toBe("/themes/architectural-sketch/cover.webp");
     expect(getUiThemeById("soft-sketch").coverImage).toBeUndefined();
     expect(getUiThemeById("classic-modern").coverImage).toBeUndefined();
     expect(getUiThemeById("v10-clean").coverImage).toBeUndefined();
+  });
+
+  it("keeps both Celestial Atlas color palettes and cover in the registry", () => {
+    const atlas = getUiThemeById("celestial-atlas");
+    expect(atlas.previewShape).toBe("celestial");
+    expect(atlas.coverImage).toBe("/themes/celestial-atlas/heroes/cover.webp");
+    expect(readNestedKey(zhCN, atlas.nameKey)).toBe("星穹海图");
+    expect(readNestedKey(enUS, atlas.nameKey)).toBe("Celestial Atlas");
+    expect(atlas.swatches).toEqual({
+      light: { canvas: "#F5F1E6", paper: "#FCF9F1", primary: "#1F4578", status: "#1D6F6A" },
+      dark: { canvas: "#0A1020", paper: "#11192E", primary: "#72B4E8", status: "#54C9A4" },
+    });
   });
 
   it("defines v10 Clean metadata and ink-notebook swatches", () => {

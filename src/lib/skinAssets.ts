@@ -100,3 +100,47 @@ type AssetValues<T> = T extends string
 
 export type MoonlitAssetPath = AssetValues<typeof MOONLIT_ASSETS>;
 export type MoonlitAssetGroup = keyof typeof MOONLIT_ASSETS;
+
+/** Artwork available only in Celestial Atlas, apart from the picker cover. */
+export const CELESTIAL_ASSETS = {
+  heroes: {
+    cover: "/themes/celestial-atlas/heroes/cover.webp",
+    desktopIdle: "/themes/celestial-atlas/heroes/desktop-idle.webp",
+    desktopConnected: "/themes/celestial-atlas/heroes/desktop-connected.webp",
+    mobileHero: "/themes/celestial-atlas/heroes/mobile-hero.webp",
+    sidebarEmblem: "/themes/celestial-atlas/heroes/sidebar-emblem.webp",
+  },
+  buttons: {
+    powerRingIdle: "/themes/celestial-atlas/buttons/power-ring-idle.webp",
+    powerRingBusy: "/themes/celestial-atlas/buttons/power-ring-busy.webp",
+    powerRingConnected: "/themes/celestial-atlas/buttons/power-ring-connected.webp",
+  },
+  ornaments: {
+    cornerAstrolabe: "/themes/celestial-atlas/ornaments/corner-astrolabe.webp",
+    cornerCompass: "/themes/celestial-atlas/ornaments/corner-compass.webp",
+    dividerStars: "/themes/celestial-atlas/ornaments/divider-stars.webp",
+    activeWing: "/themes/celestial-atlas/ornaments/active-wing.webp",
+  },
+  misc: {
+    emptyConnections: "/themes/celestial-atlas/misc/empty-connections.webp",
+    emptyLogs: "/themes/celestial-atlas/misc/empty-logs.webp",
+    headerRules: "/themes/celestial-atlas/misc/header-rules.webp",
+    headerSubs: "/themes/celestial-atlas/misc/header-subs.webp",
+    brandLogo: "/themes/celestial-atlas/misc/brand-logo.webp",
+    paperTile: "/themes/celestial-atlas/misc/paper-tile.webp",
+  },
+} as const;
+
+export const ARCHITECTURAL_ASSETS = {
+  backdropElevation: "/themes/architectural-sketch/backdrop-elevation.webp",
+  cornerDrafting: "/themes/architectural-sketch/corner-drafting.webp",
+  dividerScale: "/themes/architectural-sketch/divider-scale.webp",
+  activeBlueprintStamp: "/themes/architectural-sketch/active-blueprint-stamp.webp",
+  emptyConnections: "/themes/architectural-sketch/empty-connections.webp",
+  emptyLogs: "/themes/architectural-sketch/empty-logs.webp",
+  headerStudio: "/themes/architectural-sketch/header-studio.webp",
+  cover: "/themes/architectural-sketch/cover.webp",
+} as const;
+
+export type CelestialAssetPath = AssetValues<typeof CELESTIAL_ASSETS>;
+export type ArchitecturalAssetPath = AssetValues<typeof ARCHITECTURAL_ASSETS>;

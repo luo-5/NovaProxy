@@ -5,25 +5,28 @@
  * 1. Create `src/styles/themes/<your-theme>.css` defining Light
  *    `[data-ui-theme="<your-theme>"]` and Dark `:root.dark[data-ui-theme="<your-theme>"]`
  *    CSS variable & component overrides, then `@import` it in `src/styles/themes/index.css`.
- * 2. Append one entry below in `UI_THEMES` (and add `<your-theme>` to `UiThemeId`).
+ * 2. Append one entry below in `UI_THEMES` and add the ID to `UiThemeId`
+ *    and the boot-time allowlist in `public/theme-init.js`.
  * 3. Add matching `settings.uiThemes.<camelCase>.{name,desc,badge}` strings in
  *    `src/i18n/locales/zh-CN.json` and `src/i18n/locales/en-US.json`.
  */
-import { MOONLIT_ASSETS } from "./skinAssets";
+import { ARCHITECTURAL_ASSETS, CELESTIAL_ASSETS, MOONLIT_ASSETS } from "./skinAssets";
 
 export type UiThemeId =
   | "architectural-sketch"
   | "soft-sketch"
   | "classic-modern"
   | "moonlit-sketch"
-  | "v10-clean";
+  | "v10-clean"
+  | "celestial-atlas";
 
 export type UiThemePreviewShape =
   | "architectural"
   | "soft"
   | "modern"
   | "moonlit"
-  | "clean";
+  | "clean"
+  | "celestial";
 
 export interface UiThemeSwatches {
   canvas: string;
@@ -54,6 +57,7 @@ export const UI_THEMES: readonly UiThemeDefinition[] = [
     descKey: "settings.uiThemes.architecturalSketch.desc",
     badgeKey: "settings.uiThemes.architecturalSketch.badge",
     previewShape: "architectural",
+    coverImage: ARCHITECTURAL_ASSETS.cover,
     swatches: {
       light: {
         canvas: "#EFEBE2",
@@ -151,6 +155,28 @@ export const UI_THEMES: readonly UiThemeDefinition[] = [
         paper: "#241C15",
         primary: "#E07A6C",
         status: "#86C49A",
+      },
+    },
+  },
+  {
+    id: "celestial-atlas",
+    nameKey: "settings.uiThemes.celestialAtlas.name",
+    descKey: "settings.uiThemes.celestialAtlas.desc",
+    badgeKey: "settings.uiThemes.celestialAtlas.badge",
+    previewShape: "celestial",
+    coverImage: CELESTIAL_ASSETS.heroes.cover,
+    swatches: {
+      light: {
+        canvas: "#F5F1E6",
+        paper: "#FCF9F1",
+        primary: "#1F4578",
+        status: "#1D6F6A",
+      },
+      dark: {
+        canvas: "#0A1020",
+        paper: "#11192E",
+        primary: "#72B4E8",
+        status: "#54C9A4",
       },
     },
   },

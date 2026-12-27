@@ -76,6 +76,10 @@
     "hintFooter": "输入中文组字、光标位于输入框或弹窗已打开时，单键快捷键会自动暂停。"
   },
   "art": {
+    "atlasTitle": "星穹海图",
+    "atlasIdle": "星盘待航",
+    "atlasConnected": "航线已点亮",
+    "atlasChart": "航海图志 · 06",
     "liveSpeed": "实时速率",
     "route": "分流 / 01",
     "trafficMode": "接管方式 / 02",
@@ -730,12 +734,12 @@
     "lightTheme": "浅色模式",
     "uiTheme": "界面主题风格",
     "uiThemeDesc": "风格与明暗可自由组合，后续可扩展更多主题",
-    "skinPickerHint": "选择界面主题风格，可与底部明暗模式自由组合",
+    "skinPickerHint": "每款皮肤都支持浅色和深色模式",
     "uiThemeActive": "当前使用",
     "uiThemes": {
       "architecturalSketch": {
         "name": "建筑彩铅素描",
-        "desc": "直角制图细线、十字准星与克制的蓝图蓝 / 松针绿点睛",
+        "desc": "象牙图纸上的蓝色制图线与建筑淡彩速写",
         "badge": "默认"
       },
       "softSketch": {
@@ -757,6 +761,11 @@
         "name": "v10 墨稿",
         "desc": "暖色笔记本纸、朱红边线、浓墨描边与手绘控件",
         "badge": "墨稿"
+      },
+      "celestialAtlas": {
+        "name": "星穹海图",
+        "desc": "黄铜星盘映着群青星海，金色航线穿过星座",
+        "badge": "插画皮肤"
       }
     },
     "language": "语言",
