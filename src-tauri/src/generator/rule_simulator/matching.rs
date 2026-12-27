@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Arc;
 
 pub(super) fn parse_query_host_and_port(
     raw: &str,
@@ -260,31 +261,83 @@ pub(super) fn resolve_action_outcome(
     }
 }
 
-// Patterns are user data. Cache a bounded number, including failed
-// compilations. Neither compilation nor matching holds the cache lock.
-fn domain_regex_matches(pattern: &str, host: &str) -> bool {
-    use std::sync::{Arc, OnceLock};
-    type Cache = std::collections::VecDeque<(String, Option<Arc<Regex>>)>;
-    static CACHE: OnceLock<parking_lot::Mutex<Cache>> = OnceLock::new();
+// Keep a bounded working set of small regular expressions. A FIFO of eight
+// entries recompiles every expression on every query once a rule list has
+// nine distinct patterns. Large expressions retain the normal match limits
+// but are evaluated without retaining their automata.
+#[derive(Default)]
+struct DomainRegexCache {
+    entries: std::collections::HashMap<Arc<str>, Option<Arc<Regex>>>,
+    order: std::collections::VecDeque<Arc<str>>,
+}
+
+const REGEX_CAPACITY: usize = 128;
+
+fn compiled_domain_regex(
+    cache: &parking_lot::Mutex<DomainRegexCache>,
+    pattern: &str,
+) -> Option<Arc<Regex>> {
     if pattern.len() > 4096 {
-        return Regex::new(pattern).is_ok_and(|re| re.is_match(host));
+        return Regex::new(pattern).ok().map(Arc::new);
     }
-    let cache = CACHE.get_or_init(Default::default);
-    let hit = cache
-        .lock()
-        .iter()
-        .find(|(key, _)| key == pattern)
-        .map(|(_, value)| value.clone());
-    let re = hit.unwrap_or_else(|| {
-        let compiled = Regex::new(pattern).ok().map(Arc::new);
-        let mut entries = cache.lock();
-        if entries.len() == 8 {
-            entries.pop_front();
+    if let Some(hit) = cache.lock().entries.get(pattern) {
+        return hit.clone();
+    }
+    // Compile outside the lock. Limit both the retained NFA and lazy DFA.
+    let compiled = match regex::RegexBuilder::new(pattern)
+        .size_limit(64 * 1024)
+        .dfa_size_limit(128 * 1024)
+        .build()
+    {
+        Ok(re) => Some(Arc::new(re)),
+        Err(regex::Error::CompiledTooBig(_)) => return Regex::new(pattern).ok().map(Arc::new),
+        Err(_) => None,
+    };
+
+    let mut cache = cache.lock();
+    if let Some(hit) = cache.entries.get(pattern) {
+        return hit.clone();
+    }
+    if cache.order.len() >= REGEX_CAPACITY {
+        if let Some(key) = cache.order.pop_front() {
+            cache.entries.remove(&key);
         }
-        entries.push_back((pattern.to_owned(), compiled.clone()));
-        compiled
-    });
-    re.is_some_and(|re| re.is_match(host))
+    }
+    let key: Arc<str> = pattern.into();
+    cache.order.push_back(key.clone());
+    cache.entries.insert(key, compiled.clone());
+    compiled
+}
+
+fn domain_regex_matches(pattern: &str, host: &str) -> bool {
+    static CACHE: std::sync::OnceLock<parking_lot::Mutex<DomainRegexCache>> =
+        std::sync::OnceLock::new();
+    compiled_domain_regex(CACHE.get_or_init(Default::default), pattern)
+        .is_some_and(|re| re.is_match(host))
+}
+
+#[test]
+fn domain_regex_reuse_is_bounded_and_preserves_large_valid_patterns() {
+    let cache = parking_lot::Mutex::new(DomainRegexCache::default());
+    let first = compiled_domain_regex(&cache, "^example$").unwrap();
+    for i in 0..100 {
+        assert!(compiled_domain_regex(&cache, &format!("^n{i}$")).is_some());
+    }
+    assert!(Arc::ptr_eq(
+        &first,
+        &compiled_domain_regex(&cache, "^example$").unwrap()
+    ));
+    assert!(compiled_domain_regex(&cache, "(").is_none());
+    for i in 0..REGEX_CAPACITY {
+        assert!(compiled_domain_regex(&cache, &format!("^other{i}$")).is_some());
+    }
+    assert_eq!(cache.lock().entries.len(), REGEX_CAPACITY);
+    assert!(!cache.lock().entries.contains_key("^example$"));
+    let large = r"^a{4000}$";
+    assert!(compiled_domain_regex(&cache, large)
+        .unwrap()
+        .is_match(&"a".repeat(4000)));
+    assert!(!cache.lock().entries.contains_key(large));
 }
 
 pub(super) fn rule_matches_locally(
