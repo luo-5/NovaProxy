@@ -1,6 +1,7 @@
 // pnpm build, then NODE_PATH=<tools>/node_modules CHROMIUM=<path> node scripts/test-browser.cjs
 // Pass "bench" for 1024 connections (one warm-up and nine samples), or a
 // regular expression such as "v10-clean light 768 loaded" for a matrix subset.
+// "subscriptions" verifies manual refresh review, cancellation and stale revision rejection.
 // "runtime" exercises live rule and connection transitions in eight desktop/mobile contexts.
 // No filter runs the full matrix plus a separate "narrow" long-label stress pass.
 // "previews <directory> [filename-regexp]" captures the illustrated desktop/mobile review set.
@@ -242,6 +243,34 @@ function mock({ skin, theme, state, preview, narrow }) {
         return args.handler;
       }
       if (name === "plugin:event|unlisten") return events.delete(args.eventId);
+      if (state === "subscriptions") {
+        const n = window.calls.preview_subscription_refresh;
+        if (name === "preview_subscription_refresh") {
+          if (args.id !== "s0") throw Error("unexpected subscription");
+          const high = n !== 1;
+          return {
+            ticket: "ticket-" + n,
+            preview: {
+              source_revision: "revision-" + n, high_impact: high,
+              added_count: 1, removed_count: high ? 4 : 0, updated_count: 2, unchanged_count: 6,
+              active_node_removed: high, active_node_name: high ? "原线路" : null,
+              replacement_node_name: high ? "替代线路" : null,
+              affected_policy_groups: high ? ["自动选择", "策略组" + "long-policy".repeat(10)] : [],
+              affected_relay_chains: high ? 3 : 0,
+            },
+          };
+        }
+        if (name === "discard_subscription_refresh") {
+          if (args.ticket !== "ticket-2") console.error("wrong cancelled ticket");
+          return true;
+        }
+        if (name === "apply_subscription_refresh") {
+          if (args.ticket !== "ticket-" + n || args.sourceRevision !== "revision-" + n)
+            throw Error("wrong refresh revision");
+          if (n === 4) throw "订阅或关联设置已更改，请重新预览";
+          return { nodes, groups: [], warnings: [], format: "plain_links" };
+        }
+      }
       if (state === "runtime" && name === "core_restart") {
         return new Promise((resolve) => {
           window.runtime.restarted = () => resolve(window.runtime.status(2));
@@ -441,6 +470,81 @@ async function textContrast() {
   }
   return { checked, lowest, failures: [...failures.values()] };
 }
+async function subscriptions(browser) {
+  const summary = { contexts: 0, checks: 0, labels: 0, lowestContrast: Infinity };
+  for (const skin of ["architectural-sketch", "jade-landscape"])
+    for (const theme of ["light", "dark"])
+      for (const [width, height] of [[320, 700], [1440, 900]]) {
+        const errors = [];
+        const page = await open(browser, { width, height, skin, theme, state: "subscriptions", errors });
+        page.setDefaultTimeout(10000);
+        const update = page.locator("main").getByRole("button", { name: "更新", exact: true }).first();
+        const sheet = page.getByRole("dialog", { name: "确认更新订阅" });
+        const confirm = sheet.getByRole("button", { name: "确认更新", exact: true });
+        const assert = (ok, msg) => { if (!ok) throw Error(msg); };
+        let step = "initial";
+        async function check(label) {
+          step = label;
+          await page.evaluate(ready);
+          const layout = await page.evaluate(() => {
+            const root = document.documentElement;
+            return {
+              skin: root.dataset.uiTheme, dark: root.classList.contains("dark"),
+              overflow: [...document.querySelectorAll("html,body,main,dialog[open],dialog[open] div,dialog[open] li,dialog[open] p")]
+                .some((el) => el.scrollWidth > el.clientWidth),
+              failed: document.querySelector("main").innerText.includes("界面渲染出现异常"),
+            };
+          });
+          assert(layout.skin === skin && layout.dark === (theme === "dark") && !layout.overflow && !layout.failed,
+            JSON.stringify(layout));
+          const { checked, lowest, failures } = await page.evaluate(textContrast);
+          assert(checked && !failures.length, "Label contrast: " + JSON.stringify(failures));
+          assert(!errors.length, errors.join(", "));
+          summary.labels += checked;
+          summary.lowestContrast = Math.min(summary.lowestContrast, lowest);
+          summary.checks++;
+        }
+        try {
+          await page.keyboard.press("Control+3");
+          await update.waitFor();
+          await check("subscriptions");
+          await update.click();
+          await page.waitForFunction(() => window.calls.apply_subscription_refresh === 1);
+          assert(!await sheet.count(), "low-impact confirmation");
+          await update.click();
+          await confirm.waitFor();
+          const text = await sheet.innerText();
+          const counts = await sheet.locator("dd").allTextContents();
+          assert(counts.join() === "1,4,2,6" && ["原线路", "替代线路", "自动选择", "2 个策略组", "3 条中继链"]
+            .every((word) => text.includes(word)), "incomplete impact summary");
+          assert(!/ticket-|revision-|example.org/.test(text), "private metadata in sheet");
+          await check("review");
+          await page.keyboard.press("Escape");
+          await sheet.waitFor({ state: "detached" });
+          await page.waitForFunction(() => window.calls.discard_subscription_refresh === 1);
+          assert(await page.evaluate(() => window.calls.apply_subscription_refresh === 1), "cancel applied changes");
+          await update.click();
+          await confirm.click();
+          await page.waitForFunction(() => window.calls.apply_subscription_refresh === 2);
+          await sheet.waitFor({ state: "detached" });
+          await check("applied");
+          await update.click();
+          await confirm.click();
+          await page.locator(".nova-toast").filter({ hasText: "请重新预览" }).waitFor();
+          const calls = await page.evaluate(() => window.calls);
+          assert(calls.preview_subscription_refresh === 4 && calls.apply_subscription_refresh === 3 &&
+            !calls.refresh_subscription, "refresh bypassed its preview or retried");
+          await check("revision changed");
+          summary.contexts++;
+        } catch (error) {
+          throw Error([skin, theme, width, step, error.message, ...errors].join(" "));
+        } finally {
+          await page.close();
+        }
+      }
+  console.log("Subscriptions", browser.version(), summary);
+}
+
 async function runtime(browser) {
   const summary = { contexts: 0, checks: 0, labels: 0, lowestContrast: Infinity };
   for (const skin of [skins[0], "jade-landscape"])
@@ -936,6 +1040,7 @@ async function audit(browser, options) {
     args: ["--disable-gpu", "--disable-dev-shm-usage"],
   });
   try {
+    if (process.argv[2] === "subscriptions") return await subscriptions(b);
     if (process.argv[2] === "runtime") return await runtime(b);
     if (process.argv[2] === "bench") return await bench(b);
     if (process.argv[2] === "previews") return await previews(b, process.argv[3], process.argv[4]);
