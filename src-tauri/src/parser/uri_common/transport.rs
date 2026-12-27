@@ -392,52 +392,34 @@ pub fn append_v2ray_transport_and_tls_params(
 
     match tls {
         Some(tls_cfg) if tls_cfg.enabled => {
-            if let Some(ref reality) = tls_cfg.reality {
+            if tls_cfg.reality.is_some() {
                 pairs.push(("security", "reality".to_string()));
-                if let Some(ref sni) = tls_cfg.server_name {
-                    if !sni.is_empty() {
-                        pairs.push(("sni", sni.clone()));
-                    }
-                }
-                if let Some(ref fp) = tls_cfg.fingerprint {
-                    if !fp.is_empty() {
-                        pairs.push(("fp", fp.clone()));
-                    }
-                }
+            } else if !omit_default_tls {
+                pairs.push(("security", "tls".to_string()));
+            }
+            if let Some(sni) = tls_cfg.server_name.as_ref().filter(|s| !s.is_empty()) {
+                pairs.push(("sni", sni.clone()));
+            }
+            if !tls_cfg.alpn.is_empty() {
+                pairs.push(("alpn", tls_cfg.alpn.join(",")));
+            }
+            if let Some(fp) = tls_cfg.fingerprint.as_ref().filter(|s| !s.is_empty()) {
+                pairs.push(("fp", fp.clone()));
+            }
+            if let Some(ref reality) = tls_cfg.reality {
                 pairs.push(("pbk", reality.public_key.clone()));
                 if !reality.short_id.is_empty() {
                     pairs.push(("sid", reality.short_id.clone()));
                 }
-                if let Some(ref spx) = reality.spider_x {
-                    if !spx.is_empty() {
-                        pairs.push(("spx", spx.clone()));
-                    }
+                if let Some(spx) = reality.spider_x.as_ref().filter(|s| !s.is_empty()) {
+                    pairs.push(("spx", spx.clone()));
                 }
-            } else {
-                if !omit_default_tls {
-                    pairs.push(("security", "tls".to_string()));
-                }
-                if let Some(ref sni) = tls_cfg.server_name {
-                    if !sni.is_empty() {
-                        pairs.push(("sni", sni.clone()));
-                    }
-                }
-                if !tls_cfg.alpn.is_empty() {
-                    pairs.push(("alpn", tls_cfg.alpn.join(",")));
-                }
-                if let Some(ref fp) = tls_cfg.fingerprint {
-                    if !fp.is_empty() {
-                        pairs.push(("fp", fp.clone()));
-                    }
-                }
-                if tls_cfg.insecure {
-                    pairs.push(("allowInsecure", "1".to_string()));
-                }
-                if let Some(ref ech) = tls_cfg.ech_config {
-                    if !ech.is_empty() {
-                        pairs.push(("ech", ech.clone()));
-                    }
-                }
+            }
+            if tls_cfg.insecure {
+                pairs.push(("allowInsecure", "1".to_string()));
+            }
+            if let Some(ech) = tls_cfg.ech_config.as_ref().filter(|s| !s.is_empty()) {
+                pairs.push(("ech", ech.clone()));
             }
             if tls_cfg.fragment == Some(true) {
                 pairs.push(("fragment", "1".to_string()));
