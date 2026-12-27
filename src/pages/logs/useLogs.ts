@@ -19,13 +19,13 @@ import { DEFAULT_MINIMAL_SINGBOX_CONFIG } from "./defaultConfig";
 
 export function useLogs() {
   const { t, i18n } = useTranslation();
-  const { setCoreStatus, appSettings, setAppSettings, patchSettings, platformInfo } = useAppStore();
+  const { coreStatus: status, setCoreStatus, appSettings, setAppSettings, patchSettings, platformInfo } = useAppStore();
 
-  const [status, setStatus] = useState<CoreStatusInfo | null>(null);
   const [appVersion, setAppVersion] = useState<string>("");
   const [logs, setLogs] = useState<CoreLogEntry[]>([]);
   const [selectedCore, setSelectedCore] = useState<CoreType>("sing-box");
   const [coreManuallySelected, setCoreManuallySelected] = useState<boolean>(false);
+  const launchEdits = useRef({ core: false, port: false });
   const [mixedPort, setMixedPort] = useState<number>(7890);
   const [mixedPortInput, setMixedPortInput] = useState<string>("7890");
   const [logLevel, setLogLevel] = useState<LogLevel>(appSettings?.log_level ?? "info");
@@ -185,6 +185,22 @@ export function useLogs() {
     let disposed = false;
 
     const before = useAppStore.getState();
+    let observed = before.coreStatus;
+    const syncLaunchFields = (s: CoreStatusInfo | null, settings?: AppSettings | null) => {
+      // Initial IPC and same-instance status events can arrive while the user
+      // edits the next launch. A replacement instance owns its actual ports.
+      if (observed && s?.instance_id != null && observed.instance_id !== s.instance_id) {
+        launchEdits.current = { core: false, port: false };
+      }
+      observed = s;
+      const preferred = s?.active_core ?? settings?.preferred_core;
+      if (preferred && !launchEdits.current.core) setSelectedCore(preferred);
+      const port = s?.actual_mixed_port ?? settings?.mixed_port;
+      if (port && !launchEdits.current.port) {
+        setMixedPort(port);
+        setMixedPortInput(String(port));
+      }
+    };
     Promise.allSettled([coreStatus(), getAppSettings()])
       .then(([statusRes, settingsRes]) => {
         if (disposed) return;
@@ -195,17 +211,8 @@ export function useLogs() {
         const settings = current.appSettings !== before.appSettings
           ? current.appSettings
           : settingsRes.status === "fulfilled" ? settingsRes.value : null;
-        if (s) {
-          setStatus(s);
-          if (s !== current.coreStatus) setCoreStatus(s);
-        }
-        const preferred = s?.active_core ?? settings?.preferred_core;
-        if (preferred) setSelectedCore(preferred);
-        const port = s?.actual_mixed_port ?? settings?.mixed_port;
-        if (port) {
-          setMixedPort(port);
-          setMixedPortInput(String(port));
-        }
+        if (s && s !== current.coreStatus) setCoreStatus(s);
+        syncLaunchFields(useAppStore.getState().coreStatus, settings);
         if (settings && settings !== current.appSettings) {
           setAppSettings(settings);
           setLogLevel(settings.log_level);
@@ -253,13 +260,9 @@ export function useLogs() {
 
     onCoreStatusChange((newStatus) => {
       if (disposed) return;
-      setStatus(newStatus);
       setCoreStatus(newStatus);
-      if (newStatus.active_core) setSelectedCore(newStatus.active_core);
-      if (newStatus.actual_mixed_port) {
-        setMixedPort(newStatus.actual_mixed_port);
-        setMixedPortInput(String(newStatus.actual_mixed_port));
-      }
+      if (useAppStore.getState().coreStatus !== newStatus) return;
+      syncLaunchFields(newStatus);
       if (isPageVisibleRef.current) void refreshDiagnostics();
     })
       .then((fn) => {
@@ -336,7 +339,6 @@ export function useLogs() {
         allow_lan: appSettings?.allow_lan ?? false,
         auto_port_fallback: appSettings?.auto_port_fallback ?? true,
       });
-      setStatus(s);
       setCoreStatus(s);
       syncGlobalRuntimeStore();
       void refreshDiagnostics();
@@ -353,7 +355,6 @@ export function useLogs() {
     setErrorMsg(null);
     try {
       const s = await coreStop();
-      setStatus(s);
       setCoreStatus(s);
       syncGlobalRuntimeStore();
       void refreshDiagnostics();
@@ -376,7 +377,6 @@ export function useLogs() {
         allow_lan: appSettings?.allow_lan ?? false,
         auto_port_fallback: appSettings?.auto_port_fallback ?? true,
       });
-      setStatus(s);
       setCoreStatus(s);
       syncGlobalRuntimeStore();
       void refreshDiagnostics();
@@ -681,8 +681,17 @@ export function useLogs() {
   };
 
   return {
-    t, platformInfo, status, logs, selectedCore, setSelectedCore, setCoreManuallySelected,
-    mixedPort, setMixedPort, mixedPortInput, setMixedPortInput, logLevel, setLogLevel,
+    t, platformInfo, status, logs, selectedCore, setCoreManuallySelected,
+    setSelectedCore: (core: CoreType) => {
+      launchEdits.current.core = true;
+      setSelectedCore(core);
+    },
+    mixedPort, setMixedPort, mixedPortInput,
+    setMixedPortInput: (value: string) => {
+      if (value !== mixedPortInput) launchEdits.current.port = true;
+      setMixedPortInput(value);
+    },
+    logLevel, setLogLevel,
     verboseDiagnostics, setVerboseDiagnostics, showEffectiveConfig, setShowEffectiveConfig,
     effectiveConfigText: effectiveConfig?.text ?? "",
     effectiveConfigError: effectiveConfig?.error,

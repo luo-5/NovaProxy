@@ -11,7 +11,7 @@ import { useRules } from "./rules/useRules";
 
 vi.mock("../lib/clipboard", () => ({ writeClipboardText: vi.fn() }));
 vi.mock("../lib/ipc", () => ({
-  coreStatus: async () => null,
+  coreStatus: vi.fn(async () => null),
   getAppSettings: async () => null,
   getAppVersion: async () => "",
   getCoreDefaultConfig: vi.fn(async () => ""),
@@ -20,7 +20,7 @@ vi.mock("../lib/ipc", () => ({
   getTelemetrySummary: async () => null,
   coreLogs: async () => [],
   onCoreLog: async () => vi.fn(),
-  onCoreStatusChange: async () => vi.fn(),
+  onCoreStatusChange: vi.fn(async () => vi.fn()),
   getRoutingSettings: async () => ({ scene_groups: [] }),
   getDnsSettings: async () => ({
     strategy: "ipv4_only", domestic_dns: ["1.1.1.1"], remote_dns: ["9.9.9.9"],
@@ -90,6 +90,45 @@ describe("page IPC response ordering", () => {
     copied.resolve();
     await copied.promise;
     expect(window.setTimeout).not.toHaveBeenCalled();
+  });
+
+  it("keeps the launch core and port edited before the initial status arrives", async () => {
+    const initial = deferred<ipc.CoreStatusInfo>();
+    vi.mocked(ipc.coreStatus).mockReturnValueOnce(initial.promise);
+    const state = await mountHook(useLogs);
+    await act(() => {
+      state().setSelectedCore("xray");
+      state().setCoreManuallySelected(true);
+      state().setMixedPortInput("8123");
+      state().setMixedPort(8123);
+    });
+    await act(async () => initial.resolve({
+      lifecycle: { state: "running" }, active_core: "mihomo", actual_mixed_port: 9091,
+    } as ipc.CoreStatusInfo));
+    expect(state().status?.active_core).toBe("mihomo");
+    expect([state().selectedCore, state().mixedPortInput, state().mixedPort]).toEqual(["xray", "8123", 8123]);
+  });
+
+  it("keeps edits on a status refresh but follows a replacement instance", async () => {
+    const current = {
+      lifecycle: { state: "running" }, instance_id: 11, active_core: "mihomo", actual_mixed_port: 7891,
+    } as ipc.CoreStatusInfo;
+    vi.mocked(ipc.coreStatus).mockResolvedValueOnce(current);
+    const state = await mountHook(useLogs);
+    const notify = vi.mocked(ipc.onCoreStatusChange).mock.lastCall![0];
+    expect(state().mixedPortInput).toBe("7891");
+    await act(() => {
+      state().setSelectedCore("xray");
+      state().setCoreManuallySelected(true);
+      state().setMixedPortInput("8123");
+      state().setMixedPort(8123);
+    });
+    await act(() => notify({ ...current }));
+    expect([state().selectedCore, state().mixedPortInput]).toEqual(["xray", "8123"]);
+    await act(() => notify({ ...current, instance_id: 12, actual_mixed_port: 8124 }));
+    expect([state().selectedCore, state().mixedPortInput]).toEqual(["mihomo", "8124"]);
+    await act(() => notify(current));
+    expect([state().status?.instance_id, state().mixedPortInput]).toEqual([12, "8124"]);
   });
 
   it("keeps an editor draft typed before the default config arrives", async () => {
