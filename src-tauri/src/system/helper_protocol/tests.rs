@@ -260,6 +260,10 @@ fn test_helper_needs_sync_detects_version_path_and_hash_drift() {
     };
     assert!(!helper_needs_sync("0.1.31", work, &local, &matching));
 
+    let mut older_protocol = matching.clone();
+    older_protocol.protocol_version = HELPER_PROTOCOL_VERSION.saturating_sub(1);
+    assert!(helper_needs_sync("0.1.31", work, &local, &older_protocol));
+
     let mut drifted_work = matching.clone();
     drifted_work.allowed_work_dir = other_work_dir;
     assert!(helper_needs_sync("0.1.31", work, &local, &drifted_work));
@@ -450,4 +454,47 @@ fn test_helper_validator_blocks_yaml_merge_smuggling_and_external_exec_fields() 
             }]
         }"#;
     assert!(validate_helper_config(CoreType::SingBox, ss_builtin_plugin).is_ok());
+}
+
+#[test]
+fn legacy_status_and_running_pid_survive_protocol_transitions() {
+    let HelperEvent::Pong(mut status) = serde_json::from_str(
+        r#"{"event":"pong","protocol_version":1,"helper_version":"0.2.31","allowed_work_dir":"runtime"}"#
+    ).unwrap() else { panic!("expected status") };
+    assert!(status.installed_cores.is_empty());
+    assert_eq!((status.running_core, status.running_pid), (None, None));
+    status.running_core = Some(CoreType::Mihomo);
+    status.running_pid = Some(417);
+    for event in [
+        HelperEvent::Pong(status),
+        HelperEvent::Exited { exit_code: None },
+        HelperEvent::Exited { exit_code: Some(1) },
+        HelperEvent::Stopped,
+    ] {
+        let bytes = serde_json::to_vec(&event).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<HelperEvent>(&bytes).unwrap(),
+            event
+        );
+    }
+}
+
+#[test]
+fn helper_checks_config_size_and_requires_exact_existing_directory() {
+    let root = crate::test_support::WorkDir::new();
+    let work = root.0.join("runtime");
+    let sibling = root.0.join("runtime-2");
+    let file = root.0.join("config.json");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&sibling).unwrap();
+    std::fs::write(&file, "{}").unwrap();
+    for path in [sibling, file, work.join("absent")] {
+        assert!(validate_work_dir_against_policy(&path, &work).is_err());
+    }
+    assert!(validate_work_dir_against_policy(&work.join("."), &work).is_ok());
+    let oversized = format!("{{}}{}", " ".repeat(MAX_IPC_LINE_BYTES));
+    for core in [CoreType::SingBox, CoreType::Mihomo] {
+        assert!(validate_helper_config(core, &oversized).is_err());
+        assert!(validate_helper_config(core, "\u{feff}{}").is_ok());
+    }
 }
