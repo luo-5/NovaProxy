@@ -111,10 +111,15 @@ async fn resolve_and_pin_ruleset_host(
 fn build_ruleset_http_client_for_hop(
     proxy: Option<&str>,
     pinned: Option<&(String, Vec<std::net::SocketAddr>)>,
+    startup: bool,
 ) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .user_agent(concat!("NovaProxy-Rulesets/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(RULESET_CONNECT_TIMEOUT)
+        .connect_timeout(if startup {
+            Duration::from_millis(650)
+        } else {
+            RULESET_CONNECT_TIMEOUT
+        })
         .read_timeout(RULESET_READ_TIMEOUT)
         .timeout(RULESET_TOTAL_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
@@ -141,6 +146,17 @@ pub(crate) async fn download_ruleset_bytes_with_limit(
     max_bytes: u64,
     allow_http_loopback: bool,
 ) -> Result<Vec<u8>, String> {
+    download(proxy, key, url, max_bytes, allow_http_loopback, false).await
+}
+
+pub(super) async fn download(
+    proxy: Option<&str>,
+    key: &str,
+    url: &str,
+    max_bytes: u64,
+    allow_http_loopback: bool,
+    startup: bool,
+) -> Result<Vec<u8>, String> {
     if max_bytes > MAX_RULESET_DOWNLOAD_BYTES {
         return Err(format!(
             "Ruleset '{key}' size limit ({max_bytes} bytes) exceeds maximum allowed ceiling ({MAX_RULESET_DOWNLOAD_BYTES} bytes)"
@@ -150,8 +166,14 @@ pub(crate) async fn download_ruleset_bytes_with_limit(
     let mut hop_count = 0usize;
 
     let mut resp = loop {
-        let pinned = resolve_and_pin_ruleset_host(&current_url, allow_http_loopback).await?;
-        let client = build_ruleset_http_client_for_hop(proxy, pinned.as_ref())?;
+        // Only the exact built-in, digest-locked source can rely on the proxy's
+        // DNS. User mirrors and every redirect still undergo local address checks.
+        let pinned = if proxy.is_some() && hop_count == 0 && pinned_url(key) == Some(url) {
+            None
+        } else {
+            resolve_and_pin_ruleset_host(&current_url, allow_http_loopback).await?
+        };
+        let client = build_ruleset_http_client_for_hop(proxy, pinned.as_ref(), startup)?;
         match client.get(current_url.clone()).send().await {
             Ok(resp) if is_redirect_status(resp.status()) => {
                 if hop_count >= MAX_RULESET_REDIRECTS {

@@ -376,6 +376,7 @@ struct StateInner {
     auto_heal: bool,
     config_generation: u64,
     started_generation: Option<u64>,
+    ruleset_warning: Option<&'static str>,
     active_effective_remote_dns: Option<Vec<String>>,
     active_effective_ipv6: bool,
     active_clash_api_secret: Option<String>,
@@ -428,6 +429,7 @@ impl CoreManager {
                 auto_heal: true,
                 config_generation: 1,
                 started_generation: None,
+                ruleset_warning: None,
                 active_effective_remote_dns: None,
                 active_effective_ipv6: true,
                 active_clash_api_secret: None,
@@ -467,6 +469,20 @@ impl CoreManager {
     pub(crate) fn record_mode(&self, mode: crate::model::RoutingMode) {
         self.state.lock().active_routing_mode = Some(mode);
     }
+
+    pub fn ruleset_warning(&self) -> Option<&'static str> {
+        let guard = self.state.lock();
+        if !matches!(guard.status.lifecycle, CoreLifecycleState::Running)
+            || matches!(
+                guard.active_routing_mode,
+                Some(RoutingMode::Global | RoutingMode::Direct)
+            )
+        {
+            return None;
+        }
+        guard.ruleset_warning
+    }
+
     pub fn active_routing_mode(&self) -> Option<crate::model::RoutingMode> {
         self.state.lock().active_routing_mode
     }

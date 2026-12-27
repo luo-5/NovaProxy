@@ -31,7 +31,7 @@ fn cached_status(
 }
 
 /// Read-only inventory. Missing entries may simply belong to an unused engine.
-/// Do not call the startup cache resolver here: it deletes damaged entries.
+/// Maintenance may quarantine damaged entries. Diagnostics must leave them in place.
 pub(super) fn cache_report(work: &Path) -> Result<Value> {
     let dir = work.join("rulesets");
     regular(work, true)?;

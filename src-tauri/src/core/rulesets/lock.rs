@@ -125,9 +125,8 @@ pub(super) fn resolve_verified_ruleset_cache_path_for_entry(
                 target: "novaproxy::rulesets",
                 key = key,
                 error = %err,
-                "Failed to read cached ruleset; removing entry"
+                "无法读取规则集缓存，已保留原文件"
             );
-            let _ = std::fs::remove_file(&path);
             return None;
         }
     };
@@ -140,16 +139,16 @@ pub(super) fn resolve_verified_ruleset_cache_path_for_entry(
             key = key,
             path = %path.display(),
             error = %err,
-            "Cached ruleset failed SHA-256 verification; deleting tampered file"
+            "规则集缓存校验失败，尝试隔离"
         );
-        let _ = std::fs::remove_file(&path);
+        let _ = quarantine(&path);
         return None;
     }
     Some(path)
 }
 
 /// Returns the cached path for `key` strictly when the file exists and matches its pinned
-/// size and SHA-256 digest. If the cached file is tampered or corrupted, deletes it and returns `None`.
+/// size and SHA-256 digest. If the cached file is tampered or corrupted, quarantines it and returns `None`.
 pub fn resolve_verified_ruleset_cache_path(cache_dir: &Path, key: &str) -> Option<PathBuf> {
     let lock = cached_lock().ok()?;
     let entry = lock.rulesets.get(key)?;
@@ -164,6 +163,13 @@ pub(super) fn save_verified_ruleset_for_entry(
 ) -> Result<PathBuf, String> {
     verify_ruleset_bytes_for_entry(key, entry, bytes)?;
     let path = cache_path_for_entry(cache_dir, key, entry)?;
+    if path.is_file() {
+        if std::fs::read(&path).is_ok_and(|existing| existing == bytes) {
+            crate::storage::atomic::set_owner_only_file_perms(&path);
+            return Ok(path);
+        }
+        quarantine(&path)?;
+    }
     crate::storage::atomic::atomic_write_private_file(&path, bytes)
         .map_err(|e| format!("Failed to write verified ruleset '{key}': {e}"))?;
     crate::storage::atomic::set_owner_only_file_perms(&path);

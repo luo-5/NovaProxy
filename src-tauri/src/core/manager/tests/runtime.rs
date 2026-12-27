@@ -152,8 +152,7 @@ async fn test_core_manager_multi_core_relay_start_and_stop() {
         "launching an old plan silently acknowledged a later edit"
     );
 }
-#[tokio::test]
-async fn test_running_child_drop_terminates_live_subprocess() {
+fn sleeping_child() -> tokio::process::Child {
     #[cfg(target_os = "windows")]
     let child = tokio::process::Command::new("ping")
         .args(["-n", "30", "127.0.0.1"])
@@ -169,6 +168,12 @@ async fn test_running_child_drop_terminates_live_subprocess() {
         .spawn()
         .expect("spawn dummy sleep child");
 
+    child
+}
+
+#[tokio::test]
+async fn test_running_child_drop_terminates_live_subprocess() {
+    let child = sleeping_child();
     let pid = child.id().expect("child should have pid");
     let job = JobObject::new().expect("create job object");
     let _ = job.assign_pid(pid);
@@ -247,4 +252,61 @@ INFO trailing shutdown line\n",
         STARTUP_FAILURE_DETAIL_MAX_CHARS + 3
     );
     let _ = std::fs::remove_dir_all(&test_root);
+}
+
+#[tokio::test]
+async fn stop_cancels_inflight_ruleset_refill_and_closes_authenticated_proxy() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let tmp = crate::test_support::WorkDir::new();
+    let mgr = CoreManager::new(&tmp.0, &tmp.0);
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    {
+        let mut guard = mgr.state.lock();
+        guard.active_instance_id = 17;
+        guard.status.lifecycle = CoreLifecycleState::Running;
+        guard.status.active_core = Some(CoreType::SingBox);
+        guard.status.actual_mixed_port = Some(proxy.local_addr().unwrap().port());
+        guard.active_routing_mode = Some(RoutingMode::Rule);
+        guard.last_start_request = Some(CoreStartRequest {
+            allow_lan: Some(true),
+            allow_lan_username: Some("mock".into()),
+            allow_lan_password: Some("test".into()),
+            ..Default::default()
+        });
+    }
+    *mgr.child_holder.lock().await = Some(RunningChild {
+        instance_id: 17,
+        child: PrimaryChild::Local(Box::new(sleeping_child())),
+        upstream_child: None,
+        upstream_core: None,
+        _job: JobObject::new().unwrap(),
+    });
+    let monitor = mgr.clone();
+    let task = tokio::spawn(async move {
+        monitor
+            .monitor_child_exit(
+                17,
+                CoreType::SingBox,
+                crate::core::rulesets::StartupRulesets::pending_for_test(),
+            )
+            .await;
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (mut socket, _) = proxy.accept().await.unwrap();
+        let (line, headers, _) = crate::http_request::read_with_headers(&mut socket)
+            .await
+            .unwrap();
+        assert!(line.starts_with("CONNECT testingcf.jsdelivr.net:443 "));
+        assert!(headers
+            .to_ascii_lowercase()
+            .contains("proxy-authorization: basic "));
+        mgr.stop().await.unwrap();
+        task.await.unwrap();
+        assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+        let _ = socket.shutdown().await;
+        assert!(mgr.ruleset_warning().is_none());
+        assert!(!tmp.0.join("rulesets").exists());
+    })
+    .await
+    .unwrap();
 }

@@ -13,6 +13,7 @@ pub(super) struct PreparedStart {
     pub(super) expected_proxy_tags: Vec<String>,
     pub(super) binary_path: PathBuf,
     pub(super) config_path: PathBuf,
+    pub(super) rulesets: crate::core::rulesets::StartupRulesets,
     pub(super) spawn_timer: Instant,
 }
 
@@ -114,6 +115,7 @@ impl CoreManager {
         }
 
         // Optional Stage 0: Prepare, check, and resolve ports for upstream cooperative relay core
+        let mut rulesets = crate::core::rulesets::StartupRulesets::new();
         let mut prepared_upstream: Option<(CoreType, PathBuf, PathBuf, u16)> = None;
         let mut reserved_primary_ports: Vec<u16> = Vec::new();
         if let (Some(up_core), Some(up_raw)) = (
@@ -161,23 +163,17 @@ impl CoreManager {
             }
             // WP-06: Verify default locked rulesets against rulesets.lock.json SHA-256
             // before writing the upstream runtime config or invoking the core.
-            let rulesets_cache_dir = self.work_dir.join("rulesets");
-            up_port_res.config_content =
-                match crate::core::rulesets::verify_and_rewrite_core_rulesets(
-                    up_core,
-                    &up_port_res.config_content,
-                    &rulesets_cache_dir,
-                    &self.work_dir,
-                )
+            up_port_res.config_content = match rulesets
+                .prepare(up_core, &up_port_res.config_content, &self.work_dir)
                 .await
-                {
-                    Ok(verified_cfg) => verified_cfg,
-                    Err(msg) => {
-                        self.mark_crashed(Some(up_core), None, &msg);
-                        record_start_err(0, 0, false, &msg);
-                        return Err(ManagerError::InvalidConfig(msg));
-                    }
-                };
+            {
+                Ok(verified_cfg) => verified_cfg,
+                Err(msg) => {
+                    self.mark_crashed(Some(up_core), None, &msg);
+                    record_start_err(0, 0, false, &msg);
+                    return Err(ManagerError::InvalidConfig(msg));
+                }
+            };
             let up_ext = if up_core == CoreType::Mihomo {
                 "yaml"
             } else {
@@ -277,14 +273,9 @@ impl CoreManager {
 
         // WP-06: Verify default locked rulesets against rulesets.lock.json SHA-256
         // and rewrite the runtime config to reference verified local files before check/spawn.
-        let rulesets_cache_dir = self.work_dir.join("rulesets");
-        port_res.config_content = match crate::core::rulesets::verify_and_rewrite_core_rulesets(
-            core,
-            &port_res.config_content,
-            &rulesets_cache_dir,
-            &self.work_dir,
-        )
-        .await
+        port_res.config_content = match rulesets
+            .prepare(core, &port_res.config_content, &self.work_dir)
+            .await
         {
             Ok(verified_cfg) => verified_cfg,
             Err(msg) => {
@@ -342,6 +333,7 @@ impl CoreManager {
             expected_proxy_tags,
             binary_path,
             config_path,
+            rulesets,
             spawn_timer,
         })
     }

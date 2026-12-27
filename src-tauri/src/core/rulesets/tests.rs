@@ -55,7 +55,7 @@ fn test_verify_save_and_resolve_reject_tampered_bytes() {
     assert!(save_verified_ruleset(&dir, "sing-geosite-ads", b"tampered").is_err());
     assert!(!dir.join("sing-geosite-ads.srs").exists());
 
-    // Pre-existing tampered cache file is deleted and returns None
+    // Pre-existing tampered cache file is quarantined and returns None
     let tampered_path = dir.join("sing-geosite-ads.srs");
     std::fs::write(&tampered_path, b"corrupt-ruleset-bytes").unwrap();
     assert!(resolve_verified_ruleset_cache_path(&dir, "sing-geosite-ads").is_none());
@@ -97,7 +97,7 @@ fn test_matching_sha256_saves_and_resolves_verified_local_path() {
         assert_eq!(mode, 0o600, "verified ruleset cache must be owner-only");
     }
 
-    // Mutating the cached file invalidates it and removes it from disk
+    // Mutating the cached file invalidates it and quarantines it
     std::fs::write(&saved, b"synthetic-tampered-srs-bytes").unwrap();
     assert!(resolve_verified_ruleset_cache_path_for_entry(
         &dir,
@@ -387,14 +387,14 @@ async fn test_verify_and_rewrite_core_rulesets_for_singbox_and_mihomo() {
     })
     .to_string();
 
-    let sb_out = verify_and_rewrite_core_rulesets_with_lock(
+    let sb_out = rewrite::rewrite(
         CoreType::SingBox,
         &sb_input,
         &cache_dir,
         &root_dir,
         &lock,
         true,
-        true,
+        rewrite::Mode::Strict,
     )
     .await
     .expect("rewrite sing-box config");
@@ -437,14 +437,14 @@ async fn test_verify_and_rewrite_core_rulesets_for_singbox_and_mihomo() {
         }
     })
     .to_string();
-    let sb_mixed_out = verify_and_rewrite_core_rulesets_with_lock(
+    let sb_mixed_out = rewrite::rewrite(
         CoreType::SingBox,
         &sb_mixed_input,
         &cache_dir,
         &root_dir,
         &lock,
         true,
-        true,
+        rewrite::Mode::Strict,
     )
     .await
     .expect("rewrite mixed sing-box config");
@@ -458,7 +458,7 @@ async fn test_verify_and_rewrite_core_rulesets_for_singbox_and_mihomo() {
     assert_eq!(std::fs::read(&custom_path).unwrap(), google_srs);
     assert!(cache_dir.join("custom-geosite-google.srs.sha256").is_file());
 
-    // Tampered custom cache fails sidecar hash check and is deleted
+    // Tampered custom cache fails sidecar hash check and is quarantined
     std::fs::write(&custom_path, b"tampered-google").unwrap();
     assert!(resolve_custom_ruleset_cache_path(
         &cache_dir,
@@ -485,14 +485,14 @@ async fn test_verify_and_rewrite_core_rulesets_for_singbox_and_mihomo() {
         ),
         base = base
     );
-    assert!(verify_and_rewrite_core_rulesets_with_lock(
+    assert!(rewrite::rewrite(
         CoreType::Mihomo,
         &mh_bad_mirror,
         &fresh_cache,
         &root_dir,
         &lock,
         true,
-        true,
+        rewrite::Mode::Strict,
     )
     .await
     .is_err());
@@ -531,14 +531,14 @@ async fn test_verify_and_rewrite_core_rulesets_for_singbox_and_mihomo() {
         ),
         base = base
     );
-    let mh_out = verify_and_rewrite_core_rulesets_with_lock(
+    let mh_out = rewrite::rewrite(
         CoreType::Mihomo,
         &mh_input,
         &cache_dir,
         &root_dir,
         &lock,
         true,
-        true,
+        rewrite::Mode::Strict,
     )
     .await
     .expect("rewrite mihomo config");
@@ -662,14 +662,14 @@ async fn test_cache_only_rewrite_does_not_download_missing_rulesets() {
         commits: BTreeMap::new(),
         rulesets: BTreeMap::new(),
     };
-    let out = verify_and_rewrite_core_rulesets_with_lock(
+    let out = rewrite::rewrite(
         CoreType::SingBox,
         &input,
         &cache_dir,
         &root_dir,
         &lock,
         false,
-        false,
+        rewrite::Mode::Preview,
     )
     .await
     .expect("cache-only rewrite");
@@ -740,14 +740,14 @@ async fn previews_preserve_corrupt_locked_and_custom_cache_for_diagnostics() {
         let original = std::fs::read(&sidecar).unwrap();
         std::fs::write(&stored, b"wrong").unwrap();
         std::fs::write(&custom, b"wrong").unwrap();
-        let preview = verify_and_rewrite_core_rulesets_with_lock(
+        let preview = rewrite::rewrite(
             core,
             &input.to_string(),
             &cache,
             &root.0,
             &lock,
             false,
-            false,
+            rewrite::Mode::Preview,
         )
         .await
         .unwrap();
@@ -759,4 +759,202 @@ async fn previews_preserve_corrupt_locked_and_custom_cache_for_diagnostics() {
         assert_eq!(std::fs::read(&custom).unwrap(), b"wrong");
         assert_eq!(std::fs::read(&sidecar).unwrap(), original);
     }
+}
+
+fn startup_config(core: CoreType, mode: crate::model::RoutingMode, base: &str) -> String {
+    use crate::model::{AppSettings, DnsSettings, RoutingSettings};
+    let routing = RoutingSettings {
+        mode,
+        ..Default::default()
+    };
+    let mut raw = crate::generator::generate_core_config(
+        core,
+        &[],
+        &[],
+        &AppSettings::default(),
+        &DnsSettings::default(),
+        &routing,
+        None,
+    )
+    .unwrap();
+    for (key, entry) in load_ruleset_lock().unwrap().rulesets {
+        raw = raw.replace(&entry.url, &format!("{base}/{key}"));
+    }
+    assert!(!raw.contains("jsdelivr.net"));
+    raw
+}
+
+#[tokio::test]
+async fn offline_start_uses_one_budget_for_both_cores_and_no_network_outside_rule_mode() {
+    use crate::model::RoutingMode;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::mpsc;
+    let tmp = crate::test_support::WorkDir::new();
+    let dir = tmp.0.join("rulesets");
+    let lock = load_ruleset_lock().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, mut requests) = mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        while let Ok((mut conn, _)) = listener.accept().await {
+            let (line, _) = crate::http_request::read(&mut conn).await.unwrap();
+            tx.send(line).unwrap();
+            // Wait for the client to give up instead of guessing with a sleep.
+            let _ = conn.read_u8().await;
+            let _ = conn.shutdown().await;
+        }
+    });
+    for core in [CoreType::SingBox, CoreType::Mihomo] {
+        let mut session = StartupRulesets::new();
+        for mode in [RoutingMode::Global, RoutingMode::Direct] {
+            let raw = startup_config(core, mode, &base);
+            let prepared = rewrite::rewrite(
+                core,
+                &raw,
+                &dir,
+                &tmp.0,
+                &lock,
+                true,
+                rewrite::Mode::Startup(&mut session),
+            )
+            .await
+            .unwrap();
+            assert!(!prepared.contains(&base));
+            assert!(session.is_empty() && requests.is_empty());
+        }
+        let raw = startup_config(core, RoutingMode::Rule, &base);
+        let start = std::time::Instant::now();
+        let prepared = tokio::time::timeout(
+            Duration::from_secs(8),
+            rewrite::rewrite(
+                core,
+                &raw,
+                &dir,
+                &tmp.0,
+                &lock,
+                true,
+                rewrite::Mode::Startup(&mut session),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let mut count = 0;
+        while requests.try_recv().is_ok() {
+            count += 1;
+        }
+        eprintln!("{core:?} blackhole {:?}, {count} requests", start.elapsed());
+        assert!(
+            (1..=2).contains(&count),
+            "the third fetch must share the exhausted budget"
+        );
+        assert_eq!(session.len(), 3);
+        assert!(!prepared.contains(&base));
+        assert!(prepared.contains("223.") && prepared.contains("2400:"));
+        assert!(!prepared.contains("ads-domain") && !prepared.contains("geosite-ads"));
+        // An upstream must not start a second budget after primary preparation.
+        rewrite::rewrite(
+            core,
+            &raw,
+            &dir,
+            &tmp.0,
+            &lock,
+            true,
+            rewrite::Mode::Startup(&mut session),
+        )
+        .await
+        .unwrap();
+        assert!(requests.is_empty());
+        if let Some(bin) = std::env::var_os("NOVAPROXY_TEST_CORES_DIR") {
+            let path = tmp.0.join(if core == CoreType::Mihomo {
+                "test.yaml"
+            } else {
+                "test.json"
+            });
+            std::fs::write(&path, prepared).unwrap();
+            crate::core::process::check_core_config(
+                core,
+                &PathBuf::from(bin).join(core.binary_name()),
+                &path,
+                &tmp.0,
+            )
+            .await
+            .unwrap();
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn offline_start_keeps_valid_sources_and_refills_only_missing_via_proxy() {
+    let tmp = crate::test_support::WorkDir::new();
+    let dir = tmp.0.join("rulesets");
+    let (origin, server) = spawn_mock_ruleset_server(BTreeMap::from([(
+        "/cn.srs".into(),
+        ("503 Unavailable", Vec::new(), None),
+    )]))
+    .await;
+    let mut lock = load_ruleset_lock().unwrap();
+    let key = "sing-geosite-cn";
+    let url = format!("{origin}/cn.srs");
+    let payload = b"verified-cn";
+    lock.rulesets
+        .insert(key.into(), make_entry(url.clone(), payload));
+    let ip_key = "sing-geoip-cn";
+    let ip = make_entry(format!("{origin}/ip.srs"), b"verified-ip");
+    save_verified_ruleset_for_entry(&dir, ip_key, &ip, b"verified-ip").unwrap();
+    lock.rulesets.insert(ip_key.into(), ip);
+    let damaged = dir.join("sing-geosite-cn.srs");
+    std::fs::write(&damaged, b"untrusted!!").unwrap();
+    let raw = serde_json::json!({"route":{
+        "rule_set":[{"type":"remote","tag":"geosite-cn","url":url},{"type":"remote","tag":"geoip-cn","url":format!("{origin}/ip.srs")}],
+        "rules":[{"rule_set":["geosite-cn","geoip-cn"],"outbound":"direct"}]
+    }}).to_string();
+    let mut session = StartupRulesets::new();
+    let config = rewrite::rewrite(
+        CoreType::SingBox,
+        &raw,
+        &dir,
+        &tmp.0,
+        &lock,
+        true,
+        rewrite::Mode::Startup(&mut session),
+    )
+    .await
+    .unwrap();
+    assert_eq!(session.len(), 1);
+    assert_eq!(std::fs::read(&damaged).unwrap(), b"untrusted!!");
+    assert!(!config.contains("untrusted") && !config.contains("sing-geosite-cn.srs"));
+    assert!(config.contains("sing-geoip-cn.srs"));
+    server.abort();
+    let (proxy, server) =
+        spawn_mock_ruleset_server(BTreeMap::from([(url, ("200 OK", payload.to_vec(), None))]))
+            .await;
+    assert_eq!(session.refill(&tmp.0, &proxy).await, 1);
+    server.abort();
+    assert_eq!(std::fs::read(&damaged).unwrap(), payload);
+    let evidence = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("sing-geosite-cn.srs.corrupt-")
+        })
+        .unwrap();
+    assert_eq!(std::fs::read(evidence.path()).unwrap(), b"untrusted!!");
+    let mut next = StartupRulesets::new();
+    let cfg = rewrite::rewrite(
+        CoreType::SingBox,
+        &raw,
+        &dir,
+        &tmp.0,
+        &lock,
+        true,
+        rewrite::Mode::Startup(&mut next),
+    )
+    .await
+    .unwrap();
+    assert!(next.is_empty());
+    assert!(cfg.contains("sing-geosite-cn.srs") && !cfg.contains("inline"));
 }

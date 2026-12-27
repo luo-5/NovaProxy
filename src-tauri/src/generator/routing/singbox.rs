@@ -259,7 +259,7 @@ fn render_singbox_route<E>(
             // Preset: CN Direct (Domains + IPs)
             // Fail-closed policy (WP-06 / WP-09 docs): custom `ruleset_mirror_base` URLs are
             // still SHA-256 verified against `rulesets.lock.json` by `CoreManager::start` before
-            // being rewritten to `type: "local"`; mismatches reject startup.
+            // being rewritten to `type: "local"`; mismatches never reach the core.
             let custom_mirror =
                 normalize_ruleset_mirror_base(routing.ruleset_mirror_base.as_deref());
             if routing.cn_direct {

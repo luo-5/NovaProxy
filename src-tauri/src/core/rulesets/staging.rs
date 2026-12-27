@@ -75,10 +75,10 @@ pub(super) fn resolve_custom_ruleset_cache_path(
             tracing::warn!(
                 target: "novaproxy::rulesets",
                 key = key,
-                "Cannot verify custom ruleset against SHA-256 sidecar; deleting cache entry"
+                "自定义规则集缓存校验失败，尝试隔离"
             );
-            let _ = std::fs::remove_file(&data_path);
-            let _ = std::fs::remove_file(&sidecar_path);
+            let _ = quarantine(&data_path);
+            let _ = quarantine(&sidecar_path);
         }
         return None;
     }
@@ -118,6 +118,12 @@ pub(super) fn save_custom_ruleset(
         ));
     }
     let (data_path, sidecar_path) = custom_cache_paths(cache_dir, key, url)?;
+    if (data_path.exists() || sidecar_path.exists())
+        && resolve_custom_ruleset_cache_path(cache_dir, key, url, CacheAccess::Preview).is_none()
+    {
+        quarantine(&data_path)?;
+        quarantine(&sidecar_path)?;
+    }
     crate::storage::atomic::atomic_write_private_file(&data_path, bytes)
         .map_err(|e| format!("Failed to write custom ruleset '{key}': {e}"))?;
     let digest = sha256_hex(bytes);
@@ -168,7 +174,7 @@ pub(super) fn expected_custom_mihomo_url(tag: &str) -> Option<String> {
     None
 }
 
-fn validate_custom_ruleset_url(
+pub(super) fn validate_custom_ruleset_url(
     tag: &str,
     url: &str,
     expected: Option<String>,
@@ -255,9 +261,9 @@ pub(super) async fn ensure_staged_geox_file(
                     key = key,
                     path = %dest_path.display(),
                     error = %err,
-                    "Staged Mihomo geo file failed SHA-256 verification; deleting tampered file"
+                    "Mihomo 地理数据校验失败，尝试隔离"
                 );
-                let _ = std::fs::remove_file(&dest_path);
+                quarantine(&dest_path)?;
             }
         }
     }

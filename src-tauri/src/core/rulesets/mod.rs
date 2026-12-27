@@ -1,20 +1,12 @@
 //! Commit-pinned ruleset lockfile and fail-closed SHA-256 verification helpers (WP-12 / WP-06).
 //!
-//! Fail-closed policy (WP-06 / WP-09 docs):
-//! - Default locked rulesets (`rulesets.lock.json`) are downloaded by NovaProxy before core
-//!   startup, verified against their locked byte size and SHA-256 digest, and referenced as
-//!   local files (`type: "local"` in sing-box, `type: file` in Mihomo) so cores never download
-//!   unverified default rulesets themselves.
-//! - Custom `ruleset_mirror_base` downloads are also verified against `rulesets.lock.json`;
-//!   any size or SHA-256 mismatch (including stale mirrors or unpinned formats such as `.mrs`)
-//!   fails closed with an error without writing unverified bytes to disk.
-//! - On cache hit, `resolve_verified_ruleset_cache_path` re-verifies size and SHA-256 against
-//!   the lockfile before returning a path, deleting any tampered or corrupted cached file.
-//! - Custom GeoSite / GeoIP tags that are not in `rulesets.lock.json` are still downloaded by
-//!   the client from commit-pinned URLs, rewritten to local files, and cache-checked with a
-//!   SHA-256 sidecar so cores never fetch those rulesets themselves.
-//! - Ruleset downloads reuse the subscription path's private-IP / DNS guards and pin resolved
-//!   public addresses. Verified cache files are written owner-only.
+//! Only verified bytes may be staged. Startup reuses verified files, with a
+//! shared network deadline and built-in fallback for missing providers. Strict
+//! updates still fail on any mismatch. Preview and unsuccessful cold starts
+//! leave damaged entries in place for diagnostics. Repair preserves a copy.
+//! Locked mirrors require the same size and SHA-256 as the bundled manifest.
+//! Custom tags use pinned sources and individual digest sidecars. Only an
+//! exact locked URL may use proxy DNS, never user mirrors or redirect hops.
 
 use crate::model::CoreType;
 use serde::{Deserialize, Serialize};
@@ -53,6 +45,17 @@ enum CacheAccess {
     Maintain,
 }
 
+// Never discard the original bytes, including when a repair succeeds.
+// Keep quarantine files outside the provider names recognized by either core.
+fn quarantine(path: &Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Ok(());
+    }
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(".corrupt-{}", uuid::Uuid::new_v4()));
+    std::fs::rename(path, name).map_err(|_| "无法隔离损坏的规则集，已保留原文件".to_owned())
+}
+
 mod lock;
 #[cfg(feature = "cli")]
 pub(crate) use lock::cache_path_for_entry;
@@ -76,10 +79,10 @@ use staging::{
     sanitize_custom_ruleset_key,
 };
 mod rewrite;
-#[cfg(test)]
-use rewrite::verify_and_rewrite_core_rulesets_with_lock;
+mod startup;
 pub use rewrite::{rewrite_core_rulesets_from_cache, verify_and_rewrite_core_rulesets};
 #[cfg(test)]
 use staging::{custom_cache_paths, save_custom_ruleset};
+pub(crate) use startup::StartupRulesets;
 #[cfg(test)]
 mod tests;

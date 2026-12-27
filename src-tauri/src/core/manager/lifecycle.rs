@@ -94,6 +94,7 @@ impl CoreManager {
 
         let PreparedStart {
             prepared_upstream,
+            rulesets,
             port_res,
             port_resolve_ms,
             actual_clash_api_port,
@@ -538,6 +539,9 @@ impl CoreManager {
                     guard.status.relay_port = actual_relay_port;
                     guard.status.actual_clash_api_port = actual_clash_api_port;
                     guard.started_generation = Some(target_generation);
+                    guard.ruleset_warning = (!rulesets.is_empty()).then_some(
+                        "部分规则集未缓存或校验失败，已使用基础分流启动。缺失的广告和自定义规则暂不生效，正在通过本机代理补拉。"
+                    );
                     guard.status.clone()
                 })
         };
@@ -583,10 +587,14 @@ impl CoreManager {
             ),
         );
 
+        if let Some(message) = self.ruleset_warning() {
+            self.emit_log(Some(core), LogStream::System, LogLevel::Warn, message);
+        }
+
         // 7. Spawn background process exit monitor for unexpected crashes
         let mgr = self.clone();
         tokio::spawn(async move {
-            mgr.monitor_child_exit(instance_id, core).await;
+            mgr.monitor_child_exit(instance_id, core, rulesets).await;
         });
 
         Ok(running_status)

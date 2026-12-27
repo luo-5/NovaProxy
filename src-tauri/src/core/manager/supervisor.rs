@@ -3,7 +3,58 @@
 use super::*;
 
 impl CoreManager {
-    pub(super) async fn monitor_child_exit(&self, watched_instance_id: u64, core: CoreType) {
+    async fn refill_rulesets(
+        &self,
+        id: u64,
+        core: CoreType,
+        rulesets: crate::core::rulesets::StartupRulesets,
+    ) {
+        if rulesets.is_empty() {
+            return;
+        }
+        let (status, listener) = self.status_with_listener();
+        let Some(proxy) =
+            crate::service::runtime::build_updater_proxy_url(&status, listener.as_ref())
+        else {
+            return;
+        };
+        let total = rulesets.len();
+        let restored = rulesets.refill(&self.work_dir, &proxy).await;
+        let message = if restored == total {
+            "规则集已补齐并通过校验。当前仍使用基础分流，重启内核后生效。"
+        } else if restored > 0 {
+            "仅补齐了部分规则集。当前使用基础分流，重启内核可加载已校验的规则。"
+        } else {
+            "规则集补拉失败，当前使用基础分流。请检查网络，更新规则集后重启内核。"
+        };
+        {
+            let mut state = self.state.lock();
+            if state.active_instance_id != id
+                || state.stopping_intentionally
+                || state.active_routing_mode != Some(RoutingMode::Rule)
+            {
+                return;
+            }
+            state.ruleset_warning = Some(message);
+        }
+        self.emit_log(
+            Some(core),
+            LogStream::System,
+            if restored == total {
+                LogLevel::Info
+            } else {
+                LogLevel::Warn
+            },
+            message,
+        );
+    }
+
+    pub(super) async fn monitor_child_exit(
+        &self,
+        watched_instance_id: u64,
+        core: CoreType,
+        rulesets: crate::core::rulesets::StartupRulesets,
+    ) {
         // Only this task and stop_locked own the child handles after startup. Register
         // before checking the flag, so a concurrent stop always releases the holder.
         let stopping = self.stop_notify.notified();
@@ -22,11 +73,22 @@ impl CoreManager {
                 _ => std::future::pending().await,
             }
         };
-        let crashed_info = tokio::select! {
-            biased;
-            _ = stopping => return,
-            result = running.child.wait() => result.map(|code| (core, code, main_pid)),
-            result = upstream => result,
+        // The refill future is owned by this session. A stop or either child
+        // exiting drops it before the child lock is released, including mid-body.
+        let crashed_info = {
+            let refill = self.refill_rulesets(watched_instance_id, core, rulesets);
+            let primary = running.child.wait();
+            tokio::pin!(stopping, primary, upstream, refill);
+            let mut finished = false;
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut stopping => return,
+                    result = &mut primary => break result.map(|code| (core, code, main_pid)),
+                    result = &mut upstream => break result,
+                    _ = &mut refill, if !finished => finished = true,
+                }
+            }
         };
         match crashed_info {
             Ok((exited_core, code, reaped_pid)) => {

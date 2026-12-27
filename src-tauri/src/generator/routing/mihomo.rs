@@ -199,7 +199,7 @@ fn render_mihomo_rules<E>(
         if routing.cn_direct {
             // Fail-closed policy (WP-06 / WP-09 docs): custom `ruleset_mirror_base` URLs are
             // still SHA-256 verified against `rulesets.lock.json` by `CoreManager::start` before
-            // being rewritten to `type: file`; mismatches (including unpinned `.mrs`) reject startup.
+            // being rewritten to `type: file`; mismatches (including unpinned `.mrs`) never reach the core.
             let custom_mirror =
                 normalize_ruleset_mirror_base(routing.ruleset_mirror_base.as_deref());
             emitted_providers.insert("cn-domain".to_string());

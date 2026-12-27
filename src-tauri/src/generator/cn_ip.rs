@@ -62,6 +62,32 @@ pub fn is_cn_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// Cover the same inclusive intervals as the offline matcher. Each block is
+/// aligned at the current address and must fit entirely inside this interval.
+pub(crate) fn cn_cidrs() -> &'static [String] {
+    static BLOCKS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    BLOCKS.get_or_init(|| {
+        let mut blocks = Vec::new();
+        for (mut start, end, width) in CN_IPV4_RANGES
+            .iter()
+            .map(|&(lo, hi)| (u128::from(lo), u128::from(hi), 32))
+            .chain(CN_IPV6_RANGES.iter().map(|&(lo, hi)| (lo, hi, 128)))
+        {
+            while start <= end {
+                let bits = start.trailing_zeros().min((end - start + 1).ilog2());
+                let addr = if width == 32 {
+                    IpAddr::V4(Ipv4Addr::from(start as u32))
+                } else {
+                    IpAddr::V6(Ipv6Addr::from(start))
+                };
+                blocks.push(format!("{addr}/{}", width - bits));
+                start += 1 << bits;
+            }
+        }
+        blocks
+    })
+}
+
 // Include the preceding range at lookup time: an interval may cross a /8 boundary.
 static V4_OFFSETS: [usize; 257] = {
     let mut offsets = [0; 257];
@@ -6419,4 +6445,34 @@ mod tests {
         assert!(is_cn_ip("2400:3200::1".parse().unwrap()));
         assert!(!is_cn_ip("2606:4700:4700::1111".parse().unwrap()));
     }
+}
+
+#[test]
+fn offline_cidrs_cover_each_interval_exactly_without_enlarging_it() {
+    let mut blocks = cn_cidrs().iter();
+    for (mut next, end, width) in CN_IPV4_RANGES
+        .iter()
+        .map(|&(lo, hi)| (u128::from(lo), u128::from(hi), 32))
+        .chain(CN_IPV6_RANGES.iter().map(|&(lo, hi)| (lo, hi, 128)))
+    {
+        while next <= end {
+            let (ip, prefix) = blocks.next().unwrap().split_once('/').unwrap();
+            let addr = match ip.parse::<IpAddr>().unwrap() {
+                IpAddr::V4(ip) => {
+                    assert_eq!(width, 32);
+                    u128::from(u32::from(ip))
+                }
+                IpAddr::V6(ip) => {
+                    assert_eq!(width, 128);
+                    u128::from(ip)
+                }
+            };
+            let size = 1u128 << (width - prefix.parse::<u32>().unwrap());
+            assert_eq!(addr % size, 0);
+            assert_eq!(addr, next);
+            next += size;
+        }
+        assert_eq!(next, end + 1);
+    }
+    assert!(blocks.next().is_none());
 }

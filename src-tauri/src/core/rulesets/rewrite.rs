@@ -1,5 +1,76 @@
 use super::*;
 
+pub(super) enum Mode<'a> {
+    Preview,
+    Strict,
+    Startup(&'a mut StartupRulesets),
+}
+
+impl Mode<'_> {
+    async fn locked(
+        &mut self,
+        dir: &Path,
+        key: &str,
+        url: Option<&str>,
+        lock: &RulesetLock,
+        loopback: bool,
+    ) -> Result<Option<PathBuf>, String> {
+        if matches!(self, Self::Strict) {
+            return ensure_verified_ruleset_with_lock(dir, key, url, lock, loopback)
+                .await
+                .map(Some);
+        }
+        let entry = lock
+            .rulesets
+            .get(key)
+            .ok_or_else(|| format!("缺少规则集校验记录 {key}"))?;
+        if let Self::Startup(start) = self {
+            let url = url.unwrap_or(&entry.url);
+            return Ok(start
+                .resolve(
+                    dir,
+                    key.to_owned(),
+                    url.into(),
+                    Some(entry.clone()),
+                    loopback,
+                )
+                .await);
+        }
+        Ok(resolve_verified_ruleset_cache_path_for_entry(
+            dir,
+            key,
+            entry,
+            CacheAccess::Preview,
+        ))
+    }
+
+    async fn custom(
+        &mut self,
+        dir: &Path,
+        tag: &str,
+        url: &str,
+        expected: Option<String>,
+        loopback: bool,
+    ) -> Result<Option<PathBuf>, String> {
+        if matches!(self, Self::Strict) {
+            return ensure_custom_ruleset(dir, tag, url, expected, loopback)
+                .await
+                .map(Some);
+        }
+        let key = sanitize_custom_ruleset_key(tag)?;
+        if let Self::Startup(start) = self {
+            staging::validate_custom_ruleset_url(tag, url, expected, loopback)?;
+            return Ok(start.resolve(dir, key, url.into(), None, loopback).await);
+        }
+        Ok(resolve_custom_ruleset_cache_path(
+            dir,
+            &key,
+            url,
+            CacheAccess::Preview,
+        ))
+    }
+}
+
 fn yaml_str(s: &str) -> serde_yaml::Value {
     serde_yaml::Value::String(s.to_string())
 }
@@ -9,7 +80,7 @@ async fn verify_and_rewrite_singbox_json(
     cache_dir: &Path,
     lock: &RulesetLock,
     allow_http_loopback: bool,
-    allow_download: bool,
+    mut mode: Mode<'_>,
 ) -> Result<String, String> {
     let mut root: serde_json::Value = serde_json::from_str(config_content).map_err(|e| {
         format!("Failed to parse sing-box config JSON for ruleset verification: {e}")
@@ -67,8 +138,8 @@ async fn verify_and_rewrite_singbox_json(
     let mut verified: Vec<(usize, String, PathBuf)> =
         Vec::with_capacity(targets.len() + custom_targets.len());
     for (idx, lock_key, tag, override_url) in targets {
-        let verified_path = if allow_download {
-            ensure_verified_ruleset_with_lock(
+        if let Some(path) = mode
+            .locked(
                 cache_dir,
                 lock_key,
                 override_url.as_deref(),
@@ -76,24 +147,13 @@ async fn verify_and_rewrite_singbox_json(
                 allow_http_loopback,
             )
             .await?
-        } else if let Some(entry) = lock.rulesets.get(lock_key) {
-            match resolve_verified_ruleset_cache_path_for_entry(
-                cache_dir,
-                lock_key,
-                entry,
-                CacheAccess::Preview,
-            ) {
-                Some(path) => path,
-                None => continue,
-            }
-        } else {
-            continue;
-        };
-        verified.push((idx, tag, verified_path));
+        {
+            verified.push((idx, tag, path));
+        }
     }
     for (idx, tag, url) in custom_targets {
-        let verified_path = if allow_download {
-            ensure_custom_ruleset(
+        if let Some(path) = mode
+            .custom(
                 cache_dir,
                 &tag,
                 &url,
@@ -101,14 +161,9 @@ async fn verify_and_rewrite_singbox_json(
                 allow_http_loopback,
             )
             .await?
-        } else {
-            let key = sanitize_custom_ruleset_key(&tag)?;
-            match resolve_custom_ruleset_cache_path(cache_dir, &key, &url, CacheAccess::Preview) {
-                Some(path) => path,
-                None => continue,
-            }
-        };
-        verified.push((idx, tag, verified_path));
+        {
+            verified.push((idx, tag, path));
+        }
     }
 
     if let Some(rule_sets) = root
@@ -128,6 +183,9 @@ async fn verify_and_rewrite_singbox_json(
         }
     }
 
+    if matches!(mode, Mode::Startup(_)) {
+        startup::singbox_fallback(&mut root);
+    }
     let still_has_remote = root
         .get("route")
         .and_then(|r| r.get("rule_set"))
@@ -175,7 +233,7 @@ async fn verify_and_rewrite_mihomo_yaml(
     work_dir: &Path,
     lock: &RulesetLock,
     allow_http_loopback: bool,
-    allow_download: bool,
+    mut mode: Mode<'_>,
 ) -> Result<String, String> {
     let mut doc: serde_yaml::Value = serde_yaml::from_str(config_content)
         .map_err(|e| format!("Failed to parse Mihomo config YAML for ruleset verification: {e}"))?;
@@ -277,9 +335,10 @@ async fn verify_and_rewrite_mihomo_yaml(
 
     let mut verified_providers: Vec<(serde_yaml::Value, String, PathBuf)> =
         Vec::with_capacity(locked_providers.len());
+    let mut missing = Vec::new();
     for (name_val, lock_key, behavior, override_url) in locked_providers {
-        let verified_path = if allow_download {
-            ensure_verified_ruleset_with_lock(
+        if let Some(path) = mode
+            .locked(
                 cache_dir,
                 lock_key,
                 override_url.as_deref(),
@@ -287,24 +346,15 @@ async fn verify_and_rewrite_mihomo_yaml(
                 allow_http_loopback,
             )
             .await?
-        } else if let Some(entry) = lock.rulesets.get(lock_key) {
-            match resolve_verified_ruleset_cache_path_for_entry(
-                cache_dir,
-                lock_key,
-                entry,
-                CacheAccess::Preview,
-            ) {
-                Some(path) => path,
-                None => continue,
-            }
+        {
+            verified_providers.push((name_val, behavior, path));
         } else {
-            continue;
-        };
-        verified_providers.push((name_val, behavior, verified_path));
+            missing.push(name_val.as_str().unwrap_or_default().to_owned());
+        }
     }
     for (name_val, name, behavior, url) in custom_providers {
-        let verified_path = if allow_download {
-            ensure_custom_ruleset(
+        if let Some(path) = mode
+            .custom(
                 cache_dir,
                 &name,
                 &url,
@@ -312,14 +362,15 @@ async fn verify_and_rewrite_mihomo_yaml(
                 allow_http_loopback,
             )
             .await?
+        {
+            verified_providers.push((name_val, behavior, path));
         } else {
-            let key = sanitize_custom_ruleset_key(&name)?;
-            match resolve_custom_ruleset_cache_path(cache_dir, &key, &url, CacheAccess::Preview) {
-                Some(path) => path,
-                None => continue,
-            }
-        };
-        verified_providers.push((name_val, behavior, verified_path));
+            missing.push(name);
+        }
+    }
+    if !missing.is_empty() && matches!(mode, Mode::Startup(_)) {
+        startup::mihomo_fallback(map, &missing)?;
+        modified = true;
     }
 
     if !verified_providers.is_empty() {
@@ -336,8 +387,11 @@ async fn verify_and_rewrite_mihomo_yaml(
         }
     }
 
-    if let Some(targets) = geox_targets {
-        if allow_download {
+    if matches!(mode, Mode::Startup(_)) {
+        // Generated configs use providers, never native GEOIP/GEOSITE.
+        modified |= map.remove(&geox_key).is_some();
+    } else if let Some(targets) = geox_targets {
+        if matches!(mode, Mode::Strict) {
             for (lock_key, dest_name, override_url) in targets {
                 ensure_staged_geox_file(
                     cache_dir,
@@ -391,14 +445,14 @@ async fn verify_and_rewrite_mihomo_yaml(
         .map_err(|e| format!("Failed to serialize verified Mihomo config YAML: {e}"))
 }
 
-pub(super) async fn verify_and_rewrite_core_rulesets_with_lock(
+pub(super) async fn rewrite(
     core: CoreType,
     config_content: &str,
     cache_dir: &Path,
     work_dir: &Path,
     lock: &RulesetLock,
     allow_http_loopback: bool,
-    allow_download: bool,
+    mode: Mode<'_>,
 ) -> Result<String, String> {
     match core {
         CoreType::SingBox => {
@@ -407,7 +461,7 @@ pub(super) async fn verify_and_rewrite_core_rulesets_with_lock(
                 cache_dir,
                 lock,
                 allow_http_loopback,
-                allow_download,
+                mode,
             )
             .await
         }
@@ -418,7 +472,7 @@ pub(super) async fn verify_and_rewrite_core_rulesets_with_lock(
                 work_dir,
                 lock,
                 allow_http_loopback,
-                allow_download,
+                mode,
             )
             .await
         }
@@ -437,14 +491,14 @@ pub async fn verify_and_rewrite_core_rulesets(
     cache_dir: &Path,
     work_dir: &Path,
 ) -> Result<String, String> {
-    verify_and_rewrite_core_rulesets_with_lock(
+    rewrite(
         core,
         config_content,
         cache_dir,
         work_dir,
         cached_lock()?,
         false,
-        true,
+        Mode::Strict,
     )
     .await
 }
@@ -457,14 +511,14 @@ pub async fn rewrite_core_rulesets_from_cache(
     cache_dir: &Path,
     work_dir: &Path,
 ) -> Result<String, String> {
-    verify_and_rewrite_core_rulesets_with_lock(
+    rewrite(
         core,
         config_content,
         cache_dir,
         work_dir,
         cached_lock()?,
         false,
-        false,
+        Mode::Preview,
     )
     .await
 }
