@@ -154,6 +154,39 @@ impl CoreManager {
         active_node_id: Option<&str>,
         resolved_node_ips: &[std::net::IpAddr],
     ) -> Result<CoreStartRequest, ManagerError> {
+        self.plan_with_available_cores(
+            explicit_core,
+            mixed_port,
+            allow_lan,
+            auto_port_fallback,
+            nodes,
+            groups,
+            settings,
+            dns,
+            routing,
+            active_node_id,
+            resolved_node_ips,
+            &self.available_cores(),
+        )
+    }
+
+    // A verified update candidate is available for planning before it is installed.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn plan_with_available_cores(
+        &self,
+        explicit_core: Option<CoreType>,
+        mixed_port: Option<u16>,
+        allow_lan: Option<bool>,
+        auto_port_fallback: Option<bool>,
+        nodes: &[ProxyNode],
+        groups: &[NodeGroup],
+        settings: &AppSettings,
+        dns: &DnsSettings,
+        routing: &RoutingSettings,
+        active_node_id: Option<&str>,
+        resolved_node_ips: &[std::net::IpAddr],
+        available: &[CoreType],
+    ) -> Result<CoreStartRequest, ManagerError> {
         let plan_timer = Instant::now();
         let planned_generation = Some(self.config_generation());
         let target_node_id = active_node_id.or(settings.active_node_id.as_deref());
@@ -229,7 +262,6 @@ impl CoreManager {
         let req_lan = Some(req_lan_val);
         let req_fallback = Some(auto_port_fallback.unwrap_or(settings.auto_port_fallback));
 
-        let available = self.available_cores();
         let is_avail = |core: CoreType| available.is_empty() || available.contains(&core);
         let requested_preferred = explicit_core.or(settings.preferred_core);
 
@@ -316,7 +348,7 @@ impl CoreManager {
 
         let selection =
             self.capabilities
-                .select_core_for_node(node, requested_preferred, &available)?;
+                .select_core_for_node(node, requested_preferred, available)?;
 
         let relay_pair: Option<(CoreType, CoreType)> = match selection.core {
             CoreType::Xray => {

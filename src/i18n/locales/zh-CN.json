@@ -44,6 +44,14 @@
     "noMatchesHint": "请调整关键词或重置筛选条件",
     "cancelSelection": "取消选择"
   },
+  "coreUpgrade": {
+    "plan": "无法为新版内核生成当前配置。请检查所选节点与内核是否兼容。",
+    "rejected": "新版内核未通过当前配置预检，原内核未被替换。",
+    "changed": "内核状态或配置已变化，请重新检查更新。",
+    "recovered": "升级失败，已恢复校验通过的上一版内核和原连接。",
+    "restoreFailed": "上一版内核校验或还原失败，已停止自动恢复。请重新安装可信内核。",
+    "restartFailed": "更新后无法恢复原连接，请检查内核和系统代理状态。"
+  },
   "coreSelection": {
     "incompatible": "首选内核 {{core}} 不支持此节点的协议或传输配置，",
     "unavailable": "内核 {{core}} 不可用，",

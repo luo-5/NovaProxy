@@ -44,6 +44,14 @@
     "noMatchesHint": "Try adjusting your search or resetting filters",
     "cancelSelection": "Clear selection"
   },
+  "coreUpgrade": {
+    "plan": "Could not prepare the current configuration. Check whether this core supports the selected node.",
+    "rejected": "The new core rejected the current configuration. The installed core is unchanged.",
+    "changed": "Core status or settings changed. Check for updates again.",
+    "recovered": "Upgrade failed. The verified previous core and your connection have been restored.",
+    "restoreFailed": "Could not verify or restore the previous core. Automatic recovery stopped. Reinstall a trusted core.",
+    "restartFailed": "Could not reconnect after the update. Check the core and system proxy status."
+  },
   "coreSelection": {
     "incompatible": "{{core}} does not support this node configuration. ",
     "unavailable": "{{core}} is unavailable. ",

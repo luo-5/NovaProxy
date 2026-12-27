@@ -1,3 +1,4 @@
+import { coreUpgradeMessage } from "../../lib/coreSelection";
 import { useEffect, useRef } from "react";
 import {
   checkCoreUpdate, installCoreUpdate, installWintunDriver, grantTunCapabilities,
@@ -77,8 +78,8 @@ export function useSettings() {
         delete copy[core];
         return copy;
       });
-    } catch {
-      if (mounted.current) showToast(t("dashboard.updateRetryHint"));
+    } catch (err) {
+      if (mounted.current) showToast(coreUpgradeMessage(err, t), "warn");
     } finally {
       coreBusy.current = false;
       if (mounted.current) setInstallingCore(null);

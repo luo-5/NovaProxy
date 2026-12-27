@@ -563,75 +563,9 @@ pub async fn install_core_update(
     let updater = build_core_updater(&state);
     let proxy_url = resolve_updater_proxy_url(&state, use_proxy);
 
-    // Download & verify official release SHA-256 via running proxy BEFORE stopping a locked binary
-    let (check, candidate_path) = updater
-        .download_core_candidate(core, proxy_url.as_deref())
+    crate::service::runtime::upgrade::install(app, &state, &updater, core, proxy_url.as_deref())
         .await
-        .map_err(|e| e.to_string())?;
-
-    let prev_status = state.core_manager.status();
-    let restart_needed = matches!(
-        prev_status.lifecycle,
-        CoreLifecycleState::Running | CoreLifecycleState::Starting
-    ) && (prev_status.active_core == Some(core)
-        || prev_status.upstream_core == Some(core));
-
-    if restart_needed {
-        stop_android_vpn_if_active(&app);
-        state.core_manager.stop().await.map_err(|e| e.to_string())?;
-    }
-
-    let install_res = updater
-        .finalize_candidate_update(core, check, &candidate_path, None)
-        .await
-        .map_err(|e| e.to_string());
-
-    if restart_needed {
-        let restart_err: Option<String> = match plan_core_request_with_auto_download(
-            &state,
-            None,
-            prev_status.requested_port,
-            None,
-            None,
-            None,
-        )
-        .await
-        {
-            Ok(req) => match state.core_manager.start(req).await {
-                Ok(new_status) => {
-                    sync_sysproxy_after_start(&state, &new_status);
-                    if let Err(vpn_err) = sync_android_vpn_after_start(&app, &state, &new_status) {
-                        let _ = state.core_manager.stop().await;
-                        rollback_proxies_on_failure(&app, &state);
-                        Some(format!("Android VPN sync failed after restart: {vpn_err}"))
-                    } else {
-                        None
-                    }
-                }
-                Err(start_err) => {
-                    rollback_proxies_on_failure(&app, &state);
-                    Some(format!("Failed to restart core after update: {start_err}"))
-                }
-            },
-            Err(plan_err) => {
-                rollback_proxies_on_failure(&app, &state);
-                Some(format!(
-                    "Failed to plan core restart after update: {plan_err}"
-                ))
-            }
-        };
-        if let Some(err) = restart_err {
-            return match install_res {
-                Ok(res) => Err(format!(
-                    "Core '{}' updated to {}, but failed to resume running state: {}",
-                    res.core, res.new_version, err
-                )),
-                Err(install_err) => Err(format!("{install_err} (and restart failed: {err})")),
-            };
-        }
-    }
-
-    install_res
+        .map_err(|error| error.ipc_code())
 }
 
 #[cfg(test)]

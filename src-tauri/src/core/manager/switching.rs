@@ -37,6 +37,37 @@ impl CoreManager {
             && current.preferred_node_id == expected.status.preferred_node_id
     }
 
+    /// Preserve the exact active topology, including failover, hot switches and
+    /// settings that have not been applied yet. Never expose this request over IPC.
+    pub(crate) fn running_plan(&self) -> Option<CoreStartRequest> {
+        self.state.lock().last_start_request.clone()
+    }
+
+    /// Recheck identity after slow candidate validation, before stopping anything.
+    /// The caller also holds the hot switch lock through recovery.
+    pub(crate) fn begin_upgrade(&self, expected: &SwitchSnapshot) -> Option<NodeSwitch<'_>> {
+        let lifecycle = self.try_lock_lifecycle()?;
+        let state = self.state.lock();
+        if state.config_generation != expected.generation
+            || state.active_instance_id != expected.instance_id
+            || state.status.lifecycle != expected.status.lifecycle
+            || state.status.runtime_active_node_id != expected.status.runtime_active_node_id
+            || state.status.preferred_node_id != expected.status.preferred_node_id
+            || !matches!(
+                state.status.lifecycle,
+                CoreLifecycleState::Running | CoreLifecycleState::Stopped
+            )
+        {
+            return None;
+        }
+        Some(NodeSwitch {
+            manager: self,
+            generation: state.started_generation.unwrap_or(state.config_generation),
+            _lifecycle: lifecycle,
+            hot_switched: None,
+        })
+    }
+
     /// The caller holds hot_switch_lock. Keep the lifecycle lock free during
     /// asynchronous selector requests so a stop can interrupt a slow API.
     /// Revalidate under that lock before publishing or doing a fallback restart.
@@ -138,6 +169,7 @@ mod tests {
             state.status.runtime_active_node_id = Some("original".into());
         }
         let expected = manager.switch_snapshot();
+        assert!(manager.begin_upgrade(&expected).is_some());
         let switch = manager
             .begin_node_switch(&expected, RoutingMode::Rule, &[])
             .await
@@ -147,18 +179,21 @@ mod tests {
         drop(switch);
 
         manager.state.lock().status.runtime_active_node_id = Some("manual".into());
+        assert!(manager.begin_upgrade(&expected).is_none());
         assert!(manager
             .begin_node_switch(&expected, RoutingMode::Rule, &[])
             .await
             .is_none());
         let expected = manager.switch_snapshot();
         manager.state.lock().active_instance_id = 2;
+        assert!(manager.begin_upgrade(&expected).is_none());
         assert!(manager
             .begin_node_switch(&expected, RoutingMode::Rule, &[])
             .await
             .is_none());
         let expected = manager.switch_snapshot();
         manager.mark_config_dirty();
+        assert!(manager.begin_upgrade(&expected).is_none());
         assert!(manager
             .begin_node_switch(&expected, RoutingMode::Rule, &[])
             .await

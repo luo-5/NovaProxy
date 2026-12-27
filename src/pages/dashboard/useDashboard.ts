@@ -1,3 +1,4 @@
+import { coreUpgradeMessage } from "../../lib/coreSelection";
 import { useNodeLatency } from "../../hooks/useNodeLatency";
 import { redactSensitiveText } from "../../lib/diagnosticText";
 import { useMemo } from "react";
@@ -303,7 +304,7 @@ export function useDashboard() {
         try {
           await installCoreUpdate(coreInfo.core, isConnected);
         } catch (err) {
-          errors.push(`${coreInfo.core}: ${String(err)}`);
+          errors.push(`${coreInfo.core}: ${coreUpgradeMessage(err, t)}`);
         }
       }
       if (isWindows && !health.wintun.wintun_present && missingSet.has("wintun.dll")) {

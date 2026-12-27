@@ -45,7 +45,6 @@ pub async fn core(s: &AppState, c: Core) -> Result<Value> {
             proxy,
             no_proxy,
         } => {
-            let route = update::Route::resolve(s, proxy, no_proxy)?;
             let list = if all {
                 vec![CoreType::SingBox, CoreType::Mihomo, CoreType::Xray]
             } else {
@@ -53,6 +52,8 @@ pub async fn core(s: &AppState, c: Core) -> Result<Value> {
             };
             let mut rows = Vec::new();
             for kind in list {
+                // A preceding core restart can reassign the proxy port.
+                let route = update::Route::resolve(s, proxy, no_proxy)?;
                 if check {
                     let r = updater
                         .check_for_update(kind, route.url())
@@ -65,15 +66,15 @@ pub async fn core(s: &AppState, c: Core) -> Result<Value> {
                         "update": r.has_update,
                     }))
                 } else {
-                    if s.core_manager.status().active_core == Some(kind)
-                        || s.core_manager.status().upstream_core == Some(kind)
-                    {
-                        return Err(prereq("请先停止正在使用的核心"));
-                    }
-                    rows.push(json!(updater
-                        .update_core(kind, route.url(), None)
+                    let installed = runtime::upgrade::install((), s, &updater, kind, route.url())
                         .await
-                        .map_err(|e| route.core_error(e, "下载或完整性验证失败"))?))
+                        .map_err(|error| match error {
+                            runtime::upgrade::UpgradeError::Download(cause) => {
+                                route.core_error(cause, "下载或完整性验证失败")
+                            }
+                            other => failed(&other.to_string()),
+                        })?;
+                    rows.push(json!(installed));
                 }
             }
             Ok(json!(rows))

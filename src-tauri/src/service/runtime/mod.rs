@@ -578,6 +578,7 @@ mod selection;
 #[cfg(feature = "cli")]
 pub(crate) use selection::selection_error_message;
 mod switching;
+pub(crate) mod upgrade;
 pub use switching::{hot_switch_or_restart_node, resolve_running_clash_api};
 
 pub use switching::Platform;

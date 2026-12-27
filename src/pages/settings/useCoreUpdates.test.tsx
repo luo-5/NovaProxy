@@ -35,6 +35,19 @@ describe("core updates", () => {
     expect(callbacks.showToast).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["core-upgrade:rejected", "coreUpgrade.rejected"],
+    ["core-upgrade:recovered", "coreUpgrade.recovered"],
+    ["core-upgrade:restore-failed", "coreUpgrade.restoreFailed"],
+    ["core-upgrade:recovered internal detail", "dashboard.updateRetryHint"],
+  ])("describes %s without reporting a successful installation", async (failure, message) => {
+    vi.mocked(ipc.installCoreUpdate).mockRejectedValueOnce(failure);
+    const page = await mountHook(useSettings);
+    await act(() => page().handleInstallCoreUpdate("sing-box"));
+    expect(callbacks.showToast).toHaveBeenCalledWith(message, "warn");
+    expect(callbacks.setUpdateChecks).not.toHaveBeenCalled();
+  });
+
   it("releases the lock after failure and never shows raw download errors", async () => {
     const page = await mountHook(useSettings);
     vi.mocked(ipc.checkCoreUpdate).mockRejectedValue(new Error("https://example.org/private-source"));
