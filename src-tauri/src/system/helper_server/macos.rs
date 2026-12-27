@@ -1,3 +1,4 @@
+use super::read_bounded_line;
 use crate::core::process::build_core_run_command_with_role;
 use crate::model::CoreType;
 use crate::storage::atomic::atomic_write_private_file;
@@ -15,7 +16,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, Mutex as AsyncMutex, Notify};
 
@@ -120,27 +121,6 @@ fn restore_work_dir_cache_ownership(work_dir: &Path, owner_uid: Option<u32>) {
             tracing::warn!("Could not restore helper cache ownership");
         }
     }
-}
-
-async fn read_bounded_line<R: AsyncRead + Unpin>(
-    reader: &mut BufReader<R>,
-    max_bytes: usize,
-) -> std::io::Result<Option<String>> {
-    let mut buf = Vec::new();
-    let mut limited = reader.take((max_bytes + 1) as u64);
-    let n = limited.read_until(b'\n', &mut buf).await?;
-    if n == 0 {
-        return Ok(None);
-    }
-    if buf.len() > max_bytes {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("IPC message exceeds maximum size of {max_bytes} bytes"),
-        ));
-    }
-    let text = String::from_utf8(buf)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    Ok(Some(text))
 }
 
 async fn write_event(

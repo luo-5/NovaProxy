@@ -1,3 +1,4 @@
+use super::read_bounded_line;
 use crate::core::process::{build_core_run_command_with_role, JobObject};
 use crate::model::CoreType;
 use crate::storage::atomic::{apply_windows_sddl_dacl, atomic_write_file};
@@ -161,52 +162,6 @@ fn scrub_runtime_dir(runtime_dir: &Path) {
         }
         let _ = std::fs::remove_file(&path);
     }
-}
-
-async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
-    reader: &mut R,
-    max_bytes: usize,
-) -> std::io::Result<Option<String>> {
-    let mut buf = Vec::new();
-    let mut total = 0usize;
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            if buf.is_empty() {
-                return Ok(None);
-            }
-            break;
-        }
-        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
-            let take = pos + 1;
-            total = total.saturating_add(take);
-            if total > max_bytes {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "IPC line exceeds maximum allowed size",
-                ));
-            }
-            buf.extend_from_slice(&available[..pos]);
-            reader.consume(take);
-            break;
-        }
-        let len = available.len();
-        total = total.saturating_add(len);
-        if total > max_bytes {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "IPC line exceeds maximum allowed size",
-            ));
-        }
-        buf.extend_from_slice(available);
-        reader.consume(len);
-    }
-    while buf.last() == Some(&b'\r') {
-        buf.pop();
-    }
-    String::from_utf8(buf)
-        .map(Some)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
 async fn send_event<W: AsyncWriteExt + Unpin>(
