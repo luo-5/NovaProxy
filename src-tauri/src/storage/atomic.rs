@@ -81,7 +81,7 @@ pub fn atomic_write_private_file(path: impl AsRef<Path>, content: &[u8]) -> std:
 }
 
 /// Atomically writes `content` to `path` using temporary file staging and fsync:
-/// 1. Writes to `{path}.tmp.{uuid}`
+/// 1. Writes to a unique temporary sibling of the target
 /// 2. Flushes and calls `sync_all()` on the file descriptor
 /// 3. Safely renames the temporary file to `target`
 /// 4. Cleans up temporary file if any step fails
@@ -99,14 +99,15 @@ fn atomic_write_file_impl(target: &Path, content: &[u8], owner_only: bool) -> st
         }
     }
 
-    let temp_name = format!(
-        "{}.tmp.{}",
-        target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("file"),
-        uuid::Uuid::new_v4()
-    );
+    // Preserve the runtime-config prefix for orphan cleanup. A valid export
+    // name can already consume most of a filesystem's 255-byte component.
+    let suffix = format!(".tmp.{}", uuid::Uuid::new_v4());
+    let prefix = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|name| name.len() + suffix.len() <= 255)
+        .unwrap_or("novaproxy");
+    let temp_name = format!("{prefix}{suffix}");
     let temp_path = target.with_file_name(temp_name);
 
     // Never follow or clean up a pre-existing temporary path. Apply private
@@ -472,6 +473,21 @@ mod windows_acl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atomic_write_accepts_a_valid_long_name_and_rolls_back_failed_replacement() {
+        let root = crate::test_support::WorkDir::new();
+        let path = root.0.join(format!("{}.json", "界".repeat(75)));
+        std::fs::write(&path, b"initial").unwrap();
+        atomic_write_file(&path, b"changed").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"changed");
+        let dir = root.0.join("existing");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("sentinel"), b"old").unwrap();
+        assert!(atomic_write_file(&dir, b"rejected").is_err());
+        assert_eq!(std::fs::read(dir.join("sentinel")).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 2);
+    }
 
     #[test]
     fn test_atomic_write_file_creation_and_overwrite() {
