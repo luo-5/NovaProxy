@@ -17,7 +17,7 @@ pub(crate) fn j_str<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a st
 
 pub(crate) fn j_string(obj: &Map<String, Value>, key: &str) -> Option<String> {
     match obj.get(key)? {
-        Value::String(s) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+        Value::String(s) => super::config_string(key, s),
         Value::Number(n) => Some(n.to_string()),
         Value::Bool(b) => Some(b.to_string()),
         _ => None,

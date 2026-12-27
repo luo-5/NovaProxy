@@ -167,3 +167,45 @@ fn equivalent_subscription_formats_keep_endpoints_and_routing() {
         assert_eq!(result.resolved_port, Some(port));
     }
 }
+
+#[test]
+fn quoted_authentication_fields_keep_significant_whitespace_across_formats() {
+    let user = " 测试 ";
+    let password = "  a:#@% 密码  ";
+    let reference = parse_share_link(&format!(
+        "socks5://{}:{}@[2001:db8::1]:65535",
+        urlencoding::encode(user),
+        urlencoding::encode(password)
+    ))
+    .unwrap();
+    let yaml = format!("proxies:\n  - {{name: sample, type: socks5, server: '[2001:db8::1]', port: 65535, username: '{user}', password: '{password}'}}");
+    let sing = json!({"outbounds":[{"type":"socks","tag":"sample","server":"2001:db8::1",
+        "server_port":65535,"username":user,"password":password}]});
+    let xray = json!({"outbounds":[{"protocol":"socks","tag":"sample",
+        "settings":{"servers":[{"address":"2001:db8::1","port":65535,
+            "users":[{"user":user,"pass":password}]}]}}]});
+    for (core, document) in [
+        (CoreType::Mihomo, yaml),
+        (CoreType::SingBox, sing.to_string()),
+        (CoreType::Xray, xray.to_string()),
+    ] {
+        let report = parse_subscription_content(&document).unwrap();
+        assert_eq!(report.nodes.len(), 1, "{core:?}");
+        let node = &report.nodes[0];
+        assert_eq!(node.server, reference.server);
+        assert_eq!(node.port, u16::MAX);
+        let novaproxy_lib::model::ProtocolConfig::Socks5(auth) = &node.settings else {
+            panic!("expected SOCKS5")
+        };
+        assert!(
+            auth.username.as_deref() == Some(user),
+            "{core:?} username changed"
+        );
+        assert!(
+            auth.password.as_deref() == Some(password),
+            "{core:?} password changed"
+        );
+        let link = novaproxy_lib::parser::node_to_share_link(node).unwrap();
+        assert!(parse_share_link(&link).unwrap().settings == node.settings);
+    }
+}

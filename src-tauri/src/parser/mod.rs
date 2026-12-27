@@ -31,6 +31,27 @@ pub use subscription::{
 
 use crate::model::{ProtocolType, ProxyNode};
 
+/// Quoted YAML and JSON authentication values are literal. Whitespace in
+/// identifiers like protocol types and server names is still normalized.
+fn config_string(key: &str, value: &str) -> Option<String> {
+    let text = match key {
+        "username"
+        | "user"
+        | "password"
+        | "pass"
+        | "auth"
+        | "auth-str"
+        | "auth_str"
+        | "obfs-password"
+        | "obfs_password"
+        | "psk"
+        | "private-key-passphrase"
+        | "private_key_passphrase" => value,
+        _ => value.trim(),
+    };
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
 /// Parses a single proxy share link (`vmess://`, `vless://`, `trojan://`, `ss://`, `ssr://`,
 /// `hysteria://`/`hy://`, `hysteria2://`/`hy2://`, `tuic://`, `wireguard://`/`wg://`, `anytls://`,
 /// `shadowtls://`, `naive+https://`/`naive+quic://`, `snell://`, `mieru://`, `ssh://`,

@@ -19,7 +19,7 @@ fn get_str<'a>(map: &'a serde_yaml::Mapping, key: &str) -> Option<&'a str> {
 fn get_string(map: &serde_yaml::Mapping, key: &str) -> Option<String> {
     let val = map.get(Value::String(key.to_string()))?;
     match val {
-        Value::String(s) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+        Value::String(s) => super::config_string(key, s),
         Value::Number(n) => Some(n.to_string()),
         Value::Bool(b) => Some(b.to_string()),
         _ => None,
