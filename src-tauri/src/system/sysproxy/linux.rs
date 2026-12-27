@@ -27,22 +27,40 @@ fn find_kwriteconfig() -> Option<&'static str> {
         .find(|bin| Command::new(bin).arg("--version").output().is_ok())
 }
 
+fn endpoint(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn gnome_server(get: impl Fn(&str, &str) -> Option<String>) -> Option<String> {
+    // A disabled protocol can still have a default port and an empty host.
+    // Only take a complete pair from one schema.
+    [
+        "org.gnome.system.proxy.http",
+        "org.gnome.system.proxy.socks",
+    ]
+    .into_iter()
+    .find_map(|schema| {
+        let host = get(schema, "host")?;
+        let host = host.trim();
+        if host.is_empty() {
+            return None;
+        }
+        let port = get(schema, "port")?.trim().parse::<u16>().ok()?;
+        (port != 0).then(|| endpoint(host, port))
+    })
+}
+
 pub fn query() -> Result<SysProxySnapshot, SystemError> {
     let mut gnome_snap = None;
     if has_dbus_session() {
         if let Some(mode) = gsettings_get("org.gnome.system.proxy", "mode") {
             let enabled = mode.eq_ignore_ascii_case("manual");
             let server = if enabled {
-                let h = gsettings_get("org.gnome.system.proxy.http", "host")
-                    .or_else(|| gsettings_get("org.gnome.system.proxy.socks", "host"));
-                let p = gsettings_get("org.gnome.system.proxy.http", "port")
-                    .or_else(|| gsettings_get("org.gnome.system.proxy.socks", "port"));
-                match (h, p) {
-                    (Some(host), Some(port)) if !host.is_empty() && port != "0" => {
-                        Some(format!("{host}:{port}"))
-                    }
-                    _ => None,
-                }
+                gnome_server(gsettings_get)
             } else {
                 None
             };
@@ -95,8 +113,12 @@ fn kread(bin: &str, key: &str) -> Option<String> {
 /// Normalizes KDE proxy values (`http://host:port`, `socks://host:port`, `host port`).
 fn kde_value_to_server(v: &str) -> Option<String> {
     let rest = v.split_once("://").map(|(_, r)| r).unwrap_or(v).trim();
-    let rest = rest.replace(' ', ":");
-    (!rest.is_empty()).then_some(rest)
+    let mut parts = rest.split_whitespace();
+    let host = parts.next()?;
+    match parts.next() {
+        Some(port) => Some(endpoint(host, port.parse().ok()?)),
+        None => Some(host.to_owned()),
+    }
 }
 
 fn query_kde() -> Option<SysProxySnapshot> {
@@ -322,11 +344,7 @@ impl Baseline {
         let bypass = target
             .map(|(_, b)| normalize_bypass_domains(b))
             .unwrap_or_default();
-        let addr = if host.contains(':') && !host.starts_with('[') {
-            format!("[{host}]:{port}")
-        } else {
-            format!("{host}:{port}")
-        };
+        let addr = endpoint(&host, port);
         let http = format!("http://{addr}");
         let ignore = bypass.join(",");
         if let Some((path, old)) = &self.env {
@@ -413,4 +431,34 @@ pub fn clear() -> Result<(), SystemError> {
         notify_kde();
     }
     Ok(())
+}
+
+#[test]
+fn kde_space_separated_endpoints_are_unambiguous() {
+    assert_eq!(
+        kde_value_to_server("  example.org   8888 ").as_deref(),
+        Some("example.org:8888")
+    );
+    assert_eq!(
+        kde_value_to_server("socks://::1\t1080").as_deref(),
+        Some("[::1]:1080")
+    );
+    assert_eq!(
+        kde_value_to_server("http://[::1]:8080").as_deref(),
+        Some("[::1]:8080")
+    );
+}
+
+#[test]
+fn gnome_never_mixes_http_and_socks_endpoints() {
+    for http_host in [None, Some("")] {
+        let server = gnome_server(|schema, key| match (schema, key) {
+            ("org.gnome.system.proxy.http", "host") => http_host.map(str::to_owned),
+            ("org.gnome.system.proxy.http", "port") => Some("8080".into()),
+            ("org.gnome.system.proxy.socks", "host") => Some("::1".into()),
+            ("org.gnome.system.proxy.socks", "port") => Some("1080".into()),
+            _ => None,
+        });
+        assert_eq!(server.as_deref(), Some("[::1]:1080"));
+    }
 }

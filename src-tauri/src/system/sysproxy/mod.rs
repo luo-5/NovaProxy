@@ -42,6 +42,13 @@ pub struct SysProxySnapshot {
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn split_host_port(server: &str) -> (String, u16) {
     let trimmed = server.trim();
+    let literal = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if literal.parse::<std::net::Ipv6Addr>().is_ok() {
+        return (literal.to_string(), 7890);
+    }
     if let Some(rest) = trimmed.strip_prefix('[') {
         if let Some((host, port_part)) = rest.split_once("]:") {
             let port = port_part.trim().parse::<u16>().unwrap_or(7890);

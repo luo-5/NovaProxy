@@ -115,3 +115,12 @@ fn test_restore_original_noop_when_inactive_without_baseline() {
     assert_eq!(final_snap.enabled, initial.enabled);
     assert_eq!(final_snap.server, initial.server);
 }
+
+#[test]
+fn ipv6_without_a_port_keeps_its_last_segment() {
+    for literal in ["::1", " [::1] ", "2001:db8::2026"] {
+        let host = literal.trim().trim_matches(['[', ']']);
+        assert_eq!(split_host_port(literal), (host.to_string(), 7890));
+    }
+    assert_eq!(split_host_port(" [::1]:8081 "), ("::1".into(), 8081));
+}
