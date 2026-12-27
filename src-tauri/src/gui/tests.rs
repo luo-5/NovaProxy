@@ -125,3 +125,34 @@ fn test_resolve_cores_dir_prefers_portable_exe_sibling() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn desktop_shutdown_signals_pending_work_and_flushes_queued_logs() {
+    let root = crate::test_support::WorkDir::new();
+    let db = Database::open_in_memory().unwrap();
+    let state = AppState {
+        core_manager: CoreManager::new(&root.0, root.0.join("runtime")),
+        sysproxy_manager: SystemProxyManager::new(),
+        traffic_stats: TrafficStatsRecorder::new(db.clone()),
+        db,
+        app_data_dir: root.0.clone(),
+        app_update_cancel: Default::default(),
+        app_update_in_progress: Default::default(),
+        exit_check_cancel: Default::default(),
+        deep_link_tickets: Default::default(),
+    };
+    let probe = state.exit_check_cancel.start_new();
+    let logs = root.0.join("logs");
+    state
+        .core_manager
+        .attach_log_writer(PersistentLogWriter::open(&logs).unwrap());
+    state
+        .core_manager
+        .logs_buffer()
+        .push(None, monitor::LogStream::System, "退出前最后一条日志");
+    shutdown_managed_runtime(&state);
+    assert!(probe.is_cancelled());
+    assert!(state.app_update_cancel.load(Ordering::SeqCst));
+    let text = std::fs::read_to_string(logs.join("novaproxy.log")).unwrap();
+    assert!(text.contains("退出前最后一条日志"));
+}

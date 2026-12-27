@@ -90,15 +90,30 @@ fn perform_graceful_shutdown(app: &AppHandle) {
     }
 
     if let Some(state) = app.try_state::<AppState>() {
-        let cm = state.core_manager.clone();
-        let sp = state.sysproxy_manager.clone();
-        tauri::async_runtime::block_on(async move {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(4), cm.stop()).await;
-        });
-        let _ = sp.restore_original();
+        shutdown_managed_runtime(&state);
     } else if let Some(sp) = PANIC_SYSPROXY.get() {
         let _ = sp.restore_original();
     }
+}
+
+fn shutdown_managed_runtime(state: &AppState) {
+    state.exit_check_cancel.cancel_current();
+    state.app_update_cancel.store(true, Ordering::SeqCst);
+
+    let stopped = tauri::async_runtime::block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(4), state.core_manager.stop()).await
+    });
+    match stopped {
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => tracing::warn!("退出时停止代理内核失败：{err}"),
+        Err(_) => tracing::warn!("退出时等待代理内核停止超时"),
+    }
+    if let Err(err) = state.sysproxy_manager.restore_original() {
+        tracing::warn!("退出时恢复系统代理失败：{err}");
+    }
+    // The writer runs on a separate thread. Process exit can otherwise lose
+    // its buffered tail, including errors from stopping or restoring above.
+    state.core_manager.logs_buffer().flush_file_writer();
 }
 
 fn resolve_cores_dir(app: &tauri::App) -> PathBuf {
