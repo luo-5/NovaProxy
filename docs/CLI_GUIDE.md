@@ -37,7 +37,7 @@ Linux 默认数据目录为 `$XDG_DATA_HOME/NovaProxy` 或 `~/.local/share/NovaP
 4. `init --key-mode passphrase` 在终端无回显输入两次，使用 PBKDF2-HMAC-SHA256 600000 轮与 AES-256-GCM 保护随机主密钥。自动化通过安全的环境注入方式设置 `NOVAPROXY_PASSPHRASE`，请勿写入命令历史或 unit。离线命令需要解锁，守护进程在线时免重复输入。
 5. `init --key-mode file` 显式创建 `cli-master.key` 和授权记录。文件本身是明文密钥，只适合可信的专用账户。不会创建 GUI 的 `master.key`。
 
-使用 `--json` 或管道时不会提示输入。请勿把含口令的分享链接放进共享终端的命令历史。优先使用 `node import -`。只有在可信终端运行 `node show 1 --reveal`、`node export 1 --reveal` 或 `node export 1 --qr`，这些操作会导出真实凭据。明文导出须显式传入 `--reveal`，省略输出方式会以退出码 2 拒绝，使用 `--json` 时也一样。启用 LAN 认证且没有本地免认证端口时，`env` 和 `run` 的代理 URL 也可能包含认证信息。
+使用 `--json` 或管道时不会提示输入。请勿把含口令的分享链接放进共享终端的命令历史。优先使用 `node import -`。只有在可信终端运行 `node show 1 --reveal`、`node export 1 --reveal` 或 `node export 1 --qr`，这些操作会导出真实凭据。导出时必须在 `--reveal` 和 `--qr` 中二选一，同时指定或两者都省略会以退出码 2 拒绝，使用 `--json` 时也一样。启用 LAN 认证且没有本地免认证端口时，`env` 和 `run` 的代理 URL 也可能包含认证信息。
 
 ## 日常操作
 
@@ -121,7 +121,7 @@ novaproxy-cli rule preset apply dev --dry-run --json
 
 ## systemd 与 TUN
 
-用户服务先执行 `init` 并选好节点，再用 `service install --user --enable`。默认自动连接，传 `--auto-connect=false` 可取消。用 `service status`、`service logs`、`service restart`、`service uninstall` 管理。没有交互终端的服务不能提示输入口令。安装时传入的 `--key-file` 会以绝对路径写入 unit，请确保运行账户可以读取。系统服务安装时若检测到 `/etc/credstore.encrypted/novaproxy-master-key.cred`，模板会启用该加密凭据。
+用户服务先执行 `init` 并选好节点，再用 `service install --user --enable`。默认自动连接，传 `--auto-connect=false` 可取消。用 `service status`、`service logs`、`service restart`、`service uninstall` 管理。没有交互终端的服务不能提示输入口令。系统服务安装时若检测到 `/etc/credstore.encrypted/novaproxy-master-key.cred`，模板优先使用该加密凭据。其他情况下，安装时传入的 `--key-file` 会以绝对路径写入 unit，请确保运行账户可以读取。`service logs` 默认跟随日志，加 `--json` 时只取最近 50 行。
 
 系统服务使用专用用户和 `/var/lib/novaproxy`。先创建服务用户与归其所有的 0700 状态目录，以该用户初始化并导入节点，再由 root 运行 `service install --system --user-name novaproxy --enable`。客户端也要以服务用户运行并指定 `-d /var/lib/novaproxy -s /run/novaproxy/cli.sock`。系统级管理命令需加 `--system`。不要把系统级服务的二进制放在普通用户可替换的位置。
 
@@ -144,11 +144,11 @@ novaproxy-cli group show 备用
 novaproxy-cli scene set scene-ai auto --group 备用
 ```
 
-订阅的 `--interval` 以分钟为单位。0 表示手动，1 表示启动时刷新，定时刷新至少为 10 分钟。场景分流、出口体检、规则模拟器默认关闭。保存场景目标不会打开分流开关。启停场景分流时，若返回 `requires_restart=true`，可在方便中断连接时执行 `novaproxy-cli restart`。
+订阅的 `--interval` 以分钟为单位。0 表示手动，1 表示启动时刷新，新增或编辑时不接受 2–9 分钟。旧数据中的 2–9 分钟按 10 分钟显示和调度，读取时保留原始记录。本地配置不参与自动刷新。场景分流、出口体检、规则模拟器默认关闭。保存场景目标不会打开分流开关。启停场景分流时，若返回 `requires_restart=true`，可在方便中断连接时执行 `novaproxy-cli restart`。
 
 `rule test` 可按需模拟单条规则，不会启用图形界面入口。交互终端会在出口体检关闭时请求单次确认，脚本可用 `node check 1 --force` 明确执行一次。这两项操作都保留原来的开关状态。
 
-测速会启动临时核心，使用指定节点下载公网 HTTPS 内容，消耗实际流量。可用 `--url` 指定地址，最多读取 50000000 字节。策略组支持 `urltest`、`fallback`、`selector`、`loadbalance`，可用 `--nodes 1,2` 限定成员。sing-box 用测速优选替代有序容灾和负载均衡。需要启用场景分流才会应用场景目标。用 `scene set scene-ai auto` 解除绑定，再用 `group rm 备用 -y` 删除。
+`node test` 测量延迟。`node speed` 测量下载速度，会启动临时内核，使用指定节点下载公网 HTTPS 内容，消耗实际流量。可用 `--url` 指定地址，最多读取 50000000 字节。策略组支持 `urltest`、`fallback`、`selector`、`loadbalance`，可用 `--nodes 1,2` 限定成员。sing-box 用测速优选替代有序容灾和负载均衡。需要启用场景分流才会应用场景目标。用 `scene set scene-ai auto` 解除绑定，再用 `group rm 备用 -y` 删除。
 
 ## 加密备份
 

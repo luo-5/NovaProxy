@@ -58,7 +58,9 @@ Compared to the official desktop `sing-box v1.14.10` release (`with_gvisor,with_
 - 16 KB ELF page alignment (`arm64` and `amd64`):
   `-extldflags=-Wl,-z,max-page-size=16384` and `CGO_LDFLAGS=-Wl,-z,max-page-size=16384`
 
-Default `lite` Android release APKs bundle the trimmed source-built `libsingbox.so` together with unmodified official upstream `libxray.so` on 64-bit ABIs (`arm64-v8a`, `x86_64`, and `universal`); 32-bit `armeabi-v7a` omits `libxray.so` when no upstream 32-bit binary is published. The F-Droid lite variant (`*-fdroid-lite.apk`) bundles only the trimmed source-built `libsingbox.so`. Unmodified official upstream `libmihomo.so` is omitted from default `lite` release artifacts and is only bundled when building explicitly with `--core-mode full` via [`scripts/fetch-cores.sh`](../scripts/fetch-cores.sh).
+Standard Android `lite` releases ship separate APKs for `arm64-v8a`, `armeabi-v7a` and `x86_64`. The universal APK contains the same native files for all three ABIs. All include the trimmed source-built `libsingbox.so`. The two 64-bit ABIs also require the official upstream `libxray.so`. The 32-bit build may omit it when upstream has no matching binary. Bundling the unmodified upstream `libmihomo.so` requires `--core-mode full` in [fetch-cores.sh](../scripts/fetch-cores.sh). The F-Droid Lite release targets only `arm64-v8a`, includes only sing-box as a core and disables in-app updates.
+
+The [release workflow](../.github/workflows/release.yml) checks the 64-bit ELF `PT_LOAD` segments. Alignment must be a positive multiple of 16 KB for JNI libraries and the source-built `libsingbox.so`. Misalignment in upstream executables (`libxray.so` or `libmihomo.so`, launched via `execve`) produces a warning. Test the installed APK on a 16 KB device before release.
 
 ---
 

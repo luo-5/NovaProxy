@@ -1,6 +1,6 @@
 # NovaProxy CLI 设计与实现规范（Linux 优先 · 跨平台无头架构）
 
-> **文档用途**：本规范面向开发与实现执行方（如 GPT-6.3 Astra High），作为为 **NovaProxy** 新增命令行版本（`novaproxy-cli`）的**单一事实来源（Single Source of Truth）**。文档已结合当前仓库（基线 `master @ 4f01548`，版本 `0.1.31`）的真实代码结构、安全约束、开源协议合规与 CI/Release 门禁编写，可直接照此分阶段落地。
+> 本文记录 NovaProxy 0.2.31 无头 CLI 的设计约束。第 2、8、10 节保留初始方案和实施清单。部署与迁移请看 [CLI 使用手册](CLI_GUIDE.md)，逐项参数可通过 `novaproxy-cli <命令> --help` 核对。分支验收数据见[五阶段总览](POST_V0_2_31_SUMMARY.md)。
 
 ---
 
@@ -15,20 +15,20 @@
 
 ### 1.2 项目红线（严禁触碰）
 - **暂不升版本号、不打 `v*` Tag、不触发 Release 构建**（任何 `v*` Tag 推送都会自动触发 `.github/workflows/release.yml`）。
-- **零破坏现有 GUI / Android / Windows / macOS 构建**：`src-tauri/Cargo.toml` 默认启用 `gui` 特性，现有的 `pnpm tauri build`、`pnpm tauri android build`、`cargo test --lib`、`cargo clippy --all-targets -- -D warnings` 与 245 项已有 Rust 测试必须 100% 保持通过。
+- **零破坏现有 GUI / Android / Windows / macOS 构建**：`src-tauri/Cargo.toml` 默认启用 `gui` 特性，现有的 `pnpm tauri build`、`pnpm tauri android build`、`cargo test --lib`、`cargo clippy --all-targets -- -D warnings` 与 现有 Rust 测试必须 100% 保持通过。
 - **严禁破坏 GUI 生产版 Keyring Fail-Closed**：`ci.yml` 中的 `Assert Release Builds Keep Keyring Fail-Closed` 门禁与 `storage::secrets` 中 GUI 禁止静默降级明文 `master.key` 的策略必须原样保留（详见第 3 节）。
 - **严守 MIT 协议与依赖合规**：NovaProxy 保持标准 **MIT License**。新增任何 Rust 依赖**仅允许 MIT / Apache-2.0 / BSD / ISC / Zlib 等宽松许可**，严禁引入 GPL / AGPL / LGPL / MPL / Commons Clause 依赖；新增第三方组件需同步记录到 `docs/THIRD_PARTY_LICENSES.md`。
 - **严守默认简洁与测速口径统一**：
-  - `scene_routing_enabled`、`exit_check_enabled`、`rule_simulator_enabled` 默认值仍为 `false`（CLI 中只有用户主动调用 `scene enable` / `node check` / `rule test` 时按规则执行或提示启用，不得静默改写默认值）。
+  - `scene_routing_enabled`、`exit_check_enabled`、`rule_simulator_enabled` 默认均为 `false`。`scene enable` 显式开启场景分流。单次 `node check --force` 和 `rule test` 不更改功能开关。
   - 节点测速复用现有 `monitor::latency`（Clash API `/proxies/{tag}/delay` 优先，Mihomo 启用 `unified-delay: true`），严禁另写一套不一致的冷连接测速逻辑。
 - **Linux GLIBC 门禁**：Linux 发布产物（含 `novaproxy-cli`）必须在 Ubuntu 22.04 环境构建并通过 `GLIBC <= 2.35` 校验，且 `novaproxy-cli` 不得动态链接任何 GTK / WebKit / X11 / Wayland / AppIndicator 共享库。
 - **不打印/不落盘明文凭据**：CLI 日志、错误输出、`config show`、`node show`、`config preview`、`doctor` 默认必须对订阅 Token、节点密码/UUID/私钥、Clash API Secret、代理密码做脱敏（复用 `parser::redact_url_query`、`system::mask_url_sensitive_params`、`monitor::sanitize_config_text`、`monitor::sanitize_log_message`）。
 
 ---
 
-## 2. 现有代码架构与零 GTK 无头解耦方案
+## 2. 初始架构与无头解耦方案（历史设计）
 
-### 2.1 现有依赖盘点（已核实）
+### 2.1 拆分前的依赖
 通过全库排查，`src-tauri/src/` 中除 `src/lib.rs` 和 `src/commands/*` 外，核心后端模块（`core/`、`generator/`、`model/`、`monitor/`、`parser/`、`storage/`、`system/`）仅有 **2 处** 与 GUI/Tauri 强耦合：
 1. `src-tauri/src/monitor/traffic_stats.rs`（约 L220）：`start_loop` 内调用了 `tauri::async_runtime::spawn(async move { ... })`。
 2. `src-tauri/src/parser/qrcode.rs`：非移动端导入了 `image` 和 `rqrr`（仅用于 PNG 生成、图片解码和桌面截屏扫码）；而 `qrcode` 本身是纯 Rust，可直接保留用于终端 Unicode 二维码渲染。
@@ -186,7 +186,7 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
    - 监听本地控制 IPC 端点，接收客户端控制命令与实时日志/遥测流订阅。
    - 优雅捕获 `SIGINT` / `SIGTERM`：停止核心 -> 刷新流量统计 -> 回滚 GNOME/KDE 系统代理（如开启）-> 清理 socket/state 文件 -> 退出。
 2. **智能客户端模式（所有常规命令）**：
-   - `up` / `start`（未带 `-f`）：若守护进程未运行，自动以 detached 后台方式拉起 `novaproxy-cli daemon --auto-spawned`（Unix 使用 `setsid` + 重定向 stdio 到 `/dev/null` / `<data_dir>/logs/daemon.log`，Windows 使用 `DETACHED_PROCESS | CREATE_NO_WINDOW`），轮询等待 IPC 就绪（超时 5 秒），再发送 `core.start` 并等待核心进入 `Running` 状态后返回简洁连接卡片。
+   - `up` / `start`（未带 `-f`）在需要时拉起 `novaproxy-cli daemon --auto-spawned`。Unix 使用 `setsid`，Windows 使用 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`。子进程的标准输出与错误输出重定向到空设备。客户端每隔 50 毫秒尝试连接 IPC，最多尝试 100 次。
    - `down` / `stop`：发送 `core.stop`。若守护进程是 `--auto-spawned` 且未传 `--keep-daemon`，顺带优雅退出后台守护进程，不留空转进程；若守护进程是由 `systemd` 或显式 `novaproxy-cli daemon` 启动的，则只停代理核心，保持守护进程在线等待下次 `up`。
    - **运行中联动**：当守护进程在线时，所有读写/变更类命令（`status`、`use`、`mode`、`scene set`、`node rm`、`sub update`、`config set`、`logs`、`conn`、`traffic`、`node test`、`node check`）均通过 IPC 发给守护进程执行，确保 `CoreManager` 内存态、热切换、配置脏标记和 `TrafficStatsRecorder` 始终一致。
    - **离线直连**：当守护进程未运行时，所有不要求代理正在运行的命令（`status`、`node ls/add/import/show/export/rm/use/test/check`、`sub ls/add/update/rm`、`mode`、`rule ls/add/rm/test`、`scene ls/enable/disable/set`、`traffic`、`config show/get/set/preview/path`、`core ls/update`、`tun status/on/off/grant`、`logs --file`、`doctor`、`env`）直接打开本地 SQLite 执行，**无需先启动守护进程**！
@@ -200,7 +200,7 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
     2. 若显式传入 `--data-dir <DIR>`：`<DIR>/cli.sock`（确保多实例隔离不冲突）
     3. 否则若 `$XDG_RUNTIME_DIR` 存在且归属当前 UID：`$XDG_RUNTIME_DIR/novaproxy/cli.sock`
     4. 回退：`<data_dir>/cli.sock`
-  - **无竞态权限创建**：创建父目录并强制 `chmod 0700`（拒绝符号链接父目录）；绑定前先尝试 `UnixStream::connect` 探活——若能连通则说明已有活着的守护进程，直接报错退出防止双开；仅在确认陈旧（`ConnectionRefused` / `NotFound`）时才 `remove_file` 旧 socket；绑定时确保 socket 文件权限 `0600`。
+  - 创建或核对私有父目录，持有实例锁并探测现有守护进程。保留活动套接字，仅清理确认失效的端点。拒绝把已有的非空共享目录直接改为私有目录。套接字权限为 `0600`。
   - **连接级鉴权**：Linux 上每次 `accept()` 后通过 `getsockopt(fd, SOL_SOCKET, SO_PEERCRED, ...)`（macOS 用 `getpeereid`）校验对端 `uid == geteuid() || uid == 0`，否则立即断开连接。
 - **Windows（本地回环降级，保证跨平台开发测试闭环）**：
   - 绑定 `127.0.0.1:0`，生成 32 字节 CSPRNG Hex Token，通过 `storage::atomic::atomic_write_private_file` 写入 `<data_dir>/cli-daemon.json`（含 `port`、`token`、`pid`、`version`、`auto_spawned`、`started_at`）。
@@ -208,18 +208,18 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
 - **协议格式（NDJSON JSON-RPC）**：
   - 请求单行 JSON（上限 4 MiB）：`{"id":1,"token":"...","method":"core.status","params":{...}}\n`
   - 普通响应单行 JSON：`{"id":1,"ok":true,"result":{...},"error":null,"code":0}\n`
-  - 流式响应（如 `logs.follow`、`node.test_stream`）：多行 `{"id":1,"event":"log","data":{...}}\n`，结束时发送 `{"id":1,"done":true,"ok":true}\n`。
-  - 单请求默认超时控制（普通请求 15s，测速/出口体检/内核下载/订阅刷新等长操作 180s 或流式心跳）。
-  - 配套写入 `<runtime_dir>/daemon.json`（`0600`）记录 `pid`、`version`、`socket_path`、`data_dir`、`auto_spawned`、`started_at`、`managed_by_systemd`（通过 `INVOCATION_ID` 环境变量自动检测！）。
+  - 流式事件使用 `event` 和 `data`。日志跟随持续接收 `log` 事件直到断开，测速流发送 `latency` 事件并以 `done=true` 结束。
+  - 普通 IPC 调用默认超时 15 秒。启动、重启、切换、测速、出口体检、订阅、内核和规则集等操作的调用超时为 180 秒。单次请求须小于 4 MiB，普通响应读取上限为 32 MiB。
+  - 配套写入 套接字同目录的 `daemon.json`（`0600`）记录 `pid`、`version`、`socket_path`、`data_dir`、`auto_spawned`、`started_at`、`managed_by_systemd`（通过 `INVOCATION_ID` 环境变量自动检测！）。
 
 ---
 
-## 5. 命令行交互体系与完整命令参考
+## 5. 命令行交互体系与常用命令参考
 
 ### 5.1 交互设计哲学（“新手不迷路，老手飞快”）
 1. **短命令 + 自然别名**：常用动作都放一级入口（`up`、`down`、`status`、`use`、`mode`、`env`、`run`、`tui`、`logs`），同时提供直觉别名（`start`/`stop`/`st`/`n`/`sub`/`cfg`/`stats`/`conn`）。
 2. **智能目标选择器（Selector）**：所有 `<NODE>` 和 `<SUB>` 参数**绝不强迫用户记 UUID**，统一按以下顺序解析：
-   - **纯正整数（1-based 序号）**：如 `novaproxy-cli use 3`（对应 `node ls` 当前排序的第 3 行）。
+   - **纯正整数（1-based 序号）**：如 `novaproxy-cli use 3`（按默认列表取第 3 项，筛选或排序后沿用原序号）。
    - **精确 ID 或唯一 ID 前缀**（≥4 位）：如 `novaproxy-cli use a1b2c3`。
    - **精确名称**（忽略大小写与首尾空白）。
    - **模糊子串匹配**（忽略大小写，支持中文/地区/旗帜关键词，如 `novaproxy-cli use 日本`、`novaproxy-cli use hk`）：
@@ -235,7 +235,7 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
    - 自动检测 `NO_COLOR`、`CLICOLOR=0`、非 TTY stdout 以及 `--no-color` 全局参数；关闭颜色时不输出任何 ANSI 转义符。
    - 延迟着色标准：`≤ 150ms` 绿色、`151–350ms` 黄色、`> 350ms` 橙/红色、超时/失败灰红色 `超时`。
    - 所有表格支持中文等宽字符宽度对齐（按显示宽度计算而非字节长度，避免中文节点名列错位！）。
-   - 所有命令均支持全局 `--json` 输出统一信封或稳定结构，且 stdout 只输出纯 JSON，进度提示/警告一律走 stderr。
+   - `--json` 禁用交互提示。帮助为 JSON 字符串，查询结果按命令返回对象、数组或标量。参数错误返回 `ok=false`、`error` 和 `code`。自动化脚本应同时核对退出码。
 
 ### 5.2 全局参数与统一退出码
 
@@ -261,7 +261,9 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
 | `5` | 守护进程未运行或连接失败 | 仅限要求在线态的操作（如 `conn close`） |
 | `130` | 用户取消（SIGINT / Ctrl+C） | 中断前台运行、退出交互选择 |
 
-### 5.3 全量子命令规范（18 组命令）
+### 5.3 常用子命令与参数
+
+0.2.31 提供 29 个一级命令。下文按用途选列，备份、策略组、诊断、规则集、自更新和守护进程示例见 [CLI 使用手册](CLI_GUIDE.md)。
 
 #### A. 连接与代理日常控制
 1. **`up`（别名：`start`, `connect`）`[NODE]`**
@@ -274,7 +276,7 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
      - `--lan` / `--no-lan`：局域网共享开关
      - `--sysproxy` / `--no-sysproxy`：GNOME/KDE 系统代理开关
      - `-f, --foreground`：前台阻塞运行（支持 Ctrl+C 优雅退出，适合 Docker / 调试）
-   - 输出示例（成功启动后）：
+   - 启动状态的示意布局（自动化请使用 `--json`）
      ```text
      ● NovaProxy 已连接
        节点:   香港 01 (VLESS · 68ms)
@@ -297,10 +299,10 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
    - 无参查看当前模式；有参持久化并热切运行中核心（Clash API `PATCH /configs {"mode":...}`，不支持热切或 Xray 时自动平滑重启）。
 7. **`env`**
    - 参数：`-u, --unset`（输出取消环境变量命令）、`--shell <auto|sh|bash|zsh|fish|powershell>`（默认根据 `$SHELL` / OS 自动识别）
-   - 行为：优先读取运行中实际监听端口（`local_sysproxy_port` -> `actual_mixed_port` -> `settings.mixed_port`），安全处理 LAN 认证凭据（仅非空时拼入，或默认走本地免密 `local_sysproxy_port`），输出 `http_proxy`、`https_proxy`、`all_proxy`、`HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`no_proxy`、`NO_PROXY`。
+   - 优先使用当前会话的本地系统代理端口，其次取实际混合端口，再回退到配置端口。无免认证入口且开启局域网认证时，代理 URL 可能含真实凭据。仅提供 SOCKS 的 Xray 入口使用 `socks5h`。请勿将输出写入共享日志。
    - 典型用法：`eval "$(novaproxy-cli env)"` / `eval "$(novaproxy-cli env -u)"`。
 8. **`run`（别名：`exec`）`-- <COMMAND>...`**
-   - 行为：以当前活跃代理端口自动注入上述代理环境变量并执行子命令，完整继承 stdin/stdout/stderr 与退出码。若代理未运行，默认报错并提示 `novaproxy-cli up`（可加 `--auto-up` 临时拉起）。
+   - 为子进程注入代理环境变量，默认继承标准流。代理未运行时可用 `--auto-up` 拉起，子进程结束后代理继续运行。`--json` 返回子进程的 `stdout`、`stderr` 和 `code`，子进程自行打印的内容不会自动脱敏。
    - 典型用法：`novaproxy-cli run -- curl -s https://ipinfo.io`。
 
 #### B. 终端交互仪表盘
@@ -317,12 +319,12 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
     - `node import <FILE|->`：导入本地配置文件（`.yaml/.yml/.json/.txt/.conf/.ini/.sub/.uri`）或从标准输入 `-` 读取多行链接/Base64/Clash YAML/sing-box JSON/Xray JSON（大小限制 10 MiB，防符号链接）。
     - `node test [NODE]`（别名：`ping`, `speedtest`）：
       - 参数：`--all`（测全部节点）、`--sub <SUB>`（仅测指定订阅）、`-m, --mode <url|tcp>`（默认 `url` 或对 UDP 节点自动 `url`）、`--url <TEST_URL>`、`--best`（测完自动切换到延迟最低的可用节点！）、`--top <N>`（只显示前 N 个最快节点）
-      - 实时输出进度（TTY 显示进度条/滚动计数），结束后按延迟升序展示结果并持久化至 SQLite。
+      - 测试完成后按延迟排序，持久化测速结果。另有 `node speed <NODE>` 使用临时内核进行实际下载，会消耗流量。
     - `node check [NODE]`（真实出口体检）：
       - 参数：`--speed`（附加下载速度测试）
       - 复用 `monitor::check_node_exit_health_impl`（包含已修复的独立临时核心防分流误测隔离逻辑），展示出口 IP、国家/地区、ISP、延迟、流媒体/AI 服务解锁结果（ChatGPT / Claude / Netflix / YouTube / Disney+ 等）。
       - 注意：遵循默认简洁原则，出口体检默认关闭。交互终端只询问是否执行本次体检，脚本可用 `--force` 执行一次。两种方式均保留原设置。
-    - `node show <NODE>`：展示节点详细参数（密码/UUID/私钥默认脱敏为 `***`，显式加 `--reveal` 才展示明文）。
+    - `node show <NODE>` 默认隐藏敏感参数。仅在可信终端显式添加 `--reveal` 查看明文。
     - `node export <NODE> --reveal` 导出标准分享链接。也可单独传 `--qr` 打印二维码。两者均含真实凭据，互斥且必须选一项，遗漏时退出码为 2。
     - `node rm <NODE>`（别名：`del`, `delete`, `remove`）：删除节点（带 `-y/--yes` 跳过确认；自动清理失效 `active_node_id` 并标记配置脏）。
 
@@ -331,7 +333,7 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
     - `sub ls`：表格展示 `#`、`名称`、`节点数`、`已用/总流量`（含小型文本进度条 `[████░░] 62%`）、`到期时间`、`上次更新`、`脱敏链接`。
     - `sub add <URL>`：
       - 参数：`-n, --name <NAME>`、`--proxy`（经当前代理拉取）、`--interval <MINS>`（`0` 手动 / `1` 启动刷新 / `>=10` 按分钟定时刷新）、`--allow-http`（显式允许明文 HTTP，保留 SSRF 内网拦截）、`--no-refresh`（只保存暂不拉取）
-      - 默认添加后立即拉取解析。`sub edit` 与 `sub add` 共用间隔校验。
+      - 默认添加后立即拉取解析。`sub edit` 与 `sub add` 均拒绝 2–9 分钟。存量订阅的 2–9 分钟按 10 分钟调度和显示，本地配置不自动刷新。
     - `sub update [SUB]`（别名：`refresh`）：参数 `--all` 刷新全部已启用订阅，显示每个订阅刷新前后节点数变化与流量信息更新。
     - `sub rm <SUB>`：删除订阅及其关联节点（带 `-y/--yes` 确认，复用无死锁的 `clear_stale_active_node_in_db`）。
 
@@ -363,7 +365,7 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
 
 #### G. 配置、内核、TUN、系统服务与诊断
 17. **`config`（别名：`cfg`, `settings`）**
-    - `config show`：按区块（常规/网络/代理/DNS/路由/故障转移）展示易读摘要（敏感字段脱敏）。
+    - `config show` 展示配置摘要并隐藏敏感字段。
     - `config get <KEY>` / `config set <KEY> <VALUE>`：支持常用别名键自动映射到 `AppSettings` / `DnsSettings` / `RoutingSettings`，如：
       - `mixed-port`、`clash-api-port`、`allow-lan`、`ipv6`、`tun`、`sysproxy`、`mode`、`core`、`log-level`、`verbose`、`failover`、`failover-threshold`、`exit-check`、`rule-simulator`、`scene-routing`、`dns.enabled`、`dns.fake-ip`、`dns.strategy`、`dns.remote`、`dns.domestic`、`ruleset-mirror`。
       - 走 `merge_app_settings_patch` 校验合法性（拒绝未知键、端口范围 1..=65535、allow-lan 凭据校验、TUN/sysproxy 互斥）。
@@ -371,7 +373,7 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
     - `config path`：打印数据目录、SQLite DB、日志目录、核心目录、IPC Socket、密钥模式与路径。
 18. **`core`（别名：`cores`）**
     - `core ls`：列出 `sing-box`、`mihomo`、`xray` 的安装状态、版本号、实际路径、Linux `CAP_NET_ADMIN` 能力状态。
-    - `core update [sing-box|mihomo|xray]`（参数：`--all`、`--check`、`--proxy`、`--no-proxy`）：复用 `CoreUpdater` 校验 SHA-256。与 `ruleset update`、`self-update` 一样，默认优先使用在线守护进程的代理，未运行时直连。`--proxy` 强制代理，`--no-proxy` 强制直连。
+    - `core update [sing-box|mihomo|xray]`（参数：`--all`、`--check`、`--proxy`、`--no-proxy`）：复用 `CoreUpdater` 校验 SHA-256。与 `ruleset update`、`self-update` 一样，默认优先使用守护进程中的运行中代理（含局域网认证与 Xray 的 `socks5h` 入口），代理未运行时直连。`--proxy` 强制代理，`--no-proxy` 强制直连。
 19. **`tun`**
     - `tun status`：复用 `system::tun::check_wintun_status_with_context`，清晰汇报 `/dev/net/tun` 存在性、当前权限（root / `CAP_NET_ADMIN` / Helper）、就绪结论与一键修复建议。
     - `tun on` / `tun off`：切换 TUN 模式（互斥关闭 `system_proxy`），若核心正在运行则平滑重启生效（权限不足时提前拦截不破坏当前连接）。
@@ -381,22 +383,14 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
 20. **`service`（Linux `systemd` 一键托管）**
     - `service install`：参数 `--user`（默认，写入 `~/.config/systemd/user/novaproxy.service`）或 `--system`（需 root，写入 `/etc/systemd/system/novaproxy.service`）、`--auto-connect`（默认开启，启动服务即自动连接上次节点）、`--enable`（立即 `enable --now`）、`--user-name <USER>`（`--system` 模式下可指定运行用户）。
     - `service uninstall`（`--user` / `--system`）
-    - `service status` / `start` / `stop` / `restart` / `logs`（封装 `systemctl` / `journalctl -u novaproxy -f`）。
+    - `service status` / `start` / `stop` / `restart` 调用 `systemctl`。`service logs` 调用 `journalctl` 跟随日志，加 `--json` 时只取最近 50 行。
 21. **`init`**
     - 首次/无头初始化向导：
       1. 检测并配置主密钥后端（支持 `--key-mode auto|keyring|file|passphrase|systemd`）；
       2. 检查代理内核（缺失时引导或 `--download-core` 自动下载 `sing-box`）；
       3. 可选导入首个订阅（`--sub <URL>`）。
 22. **`doctor`**
-    - 一键体检输出清晰状态列表（`[OK]` / `[WARN]` / `[FAIL]`）：
-      - OS / 架构 / Linux 发行版
-      - 数据目录与 `0700` 权限检查
-      - 主密钥后端与权限检查
-      - SQLite 数据库 `PRAGMA integrity_check`
-      - `sing-box` / `mihomo` / `xray` 可用性与版本
-      - `/dev/net/tun` 与 `CAP_NET_ADMIN` 就绪度
-      - 守护进程 & IPC Socket 连通性
-      - 混合端口占用与活跃代理出口连通性（可选 `--online` 测试）
+    - 终端使用 `[通过]`、`[提示]`、`[异常]` 标记检查结果。检查项包括平台与架构、数据目录及 Unix 权限、密钥来源、数据库完整性、规则集缓存、内核、TUN 就绪状态、守护进程和端口。加 `--online` 需有运行中的代理。
 23. **`completion <bash|zsh|fish|elvish|powershell>`**
     - 使用 `clap_complete::generate` 向 stdout 输出对应 Shell 的补全脚本。
 
@@ -404,11 +398,11 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
 
 ## 6. 轻量级终端仪表盘（`novaproxy-cli tui`）设计
 
-基于纯 Rust MIT 依赖 **`ratatui` + `crossterm`**，零额外系统库，适配 **80×24 及以上 SSH 终端**（极窄终端自动精简次要列，不崩溃不截断核心信息）：
+使用 `ratatui` 和 `crossterm`。小于 80×24 时暂停交互并提示放大终端，恢复尺寸后继续。
 
 ### 6.1 界面布局（简洁克制、状态一眼可见）
 ```text
-┌─ NovaProxy CLI v0.1.31 ──────────────────────────────────────────────────────┐
+┌─ NovaProxy CLI v0.2.31 ──────────────────────────────────────────────────────┐
 │ ● 已连接  香港-01 [VLESS 68ms]  │  内核: sing-box  │  模式: 规则(rule)        │
 │ 代理: 127.0.0.1:7890  │  TUN: 关 │  ↑ 128 KB/s  ↓ 2.4 MB/s │ 今日 1.24 GB   │
 ├─ [1] 节点(42)   [2] 订阅(3)   [3] 连接(18)   [4] 日志 ───────────────────────┤
@@ -423,71 +417,27 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
 ```
 
 ### 6.2 快捷键与安全行为
-- **全局快捷键**：`1`–`4` / `Tab` 切标签页、`s` 启动或停止代理、`m` 循环切换 `rule -> global -> direct`、`?` 弹快捷键帮助、`q` / `Ctrl+C` **仅退出 TUI（后台代理继续运行！）**、`Q` 停止代理并退出。
-- **节点页**：`↑`/`↓` 或 `j`/`k` 移动、`Enter` 热切并连接、`/` 实时模糊过滤（`Esc` 退出过滤）、`t` 测当前节点延迟、`T` 批量测速、`o` 循环切换排序（默认 / 延迟 / 名称）。
+- **全局快捷键**：`Tab` 轮换标签页，`5` 进入已启用的场景页，`6` 查看策略组、`s` 启动或停止代理、`m` 循环切换 `rule -> global -> direct`、`?` 弹快捷键帮助、`q` / `Ctrl+C` **仅退出 TUI（后台代理继续运行！）**、`Q` 停止代理并退出。
+- **节点页**：`↑`/`↓` 或 `j`/`k` 移动、`i` 查看脱敏详情、`Enter` 热切并连接、`/` 实时模糊过滤（`Esc` 退出过滤）、`t` 测当前节点延迟、`T` 批量测速、`o` 循环切换排序（默认 / 延迟 / 名称）。
 - **订阅页**：`u` 刷新选中订阅、`U` 刷新全部订阅。
 - **连接页**：`x` 关闭选中连接、`X` 关闭全部连接、`/` 过滤主机。
 - **日志页**：`f` 开关自动滚动、`c` 清屏、`1`/`2`/`3`/`4` 切换日志级别过滤。
-- **终端清理保证（Panic Hook）**：进入 Raw Mode + Alternate Screen 前安装 drop guard 与 panic hook，确保任何异常退出都恢复终端光标与正常模式，绝不弄坏用户 SSH 终端！
+- 退出时通过终端守卫和 panic hook 恢复光标、原始模式与备用屏幕。强制终止进程时无法保证清理。
 
 ---
 
 ## 7. Linux `systemd` Unit 模板规范
 
-### 7.1 用户级服务（默认：`~/.config/systemd/user/novaproxy.service`）
-适合普通用户运行 SOCKS/HTTP 代理，或已通过 `novaproxy-cli tun grant` 授予核心 `CAP_NET_ADMIN` 后的非 root TUN：
-```ini
-[Unit]
-Description=NovaProxy CLI Daemon (User)
-After=network-online.target
-Wants=network-online.target
+模板由 [system.rs](../src-tauri/src/cli/commands/system.rs) 按实际可执行文件、数据目录和 IPC 路径生成。两种服务均使用 `Type=simple`、`UMask=0077`、`Restart=on-failure` 和 `RestartSec=3`。默认命令为 `"<exe>" daemon --auto-connect --data-dir "<dir>" --socket "<socket>"`。传入 `--auto-connect=false` 可移除自动连接参数。
 
-[Service]
-Type=simple
-ExecStart=/usr/local/bin/novaproxy-cli daemon --auto-connect --data-dir %h/.local/share/NovaProxy
-Restart=on-failure
-RestartSec=3
-NoNewPrivileges=no
-# Note: NoNewPrivileges must stay 'no' if child sing-box/mihomo relies on file capabilities (setcap) for TUN.
+| 项目 | 用户服务（默认） | 系统服务（`--system`） |
+| --- | --- | --- |
+| unit | `~/.config/systemd/user/novaproxy.service` | `/etc/systemd/system/novaproxy.service` |
+| 启动目标 | `default.target` | `multi-user.target` |
+| 身份和路径 | 当前用户、当前实例的数据目录与套接字 | 指定服务用户，`/var/lib/novaproxy` 与 `/run/novaproxy/cli.sock`，状态及运行目录权限 0700 |
+| 权限 | `NoNewPrivileges=no` | `NoNewPrivileges=yes`、`ProtectSystem=strict`、独立临时目录，授予 `CAP_NET_ADMIN`、`CAP_NET_RAW` 与 `CAP_NET_BIND_SERVICE` |
 
-[Install]
-WantedBy=default.target
-```
-
-### 7.2 系统级服务（`--system`：`/etc/systemd/system/novaproxy.service`）
-适合服务器/旁路由/开发板开机自启并原生支持 TUN，同时做最小权限加固：
-```ini
-[Unit]
-Description=NovaProxy CLI Daemon
-After=network-online.target nss-lookup.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=novaproxy
-Group=novaproxy
-StateDirectory=novaproxy
-RuntimeDirectory=novaproxy
-RuntimeDirectoryMode=0700
-# Optional systemd encrypted credential (created via systemd-creds encrypt):
-# LoadCredentialEncrypted=novaproxy-master-key:/etc/credstore.encrypted/novaproxy-master-key.cred
-Environment=NOVAPROXY_DATA_DIR=/var/lib/novaproxy
-Environment=NOVAPROXY_CLI_SOCKET=/run/novaproxy/cli.sock
-ExecStart=/usr/local/bin/novaproxy-cli daemon --auto-connect
-Restart=on-failure
-RestartSec=3
-AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
-ProtectSystem=strict
-ProtectHome=true
-PrivateTmp=true
-ReadWritePaths=/var/lib/novaproxy /run/novaproxy
-LimitNOFILE=65535
-
-[Install]
-WantedBy=multi-user.target
-```
-> 注：若用户以 `--user-name <current_user>` 安装 `--system` 服务，则按实际用户名与数据目录渲染 `User=`、`ReadWritePaths=` 与 `NOVAPROXY_DATA_DIR=`，并确保目标目录归属正确；若检测到尚未初始化无头密钥，`service install` 应先提示用户执行 `init` 或配置 `systemd-creds`。
+系统服务检测到 `/etc/credstore.encrypted/novaproxy-master-key.cred` 时优先配置 `LoadCredentialEncrypted`。其他情况下，显式传入的 `--key-file` 会以绝对路径附加到启动命令。服务无法交互输入口令，请提前以服务账户初始化并确认文件权限。
 
 ---
 
@@ -519,7 +469,7 @@ src-tauri/src/
 │   │   ├── routing.rs             # rule ls/add/rm/test, scene ls/enable/disable/set
 │   │   ├── monitor.rs             # traffic, conn ls/close, logs
 │   │   ├── system.rs              # config, core, tun, service, init, doctor, completion
-│   └── tui.rs                     # ratatui + crossterm 轻量交互仪表盘 + 无参模糊节点选择器
+│   └── tui/                       # ratatui + crossterm 轻量交互仪表盘 + 无参模糊节点选择器
 └── ...
 
 scripts/
@@ -580,23 +530,23 @@ docs/
 ### 10.1 推荐执行顺序
 1. **Phase 1 — 无头解耦与共享 Service 层**：
    - 改 `Cargo.toml`、`build.rs`、`traffic_stats.rs`、`parser/qrcode.rs`、`lib.rs`，抽离 `service/*`。
-   - 门禁验证：默认特性（`gui`）、无头特性（`--no-default-features --features cli`）以及 Android target `cargo check --target aarch64-linux-android --lib` 全部绿灯，原有 245 项测试零回归。
+   - 门禁验证：默认特性（`gui`）、无头特性（`--no-default-features --features cli`）以及 Android target `cargo check --target aarch64-linux-android --lib` 全部绿灯，原有测试零回归。
 2. **Phase 2 — 无头密钥 + Daemon + IPC 基础设施**：
-   - 实现 `cli/keyring.rs`（含 RFC 6070 PBKDF2 向量测试与权限校验测试）、`cli/ipc.rs`（含 Unix Socket / Windows Loopback 端到端双向收发与越权拒绝测试）、`cli/daemon.rs`。
+   - 实现 `cli/keyring.rs`（含 PBKDF2 向量测试与权限校验测试）、`cli/ipc.rs`（含 Unix Socket / Windows Loopback 端到端双向收发与越权拒绝测试）、`cli/daemon.rs`。
 3. **Phase 3 — 全量 CLI 子命令与输出排版**：
    - 实现 `cli/mod.rs`、`cli/selector.rs`、`cli/output.rs` 与 `cli/commands/*`，完整打通连接、节点、订阅、测速、出口体检、路由/规则/场景、流量/连接/日志、配置/内核/TUN/systemd/init/doctor/completion。
 4. **Phase 4 — 轻量交互终端仪表盘 (`tui`) 与模糊节点选择器**：
-   - 实现 `cli/tui.rs`（含 panic/drop 终端恢复保护与 80×24 窄屏布局验证）。
+   - 实现 `cli/tui/`（含 panic/drop 终端恢复保护与 80×24 窄屏布局验证）。
 5. **Phase 5 — Linux 安装脚本、CI/Release 配置与文档**：
    - 新增 `scripts/install-cli.sh`、`docs/CLI_GUIDE.md`，更新 `README.md`、`docs/THIRD_PARTY_LICENSES.md`、`.github/workflows/ci.yml`、`.github/workflows/release.yml`。
 
 ### 10.2 必补自动化测试矩阵
 1. **无头解耦与特性组合测试**：
-   - `gui` 默认特性编译 + 全量测试（`>= 245` 既有测试全过）
+   - `gui` 默认特性编译 + 全量测试
    - `--no-default-features --features cli` 编译 + CLI 单元测试全过
    - `--all-features` 编译不产生冲突或重复符号警告
 2. **无头密钥单元测试（`cli::keyring`）**：
-   - PBKDF2-HMAC-SHA256 RFC 6070 官方测试向量通过
+   - PBKDF2-HMAC-SHA256 测试向量通过
    - 口令加密信封 `master.key.enc` 加密 -> 正确口令解密 -> 错误口令/篡改密文 Fail-Closed
    - Unix 下权限 `0644` / 符号链接密钥文件被严格拒绝；`0600` 正常加载
    - systemd `CREDENTIALS_DIRECTORY/novaproxy-master-key` 优先读取（支持 32B raw 与 64B hex）
@@ -612,22 +562,16 @@ docs/
    - 敏感信息脱敏测试：`config show` / `node show` / `sub ls` 均不泄露明文密码与订阅 Token
 
 ### 10.3 环境与工程避坑提示（Windows 本机 & Linux）
-- **Windows 本机编译仓库在中文路径下**：执行任何本机 `cargo` 命令前必须设置：
+- 在独立临时 `--data-dir` 和空闲端口运行 CLI 测试，保留常驻代理、系统代理设置与宿主 TUN 状态。
+- **Rust 检查示例**
   ```powershell
-  $env:CARGO_TARGET_DIR = "C:\Users\31752\.cargo\target_novaproxy"
-  ```
-- **Windows PowerShell 5.1**：禁止使用 `&&` / `||`；禁止调用 `Get-NetAdapter` / `Test-Connection` / `route` / `netsh`。
-- **切勿关闭或影响本机 `D:\NovaProxy` 常驻代理进程**；测试 CLI 时一律使用临时目录 `--data-dir <temp>` 与空闲随机端口，**禁止修改本机系统代理或启用本机 TUN**。
-- **本机完整门禁命令清单**：
-  ```powershell
-  $env:CARGO_TARGET_DIR = "C:\Users\31752\.cargo\target_novaproxy"
   cd src-tauri
-  cargo fmt --check
-  cargo clippy --all-targets -- -D warnings
-  cargo clippy --no-default-features --features cli --bin novaproxy-cli -- -D warnings
-  cargo clippy --all-features --all-targets -- -D warnings
-  cargo test --lib
-  cargo test --no-default-features --features cli --lib
+  cargo fmt --all -- --check
+  cargo clippy --locked --all-targets -- -D warnings
+  cargo clippy --locked --no-default-features --features cli --all-targets -- -D warnings
+  cargo clippy --locked --all-features --all-targets -- -D warnings
+  cargo test --locked --lib
+  cargo test --locked --no-default-features --features cli --lib
   ```
 - **Linux 实机验证清单**（建议在真实无头 Linux，如 Ubuntu 22.04/ARM64 开发板上使用独立 `--data-dir /tmp/nvp-cli-test` 验证）：
   1. `ldd ./novaproxy-cli` 与 `readelf -d ./novaproxy-cli` 确认零 GTK/WebKit/X11 依赖；

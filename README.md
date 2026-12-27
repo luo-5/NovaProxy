@@ -27,6 +27,10 @@ This branch includes a [headless Linux CLI and Docker Compose setup](docs/CLI_GU
 
 无桌面服务器和 SSH 终端可使用独立的 `novaproxy-cli`。解压对应架构的 CLI 包后执行 `./install-cli.sh --user`，再运行 `novaproxy-cli init --key-mode file`。口令、systemd 凭据、源码构建与终端仪表盘见[CLI 使用手册](docs/CLI_GUIDE.md)。
 
+**升级脚本前请检查导出命令。** `node export 1 --reveal` 导出分享链接，`--qr` 导出二维码。两者都含真实凭据，必须二选一。三个更新命令（`self-update`、`core update`、`ruleset update`）默认复用正在运行的代理，未启动时直连。场景分流、出口体检和规则模拟器默认关闭。订阅周期 0 为手动，1 为启动时刷新，定时刷新至少间隔 10 分钟。
+
+**Check export scripts before upgrading.** Use either `node export 1 --reveal` for a link or `node export 1 --qr` for a QR code. Both expose credentials. The three update commands use the active proxy by default and connect directly when it is offline. Scene routing, exit checks and the rule simulator are off by default. Subscription intervals are 0 for manual refresh, 1 for startup, or at least 10 minutes for scheduled refreshes.
+
 ### 路由排查与工程资料 / Routing and engineering guides
 
 ```bash
@@ -60,14 +64,14 @@ The diagnosis runs locally by default. With `--online`, domain names go to the s
 - **23 Open-Source Proxy & VPN Protocols + Advanced Extensions**:
   - **Mainstream & Classic**: VLESS (XTLS / Reality / Vision / PQ Encryption), VMess, Trojan (incl. `trojan-go://`), Shadowsocks (incl. SS2022 & obfs/v2ray-plugin), ShadowsocksR, SOCKS5, HTTP / HTTPS
   - **Modern QUIC / WireGuard & Anti-Censorship**: Hysteria, Hysteria 2 (port hopping + Xray `udphop`), TUIC v5, WireGuard, **AmneziaWG** (`Jc`/`Jmin`/`Jmax`/`S1`/`S2`/`H1`–`H4` obfuscation), **MASQUE** (HTTP/3 proxy), **TrustTunnel**, **Sudoku**
-  - **Stealth, Mesh & Overlay**: ShadowTLS v3 (sing-box + mihomo), NaiveProxy (**degraded**: generators currently emit an HTTP CONNECT + TLS/uTLS fallback on every platform, and the Android trimmed `sing-box` build strips Cronet/Naive), Snell v4–v6, Mieru, AnyTLS, SSH Tunnel, **Tailscale / Headscale** (official desktop `sing-box` only; stripped on Android trimmed `sing-box` build, unsupported on mihomo), **Tor** (requires an external local `tor` executable — official desktop `sing-box` is not built with `with_embedded_tor` and no `tor` binary is bundled; unavailable on Android)
+  - **Stealth, Mesh & Overlay**: ShadowTLS v2/v3 (sing-box + mihomo), NaiveProxy (**degraded**: generators currently emit an HTTP CONNECT + TLS/uTLS fallback on every platform, and the Android trimmed `sing-box` build strips Cronet/Naive), Snell v4–v6, Mieru, AnyTLS, SSH Tunnel, **Tailscale / Headscale** (official desktop `sing-box` only; stripped on Android trimmed `sing-box` build, unsupported on mihomo), **Tor** (requires an external local `tor` executable — official desktop `sing-box` is not built with `with_embedded_tor` and no `tor` binary is bundled; unavailable on Android)
   - **Transport & TLS Capabilities**: All 8 transports (incl. XHTTP on Xray & mihomo, mKCP, gRPC, HTTPUpgrade, WS, QUIC), Multiplex (`h2mux`/`smux`/`yamux` + Brutal), ECH (Encrypted Client Hello), and TLS Fragment (`fragment` / Xray `finalmask`).
 - **Multi-Core Orchestration & Relay**:
   - Automatically routes protocols to their optimal engine (e.g., sing-box for Reality/Tailscale/Tor/TUN, Xray for mKCP/XHTTP/Hysteria2 udphop, mihomo for AmneziaWG/MASQUE/TrustTunnel/Sudoku/SSR/Snell/Mieru).
   - Multi-tier local relay support (e.g. Xray or mihomo upstream SOCKS relay chained into sing-box routing) with automatic port conflict fallback.
 - **Hot Switching & Real Availability Probes**:
   - Dynamic active node switching via local Clash REST API (`PUT /proxies/{group}`) when the active configuration supports it — **available when `sing-box` or `mihomo` is the primary core**. Standalone `Xray` mode does not expose a Clash REST API, so switching nodes restarts the core and live traffic/connection monitoring is paused with explicit UI notices.
-  - Supports both concurrent TCP ping and real end-to-end SOCKS5 URL delay probing (compatible with UDP/QUIC protocols like Hysteria 2, TUIC, and WireGuard).
+  - TCP checks and URL delay tests are separate. URL tests prefer the Clash delay API when available. Isolated probes use a temporary core when needed. Mihomo uses `unified-delay: true`.
 - **Persistent Rolling Logs, Telemetry & Optimization Insights**:
   - Full-pipeline persistence (`novaproxy.log` + structured `events.jsonl` with 4 MiB rotation and credential sanitization) capturing Rust `tracing`, core stdout/stderr, and frontend runtime errors.
   - Startup phase breakdown timings, protocol latency/timeout telemetry, automated optimization insights, and one-click sanitized `.zip` diagnostic bundle export.
@@ -79,7 +83,7 @@ The diagnosis runs locally by default. With `--online`, domain names go to the s
   - Parses Base64, Clash YAML (with strategy groups), sing-box JSON (`outbounds` + `endpoints`), **Xray JSON** (`outbounds`), SIP008, and **WireGuard / AmneziaWG** `.conf` INI with fingerprint deduplication.
 - **Runtime Detailed Logging & In-App Self-Updater**:
   - Toggle **Detailed Logging (Diagnostics Mode)** at runtime inside Settings (off by default at normal `info` / `4 MiB × 4` rotation; enabling immediately captures detailed tracing, elevates core/tunnel logging to `debug` without overwriting your saved level, and expands rotation to `10 MiB × 6`), eliminating the need for separate Debug builds.
-  - One-click **in-app update** across Windows, Android, macOS, and Linux with live progress, **Plan A Minisign Fail-Closed verification** (requires both `SHA256SUMS.txt` and `SHA256SUMS.txt.minisig` verified against the embedded Ed25519 public key before parsing any hash; unsigned GitHub API digest fallback is removed) plus magic-bytes validation, interactive Windows NSIS upgrade preserving your previous install directory (`/D=<prev_dir>`), and native Android `FileProvider` package installer handoff backed by persistent Release signing.
+  - One-click **in-app update** across Windows, standard Android builds, macOS, and Linux with live progress, **Plan A Minisign Fail-Closed verification** (requires both `SHA256SUMS.txt` and `SHA256SUMS.txt.minisig` verified against the embedded Ed25519 public key before parsing any hash; unsigned GitHub API digest fallback is removed) plus magic-bytes validation, interactive Windows NSIS upgrade preserving your previous install directory (`/D=<prev_dir>`), and native Android `FileProvider` package installer handoff backed by persistent Release signing.
   - **TUN helpers**. On Windows install the `NovaProxyHelper` service and on macOS install the `com.novaproxy.helper` LaunchDaemon to keep the app running as a regular user. A one-time elevated restart remains available without the helper. Linux uses `pkexec setcap` to grant `CAP_NET_ADMIN`.
   - Seamless one-click elevation handoff (single-instance lock release + `--elevated-relaunch`), bundled/user core fallback detection, and in-app `wintun.dll` / core downloader from the Dashboard.
 
@@ -136,14 +140,14 @@ flowchart TD
 - **23 种协议模型与扩展能力**：
   - 经典与通用：VMess, VLESS (Reality / Vision / PQ 加密), Trojan (`trojan-go://`), Shadowsocks, ShadowsocksR, SOCKS5, HTTP
   - QUIC / 混淆 WG 与新一代传输：Hysteria, Hysteria 2 (端口跳跃 + Xray `udphop`), TUIC v5, WireGuard, **AmneziaWG**, **MASQUE**, **TrustTunnel**, **Sudoku**
-  - 隐蔽隧道与组网：ShadowTLS v3、NaiveProxy（**降级说明**：当前生成器在全平台均输出 HTTP CONNECT + TLS/uTLS 回退而非完整 NaiveProxy 协议，且 Android 裁剪 `sing-box` 已移除 Cronet/Naive）、Snell v4–v6、Mieru、AnyTLS、SSH Tunnel、**Tailscale / Headscale**（仅桌面官方 `sing-box` 支持；Android 裁剪 `sing-box` 已移除，mihomo 不支持）、**Tor**（需本机外部 `tor` 可执行文件，桌面官方 `sing-box` 不含 `with_embedded_tor` 且安装包不内置 `tor`；Android 不可用）
+  - 隐蔽隧道与组网：ShadowTLS v2/v3、NaiveProxy（**降级说明**：当前生成器在全平台均输出 HTTP CONNECT + TLS/uTLS 回退而非完整 NaiveProxy 协议，且 Android 裁剪 `sing-box` 已移除 Cronet/Naive）、Snell v4–v6、Mieru、AnyTLS、SSH Tunnel、**Tailscale / Headscale**（仅桌面官方 `sing-box` 支持；Android 裁剪 `sing-box` 已移除，mihomo 不支持）、**Tor**（需本机外部 `tor` 可执行文件，桌面官方 `sing-box` 不含 `with_embedded_tor` 且安装包不内置 `tor`；Android 不可用）
   - 高级传输特性：全 8 种传输层（XHTTP 同时兼容 Xray 与 mihomo）、Multiplex 多路复用（`h2mux`/`smux`/`yamux` + Brutal）、ECH 与 TLS Fragment 分片。
 - **多内核智能选核与中继协同**：
   - 协议能力矩阵自动推荐最优内核（sing-box 负责 Reality / WireGuard / Tailscale / Tor / TUN，Xray 负责 mKCP / XHTTP / Hy2 udphop，mihomo 负责 AmneziaWG / MASQUE / TrustTunnel / Sudoku / SSR / Snell / Mieru）。
   - 支持本地双层级联中继（Xray 或 mihomo 前置桥接接入 sing-box 主分流引擎），端口冲突自动顺延。
 - **节点切换与可用性测速**：
   - 节点切换优先经由本地 Clash REST API（`PUT /proxies/{group}`）尝试热切换——**依赖 `sing-box` / `mihomo` 主核的 Clash API**。独立 `Xray` 主核未暴露 Clash API，切节点会重启内核，且仪表盘速率与实时连接监控将暂停并展示提示。
-  - 同时支持并发 TCP Ping 与真实代理 SOCKS5 URL 端到端 204 测速（完整覆盖 Hysteria 2 / TUIC / WireGuard 等 UDP 协议）。
+  - 支持 TCP 测试与 URL 延迟测试。后者优先调用 Clash 延迟接口，必要时使用临时内核隔离探测。Mihomo 启用 `unified-delay: true`。
 - **全链路持久化日志与性能遥测优化台**：
   - 全量收集内核 stdout/stderr、Rust `tracing` 事件与前端运行时异常，脱敏凭据后写入 4 MiB 轮转日志 `novaproxy.log` 与结构化 `events.jsonl`。
   - 内置启动拆解耗时、协议测速成功率统计、故障转移告警与中英双语自动优化建议，并支持一键导出脱敏 `.zip` 诊断压缩包。
@@ -155,7 +159,7 @@ flowchart TD
   - 智能解析 Base64、Clash YAML（含智能策略组）、sing-box JSON（`outbounds` + `endpoints`）、**Xray JSON**、SIP008、**WireGuard / AmneziaWG** `.conf` INI 并按指纹增量同步去重。
 - **设置页运行时详细日志开关与应用内原路径覆盖更新**：
   - 设置页内置「详细日志（诊断模式）」运行时开关（默认关闭，普通 `info` 日志 + `4 MiB × 4` 轮转；开启后立即记录详细追踪日志、自动将代理内核与隧道提升至 `debug` 且不覆盖原级别设定、动态放宽至 `10 MiB × 6` 轮转），无需再维护独立 `NovaProxy-Debug` 构建包。
-  - 覆盖 Windows / Android / macOS / Linux 的软件内一键更新：流式下载实时进度 + **方案 A Minisign Fail-Closed 校验**（必须同时取得 `SHA256SUMS.txt` 与 `SHA256SUMS.txt.minisig` 并通过内置 Ed25519 公钥验签后才解析哈希，已移除无签名 GitHub API digest 回退）+ 文件头魔数验签；Windows 优雅停核还原代理后交互式拉起 NSIS 安装向导并默认回填原安装路径（`/D=<原路径>`）；Android 经 `FileProvider` 直接拉起系统应用更新确认页并采用固定正式 Release 密钥签名，支持永久平滑覆盖升级。
+  - 覆盖 Windows / 标准版 Android / macOS / Linux 的软件内一键更新：流式下载实时进度 + **方案 A Minisign Fail-Closed 校验**（必须同时取得 `SHA256SUMS.txt` 与 `SHA256SUMS.txt.minisig` 并通过内置 Ed25519 公钥验签后才解析哈希，已移除无签名 GitHub API digest 回退）+ 文件头魔数验签；Windows 优雅停核还原代理后交互式拉起 NSIS 安装向导并默认回填原安装路径（`/D=<原路径>`）；Android 经 `FileProvider` 直接拉起系统应用更新确认页并采用固定正式 Release 密钥签名，支持永久平滑覆盖升级。
   - **TUN 授权**。Windows 可安装 `NovaProxyHelper` 服务，macOS 可安装 `com.novaproxy.helper` LaunchDaemon，主程序以普通用户权限运行。未安装时仍可选择本次提权重启。Linux 使用 `pkexec setcap` 授予 `CAP_NET_ADMIN`。
   - 支持单实例锁无缝交接的一键弹窗提权（自动重开并启用 TUN）、系统代理与 TUN 左右互斥切换、新手启动未开接管提醒，以及主页直接检测并一键下载缺失内核或 `wintun.dll`。
 
@@ -165,7 +169,7 @@ flowchart TD
 
 ### 系统要求
 - **桌面支持**：Windows 10/11 (`x64` / `ARM64`)、macOS 12+ (`arm64` / `x64`)、Linux（推荐优先安装体积更小的 `.deb` / `.rpm` 原生包；同时提供 `.AppImage` 兼容 Rocky Linux 9 / RHEL 等发行版，支持 `x64` / `arm64`）
-- **移动支持**：Android 7.0+ (API 24+，发布分架构单 ABI 安装包 `arm64-v8a` / `armeabi-v7a` / `x86_64` 与 `universal` 兼容包，应用内更新自动按手机 CPU 架构下载最小对应包)
+- **移动支持**：Android 7.0+（API 24+）。标准版提供 `arm64-v8a`、`armeabi-v7a`、`x86_64` 单架构包和包含三者的通用包。F-Droid Lite 仅发布 `arm64-v8a`，不含应用内更新。详见 [Android 内核与 16 KB 对齐检查](docs/CORE_SOURCE_OFFER.md)。
 - **Node.js**：>= 20.0 (推荐 Node 22+) & **pnpm** >= 9.0
 - **Rust** 使用当前稳定版。Android 构建另需 SDK、NDK 与对应的 Rust target。Windows 脚本默认使用 NDK 28.2.13676358。通用包需要 `aarch64-linux-android`、`armv7-linux-androideabi`、`x86_64-linux-android`。
 
