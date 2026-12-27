@@ -228,7 +228,7 @@ describe("appStore verbose_diagnostics & appUpdate integration", () => {
     );
     const { startAppUpdate, applyAppUpdateProgress } = useAppStore.getState();
     const received = startAppUpdate(false);
-    const event = { stage: "downloading", downloaded_bytes: 3, total_bytes: 6, percent: 50 };
+    const event = { stage: "downloading", downloaded_bytes: 3, total_bytes: 6, percent: 50, message: null };
     applyAppUpdateProgress(event);
     expect(useAppStore.getState().appUpdateUi.percent).toBe(50);
     applyAppUpdateProgress({ ...event, stage: "cancelled" });
