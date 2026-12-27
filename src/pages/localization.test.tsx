@@ -6,6 +6,7 @@ import i18n from "../i18n";
 import { ALL_PROTOCOLS } from "../lib/protocols";
 import { UI_THEMES } from "../lib/themes";
 import { useAppStore } from "../stores/appStore";
+import { SkinPickerModal } from "../components/SkinPickerModal";
 import { Sidebar } from "../components/Sidebar";
 import { createDefaultFormState } from "../components/node-modal/hydrateForm";
 import { ProtocolFields } from "../components/node-modal/ProtocolFields";
@@ -47,7 +48,15 @@ describe("Chinese UI", () => {
           expect(html).toContain('aria-label="导航菜单"');
           expect(html).toContain('aria-label="界面主题风格"');
           expect(html).toContain("dashboard-fg-layer");
-          expect(html).toContain(uiTheme === "moonlit-sketch" ? "moonlit-stage" : "结构研究");
+          if (uiTheme === "celestial-atlas") {
+            expect(html).toContain("/themes/celestial-atlas/");
+          } else {
+            expect(html).toContain(uiTheme === "moonlit-sketch" ? "moonlit-stage" : "结构研究");
+          }
+          // Cover thumbnails are the sole exception and only mount in the open picker.
+          for (const [, owner] of html.matchAll(/src="\/themes\/([^/]+)\//g)) {
+            expect(owner).toBe(uiTheme);
+          }
           expect(html).toContain(uiTheme === "v10-clean" ? "图版 06" : "图 06");
           expect(html).toContain("仅看警告/错误");
           expect(html).not.toMatch(/PLATE|FIG\. 0\d|ACTIVE ROUTE|LIVE \/ SPEED|>W\/E<|>ERR<|>WARN<|>DBG<|>Info</);
@@ -55,6 +64,22 @@ describe("Chinese UI", () => {
           expect(html).not.toContain(i18n.t("exitCheck.actionBtn"));
           expect(renderToStaticMarkup(<Settings />)).not.toContain(i18n.t("settings.uiTheme"));
         }
+      }
+    }
+  });
+
+  it("shows each illustrated cover in the picker regardless of the current skin", () => {
+    for (const { id: uiTheme } of UI_THEMES) {
+      for (const theme of ["light", "dark"] as const) {
+        useAppStore.setState({ uiTheme, theme });
+        const html = renderToStaticMarkup(<SkinPickerModal isOpen onClose={vi.fn()} />);
+        expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
+        expect(html.match(/aria-pressed="false"/g)).toHaveLength(UI_THEMES.length - 1);
+        for (const item of UI_THEMES) {
+          expect(html).toContain(i18n.t(item.nameKey));
+          if (item.coverImage) expect(html).toContain(`src="${item.coverImage}"`);
+        }
+        expect(renderToStaticMarkup(<SkinPickerModal isOpen={false} onClose={vi.fn()} />)).toBe("");
       }
     }
   });

@@ -5,7 +5,7 @@ import { MobileSheet } from "./MobileSheet";
 import {
   UI_THEMES,
   type UiThemeId,
-  type UiThemePreviewShape,
+  type UiThemeDefinition,
 } from "../lib/themes";
 import { useAppStore } from "../stores/appStore";
 import {
@@ -21,89 +21,47 @@ export interface SkinPickerModalProps {
   onClose: () => void;
 }
 
-const renderUiThemePreview = (
-  shape: UiThemePreviewShape,
-  swatches: { canvas: string; paper: string; primary: string; status: string },
-  className = "h-12"
-) => {
-  const cardRadius =
-    shape === "architectural"
-      ? "1px"
-      : shape === "clean"
-      ? "12px 6px 11px 7px"
-      : shape === "soft"
-      ? "6px"
-      : shape === "moonlit"
-      ? "10px"
-      : "8px";
-  const chipRadius =
-    shape === "architectural"
-      ? "1px"
-      : shape === "clean"
-      ? "8px 4px 7px 5px"
-      : shape === "soft"
-      ? "4px"
-      : shape === "moonlit"
-      ? "6px"
-      : "999px";
-  return (
-    <div
-      aria-hidden="true"
-      className={`w-full ${className} p-1.5 border flex items-center gap-1.5 relative overflow-hidden`}
-      style={{
-        backgroundColor: swatches.canvas,
-        borderColor:
-          shape === "architectural" ? swatches.primary : "rgba(120,120,120,0.28)",
-        borderRadius: cardRadius,
-      }}
-    >
-      <div
-        className="flex-1 h-full border px-1.5 flex items-center justify-between gap-1"
-        style={{
-          backgroundColor: swatches.paper,
-          borderColor: "rgba(120,120,120,0.22)",
-          borderRadius: cardRadius,
-        }}
-      >
-        <span
-          className="inline-block w-5 h-1.5"
-          style={{ backgroundColor: swatches.primary, borderRadius: chipRadius }}
-        />
-        <span
-          className="inline-block w-3 h-3 rounded-full"
-          style={{ backgroundColor: swatches.status }}
-        />
-      </div>
-      <div className="flex flex-col gap-1 shrink-0">
-        <span
-          className="w-2.5 h-2.5 border border-black/10"
-          style={{ backgroundColor: swatches.primary, borderRadius: chipRadius }}
-        />
-        <span
-          className="w-2.5 h-2.5 border border-black/10"
-          style={{ backgroundColor: swatches.status, borderRadius: chipRadius }}
-        />
-      </div>
-    </div>
-  );
-};
+function ThemePreview({ item, dark }: { item: UiThemeDefinition; dark: boolean }) {
+  const { canvas, paper, primary, status } = dark ? item.swatches.dark : item.swatches.light;
+  const radius = item.previewShape === "architectural" ? 1 : item.previewShape === "soft" ? 5 : 8;
+  const ink = item.previewShape === "clean";
 
-const renderUiThemeCover = (coverImage: string, className: string) => (
-  <div
-    className={`overflow-hidden bg-[#FAFAFB] dark:bg-[#111215] ${className}`}
-    aria-hidden="true"
-  >
-    <img
-      src={coverImage}
-      alt=""
+  return (
+    <span
       aria-hidden="true"
-      decoding="async"
-      draggable={false}
-      loading="lazy"
-      className="moonlit-ink-asset h-full w-full object-cover object-[58%_25%]"
-    />
-  </div>
-);
+      className="pointer-events-none block aspect-video w-24 shrink-0 overflow-hidden border border-black/10 dark:border-white/10 sm:w-full"
+      style={{ backgroundColor: canvas, borderRadius: radius }}
+    >
+      {item.coverImage ? (
+        <img
+          src={item.coverImage}
+          alt=""
+          decoding="async"
+          draggable={false}
+          className={`h-full w-full object-cover ${item.previewShape === "moonlit" ? "object-[58%_25%] dark:invert" : ""}`}
+        />
+      ) : (
+        <svg viewBox="0 0 160 90" className="h-full w-full" fill={paper}>
+          {/* Use a miniature dashboard for skins without an illustrated cover. */}
+          <path d="M0 0h31v90H0z" />
+          <circle cx="11" cy="11" r="4" fill={primary} />
+          <path d="M6 24h18m-18 9h14m-14 9h17m-17 9h15" stroke={primary} strokeWidth="2.5" opacity=".4" />
+          <path d="M6 24h18M40 10h37" stroke={primary} strokeWidth="3" />
+          <circle cx="149" cy="10" r="3" fill={status} />
+          <g stroke={primary} strokeOpacity={ink ? 0.8 : 0.25} strokeWidth={ink ? 1.5 : 0.75}>
+            <rect x="39" y="19" width="47" height="63" rx={radius} />
+            <rect x="93" y="19" width="59" height="28" rx={radius} />
+            <rect x="93" y="54" width="59" height="28" rx={radius} />
+          </g>
+          <circle cx="62.5" cy="46" r="14" stroke={primary} strokeOpacity=".4" />
+          <circle cx="62.5" cy="46" r="10" fill={primary} />
+          <path d="M53 70h19m28-42h36m-36 9h23" stroke={primary} strokeWidth="3" opacity=".55" />
+          <path d="M99 73l9-5 6 2 8-8 7 6 5-3 5 4 8-7" stroke={status} strokeWidth="2" fill="none" />
+        </svg>
+      )}
+    </span>
+  );
+}
 
 export const SkinPickerModal: React.FC<SkinPickerModalProps> = ({
   isOpen,
@@ -140,6 +98,8 @@ export const SkinPickerModal: React.FC<SkinPickerModalProps> = ({
       title={t("settings.uiTheme")}
       subtitle={t("settings.skinPickerHint")}
       size="lg"
+      bodyClassName="p-3 sm:p-4"
+      fullHeightOnMobile
       icon={
         <SkinIcon
           asset={MOONLIT_ASSETS.misc.brandLogo}
@@ -158,39 +118,26 @@ export const SkinPickerModal: React.FC<SkinPickerModalProps> = ({
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           {UI_THEMES.map((item) => {
             const selected = uiTheme === item.id;
-            const swatches =
-              theme === "dark" ? item.swatches.dark : item.swatches.light;
             return (
               <button
                 key={item.id}
                 type="button"
                 aria-pressed={selected}
                 onClick={() => void handleSelectTheme(item.id)}
-                className={`sketch-card-flat relative w-full text-left p-3 flex items-center sm:flex-col sm:items-stretch gap-3 transition-colors ${
+                className={`sketch-card-flat relative w-full text-left p-2 flex items-center sm:flex-col sm:items-stretch gap-2 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
                   selected
-                    ? "border-[color:var(--accent-blue)] bg-[color:var(--accent-blue-wash)]"
+                    ? "border-primary bg-[color:var(--accent-blue-wash)] ring-1 ring-primary"
                     : "hover:border-[color:var(--ink-hb)]"
                 }`}
               >
-                <div className="w-20 sm:w-full shrink-0">
-                  {isMoonlit && item.coverImage
-                    ? renderUiThemeCover(
-                        item.coverImage,
-                        "h-16 w-20 sm:h-auto sm:aspect-[16/9] sm:w-full rounded-md"
-                      )
-                    : renderUiThemePreview(
-                        item.previewShape,
-                        swatches,
-                        "h-12 sm:h-14"
-                      )}
-                </div>
+                <ThemePreview item={item} dark={theme === "dark"} />
 
                 <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center justify-between gap-2 min-w-0">
-                    <span className="text-xs font-semibold text-foreground truncate">
+                  <div className="flex flex-wrap items-center justify-between gap-x-1 gap-y-0.5">
+                    <span className="text-[13px] font-semibold text-foreground">
                       {t(item.nameKey)}
                     </span>
                     <div className="flex items-center gap-1 shrink-0">
@@ -209,7 +156,7 @@ export const SkinPickerModal: React.FC<SkinPickerModalProps> = ({
                       )}
                     </div>
                   </div>
-                  <p className="text-[11px] text-muted-foreground leading-relaxed line-clamp-2 sm:line-clamp-none">
+                  <p className="text-xs text-muted-foreground leading-4">
                     {t(item.descKey)}
                   </p>
                 </div>
