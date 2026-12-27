@@ -43,9 +43,8 @@ export function useDashboardSync() {
     setAppUpdateInfo,
   } = useAppStore();
 
-  const [status, setStatus] = useState<CoreStatusInfo | null>(null);
+  const [status, setStatus] = useState<CoreStatusInfo | null>(() => useAppStore.getState().coreStatus);
   const [pendingOp, setPendingOp] = useState<DashboardPendingOp>(null);
-  const busy = pendingOp !== null;
   const [isElevated, setIsElevated] = useState<boolean>(false);
   const [tunReady, setTunReady] = useState<boolean>(false);
   const [androidVpnStatus, setAndroidVpnStatus] = useState<AndroidVpnStatus | null>(null);
@@ -66,6 +65,7 @@ export function useDashboardSync() {
   const [allNodes, setAllNodes] = useState<ProxyNode[]>([]);
   const [nodeSheetOpen, setNodeSheetOpen] = useState<boolean>(false);
   const [switchingNodeId, setSwitchingNodeId] = useState<string | null>(null);
+  const busy = pendingOp !== null || switchingNodeId !== null;
   const [testingNodeIds, setTestingNodeIds] = useState<Set<string>>(new Set());
   const [testingAllNodes, setTestingAllNodes] = useState<boolean>(false);
   const [portCopied, setPortCopied] = useState<boolean>(false);
@@ -73,9 +73,12 @@ export function useDashboardSync() {
   const portCopyTimerRef = useRef<number | null>(null);
   const syncSeqRef = useRef<number>(0);
   const opLockRef = useRef<boolean>(false);
+  const mountedRef = useRef(false);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (portCopyTimerRef.current !== null) {
         window.clearTimeout(portCopyTimerRef.current);
       }
@@ -257,6 +260,7 @@ export function useDashboardSync() {
 
     return () => {
       active = false;
+      syncSeqRef.current += 1;
       if (statusSyncTimer !== null) {
         window.clearTimeout(statusSyncTimer);
       }
@@ -268,7 +272,7 @@ export function useDashboardSync() {
   // Periodic traffic sampling (automatically pauses when app is backgrounded, hidden to tray, or core lacks Clash API)
   const isNoClashApi = isConnected && status !== null && !status.supports_clash_api;
   useEffect(() => {
-    if (!isConnected || isNoClashApi) {
+    if (!isConnected || !status?.supports_clash_api) {
       setCurrentSpeed({ up: 0, down: 0 });
       return;
     }
@@ -303,7 +307,7 @@ export function useDashboardSync() {
       cancelled = true;
       stop();
     };
-  }, [isConnected, isNoClashApi, isPageVisible, addTrafficPoint]);
+  }, [isConnected, status?.supports_clash_api, isPageVisible, addTrafficPoint]);
 
   return {
     t, isMoonlit, isConnected, setCoreStatus, theme, systemProxy, setSystemProxy, tunMode,
@@ -316,6 +320,6 @@ export function useDashboardSync() {
     setHelperInfo, installingHelper, setInstallingHelper, currentSpeed, allNodes,
     setAllNodes, nodeSheetOpen, setNodeSheetOpen, switchingNodeId, setSwitchingNodeId,
     testingNodeIds, setTestingNodeIds, testingAllNodes, setTestingAllNodes, portCopied,
-    setPortCopied, nowMs, portCopyTimerRef, opLockRef, isNoClashApi,
+    setPortCopied, nowMs, portCopyTimerRef, opLockRef, mountedRef, syncSeqRef, isNoClashApi,
   } as const;
 }

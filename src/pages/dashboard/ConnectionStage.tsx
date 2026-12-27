@@ -7,7 +7,7 @@ import type { DashboardState } from "./useDashboard";
 export function ConnectionStage({ state }: { state: DashboardState }) {
   const {
     t, isMoonlit, isConnected, theme, busy, androidVpnStatus, errorMsg, portCopied,
-    isAndroid, isAndroidRootTun, handleToggleConnect, activePort, proxyUrl,
+    isAndroid, isAndroidRootTun, handleToggleConnect, activePort, copyProxyPort, proxyUrl,
     handleCopyProxyUrl, isTransitioning, connectionLabel, isTesting,
   } = state;
   return (
@@ -333,7 +333,7 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
                   }
                   className="inline-flex items-center gap-1 rounded-[1px] px-1 py-0.5 text-[10px] text-foreground/80 hover:bg-secondary/70 hover:text-foreground transition-colors cursor-pointer"
                 >
-                  <span>127.0.0.1:{activePort}</span>
+                  <span>127.0.0.1:{copyProxyPort}</span>
                   {portCopied ? (
                     <Check className="h-3 w-3 text-[color:var(--sketch-green-ink)]" aria-hidden="true" />
                   ) : (

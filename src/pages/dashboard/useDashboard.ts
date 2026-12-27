@@ -26,9 +26,9 @@ export function useDashboard() {
     isElevated, setIsElevated, tunReady, setTunReady, setAndroidVpnStatus, setErrorMsg,
     health, setHealth, downloadingComponents, setDownloadingComponents,
     setStartWarningOpen, setElevationPrompt, helperInfo, setHelperInfo, currentSpeed,
-    allNodes, setAllNodes, setNodeSheetOpen, switchingNodeId, setSwitchingNodeId,
+    allNodes, setAllNodes, setNodeSheetOpen, setSwitchingNodeId,
     testingNodeIds, setTestingNodeIds, testingAllNodes, setTestingAllNodes, setPortCopied,
-    nowMs, portCopyTimerRef, opLockRef,
+    nowMs, portCopyTimerRef, opLockRef, mountedRef, syncSeqRef,
   } = base;
 
   const isAndroid = platformInfo?.os === "android";
@@ -332,31 +332,40 @@ export function useDashboard() {
 
   // Quick node switching from Dashboard bottom sheet
   const handleQuickSelectNode = async (node: ProxyNode) => {
-    if (switchingNodeId) return;
+    if (opLockRef.current || busy) return;
+    opLockRef.current = true;
     setSwitchingNodeId(node.id);
     setErrorMsg(null);
     try {
       await selectActiveNode(node.id);
-      setActiveNode(node);
-      const latestSettings = await getAppSettings().catch(() => null);
-      if (latestSettings) {
-        setAppSettings(latestSettings);
+      if (!mountedRef.current) {
+        window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
+        return;
       }
-      if (isConnected) {
-        const s = await coreStatus().catch(() => null);
-        if (s) {
-          setStatus(s);
-          setCoreStatus(s);
-        }
+      setActiveNode(node);
+      const previous = useAppStore.getState();
+      const seq = syncSeqRef.current;
+      const [latestSettings, latestStatus] = await Promise.all([
+        getAppSettings().catch(() => null),
+        isConnected ? coreStatus().catch(() => null) : null,
+      ]);
+      if (!mountedRef.current) return;
+      const current = useAppStore.getState();
+      if (latestSettings && current.appSettings === previous.appSettings) setAppSettings(latestSettings);
+      if (latestStatus && seq === syncSeqRef.current && current.coreStatus === previous.coreStatus) {
+        setStatus(latestStatus);
+        setCoreStatus(latestStatus);
       }
       setNodeSheetOpen(false);
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = String(err);
       setErrorMsg(msg);
       setNodeSheetOpen(false);
       toast.error(msg);
       void logFrontendEvent("error", "Dashboard.quickSelectNode", msg);
     } finally {
+      opLockRef.current = false;
       setSwitchingNodeId(null);
     }
   };
@@ -420,14 +429,18 @@ export function useDashboard() {
     return activeNode ? formatLatency(activeNode.latency, t("proxies.pingFailed")) : null;
   }, [activeNode, t]);
 
-  const activePort = status?.actual_mixed_port ?? appSettings?.mixed_port ?? 7890;
+  const activePort = status?.actual_mixed_port ?? status?.requested_port ?? appSettings?.mixed_port ?? 7890;
   const copyProxyPort = status?.local_sysproxy_port ?? activePort;
-  const proxyUrl = `http://127.0.0.1:${copyProxyPort}`;
+  // Match the Xray inbound generator. The dedicated loopback listener is always HTTP.
+  const socksOnly = status?.active_core === "xray" && !status.local_sysproxy_port &&
+    (isAndroid || !appSettings?.system_proxy || appSettings.http_port != null);
+  const proxyUrl = `${socksOnly ? "socks5h" : "http"}://127.0.0.1:${copyProxyPort}`;
   const uptimeText = isConnected ? formatUptime(status?.started_at ?? null, nowMs) : null;
 
   const handleCopyProxyUrl = () => {
     void writeClipboardText(proxyUrl)
       .then(() => {
+        if (!mountedRef.current) return;
         setPortCopied(true);
         toast.success(t("dashboard.proxyUrlCopied", { url: proxyUrl }));
         if (portCopyTimerRef.current !== null) {
@@ -439,7 +452,7 @@ export function useDashboard() {
         }, 1800);
       })
       .catch(() => {
-        toast.warn(t("common.clipboardUnavailable"));
+        if (mountedRef.current) toast.warn(t("common.clipboardUnavailable"));
       });
   };
 
@@ -475,7 +488,7 @@ export function useDashboard() {
     activateTunMode, currentTrafficMode, handleTrafficModeChange,
     handleDownloadMissingComponents, handleRoutingModeChange, handleQuickSelectNode,
     handleQuickTestLatency, handleQuickTestAllLatencies, protocolBadge, latencyBadge,
-    activePort, proxyUrl, uptimeText, handleCopyProxyUrl, downSpeedValue, downSpeedUnit,
+    activePort, copyProxyPort, proxyUrl, uptimeText, handleCopyProxyUrl, downSpeedValue, downSpeedUnit,
     upSpeedValue, upSpeedUnit, isTransitioning, connectionLabel, protocolFrame, isTesting,
   } as const;
 }

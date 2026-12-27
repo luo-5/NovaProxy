@@ -6,7 +6,7 @@ import type { DashboardState } from "./useDashboard";
 export function RuntimeHealth({ state }: { state: DashboardState }) {
   const {
     t, isMoonlit, appSettings, setCurrentTab, platformInfo, appUpdateInfo, status, health,
-    portCopied, activePort, proxyUrl, uptimeText, handleCopyProxyUrl,
+    portCopied, copyProxyPort, proxyUrl, uptimeText, handleCopyProxyUrl,
   } = state;
   return (
     <>
@@ -65,7 +65,7 @@ export function RuntimeHealth({ state }: { state: DashboardState }) {
                     }
                     className="inline-flex items-center gap-1 rounded-[1px] px-1.5 py-0.5 whitespace-nowrap hover:bg-secondary/70 hover:text-foreground transition-colors cursor-pointer"
                   >
-                    <span>:{activePort}</span>
+                    <span>:{copyProxyPort}</span>
                     {portCopied ? (
                       <Check className="h-3 w-3 text-[color:var(--sketch-green-ink)]" aria-hidden="true" />
                     ) : (
