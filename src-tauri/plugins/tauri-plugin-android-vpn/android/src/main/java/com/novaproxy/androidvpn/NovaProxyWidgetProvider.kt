@@ -217,7 +217,9 @@ class NovaProxyWidgetToggleActivity : android.app.Activity() {
             .startsWith("zh", ignoreCase = true)
 
         try {
-            if (NovaProxyTileService.isProxyRunning()) {
+            val running = NovaProxyTileService.isProxyRunning()
+            if (!NovaProxyTileService.actions.acceptTap(running, SystemClock.elapsedRealtime())) return
+            if (running) {
                 NovaProxyWidgetProvider.dispatchStopAsync(appCtx, zh)
                 return
             }
@@ -235,7 +237,6 @@ class NovaProxyWidgetToggleActivity : android.app.Activity() {
                 }
             }
 
-            NovaProxyTileService.setPendingTileAction(NovaProxyTileService.TILE_ACTION_START)
             val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -245,7 +246,9 @@ class NovaProxyWidgetToggleActivity : android.app.Activity() {
                 putExtra(NovaProxyTileService.EXTRA_TILE_ACTION, NovaProxyTileService.TILE_ACTION_START)
             }
             if (launchIntent != null) {
-                startActivity(launchIntent)
+                NovaProxyTileService.actions.launch(NovaProxyTileService.TILE_ACTION_START) {
+                    startActivity(launchIntent)
+                }
             } else {
                 NovaProxyWidgetProvider.requestUpdate(appCtx, force = true)
             }
@@ -279,7 +282,9 @@ class NovaProxyWidgetActionReceiver : BroadcastReceiver() {
         val zh = (appCtx.resources.configuration.locales.get(0)?.language ?: "")
             .startsWith("zh", ignoreCase = true)
 
-        if (NovaProxyTileService.isProxyRunning()) {
+        val running = NovaProxyTileService.isProxyRunning()
+        if (!NovaProxyTileService.actions.acceptTap(running, SystemClock.elapsedRealtime())) return
+        if (running) {
             val pendingResult = goAsync()
             NovaProxyWidgetProvider.dispatchStopAsync(appCtx, zh) {
                 pendingResult.finish()

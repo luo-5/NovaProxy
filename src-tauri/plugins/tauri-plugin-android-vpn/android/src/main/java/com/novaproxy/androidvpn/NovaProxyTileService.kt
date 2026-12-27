@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
+import android.os.SystemClock
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.util.Log
@@ -25,8 +26,7 @@ class NovaProxyTileService : TileService() {
         private const val KEY_ACTIVE_NODE_NAME = "active_node_name"
         private const val KEY_LAST_ROOT_MODE = "last_root_mode"
 
-        private val pendingLock = Any()
-        private var pendingAction: String? = null
+        internal val actions = TunnelActions()
         @Volatile
         private var cachedUpBps: Long = 0L
         @Volatile
@@ -108,18 +108,10 @@ class NovaProxyTileService : TileService() {
             }
         }
 
-        fun consumePendingTileAction(): String? {
-            synchronized(pendingLock) {
-                val action = pendingAction
-                pendingAction = null
-                return action
-            }
-        }
+        fun consumePendingTileAction(): String? = actions.consume()
 
         internal fun setPendingTileAction(action: String) {
-            synchronized(pendingLock) {
-                pendingAction = action
-            }
+            actions.offer(action)
         }
 
         fun requestSync(context: Context) {
@@ -217,7 +209,9 @@ class NovaProxyTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val zh = isZhLocale()
-        if (isProxyRunning()) {
+        val running = isProxyRunning()
+        if (!actions.acceptTap(running, SystemClock.elapsedRealtime())) return
+        if (running) {
             updateTileUi(Tile.STATE_UNAVAILABLE, if (zh) "正在断开…" else "Stopping…")
             val expectedRevisions = currentTunnelRevisions()
             val dispatched = AndroidVpnPlugin.dispatchTileToggle(TILE_ACTION_STOP)
@@ -256,20 +250,21 @@ class NovaProxyTileService : TileService() {
             }
         }
 
-        setPendingTileAction(TILE_ACTION_START)
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             putExtra(EXTRA_TILE_ACTION, TILE_ACTION_START)
-        } ?: return
+        } ?: return syncTileWithRuntime()
 
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                val pi = PendingIntent.getActivity(this, 1009, launchIntent, flags)
-                startActivityAndCollapse(pi)
-            } else {
-                @Suppress("DEPRECATION")
-                startActivityAndCollapse(launchIntent)
+            actions.launch(TILE_ACTION_START) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    val pi = PendingIntent.getActivity(this, 1009, launchIntent, flags)
+                    startActivityAndCollapse(pi)
+                } else {
+                    @Suppress("DEPRECATION")
+                    startActivityAndCollapse(launchIntent)
+                }
             }
         } catch (ex: Exception) {
             Log.w(TAG, "Failed to launch NovaProxy from QS tile: ${ex.javaClass.simpleName}")

@@ -100,8 +100,6 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
 
     private val pendingLinksLock = Any()
     private val pendingDeepLinks = mutableListOf<String>()
-    private val pendingTileLock = Any()
-    private var pendingTileAction: String? = null
     private val masterKeyLock = Any()
 
     companion object {
@@ -233,14 +231,10 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
         if (intentTileAction != null) {
             activity.intent?.removeExtra(NovaProxyTileService.EXTRA_TILE_ACTION)
         }
-        val companionTileAction = NovaProxyTileService.consumePendingTileAction()
-        val coldTileAction = intentTileAction ?: companionTileAction
-        if (coldTileAction == NovaProxyTileService.TILE_ACTION_START ||
-            coldTileAction == NovaProxyTileService.TILE_ACTION_STOP
+        if (intentTileAction == NovaProxyTileService.TILE_ACTION_START ||
+            intentTileAction == NovaProxyTileService.TILE_ACTION_STOP
         ) {
-            synchronized(pendingTileLock) {
-                pendingTileAction = coldTileAction
-            }
+            NovaProxyTileService.actions.restoreIfEmpty(intentTileAction)
         }
         // C-05: Capture cold-start deep-link intent so frontend drains it once via takePendingDeepLinks
         // without double-firing alongside the warm `deep-link` event listener (NP-P1-06).
@@ -345,7 +339,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                         if (err != null) {
                             invoke.reject(err)
                         } else {
-                            NovaProxyTileService.consumePendingTileAction()
+                            NovaProxyTileService.actions.acknowledge(NovaProxyTileService.TILE_ACTION_START)
                             invoke.resolve(JSObject().put("started", true))
                         }
                     } catch (ex: Exception) {
@@ -387,7 +381,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                         if (err != null) {
                             invoke.reject(err)
                         } else {
-                            NovaProxyTileService.consumePendingTileAction()
+                            NovaProxyTileService.actions.acknowledge(NovaProxyTileService.TILE_ACTION_START)
                             invoke.resolve(JSObject().put("started", true))
                         }
                     }, "novaproxy-vpn-start-wait").start()
@@ -959,11 +953,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun takePendingTileAction(invoke: Invoke) {
-        val action = synchronized(pendingTileLock) {
-            val a = pendingTileAction
-            pendingTileAction = null
-            a
-        } ?: NovaProxyTileService.consumePendingTileAction()
+        val action = NovaProxyTileService.consumePendingTileAction()
         invoke.resolve(JSObject().put("action", action))
     }
 
@@ -1029,8 +1019,8 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             tileAction == NovaProxyTileService.TILE_ACTION_STOP
         ) {
             intent.removeExtra(NovaProxyTileService.EXTRA_TILE_ACTION)
-            NovaProxyTileService.consumePendingTileAction()
-            trigger("tile-toggle", JSObject().put("action", tileAction))
+            val latest = NovaProxyTileService.consumePendingTileAction() ?: tileAction
+            trigger("tile-toggle", JSObject().put("action", latest))
         }
         val url = intent.dataString ?: return
         if (isSupportedDeepLink(url)) {
