@@ -1,0 +1,90 @@
+import fs from "node:fs";
+import path from "node:path";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import i18n from "../i18n";
+import { ALL_PROTOCOLS } from "../lib/protocols";
+import { UI_THEMES } from "../lib/themes";
+import { useAppStore } from "../stores/appStore";
+import { Sidebar } from "../components/Sidebar";
+import { createDefaultFormState } from "../components/node-modal/hydrateForm";
+import { ProtocolFields } from "../components/node-modal/ProtocolFields";
+import { TransportTlsSection } from "../components/node-modal/TransportTlsSection";
+import { Connections } from "./Connections";
+import { Dashboard } from "./Dashboard";
+import { Logs } from "./Logs";
+import { Proxies } from "./Proxies";
+import { Rules } from "./Rules";
+import { Settings } from "./Settings";
+import { Subscriptions } from "./Subscriptions";
+
+// Zustand normally freezes the initial snapshot for server rendering. Use the
+// requested theme for each render without running any Tauri side effects.
+vi.mock("../stores/appStore", async (importOriginal) => {
+  const { useAppStore: store } = await importOriginal<typeof import("../stores/appStore")>();
+  const snapshot = (select?: (value: ReturnType<typeof store.getState>) => unknown) =>
+    select ? select(store.getState()) : store.getState();
+  return { useAppStore: Object.assign(snapshot, store) };
+});
+
+afterEach(() => {
+  useAppStore.setState(useAppStore.getInitialState());
+  vi.unstubAllGlobals();
+});
+
+describe("Chinese UI", () => {
+  it("renders localized navigation and page controls in all skins and both color schemes", () => {
+    for (const { id: uiTheme } of UI_THEMES) {
+      for (const theme of ["light", "dark"] as const) {
+        useAppStore.setState({ uiTheme, theme });
+        for (const innerWidth of [390, 1440]) {
+          vi.stubGlobal("window", { innerWidth });
+          const html = renderToStaticMarkup(
+            <><Sidebar /><Dashboard /><Proxies /><Subscriptions /><Rules /><Connections /><Logs /></>
+          );
+          expect(html).toContain('aria-label="导航菜单"');
+          expect(html).toContain('aria-label="界面主题风格"');
+          expect(html).toContain("dashboard-fg-layer");
+          expect(html).toContain(uiTheme === "moonlit-sketch" ? "moonlit-stage" : "结构研究");
+          expect(html).toContain(uiTheme === "v10-clean" ? "图版 06" : "图 06");
+          expect(html).toContain("仅看警告/错误");
+          expect(html).not.toMatch(/PLATE|FIG\. 0\d|ACTIVE ROUTE|LIVE \/ SPEED|>W\/E<|>ERR<|>WARN<|>DBG<|>Info</);
+          expect(html).not.toContain(i18n.t("ruleSimulator.title"));
+          expect(html).not.toContain(i18n.t("exitCheck.actionBtn"));
+          expect(renderToStaticMarkup(<Settings />)).not.toContain(i18n.t("settings.uiTheme"));
+        }
+      }
+    }
+  });
+
+  it("localizes protocol form hints while retaining transport values", () => {
+    for (const { value: protocol } of ALL_PROTOCOLS) {
+      const form = { ...createDefaultFormState(), protocol, enableTls: true };
+      const html = renderToStaticMarkup(
+        <>
+          <ProtocolFields form={form} setField={vi.fn()} />
+          <TransportTlsSection form={form} setField={vi.fn()} showAdvanced onToggleAdvanced={vi.fn()} chainCandidates={[]} />
+        </>
+      );
+      expect(html, protocol).not.toMatch(/\(optional\)|Health Check|Username|Enter secret|Upstream proxy|Accept Routes|>Padding<|\bnodeForm\./i);
+      if (protocol === "vless") {
+        expect(html).toContain('value="ws"');
+        expect(html).toContain("前置代理名称或标签");
+      }
+    }
+  });
+
+  it("wraps HSL triplets before using them as paint or border colors", () => {
+    const root = path.resolve(__dirname, "..");
+    const invalid: string[] = [];
+    for (const file of fs.readdirSync(root, { recursive: true, encoding: "utf8" })) {
+      if (!/\.(css|tsx?|svg)$/.test(file) || file.includes(".test.")) continue;
+      const source = fs.readFileSync(path.join(root, file), "utf8");
+      for (const match of source.matchAll(/var\(\s*--(?:border|card|secondary|muted-foreground)\s*[,)]/g)) {
+        const prefix = source.slice(0, match.index);
+        if (!/hsla?\(\s*$/i.test(prefix)) invalid.push(`${file}:${prefix.split("\n").length}`);
+      }
+    }
+    expect(invalid).toEqual([]);
+  });
+});
