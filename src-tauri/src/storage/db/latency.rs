@@ -6,6 +6,22 @@ use super::{Database, StorageResult};
 
 type ProbeEntry = (String, Option<i64>, String, Option<String>);
 
+// Legacy SQLite files may have a sentinel, a fractional value or even
+// non-numeric text in the optional cache. Never discard the node for it.
+pub(super) fn cached_latency(
+    row: &rusqlite::Row<'_>,
+    column: usize,
+) -> rusqlite::Result<Option<i64>> {
+    Ok(match row.get_ref(column)? {
+        rusqlite::types::ValueRef::Integer(ms) if ms >= 0 => Some(ms),
+        _ => None,
+    })
+}
+
+fn successful_latency(ms: Option<i64>, error: Option<&str>) -> Option<i64> {
+    ms.filter(|value| *value >= 0 && error.is_none_or(str::is_empty))
+}
+
 impl Database {
     // ==================== Latency History & Updates ====================
 
@@ -17,6 +33,7 @@ impl Database {
         test_type: &str,
         error_msg: Option<&str>,
     ) -> StorageResult<LatencyRecord> {
+        let latency_ms = successful_latency(latency_ms, error_msg);
         let now = Utc::now().timestamp_millis();
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
@@ -109,6 +126,7 @@ impl Database {
                         continue;
                     }
                 }
+                let latency_ms = successful_latency(*latency_ms, error_msg.as_deref());
                 accepted.push(index);
                 update.execute(params![latency_ms, now_secs, node_id])?;
                 insert.execute(params![
@@ -165,13 +183,14 @@ impl Database {
              LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![node_id, limit as i64], |r| {
+            let error_msg: Option<String> = r.get(5)?;
             Ok(LatencyRecord {
                 id: r.get(0)?,
                 node_id: r.get(1)?,
                 tested_at: r.get(2)?,
-                latency_ms: r.get(3)?,
+                latency_ms: successful_latency(cached_latency(r, 3)?, error_msg.as_deref()),
                 test_type: r.get(4)?,
-                error_msg: r.get(5)?,
+                error_msg,
             })
         })?;
         let mut records = Vec::new();

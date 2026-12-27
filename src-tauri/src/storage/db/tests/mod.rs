@@ -517,3 +517,48 @@ fn backup_preserves_named_siblings_and_recent_snapshots_and_supports_long_names(
 
 mod encryption;
 mod transactions;
+
+#[test]
+fn damaged_latency_does_not_hide_nodes_or_sort_as_the_best_result() {
+    let db = Database::open_in_memory().unwrap();
+    for id in ["bad", "good"] {
+        db.upsert_node(&sample_node(id, None)).unwrap();
+    }
+    db.record_latency("good", Some(0), "tcp", None).unwrap();
+    db.record_latency("bad", Some(12), "tcp", None).unwrap();
+    for dirty in ["-1", "'timeout'", "1.5", "x'01'"] {
+        db.conn
+            .lock()
+            .execute_batch(&format!(
+                "UPDATE nodes SET latency_ms={dirty} WHERE id='bad';
+             UPDATE latency_history SET latency_ms={dirty} WHERE node_id='bad';"
+            ))
+            .unwrap();
+        assert_eq!(db.list_nodes().unwrap().len(), 2);
+        assert_eq!(db.get_node("bad").unwrap().unwrap().latency, None);
+        assert_eq!(
+            db.get_latency_history("bad", 1).unwrap()[0].latency_ms,
+            None
+        );
+        assert_eq!(db.get_node("good").unwrap().unwrap().latency, Some(0));
+        assert_eq!(db.backup_snapshot().unwrap().nodes.len(), 2);
+    }
+}
+
+#[test]
+fn failed_measurements_never_publish_successful_latency() {
+    let db = Database::open_in_memory().unwrap();
+    db.upsert_node(&sample_node("row", None)).unwrap();
+    let row = db
+        .record_latency("row", Some(24), "tcp", Some("timeout"))
+        .unwrap();
+    assert_eq!(row.latency_ms, None);
+    db.record_latencies_batch(&[("row".into(), Some(-1), "url".into(), None)])
+        .unwrap();
+    assert_eq!(db.get_node("row").unwrap().unwrap().latency, None);
+    assert!(db
+        .get_latency_history("row", 2)
+        .unwrap()
+        .iter()
+        .all(|m| m.latency_ms.is_none()));
+}

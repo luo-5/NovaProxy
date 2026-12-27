@@ -88,7 +88,7 @@ impl Database {
         let stored_json: String = row.get(0)?;
         let json = Zeroizing::new(self.decrypt_secret(&stored_json)?);
         let mut node: ProxyNode = serde_json::from_str(&json)?;
-        node.latency = row.get(1)?;
+        node.latency = super::latency::cached_latency(row, 1)?;
         node.sort_order = row.get(2)?;
         node.group_id = row.get(3)?;
         Ok(node)
