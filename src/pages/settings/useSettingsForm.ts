@@ -45,7 +45,7 @@ export function useSettingsForm() {
   const isMoonlit = useIsMoonlitSketch();
   const pageKicker = useDraftingKicker("FIG. 07 / TITLE BLOCK", "PLATE — 07 · SYSTEM SETTINGS");
 
-  const [version, setVersion] = useState<string>("0.1.31");
+  const [version, setVersion] = useState<string>("0.2.31");
   const [autostart, setAutostart] = useState<boolean>(false);
   const [isElevated, setIsElevated] = useState<boolean>(false);
 
@@ -159,7 +159,7 @@ export function useSettingsForm() {
         if (mountedRef.current) setVersion(ver);
       })
       .catch(() => {
-        if (mountedRef.current) setVersion("0.1.31");
+        if (mountedRef.current) setVersion("0.2.31");
       });
 
     if (!mobile) {

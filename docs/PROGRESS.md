@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-当前版本为 `0.1.31`。本轮在无头 Linux CLI 基线上开发，尚未发布新版。
+当前版本为 `0.2.31`（大版本更新发布，合入无头 Linux CLI、跨端加密备份与策略组、深度模块化重构、低功耗事件驱动改造及全栈多端实测修复）。
 
 - 终端支持订阅编辑、节点中继与独立测速、规则集缓存、自更新验签和场景仪表盘。Docker Compose 默认只向本机发布端口。
 - 桌面、安卓和 CLI 共用加密备份与策略组。场景分流、出口检测、规则模拟仍需主动开启。
@@ -353,3 +353,8 @@
 - **提权 Helper 安全加固与生命周期防卡死**：收紧 `validate_helper_config`（拦截 `sing-box` `log.output` / `cache_file.path` / `external_ui` 与 `mihomo` `external-ui` / 绝对路径 provider 及符号链接/硬链接穿越）；修复 macOS Unix Socket 绑定权限窗口、hardlink/TOCTOU 与 `kill_process_group(0)` 隐患；修复取消安全 IPC 与 Helper 托管子核异常退出同步。
 - **Android 防 DNS/IPv6 泄漏与 Root 透明代理实机修复**：VpnService 切至虚拟 TUN DNS（`172.19.0.2` / `fdfe:dcba:9876::2`）并在 Android 端阻断对其 TCP/853 DoT 探测，彻底拦截 Android 9+ 机会性 Private DNS 旁路与 Android 7–11 IPv6 泄漏；Root 透明代理 TUN 桥切至 `stack: "system"` + `default_mark: 0x2025` + `ip rule 5009`（修复裁剪版 `libsingbox.so` 无 `gVisor` 启动崩溃），补齐 `netd`/`AID_DNS`（UID `0`/`1051`）端口 53/853 拦截并全 Root 模式自动关闭运行时 Fake-IP 防止 `netd` 缓存污染；修复桌面小组件 Android 10–15 后台唤起（BAL）与后台通知栏停止状态同步。
 - **核心路由、并发状态机与前端打磨**：修复节点真实出口体检在 `Direct`/`Rule` 下复用主核串链路问题；修复 Mihomo 场景 `Direct`/`Block` 初始态无法热切与规则模拟器 `ipv4_only`/排序口径偏差；修复删除订阅数据库锁死、流量统计跨午夜与清空并发竞态；修复 `TrafficStatsCard` / `NodeExitCheckModal` / `SceneRoutingPanel` / `RuleSimulatorPanel` 异步竞态、缺失文案、裸 HSL 回退与窄屏 `AndroidPerAppModal` 排版；经 Redmi 12C（Android 16 Magisk）、Redmi K50（Android 14 非 Root）与 Samsung S10+（Android 14 KernelSU Next）三台真机完整实测。
+
+### 阶段 P39：无头 Linux CLI、深度架构重构、低功耗事件驱动与多端验收（随 `v0.2.31` 发布）- 【已完成】
+- **无头 CLI 与跨端迁移能力**：新增独立 `novaproxy-cli`（零 GUI 依赖、TUI 终端仪表盘、Docker Compose 支持、systemd 集成、加密备份迁移、策略组管理、规则集缓存、离线/在线目标诊断 `diagnose` 与幂等路由预设模板 `rule preset`），并支持 F-Droid Lite 安卓商店变体构建。
+- **深度重构、低功耗改造与原生加固**：拆解核心管理器/规则集/前端页面巨型文件，缩减并 RAII 封装 34 处原生平台 `unsafe` 句柄与 SQLite `query_only` 快照完整性校验；核心停止态改用事件驱动零轮询，补齐跨进程订阅变更唤醒（Linux/macOS Unix Socket + Windows 私有令牌回环唤醒）与桌面可见性防冻结。
+- **多端深度捉虫与发版前真机闭环验收**：修复被动健康告警跟进复测、订阅启动失败有限重试与单订阅编辑清退避、Android 通知栏/快捷磁贴/小组件节点名同步清理、桌面窗口系统唤醒自愈、策略组模拟与 UUID 子域名诊断、CLI `config set` 空 DNS 防呆，以及 Windows `novaproxy-cli up` 后台守护进程继承调用方标准句柄导致管道挂死问题；通过 GitHub Actions 6/6 CI、本机 Windows、香橙派 3B ARM64（三核与双核中继）及 Redmi 12C / Samsung S10+（VPN 热切 + KernelSU Root 透明代理）多端实测验收。
