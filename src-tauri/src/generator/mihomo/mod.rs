@@ -623,14 +623,14 @@ pub fn generate_mihomo_config_with_verified_rulesets(
 }
 
 mod yaml;
+pub(crate) use yaml::escape_yaml;
 use yaml::{append_yaml_member, format_yaml_string_list, parse_go_duration_to_ms};
 mod outbound;
 use outbound::compile_mihomo_proxy_yaml;
 mod transport;
 use transport::{
     append_mihomo_smux_yaml, append_mihomo_tls_fields, append_mihomo_tls_yaml,
-    append_mihomo_transport_yaml, append_mihomo_wireguard_base, escape_yaml,
-    parse_ss_plugin_opts_map,
+    append_mihomo_transport_yaml, append_mihomo_wireguard_base, parse_ss_plugin_opts_map,
 };
 #[cfg(test)]
 mod tests;

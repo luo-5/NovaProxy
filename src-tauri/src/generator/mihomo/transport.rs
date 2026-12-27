@@ -326,20 +326,3 @@ pub(super) fn parse_ss_plugin_opts_map(plugin: &str, raw_opts: &str) -> Vec<(Str
     }
     out
 }
-
-pub(super) fn escape_yaml(s: &str) -> std::borrow::Cow<'_, str> {
-    if !s
-        .bytes()
-        .any(|b| matches!(b, b'\\' | b'"' | b'\n' | b'\r' | b'\t' | 0))
-    {
-        return std::borrow::Cow::Borrowed(s);
-    }
-    std::borrow::Cow::Owned(
-        s.replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n")
-            .replace('\r', "\\r")
-            .replace('\t', "\\t")
-            .replace('\0', ""),
-    )
-}

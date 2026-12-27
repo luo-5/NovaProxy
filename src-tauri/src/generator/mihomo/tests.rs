@@ -565,3 +565,35 @@ fn test_mihomo_scene_groups_reserve_names_and_route_direct_block_via_group() {
     assert!(cfg.contains("DOMAIN-SUFFIX,openai.com,scene-ai"));
     assert!(cfg.contains("DOMAIN-SUFFIX,netflix.com,scene-streaming"));
 }
+
+#[test]
+fn mihomo_scalars_survive_yaml_controls_and_unicode_line_breaks() {
+    let special = "中文 : # \\ \"\n\t\r\x1b\x1f\x7f\u{85}\u{90}\u{2028}\u{2029}end";
+    let mut node = crate::parser::parse_share_link("trojan://sample@example.org:443#test").unwrap();
+    node.name = special.into();
+    if let ProtocolConfig::Trojan(config) = &mut node.settings {
+        config.password = special.into();
+    }
+    node.transport = Some(TransportConfig::Ws {
+        host: None,
+        path: special.into(),
+        headers: Default::default(),
+        max_early_data: None,
+        early_data_header_name: None,
+    });
+    let yaml = generate_mihomo_config(
+        std::slice::from_ref(&node),
+        &[],
+        &AppSettings::default(),
+        &DnsSettings::default(),
+        &RoutingSettings::default(),
+        Some(&node.id),
+    )
+    .unwrap();
+    let config: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+    let proxy = &config["proxies"][0];
+    assert_eq!(proxy["name"], special);
+    assert_eq!(proxy["password"], special);
+    assert_eq!(proxy["ws-opts"]["path"], special);
+    assert_eq!(config["proxy-groups"][0]["proxies"][0], special);
+}

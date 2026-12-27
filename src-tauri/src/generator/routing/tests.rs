@@ -594,3 +594,44 @@ fn planning_without_local_rulesets_uses_the_same_pinned_sources() {
         generate_mihomo_rules_yaml(&routing, "PROXY")
     );
 }
+
+#[test]
+fn mihomo_scalars_keep_rule_text_and_local_paths() {
+    let suffix = "name\u{1f}\u{85}\u{2028}end";
+    let mut settings = RoutingSettings::default();
+    settings.custom_rules.push(RuleItem {
+        id: "rule".into(),
+        enabled: true,
+        rule_type: RuleType::ProcessName,
+        pattern: suffix.into(),
+        action: RuleAction::Direct,
+        sort_order: 0,
+        description: None,
+    });
+    let path = format!("dir\\{suffix}\nfile.yaml");
+    let verified = ["clash-reject-txt", "clash-direct-txt", "clash-cncidr-txt"]
+        .into_iter()
+        .map(|k| (k.to_string(), PathBuf::from(&path)))
+        .collect();
+    let yaml = generate_mihomo_rules_yaml_with_verified_rulesets(
+        &settings,
+        "PROXY",
+        false,
+        None,
+        None,
+        false,
+        Some(&verified),
+    )
+    .unwrap();
+    let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+    let expected = format!("PROCESS-NAME,{suffix},DIRECT");
+    assert!(doc["rules"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .any(|v| v.as_str() == Some(&expected)));
+    assert_eq!(
+        doc["rule-providers"]["cn-domain"]["path"].as_str(),
+        Some(path.as_str())
+    );
+}

@@ -49,12 +49,6 @@ fn normalize_ip_cidr(raw: &str) -> Option<String> {
     }
 }
 
-fn escape_yaml_rule_scalar(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace(['\r', '\n'], " ")
-}
-
 /// Validates and normalizes an optional custom rule-set mirror base URL.
 /// Accepts only `http://` or `https://` URLs with a non-empty host and no whitespace,
 /// control characters, query string, or fragment; returns the scheme-normalized URL

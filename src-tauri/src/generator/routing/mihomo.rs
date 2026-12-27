@@ -1,4 +1,5 @@
 use super::*;
+use crate::generator::mihomo::escape_yaml as escape_yaml_rule_scalar;
 
 /// Generates Mihomo (Clash.Meta) YAML rule-providers and rules without TUN process exclusions.
 pub fn generate_mihomo_rules_yaml(routing: &RoutingSettings, proxy_tag: &str) -> String {

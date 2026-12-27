@@ -1,5 +1,3 @@
-use super::*;
-
 pub(super) fn parse_go_duration_to_ms(raw: &str, bare_unit_is_ms: bool) -> Option<u64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -66,4 +64,35 @@ pub(super) fn format_yaml_string_list(items: &[String]) -> String {
         .map(|item| format!("\"{}\"", escape_yaml(item)))
         .collect();
     format!("[{}]", quoted.join(", "))
+}
+
+/// Double-quoted scalars need escaped control characters. YAML parsers may also
+/// fold Unicode line breaks into spaces, changing a name or credential.
+pub(crate) fn escape_yaml(s: &str) -> std::borrow::Cow<'_, str> {
+    use std::fmt::Write;
+    let special = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\\' | '"' | '\u{2028}' | '\u{2029}' | '\u{fffe}' | '\u{ffff}'
+            )
+    };
+    let Some(start) = s.find(special) else {
+        return std::borrow::Cow::Borrowed(s);
+    };
+    let mut out = String::with_capacity(s.len() + 4);
+    out.push_str(&s[..start]);
+    for c in s[start..].chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\r' => out.push_str("\\r"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\0' => {}
+            _ if special(c) => write!(out, "\\u{:04X}", c as u32).unwrap(),
+            _ => out.push(c),
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
