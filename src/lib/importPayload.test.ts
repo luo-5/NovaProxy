@@ -16,7 +16,7 @@ describe("importSmartPayload", () => {
   });
 
   it("rejects empty or whitespace-only input", async () => {
-    await expect(importSmartPayload("   \n\t ")).rejects.toThrow("empty");
+    await expect(importSmartPayload("   \n\t ")).rejects.toThrow("剪贴板为空");
   });
 
   it("queues novaproxy:// or clash:// deep links for confirmation without refreshing", async () => {
@@ -112,10 +112,44 @@ describe("importSmartPayload", () => {
       format: "plain_links",
       nodes: [],
       groups: [],
-      warnings: ["No supported proxy URI found"],
+      warnings: ["No supported proxy URI found: private"],
     });
     await expect(importSmartPayload("not-a-valid-node")).rejects.toThrow(
-      "No supported proxy URI found"
+      "未找到有效的节点或订阅地址"
     );
+  });
+});
+
+describe("proxy QR and subscription disambiguation", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each(["http://[2001:db8::7]:80?type=tcp#edge","https://user:fixture@edge.test:443?type=tcp&sni=example.test#edge"])(
+    "imports the canonical proxy share as a node", async (value) => {
+      vi.mocked(ipc.listSubscriptions).mockResolvedValue([]);
+      vi.mocked(ipc.importClipboardNodes).mockResolvedValue({format:"plain_links", nodes:[{id:"example"} as never],groups:[],warnings:[]});
+      await expect(importSmartPayload(value)).resolves.toEqual({kind:"nodes",count:1});
+      expect(ipc.importClipboardNodes).toHaveBeenCalledWith(value);
+      expect(ipc.upsertSubscription).not.toHaveBeenCalled();
+      expect(ipc.handleDeepLinkUrl).not.toHaveBeenCalled();
+    });
+
+  it("keeps normal, tokenized, and known subscription URLs on their original path", async () => {
+    const known = "https://edge.test:443?type=tcp#edge";
+    vi.mocked(ipc.listSubscriptions).mockResolvedValue([{ id: "known", name: "known", url: known } as never]);
+    vi.mocked(ipc.refreshSubscription).mockResolvedValue({format:"plain_links", nodes:[{id:"example"} as never],groups:[],warnings:[]});
+    vi.mocked(ipc.upsertSubscription).mockImplementation(async sub => sub);
+    for (const url of [known, "https://user:fixture@edge.test:443", "https://edge.test:8443?token=test&type=tcp#sub", "https://edge.test:443/sub?type=tcp#sub"]) {
+      expect((await importSmartPayload(url)).kind).toBe("subscription");
+    }
+    expect(ipc.refreshSubscription).toHaveBeenCalledWith("known");
+    expect(ipc.upsertSubscription).toHaveBeenCalledTimes(3);
+    expect(ipc.importClipboardNodes).not.toHaveBeenCalled();
+  });
+
+  it("never creates a duplicate when reading existing subscriptions failed", async () => {
+    vi.mocked(ipc.listSubscriptions).mockRejectedValueOnce(new Error("private diagnostic"));
+    await expect(importSmartPayload("https://sub.test/list")).rejects.toThrow("读取订阅");
+    expect(ipc.upsertSubscription).not.toHaveBeenCalled();
+    expect(ipc.refreshSubscription).not.toHaveBeenCalled();
   });
 });

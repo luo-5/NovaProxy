@@ -1,3 +1,4 @@
+import i18n from "../i18n";
 import {
   handleDeepLinkUrl,
   importClipboardNodes,
@@ -35,6 +36,16 @@ function isSingleLineHttpUrl(value: string): boolean {
   }
 }
 
+// Our HTTP proxy exporter includes an explicit port, type=tcp and a
+// fragment. Credentials or a port alone are also common on subscriptions.
+function isHttpProxyShare(value: string): boolean {
+  const url = new URL(value);
+  if (url.pathname !== "/" || !value.includes("#") || !/^https?:[/][/][^/?#]+:[0-9]+[?]/i.test(value)) return false;
+  const nodeKeys = new Set(["type", "security", "sni", "fp", "alpn", "allowinsecure", "ech", "fragment", "pbk", "sid", "spx"]);
+  return url.searchParams.get("type") === "tcp" &&
+    Array.from(url.searchParams.keys()).every((key) => nodeKeys.has(key.toLowerCase()));
+}
+
 function isSingleLineDeepLink(value: string): boolean {
   if (/[\r\n\s]/.test(value)) return false;
   const lower = value.toLowerCase();
@@ -44,9 +55,9 @@ function isSingleLineDeepLink(value: string): boolean {
 function deriveSubscriptionName(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl);
-    return parsed.hostname || "Imported Subscription";
+    return parsed.hostname || i18n.t("proxies.importedSubscription");
   } catch {
-    return "Imported Subscription";
+    return i18n.t("proxies.importedSubscription");
   }
 }
 
@@ -77,13 +88,13 @@ function buildNewSubscription(url: string): Subscription {
 export async function importSmartPayload(rawText: string): Promise<SmartImportOutcome> {
   const trimmed = rawText.trim();
   if (!trimmed) {
-    throw new Error("Clipboard or QR content is empty");
+    throw new Error(i18n.t("common.clipboardEmpty"));
   }
 
   if (isSingleLineDeepLink(trimmed)) {
     const pending = await handleDeepLinkUrl(trimmed);
     if (!pending) {
-      throw new Error("Deep link did not produce a valid subscription");
+      throw new Error(i18n.t("proxies.invalidPayload"));
     }
     dispatchPendingDeepLink(pending);
     return {
@@ -95,14 +106,17 @@ export async function importSmartPayload(rawText: string): Promise<SmartImportOu
   }
 
   if (isSingleLineHttpUrl(trimmed)) {
-    const existingList = await listSubscriptions().catch(() => []);
+    const existingList = await listSubscriptions().catch(() => {
+      throw new Error(i18n.t("proxies.readSubscriptionsFailed"));
+    });
     const existing = existingList.find((item) => item.url.trim() === trimmed);
+    if (!existing && isHttpProxyShare(trimmed)) return importNodes(trimmed);
     if (!existing && /^http:\/\//i.test(trimmed)) {
       const name = deriveSubscriptionName(trimmed);
       const syntheticUri = `novaproxy://install-config?url=${encodeURIComponent(trimmed)}&name=${encodeURIComponent(name)}`;
       const pending = await handleDeepLinkUrl(syntheticUri);
       if (!pending) {
-        throw new Error("Subscription URL did not produce a valid confirmation ticket");
+        throw new Error(i18n.t("proxies.invalidPayload"));
       }
       dispatchPendingDeepLink(pending);
       return {
@@ -121,10 +135,13 @@ export async function importSmartPayload(rawText: string): Promise<SmartImportOu
     };
   }
 
+  return importNodes(trimmed);
+}
+
+async function importNodes(trimmed: string): Promise<SmartImportOutcome> {
   const report = await importClipboardNodes(trimmed);
   if (report.nodes.length === 0) {
-    const firstWarning = report.warnings[0]?.trim();
-    throw new Error(firstWarning || "No valid proxy nodes or subscription URL found");
+    throw new Error(i18n.t("proxies.invalidPayload"));
   }
 
   return {
