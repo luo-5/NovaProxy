@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import "../i18n";
 import { mountHook, deferred, unmountHook } from "../test/mountHook";
 import type { RoutingExpectation, RoutingExpectationResult, RuleItem } from "../lib/ipc";
-import { RuleSimulatorPanel } from "./RuleSimulatorPanel";
+import { RuleSimulatorPanel, useRuleSimulation } from "./RuleSimulatorPanel";
 import { useRoutingExpectations } from "./RoutingExpectations";
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -82,6 +82,38 @@ describe("local routing expectations", () => {
     await act(async () => state().setRules([]));
     expect(state().results).toBeNull();
     expect(invoke).toHaveBeenCalledTimes(3);
+  });
+
+  it("drops single and batch verdicts when a subscription changes group membership during or after a check", async () => {
+    const state = await mountHook(() => {
+      const single = useRuleSimulation();
+      return { single, batch: useRoutingExpectations({ inventory: single.inventory }) };
+    });
+    const update = vi.mocked(window.addEventListener).mock.calls
+      .find(([name]) => name === "novaproxy:nodes-updated")?.[1] as EventListener;
+    await act(async () => state().single.setQuery(sample.target));
+    const simulate = () => Promise.all([state().single.handleSimulate(), state().batch.check()]);
+    invoke.mockResolvedValueOnce({ final_action: "proxy" }).mockResolvedValueOnce([match]);
+    await act(async () => { await simulate(); });
+    expect(state().single.simulation).not.toBeNull();
+    expect(state().batch.results).toEqual([match]);
+    await act(async () => update(new Event("novaproxy:nodes-updated")));
+    expect(state().single.simulation).toBeNull();
+    expect(state().batch.results).toBeNull();
+    const pending = deferred<RoutingExpectationResult[]>();
+    invoke.mockReturnValueOnce(pending.promise.then(() => ({ final_action: "proxy" })))
+      .mockReturnValueOnce(pending.promise);
+    await act(async () => { void simulate(); });
+    await act(async () => update(new Event("novaproxy:nodes-updated")));
+    await act(async () => pending.resolve([match]));
+    expect(state().single.simulation).toBeNull();
+    expect(state().batch.results).toBeNull();
+    expect(state().single.query).toBe(sample.target);
+    expect(state().batch.items).toEqual([sample]);
+    expect(state().batch.busy).toBe(false);
+    expect(invoke).toHaveBeenCalledTimes(4);
+    await unmountHook();
+    expect(window.removeEventListener).toHaveBeenCalledWith("novaproxy:nodes-updated", update);
   });
 
   it("does not expose IPC details on failure or start another check after unmount", async () => {

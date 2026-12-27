@@ -1,15 +1,16 @@
 import { RoutingExpectations, type RuleContext } from "./RoutingExpectations";
 import { parseStrictPortInput, presentSimulation } from "../lib/rulePresentation";
 import { redactSensitiveText } from "../lib/diagnosticText";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Search, ChevronDown, ChevronUp, AlertTriangle } from "./icons/SketchIcons";
 import { simulateRoutingRule, type RuleSimulationResult } from "../lib/ipc";
 import { isImeComposing } from "../lib/shortcuts";
 import { TargetDiagnostics } from "./TargetDiagnostics";
+import { useAppStore } from "../stores/appStore";
 import { toast } from "../lib/toastStore";
 
-export function useRuleSimulation() {
+export function useRuleSimulation({ routing, rules }: RuleContext = {}) {
   const { t } = useTranslation();
   const [query, setQuery] = useState<string>("");
   const [processName, setProcessName] = useState<string>("");
@@ -23,13 +24,28 @@ export function useRuleSimulation() {
   const reqSeqRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(true);
 
+  const [inventoryRevision, setInventoryRevision] = useState(0);
+  const activeId = useAppStore((s) => s.coreStatus?.runtime_active_node_id ?? s.appSettings?.active_node_id);
+  const instanceId = useAppStore((s) => s.coreStatus?.instance_id);
+  const inventory = useMemo(() => ({ inventoryRevision, activeId, instanceId }), [inventoryRevision, activeId, instanceId]);
+
   useEffect(() => {
     mountedRef.current = true;
+    // A subscription can shrink a group without changing any rule or the active ID.
+    const inventoryChanged = () => setInventoryRevision((value) => value + 1);
+    window.addEventListener("novaproxy:nodes-updated", inventoryChanged);
     return () => {
+      window.removeEventListener("novaproxy:nodes-updated", inventoryChanged);
       mountedRef.current = false;
       reqSeqRef.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    reqSeqRef.current += 1;
+    setRunning(false);
+    setSimulation(null);
+  }, [routing, rules, inventory]);
 
   const edit = (update: (value: string) => void) => (value: string) => {
     reqSeqRef.current += 1;
@@ -72,14 +88,14 @@ export function useRuleSimulation() {
 
   return {
     query, setQuery: edit(setQuery), processName, setProcessName: edit(setProcessName),
-    portInput, setPortInput: edit(setPortInput), simulation, running, handleSimulate,
+    portInput, setPortInput: edit(setPortInput), simulation, running, handleSimulate, inventory,
   };
 }
 
 export const RuleSimulatorPanel: React.FC<RuleContext> = (context) => {
   const { t } = useTranslation();
   const { query, setQuery, processName, setProcessName, portInput, setPortInput,
-    simulation, running, handleSimulate } = useRuleSimulation();
+    simulation, running, handleSimulate, inventory } = useRuleSimulation(context);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showTrace, setShowTrace] = useState(false);
   const result = simulation?.result;
@@ -230,7 +246,7 @@ export const RuleSimulatorPanel: React.FC<RuleContext> = (context) => {
         </div>
       )}
 
-      <RoutingExpectations {...context} />
+      <RoutingExpectations {...context} inventory={inventory} />
     </div>
   );
 };

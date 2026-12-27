@@ -11,6 +11,7 @@ import { ChevronDown, ChevronUp, Plus, Trash2 } from "./icons/SketchIcons";
 export interface RuleContext {
   routing?: RoutingSettings | null;
   rules?: RuleItem[];
+  inventory?: { inventoryRevision: number; activeId?: string | null; instanceId?: number | null };
 }
 
 const key = "ruleSimulator.expectations";
@@ -22,7 +23,7 @@ const errors: Record<string, string> = {
 };
 
 // Only the disclosure button loads the saved list. Checks are always explicit.
-export function useRoutingExpectations({ routing, rules }: RuleContext) {
+export function useRoutingExpectations({ routing, rules, inventory }: RuleContext) {
   const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const [items, setItems] = useState<RoutingExpectation[] | null>(null);
@@ -85,10 +86,11 @@ export function useRoutingExpectations({ routing, rules }: RuleContext) {
   const check = () => request(checkRoutingExpectations, (results) => {
     // A CLI edit may have changed the list. Always use the inputs from this check.
     setItems(results.map((result) => result.expectation));
-    setRun({ routing, rules, results });
+    setRun({ routing, rules, inventory, results });
   });
   // Edits made during or after a check invalidate that result without scheduling another.
-  const results = run && routing === run.routing && rules === run.rules ? run.results : null;
+  const results = run && routing === run.routing && rules === run.rules && inventory === run.inventory
+    ? run.results : null;
   const toggleForm = () => { setAdding(!adding); setError(""); };
 
   return { open, toggle, adding, toggleForm, items, results, error, busy, load, add, remove, check };
