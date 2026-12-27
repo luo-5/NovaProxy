@@ -493,5 +493,27 @@ fn test_subscription_allow_insecure_http_roundtrip_and_idempotent_upgrade() {
     );
 }
 
+#[test]
+fn backup_preserves_named_siblings_and_recent_snapshots_and_supports_long_names() {
+    let root = crate::test_support::WorkDir::new();
+    let db = Database::open_in_memory().unwrap();
+    let sibling = root.0.join("copy.db.tmp.other.db");
+    let busy = root.0.join(format!("copy.db.tmp.{}", uuid::Uuid::new_v4()));
+    let stale = root.0.join(format!("copy.db.tmp.{}", uuid::Uuid::new_v4()));
+    std::fs::write(&sibling, b"keep").unwrap();
+    std::fs::write(&busy, b"writing").unwrap();
+    std::fs::File::create(&stale)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    db.backup_database(root.0.join("copy.db")).unwrap();
+    assert_eq!(std::fs::read(sibling).unwrap(), b"keep");
+    assert_eq!(std::fs::read(busy).unwrap(), b"writing");
+    assert!(!stale.exists());
+    let long = root.0.join(format!("{}.db", "界".repeat(75)));
+    db.backup_database(&long).unwrap();
+    assert!(run_integrity_check_on_conn(&open_integrity_connection(&long).unwrap()).unwrap());
+}
+
 mod encryption;
 mod transactions;

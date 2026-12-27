@@ -53,23 +53,32 @@ impl Drop for TempFileCleanupGuard {
     }
 }
 
-fn cleanup_stale_backup_temps(target: &Path) {
+fn cleanup_stale_backup_temps(target: &Path, prefix: &str) {
     let Some(parent) = target.parent() else {
         return;
     };
-    let Some(base_name) = target.file_name().and_then(|n| n.to_str()) else {
-        return;
-    };
-    let prefix = format!("{base_name}.tmp.");
     let Ok(entries) = std::fs::read_dir(parent) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if let Some(s) = name.to_str() {
-            if s.starts_with(&prefix) {
-                let _ = std::fs::remove_file(entry.path());
-            }
+        // A user backup can itself be named "copy.db.tmp.other.db".
+        // Another process may also be writing its own VACUUM snapshot.
+        let Some(suffix) = name.to_str().and_then(|n| n.strip_prefix(prefix)) else {
+            continue;
+        };
+        if suffix.len() != 36 || uuid::Uuid::parse_str(suffix).is_err() {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .ok()
+            .filter(|meta| meta.is_file())
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|time| time.elapsed().ok())
+            .is_some_and(|age| age >= std::time::Duration::from_secs(24 * 60 * 60));
+        if stale {
+            let _ = std::fs::remove_file(entry.path());
         }
     }
 }
@@ -502,17 +511,15 @@ impl Database {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        cleanup_stale_backup_temps(target);
-
-        let temp_name = format!(
-            "{}.tmp.{}",
-            target
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("backup.db"),
-            uuid::Uuid::new_v4()
-        );
-        let temp_path = target.with_file_name(temp_name);
+        // Leave space for the UUID and SQLite's own journal suffix.
+        let base = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| s.len() <= 200)
+            .unwrap_or(".novaproxy-snapshot");
+        let prefix = format!("{base}.tmp.");
+        cleanup_stale_backup_temps(target, &prefix);
+        let temp_path = target.with_file_name(format!("{prefix}{}", uuid::Uuid::new_v4()));
         let temp_str = temp_path.to_str().ok_or_else(|| {
             StorageError::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
