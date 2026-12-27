@@ -12,6 +12,9 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
 TARGET = "mock-target"
+WINDOWS = sys.platform == "win32"
+POWERSHELL = shutil.which("pwsh") or (shutil.which("powershell.exe") if WINDOWS else None)
+BASH = shutil.which("bash")
 
 
 class Contracts(unittest.TestCase):
@@ -30,12 +33,15 @@ class Contracts(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith("WINDOWS_SIGN_")}
         env.update(NVP_TEST_SCRIPTS=str(self.scripts), LOCALAPPDATA=str(self.root), USERPROFILE=str(self.root),
                    REQUIRE_DESKTOP_SIGNING="false")
-        run = subprocess.run(args, cwd=self.root, env=env, capture_output=True, text=True)
+        run = subprocess.run(args, cwd=self.root, env=env, capture_output=True, text=True, errors="replace")
         self.assertEqual(run.returncode == 0, success, run.stdout + run.stderr)
         return run.stdout
 
     def powershell(self, script, success):
-        return self.check_command(["pwsh", "-NoProfile", "-NonInteractive", "-Command",
+        self.assertIsNotNone(POWERSHELL, "需要安装 pwsh，Windows 也可使用 powershell.exe")
+        # Windows PowerShell may default to Restricted. Only allow local test copies in this process.
+        policy = ["-ExecutionPolicy", "RemoteSigned"] if WINDOWS else []
+        return self.check_command([POWERSHELL, "-NoProfile", "-NonInteractive", *policy, "-Command",
                                    "$ErrorActionPreference = 'Stop'\n" + script], success)
 
     def test_build_stops_on_native_errors(self):
@@ -44,7 +50,7 @@ class Contracts(unittest.TestCase):
                 $global:count = 0
                 function pnpm {
                     $global:count++
-                    Write-Host "mock call"
+                    Write-Host 'mock call'
                     $global:LASTEXITCODE = [int]($global:count -eq %d)
                 }
                 & (Join-Path $env:NVP_TEST_SCRIPTS 'build.ps1') -Release
@@ -81,7 +87,9 @@ class Contracts(unittest.TestCase):
         (nsis / "b.exe").write_bytes(b"mock")
         self.powershell(script + " -Installer", False)
 
+    @unittest.skipUnless(not WINDOWS or BASH, "Windows 未找到 bash，仅跳过 macOS 打包目录检查")
     def test_mac_bundle_layout_even_without_signing(self):
+        self.assertIsNotNone(BASH, "检查 macOS 打包目录需要 bash")
         step = WORKFLOW.split("- name: Verify macOS bundle contents\n")[1].split("- name:")[0]
         verify = textwrap.dedent(step.split("run: |\n")[1]).replace("${{ matrix.rust_target }}", TARGET)
         cores = self.release / "bundle/macos/NovaProxy.app/Contents/Resources/resources/cores"
@@ -89,16 +97,24 @@ class Contracts(unittest.TestCase):
         dmg = self.release / "bundle/dmg"
         dmg.mkdir()
         (dmg / "release.dmg").write_bytes(b"mock")
+        executable = b"#!/bin/sh\nexit 0\n"
         for name in ("sing-box", "novaproxy-helper"):
             file = cores / name
-            file.write_bytes(b"mock")
+            # Git Bash recognizes a shebang, but Windows chmod cannot set Unix execute bits.
+            file.write_bytes(executable)
             file.chmod(0o755)
-        self.check_command(["bash", "-c", verify], True)
+        command = [BASH, "-c", verify]
+        self.check_command(command, True)
         helper = cores / "novaproxy-helper"
-        helper.chmod(0o644)
-        self.check_command(["bash", "-c", verify], False)
+        if not WINDOWS:
+            helper.chmod(0o644)
+            self.check_command(command, False)
+            helper.chmod(0o755)
+        helper.write_bytes(b"")
+        self.check_command(command, False)
+        helper.write_bytes(executable)
         helper.rename(cores.parent / helper.name)
-        self.check_command(["bash", "-c", verify], False)
+        self.check_command(command, False)
 
     def test_standard_apk_parity_and_optional_32_bit_xray(self):
         for abi in ("arm64-v8a", "armeabi-v7a", "x86_64"):
