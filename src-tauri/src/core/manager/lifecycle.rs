@@ -615,13 +615,13 @@ impl CoreManager {
                         .status
                         .lifecycle
                         .transition_to(CoreLifecycleState::Stopping)?;
-                    guard.status.clear_session();
-                    let snap = guard.status.clone();
                     let active_core = guard.status.active_core;
                     let clash_info = guard
                         .status
                         .actual_clash_api_port
                         .map(|p| (p, guard.active_clash_api_secret.clone()));
+                    guard.status.clear_session();
+                    let snap = guard.status.clone();
                     drop(guard);
                     self.emit_status(&snap);
                     (active_core, clash_info)
@@ -693,11 +693,8 @@ impl CoreManager {
             guard.active_routing_mode = None;
             guard.active_tun_excluded_ips = None;
             guard.status.pid = None;
-            guard.status.started_at = None;
             guard.status.upstream_core = None;
             guard.status.upstream_pid = None;
-            guard.status.relay_port = None;
-            guard.status.actual_clash_api_port = None;
             guard.status.tun_routing_warning = None;
             guard.status.preferred_node_id = None;
             guard.status.runtime_active_node_id = None;

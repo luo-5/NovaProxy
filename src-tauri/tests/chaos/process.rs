@@ -130,6 +130,7 @@ async fn sigkill_recovers_three_times_then_opens_the_one_minute_breaker() {
                 }
             ));
             assert!(exited.pid.is_none() && exited.upstream_pid.is_none());
+            assert_no_live_endpoints(&exited);
             if crash == 1 {
                 manager.mark_config_dirty();
             }
@@ -180,6 +181,13 @@ async fn cancelled_preflight_scrubs_config_before_queued_restarts() {
     let config = path.join("runtime_sing-box.json");
     let request = CoreStartRequest {
         core_type: Some(CoreType::SingBox),
+        mixed_port: Some(
+            TcpListener::bind(("127.0.0.1", 0))
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port(),
+        ),
         auto_port_fallback: Some(true),
         ..Default::default()
     };
@@ -212,6 +220,7 @@ async fn cancelled_preflight_scrubs_config_before_queued_restarts() {
                 assert_eq!(status.lifecycle, CoreLifecycleState::Stopped);
                 assert!(status.instance_id.is_none() && status.ruleset_phase.is_none());
                 assert!(status.pid.is_none());
+                assert_no_live_endpoints(&status);
             }
             assert!(!config.exists());
             TcpListener::bind(("127.0.0.1", running.actual_mixed_port.unwrap())).unwrap();
@@ -219,4 +228,14 @@ async fn cancelled_preflight_scrubs_config_before_queued_restarts() {
     })
     .await
     .expect("cancel and restart stress loop");
+}
+
+fn assert_no_live_endpoints(status: &CoreStatusInfo) {
+    assert_eq!(status.actual_mixed_port, None);
+    assert_eq!(status.actual_clash_api_port, None);
+    assert_eq!(status.local_sysproxy_port, None);
+    assert_eq!(status.relay_port, None);
+    assert_eq!(status.started_at, None);
+    assert!(!status.port_reassigned);
+    assert!(status.config_path.is_none());
 }

@@ -98,15 +98,10 @@ impl CoreManager {
             guard.status.active_core = Some(core);
             guard.status.sync_supports_clash_api();
             guard.status.pid = None;
-            guard.status.started_at = None;
             guard.status.requested_port = Some(preferred_port);
-            guard.status.actual_mixed_port = None;
-            guard.status.local_sysproxy_port = None;
-            guard.status.port_reassigned = false;
             guard.status.upstream_core = req.upstream_core_type;
             guard.status.upstream_pid = None;
             guard.status.relay_port = req.relay_port;
-            guard.status.actual_clash_api_port = None;
             guard.status.tun_routing_warning = preflight_tun_warning.clone();
             guard.status.preferred_node_id = req.preferred_node_id.clone();
             guard.status.runtime_active_node_id = req.runtime_active_node_id.clone();

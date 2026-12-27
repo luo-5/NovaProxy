@@ -217,6 +217,16 @@ pub struct CoreStatusInfo {
 impl CoreStatusInfo {
     fn clear_session(&mut self) {
         self.instance_id = None;
+        // status and doctor fall back to the configured port outside a live
+        // session. A previous instance may have used a temporary listener.
+        self.actual_mixed_port = None;
+        self.local_sysproxy_port = None;
+        self.actual_clash_api_port = None;
+        self.requested_port = None;
+        self.port_reassigned = false;
+        self.relay_port = None;
+        self.config_path = None;
+        self.started_at = None;
         self.startup_timing = None;
         self.selection_reason = None;
         self.ruleset_phase = None;
