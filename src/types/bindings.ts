@@ -176,6 +176,10 @@ export type SubscriptionFormat = "plain_links" | "base64_links" | "clash_yaml" |
 
 export type SubscriptionParseReport = { format: SubscriptionFormat, nodes: Array<ProxyNode>, groups: Array<NodeGroup>, warnings: Array<string>, };
 
+export type SubscriptionRefreshPreview = { added_count: number, removed_count: number, updated_count: number, unchanged_count: number, active_node_removed: boolean, active_node_name: string | null, replacement_node_name: string | null, affected_policy_groups: Array<string>, affected_relay_chains: number, source_revision: string, high_impact: boolean, };
+
+export type SubscriptionRefreshTicket = { ticket: string, preview: SubscriptionRefreshPreview, };
+
 export type SubscriptionUserInfo = { upload: number | null, download: number | null, total: number | null, expire: number | null, update_interval_mins: number | null, home_url: string | null, };
 
 export type LocalConfigImportResult = { subscription: Subscription, report: SubscriptionParseReport, replaced_existing: boolean, };
