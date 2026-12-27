@@ -578,11 +578,13 @@ async function audit(browser, options) {
         if (tab === 1) {
           const cards = dialog.locator("button[aria-pressed]");
           check((await cards.count()) === skins.length, [tab, "skin count"]);
-          check(await cards.locator("img").evaluateAll((images) =>
-            images.every((image) => !getComputedStyle(image).filter.includes("invert("))),
-            [tab, "inverted cover"]);
-          for (const file of covers)
-            check((await cards.locator(`img[src="/themes/${file}"]`).count()) === 1, [tab, "cover", file]);
+          for (const file of covers) {
+            // Moonlit's selected card also has a pencil bow with its own dark filter.
+            const cover = cards.locator(`img[src="/themes/${file}"]`);
+            check(await cover.evaluateAll((images) =>
+              images.length === 1 && !getComputedStyle(images[0]).filter.includes("invert(")),
+              [tab, "missing, duplicate or inverted cover", file]);
+          }
         }
         const focus = () => dialog.evaluate((d) => d.contains(document.activeElement));
         check(await focus(), [tab, "initial focus"]);
