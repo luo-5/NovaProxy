@@ -597,3 +597,68 @@ fn mihomo_scalars_survive_yaml_controls_and_unicode_line_breaks() {
     assert_eq!(proxy["ws-opts"]["path"], special);
     assert_eq!(config["proxy-groups"][0]["proxies"][0], special);
 }
+
+#[test]
+fn named_hops_validate_the_same_duplicate_as_the_emitted_proxy() {
+    let mut nodes: Vec<_> = ["active", "hop", "hop"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| {
+            crate::parser::parse_share_link(&format!("trojan://sample@n{i}.example.org:443#{name}"))
+                .unwrap()
+        })
+        .collect();
+    let render = |nodes: &[ProxyNode]| {
+        generate_mihomo_config(
+            nodes,
+            &[],
+            &AppSettings::default(),
+            &DnsSettings::default(),
+            &RoutingSettings::default(),
+            Some(&nodes[0].id),
+        )
+    };
+
+    nodes[0].dialer_proxy = Some("hop".into());
+    nodes[1].dialer_proxy = Some("active".into());
+    // First hop cycles through the active node. Validating the second
+    // duplicate instead silently omits the detour at emission.
+    assert!(render(&nodes).is_err());
+
+    nodes[0].dialer_proxy = Some("hop (2)".into());
+    let config: serde_yaml::Value = serde_yaml::from_str(&render(&nodes).unwrap()).unwrap();
+    assert_eq!(config["proxies"][0]["dialer-proxy"], "hop (2)");
+    assert_eq!(config["proxies"][2]["name"], "hop (2)");
+
+    nodes[0].dialer_proxy = Some(nodes[2].id.clone());
+    assert!(render(&nodes).is_ok());
+}
+
+#[test]
+fn generated_names_skip_explicit_suffixes_and_reserved_tags_in_slice_order() {
+    let nodes: Vec<_> = ["AUTO", "AUTO (3)", "AUTO", "AUTO", "AUTO (3)"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let mut n =
+                crate::parser::parse_share_link(&format!("trojan://sample@n{i}.example.org:443"))
+                    .unwrap();
+            n.name = name.into();
+            n
+        })
+        .collect();
+    let names = resolve_mihomo_proxy_names(&nodes);
+    assert_eq!(
+        nodes
+            .iter()
+            .map(|n| names[&n.id].as_str())
+            .collect::<Vec<_>>(),
+        [
+            "AUTO (2)",
+            "AUTO (3)",
+            "AUTO (4)",
+            "AUTO (5)",
+            "AUTO (3) (2)"
+        ]
+    );
+}

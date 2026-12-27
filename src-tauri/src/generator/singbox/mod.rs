@@ -242,6 +242,7 @@ pub fn generate_singbox_config_with_resolved_ips(
         .filter(|n| is_runnable(n, active_node_id))
         .map(|n| n.id.clone())
         .collect();
+    let name_to_tag = super::dialer_names(nodes, &runnable_tags);
     // NP-P0-04: Fail closed if the active node's dialer_proxy chain is broken, cyclic, or unsupported.
     if routing.mode != RoutingMode::Direct {
         if let Err((node_name, reason)) = crate::generator::validate_active_dialer_chain(
@@ -249,13 +250,13 @@ pub fn generate_singbox_config_with_resolved_ips(
             nodes,
             active_node_id,
             &runnable_tags,
+            &name_to_tag,
             false,
         ) {
             return Err(SingBoxGeneratorError::InvalidNodeConfig(node_name, reason));
         }
     }
 
-    let name_to_tag = super::dialer_names(nodes, &runnable_tags);
     // Build raw dialer graph for cycle detection across multi-hop chains (`A -> B -> A`)
     let dialer_edges: HashMap<String, String> = nodes
         .iter()

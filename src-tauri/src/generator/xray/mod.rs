@@ -215,6 +215,7 @@ pub fn generate_xray_config_with_dns(
     // 3. Outbounds section
     let mut outbounds = Vec::with_capacity(nodes.len() + 2);
     let valid_tags = outbound_tags(nodes);
+    let name_to_tag = super::dialer_names(nodes, &valid_tags);
     // NP-P0-04: Fail closed if the active node's dialer_proxy chain is broken, cyclic, or unsupported.
     if routing.mode != crate::model::settings::RoutingMode::Direct {
         if let Err((node_name, reason)) = crate::generator::validate_active_dialer_chain(
@@ -222,13 +223,13 @@ pub fn generate_xray_config_with_dns(
             nodes,
             active_node_id,
             &valid_tags,
+            &name_to_tag,
             true,
         ) {
             return Err(XrayGeneratorError::InvalidNodeConfig(node_name, reason));
         }
     }
 
-    let name_to_tag = super::dialer_names(nodes, &valid_tags);
     let dialer_edges: HashMap<String, String> = nodes
         .iter()
         .filter(|n| valid_tags.contains(&n.id))

@@ -24,6 +24,26 @@ pub enum MihomoGeneratorError {
     Format(String),
 }
 
+/// Names are only ever added. Resume a duplicate after its last assigned
+/// suffix, still checking for literal names such as "pool (3)".
+fn reserve_name(
+    used: &mut HashSet<String>,
+    suffixes: &mut HashMap<String, usize>,
+    base: String,
+) -> String {
+    if used.insert(base.clone()) {
+        return base;
+    }
+    let next = suffixes.entry(base.clone()).or_insert(2);
+    loop {
+        let candidate = format!("{base} ({next})");
+        *next += 1;
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+}
+
 fn resolve_mihomo_proxy_names_with_reserved(
     nodes: &[ProxyNode],
     reserved: &HashSet<String>,
@@ -34,6 +54,7 @@ fn resolve_mihomo_proxy_names_with_reserved(
             .map(|s| s.to_string())
             .collect();
     used_names.extend(reserved.iter().cloned());
+    let mut suffixes = HashMap::new();
     let mut id_to_name: HashMap<String, String> = HashMap::with_capacity(nodes.len());
 
     for node in nodes {
@@ -49,12 +70,7 @@ fn resolve_mihomo_proxy_names_with_reserved(
         } else {
             base_str
         };
-        let mut unique = base_str.clone();
-        let mut suffix = 2u32;
-        while !used_names.insert(unique.clone()) {
-            unique = format!("{base_str} ({suffix})");
-            suffix += 1;
-        }
+        let unique = reserve_name(&mut used_names, &mut suffixes, base_str);
         id_to_name.insert(node.id.clone(), unique);
     }
 
@@ -297,6 +313,25 @@ pub fn generate_mihomo_config_with_verified_rulesets(
         .filter(|n| is_runnable(n))
         .map(|n| n.id.clone())
         .collect();
+    // The first runnable node matching either spelling wins, in slice
+    // order. Validate the same graph that will be written to the YAML.
+    let mut name_to_tag = HashMap::new();
+    if nodes
+        .iter()
+        .filter_map(|n| n.dialer_proxy.as_deref())
+        .map(str::trim)
+        .any(|target| !target.is_empty() && !valid_supported_ids.contains(target))
+    {
+        for node in nodes.iter().filter(|n| valid_supported_ids.contains(&n.id)) {
+            name_to_tag
+                .entry(node.name.trim())
+                .or_insert(node.id.as_str());
+            if let Some(name) = id_to_name.get(&node.id) {
+                name_to_tag.entry(name.as_str()).or_insert(node.id.as_str());
+            }
+        }
+    }
+
     // NP-P0-04: Fail closed if the active node's dialer_proxy chain is broken, cyclic, or unsupported.
     if routing.mode != RoutingMode::Direct {
         if let Err((node_name, reason)) = crate::generator::validate_active_dialer_chain(
@@ -304,6 +339,7 @@ pub fn generate_mihomo_config_with_verified_rulesets(
             nodes,
             active_node_id,
             &valid_supported_ids,
+            &name_to_tag,
             false,
         ) {
             return Err(MihomoGeneratorError::InvalidNodeConfig(node_name, reason));
@@ -321,15 +357,7 @@ pub fn generate_mihomo_config_with_verified_rulesets(
             let target_id = if valid_supported_ids.contains(trimmed) {
                 Some(trimmed.to_string())
             } else {
-                // Deterministic slice-order lookup matching either deduplicated YAML name or raw node name
-                nodes
-                    .iter()
-                    .find(|cand| {
-                        valid_supported_ids.contains(&cand.id)
-                            && (id_to_name.get(&cand.id).map(String::as_str) == Some(trimmed)
-                                || cand.name.trim() == trimmed)
-                    })
-                    .map(|cand| cand.id.clone())
+                name_to_tag.get(trimmed).copied().map(str::to_owned)
             };
             let Some(target_id) = target_id else {
                 tracing::warn!(
@@ -394,6 +422,7 @@ pub fn generate_mihomo_config_with_verified_rulesets(
 
     // Disambiguate user group names against built-in groups and proxy names
     let mut group_used = used_names;
+    let mut group_suffixes = HashMap::new();
     let mut resolved_groups = Vec::with_capacity(groups.len());
     let mut policies = HashMap::new();
     for g in groups {
@@ -427,12 +456,7 @@ pub fn generate_mihomo_config_with_verified_rulesets(
         if g_name.is_empty() {
             g_name = g.id.clone();
         }
-        let orig = g_name.clone();
-        let mut suffix = 2u32;
-        while !group_used.insert(g_name.clone()) {
-            g_name = format!("{orig} ({suffix})");
-            suffix += 1;
-        }
+        let g_name = reserve_name(&mut group_used, &mut group_suffixes, g_name);
         resolved_groups.push((g, g_name, members));
     }
 

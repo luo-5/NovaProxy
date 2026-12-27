@@ -141,6 +141,7 @@ pub(crate) fn validate_active_dialer_chain(
     nodes: &[ProxyNode],
     active_node_id: Option<&str>,
     runnable_ids: &std::collections::HashSet<String>,
+    name_to_tag: &std::collections::HashMap<&str, &str>,
     allow_direct_literal: bool,
 ) -> Result<(), (String, String)> {
     let Some(start_node) = active_node_id
@@ -158,12 +159,6 @@ pub(crate) fn validate_active_dialer_chain(
     }
     let id_map: std::collections::HashMap<&str, &ProxyNode> =
         nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let name_map: std::collections::HashMap<&str, &ProxyNode> = nodes
-        .iter()
-        .filter(|n| runnable_ids.contains(&n.id))
-        .map(|n| (n.name.trim(), n))
-        .collect();
-
     let mut visited = std::collections::HashSet::new();
     let mut cur = start_node;
     loop {
@@ -181,8 +176,8 @@ pub(crate) fn validate_active_dialer_chain(
         }
         let next_node = id_map
             .get(raw_dialer)
-            .copied()
-            .or_else(|| name_map.get(raw_dialer).copied());
+            .or_else(|| name_to_tag.get(raw_dialer).and_then(|id| id_map.get(id)))
+            .copied();
         let Some(next) = next_node else {
             return Err((
                 cur.name.clone(),
