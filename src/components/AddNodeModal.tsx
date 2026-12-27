@@ -9,6 +9,7 @@ import {
   parseLink,
   upsertNode,
   type ProtocolType,
+  type ProxyNode,
 } from "../lib/ipc";
 import { ALL_PROTOCOLS } from "../lib/protocols";
 import {
@@ -56,6 +57,10 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
   const [shareUri, setShareUri] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(false);
   const shareInputId = useId();
+  const submitSequence = useRef(0);
+  useEffect(() => () => {
+    submitSequence.current++;
+  }, [isOpen, editNode]);
   const pasteSequence = useRef(0);
   useEffect(() => () => {
     pasteSequence.current++;
@@ -71,6 +76,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    setLoading(false);
     setErrorMsg(null);
     setShareUri("");
 
@@ -136,21 +142,31 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
     setErrorMsg(null);
   };
 
-  const handleQuickImport = async () => {
-    const trimmed = shareUri.trim();
-    if (loading || !trimmed) return;
+  const saveNode = async (input: ProxyNode | string) => {
+    const request = ++submitSequence.current;
     setLoading(true);
     setErrorMsg(null);
+    let parsing = typeof input === "string";
     try {
-      const parsed = await parseLink(trimmed);
-      const saved = await upsertNode(parsed);
+      const node = typeof input === "string" ? await parseLink(input) : input;
+      if (request !== submitSequence.current) return;
+      parsing = false;
+      const saved = await upsertNode(node);
+      if (request !== submitSequence.current) return;
       onSuccess(saved);
       onClose();
     } catch {
-      setErrorMsg(t("proxies.invalidPayload"));
+      if (request === submitSequence.current) {
+        setErrorMsg(t(parsing ? "proxies.invalidPayload" : "proxies.nodeSaveFailed"));
+      }
     } finally {
-      setLoading(false);
+      if (request === submitSequence.current) setLoading(false);
     }
+  };
+
+  const handleQuickImport = async () => {
+    const trimmed = shareUri.trim();
+    if (!loading && trimmed) await saveNode(trimmed);
   };
 
   const handleManualSubmit = async (e: React.FormEvent) => {
@@ -161,17 +177,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
       setErrorMsg(t(built.errorKey));
       return;
     }
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const saved = await upsertNode(built.node);
-      onSuccess(saved);
-      onClose();
-    } catch {
-      setErrorMsg(t("proxies.nodeSaveFailed"));
-    } finally {
-      setLoading(false);
-    }
+    await saveNode(built.node);
   };
 
   const chainCandidates = (existingNodes ?? []).filter((n) => n.id !== editNode?.id);
