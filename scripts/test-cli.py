@@ -441,6 +441,7 @@ def exercise():
         ("logs", "--clear", "--follow"), ("up", "--port", "0"),
         ("rule", "test", "example.org", "--port", "0"),
         ("restart", "-p", "0"), ("conn", "close"), ("sub", "update"),
+        ("sub", "update", "--preview"), ("sub", "update", "--all", "--preview"),
     ]:
         assert cli("--json", *args, code=2)["code"] == 2
     assert cli("--json", "status", code=4)["code"] == 4

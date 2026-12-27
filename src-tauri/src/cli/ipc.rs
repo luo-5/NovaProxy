@@ -302,6 +302,9 @@ async fn send(stream: &mut Stream, value: Value) -> Result<()> {
 
 fn method(c: &Cmd) -> &'static str {
     match c {
+        // An older daemon could ignore an unknown flag and write the subscription.
+        // Use a distinct method so its existing method check rejects this request.
+        Cmd::Sub(Sub::Update { preview: true, .. }) => "sub.preview",
         Cmd::Status { .. } => "core.status",
         Cmd::Up(_) => "core.start",
         Cmd::Down { .. } => "core.stop",
@@ -404,13 +407,19 @@ fn decode(v: &mut Value) -> Result<Cmd> {
             | Cmd::Restart { port: Some(0), .. }
             | Cmd::Rule(Rule::Test { port: 0, .. })
             | Cmd::Diagnose { port: 0, .. } => return Err(invalid("端口须为 1 到 65535")),
+            Cmd::Sub(Sub::Update {
+                preview: true,
+                all: true,
+                ..
+            }) => return Err(invalid("一次只能预览一个订阅")),
             Cmd::Conn(Conn::Close {
                 id_prefix: target,
                 all,
             })
-            | Cmd::Sub(Sub::Update { sub: target, all })
-                if target.is_some() == *all
-                    || target.as_ref().is_some_and(|id| id.trim().is_empty()) =>
+            | Cmd::Sub(Sub::Update {
+                sub: target, all, ..
+            }) if target.is_some() == *all
+                || target.as_ref().is_some_and(|id| id.trim().is_empty()) =>
             {
                 return Err(invalid("请指定一个目标或使用 --all"))
             }
@@ -588,6 +597,8 @@ mod tests {
     fn serialized_commands_keep_daemon_methods_and_arguments() {
         for (args, expected) in [
             (&["status"][..], "core.status"),
+            (&["sub", "update", "id", "--preview"], "sub.preview"),
+            (&["sub", "update", "id"], "cli.execute"),
             (&["node", "ls", "--limit", "3"], "node.list"),
             (&["logs", "--follow"], "logs.follow"),
             (

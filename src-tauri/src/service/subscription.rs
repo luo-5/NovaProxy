@@ -105,33 +105,96 @@ async fn begin_subscription_refresh(db: &Database, id: &str) -> Result<LockedRef
     Ok((guard, sub))
 }
 
+async fn download_subscription(
+    core_manager: &CoreManager,
+    sub: &Subscription,
+) -> Result<(SubscriptionParseReport, crate::parser::SubscriptionUserInfo), String> {
+    if sub.url.starts_with(crate::parser::LOCAL_CONFIG_URL_PREFIX) {
+        return Err("本地配置无法在线刷新，请重新导入文件。".to_string());
+    }
+
+    let (core_status, listener) = core_manager.status_with_listener();
+    let proxy = super::runtime::build_updater_proxy_url(&core_status, listener.as_ref());
+
+    fetch_with_runtime_proxy(sub, proxy.as_deref(), 15, 2)
+        .await
+        .map_err(|err| {
+            tracing::warn!(target: "novaproxy::subscription", "订阅刷新失败");
+            err.to_string()
+        })
+}
+
+/// Manual clients preview one download. Automatic refresh continues directly
+/// through the same merge rules, without a ticket, prompt or additional reads.
+pub(crate) async fn preview_refresh(
+    db: &Database,
+    core_manager: &CoreManager,
+    id: &str,
+    for_confirmation: bool,
+) -> Result<crate::storage::db::SubscriptionRefreshPlan, String> {
+    let _guard = subscription_refresh_mutex(id).lock_owned().await;
+    let reader = db.clone();
+    let key = id.to_owned();
+    let (source, revision) = run_blocking(move || {
+        reader
+            .read_refresh_source(&key, for_confirmation)
+            .map_err(|_| "无法读取订阅，请检查本地存储".to_string())?
+            .ok_or_else(|| "找不到此订阅，请刷新列表".to_string())
+    })
+    .await?;
+    let (report, info) = download_subscription(core_manager, &source).await?;
+    let reader = db.clone();
+    let running = core_manager.status().runtime_active_node_id;
+    run_blocking(move || {
+        reader
+            .plan_subscription_refresh(source, revision, report, info, running.as_deref())
+            .map_err(refresh_error)
+    })
+    .await
+}
+
+fn refresh_error(err: crate::storage::StorageError) -> String {
+    match err {
+        crate::storage::StorageError::NotFound(message) => message,
+        _ => "订阅保存失败，请检查本地存储后重试".to_string(),
+    }
+}
+
+#[cfg(feature = "gui")]
+pub(crate) async fn apply_refresh(
+    db: &Database,
+    core_manager: &CoreManager,
+    plan: crate::storage::db::SubscriptionRefreshPlan,
+) -> Result<SubscriptionParseReport, String> {
+    let _guard = subscription_refresh_mutex(&plan.source.id)
+        .lock_owned()
+        .await;
+    let writer = db.clone();
+    let core = core_manager.clone();
+    let result = run_blocking(move || {
+        let running = core.status().runtime_active_node_id;
+        let saved = plan
+            .commit(&writer, running.as_deref())
+            .map_err(refresh_error)?;
+        core.mark_config_dirty();
+        Ok(saved)
+    })
+    .await;
+    core_manager
+        .telemetry()
+        .record_subscription_refresh(result.is_ok());
+    result
+}
+
 async fn refresh_locked_subscription(
     db: &Database,
     core_manager: &CoreManager,
     sub: Subscription,
     revision: String,
 ) -> Result<SubscriptionParseReport, String> {
-    if sub.url.starts_with(crate::parser::LOCAL_CONFIG_URL_PREFIX) {
-        return Err(
-            "Local imported config cannot be refreshed online; drag or select a local file to update it."
-                .to_string(),
-        );
-    }
-
-    let (core_status, listener) = core_manager.status_with_listener();
-    let proxy = super::runtime::build_updater_proxy_url(&core_status, listener.as_ref());
-
-    let (report, user_info) = match fetch_with_runtime_proxy(&sub, proxy.as_deref(), 15, 2).await {
-        Ok(res) => res,
-        Err(err) => {
-            core_manager.telemetry().record_subscription_refresh(false);
-            tracing::warn!(
-                target: "novaproxy::subscription",
-                "Failed to refresh subscription"
-            );
-            return Err(err.to_string());
-        }
-    };
+    let (report, user_info) = download_subscription(core_manager, &sub)
+        .await
+        .inspect_err(|_| core_manager.telemetry().record_subscription_refresh(false))?;
     let db_for_write = db.clone();
     let cm_for_write = core_manager.clone();
     let report = run_blocking(move || {
@@ -149,10 +212,7 @@ async fn refresh_locked_subscription(
 
         let report = db_for_write
             .commit_subscription_report(&sub, Some((&user_info, &revision)), report)
-            .map_err(|e| match e {
-                crate::storage::StorageError::NotFound(message) => message,
-                _ => "订阅保存失败，请检查本地存储后重试".to_string(),
-            })?;
+            .map_err(refresh_error)?;
         cm_for_write.mark_config_dirty();
         if let Some(previous) = prev_settings
             .as_ref()

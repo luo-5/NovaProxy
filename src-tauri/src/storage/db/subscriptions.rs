@@ -1,7 +1,10 @@
+mod plan;
 use crate::model::Subscription;
 use crate::parser::{
     apply_userinfo_to_subscription, SubscriptionParseReport, SubscriptionUserInfo,
 };
+pub use plan::SubscriptionRefreshPlan;
+pub(crate) use plan::STALE_PREVIEW;
 use rusqlite::{params, OptionalExtension};
 
 use super::settings::{read_json_setting_conn, write_json_setting_tx};
@@ -169,13 +172,26 @@ impl Database {
         &self,
         id: &str,
     ) -> StorageResult<Option<(Subscription, String)>> {
+        self.read_refresh_source(id, true)
+    }
+
+    /// CLI preview must not seed the generation of a never-refreshed legacy source.
+    pub(crate) fn read_refresh_source(
+        &self,
+        id: &str,
+        seed: bool,
+    ) -> StorageResult<Option<(Subscription, String)>> {
         let mut conn = self.conn.lock();
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = conn.transaction_with_behavior(if seed {
+            rusqlite::TransactionBehavior::Immediate
+        } else {
+            rusqlite::TransactionBehavior::Deferred
+        })?;
         let Some(sub) = self.subscription_conn(&tx, id)? else {
             return Ok(None);
         };
         let mut revision: String = read_json_setting_conn(&tx, &refresh_key(id), true)?;
-        if revision.is_empty() {
+        if seed && revision.is_empty() {
             revision = next_refresh_revision(&tx, id)?;
         }
         tx.commit()?;
@@ -188,7 +204,17 @@ impl Database {
         &self,
         source: &Subscription,
         remote: Option<(&SubscriptionUserInfo, &str)>,
+        report: SubscriptionParseReport,
+    ) -> StorageResult<SubscriptionParseReport> {
+        self.commit_subscription_guarded(source, remote, report, None)
+    }
+
+    fn commit_subscription_guarded(
+        &self,
+        source: &Subscription,
+        remote: Option<(&SubscriptionUserInfo, &str)>,
         mut report: SubscriptionParseReport,
+        guard: Option<(&plan::Guard, Option<&str>)>,
     ) -> StorageResult<SubscriptionParseReport> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -200,18 +226,30 @@ impl Database {
                     "订阅没有可用节点，已保留原有节点".into(),
                 ));
             }
-            let mut current = self
-                .subscription_conn(&tx, &source.id)?
-                .ok_or_else(|| StorageError::NotFound("刷新期间订阅已删除".into()))?;
-            if current.url != source.url
+            let mut current = self.subscription_conn(&tx, &source.id)?.ok_or_else(|| {
+                StorageError::NotFound(
+                    if guard.is_some() {
+                        STALE_PREVIEW
+                    } else {
+                        "刷新期间订阅已删除"
+                    }
+                    .into(),
+                )
+            })?;
+            let version = read_json_setting_conn::<String>(&tx, &refresh_key(&source.id), true)?;
+            if let Some((guard, running)) = guard {
+                if current != *source || revision.is_empty() || version != revision {
+                    return Err(StorageError::NotFound(STALE_PREVIEW.into()));
+                }
+                guard.check(&tx, running)?;
+            } else if current.url != source.url
                 || current.user_agent != source.user_agent
                 || current.use_proxy != source.use_proxy
                 || current.allow_insecure_http != source.allow_insecure_http
                 || current.enabled != source.enabled
                 || current.updated_at != source.updated_at
                 || revision.is_empty()
-                || read_json_setting_conn::<String>(&tx, &refresh_key(&source.id), true)?
-                    != revision
+                || version != revision
             {
                 return Err(StorageError::NotFound(
                     "订阅已被修改或刷新，已忽略过期结果".into(),
@@ -242,6 +280,9 @@ impl Database {
         }
         tx.commit()?;
         drop(conn);
+        if guard.is_some_and(|(guard, _)| guard.selection.is_some()) {
+            self.settings_tx.send_replace(());
+        }
         self.notify_subscription_change();
         Ok(report)
     }

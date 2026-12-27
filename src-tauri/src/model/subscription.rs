@@ -124,3 +124,27 @@ pub struct LatencyRecord {
     #[serde(default)]
     pub error_msg: Option<String>,
 }
+
+/// Compact, display-safe effects only. No node configuration or provider URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct SubscriptionRefreshPreview {
+    pub added_count: usize,
+    pub removed_count: usize,
+    pub updated_count: usize,
+    pub unchanged_count: usize,
+    pub active_node_removed: bool,
+    pub active_node_name: Option<String>,
+    pub replacement_node_name: Option<String>,
+    pub affected_policy_groups: Vec<String>,
+    pub affected_relay_chains: usize,
+    pub source_revision: String,
+    pub high_impact: bool,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct SubscriptionRefreshTicket {
+    pub ticket: String,
+    pub preview: SubscriptionRefreshPreview,
+}

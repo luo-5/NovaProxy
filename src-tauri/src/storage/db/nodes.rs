@@ -294,26 +294,8 @@ impl Database {
         let existing = self.read_nodes(tx, Some(subscription_id), true)?;
         let by_id: std::collections::HashMap<_, _> =
             existing.iter().map(|n| (n.id.as_str(), n)).collect();
-        let mut merged =
-            crate::parser::merge_subscription_nodes(subscription_id, &existing, incoming_nodes);
-
-        // Avoid sort_order interleaving across different subscriptions:
-        // assign newly added nodes (or a brand-new subscription) a contiguous range after the current max.
-        let global_max_sort: i32 = tx
-            .query_row(
-                "SELECT COALESCE(MAX(sort_order), -1) FROM nodes WHERE subscription_id IS NULL OR subscription_id != ?1",
-                params![subscription_id],
-                |r| r.get(0),
-            )?;
-        let existing_max_sort: i32 = existing.iter().map(|n| n.sort_order).max().unwrap_or(-1);
-        let mut next_sort = i64::from(global_max_sort.max(existing_max_sort)) + 1;
-        for node in &mut merged {
-            if !by_id.contains_key(node.id.as_str()) {
-                node.sort_order = i32::try_from(next_sort)
-                    .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, next_sort))?;
-                next_sort += 1;
-            }
-        }
+        let merged =
+            Self::plan_subscription_nodes(tx, subscription_id, &existing, &by_id, incoming_nodes)?;
 
         let keep_ids: std::collections::HashSet<&str> =
             merged.iter().map(|n| n.id.as_str()).collect();
@@ -330,6 +312,37 @@ impl Database {
         for node in &merged {
             if by_id.get(node.id.as_str()).copied() != Some(node) {
                 self.upsert_node_conn(tx, node)?;
+            }
+        }
+
+        Ok(merged)
+    }
+
+    pub(super) fn plan_subscription_nodes(
+        tx: &rusqlite::Transaction<'_>,
+        subscription_id: &str,
+        existing: &[ProxyNode],
+        existing_ids: &std::collections::HashMap<&str, &ProxyNode>,
+        incoming_nodes: Vec<ProxyNode>,
+    ) -> StorageResult<Vec<ProxyNode>> {
+        let mut merged =
+            crate::parser::merge_subscription_nodes(subscription_id, existing, incoming_nodes);
+
+        // Avoid sort_order interleaving across different subscriptions:
+        // assign newly added nodes (or a brand-new subscription) a contiguous range after the current max.
+        let global_max_sort: i32 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(sort_order), -1) FROM nodes WHERE subscription_id IS NULL OR subscription_id != ?1",
+                params![subscription_id],
+                |r| r.get(0),
+            )?;
+        let existing_max_sort: i32 = existing.iter().map(|n| n.sort_order).max().unwrap_or(-1);
+        let mut next_sort = i64::from(global_max_sort.max(existing_max_sort)) + 1;
+        for node in &mut merged {
+            if !existing_ids.contains_key(node.id.as_str()) {
+                node.sort_order = i32::try_from(next_sort)
+                    .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, next_sort))?;
+                next_sort += 1;
             }
         }
 

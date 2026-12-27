@@ -669,10 +669,12 @@ async fn dashboard(ctx: &Context, cmd: &Cmd, mut status: Value) -> Result<u8> {
                 continue;
             }
             K::Char('u') if tab == 1 && id.is_some() => Cmd::Sub(Sub::Update {
+                preview: false,
                 sub: id,
                 all: false,
             }),
             K::Char('U') if tab == 1 => Cmd::Sub(Sub::Update {
+                preview: false,
                 sub: None,
                 all: true,
             }),

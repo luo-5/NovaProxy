@@ -452,7 +452,17 @@ pub async fn subs(s: &AppState, cmd: Sub) -> Result<Value> {
                 update(s, &sub.id).await
             }
         }
-        Sub::Update { sub, all } => {
+        Sub::Update { sub, all, preview } => {
+            if preview {
+                if all {
+                    return Err(invalid("一次只能预览一个订阅"));
+                }
+                let id = sub_id(s, sub.as_deref().ok_or_else(|| invalid("请指定订阅"))?)?;
+                let plan = subscription::preview_refresh(db, &s.core_manager, &id, false)
+                    .await
+                    .safe("预览失败，请检查订阅地址和网络，或重新预览")?;
+                return Ok(json!(plan.preview));
+            }
             if let Some(q) = sub {
                 return update(s, &sub_id(s, &q)?).await;
             }

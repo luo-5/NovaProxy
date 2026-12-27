@@ -494,6 +494,7 @@ pub fn run() {
 
             let app_data_dir_for_handles = app_data_dir.clone();
             let _ = &app_data_dir_for_handles;
+            app.manage(commands::SubscriptionRefreshTickets::default());
             app.manage(AppState {
                 db,
                 core_manager,
@@ -588,6 +589,9 @@ pub fn run() {
             commands::upsert_subscription,
             commands::delete_subscription,
             commands::refresh_subscription,
+            commands::preview_subscription_refresh,
+            commands::apply_subscription_refresh,
+            commands::discard_subscription_refresh,
             commands::encode_node_qr,
             commands::decode_qr_image_base64,
             commands::scan_screen_qr,

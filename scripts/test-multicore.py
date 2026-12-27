@@ -522,6 +522,13 @@ def exercise(core, a, b, target, relay=None, offline=False):
             refreshed = cli("sub", "add", f"http://feed.invalid:{target}/subscription",
                             "--proxy", "--allow-http")
             assert refreshed["nodes"] == 1 and b.hits > before, refreshed
+            saved = cli("sub", "ls")
+            preview = cli("sub", "update", "1", "--preview")
+            assert preview["unchanged_count"] == 1 and preview["source_revision"]
+            assert preview["added_count"] == preview["updated_count"] == preview["removed_count"] == 0
+            assert not preview["high_impact"] and not preview["affected_policy_groups"]
+            assert "url" not in preview and saved == cli("sub", "ls")
+            assert preview == cli("sub", "update", "1", "--preview")
             cli("config", "set", "allow-lan-password", "-", stdin=rotated)
             assert cli("status")["config_dirty"]
             forward(b)

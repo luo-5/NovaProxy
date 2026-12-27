@@ -387,6 +387,10 @@ pub enum Sub {
         sub: Option<String>,
         #[arg(long)]
         all: bool,
+        /// 仅预览此订阅的节点和关联影响，不写入数据库。
+        #[arg(long, conflicts_with = "all")]
+        #[serde(default)]
+        preview: bool,
     },
     Rm {
         sub: String,
@@ -532,6 +536,7 @@ mod tests {
             &["rule", "test", "example.org", "--port", "0"],
             &["conn", "close"],
             &["sub", "update"],
+            &["sub", "update", "--all", "--preview"],
         ] {
             assert!(
                 Cli::try_parse_from(["novaproxy-cli"].iter().chain(arguments)).is_err(),

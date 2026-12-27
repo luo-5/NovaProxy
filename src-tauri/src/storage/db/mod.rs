@@ -12,6 +12,9 @@ mod subscriptions;
 mod tests;
 mod traffic;
 
+pub use subscriptions::SubscriptionRefreshPlan;
+#[cfg(feature = "gui")]
+pub(crate) use subscriptions::STALE_PREVIEW;
 pub use traffic::{TrafficDailyRecord, TrafficDelta, TrafficStatsSummary};
 
 use crate::storage::secrets::{init_or_load_master_key, is_encrypted, SecretBox};

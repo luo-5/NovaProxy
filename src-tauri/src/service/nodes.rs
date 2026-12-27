@@ -75,6 +75,39 @@ impl<'a> Links<'a> {
     }
 }
 
+/// Count surviving chains that lose an upstream, including indirect dependents.
+/// A pre-existing unresolved reference does not make a later refresh high impact.
+pub(crate) fn affected_relay_chains(
+    before: &[ProxyNode],
+    after: &[ProxyNode],
+) -> Result<usize, String> {
+    let old = Links::new(before)?;
+    let new = Links::new(after)?;
+    let mut dependents = vec![Vec::new(); before.len()];
+    let mut lost = Vec::new();
+    for (i, node) in before.iter().enumerate() {
+        let Some(&remaining) = new.ids.get(node.id.as_str()) else {
+            continue;
+        };
+        let Ok(Some(target)) = old.next(node) else {
+            continue;
+        };
+        if !new.ids.contains_key(before[target].id.as_str()) || new.next(&after[remaining]).is_err()
+        {
+            lost.push(i);
+        } else {
+            dependents[target].push(i);
+        }
+    }
+    let mut affected = HashSet::new();
+    while let Some(index) = lost.pop() {
+        if affected.insert(index) {
+            lost.extend(&dependents[index]);
+        }
+    }
+    Ok(affected.len())
+}
+
 #[cfg(feature = "cli")]
 pub(crate) fn upstream_names<'a>(
     nodes: &'a [ProxyNode],

@@ -132,6 +132,8 @@ pub fn generate_typescript_bindings() -> String {
         RuleSimulationResult::decl(),
         SubscriptionFormat::decl(),
         SubscriptionParseReport::decl(),
+        SubscriptionRefreshPreview::decl(),
+        SubscriptionRefreshTicket::decl(),
         SubscriptionUserInfo::decl(),
         LocalConfigImportResult::decl(),
         RuleType::decl(),

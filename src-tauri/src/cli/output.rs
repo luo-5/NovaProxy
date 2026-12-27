@@ -383,6 +383,35 @@ pub fn print(v: Value, json: bool, color: bool) {
         println!("{}", table(rows, color));
         return;
     }
+    if v.get("source_revision").is_some() && v.get("high_impact").is_some() {
+        println!(
+            "订阅预览（未保存）  新增 {}  移除 {}  更新 {}  未变 {}",
+            v["added_count"], v["removed_count"], v["updated_count"], v["unchanged_count"]
+        );
+        if v["active_node_removed"] == true {
+            println!(
+                "当前线路将被移除  {}  建议替代  {}",
+                text(&v["active_node_name"]),
+                text(&v["replacement_node_name"])
+            );
+        }
+        if let Some(groups) = v["affected_policy_groups"]
+            .as_array()
+            .filter(|g| !g.is_empty())
+        {
+            println!(
+                "受影响的策略组  {}",
+                groups.iter().map(text).collect::<Vec<_>>().join("、")
+            );
+        }
+        if v["affected_relay_chains"] != 0 {
+            println!("受影响的前置链路  {}", v["affected_relay_chains"]);
+        }
+        if v["added_count"] == 0 && v["updated_count"] == 0 && v["unchanged_count"] == 0 {
+            println!("订阅没有可用节点，更新时会保留原有节点");
+        }
+        return;
+    }
     if v.get("engines").is_some() && v.get("route").is_some() {
         let dns = &v["dns"];
         let route = &v["route"];

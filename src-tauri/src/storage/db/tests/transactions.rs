@@ -616,3 +616,215 @@ fn restore_or_recreate_invalidates_inflight_refresh_even_on_first_fetch() {
     assert_ne!(second, refresh_revision(&db, &sub));
     assert!(db.list_nodes().unwrap().is_empty());
 }
+
+#[test]
+fn subscription_preview_matches_merged_inventory_and_selection() {
+    let (db, sub, mut report) = refresh_fixture();
+    let rev = refresh_revision(&db, &sub);
+    let mut keep = sample_node("keep", Some(&sub.id));
+    keep.port = 4001;
+    keep.latency = Some(7);
+    let mut changed = sample_node("changed", Some(&sub.id));
+    changed.port = 4002;
+    let mut removed = sample_node("old", Some(&sub.id));
+    removed.port = 4003;
+    let mut relay = sample_node("relay", None);
+    relay.dialer_proxy = Some(removed.id.clone());
+    let mut downstream = sample_node("downstream", None);
+    downstream.dialer_proxy = Some(relay.name.clone());
+    for n in [&keep, &changed, &removed, &relay, &downstream] {
+        db.upsert_node(n).unwrap();
+    }
+    let group = NodeGroup {
+        id: "policy".into(),
+        name: "原有分组".into(),
+        node_ids: vec![removed.id.clone()],
+        is_user_defined: true,
+        ..Default::default()
+    };
+    db.save_user_group(&group, true).unwrap();
+    db.save_app_settings(&AppSettings {
+        active_node_id: Some(removed.id.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    changed.port = 4004;
+    for mut n in [keep.clone(), changed.clone()] {
+        n.id = format!("new-{}", n.id);
+        n.latency = None;
+        report.nodes.push(n);
+    }
+    report.nodes.push(report.nodes[0].clone()); // Duplicate provider row.
+    let plan = db
+        .plan_subscription_refresh(sub.clone(), rev.clone(), report, Default::default(), None)
+        .unwrap();
+    let p = &plan.preview;
+    assert_eq!(
+        (
+            p.added_count,
+            p.removed_count,
+            p.updated_count,
+            p.unchanged_count
+        ),
+        (1, 1, 1, 1)
+    );
+    assert!(p.high_impact && p.active_node_removed);
+    assert_eq!(p.active_node_name.as_ref(), Some(&removed.name));
+    assert_eq!(p.replacement_node_name.as_ref(), Some(&keep.name));
+    assert_eq!(p.affected_policy_groups, [group.name]);
+    assert_eq!(p.affected_relay_chains, 2);
+    assert_eq!(p.source_revision, rev);
+    assert_eq!(
+        db.get_app_settings().unwrap().active_node_id.as_ref(),
+        Some(&removed.id)
+    );
+    let saved = plan.commit(&db, None).unwrap();
+    assert_eq!(saved.nodes.len(), 3);
+    assert!(saved.nodes.contains(&keep));
+    assert!(saved.nodes.contains(&changed));
+    assert_eq!(db.get_app_settings().unwrap().active_node_id, Some(keep.id));
+    assert_ne!(refresh_revision(&db, &sub), rev);
+}
+
+#[test]
+fn subscription_preview_is_read_only_and_rejects_empty_remote() {
+    let (db, sub, mut report) = refresh_fixture();
+    let mut old = sample_node("old", Some(&sub.id));
+    old.port = 4822;
+    db.upsert_node(&old).unwrap();
+    let changes = || {
+        db.conn
+            .lock()
+            .query_row("SELECT total_changes()", [], |row| row.get::<_, u64>(0))
+            .unwrap()
+    };
+    let before = changes();
+    let (source, rev) = db.read_refresh_source(&sub.id, false).unwrap().unwrap();
+    let preview = db
+        .plan_subscription_refresh(source, rev, report.clone(), Default::default(), None)
+        .unwrap()
+        .preview;
+    assert_eq!((preview.added_count, preview.removed_count), (1, 1));
+    assert!(!preview.high_impact);
+    assert_eq!(changes(), before);
+    report.nodes.clear();
+    let plan = db
+        .plan_subscription_refresh(
+            sub.clone(),
+            refresh_revision(&db, &sub),
+            report,
+            Default::default(),
+            None,
+        )
+        .unwrap();
+    assert!(plan.preview.high_impact);
+    assert!(
+        matches!(plan.commit(&db,None),Err(StorageError::NotFound(s)) if s.contains("已保留原有节点"))
+    );
+    assert_eq!(db.list_nodes().unwrap(), [old]);
+}
+
+#[test]
+fn subscription_preview_rejects_races_across_source_selection_and_dependents() {
+    let (db, mut sub, report) = refresh_fixture();
+    let rev = refresh_revision(&db, &sub);
+    let mut old = sample_node("old", Some(&sub.id));
+    old.port = 4812;
+    db.upsert_node(&old).unwrap();
+    let preview = |source: &Subscription, running: Option<&str>| {
+        db.plan_subscription_refresh(
+            source.clone(),
+            rev.clone(),
+            report.clone(),
+            Default::default(),
+            running,
+        )
+        .unwrap()
+    };
+    let stale = |plan: SubscriptionRefreshPlan| {
+        assert!(
+            matches!(plan.commit(&db,None),Err(StorageError::NotFound(s)) if s=="订阅或关联设置已更改，请重新预览")
+        );
+    };
+    let plan = preview(&sub, Some(&old.id));
+    assert!(plan.preview.active_node_removed && plan.preview.high_impact);
+    stale(plan);
+    let plan = preview(&sub, None);
+    sub.name = "改名".into();
+    db.upsert_subscription(&sub).unwrap();
+    stale(plan);
+    let plan = preview(&sub, None);
+    let group = NodeGroup {
+        id: "policy".into(),
+        name: "动态分组".into(),
+        filter_regex: Some("incoming".into()),
+        is_user_defined: true,
+        ..Default::default()
+    };
+    db.save_user_group(&group, true).unwrap();
+    stale(plan);
+    let plan = preview(&sub, None);
+    assert!(plan.preview.high_impact);
+    assert_eq!(plan.preview.affected_policy_groups, [group.name]);
+    let mut relay = sample_node("relay", None);
+    relay.dialer_proxy = Some(old.id.clone());
+    db.upsert_node(&relay).unwrap();
+    stale(plan);
+    let plan = preview(&sub, None);
+    assert_eq!(plan.preview.affected_relay_chains, 1);
+    // Scheduled refresh can still commit directly; the pending manual ticket cannot replay it.
+    db.commit_subscription_report(&sub, Some((&Default::default(), &rev)), report)
+        .unwrap();
+    stale(plan);
+    assert!(db.list_nodes().unwrap().iter().all(|n| n.id != old.id));
+}
+
+#[test]
+fn subscription_preview_remaps_imported_groups_and_rolls_back_selection_on_write_failure() {
+    let (db, sub, mut report) = refresh_fixture();
+    report.groups.push(NodeGroup {
+        id: "remote".into(),
+        name: "出口".into(),
+        node_ids: vec![report.nodes[0].id.clone()],
+        ..Default::default()
+    });
+    let first = db
+        .commit_subscription_report(&sub, None, report.clone())
+        .unwrap();
+    let old = first.nodes[0].id.clone();
+    db.save_app_settings(&AppSettings {
+        active_node_id: Some(old.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    let rev = refresh_revision(&db, &sub);
+    // Parsers assign fresh IDs on each download. The effective group is unchanged.
+    report.nodes[0].id = "other".into();
+    report.groups[0].node_ids = vec!["other".into()];
+    let plan = db
+        .plan_subscription_refresh(
+            sub.clone(),
+            rev.clone(),
+            report.clone(),
+            Default::default(),
+            None,
+        )
+        .unwrap();
+    assert!(!plan.preview.high_impact);
+    assert_eq!(plan.preview.unchanged_count, 1);
+    report.nodes[0].port = 444;
+    report.nodes[0].name = "另一条线路".into();
+    let plan = db
+        .plan_subscription_refresh(sub.clone(), rev.clone(), report, Default::default(), None)
+        .unwrap();
+    assert!(plan.preview.high_impact && plan.preview.active_node_removed);
+    assert_eq!(plan.preview.affected_policy_groups, ["出口"]);
+    db.conn.lock().execute_batch("CREATE TRIGGER fail_group BEFORE INSERT ON groups BEGIN SELECT RAISE(ABORT, 'test rollback'); END;").unwrap();
+    assert!(matches!(
+        plan.commit(&db, None),
+        Err(StorageError::Sqlite(_))
+    ));
+    assert_eq!(db.get_app_settings().unwrap().active_node_id, Some(old));
+    assert_eq!(db.list_nodes().unwrap(), first.nodes);
+    assert_eq!(refresh_revision(&db, &sub), rev);
+}

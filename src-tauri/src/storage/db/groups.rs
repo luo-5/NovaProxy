@@ -125,6 +125,40 @@ impl Database {
         saved_nodes: &[ProxyNode],
         raw_groups: Vec<NodeGroup>,
     ) -> StorageResult<(Vec<NodeGroup>, HashSet<String>)> {
+        let synced = Self::map_subscription_groups(subscription_id, keys, saved_nodes, raw_groups);
+        let mut removed = HashSet::new();
+        if let Some(sub_id) = subscription_id {
+            // Recreating a surviving group would fire ON DELETE SET NULL
+            // for nodes that still belong to it.
+            let exact_prefix = format!("sub:{sub_id}:");
+            let keep: HashSet<_> = synced.iter().map(|g| g.id.as_str()).collect();
+            let mut stmt = tx.prepare_cached(
+                "SELECT id FROM groups WHERE is_user_defined = 0 AND substr(id, 1, length(?1)) = ?1",
+            )?;
+            for row in stmt.query_map([exact_prefix], |r| r.get::<_, String>(0))? {
+                let id = row?;
+                if !keep.contains(id.as_str()) {
+                    removed.insert(id);
+                }
+            }
+            let mut delete = tx.prepare_cached("DELETE FROM groups WHERE id=?1")?;
+            for id in &removed {
+                delete.execute([id])?;
+            }
+        }
+        for grp in &synced {
+            Self::upsert_group_conn(tx, grp)?;
+        }
+
+        Ok((synced, removed))
+    }
+
+    pub(super) fn map_subscription_groups(
+        subscription_id: Option<&str>,
+        keys: Vec<(String, String)>,
+        saved_nodes: &[ProxyNode],
+        raw_groups: Vec<NodeGroup>,
+    ) -> Vec<NodeGroup> {
         let mut id_map = std::collections::HashMap::with_capacity(keys.len());
         if !keys.is_empty() {
             let saved_by_fp: std::collections::HashMap<_, _> = saved_nodes
@@ -164,31 +198,7 @@ impl Database {
             }
         }
 
-        let mut removed = HashSet::new();
-        if let Some(sub_id) = subscription_id {
-            // Recreating a surviving group would fire ON DELETE SET NULL
-            // for nodes that still belong to it.
-            let exact_prefix = format!("sub:{sub_id}:");
-            let keep: HashSet<_> = synced.iter().map(|g| g.id.as_str()).collect();
-            let mut stmt = tx.prepare_cached(
-                "SELECT id FROM groups WHERE is_user_defined = 0 AND substr(id, 1, length(?1)) = ?1",
-            )?;
-            for row in stmt.query_map([exact_prefix], |r| r.get::<_, String>(0))? {
-                let id = row?;
-                if !keep.contains(id.as_str()) {
-                    removed.insert(id);
-                }
-            }
-            let mut delete = tx.prepare_cached("DELETE FROM groups WHERE id=?1")?;
-            for id in &removed {
-                delete.execute([id])?;
-            }
-        }
-        for grp in &synced {
-            Self::upsert_group_conn(tx, grp)?;
-        }
-
-        Ok((synced, removed))
+        synced
     }
 
     fn map_group_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NodeGroup> {

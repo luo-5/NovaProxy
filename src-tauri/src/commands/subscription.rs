@@ -11,7 +11,9 @@ use tauri_plugin_android_vpn::AndroidVpnExt;
 use super::core::clear_stale_active_node;
 use super::{run_blocking, AppState};
 
+mod preview;
 pub use crate::service::subscription::*;
+pub use preview::*;
 #[tauri::command]
 pub async fn parse_subscription_text(content: String) -> Result<SubscriptionParseReport, String> {
     run_blocking(move || parse_subscription_content(&content).map_err(|e| e.to_string())).await
