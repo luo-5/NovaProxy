@@ -519,3 +519,78 @@ async fn test_wave3_db_ports_deeplink_telemetry_health_and_hot_switch() {
     assert!(check.success);
     assert_eq!(check.node_name, "DIRECT");
 }
+
+/// Shared loopback destination for scripts/test-multicore.py and the self-test below.
+/// Every accepted HTTP request is drained before the response and FIN, including on Winsock.
+#[tokio::test]
+async fn multicore_http_target() {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serve = tokio::spawn(async move {
+        loop {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            let request =
+                tokio::time::timeout(Duration::from_secs(4), http_request::read(&mut conn)).await;
+            let Ok(Ok((line, _))) = request else {
+                continue;
+            };
+            let path = line.split_whitespace().nth(1).unwrap();
+            if path == "/delay" {
+                // A local response can otherwise round to zero milliseconds.
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            let (status, body) = if matches!(path, "/check" | "/delay") {
+                ("204 No Content", "")
+            } else if path == "/subscription" {
+                ("200 OK", "socks5://127.0.0.1:9#fixture\n")
+            } else if let Some(nonce) = path.strip_prefix("/echo/") {
+                ("200 OK", nonce)
+            } else {
+                ("404 Not Found", "")
+            };
+            let mut response = format!("HTTP/1.1 {status}\r\nConnection: close\r\n");
+            if !body.is_empty() {
+                response.push_str(&format!("Content-Length: {}\r\n", body.len()));
+            }
+            response.push_str("\r\n");
+            response.push_str(body);
+            let _ = conn.write_all(response.as_bytes()).await;
+            let _ = conn.shutdown().await;
+        }
+    });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (path, code, body) in [
+        ("/check", 204, ""),
+        ("/delay", 204, ""),
+        ("/echo/unique", 200, "unique"),
+        ("/subscription", 200, "socks5://127.0.0.1:9#fixture\n"),
+        ("/missing", 404, ""),
+    ] {
+        let result = client
+            .get(format!("http://{addr}{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status().as_u16(), code);
+        assert_eq!(result.text().await.unwrap(), body);
+    }
+    if let Some(cli) = std::env::var_os("NOVAPROXY_MULTICORE_CLI") {
+        let status = tokio::process::Command::new("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../scripts/test-multicore.py"
+            ))
+            .arg(cli)
+            .arg(addr.port().to_string())
+            .env_remove("NOVAPROXY_MULTICORE_CLI")
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success(), "multicore loopback scenarios failed");
+    }
+    serve.abort();
+    assert!(serve.await.unwrap_err().is_cancelled());
+}

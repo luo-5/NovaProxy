@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Real cores and a closed loopback circuit. No system proxy, TUN or external test accounts."""
 import contextlib
-import http.server
 import json
 import os
 from pathlib import Path
+import secrets
+import signal
 import socket
 import socketserver
 import sqlite3
@@ -16,20 +17,56 @@ import threading
 import time
 
 CLI = Path(sys.argv[1]).resolve()
-CORES = Path(__file__).resolve().parents[1] / 'src-tauri/resources/cores'
+REPO = Path(__file__).resolve().parents[1]
+CORES = Path(os.environ.get("NOVAPROXY_TEST_CORES_DIR", REPO / "src-tauri/resources/cores")).resolve()
 HOST = "127.0.0.1"
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("NOVAPROXY_")
        and k not in ("DBUS_SESSION_BUS_ADDRESS", "CREDENTIALS_DIRECTORY")}
 ENV["NO_COLOR"] = "1"
 
 
-class Target(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(204 if self.path == "/check" else 404)
-        self.end_headers()
+def wait_for(check, timeout=12):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(.1)
+    raise AssertionError("timed out waiting for local runtime state")
 
-    def log_message(self, *_):
-        pass
+
+@contextlib.contextmanager
+def xhttp_landing(proxy):
+    """A real loopback Xray server, constrained by the SOCKS target allow-list."""
+    listen = port()
+    client = "00000000-0000-4000-8000-000000000001"
+    config = {
+        "inbounds": [{"listen": HOST, "port": listen, "protocol": "vless",
+                      "settings": {"clients": [{"id": client}], "decryption": "none"},
+                      "streamSettings": {"network": "xhttp", "xhttpSettings": {"path": "/test"}}}],
+        "outbounds": [{"protocol": "socks", "settings": {
+            "address": HOST, "port": proxy.server_address[1]}}],
+    }
+    with tempfile.TemporaryDirectory(prefix="nvp-landing-") as tmp:
+        path = Path(tmp) / "landing.json"
+        path.write_text(json.dumps(config))
+        process = subprocess.Popen([CORES / "xray", "run", "-c", path], env=ENV,
+                                   cwd=tmp, stdout=subprocess.DEVNULL)
+        try:
+            def ready():
+                assert process.poll() is None, "Xray landing failed to start"
+                with socket.socket() as probe:
+                    return probe.connect_ex((HOST, listen)) == 0
+
+            wait_for(ready)
+            yield f"vless://{client}@{HOST}:{listen}?type=xhttp&security=none&path=%2Ftest#relay"
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
 
 
 class Upstream(socketserver.StreamRequestHandler):
@@ -81,14 +118,55 @@ def port():
         return s.getsockname()[1]
 
 
-def exercise(core, a, b, target, relay=False):
+def crash_cycle(daemon, cli, pids, forward, expected):
+    """Kill only this fixture daemon's own child, pinned against PID reuse."""
+    for attempt in range(1, 5):
+        status = cli("status")
+        pid = status["pid"]
+        if not status["running"] or pid not in pids or pid <= 1:
+            raise RuntimeError("unexpected process identity")
+        fd = os.pidfd_open(pid)
+        try:
+            proc = Path(f"/proc/{pid}")
+            parent = next(line.split()[1] for line in (proc / "status").read_text().splitlines()
+                          if line.startswith("PPid:"))
+            if daemon.poll() is not None or int(parent) != daemon.pid:
+                raise RuntimeError("not the test daemon's child")
+            if not (proc / "exe").samefile(CORES / "sing-box"):
+                raise RuntimeError("not the selected sing-box executable")
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+        finally:
+            os.close(fd)
+        if attempt <= 3:
+            def recovered():
+                state = cli("status")
+                return state.get("pid") if state["running"] and state.get("pid") != pid else None
+
+            pids.add(wait_for(recovered))
+            forward(expected)
+    wait_for(lambda: any("Auto-recovery suspended" in line for line in cli("logs", "-n", "200")))
+    # Observe an entire longest backoff before explicitly starting a new session.
+    time.sleep(4.25)
+    stopped = cli("status")
+    assert not stopped["running"] and stopped["pid"] is None
+    restarted = cli("up")
+    assert restarted["running"] and restarted["pid"] not in pids
+    pids.add(restarted["pid"])
+    forward(expected)
+    print("OK three automatic recoveries, fourth crash suspended, manual start restored traffic",
+          flush=True)
+
+
+def exercise(core, a, b, target, relay=None):
     with tempfile.TemporaryDirectory(prefix="nvp-matrix-") as tmp:
         root = Path(tmp)
         pids = set()
+        password, rotated = "p%20:#?" + secrets.token_hex(16), secrets.token_hex(16)
 
-        def cli(*args, denied=False, rejected_update=False):
+        def cli(*args, denied=False, rejected_update=False, stdin=""):
             p = subprocess.run([CLI, "-d", root, "--json", *args], env=ENV, text=True,
-                               capture_output=True, timeout=90)
+                               capture_output=True, timeout=90, input=stdin)
+            assert password[-16:] not in p.stdout + p.stderr and rotated not in p.stdout + p.stderr
             data = json.loads(p.stdout)
             if denied:
                 assert p.returncode in (22, 52, 56) and data.get("code") == p.returncode, data
@@ -113,7 +191,16 @@ def exercise(core, a, b, target, relay=False):
                 int(expected is a), int(expected is b)), (expected, a.hits, b.hits, counts)
 
         cli("init", "--key-mode", "file")
-        cli("config", "set", "clash-api-port", str(port()))
+        # Cargo can leave an older resources/cores next to a reused CLI binary.
+        # Exercise the verified inputs, including in the crash identity check.
+        overrides = root / "cores"
+        overrides.mkdir(exist_ok=True)
+        for binary in available:
+            (overrides / binary).symlink_to((CORES / binary).resolve(strict=True))
+        api_port = port()
+        api_secret = secrets.token_hex(16)
+        cli("config", "set", "clash-api-port", str(api_port))
+        cli("config", "set", "clash-api-secret", "-", stdin=api_secret)
         cli("config", "set", "dns.enabled", "false")
         # Supply a local scene and disable external rule providers in this fixture DB.
         route = dict(mode="rule", private_direct=False,
@@ -126,8 +213,7 @@ def exercise(core, a, b, target, relay=False):
                        ("routing_settings", json.dumps(route)))
             db.commit()
         if relay:
-            cli("node", "add", "vless://00000000-0000-4000-8000-000000000001@127.0.0.1:"
-                f"{port()}?type=xhttp&security=none&path=%2Ftest#relay", "--use")
+            cli("node", "add", relay, "--use")
         else:
             for proxy, name in [(a, "alpha"), (b, "beta")]:
                 cli("node", "add", f"socks5://{HOST}:{proxy.server_address[1]}#{name}")
@@ -135,8 +221,16 @@ def exercise(core, a, b, target, relay=False):
             if core in ("mihomo", "sing-box"):
                 for kind in ("urltest", "fallback", "selector"):
                     cli("group", "add", kind, "--type", kind, "--filter", "alpha|beta")
+        if not relay:
+            cli("config", "set", "allow-lan-username", "matrix@local")
+            cli("config", "set", "allow-lan-password", "-", stdin=password)
+        if core == "mihomo":
+            cli("rule", "add", "domain", "blocked.invalid", "block")
+        daemon = subprocess.Popen([CLI, "-d", root, "daemon"], env=ENV)
         try:
-            status = cli("up", "--core", "auto" if relay else core, "--port", str(port()))
+            wait_for(lambda: (root / "cli.sock").is_socket())
+            status = cli("up", "--core", "auto" if relay else core, "--port", str(port()),
+                         "--no-lan" if relay else "--lan")
             pids.update(x for x in (status["pid"], status.get("upstream_pid")) if x)
             assert status["running"] and status["core"] == core, status
             assert not status["tun"] and not status["system_proxy"]
@@ -148,7 +242,13 @@ def exercise(core, a, b, target, relay=False):
                 for pid in pids:
                     assert Path(f"/proc/{pid}").exists()
                 assert cli("status")["running"]
-                print("OK Xray upstream + sing-box primary, both running", flush=True)
+                forward(a)
+                nonce = secrets.token_hex(16)
+                before = a.hits
+                result = cli("run", "--", "curl", "-qfsS", "--noproxy", "", "--max-time", "8",
+                             "-w", ":%{http_code}", f"http://{HOST}:{target}/echo/{nonce}")
+                assert result["stdout"] == nonce + ":200" and a.hits == before + 1
+                print("OK sing-box to Xray upstream to XHTTP landing, 204 and unique 200 body", flush=True)
                 return
             if core == "xray":
                 # Offline predictions must agree with standalone Xray's built-in
@@ -162,10 +262,40 @@ def exercise(core, a, b, target, relay=False):
                     assert rule["matched_rule_source"] == report["route"]["source"]
                 print("OK standalone Xray rule and diagnostic agreement", flush=True)
             forward(a)
+            # Mihomo intentionally exempts the loopback prefix. The other two
+            # require LAN authentication even on loopback.
+            if core != "mihomo":
+                before = a.hits
+                scheme = "http" if core == "sing-box" else "socks5h"
+                probe = subprocess.run([
+                    "curl", "-qfsS", "--proxy", f"{scheme}://{HOST}:{status['mixed_port']}",
+                    "--noproxy", "", "--max-time", "5", f"http://{HOST}:{target}/check"
+                ], env=ENV, capture_output=True, timeout=8)
+                assert probe.returncode != 0 and a.hits == before
+            assert cli("node", "test", "alpha", "--mode", "tcp")[0]["latency"] is not None
+            if core == "mihomo":
+                # The public CLI only accepts HTTPS test URLs. Exercise the
+                # authenticated delay API directly for the positive HTTP case.
+                before = a.hits
+                response = subprocess.run([
+                    "curl", "-qfsS", "--noproxy", "*", "--max-time", "7", "-H", "@-",
+                    "--get", f"http://{HOST}:{api_port}/proxies/alpha/delay",
+                    "--data-urlencode", f"url=http://probe.invalid:{target}/delay",
+                    "--data", "timeout=5000",
+                ], env=ENV, input=f"Authorization: Bearer {api_secret}\n", text=True,
+                   capture_output=True, timeout=10, check=True)
+                delay = json.loads(response.stdout)["delay"]
+                assert 0 < delay <= 5000 and a.hits > before
+                print(f"OK authenticated Mihomo delay API {delay} ms over loopback", flush=True)
+            before = len(a.rejected_https)
+            failed = cli("node", "test", "alpha", "--url", "https://probe.invalid/check")
+            assert failed[0]["latency"] is None, failed
+            assert "probe.invalid" in a.rejected_https[before:]
+            print(f"OK {core} LAN forward, TCP and failed URL probe", flush=True)
             # The upstream declines HTTPS without opening any external socket.
             # Count each actual request to distinguish daemon reuse from a direct
             # network error, including Xray's SOCKS-only local listener.
-            rules = json.loads((CORES.parent / "rulesets.lock.json").read_text())["rulesets"]
+            rules = json.loads((REPO / "src-tauri/resources/rulesets.lock.json").read_text())["rulesets"]
             for command, domain in [
                 (("self-update", "--check"), "api.github.com"),
                 (("core", "update", "--check"), "api.github.com"),
@@ -185,19 +315,12 @@ def exercise(core, a, b, target, relay=False):
             rows = cli("conn", "ls")
             if core == "xray":
                 assert rows == [] and not status["supports_clash_api"]
-                # A successful config check alone cannot prove that this Xray
-                # version enforces the block. Repeat the same live request.
-                cli("rule", "add", "port", str(target), "block")
-                blocked = cli("restart", "--core", "xray")
-                pids.add(blocked["pid"])
-                assert blocked["running"] and blocked["core"] == "xray"
-                forward("blocked")
-                print("OK standalone Xray blocked the previously reachable loopback port", flush=True)
             else:
                 pools = cli("group", "ls")
                 assert len(pools) == 3 and all(g["nodes"] == 2 and g["now"] in ("alpha", "beta")
                                                for g in pools), pools
             if core == "mihomo":
+                forward("blocked", "blocked.invalid")
                 forward(None, "localhost")
                 for mode, expected in [("node", a), ("block", "blocked"), ("node", a), ("direct", None)]:
                     arg = ["--node", "alpha"] if mode == "node" else []
@@ -208,11 +331,41 @@ def exercise(core, a, b, target, relay=False):
                 assert change["hot_switched"] and not change["requires_restart"], change
                 selected = next(g["now"] for g in pools if g["name"] == "selector")
                 forward(a if selected == "alpha" else b, "localhost")
+                forward("blocked", "blocked.invalid")
                 assert cli("status")["pid"] == status["pid"]
             print(f"OK {core} real forwarding, switching and telemetry", flush=True)
+            if core == "sing-box":
+                crash_cycle(daemon, cli, pids, forward, b)
+            before = b.hits
+            refreshed = cli("sub", "add", f"http://feed.invalid:{target}/subscription",
+                            "--proxy", "--allow-http")
+            assert refreshed["nodes"] == 1 and b.hits > before, refreshed
+            cli("config", "set", "allow-lan-password", "-", stdin=rotated)
+            assert cli("status")["config_dirty"]
+            forward(b)
+            before = b.hits
+            assert cli("sub", "update", "1")["nodes"] == 1 and b.hits > before
+            before = len(b.rejected_https)
+            cli("core", "update", "--check", rejected_update=True)
+            assert "api.github.com" in b.rejected_https[before:]
+            print(f"OK {core} authenticated subscription and deferred LAN changes", flush=True)
+            if core == "xray":
+                # A successful config check alone cannot prove that this Xray
+                # version enforces the block. Repeat the same live request.
+                cli("rule", "add", "port", str(target), "block")
+                blocked = cli("restart", "--core", "xray")
+                pids.add(blocked["pid"])
+                assert blocked["running"] and blocked["core"] == "xray"
+                forward("blocked")
+                print("OK standalone Xray blocked the previously reachable loopback port", flush=True)
         finally:
-            if (root / "cli.sock").exists():
-                cli("down")
+            try:
+                if (root / "cli.sock").exists():
+                    cli("down")
+            finally:
+                if daemon.poll() is None:
+                    daemon.terminate()
+                    daemon.wait(timeout=12)
             for _ in range(160):
                 if not (root / "cli.sock").exists() and not any(Path(f"/proc/{p}").exists() for p in pids):
                     break
@@ -221,8 +374,17 @@ def exercise(core, a, b, target, relay=False):
                 raise AssertionError("core or daemon survived shutdown")
 
 
+if len(sys.argv) == 2:
+    # Let one Rust test own the destination for all scenarios. This keeps the
+    # same complete-request reader and graceful shutdown contract as unit tests.
+    manifest = REPO / "src-tauri/Cargo.toml"
+    subprocess.run(["cargo", "test", "--locked", "--manifest-path", manifest,
+                    "--test", "stability_test", "--", "--exact", "multicore_http_target",
+                    "--nocapture"], env=dict(os.environ, NOVAPROXY_MULTICORE_CLI=str(CLI)), check=True)
+    sys.exit(0)
+
 with contextlib.ExitStack() as resources:
-    endpoint = serve(resources, http.server.ThreadingHTTPServer, Target).server_port
+    endpoint = int(sys.argv[2])
     proxies = [serve(resources, socketserver.ThreadingTCPServer, Upstream) for _ in range(2)]
     for proxy_server in proxies:
         proxy_server.target = endpoint
@@ -230,8 +392,11 @@ with contextlib.ExitStack() as resources:
         proxy_server.rejected_https = []
     available = [c for c in ("sing-box", "mihomo", "xray") if (CORES / c).is_file()]
     assert available, "Fetch at least one core first"
+    if "NOVAPROXY_REQUIRE_CORES" in os.environ or "NOVAPROXY_TEST_CORES_DIR" in os.environ:
+        assert len(available) == 3, f"expected all three cores, found {available}"
     for name in available:
         exercise(name, *proxies, endpoint)
     if {"sing-box", "xray"}.issubset(available):
-        exercise("sing-box", *proxies, endpoint, relay=True)
+        with xhttp_landing(proxies[0]) as landing:
+            exercise("sing-box", *proxies, endpoint, relay=landing)
     print("OK clean shutdown for", ", ".join(available))
