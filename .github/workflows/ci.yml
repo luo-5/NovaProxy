@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [master, main]
+  schedule:
+    - cron: "37 3 * * 1"
   pull_request:
     branches: [master, main]
 
@@ -33,7 +35,24 @@ jobs:
       - run: pnpm test
       - run: pnpm build
 
+      - name: Install isolated Chromium test tools
+        run: |
+          tools="$RUNNER_TEMP/novaproxy-browser"
+          npm install --prefix "$tools" --ignore-scripts --no-audit --no-fund --no-package-lock playwright-core@1.52.0
+          node "$tools/node_modules/playwright-core/cli.js" install --with-deps --only-shell chromium
+          echo "NODE_PATH=$tools/node_modules" >> "$GITHUB_ENV"
+
+      - name: Dashboard, connection and refresh transitions
+        run: |
+          node scripts/test-browser.cjs runtime
+          node scripts/test-browser.cjs subscriptions
+
+      - name: Weekly full skin and narrow-screen matrix
+        if: github.event_name == 'schedule'
+        run: node scripts/test-browser.cjs
+
   rust-desktop:
+    if: github.event_name != 'schedule'
     name: Desktop Backend (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -134,6 +153,17 @@ jobs:
           python3 scripts/test-multicore.py src-tauri/target/release/novaproxy-cli
           node scripts/test-configure-android.mjs
 
+      - name: Offline cold starts with loopback only
+        if: matrix.os == 'ubuntu-22.04'
+        env:
+          CARGO_NET_OFFLINE: "true"
+          NOVAPROXY_TEST_OFFLINE: "1"
+        run: |
+          unshare -r -n -- bash -ec '
+            ip link set lo up
+            exec python3 scripts/test-multicore.py src-tauri/target/release/novaproxy-cli
+          '
+
       - name: Headless CLI Tests
         working-directory: src-tauri
         run: cargo test --locked --no-default-features --features cli --lib -- --test-threads=4
@@ -171,6 +201,7 @@ jobs:
           cargo check --target x86_64-apple-darwin
 
   rust-windows-arm64-check:
+    if: github.event_name != 'schedule'
     name: Desktop Backend Cross-Arch Check (Windows ARM64)
     runs-on: windows-latest
     steps:
@@ -199,6 +230,7 @@ jobs:
         run: cargo check --target aarch64-pc-windows-msvc
 
   android-build:
+    if: github.event_name != 'schedule'
     name: Android NDK & APK Build
     runs-on: ubuntu-latest
     steps:
@@ -310,6 +342,12 @@ jobs:
             echo "Gradle build attempt $attempt failed; retrying in 20s..."
             sleep 20
           done
+
+      # The Tauri build has now generated Gradle plugin discovery and :tauri-android.
+      - name: Android VPN and Root JUnit lifecycle tests
+        working-directory: src-tauri/gen/android
+        run: ./gradlew :tauri-plugin-android-vpn:testDebugUnitTest
+
       - name: Verify Split-ABI Debug APK Isolation & 16 KB ELF Alignment
         shell: bash
         run: |
