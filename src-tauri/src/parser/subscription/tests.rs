@@ -446,7 +446,7 @@ async fn test_resolve_and_guard_subscription_hop_fail_closed_on_dns_error() {
 
 #[tokio::test]
 async fn test_fetch_subscription_manual_redirect_enforces_hop_limit_and_ssrf_guard() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -455,14 +455,8 @@ async fn test_fetch_subscription_manual_redirect_enforces_hop_limit_and_ssrf_gua
             let Ok((mut sock, _)) = listener.accept().await else {
                 break;
             };
-            let mut buf = [0u8; 2048];
-            let n = sock.read(&mut buf).await.unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let path = req
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or("/");
+            let (req, _) = crate::http_request::read(&mut sock).await.unwrap();
+            let path = req.split_whitespace().nth(1).unwrap_or("/");
 
             let resp = if let Some(step) = path.strip_prefix("/loop/") {
                 let next = step.parse::<usize>().unwrap_or(0) + 1;
@@ -757,12 +751,10 @@ async fn subscription_reuses_authenticated_http_and_xray_socks_listeners() {
                     .await
                     .unwrap();
             }
-            let mut headers = Vec::new();
-            while !headers.ends_with(b"\r\n\r\n") {
-                assert!(headers.len() < 4096);
-                headers.push(stream.read_u8().await.unwrap());
-            }
-            let text = String::from_utf8(headers).unwrap().to_ascii_lowercase();
+            let (_, headers, _) = crate::http_request::read_with_headers(&mut stream)
+                .await
+                .unwrap();
+            let text = headers.to_ascii_lowercase();
             if core == CoreType::SingBox {
                 assert!(text.contains("proxy-authorization: basic "));
             } else {
@@ -779,6 +771,7 @@ async fn subscription_reuses_authenticated_http_and_xray_socks_listeners() {
                 )
                 .await
                 .unwrap();
+            stream.shutdown().await.unwrap();
         });
         let result = fetch_with_runtime_proxy(&sub, Some(&proxy), 3, 1).await;
         tokio::time::timeout(Duration::from_secs(5), fixture)

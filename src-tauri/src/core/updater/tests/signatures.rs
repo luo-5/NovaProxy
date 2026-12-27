@@ -82,7 +82,7 @@ async fn test_minisign_fail_closed_public_key_and_missing_signature_rejection() 
 
 #[tokio::test]
 async fn test_checksum_mirror_fallback_requires_valid_minisig_and_rejects_tampered() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     // Disposable test-only Ed25519 Minisign 0.12 keypair & signature (no private key committed).
@@ -104,10 +104,7 @@ async fn test_checksum_mirror_fallback_requires_valid_minisig_and_rejects_tamper
     let server_tampered = tampered_sums.clone();
     let server = tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let mut buf = [0u8; 2048];
-            let n = stream.read(&mut buf).await.unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let first_line = req.lines().next().unwrap_or("");
+            let (first_line, _) = crate::http_request::read(&mut stream).await.unwrap();
             let path = first_line.split_whitespace().nth(1).unwrap_or("");
 
             let (status, content_type, body) = match path {

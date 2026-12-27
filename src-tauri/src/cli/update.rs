@@ -425,25 +425,25 @@ UDY9BXaLqX1cOinDZUWJGrb209tAoBtj3IS/UoewiVhOMVCueB+4Bv/G7P+oBzSuLSaBD1pu/mFTMdoh
     #[tokio::test]
     async fn signed_mock_release() {
         for case in 0..4 {
-            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            use tokio::io::AsyncWriteExt;
+            let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base = format!("http://{}", server.local_addr().unwrap());
-            let worker = std::thread::spawn(move || {
+            let worker = tokio::spawn(async move {
                 let sums = format!("{}  {NAME}\n", if case == 1 { "1" } else { "0" }.repeat(64));
                 for body in [&sums[..], if case == 2 { "fake" } else { SIG.trim_start() }] {
-                    let (mut socket, _) = server.accept().unwrap();
-                    let mut buf = [0; 2048];
-                    let _ = socket.read(&mut buf).unwrap();
+                    let (mut socket, _) = server.accept().await.unwrap();
+                    crate::http_request::read(&mut socket).await.unwrap();
                     let code = if case == 3 && body.starts_with("untrusted") {
                         "404 Missing"
                     } else {
                         "200 OK"
                     };
-                    write!(
-                        socket,
+                    let reply = format!(
                         "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
-                    )
-                    .unwrap();
+                    );
+                    socket.write_all(reply.as_bytes()).await.unwrap();
+                    socket.shutdown().await.unwrap();
                 }
             });
             let r = manifest(
@@ -454,7 +454,10 @@ UDY9BXaLqX1cOinDZUWJGrb209tAoBtj3IS/UoewiVhOMVCueB+4Bv/G7P+oBzSuLSaBD1pu/mFTMdoh
                 NAME,
             )
             .await;
-            worker.join().unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(10), worker)
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(r.is_ok(), case == 0);
         }
     }

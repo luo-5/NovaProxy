@@ -11,6 +11,39 @@ use novaproxy_lib::parser::{
 use novaproxy_lib::storage::Database;
 use std::collections::BTreeMap;
 
+#[path = "support/http_request.rs"]
+mod http_request;
+
+#[tokio::test]
+async fn mock_request_consumes_fragmented_headers_and_body_before_reply() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // Smaller than a single header. A one-read server would reply prematurely.
+    let (mut client, mut server) = tokio::io::duplex(11);
+    let request = format!(
+        "POST /sub HTTP/1.1\r\nX-Long: {}\r\ncontent-length: 5\r\n\r\nhello",
+        "x".repeat(4096)
+    );
+    tokio::join!(
+        async {
+            client.write_all(request.as_bytes()).await.unwrap();
+            client.shutdown().await.unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).await.unwrap();
+            assert_eq!(response, "HTTP/1.1 204 No Content\r\n\r\n");
+        },
+        async {
+            let (line, body) = http_request::read(&mut server).await.unwrap();
+            assert_eq!(line, "POST /sub HTTP/1.1\r\n");
+            assert_eq!(body, b"hello");
+            server
+                .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+                .await
+                .unwrap();
+            server.shutdown().await.unwrap();
+        }
+    );
+}
+
 const SHARE_LINKS_FIXTURE: &str = include_str!("fixtures/share_links.txt");
 const CLASH_YAML_FIXTURE: &str = include_str!("fixtures/clash_subscription.yaml");
 const SINGBOX_JSON_FIXTURE: &str = include_str!("fixtures/singbox_subscription.json");
@@ -517,7 +550,7 @@ async fn test_fetch_and_parse_subscription_http_headers_and_retry() {
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -533,9 +566,7 @@ async fn test_fetch_and_parse_subscription_http_headers_and_retry() {
                 break;
             };
             let count = hit_count_srv.fetch_add(1, Ordering::SeqCst) + 1;
-            let mut req_buf = vec![0u8; 2048];
-            let n = socket.read(&mut req_buf).await.unwrap_or(0);
-            let req_str = String::from_utf8_lossy(&req_buf[..n]);
+            let (_, req_str, _) = http_request::read_with_headers(&mut socket).await.unwrap();
 
             // Verify custom User-Agent is sent
             assert!(
@@ -548,7 +579,8 @@ async fn test_fetch_and_parse_subscription_http_headers_and_retry() {
                 // First attempt returns 502 to test retry logic
                 let resp =
                     "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                let _ = socket.write_all(resp.as_bytes()).await;
+                socket.write_all(resp.as_bytes()).await.unwrap();
+                socket.shutdown().await.unwrap();
             } else {
                 let body = encode_base64_standard(SHARE_LINKS_FIXTURE.as_bytes());
                 let resp = format!(
@@ -562,7 +594,8 @@ async fn test_fetch_and_parse_subscription_http_headers_and_retry() {
                     body.len(),
                     body
                 );
-                let _ = socket.write_all(resp.as_bytes()).await;
+                socket.write_all(resp.as_bytes()).await.unwrap();
+                socket.shutdown().await.unwrap();
                 break;
             }
         }
@@ -619,7 +652,7 @@ async fn test_fetch_and_parse_subscription_http_headers_and_retry() {
     assert_eq!(sub.home_url.as_deref(), Some("https://panel.example.com"));
     assert!(sub.updated_at.is_some());
 
-    let _ = server_task.await;
+    server_task.await.unwrap();
 }
 
 #[test]

@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn test_stream_download_progress_and_cancel_cleans_part_file() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -17,8 +17,7 @@ async fn test_stream_download_progress_and_cancel_cleans_part_file() {
     let server = tokio::spawn(async move {
         for _ in 0..2 {
             if let Ok((mut stream, _)) = listener.accept().await {
-                let mut req_buf = [0u8; 1024];
-                let _ = stream.read(&mut req_buf).await;
+                crate::http_request::read(&mut stream).await.unwrap();
                 let header = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     payload_clone.len()
@@ -143,7 +142,7 @@ fn test_parse_github_asset_sha256_digest() {
 
 #[tokio::test]
 async fn test_range_resume_and_html_mirror_rejection_recover_cleanly() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -161,9 +160,9 @@ async fn test_range_resume_and_html_mirror_rejection_recover_cleanly() {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
-            let mut req_buf = [0u8; 2048];
-            let n = stream.read(&mut req_buf).await.unwrap_or(0);
-            let req_str = String::from_utf8_lossy(&req_buf[..n]);
+            let (req_str, headers, _) = crate::http_request::read_with_headers(&mut stream)
+                .await
+                .unwrap();
             if req_str.starts_with("GET /html-mirror ") {
                 let body = "<!DOCTYPE html><html><body>Rate limited</body></html>";
                 let resp = format!(
@@ -187,7 +186,7 @@ async fn test_range_resume_and_html_mirror_rejection_recover_cleanly() {
                 let _ = stream.write_all(&payload_clone[..3000]).await;
                 let _ = stream.shutdown().await;
             } else {
-                let start = req_str
+                let start = headers
                     .lines()
                     .find_map(|l| {
                         let lower = l.to_ascii_lowercase();
@@ -311,7 +310,7 @@ fn test_updater_fail_closed_android_x86_can_auto_install_and_checksum_edge_cases
 
 #[tokio::test]
 async fn test_download_206_bad_range_restarts_clean_and_size_limit_aborts() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     let mut payload = b"PK\x03\x04".to_vec();
@@ -328,9 +327,9 @@ async fn test_download_206_bad_range_restarts_clean_and_size_limit_aborts() {
 
     let server = tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let mut req_buf = [0u8; 2048];
-            let n = stream.read(&mut req_buf).await.unwrap_or(0);
-            let req_text = String::from_utf8_lossy(&req_buf[..n]);
+            let (req_text, headers, _) = crate::http_request::read_with_headers(&mut stream)
+                .await
+                .unwrap();
             if req_text.starts_with("GET /oversized ") {
                 let huge = vec![0x42u8; 64 * 1024];
                 let header = format!(
@@ -340,7 +339,7 @@ async fn test_download_206_bad_range_restarts_clean_and_size_limit_aborts() {
                 let _ = stream.write_all(header.as_bytes()).await;
                 let _ = stream.write_all(&huge).await;
                 let _ = stream.shutdown().await;
-            } else if req_text.to_ascii_lowercase().contains("range:") {
+            } else if headers.to_ascii_lowercase().contains("range:") {
                 // Broken 206 with missing Content-Range: client must discard & re-request full GET!
                 let header = "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Length: 100\r\nConnection: close\r\n\r\n";
                 let _ = stream.write_all(header.as_bytes()).await;
@@ -494,7 +493,7 @@ fn test_resolve_core_archive_expected_sha256_api_digest_fallback_and_crosscheck(
 
 #[tokio::test]
 async fn cancellation_during_verification_does_not_publish_an_installer() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     let temp = crate::test_support::WorkDir::new();
     let part = temp.0.join("setup.exe.part");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -502,13 +501,14 @@ async fn cancellation_during_verification_does_not_publish_an_installer() {
     let bytes = b"MZ0123456789";
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
-        let mut request = [0; 1024];
-        assert!(stream.read(&mut request).await.unwrap() > 0);
+        let (line, _) = crate::http_request::read(&mut stream).await.unwrap();
+        assert!(line.starts_with("GET /setup.exe "));
         stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n")
             .await
             .unwrap();
         stream.write_all(bytes).await.unwrap();
+        stream.shutdown().await.unwrap();
     });
     let cancel = AtomicBool::new(false);
     let client = build_http_client(None).unwrap();

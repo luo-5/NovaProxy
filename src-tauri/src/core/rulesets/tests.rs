@@ -114,7 +114,7 @@ fn test_matching_sha256_saves_and_resolves_verified_local_path() {
 async fn spawn_mock_ruleset_server(
     routes: BTreeMap<String, (&'static str, Vec<u8>, Option<String>)>,
 ) -> (String, tokio::task::JoinHandle<()>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -129,17 +129,10 @@ async fn spawn_mock_ruleset_server(
             };
             let routes = routes.clone();
             tokio::spawn(async move {
-                let mut buf = [0u8; 2048];
-                let n = match socket.read(&mut buf).await {
-                    Ok(n) if n > 0 => n,
-                    _ => return,
+                let Ok((req_line, _)) = crate::http_request::read(&mut socket).await else {
+                    return;
                 };
-                let req_line = String::from_utf8_lossy(&buf[..n]);
-                let path = req_line
-                    .lines()
-                    .next()
-                    .and_then(|line| line.split_whitespace().nth(1))
-                    .unwrap_or("/");
+                let path = req_line.split_whitespace().nth(1).unwrap_or("/");
                 let (status, body, location) =
                     routes
                         .get(path)
