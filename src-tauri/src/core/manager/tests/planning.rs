@@ -337,3 +337,41 @@ async fn test_manager_rejects_allow_lan_without_credentials() {
     assert_eq!(req.allow_lan_password.as_deref(), Some("lanpassword"));
     let _ = std::fs::remove_dir_all(&test_root);
 }
+
+#[test]
+fn relay_reserves_the_effective_primary_port_and_controller() {
+    let root = crate::test_support::WorkDir::new();
+    let mgr = CoreManager::new(&root.0, root.0.join("runtime"));
+    let node = crate::parser::parse_share_link(
+        "ssr://MTkyLjAuMi4xOjQ0MzpvcmlnaW46YWVzLTI1Ni1jZmI6cGxhaW46ZEdWemRBLz8",
+    )
+    .unwrap();
+    let mixed = find_available_port(18889, false).unwrap();
+    let settings = AppSettings {
+        mixed_port: 7890,
+        clash_api_port: u16::MAX,
+        auto_port_fallback: false,
+        ..Default::default()
+    };
+    let req = mgr
+        .plan_start_request(
+            Some(CoreType::SingBox),
+            Some(mixed),
+            None,
+            None,
+            std::slice::from_ref(&node),
+            &[],
+            &settings,
+            &DnsSettings::default(),
+            &RoutingSettings::default(),
+            Some(&node.id),
+        )
+        .unwrap();
+    assert_ne!(req.relay_port.unwrap(), mixed);
+    let upstream = req.upstream_config_json.unwrap();
+    let controller = extract_clash_api_port(CoreType::Mihomo, &upstream).unwrap();
+    assert_ne!(controller, settings.clash_api_port);
+    assert_ne!(controller, mixed);
+    let primary: serde_json::Value = serde_json::from_str(&req.config_json.unwrap()).unwrap();
+    assert_eq!(primary["inbounds"][0]["listen_port"], mixed);
+}

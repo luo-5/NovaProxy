@@ -7,9 +7,11 @@ use crate::core::hot_reload::{
     fetch_clash_group_selected_timeout, reconcile_scene_group_selectors,
     reconcile_startup_selector, SceneReconcileTarget,
 };
+#[cfg(test)]
+use crate::core::process::find_available_port;
 use crate::core::process::{
     build_core_run_command_with_role, check_core_config, default_minimal_singbox_config,
-    extract_clash_api_port, find_available_port, patch_relay_outbound_port,
+    extract_clash_api_port, find_available_port_excluding, patch_relay_outbound_port,
     resolve_and_patch_core_ports, JobObject, ProcessError,
 };
 use crate::generator::dns::{resolve_effective_dns_for_node, resolve_effective_ipv4_only_dns};

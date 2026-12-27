@@ -256,6 +256,20 @@ pub fn generate_core_config_with_resolved_ips(
     }
 }
 
+/// The primary listeners are not yet bound while the upstream is planned.
+pub(crate) fn primary_listener_ports(settings: &AppSettings) -> Vec<u16> {
+    [
+        Some(settings.mixed_port),
+        settings.socks_port,
+        settings.http_port,
+        Some(settings.clash_api_port),
+        resolve_local_sysproxy_port(settings),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 pub(crate) fn relay_id(id: &str) -> String {
     format!("relay-{id}")
 }
@@ -329,14 +343,14 @@ pub fn generate_multi_core_relay_with_resolved_ips(
     upstream_settings.system_proxy = false;
     upstream_settings.socks_port = None;
     upstream_settings.http_port = None;
-    let preferred_upstream_api = settings.clash_api_port.saturating_add(100).max(19090);
-    upstream_settings.clash_api_port =
-        crate::core::process::find_available_port(preferred_upstream_api, false)
-            .ok()
-            .filter(|&p| {
-                p != relay_port && p != settings.mixed_port && p != settings.clash_api_port
-            })
-            .unwrap_or_else(|| preferred_upstream_api.saturating_add(1));
+    if upstream_core != CoreType::Xray {
+        let mut reserved = primary_listener_ports(settings);
+        reserved.push(relay_port);
+        let preferred = settings.clash_api_port.saturating_add(100).max(19090);
+        upstream_settings.clash_api_port =
+            crate::core::process::find_available_port_excluding(preferred, false, &reserved)
+                .map_err(|_| GeneratorError::Relay("找不到可用的中继控制端口".into()))?;
+    }
     let mut upstream_routing = routing.clone();
     upstream_routing.mode = RoutingMode::Global;
     upstream_routing.custom_rules.clear();

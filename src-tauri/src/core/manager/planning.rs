@@ -190,7 +190,8 @@ impl CoreManager {
         };
         let dns = &effective_dns;
 
-        let req_port = Some(mixed_port.unwrap_or(settings.mixed_port));
+        let effective_port = mixed_port.unwrap_or(settings.mixed_port);
+        let req_port = Some(effective_port);
         let req_lan_val = allow_lan.unwrap_or(settings.allow_lan);
         let req_lan = Some(req_lan_val);
         let req_fallback = Some(auto_port_fallback.unwrap_or(settings.auto_port_fallback));
@@ -202,6 +203,7 @@ impl CoreManager {
         // On Android, VpnService captures system TUN traffic via hev-socks5-tunnel into our local
         // mixed inbound, so child core configs never spawn a privileged kernel TUN inbound.
         let mut effective_settings = settings.clone();
+        effective_settings.mixed_port = effective_port;
         effective_settings.allow_lan = req_lan_val;
         crate::model::settings::validate_allow_lan_settings(&effective_settings)
             .map_err(ManagerError::InvalidConfig)?;
@@ -320,7 +322,11 @@ impl CoreManager {
         };
 
         if let Some((primary_core, upstream_core)) = relay_pair {
-            let relay_port = find_available_port(18889, false)?;
+            let relay_port = find_available_port_excluding(
+                18889,
+                false,
+                &crate::generator::primary_listener_ports(settings),
+            )?;
             let relay = generate_multi_core_relay_with_resolved_ips(
                 primary_core,
                 upstream_core,
