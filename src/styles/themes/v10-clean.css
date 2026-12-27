@@ -620,15 +620,18 @@
   inset: 5px 6px 6px 5px;
 }
 
-:root[data-ui-theme="v10-clean"] .settings-page-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
-}
+/* Keep the mobile sections exclusive and leave tablets room for paths and switches. */
+@media (min-width: 1024px) {
+  :root[data-ui-theme="v10-clean"] .settings-page-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+  }
 
-:root[data-ui-theme="v10-clean"] .settings-page-grid > * {
-  margin-top: 0;
-  margin-bottom: 0;
+  :root[data-ui-theme="v10-clean"] .settings-page-grid > * {
+    margin-top: 0;
+    margin-bottom: 0;
+  }
 }
 
 :root[data-ui-theme="v10-clean"] dialog.nova-modal-dialog > div,
@@ -707,10 +710,6 @@
 }
 
 @media (max-width: 767px) {
-  :root[data-ui-theme="v10-clean"] .settings-page-grid {
-    grid-template-columns: 1fr;
-  }
-
   :root[data-ui-theme="v10-clean"] main {
     background-image: var(--paper-texture);
     background-size: var(--paper-texture-size);
