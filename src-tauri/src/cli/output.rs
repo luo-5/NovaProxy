@@ -231,25 +231,36 @@ fn table(rows: &[Value], color: bool) -> String {
 }
 
 pub fn status(v: &Value) -> String {
+    let switch = |key: &str| match v[key].as_bool() {
+        Some(true) => "开",
+        Some(false) => "关",
+        None => "–",
+    };
+    let mode = match v["mode"].as_str() {
+        Some("rule") => "规则",
+        Some("global") => "全局",
+        Some("direct") => "直连",
+        _ => "–",
+    };
     let state = if v["running"] == true {
         "● 已连接"
     } else {
         "○ 已停止"
     };
     format!(
-        "NovaProxy {state}  {} · {} · {}  {}  PID {}\n\
+        "NovaProxy {state}  {} · {} · {}  {}  进程 {}\n\
          127.0.0.1:{}  TUN {}  系统代理 {}  后台 {}  故障转移 {}\n\
          ↑ {}/s  ↓ {}/s  累计 ↑ {} ↓ {}  {} 个连接  {}s",
         text(&v["node"]),
         text(&v["core"]),
-        text(&v["mode"]),
+        mode,
         text(&v["protocol"]),
         text(&v["pid"]),
         v["port"],
-        v["tun"],
-        v["system_proxy"],
-        v["daemon"],
-        v["failover"],
+        switch("tun"),
+        switch("system_proxy"),
+        switch("daemon"),
+        switch("failover"),
         bytes(&v["speed"]["up"]),
         bytes(&v["speed"]["down"]),
         bytes(&v["up"]),
@@ -391,6 +402,18 @@ mod tests {
         assert!(usage(&huge, &json!(123)).ends_with("100%"));
         for total in [json!(0), Value::Null] {
             assert_eq!(usage(&json!(42), &total), "42.0 B");
+        }
+    }
+
+    #[test]
+    fn status_labels_are_localized_without_changing_json() {
+        for (mode, label) in [("rule", "规则"), ("global", "全局"), ("direct", "直连")] {
+            let value = json!({"mode": mode, "tun": false, "system_proxy": true, "daemon": true, "failover": false});
+            let text = status(&value);
+            assert!(text.contains(label));
+            assert!(text.contains("系统代理 开"));
+            assert!(text.contains("故障转移 关"));
+            assert!(!text.contains("true") && !text.contains("false"));
         }
     }
 
