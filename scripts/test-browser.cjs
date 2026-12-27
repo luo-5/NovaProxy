@@ -1,7 +1,9 @@
 // pnpm build, then NODE_PATH=<tools>/node_modules CHROMIUM=<path> node scripts/test-browser.cjs
 // Pass "bench" for 1024 connections (one warm-up and nine samples), or a
 // regular expression such as "v10-clean light 768 loaded" for a matrix subset.
+// No filter runs the full matrix plus a separate "narrow" long-label stress pass.
 // "previews <directory> [filename-regexp]" captures the illustrated desktop/mobile review set.
+// For just the Jade Ink Scroll review set, use previews <directory> '^jade-'.
 // Set DIST to compare an earlier production build with exactly the same fixture.
 // Uses an external playwright-core and an installed Chromium with Chinese fonts. No Tauri process required.
 const { chromium } = require("playwright-core");
@@ -10,11 +12,13 @@ const path = require("node:path");
 const dist = path.resolve(process.env.DIST || path.join(__dirname, "../dist"));
 const skins = [
   "architectural-sketch", "soft-sketch", "classic-modern", "moonlit-sketch", "v10-clean", "celestial-atlas",
+  "jade-landscape",
 ];
 const covers = [
   "architectural-sketch/cover.webp",
   "moonlit-sketch/heroes/A08.webp",
   "celestial-atlas/heroes/cover.webp",
+  "jade-landscape/heroes/cover.webp",
 ];
 const widths = [
   [360, 800],
@@ -25,13 +29,14 @@ const widths = [
 ];
 const cases = ["empty", "loaded", "long", "failure"];
 
-function mock({ skin, theme, state, preview }) {
+function mock({ skin, theme, state, preview, narrow }) {
   localStorage.setItem("novaproxy-ui-theme", skin);
   localStorage.setItem("novaproxy-theme", theme);
   const empty = state === "empty",
     busy = state === "loaded",
     long = state === "long";
-  const label = long ? "中文节点" + "EXTRA-LONG".repeat(24) + "很长的测试名称".repeat(10) : "测试";
+  const label = narrow ? "北京至法兰克福直连与中转线路".repeat(24) + "· IPv6" :
+    long ? "中文节点" + "EXTRA-LONG".repeat(24) + "很长的测试名称".repeat(10) : "测试";
   const server = long ? "2001:0db8:1234:0000:0000:0000:0abc:0def" : "demo.example.org";
   const rows = (n, fn) => Array.from({ length: empty ? 0 : busy ? n : 3 }, (_, i) => fn(i));
   const cities = ["东京", "香港", "新加坡", "首尔", "伦敦", "法兰克福", "悉尼", "洛杉矶"];
@@ -254,6 +259,9 @@ async function open(browser, options) {
     reducedMotion: "reduce",
   });
   page.on("pageerror", (e) => options.errors.push("error " + e.message));
+  page.on("response", (r) => {
+    if (r.request().resourceType() === "image" && !r.ok()) options.errors.push("image " + r.status() + " " + r.url());
+  });
   page.on("requestfailed", (r) => {
     if (r.resourceType() === "image" && !page.isClosed() && r.failure()?.errorText !== "net::ERR_ABORTED")
       options.errors.push("image " + r.url());
@@ -308,6 +316,73 @@ function palette() {
   } finally {
     probe.remove();
   }
+}
+// Measure actual label colors on their stacked CSS surfaces, including inherited
+// alpha, control opacity and placeholders. Raster artwork still needs human review.
+async function textContrast() {
+  // Reduced motion still fades the dialog backdrop and controls in.
+  await Promise.allSettled(document.getAnimations()
+    .filter((animation) => animation instanceof CSSTransition && animation.playState === "running")
+    .map((animation) => animation.finished));
+  const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const colors = new Map(), layers = new Map();
+  function rgba(css) {
+    if (!colors.has(css)) {
+      // Have Chromium resolve color-mix(), oklch(), and sRGB to a common space.
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = css;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+      colors.set(css, [r, g, b, a / 255]);
+    }
+    return colors.get(css);
+  }
+  // Premultiplied source over a straight-alpha background, with CSS group opacity.
+  function paint(top, bottom, opacity) {
+    const behind = (1 - top[3]) * bottom[3];
+    return [
+      opacity * (top[0] + behind * bottom[0]),
+      opacity * (top[1] + behind * bottom[1]),
+      opacity * (top[2] + behind * bottom[2]),
+      opacity * (top[3] + behind),
+    ];
+  }
+  const luminance = (color) => {
+    const [r, g, b] = color.map((c) => c / 255).map((c) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const failures = new Map(), clear = [0, 0, 0, 0];
+  let checked = 0, lowest = Infinity;
+  const scope = document.querySelector("dialog[open]") || document.body;
+  for (const el of scope.querySelectorAll("*")) {
+    const control = el.matches("input,textarea,select");
+    if (!control && ![...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.data.trim())) continue;
+    if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ||
+        el.closest(".sr-only") || el.getBoundingClientRect().width <= 1) continue;
+    const placeholder = control && el.matches(":placeholder-shown") && el.placeholder;
+    if (control && !placeholder && (!el.value || el.matches('[type="checkbox"],[type="radio"],[type="range"]'))) continue;
+    const style = getComputedStyle(el, placeholder ? "::placeholder" : null);
+    let text = paint(clear, rgba(style.color), placeholder ? Number(style.opacity) : 1), surface = clear;
+    for (let ancestor = el; ancestor; ancestor = ancestor.parentElement) {
+      if (!layers.has(ancestor)) {
+        const s = getComputedStyle(ancestor);
+        layers.set(ancestor, { background: rgba(s.backgroundColor), opacity: Number(s.opacity) });
+      }
+      const { background, opacity } = layers.get(ancestor);
+      text = paint(text, background, opacity);
+      surface = paint(surface, background, opacity);
+    }
+    const a = luminance(text), b = luminance(surface);
+    const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    lowest = Math.min(lowest, ratio);
+    checked++;
+    if (ratio < 4.5 && !failures.has(el.className)) {
+      const label = placeholder || el.textContent || el.tagName;
+      failures.set(el.className, [ratio.toFixed(2), label.trim().slice(0, 20),
+        String(el.className || el.parentElement.className).slice(0, 110)]);
+    }
+  }
+  return { checked, lowest, failures: [...failures.values()] };
 }
 async function bench(browser) {
   for (const [width, height] of [widths[1], widths[4]]) {
@@ -365,14 +440,17 @@ async function previews(browser, directory, filter = ".") {
   await mkdir(directory, { recursive: true });
   const files = new RegExp(filter);
   let saved = 0;
-  for (const [prefix, skin] of [["arch", "architectural-sketch"], ["celestial", "celestial-atlas"]]) {
+  for (const [prefix, skin] of [
+    ["arch", "architectural-sketch"], ["celestial", "celestial-atlas"], ["jade", "jade-landscape"],
+  ]) {
     for (const theme of ["light", "dark"]) {
       for (const [width, height] of [widths[4], widths[1]]) {
         const mobile = width < 768;
+        const idleDefault = mobile || prefix === "jade";
         const base = [prefix, theme, mobile ? "mobile" : "desktop"].join("-");
         const scenes = [
-          ["connected", 1, mobile ? "dashboard-connected" : "dashboard", "停止服务"],
-          ["idle", 1, mobile ? "dashboard" : "dashboard-idle", "启动服务"],
+          ["connected", 1, idleDefault ? "dashboard-connected" : "dashboard", "停止服务"],
+          ["idle", 1, idleDefault ? "dashboard" : "dashboard-idle", "启动服务"],
           ["connected", 2, "proxies", "东京 · 01"],
           ["empty", 5, "connections-empty", "代理服务未启动"],
           ["empty", 6, "logs-empty", "控制台已就绪"],
@@ -380,7 +458,7 @@ async function previews(browser, directory, filter = ".") {
           ["connected", 4, "rules", "自定义分流规则"],
           ["connected", 1, "skinpicker", "停止服务"],
         ];
-        if (prefix === "celestial") scenes.push(["busy", 1, "dashboard-busy", "正在启动内核"]);
+        if (prefix !== "arch") scenes.push(["busy", 1, "dashboard-busy", "正在启动内核"]);
         for (const [state, tab, scene, text] of scenes) {
           const name = base + "-" + scene + ".png";
           if (!files.test(name)) continue;
@@ -399,10 +477,22 @@ async function previews(browser, directory, filter = ".") {
               if (mobile) await page.getByRole("button", { name: "打开导航菜单", exact: true }).click();
               await page.getByRole("button", { name: "界面主题风格", exact: true }).first().click();
               await page.locator("dialog[open] button[aria-pressed]").first().waitFor();
+              if (prefix === "jade")
+                await page.locator('dialog[open] button[aria-pressed="true"]').scrollIntoViewIfNeeded();
             }
             await page.evaluate(ready);
             if (!(await page.evaluate((id) => document.documentElement.dataset.uiTheme === id, skin)))
               throw Error("Skin was not applied");
+            if (prefix === "jade" && scene.startsWith("dashboard")) {
+              const hero = mobile ? "mobile-hero" : state === "connected" ? "desktop-connected" : "desktop-idle";
+              const art = await page.evaluate(() => [...document.images]
+                .filter((img) => img.checkVisibility() && img.naturalWidth)
+                .map((img) => img.currentSrc));
+              for (const file of ["heroes/" + hero, "buttons/power-ring-" + state]) {
+                if (!art.some((src) => src.endsWith("/jade-landscape/" + file + ".webp")))
+                  throw Error("Missing dashboard art: " + file);
+              }
+            }
             await page.screenshot({ path: path.join(directory, name), animations: "disabled" });
             if (errors.length) throw Error(errors.join(", "));
             console.log(name);
@@ -418,15 +508,22 @@ async function previews(browser, directory, filter = ".") {
   }
   if (!saved) throw Error("No matching previews");
 }
-const counts = { pages: 0, sheets: 0, drawers: 0, toasts: 0 };
+const counts = { pages: 0, sheets: 0, drawers: 0, toasts: 0, jadeLabels: 0 };
 let lowestContrast = Infinity;
 async function audit(browser, options) {
   const { skin, theme, width, state } = options;
-  const label = [skin, theme, width, state].join(" ");
+  const label = [skin, theme, width, state].join(" ") + (options.narrow ? " narrow" : "");
   const errors = [];
   const page = await open(browser, { ...options, errors });
   const check = (cond, detail) => {
     if (!cond) errors.push(detail);
+  };
+  const checkLabels = async (step) => {
+    if (skin !== "jade-landscape") return;
+    const { checked, lowest, failures } = await page.evaluate(textContrast);
+    counts.jadeLabels += checked;
+    lowestContrast = Math.min(lowestContrast, lowest);
+    check(checked && !failures.length, [step, "label contrast", ...failures]);
   };
   try {
     for (let tab = 1; tab <= 7; tab++) {
@@ -457,6 +554,7 @@ async function audit(browser, options) {
       }
       if (tab === 7) await page.getByRole("switch", { name: "开机自动启动" }).first().waitFor();
       await page.evaluate(ready);
+      await checkLabels(tab);
       const info = await page.evaluate(() => {
         const main = document.querySelector("main");
         const visible = (e) => e.checkVisibility() && e.getBoundingClientRect().width > 0;
@@ -526,6 +624,7 @@ async function audit(browser, options) {
         );
         const toast = page.locator(".nova-toast").first();
         await toast.waitFor();
+        await checkLabels("toast");
         const placed = await toast.evaluate((el) => {
           const r = el.getBoundingClientRect(),
             bar = document.querySelector("header");
@@ -562,6 +661,8 @@ async function audit(browser, options) {
         if (drawer) {
           await menu.focus();
           await page.keyboard.press("Enter");
+          await page.locator("dialog.nova-drawer[open]").waitFor();
+          await checkLabels("drawer");
           counts.drawers++;
         }
         const trigger = page.getByRole("button", { name: modal, exact: true }).first();
@@ -575,6 +676,7 @@ async function audit(browser, options) {
           );
         });
         await page.evaluate(ready);
+        await checkLabels("dialog " + tab);
         if (tab === 1) {
           const cards = dialog.locator("button[aria-pressed]");
           check((await cards.count()) === skins.length, [tab, "skin count"]);
@@ -641,15 +743,20 @@ async function audit(browser, options) {
   try {
     if (process.argv[2] === "bench") return await bench(b);
     if (process.argv[2] === "previews") return await previews(b, process.argv[3], process.argv[4]);
-    const items = [];
+    const items = [], filter = process.argv[2] ? new RegExp(process.argv[2]) : null;
     for (const skin of skins)
-      for (const theme of ["light", "dark"])
+      for (const theme of ["light", "dark"]) {
         for (const [width, height] of widths)
           for (const state of cases) {
-            if (process.argv[2] && !new RegExp(process.argv[2]).test([skin, theme, width, state].join(" ")))
-              continue;
+            if (filter && !filter.test([skin, theme, width, state].join(" "))) continue;
             items.push({ width, height, theme, skin, state });
           }
+        for (const [width, height] of [[320, 700], [360, 800]]) {
+          if (filter && !filter.test([skin, theme, width, "long narrow"].join(" "))) continue;
+          items.push({ width, height, theme, skin, state: "long", narrow: true });
+        }
+      }
+    const narrow = items.filter((item) => item.narrow).length;
     let failed = 0,
       cursor = 0,
       done = 0;
@@ -663,7 +770,7 @@ async function audit(browser, options) {
         }
       }),
     );
-    console.log({ total: items.length, failed, ...counts, lowestContrast });
+    console.log({ total: items.length, matrix: items.length - narrow, narrow, failed, ...counts, lowestContrast });
     if (failed || !items.length) process.exitCode = 1;
   } finally {
     await b.close();
