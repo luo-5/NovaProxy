@@ -8,10 +8,17 @@ import {
 
 type PopListener = () => void;
 
-function createMockWindow() {
+function createMockWindow(asyncBack = false) {
   const stack: Array<unknown> = [null];
   let idx = 0;
   const listeners = new Set<PopListener>();
+
+  const pop = () => {
+    if (idx > 0) {
+      idx -= 1;
+      for (const fn of [...listeners]) fn();
+    }
+  };
 
   const mockWin = {
     history: {
@@ -27,10 +34,8 @@ function createMockWindow() {
         idx = stack.length - 1;
       },
       back() {
-        if (idx > 0) {
-          idx -= 1;
-          for (const fn of [...listeners]) fn();
-        }
+        if (asyncBack) queueMicrotask(pop);
+        else pop();
       },
     },
     addEventListener(event: string, fn: PopListener) {
@@ -136,6 +141,66 @@ describe("mobileBackStack", () => {
     win.history.back();
     expect(returned).toHaveBeenCalledTimes(1);
     expect(win.getStackLength()).toBe(1);
+  });
+
+  it("waits for asynchronous popstate before updating the tab beneath a dismissed sheet", async () => {
+    const win = createMockWindow(true);
+    const returned = vi.fn();
+    syncTabBackHistory("proxies", returned);
+    const release = pushOverlayBackHandler("menu", vi.fn());
+    release();
+    syncTabBackHistory("rules", returned);
+    await Promise.resolve();
+    expect(win.history.state).toEqual({ __novaTab: "rules" });
+    expect(win.getStackLength()).toBe(2);
+    win.history.back();
+    await Promise.resolve();
+    expect(returned).toHaveBeenCalledOnce();
+    expect(win.getStackLength()).toBe(1);
+  });
+
+  it("retains a replacement sheet opened while the previous history.back is pending", async () => {
+    const win = createMockWindow(true);
+    const closed = vi.fn();
+    syncTabBackHistory("dashboard", vi.fn());
+    const release = pushOverlayBackHandler("node-menu", vi.fn());
+    release();
+    pushOverlayBackHandler("node-editor", closed);
+    await Promise.resolve();
+    expect(win.history.state).toEqual({ __novaOverlay: "node-editor" });
+    expect(closed).not.toHaveBeenCalled();
+    win.history.back();
+    await Promise.resolve();
+    expect(closed).toHaveBeenCalledOnce();
+    expect(win.getStackLength()).toBe(1);
+  });
+
+  it("drops both drawer and previous sub-tab entries on a jump home", async () => {
+    const win = createMockWindow(true);
+    const returned = vi.fn();
+    syncTabBackHistory("settings", returned);
+    const release = pushOverlayBackHandler("nav-drawer", vi.fn());
+    syncTabBackHistory("dashboard", returned);
+    release();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(win.getStackLength()).toBe(1);
+    expect(returned).not.toHaveBeenCalled();
+  });
+
+  it("keeps a native Android drawer handoff independent of browser history", () => {
+    const win = createMockWindow();
+    window.NovaAndroidTheme = {};
+    syncTabBackHistory("rules", vi.fn());
+    const release = pushOverlayBackHandler("drawer", vi.fn());
+    deferOverlayHistoryPop("drawer");
+    release();
+    const close = vi.fn();
+    pushOverlayBackHandler("skin", close);
+    expect(window.__novaHandleAndroidBack?.()).toBe(true);
+    expect(close).toHaveBeenCalledOnce();
+    expect(win.getStackLength()).toBe(1);
+    expect(win.history.state).toBeNull();
   });
 
   it("exposes synchronous Android native back handler returning false only on bare dashboard", () => {
