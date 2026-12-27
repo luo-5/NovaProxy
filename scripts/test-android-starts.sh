@@ -38,6 +38,6 @@ KOTLIN
 
 src=main/java/com/novaproxy/androidvpn
 tests=(test/java/com/novaproxy/androidvpn/*Test.kt)
-kotlinc -Werror "$src"/{RootTunnelRoutes,TunnelActions,TunnelApps,TunnelFailure,TunnelStarts,TunnelTraffic}.kt \
+kotlinc -Werror "$src"/{RootTunnelRoutes,TunnelActions,TunnelApps,TunnelFailure,TunnelLifecycle,TunnelStarts,TunnelTraffic}.kt \
   "${tests[@]}" "$out/Standalone.kt" -include-runtime -d "$out/test.jar"
 java -jar "$out/test.jar" "${tests[@]}"

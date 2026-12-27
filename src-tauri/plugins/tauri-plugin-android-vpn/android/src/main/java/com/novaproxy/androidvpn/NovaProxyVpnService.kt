@@ -17,7 +17,6 @@ import hev.htproxy.TProxyService
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 class NovaProxyVpnService : VpnService() {
@@ -53,7 +52,8 @@ class NovaProxyVpnService : VpnService() {
         private const val NOTIFICATION_ID = 1001
         private const val MIN_NOTIFY_INTERVAL_MS = 1000L
 
-        val isRunningFlag = AtomicBoolean(false)
+        private val lifecycle = TunnelLifecycle.vpn()
+        val isRunningFlag = lifecycle.running
         @Volatile
         var activeInstance: NovaProxyVpnService? = null
         @Volatile
@@ -97,7 +97,7 @@ class NovaProxyVpnService : VpnService() {
                 Log.w(TAG, "Failed to update VPN notification: ${ex.javaClass.simpleName}")
             }
         }
-        internal val starts = TunnelStarts()
+        internal val starts = lifecycle.starts
 
         // Single-threaded serial executor for all native TProxyService & TUN fd lifecycle operations.
         // Prevents main-thread ANR (pthread_join in TProxyStopService) and guarantees strict ordering
@@ -172,35 +172,23 @@ class NovaProxyVpnService : VpnService() {
         if (intent == null || intent.action != ACTION_START) {
             val isUserStopAction = intent?.action == ACTION_STOP
             if (isUserStopAction) {
-                val guardRevision = starts.revision
-                val dispatched = AndroidVpnPlugin.dispatchTileToggle(NovaProxyTileService.TILE_ACTION_STOP)
-                if (dispatched) {
-                    val appCtx = applicationContext
-                    Thread({
-                        try {
-                            Thread.sleep(3500L)
-                        } catch (_: InterruptedException) {
-                            return@Thread
-                        }
-                        if (activeInstance === this && latestStartId == startId && isRunningFlag.get() &&
-                            starts.stop("隧道启动已取消", guardRevision)
-                        ) {
-                            stopRequested = true
-                            isRunningFlag.set(false)
-                            stopTunnelAsync {
-                                if (!starts.stoppedAfter(guardRevision)) return@stopTunnelAsync
-                                NovaProxyTileService.resetTrafficMeta()
-                                NovaProxyTileService.setPendingTileAction(NovaProxyTileService.TILE_ACTION_STOP)
-                                onVpnStateLost?.invoke("已从通知栏断开 VPN")
-                                NovaProxyTileService.requestSync(appCtx)
-                                stopSelf(startId)
-                            }
-                        }
-                    }, "novaproxy-notif-stop-guard").apply { isDaemon = true }.start()
-                    return START_NOT_STICKY
-                }
+                val appCtx = applicationContext
+                val dispatched = lifecycle.dispatchNotificationStop(
+                    stateLock = stateLock,
+                    dispatch = { AndroidVpnPlugin.dispatchTileToggle(NovaProxyTileService.TILE_ACTION_STOP) },
+                    ownsCommand = { activeInstance === this && latestStartId == startId },
+                    enqueueStop = { done -> stopTunnelAsync(done) },
+                    onStopped = { reason ->
+                        NovaProxyTileService.resetTrafficMeta()
+                        NovaProxyTileService.setPendingTileAction(NovaProxyTileService.TILE_ACTION_STOP)
+                        onVpnStateLost?.invoke(reason)
+                        NovaProxyTileService.requestSync(appCtx)
+                        stopSelf(startId)
+                    }
+                )
+                if (dispatched) return START_NOT_STICKY
                 NovaProxyTileService.setPendingTileAction(NovaProxyTileService.TILE_ACTION_STOP)
-                onVpnStateLost?.invoke("已从通知栏断开 VPN")
+                onVpnStateLost?.invoke(lifecycle.notificationReason)
             }
             starts.stop("隧道启动已取消")
             stopRequested = true

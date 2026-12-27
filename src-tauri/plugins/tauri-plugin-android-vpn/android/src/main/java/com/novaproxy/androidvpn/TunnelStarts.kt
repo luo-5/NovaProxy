@@ -18,7 +18,12 @@ internal class TunnelStarts {
     private var reserved: Launch? = null
 
     @Synchronized
-    fun reserveLaunch(): Launch = Launch().also { reserved = it }
+    fun reserveLaunch(): Launch = Launch().also {
+        // An older notification/tile stop can expire during a permission wait,
+        // before prepare() assigns the new request ID.
+        revision++
+        reserved = it
+    }
 
     // Stops invalidate delivered intents (epoch). Any new start or stop also
     // invalidates watchdogs that were armed for the preceding tunnel.

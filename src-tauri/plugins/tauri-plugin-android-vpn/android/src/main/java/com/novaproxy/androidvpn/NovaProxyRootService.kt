@@ -15,7 +15,6 @@ import android.os.SystemClock
 import android.util.Log
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 class NovaProxyRootService : Service() {
@@ -47,7 +46,8 @@ class NovaProxyRootService : Service() {
         private const val DUPLICATE_START_DEBOUNCE_MS = 2500L
         private const val MIN_NOTIFY_INTERVAL_MS = 1000L
 
-        val isRunningFlag = AtomicBoolean(false)
+        private val lifecycle = TunnelLifecycle.root()
+        val isRunningFlag = lifecycle.running
         @Volatile
         var activeInstance: NovaProxyRootService? = null
         @Volatile
@@ -92,7 +92,7 @@ class NovaProxyRootService : Service() {
             }
         }
 
-        internal val starts = TunnelStarts()
+        internal val starts = lifecycle.starts
 
         private val rootExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "novaproxy-root-io").apply {
@@ -170,35 +170,23 @@ class NovaProxyRootService : Service() {
         // otherwise stale iptables rules could blackhole device connectivity.
         if (intent == null || intent.action != ACTION_START) {
             if (intent?.action == ACTION_STOP) {
-                val guardRevision = starts.revision
-                val dispatched = AndroidVpnPlugin.dispatchTileToggle(NovaProxyTileService.TILE_ACTION_STOP)
-                if (dispatched) {
-                    val appCtx = applicationContext
-                    Thread({
-                        try {
-                            Thread.sleep(3500L)
-                        } catch (_: InterruptedException) {
-                            return@Thread
-                        }
-                        if (activeInstance === this && latestStartId == startId && isRunningFlag.get() &&
-                            starts.stop("隧道启动已取消", guardRevision)
-                        ) {
-                            stopRequested = true
-                            isRunningFlag.set(false)
-                            stopRootAsync {
-                                if (!starts.stoppedAfter(guardRevision)) return@stopRootAsync
-                                NovaProxyTileService.resetTrafficMeta()
-                                NovaProxyTileService.setPendingTileAction(NovaProxyTileService.TILE_ACTION_STOP)
-                                onRootStateLost?.invoke("已从通知栏断开 Root 隧道")
-                                NovaProxyTileService.requestSync(appCtx)
-                                stopSelf(startId)
-                            }
-                        }
-                    }, "novaproxy-root-notif-stop-guard").apply { isDaemon = true }.start()
-                    return START_NOT_STICKY
-                }
+                val appCtx = applicationContext
+                val dispatched = lifecycle.dispatchNotificationStop(
+                    stateLock = stateLock,
+                    dispatch = { AndroidVpnPlugin.dispatchTileToggle(NovaProxyTileService.TILE_ACTION_STOP) },
+                    ownsCommand = { activeInstance === this && latestStartId == startId },
+                    enqueueStop = { done -> stopRootAsync(done) },
+                    onStopped = { reason ->
+                        NovaProxyTileService.resetTrafficMeta()
+                        NovaProxyTileService.setPendingTileAction(NovaProxyTileService.TILE_ACTION_STOP)
+                        onRootStateLost?.invoke(reason)
+                        NovaProxyTileService.requestSync(appCtx)
+                        stopSelf(startId)
+                    }
+                )
+                if (dispatched) return START_NOT_STICKY
                 NovaProxyTileService.setPendingTileAction(NovaProxyTileService.TILE_ACTION_STOP)
-                onRootStateLost?.invoke("已从通知栏断开 Root 隧道")
+                onRootStateLost?.invoke(lifecycle.notificationReason)
             }
             starts.stop("隧道启动已取消")
             stopRequested = true
