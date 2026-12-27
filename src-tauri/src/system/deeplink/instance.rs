@@ -299,7 +299,7 @@ where
         &crate::service::runtime::resolve_default_data_dir(),
     );
     #[cfg(not(target_os = "windows"))]
-    let mutex_name = "";
+    let mutex_name = String::new();
     acquire_single_instance_with_mutex_name(
         app_data_dir,
         deep_link,
