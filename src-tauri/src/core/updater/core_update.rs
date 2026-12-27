@@ -4,6 +4,7 @@ use crate::model::CoreType;
 use flate2::read::GzDecoder;
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -36,7 +37,7 @@ fn version_cache() -> &'static Mutex<VersionCacheMap> {
     VERSION_PROBE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn invalidate_version_cache(path: &Path) {
+pub(super) fn invalidate_version_cache(path: &Path) {
     version_cache().lock().remove(path);
 }
 
@@ -113,101 +114,28 @@ pub async fn verify_core_binary_exec(core: CoreType, binary_path: &Path) -> Resu
     Ok(first_line)
 }
 
-/// Atomically installs `candidate_binary` to `target_binary` without TOCTOU between hashing
-/// and execution: copies once into a same-directory staging file while hashing, verifies the
-/// digest and binary execution on the staging file, and only then atomically replaces the target.
+/// Verify a same-directory staged copy and publish it atomically. The runtime
+/// upgrade service additionally checks the actual plan and owns restart recovery.
 pub async fn apply_binary_update_with_rollback(
     core: CoreType,
     target_binary: &Path,
     candidate_binary: &Path,
     expected_sha256: Option<&str>,
 ) -> Result<String, UpdaterError> {
-    use sha2::{Digest, Sha256};
-    use std::io::Write;
-
-    if let Some(parent) = target_binary.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-
-    let parent_dir = target_binary
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let stem = target_binary
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("core");
-    let ext = if cfg!(target_os = "windows") {
-        ".exe"
-    } else {
-        ""
-    };
-    let staged_path = parent_dir.join(format!(".{stem}.{}.staging{ext}", uuid::Uuid::new_v4()));
-
-    struct StagedCleanupGuard(Option<PathBuf>);
-    impl StagedCleanupGuard {
-        fn disarm(&mut self) {
-            self.0 = None;
-        }
-    }
-    impl Drop for StagedCleanupGuard {
-        fn drop(&mut self) {
-            if let Some(ref p) = self.0 {
-                let _ = std::fs::remove_file(p);
-            }
-        }
-    }
-    let mut staged_guard = StagedCleanupGuard(Some(staged_path.clone()));
-
-    let src = candidate_binary.to_path_buf();
-    let dst = staged_path.clone();
-    let actual_sha256 = tokio::task::spawn_blocking(move || -> Result<String, std::io::Error> {
-        let mut reader = std::fs::File::open(&src)?;
-        let mut writer = std::fs::File::create(&dst)?;
-        let mut hasher = Sha256::new();
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            let n = reader.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-            writer.write_all(&buf[..n])?;
-        }
-        writer.sync_all()?;
-        Ok(hex::encode_upper(hasher.finalize()))
-    })
-    .await
-    .map_err(|e| UpdaterError::Io(std::io::Error::other(e.to_string())))??;
-
-    if let Some(expected) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
-        if !actual_sha256.eq_ignore_ascii_case(expected) {
-            return Err(UpdaterError::ChecksumMismatch {
-                expected: expected.to_ascii_uppercase(),
-                actual: actual_sha256,
-            });
-        }
-    }
-
-    ensure_executable(&staged_path);
-
-    match verify_core_binary_exec(core, &staged_path).await {
-        Ok(_version_line) => {
-            crate::storage::atomic::replace_file_safely(&staged_path, target_binary)?;
-            staged_guard.disarm();
-            invalidate_version_cache(target_binary);
-            let _ = std::fs::remove_file(candidate_binary);
-            Ok(actual_sha256)
-        }
-        Err(reason) => {
-            // Original target_binary was never touched.
-            let _ = std::fs::remove_file(candidate_binary);
-            Err(UpdaterError::VerificationFailedRolledBack { core, reason })
-        }
-    }
+    let candidate = super::transaction::StagedBinary::prepare(
+        core,
+        target_binary,
+        candidate_binary,
+        expected_sha256,
+    )
+    .await?;
+    let mut swap = candidate.protect_previous(None).await?;
+    swap.publish()?;
+    Ok(swap.digest().to_owned())
 }
 
 /// Manages checking and updating core binaries with lockfile persistence
+#[derive(Clone)]
 pub struct CoreUpdater {
     cores_dir: PathBuf,
     lock_file_path: PathBuf,
@@ -462,7 +390,23 @@ impl CoreUpdater {
             let safe_asset_name = sanitize_asset_filename(&asset.name)?;
             let temp_dir =
                 std::env::temp_dir().join(format!("novaproxy_updater_{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&temp_dir)?;
+            std::fs::create_dir(&temp_dir)?;
+            struct TempDirGuard(Option<PathBuf>);
+            impl TempDirGuard {
+                fn disarm(&mut self) {
+                    self.0 = None;
+                }
+            }
+            impl Drop for TempDirGuard {
+                fn drop(&mut self) {
+                    if let Some(ref d) = self.0 {
+                        let _ = std::fs::remove_dir_all(d);
+                    }
+                }
+            }
+            let mut temp_guard = TempDirGuard(Some(temp_dir.clone()));
+
+            crate::storage::atomic::set_owner_only_dir_perms(&temp_dir);
             let archive_path = temp_dir.join(&safe_asset_name);
 
             // Download official asset with bounded streaming size; third-party mirror fallback is
@@ -488,32 +432,13 @@ impl CoreUpdater {
                             .and_then(|r| r.error_for_status())
                         {
                             Ok(r) => r,
-                            Err(_) => {
-                                let _ = std::fs::remove_dir_all(&temp_dir);
-                                return Err(UpdaterError::Http(primary_err));
-                            }
+                            Err(_) => return Err(UpdaterError::Http(primary_err)),
                         }
                     } else {
-                        let _ = std::fs::remove_dir_all(&temp_dir);
                         return Err(UpdaterError::Http(primary_err));
                     }
                 }
             };
-
-            struct TempDirGuard(Option<PathBuf>);
-            impl TempDirGuard {
-                fn disarm(&mut self) {
-                    self.0 = None;
-                }
-            }
-            impl Drop for TempDirGuard {
-                fn drop(&mut self) {
-                    if let Some(ref d) = self.0 {
-                        let _ = std::fs::remove_dir_all(d);
-                    }
-                }
-            }
-            let mut temp_guard = TempDirGuard(Some(temp_dir.clone()));
 
             const MAX_CORE_ARCHIVE_BYTES: u64 = 150 * 1024 * 1024;
             let raw_out_file = tokio::fs::File::create(&archive_path).await?;
@@ -551,7 +476,7 @@ impl CoreUpdater {
             extract_binary_from_archive(&archive_path, core, &candidate_path)?;
             ensure_executable(&candidate_path);
             let _ = std::fs::remove_file(&archive_path);
-            // Hand ownership of temp_dir to finalize_candidate_update on success
+            // Hand ownership of the candidate to the staging transaction.
             temp_guard.disarm();
 
             let lock_map = self.read_lock_file();
@@ -572,7 +497,48 @@ impl CoreUpdater {
         }
     }
 
-    /// Installs a previously staged candidate binary, verifies it, and updates `cores.lock.json`.
+    pub(crate) async fn stage_candidate(
+        &self,
+        core: CoreType,
+        candidate_path: &Path,
+        expected_sha256: Option<&str>,
+    ) -> Result<super::transaction::StagedBinary, UpdaterError> {
+        super::transaction::StagedBinary::prepare(
+            core,
+            &self.cores_dir.join(core.binary_name()),
+            candidate_path,
+            expected_sha256,
+        )
+        .await
+    }
+
+    pub(crate) fn record_install(
+        &self,
+        check: &CoreUpdateCheckResult,
+        digest: &str,
+    ) -> Result<CoreUpdateResult, UpdaterError> {
+        let core = check.core;
+        let sha256 = digest.to_owned();
+        let mut lock_map = self.read_lock_file();
+        lock_map.insert(
+            core.as_str().to_string(),
+            CoreLockEntry {
+                version: check.latest_version.clone(),
+                sha256: sha256.clone(),
+                url: check.download_url.clone(),
+            },
+        );
+        self.write_lock_file(&lock_map)?;
+        Ok(CoreUpdateResult {
+            core,
+            previous_version: check.current_version.clone(),
+            new_version: check.latest_version.clone(),
+            sha256,
+        })
+    }
+
+    /// Low-level installer used when bootstrapping a missing core. Live changes
+    /// are coordinated by service::runtime with the manager's lifecycle lock.
     pub async fn finalize_candidate_update(
         &self,
         core: CoreType,
@@ -580,46 +546,28 @@ impl CoreUpdater {
         candidate_path: &Path,
         expected_sha256: Option<&str>,
     ) -> Result<CoreUpdateResult, UpdaterError> {
-        let target_binary = self.cores_dir.join(core.binary_name());
-        let apply_res = apply_binary_update_with_rollback(
-            core,
-            &target_binary,
-            candidate_path,
-            expected_sha256,
-        )
-        .await;
-        if let Some(parent) = candidate_path.parent() {
-            if parent
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("novaproxy_updater_"))
-            {
-                let _ = std::fs::remove_dir_all(parent);
-            }
+        let staged = self
+            .stage_candidate(core, candidate_path, expected_sha256)
+            .await?;
+        let mut swap = staged.protect_previous(None).await?;
+        // The automatic download started when this core was missing. A
+        // concurrent installation must not turn it into a live replacement.
+        if swap.has_previous() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "内核已安装，请重新选择节点",
+            )
+            .into());
         }
-        let sha256 = apply_res?;
-        invalidate_version_cache(&target_binary);
-
-        let mut lock_map = self.read_lock_file();
-        lock_map.insert(
-            core.as_str().to_string(),
-            CoreLockEntry {
-                version: check.latest_version.clone(),
-                sha256: sha256.clone(),
-                url: check.download_url,
-            },
-        );
-        self.write_lock_file(&lock_map)?;
-
-        Ok(CoreUpdateResult {
-            core,
-            previous_version: check.current_version,
-            new_version: check.latest_version,
-            sha256,
-        })
+        swap.publish()?;
+        let result = self.record_install(&check, swap.digest());
+        if result.is_err() {
+            swap.restore().await?;
+        }
+        result
     }
 
-    /// Downloads, extracts, verifies, and atomically installs a core update with rollback on failure
+    /// Install a missing core on demand. All replacements require runtime preflight.
     pub async fn update_core(
         &self,
         core: CoreType,

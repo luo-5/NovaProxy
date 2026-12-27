@@ -5,6 +5,7 @@ mod installer;
 pub(crate) mod release;
 #[cfg(test)]
 mod tests;
+pub(crate) mod transaction;
 
 pub use asset::{
     extract_semver_token, parse_github_asset_sha256_digest, parse_release_checksum_for_asset,
