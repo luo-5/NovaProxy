@@ -48,7 +48,7 @@ export function DiagnosticPanels({ state }: { state: LogsState }) {
                       telemetry.crash_count > 0 ? "sketch-badge-red" : "text-muted-foreground"
                     }`}
                   >
-                    {telemetry.crash_count} err
+                    {t("logs.crashes", { count: telemetry.crash_count })}
                   </span>
                 </>
               )}

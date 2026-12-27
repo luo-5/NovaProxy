@@ -45,7 +45,8 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
               type="text"
               value={form.sni}
               onChange={(e) => setField("sni", e.target.value)}
-              placeholder="SNI (optional)"
+              aria-label={t("nodeForm.sni")}
+              placeholder={t("nodeForm.sni")}
               className="sketch-input text-xs font-mono"
             />
           )}
@@ -81,7 +82,7 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                 }
                 className="sketch-input text-xs"
               >
-                <option value="none">None (Raw)</option>
+                <option value="none">{t("nodeForm.raw")}</option>
                 <option value="tcp">TCP</option>
                 <option value="ws">WebSocket (ws)</option>
                 <option value="grpc">gRPC</option>
@@ -102,14 +103,16 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                     type="text"
                     value={form.transHost}
                     onChange={(e) => setField("transHost", e.target.value)}
-                    placeholder="Host (optional)"
+                    aria-label={t("nodeForm.transHost")}
+                    placeholder={t("nodeForm.transHost")}
                     className="sketch-input text-xs font-mono"
                   />
                   <input
                     type="text"
                     value={form.transPath}
                     onChange={(e) => setField("transPath", e.target.value)}
-                    placeholder="Path (/)"
+                    aria-label={t("nodeForm.transPath")}
+                    placeholder={t("nodeForm.transPath")}
                     className="sketch-input text-xs font-mono"
                   />
                 </div>
@@ -120,7 +123,8 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                   type="text"
                   value={form.xhttpMode}
                   onChange={(e) => setField("xhttpMode", e.target.value)}
-                  placeholder="XHTTP mode (auto)"
+                  aria-label={t("nodeForm.xhttpMode")}
+                  placeholder={t("nodeForm.xhttpMode")}
                   className="sketch-input text-xs font-mono"
                 />
               )}
@@ -131,14 +135,16 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                     type="text"
                     value={form.transServiceName}
                     onChange={(e) => setField("transServiceName", e.target.value)}
-                    placeholder="gRPC serviceName"
+                    aria-label={t("nodeForm.transServiceName")}
+                    placeholder={t("nodeForm.transServiceName")}
                     className="sketch-input text-xs font-mono"
                   />
                   <input
                     type="text"
                     value={form.transHost}
                     onChange={(e) => setField("transHost", e.target.value)}
-                    placeholder="Authority (optional)"
+                    aria-label={t("nodeForm.authority")}
+                    placeholder={t("nodeForm.authority")}
                     className="sketch-input text-xs font-mono"
                   />
                 </div>
@@ -150,14 +156,16 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                     type="text"
                     value={form.mkcpSeed}
                     onChange={(e) => setField("mkcpSeed", e.target.value)}
-                    placeholder="mKCP Seed"
+                    aria-label={t("nodeForm.mkcpSeed")}
+                    placeholder={t("nodeForm.mkcpSeed")}
                     className="sketch-input text-xs font-mono"
                   />
                   <input
                     type="text"
                     value={form.mkcpHeader}
                     onChange={(e) => setField("mkcpHeader", e.target.value)}
-                    placeholder="Header type (none)"
+                    aria-label={t("nodeForm.mkcpHeader")}
+                    placeholder={t("nodeForm.mkcpHeader")}
                     className="sketch-input text-xs font-mono"
                   />
                 </div>
@@ -173,14 +181,14 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                     onChange={(e) => setField("tlsFingerprint", e.target.value)}
                     className="sketch-input text-xs font-mono"
                   >
-                    <option value="">uTLS: None (Default)</option>
+                    <option value="">{t("nodeForm.utlsNone")}</option>
                     <option value="chrome">uTLS: chrome</option>
                     <option value="firefox">uTLS: firefox</option>
                     <option value="safari">uTLS: safari</option>
                     <option value="ios">uTLS: ios</option>
                     <option value="android">uTLS: android</option>
                     <option value="edge">uTLS: edge</option>
-                    <option value="random">uTLS: random</option>
+                    <option value="random">{t("nodeForm.utlsRandom")}</option>
                   </select>
                   <div className="flex flex-wrap items-center gap-3">
                     <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
@@ -199,7 +207,7 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                         onChange={(e) => setField("tlsFragment", e.target.checked)}
                         className="w-4 h-4 accent-primary"
                       />
-                      <span>Fragment</span>
+                      <span>{t("nodeForm.fragment")}</span>
                     </label>
                   </div>
                 </div>
@@ -220,14 +228,16 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                     type="text"
                     value={form.realityPubKey}
                     onChange={(e) => setField("realityPubKey", e.target.value)}
-                    placeholder="REALITY Public Key"
+                    aria-label={t("nodeForm.realityPubKey")}
+                    placeholder={t("nodeForm.realityPubKey")}
                     className="sketch-input text-xs font-mono"
                   />
                   <input
                     type="text"
                     value={form.realityShortId}
                     onChange={(e) => setField("realityShortId", e.target.value)}
-                    placeholder="REALITY Short ID"
+                    aria-label={t("nodeForm.realityShortId")}
+                    placeholder={t("nodeForm.realityShortId")}
                     className="sketch-input text-xs font-mono"
                   />
                 </div>
@@ -275,7 +285,7 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                         onChange={(e) => setField("muxPadding", e.target.checked)}
                         className="w-4 h-4 accent-primary"
                       />
-                      <span>Padding</span>
+                      <span>{t("nodeForm.padding")}</span>
                     </label>
                   </div>
                 )}
@@ -305,7 +315,8 @@ export const TransportTlsSection: React.FC<TransportTlsSectionProps> = ({
                 list="novaproxy-dialer-candidates"
                 value={form.dialerProxy}
                 onChange={(e) => setField("dialerProxy", e.target.value)}
-                placeholder="Upstream proxy name/tag (optional)"
+                aria-label={t("nodeForm.dialerProxy")}
+                placeholder={t("nodeForm.dialerProxy")}
                 className="sketch-input text-xs font-mono"
               />
               <datalist id="novaproxy-dialer-candidates">

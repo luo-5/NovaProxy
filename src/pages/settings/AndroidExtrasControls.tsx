@@ -67,7 +67,7 @@ export function AndroidExtrasControls({ state, compact = false }: { state: Setti
               {t("settings.qsTileTitle")}
             </span>
             <span className="sketch-badge sketch-badge-green text-[10px]">
-              Android QS
+              {t("settings.qsBadge")}
             </span>
           </div>
           <p className="text-[11px] text-muted-foreground leading-relaxed">
@@ -81,7 +81,7 @@ export function AndroidExtrasControls({ state, compact = false }: { state: Setti
               {t("settings.widgetAndNotifTitle")}
             </span>
             <span className="sketch-badge sketch-badge-blue text-[10px]">
-              AppWidget
+              {t("settings.widgetBadge")}
             </span>
           </div>
           <p className="text-[11px] text-muted-foreground leading-relaxed">

@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import React, { useEffect, useId, useMemo, useState } from "react";
 import { formatBytes } from "../lib/utils";
 import type { TrafficPoint } from "../stores/appStore";
@@ -66,6 +67,7 @@ export const SpeedChart: React.FC<SpeedChartProps> = ({
   data,
   heightClassName = "h-20 md:h-44",
 }) => {
+  const { t } = useTranslation();
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const [hover, setHover] = useState<HoverState | null>(null);
   const isV10Clean = useIsV10Clean();
@@ -193,7 +195,7 @@ export const SpeedChart: React.FC<SpeedChartProps> = ({
       <div
         className="relative min-w-0 cursor-crosshair touch-pan-y"
         role="img"
-        aria-label="实时下行与上行速度曲线"
+        aria-label={t("art.speedChart")}
         onMouseMove={handleMouseMove}
         onMouseLeave={() => setHover(null)}
       >
@@ -421,13 +423,13 @@ export const SpeedChart: React.FC<SpeedChartProps> = ({
               {activePoint.time || "—"}
             </span>
             <div className="flex justify-between gap-3">
-              <span>↓ DOWN</span>
+              <span>{t("art.down")}</span>
               <strong className="font-medium" style={{ color: DOWN_COLOR }}>
                 {formatBytes(safeValue(activePoint.down), 1)}/s
               </strong>
             </div>
             <div className="flex justify-between gap-3">
-              <span>↑ UP</span>
+              <span>{t("art.up")}</span>
               <strong className="font-medium" style={{ color: UP_COLOR }}>
                 {formatBytes(safeValue(activePoint.up), 1)}/s
               </strong>

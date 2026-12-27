@@ -28,8 +28,8 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
       return t("proxies.privateKey");
     }
     if (protocol === "snell") return "PSK";
-    if (protocol === "sudoku") return "Sudoku Key";
-    if (protocol === "tailscale") return "Auth Key (Optional)";
+    if (protocol === "sudoku") return t("nodeForm.sudokuKey");
+    if (protocol === "tailscale") return t("nodeForm.authKey");
     if (
       protocol === "socks5" ||
       protocol === "http" ||
@@ -85,14 +85,16 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             type="text"
             value={form.ssPlugin}
             onChange={(e) => setField("ssPlugin", e.target.value)}
-            placeholder="Plugin (e.g. obfs-local)"
+            aria-label={t("nodeForm.ssPlugin")}
+            placeholder={t("nodeForm.ssPlugin")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.ssPluginOpts}
             onChange={(e) => setField("ssPluginOpts", e.target.value)}
-            placeholder="Plugin opts"
+            aria-label={t("nodeForm.ssPluginOpts")}
+            placeholder={t("nodeForm.ssPluginOpts")}
             className="sketch-input text-xs font-mono"
           />
         </div>
@@ -104,28 +106,32 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             type="text"
             value={form.ssrProtocol}
             onChange={(e) => setField("ssrProtocol", e.target.value)}
-            placeholder="SSR protocol (origin)"
+            aria-label={t("nodeForm.ssrProtocol")}
+            placeholder={t("nodeForm.ssrProtocol")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.ssrProtocolParam}
             onChange={(e) => setField("ssrProtocolParam", e.target.value)}
-            placeholder="Protocol param"
+            aria-label={t("nodeForm.ssrProtocolParam")}
+            placeholder={t("nodeForm.ssrProtocolParam")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.ssrObfs}
             onChange={(e) => setField("ssrObfs", e.target.value)}
-            placeholder="Obfs (plain)"
+            aria-label={t("nodeForm.ssrObfs")}
+            placeholder={t("nodeForm.ssrObfs")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.ssrObfsParam}
             onChange={(e) => setField("ssrObfsParam", e.target.value)}
-            placeholder="Obfs param"
+            aria-label={t("nodeForm.ssrObfsParam")}
+            placeholder={t("nodeForm.ssrObfsParam")}
             className="sketch-input text-xs font-mono"
           />
         </div>
@@ -138,7 +144,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
               ? "UUID"
               : protocol === "socks5" || protocol === "http"
                 ? t("proxies.usernameOptional")
-                : "Username"}
+                : t("nodeForm.username")}
           </label>
           <input
             type="text"
@@ -164,7 +170,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             placeholder={
               protocol === "vless" || protocol === "vmess"
                 ? "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-                : "Enter secret or key"
+                : t("nodeForm.secret")
             }
             className="sketch-input text-xs font-mono"
           />
@@ -175,13 +181,14 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
       {protocol === "vless" && (
         <div>
           <label className="block text-xs font-medium text-muted-foreground mb-1">
-            Flow (e.g. xtls-rprx-vision)
+            {t("nodeForm.flow")}
           </label>
           <input
             type="text"
             value={form.vlessFlow}
             onChange={(e) => setField("vlessFlow", e.target.value)}
-            placeholder="xtls-rprx-vision (optional)"
+            aria-label={t("nodeForm.vlessFlow")}
+            placeholder={t("nodeForm.vlessFlow")}
             className="sketch-input text-xs font-mono"
           />
         </div>
@@ -192,7 +199,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label className="block text-xs font-medium text-muted-foreground mb-1">
-              Alter ID
+              {t("nodeForm.alterId")}
             </label>
             <input
               type="number"
@@ -203,17 +210,17 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
           </div>
           <div>
             <label className="block text-xs font-medium text-muted-foreground mb-1">
-              Security
+              {t("nodeForm.security")}
             </label>
             <select
               value={form.vmessSecurity}
               onChange={(e) => setField("vmessSecurity", e.target.value)}
               className="sketch-input text-xs"
             >
-              <option value="auto">auto</option>
+              <option value="auto">{t("common.auto")}</option>
               <option value="aes-128-gcm">aes-128-gcm</option>
               <option value="chacha20-poly1305">chacha20-poly1305</option>
-              <option value="none">none</option>
+              <option value="none">{t("common.none")}</option>
             </select>
           </div>
         </div>
@@ -235,21 +242,24 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             type="text"
             value={form.hyObfs}
             onChange={(e) => setField("hyObfs", e.target.value)}
-            placeholder="Obfs (optional)"
+            aria-label={t("nodeForm.hyObfs")}
+            placeholder={t("nodeForm.hyObfs")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="number"
             value={form.upMbps}
             onChange={(e) => setField("upMbps", e.target.value)}
-            placeholder="Up Mbps (50)"
+            aria-label={t("nodeForm.upMbps")}
+            placeholder={t("nodeForm.upMbps")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="number"
             value={form.downMbps}
             onChange={(e) => setField("downMbps", e.target.value)}
-            placeholder="Down Mbps (100)"
+            aria-label={t("nodeForm.downMbps")}
+            placeholder={t("nodeForm.downMbps")}
             className="sketch-input text-xs font-mono"
           />
         </div>
@@ -262,42 +272,48 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             type="text"
             value={form.hyPorts}
             onChange={(e) => setField("hyPorts", e.target.value)}
-            placeholder="Port hop (e.g. 20000-30000)"
+            aria-label={t("nodeForm.hyPorts")}
+            placeholder={t("nodeForm.hyPorts")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="number"
             value={form.hyHopInterval}
             onChange={(e) => setField("hyHopInterval", e.target.value)}
-            placeholder="Hop interval (s)"
+            aria-label={t("nodeForm.hyHopInterval")}
+            placeholder={t("nodeForm.hyHopInterval")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.hyObfs}
             onChange={(e) => setField("hyObfs", e.target.value)}
-            placeholder="Obfs type (salamander)"
+            aria-label={t("nodeForm.hy2Obfs")}
+            placeholder={t("nodeForm.hy2Obfs")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.hyObfsPassword}
             onChange={(e) => setField("hyObfsPassword", e.target.value)}
-            placeholder="Obfs password"
+            aria-label={t("nodeForm.hyObfsPassword")}
+            placeholder={t("nodeForm.hyObfsPassword")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="number"
             value={form.upMbps}
             onChange={(e) => setField("upMbps", e.target.value)}
-            placeholder="Up Mbps (optional)"
+            aria-label={t("nodeForm.hy2Up")}
+            placeholder={t("nodeForm.hy2Up")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="number"
             value={form.downMbps}
             onChange={(e) => setField("downMbps", e.target.value)}
-            placeholder="Down Mbps (optional)"
+            aria-label={t("nodeForm.hy2Down")}
+            placeholder={t("nodeForm.hy2Down")}
             className="sketch-input text-xs font-mono"
           />
           <label className="col-span-2 flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
@@ -329,7 +345,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             onChange={(e) => setField("tuicUdpMode", e.target.value)}
             className="sketch-input text-xs"
           >
-            <option value="native">native</option>
+            <option value="native">{t("nodeForm.native")}</option>
             <option value="quic">quic</option>
           </select>
           <label className="col-span-2 flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
@@ -339,7 +355,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
               onChange={(e) => setField("tuicZeroRtt", e.target.checked)}
               className="w-4 h-4 accent-primary"
             />
-            <span>0-RTT Handshake</span>
+            <span>{t("nodeForm.zeroRtt")}</span>
           </label>
         </div>
       )}
@@ -357,7 +373,8 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
               type="text"
               value={form.wgPublicKey}
               onChange={(e) => setField("wgPublicKey", e.target.value)}
-              placeholder="Base64 public key"
+              aria-label={t("nodeForm.wgPublicKey")}
+              placeholder={t("nodeForm.wgPublicKey")}
               className="sketch-input text-xs font-mono"
             />
           </div>
@@ -366,7 +383,8 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
               type="text"
               value={form.wgLocalAddress}
               onChange={(e) => setField("wgLocalAddress", e.target.value)}
-              placeholder="Local CIDR (10.0.0.2/32)"
+              aria-label={t("nodeForm.wgLocalAddress")}
+              placeholder={t("nodeForm.wgLocalAddress")}
               className="sketch-input text-xs font-mono"
             />
             <input
@@ -382,7 +400,8 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
               type="text"
               value={form.wgPresharedKey}
               onChange={(e) => setField("wgPresharedKey", e.target.value)}
-              placeholder="Preshared Key (optional)"
+              aria-label={t("nodeForm.wgPresharedKey")}
+              placeholder={t("nodeForm.wgPresharedKey")}
               className="sketch-input text-xs font-mono"
             />
           )}
@@ -391,7 +410,8 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
               type="text"
               value={form.masqueCongestion}
               onChange={(e) => setField("masqueCongestion", e.target.value)}
-              placeholder="Congestion control (optional)"
+              aria-label={t("nodeForm.masqueCongestion")}
+              placeholder={t("nodeForm.masqueCongestion")}
               className="sketch-input text-xs font-mono"
             />
           )}
@@ -402,7 +422,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
       {protocol === "amneziawg" && (
         <div className="sketch-card-flat p-3 space-y-2">
           <p className="text-[11px] font-semibold text-muted-foreground">
-            AmneziaWG Obfuscation (Jc / Jmin / Jmax / S1-S2 / H1-H4)
+            {t("nodeForm.awgObfs")}
           </p>
           <div className="grid grid-cols-3 gap-2">
             <input
@@ -483,21 +503,24 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             type="text"
             value={form.anytlsCheckInterval}
             onChange={(e) => setField("anytlsCheckInterval", e.target.value)}
-            placeholder="Check (30s)"
+            aria-label={t("nodeForm.anytlsCheckInterval")}
+            placeholder={t("nodeForm.anytlsCheckInterval")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.anytlsTimeout}
             onChange={(e) => setField("anytlsTimeout", e.target.value)}
-            placeholder="Timeout (30s)"
+            aria-label={t("nodeForm.anytlsTimeout")}
+            placeholder={t("nodeForm.anytlsTimeout")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="number"
             value={form.anytlsMinIdle}
             onChange={(e) => setField("anytlsMinIdle", e.target.value)}
-            placeholder="Min idle"
+            aria-label={t("nodeForm.anytlsMinIdle")}
+            placeholder={t("nodeForm.anytlsMinIdle")}
             className="sketch-input text-xs font-mono"
           />
         </div>
@@ -511,29 +534,32 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             onChange={(e) => setField("shadowtlsVersion", e.target.value)}
             className="sketch-input text-xs"
           >
-            <option value="3">Version 3</option>
-            <option value="2">Version 2</option>
-            <option value="1">Version 1</option>
+            <option value="3">v3</option>
+            <option value="2">v2</option>
+            <option value="1">v1</option>
           </select>
           <input
             type="text"
             value={form.shadowtlsInnerProto}
             onChange={(e) => setField("shadowtlsInnerProto", e.target.value)}
-            placeholder="Inner proto (shadowsocks)"
+            aria-label={t("nodeForm.shadowtlsInnerProto")}
+            placeholder={t("nodeForm.shadowtlsInnerProto")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.shadowtlsInnerMethod}
             onChange={(e) => setField("shadowtlsInnerMethod", e.target.value)}
-            placeholder="Inner method"
+            aria-label={t("nodeForm.shadowtlsInnerMethod")}
+            placeholder={t("nodeForm.shadowtlsInnerMethod")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.shadowtlsInnerPass}
             onChange={(e) => setField("shadowtlsInnerPass", e.target.value)}
-            placeholder="Inner password"
+            aria-label={t("nodeForm.shadowtlsInnerPass")}
+            placeholder={t("nodeForm.shadowtlsInnerPass")}
             className="sketch-input text-xs font-mono"
           />
         </div>
@@ -548,7 +574,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             onChange={(e) => setField("naiveQuic", e.target.checked)}
             className="w-4 h-4 accent-primary"
           />
-          <span>Enable QUIC (HTTP/3)</span>
+          <span>{t("nodeForm.quic")}</span>
         </label>
       )}
 
@@ -569,14 +595,16 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             type="text"
             value={form.snellObfsMode}
             onChange={(e) => setField("snellObfsMode", e.target.value)}
-            placeholder="Obfs (http/tls)"
+            aria-label={t("nodeForm.snellObfsMode")}
+            placeholder={t("nodeForm.snellObfsMode")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.snellObfsHost}
             onChange={(e) => setField("snellObfsHost", e.target.value)}
-            placeholder="Obfs host"
+            aria-label={t("nodeForm.snellObfsHost")}
+            placeholder={t("nodeForm.snellObfsHost")}
             className="sketch-input text-xs font-mono"
           />
         </div>
@@ -597,14 +625,16 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             type="text"
             value={form.mieruPortRange}
             onChange={(e) => setField("mieruPortRange", e.target.value)}
-            placeholder="Port range"
+            aria-label={t("nodeForm.mieruPortRange")}
+            placeholder={t("nodeForm.mieruPortRange")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.mieruMux}
             onChange={(e) => setField("mieruMux", e.target.value)}
-            placeholder="Multiplexing"
+            aria-label={t("nodeForm.mieruMux")}
+            placeholder={t("nodeForm.mieruMux")}
             className="sketch-input text-xs font-mono"
           />
         </div>
@@ -617,14 +647,16 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             rows={2}
             value={form.sshPrivateKey}
             onChange={(e) => setField("sshPrivateKey", e.target.value)}
-            placeholder="SSH Private Key (optional)"
+            aria-label={t("nodeForm.sshPrivateKey")}
+            placeholder={t("nodeForm.sshPrivateKey")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.sshPassphrase}
             onChange={(e) => setField("sshPassphrase", e.target.value)}
-            placeholder="Private Key Passphrase (optional)"
+            aria-label={t("nodeForm.sshPassphrase")}
+            placeholder={t("nodeForm.sshPassphrase")}
             className="sketch-input text-xs font-mono"
           />
         </div>
@@ -649,7 +681,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
               onChange={(e) => setField("trustHealthCheck", e.target.checked)}
               className="w-4 h-4 accent-primary"
             />
-            <span>Health Check</span>
+            <span>{t("nodeForm.health")}</span>
           </label>
         </div>
       )}
@@ -661,14 +693,16 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             type="text"
             value={form.tsControlUrl}
             onChange={(e) => setField("tsControlUrl", e.target.value)}
-            placeholder="Headscale / Control URL (optional)"
+            aria-label={t("nodeForm.tsControlUrl")}
+            placeholder={t("nodeForm.tsControlUrl")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.tsExitNode}
             onChange={(e) => setField("tsExitNode", e.target.value)}
-            placeholder="Exit Node IP or Name (optional)"
+            aria-label={t("nodeForm.tsExitNode")}
+            placeholder={t("nodeForm.tsExitNode")}
             className="sketch-input text-xs font-mono"
           />
           <div className="flex items-center gap-4">
@@ -679,7 +713,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
                 onChange={(e) => setField("tsAcceptRoutes", e.target.checked)}
                 className="w-4 h-4 accent-primary"
               />
-              <span>Accept Routes</span>
+              <span>{t("nodeForm.acceptRoutes")}</span>
             </label>
             <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
               <input
@@ -688,7 +722,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
                 onChange={(e) => setField("tsEphemeral", e.target.checked)}
                 className="w-4 h-4 accent-primary"
               />
-              <span>Ephemeral</span>
+              <span>{t("nodeForm.ephemeral")}</span>
             </label>
           </div>
         </div>
@@ -701,14 +735,16 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             type="text"
             value={form.torExecPath}
             onChange={(e) => setField("torExecPath", e.target.value)}
-            placeholder="Tor executable path (optional)"
+            aria-label={t("nodeForm.torExecPath")}
+            placeholder={t("nodeForm.torExecPath")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.torExtraArgs}
             onChange={(e) => setField("torExtraArgs", e.target.value)}
-            placeholder="Extra args (space-separated)"
+            aria-label={t("nodeForm.torExtraArgs")}
+            placeholder={t("nodeForm.torExtraArgs")}
             className="sketch-input text-xs font-mono"
           />
         </div>
@@ -721,28 +757,32 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({ form, setField }
             type="text"
             value={form.sudokuAead}
             onChange={(e) => setField("sudokuAead", e.target.value)}
-            placeholder="AEAD method (chacha20-poly1305)"
+            aria-label={t("nodeForm.sudokuAead")}
+            placeholder={t("nodeForm.sudokuAead")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="text"
             value={form.sudokuTableType}
             onChange={(e) => setField("sudokuTableType", e.target.value)}
-            placeholder="Table type (optional)"
+            aria-label={t("nodeForm.sudokuTableType")}
+            placeholder={t("nodeForm.sudokuTableType")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="number"
             value={form.sudokuPadMin}
             onChange={(e) => setField("sudokuPadMin", e.target.value)}
-            placeholder="Padding min"
+            aria-label={t("nodeForm.sudokuPadMin")}
+            placeholder={t("nodeForm.sudokuPadMin")}
             className="sketch-input text-xs font-mono"
           />
           <input
             type="number"
             value={form.sudokuPadMax}
             onChange={(e) => setField("sudokuPadMax", e.target.value)}
-            placeholder="Padding max"
+            aria-label={t("nodeForm.sudokuPadMax")}
+            placeholder={t("nodeForm.sudokuPadMax")}
             className="sketch-input text-xs font-mono"
           />
         </div>

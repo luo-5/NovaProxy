@@ -199,7 +199,7 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. My Provider VIP"
+            placeholder={t("nodeForm.subscriptionName")}
             className="sketch-input w-full min-h-[44px] md:min-h-[38px] text-xs"
           />
         </div>

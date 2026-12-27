@@ -372,7 +372,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                     void handleQuickImport();
                   }
                 }}
-                placeholder="vless://... or vmess://... or ss://..."
+                placeholder={t("nodeForm.shareLinks")}
                 className="sketch-input w-full p-3 text-xs font-mono"
               />
               <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
@@ -397,7 +397,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                 type="text"
                 value={form.name}
                 onChange={(e) => setField("name", e.target.value)}
-                placeholder="e.g. Hong Kong 01"
+                placeholder={t("nodeForm.name")}
                 className="sketch-input w-full px-3 py-2 text-xs"
               />
             </div>
@@ -443,7 +443,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                 required
                 value={form.server}
                 onChange={(e) => setField("server", e.target.value)}
-                placeholder="domain or IP address"
+                placeholder={t("nodeForm.server")}
                 className="sketch-input w-full px-3 py-2 text-xs"
               />
             </div>

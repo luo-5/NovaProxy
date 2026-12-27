@@ -73,7 +73,7 @@ export function TelemetryBody({ state }: { state: LogsState }) {
           <span className="text-sm font-bold font-mono tabular-nums text-foreground">
             {telemetry?.subscription_refresh_count ?? 0} /{" "}
             <span className={(telemetry?.subscription_fail_count ?? 0) > 0 ? "text-[color:var(--sketch-amber-ink)]" : ""}>
-              {telemetry?.subscription_fail_count ?? 0} err
+              {t("logs.failures", { count: telemetry?.subscription_fail_count ?? 0 })}
             </span>
           </span>
         </div>
@@ -138,7 +138,7 @@ export function TelemetryBody({ state }: { state: LogsState }) {
                     {p.timeouts} {t("logs.protoTimeouts")}
                   </span>
                 )}
-                <span className="text-muted-foreground">avg {p.avg_ms}ms</span>
+                <span className="text-muted-foreground">{t("logs.avgLatency", { ms: p.avg_ms })}</span>
               </div>
             ))}
           </div>

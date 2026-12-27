@@ -63,7 +63,7 @@ export const Logs: React.FC = () => {
             <h2 className="text-2xl">{t("logs.title")}</h2>
             {platformInfo?.is_debug_build && (
               <span className="sketch-badge sketch-badge-amber text-[10px] font-bold uppercase tracking-wider">
-                DEBUG
+                {t("common.debugBuild")}
               </span>
             )}
           </div>
@@ -135,7 +135,7 @@ export const Logs: React.FC = () => {
           <span className="inline-flex h-2 w-2 rounded-full bg-[color:var(--sketch-blue)] animate-pulse shrink-0" />
           <span className="font-semibold">{t("logs.verboseRecordingTitle")}</span>
           <span className="sketch-badge sketch-badge-blue text-[10px] font-mono">
-            {deriveVerboseDiagnosticsUiSummary(true).badge}
+            {t("logLevel.debug")} · {deriveVerboseDiagnosticsUiSummary(true).rotationLabel}
           </span>
           <span className="text-[11px] opacity-90">
             {t("logs.verboseRecordingDesc")}

@@ -281,7 +281,7 @@ export const Sidebar: React.FC = () => {
                 </h1>
                 {platformInfo?.is_debug_build && (
                   <span className="sketch-badge sketch-badge-amber text-[9px] font-bold uppercase tracking-wider">
-                    DEBUG
+                    {t("common.debugBuild")}
                   </span>
                 )}
               </div>
@@ -427,7 +427,7 @@ export const Sidebar: React.FC = () => {
             </span>
             {platformInfo?.is_debug_build && (
               <span className="sketch-badge sketch-badge-amber text-[9px] font-bold uppercase tracking-wider shrink-0">
-                DBG
+                {t("common.debugBuild")}
               </span>
             )}
           </div>
@@ -468,7 +468,7 @@ export const Sidebar: React.FC = () => {
       <dialog
         ref={drawerRef}
         id="nova-mobile-drawer"
-        aria-label="Navigation menu"
+        aria-label={t("nav.menu")}
         onPointerDown={(e) => {
           pointerDownOutsideRef.current = isPointOutsideSheet(e.clientX, e.clientY);
         }}
@@ -530,7 +530,7 @@ export const Sidebar: React.FC = () => {
                       </span>
                       {platformInfo?.is_debug_build && (
                         <span className="sketch-badge sketch-badge-amber text-[9px] font-bold uppercase tracking-wider">
-                          DEBUG
+                          {t("common.debugBuild")}
                         </span>
                       )}
                     </div>

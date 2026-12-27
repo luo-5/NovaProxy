@@ -22,7 +22,7 @@ export function useProxyActions() {
   const exitCheckEnabled = Boolean(appSettings?.exit_check_enabled);
   const isNoClashApi = isConnected && coreStatus !== null && !coreStatus.supports_clash_api;
   const isMoonlit = useIsMoonlitSketch();
-  const pageKicker = useDraftingKicker("FIG. 02 / NODE STUDIES", "PLATE — 02 · PROXY NODES");
+  const pageKicker = useDraftingKicker(t("art.proxies"), t("art.proxiesClean"));
 
   const [nodes, setNodes] = useState<ProxyNode[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);

@@ -8,7 +8,7 @@ export function LogConsole({ state }: { state: LogsState }) {
     t, logs, verboseDiagnostics, viewMode, autoScroll, setAutoScroll, telemetry,
     diskFileContent, setShowAllLogs, logContainerRef, filteredLogs, handleCopySingleLog,
     MOBILE_LOG_CAP, isLogsCapped, displayedLogs, isMoonlit, levelBadgeClass, hasLogFilters,
-    resetLogFilters,
+    resetLogFilters, levelLabels,
   } = state;
   return (
     <>
@@ -107,7 +107,7 @@ export function LogConsole({ state }: { state: LogsState }) {
                         {new Date(entry.timestamp).toLocaleTimeString()}
                       </span>
                       <span className={levelBadgeClass(entry.level)}>
-                        {entry.level}
+                        {levelLabels.get(lv) ?? entry.level}
                       </span>
                       <span className="sketch-badge text-[10px] font-mono text-muted-foreground shrink-0">
                         {sourceTag}

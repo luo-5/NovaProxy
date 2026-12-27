@@ -179,7 +179,7 @@ export const AddRuleModal: React.FC<AddRuleModalProps> = ({
             required
             value={rulePattern}
             onChange={(e) => setRulePattern(e.target.value)}
-            placeholder="e.g. openai.com or 8.8.8.8/32"
+            placeholder={t("nodeForm.rulePattern")}
             className="sketch-input w-full min-h-[44px] md:min-h-[38px] text-xs font-mono"
           />
         </div>

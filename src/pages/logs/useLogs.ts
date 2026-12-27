@@ -283,14 +283,14 @@ export function useLogs() {
     if (!isPageVisible || viewMode !== "files" || !selectedLogFile) return;
     let cancelled = false;
     void readLogFile(selectedLogFile, 500)
-      .catch((err) => `Failed to read log file: ${String(err)}`)
+      .catch((err) => t("logs.fileReadFailed", { error: sanitizeFrontendDiagnosticText(String(err)) }))
       .then((content) => {
         if (!cancelled) setDiskFile({ name: selectedLogFile, content });
       });
     return () => {
       cancelled = true;
     };
-  }, [isPageVisible, viewMode, selectedLogFile, diskRevision]);
+  }, [isPageVisible, viewMode, selectedLogFile, diskRevision, t]);
 
   useEffect(() => {
     if (autoScroll && viewMode === "live" && isPageVisible && logContainerRef.current) {
@@ -608,7 +608,7 @@ export function useLogs() {
   const isRunning = lifecycleState === "running";
   const isZh = i18n.language.startsWith("zh");
   const isMoonlit = useIsMoonlitSketch();
-  const pageKicker = useDraftingKicker("FIG. 06 / FIELD NOTES", "PLATE — 06 · LOGS");
+  const pageKicker = useDraftingKicker(t("art.logs"), t("art.logsClean"));
 
   const levelBadgeClass = (level: string) => {
     switch (level) {
@@ -644,18 +644,21 @@ export function useLogs() {
     [logs]
   );
 
+  const levelLabels = new Map<string, string>([
+    ["error", t("logLevel.error")],
+    ["warn", t("logLevel.warn")],
+    ["info", t("logLevel.info")],
+    ["debug", t("logLevel.debug")],
+    ["trace", t("logLevel.trace")],
+  ]);
   const mobileLevelChips = [
-    { value: "all", label: "ALL" },
+    { value: "all", label: t("common.all") },
     {
       value: "warn_error",
-      label: warnErrorCount > 0 ? `W/E (${warnErrorCount})` : "W/E",
+      label: t("logs.warnErrorOnly") + (warnErrorCount ? ` (${warnErrorCount})` : ""),
     },
-    { value: "error", label: "ERR" },
-    { value: "warn", label: "WARN" },
-    { value: "info", label: "INFO" },
-    { value: "debug", label: "DBG" },
-    { value: "trace", label: "TRC" },
-  ] as const;
+    ...Array.from(levelLabels, ([value, label]) => ({ value, label })),
+  ];
 
   const mobileSourceChips = [
     { value: "all", label: t("common.all") },
@@ -695,7 +698,7 @@ export function useLogs() {
     handleToggleEffectiveConfig, filteredLogs, handleCopyBugReport, handleCopyLogs,
     handleCopySingleLog, MOBILE_LOG_CAP, isLogsCapped, displayedLogs, lifecycleState,
     lifecycleLabel, isRunning, isZh, isMoonlit, pageKicker, levelBadgeClass,
-    insightSeverityClass, warnErrorCount, mobileLevelChips, mobileSourceChips,
+    insightSeverityClass, warnErrorCount, levelLabels, mobileLevelChips, mobileSourceChips,
     hasLogFilters, resetLogFilters,
   } as const;
 }

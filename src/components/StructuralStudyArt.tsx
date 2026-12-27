@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import React, { useId } from "react";
 
 interface StructuralStudyArtProps {
@@ -188,6 +189,7 @@ export const StructuralStudyArt: React.FC<StructuralStudyArtProps> = ({
   connected,
   className = "",
 }) => {
+  const { t } = useTranslation();
   const hatchId = `structural-hatch-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
 
   return (
@@ -197,7 +199,7 @@ export const StructuralStudyArt: React.FC<StructuralStudyArtProps> = ({
       data-state={connected ? "connected" : "standby"}
       viewBox="0 0 460 560"
       role="img"
-      aria-label="Structural study isometric compass sketch"
+      aria-label={t("art.compass")}
     >
       <defs>
         <pattern
@@ -429,8 +431,8 @@ export const StructuralStudyArt: React.FC<StructuralStudyArtProps> = ({
         <text x="403" y="278">E</text>
         <text x="225" y="507">S</text>
         <text x="31" y="278">W</text>
-        <text x="27" y="536">ISOMETRIC STUDY · 1:100</text>
-        <text x="339" y="536">PL. 004</text>
+        <text x="27" y="536">{t("art.isometric")}</text>
+        <text x="339" y="536">{t("art.figure")}</text>
       </g>
     </svg>
   );

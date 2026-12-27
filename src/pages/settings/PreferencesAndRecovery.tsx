@@ -101,7 +101,7 @@ export function PreferencesAndRecovery({ state }: { state: SettingsState }) {
                       : "bg-secondary text-muted-foreground border-transparent"
                   }`}
                 >
-                  {verboseSummary.badge}
+                  {t(`logLevel.${verboseSummary.effectiveLevel}`)} · {verboseSummary.rotationLabel}
                 </span>
               </div>
               <p className="text-[11px] text-muted-foreground leading-relaxed">

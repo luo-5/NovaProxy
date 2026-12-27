@@ -79,11 +79,11 @@ export function ControlsBody({ state }: { state: LogsState }) {
             }}
             className="sketch-input w-auto text-xs px-2.5 pr-7 py-1.5 min-h-[38px] md:min-h-0 whitespace-nowrap min-w-[84px]"
           >
-            <option value="trace">trace</option>
-            <option value="debug">debug</option>
-            <option value="info">info</option>
-            <option value="warn">warn</option>
-            <option value="error">error</option>
+            <option value="trace">{t("logLevel.trace")}</option>
+            <option value="debug">{t("logLevel.debug")}</option>
+            <option value="info">{t("logLevel.info")}</option>
+            <option value="warn">{t("logLevel.warn")}</option>
+            <option value="error">{t("logLevel.error")}</option>
           </select>
         </label>
 

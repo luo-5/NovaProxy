@@ -20,7 +20,7 @@ export function useSubscriptions() {
   const { setActiveNode, setAppSettings, platformInfo } = useAppStore();
   const isMoonlit = useIsMoonlitSketch();
   const isV10Clean = useIsV10Clean();
-  const pageKicker = useDraftingKicker("FIG. 03 / FEED REGISTRY", "PLATE — 03 · SUBSCRIPTIONS");
+  const pageKicker = useDraftingKicker(t("art.subscriptions"), t("art.subscriptionsClean"));
 
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [loading, setLoading] = useState<boolean>(true);

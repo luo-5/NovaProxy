@@ -19,7 +19,7 @@ export function useRules() {
   const ruleSimulatorEnabled = Boolean(appSettings?.rule_simulator_enabled);
   const supportsClashApi = !isConnected || (coreStatus?.supports_clash_api ?? true);
   const isMoonlit = useIsMoonlitSketch();
-  const pageKicker = useDraftingKicker("FIG. 04 / FLOW CHART", "PLATE — 04 · ROUTING RULES");
+  const pageKicker = useDraftingKicker(t("art.rules"), t("art.rulesClean"));
 
   const [routingSettings, setRoutingSettings] = useState<RoutingSettings | null>(null);
   const routingSettingsRef = useRef<RoutingSettings | null>(null);
@@ -170,9 +170,9 @@ export function useRules() {
     }
     if (lowerTarget === "auto") {
       return {
-        label: "AUTO",
+        label: t("common.auto"),
         style: "sketch-badge-blue",
-        searchText: "tag auto",
+        searchText: `tag auto ${t("common.auto")}`,
       };
     }
     if (!targetId || lowerTarget === "proxy") {

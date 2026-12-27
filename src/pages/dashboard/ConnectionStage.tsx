@@ -80,7 +80,7 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
 
             <div className="relative z-20 hidden w-full items-start justify-between gap-3 p-5 lg:flex">
               <div>
-                <span className="sketch-section-kicker">PLATE / 04</span>
+                <span className="sketch-section-kicker">{t("art.plate")}</span>
                 <p className="mt-1.5 font-serif text-sm text-muted-foreground">
                   {t("dashboard.stageCaption")}
                 </p>
@@ -254,14 +254,14 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
             <div className="relative z-10 flex w-full items-start justify-between gap-3 px-1 pt-0.5 lg:px-5 lg:pt-5">
               <div className="min-w-0">
                 <span className="block font-mono text-[9px] tracking-[1.2px] text-muted-foreground">
-                  NOVAPROXY / SKETCHBOOK
+                  {t("art.cover")}
                 </span>
                 <h2 className="mt-0.5 font-serif text-[16px] font-semibold leading-tight text-foreground lg:text-[18px]">
-                  Structural study
+                  {t("art.study")}
                 </h2>
               </div>
               <span className="shrink-0 whitespace-nowrap font-mono text-[9px] tracking-[1px] text-muted-foreground">
-                PLATE — 04
+                {t("art.plateNumber")}
               </span>
             </div>
 

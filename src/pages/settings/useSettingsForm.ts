@@ -43,7 +43,7 @@ export function useSettingsForm() {
     return patchSettingsRaw(partial);
   };
   const isMoonlit = useIsMoonlitSketch();
-  const pageKicker = useDraftingKicker("FIG. 07 / TITLE BLOCK", "PLATE — 07 · SYSTEM SETTINGS");
+  const pageKicker = useDraftingKicker(t("art.settings"), t("art.settingsClean"));
 
   const [version, setVersion] = useState<string>("0.2.31");
   const [autostart, setAutostart] = useState<boolean>(false);

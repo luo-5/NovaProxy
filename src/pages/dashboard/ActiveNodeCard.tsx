@@ -126,7 +126,7 @@ export function ActiveNodeCard({ state }: { state: DashboardState }) {
             </span>
             <span className="min-w-0 flex-1">
               <span className="mb-1 hidden items-center justify-between gap-2 lg:flex">
-                <span className="sketch-section-kicker">ACTIVE ROUTE</span>
+                <span className="sketch-section-kicker">{t("art.activeRoute")}</span>
                 <span
                   className={`text-[10px] font-medium ${
                     isConnected ? "text-[color:var(--status)]" : "text-muted-foreground"

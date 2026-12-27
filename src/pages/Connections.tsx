@@ -57,7 +57,7 @@ export const Connections: React.FC = () => {
   const isPageVisible = usePageVisibility();
   const isStandaloneXray = isConnected && coreStatus !== null && !coreStatus.supports_clash_api;
   const isMoonlit = useIsMoonlitSketch();
-  const pageKicker = useDraftingKicker("FIG. 05 / LINE SURVEY", "PLATE — 05 · CONNECTIONS");
+  const pageKicker = useDraftingKicker(t("art.connections"), t("art.connectionsClean"));
 
   const [connections, setConnections] = useState<ConnectionItem[]>([]);
   const [nodeNameEntries, setNodeNameEntries] = useState<Array<[string, string]>>([]);

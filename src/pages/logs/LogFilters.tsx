@@ -11,7 +11,7 @@ export function LogFilters({ state }: { state: LogsState }) {
     t, viewMode, setViewMode, searchQuery, setSearchQuery, levelFilter, setLevelFilter,
     sourceFilter, setSourceFilter, autoScroll, setAutoScroll, copied, reportCopied,
     logFiles, selectedLogFile, setSelectedLogFile, refreshLogFile, handleCopyBugReport,
-    handleCopyLogs, warnErrorCount, mobileLevelChips, mobileSourceChips,
+    handleCopyLogs, warnErrorCount, levelLabels, mobileLevelChips, mobileSourceChips,
   } = state;
   return (
     <>
@@ -81,6 +81,7 @@ export function LogFilters({ state }: { state: LogsState }) {
                   <button
                     key={chip.value}
                     type="button"
+                    aria-pressed={levelFilter === chip.value}
                     onClick={() => setLevelFilter(chip.value)}
                     className={`shrink-0 sketch-badge min-h-[34px] px-2.5 py-1 text-[11px] font-mono ${
                       levelFilter === chip.value ? "sketch-badge-blue" : "text-muted-foreground"
@@ -97,6 +98,7 @@ export function LogFilters({ state }: { state: LogsState }) {
                   <button
                     key={chip.value}
                     type="button"
+                    aria-pressed={sourceFilter === chip.value}
                     onClick={() => setSourceFilter(chip.value)}
                     className={`shrink-0 sketch-pill min-h-[30px] px-2.5 py-0.5 text-[10px] ${
                       sourceFilter === chip.value
@@ -110,6 +112,7 @@ export function LogFilters({ state }: { state: LogsState }) {
               </div>
 
               <select
+                aria-label={t("logs.allSources")}
                 value={sourceFilter}
                 onChange={(e) => setSourceFilter(e.target.value)}
                 className="hidden md:inline-block sketch-input !w-auto text-xs px-2.5 !pr-8 py-1.5 whitespace-nowrap shrink-0 min-w-[138px]"
@@ -148,23 +151,23 @@ export function LogFilters({ state }: { state: LogsState }) {
               </button>
 
               <select
+                aria-label={t("logs.level")}
                 value={levelFilter}
                 onChange={(e) => setLevelFilter(e.target.value)}
                 className="hidden md:inline-block sketch-input !w-auto text-xs px-2.5 !pr-8 py-1.5 whitespace-nowrap shrink-0 min-w-[116px]"
               >
                 <option value="all">{t("logs.allLevels")}</option>
                 <option value="warn_error">{t("logs.warnErrorOnly")}</option>
-                <option value="info">Info</option>
-                <option value="warn">Warn</option>
-                <option value="error">Error</option>
-                <option value="debug">Debug</option>
-                <option value="trace">Trace</option>
+                {Array.from(levelLabels, ([value, label]) => (
+                  <option key={value} value={value}>{label}</option>
+                ))}
               </select>
             </>
           ) : (
             <div className="flex flex-wrap items-center gap-2 flex-1">
               <FileText className="w-3.5 h-3.5 text-primary shrink-0" />
               <select
+                aria-label={t("logs.selectLogFile")}
                 value={selectedLogFile}
                 onChange={(e) => setSelectedLogFile(e.target.value)}
                 className="sketch-input w-auto flex-1 md:flex-initial min-w-0 text-xs font-mono px-2.5 pr-7 py-1.5 min-h-[38px] md:min-h-0 whitespace-nowrap"
