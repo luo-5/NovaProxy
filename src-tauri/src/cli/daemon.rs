@@ -20,6 +20,34 @@ pub struct Runtime {
     pub mode: String,
     pub key_path: Option<PathBuf>,
     pub serial: Mutex<()>,
+    pub closing: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+impl Runtime {
+    pub(super) fn for_test(root: &Path) -> Self {
+        let db = crate::storage::Database::open_in_memory().unwrap();
+        Runtime {
+            state: AppState {
+                core_manager: crate::core::CoreManager::new(root, root.join("runtime")),
+                sysproxy_manager: crate::system::SystemProxyManager::new(),
+                traffic_stats: monitor::TrafficStatsRecorder::new(db.clone()),
+                db,
+                app_data_dir: root.to_path_buf(),
+                app_update_cancel: Default::default(),
+                app_update_in_progress: Default::default(),
+                exit_check_cancel: Default::default(),
+                #[cfg(feature = "gui")]
+                deep_link_tickets: Default::default(),
+            },
+            online: false,
+            socket: root.join("cli.sock"),
+            mode: "file".to_string(),
+            key_path: Some(root.join("master.key")),
+            serial: Default::default(),
+            closing: Default::default(),
+        }
+    }
 }
 
 struct Events(std::sync::Weak<Runtime>);
@@ -125,6 +153,7 @@ pub fn open(ctx: &Context, cmd: &Cmd, online: bool) -> Result<Runtime> {
         mode: source.mode,
         key_path: source.path,
         serial: Mutex::new(()),
+        closing: Default::default(),
     })
 }
 

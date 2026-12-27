@@ -294,7 +294,9 @@ async fn read(stream: &mut Stream, max: usize) -> Result<Value> {
 async fn send(stream: &mut Stream, value: Value) -> Result<()> {
     let mut bytes = value.to_string().into_bytes();
     bytes.push(b'\n');
-    stream.write_all(&bytes).await?;
+    tokio::time::timeout(Duration::from_secs(5), stream.write_all(&bytes))
+        .await
+        .map_err(|_| offline())??;
     Ok(())
 }
 
@@ -510,9 +512,22 @@ pub async fn handle(
             | Cmd::Node(Node::Use(Pick { up: true, .. }))
     );
     let _guard = rt.serial.lock().await;
+    // Commit the shutdown decision while serialized. Clients already accepted
+    // by the listener can otherwise restart the core before the reply flushes.
+    if rt.closing.load(std::sync::atomic::Ordering::Acquire) {
+        drop(_guard);
+        return send(
+            &mut c.stream,
+            json!({"id":id,"ok":false,"code":5,"error":"守护进程正在关闭"}),
+        )
+        .await;
+    }
     let result = commands::execute(&rt, cmd).await;
     let shutdown = (stop && result.is_ok())
         || (auto && starting && result.is_err() && rt.state.core_manager.status().pid.is_none());
+    if shutdown {
+        rt.closing.store(true, std::sync::atomic::Ordering::Release);
+    }
     drop(_guard);
     if req["method"] == "node.test_stream" {
         if let Ok(Value::Array(rows)) = &result {
@@ -526,11 +541,11 @@ pub async fn handle(
         Ok(v) => json!({"id":id,"ok":true,"result":v,"error":null,"code":0}),
         Err(e) => json!({"id":id,"ok":false,"error":e.1,"code":e.0}),
     };
-    let written = tokio::time::timeout(Duration::from_secs(5), send(&mut c.stream, reply)).await;
+    let written = send(&mut c.stream, reply).await;
     if shutdown {
         quit.notify_one()
     }
-    written.map_err(|_| offline())?
+    written
 }
 
 pub async fn follow(ctx: &Context, cmd: &Cmd) -> Result<u8> {
@@ -753,6 +768,32 @@ mod tests {
         };
         let mut request = json!({"id":1,"method":"cli.execute","params":cmd});
         assert!(matches!(decode(&mut request), Err(Error(2, _))));
+    }
+
+    #[tokio::test]
+    async fn queued_clients_cannot_execute_after_shutdown_is_accepted() {
+        let ctx = fixture();
+        let server = Server::bind(&ctx, false).await.unwrap();
+        let rt = Arc::new(daemon::Runtime::for_test(&ctx.dir));
+        let quit = Arc::new(tokio::sync::Notify::new());
+        let first = connect(&ctx).await.unwrap().unwrap();
+        let second = connect(&ctx).await.unwrap().unwrap();
+        for (client, cmd, code) in [(first, Cmd::Shutdown, 0), (second, Cmd::Ping, 5)] {
+            let (stream, _) = server.listener.accept().await.unwrap();
+            let incoming = server.accept(stream).unwrap();
+            let (result, written) = tokio::join!(
+                call(client, &cmd),
+                handle(incoming, rt.clone(), quit.clone(), false)
+            );
+            written.unwrap();
+            assert_eq!(result.err().map_or(0, |e| e.0), code);
+        }
+        tokio::time::timeout(Duration::from_secs(1), quit.notified())
+            .await
+            .unwrap();
+        drop(rt);
+        drop(server);
+        fs::remove_dir_all(&ctx.dir).unwrap();
     }
 
     #[tokio::test]

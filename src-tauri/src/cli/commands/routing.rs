@@ -346,19 +346,7 @@ mod tests {
     #[test]
     fn preset_command_preview_apply_and_json_agree() {
         let root = crate::test_support::WorkDir::new();
-        let db = crate::storage::Database::open_in_memory().unwrap();
-        let state = AppState {
-            core_manager: crate::core::CoreManager::new(&root.0, root.0.join("runtime")),
-            sysproxy_manager: crate::system::SystemProxyManager::new(),
-            traffic_stats: monitor::TrafficStatsRecorder::new(db.clone()),
-            db,
-            app_data_dir: root.0.clone(),
-            app_update_cancel: Default::default(),
-            app_update_in_progress: Default::default(),
-            exit_check_cancel: Default::default(),
-            #[cfg(feature = "gui")]
-            deep_link_tickets: Default::default(),
-        };
+        let state = Runtime::for_test(&root.0).state;
         let execute = |args: &[&str]| {
             let parsed = Cli::try_parse_from(
                 ["novaproxy-cli", "--json", "rule", "preset"]
@@ -393,26 +381,7 @@ mod tests {
     #[tokio::test]
     async fn config_set_rejects_empty_dns_and_supports_full_dns_and_routing_keys() {
         let root = crate::test_support::WorkDir::new();
-        let db = crate::storage::Database::open_in_memory().unwrap();
-        let rt = Runtime {
-            state: AppState {
-                core_manager: crate::core::CoreManager::new(&root.0, root.0.join("runtime")),
-                sysproxy_manager: crate::system::SystemProxyManager::new(),
-                traffic_stats: monitor::TrafficStatsRecorder::new(db.clone()),
-                db,
-                app_data_dir: root.0.clone(),
-                app_update_cancel: Default::default(),
-                app_update_in_progress: Default::default(),
-                exit_check_cancel: Default::default(),
-                #[cfg(feature = "gui")]
-                deep_link_tickets: Default::default(),
-            },
-            online: false,
-            socket: root.0.join("cli.sock"),
-            mode: "file".to_string(),
-            key_path: Some(root.0.join("master.key")),
-            serial: Default::default(),
-        };
+        let rt = Runtime::for_test(&root.0);
 
         for bad_dns in ["", " , ", "1.1.1.1 bad", "1.1.1.1\n8.8.8.8"] {
             assert!(
