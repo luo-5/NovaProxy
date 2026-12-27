@@ -14,7 +14,7 @@ import type { ProxiesState } from "./useProxies";
 export function NodeGrid({ state }: { state: ProxiesState }) {
   const {
     t, activeNode, isConnected, setCurrentTab, exitCheckEnabled, isMoonlit, nodes, loading,
-    loadError, testingIds, failedIds, selectedIds, mobileBatchMode, setIsAddOpen,
+    loadError, testingIds, testingAll, selectedIds, mobileBatchMode, setIsAddOpen,
     setActionNode, setPendingDeleteNode, setEditNode, setQrNode, setExitCheckNode,
     scrollContainerRef, mobileScrollRef, setScrollTop, setMobileScrollTop,
     handleImportClipboard, handleSelectActive, handleTestLatency, handleCopyLink,
@@ -108,14 +108,7 @@ export function NodeGrid({ state }: { state: ProxiesState }) {
               const isTesting = testingIds.has(node.id);
               const isTimeout = node.latency !== null && node.latency < 0;
               const badge = getProtocolBadge(node.protocol);
-              const lat = formatLatency(
-                node.latency !== null
-                  ? node.latency
-                  : failedIds.has(node.id)
-                  ? -1
-                  : null,
-                timeoutLabel
-              );
+              const lat = formatLatency(node.latency, timeoutLabel);
               const hints = getNodeCapabilityHints(
                 node as unknown as Parameters<typeof getNodeCapabilityHints>[0]
               );
@@ -195,6 +188,7 @@ export function NodeGrid({ state }: { state: ProxiesState }) {
                         </span>
                         <button
                           type="button"
+                          disabled={isTesting || testingAll}
                           onClick={(e) => handleTestLatency(e, node.id)}
                           aria-label={t("proxies.testNodeLatency", { name: node.name, value: lat.text })}
                           className={`min-h-[26px] px-1.5 py-0.5 rounded-[1px] border font-mono tabular-nums text-[11px] leading-none inline-flex items-center gap-1 whitespace-nowrap ${lat.badgeClass}`}
@@ -268,14 +262,7 @@ export function NodeGrid({ state }: { state: ProxiesState }) {
                   const isTesting = testingIds.has(node.id);
                   const isTimeout = node.latency !== null && node.latency < 0;
                   const badge = getProtocolBadge(node.protocol);
-                  const lat = formatLatency(
-                    node.latency !== null
-                      ? node.latency
-                      : failedIds.has(node.id)
-                      ? -1
-                      : null,
-                    timeoutLabel
-                  );
+                  const lat = formatLatency(node.latency, timeoutLabel);
                   const hints = getNodeCapabilityHints(
                     node as unknown as Parameters<typeof getNodeCapabilityHints>[0]
                   );
@@ -353,6 +340,7 @@ export function NodeGrid({ state }: { state: ProxiesState }) {
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
+                            disabled={isTesting || testingAll}
                             onClick={(e) => handleTestLatency(e, node.id)}
                             aria-label={t("proxies.testNodeLatency", { name: node.name, value: lat.text })}
                             className={`text-[11px] px-2 py-0.5 rounded-[1px] border font-mono tabular-nums transition-colors flex items-center gap-1 whitespace-nowrap ${lat.badgeClass}`}

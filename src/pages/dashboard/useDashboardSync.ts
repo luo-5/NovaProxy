@@ -66,8 +66,6 @@ export function useDashboardSync() {
   const [nodeSheetOpen, setNodeSheetOpen] = useState<boolean>(false);
   const [switchingNodeId, setSwitchingNodeId] = useState<string | null>(null);
   const busy = pendingOp !== null || switchingNodeId !== null;
-  const [testingNodeIds, setTestingNodeIds] = useState<Set<string>>(new Set());
-  const [testingAllNodes, setTestingAllNodes] = useState<boolean>(false);
   const [portCopied, setPortCopied] = useState<boolean>(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const portCopyTimerRef = useRef<number | null>(null);
@@ -319,7 +317,6 @@ export function useDashboardSync() {
     startWarningOpen, setStartWarningOpen, elevationPrompt, setElevationPrompt, helperInfo,
     setHelperInfo, installingHelper, setInstallingHelper, currentSpeed, allNodes,
     setAllNodes, nodeSheetOpen, setNodeSheetOpen, switchingNodeId, setSwitchingNodeId,
-    testingNodeIds, setTestingNodeIds, testingAllNodes, setTestingAllNodes, portCopied,
-    setPortCopied, nowMs, portCopyTimerRef, opLockRef, mountedRef, syncSeqRef, isNoClashApi,
+    portCopied, setPortCopied, nowMs, portCopyTimerRef, opLockRef, mountedRef, syncSeqRef, isNoClashApi,
   } as const;
 }

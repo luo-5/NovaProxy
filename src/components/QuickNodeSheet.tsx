@@ -118,6 +118,7 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
   if (!isOpen) return null;
 
   const isSwitching = switchingId !== null;
+  const testing = testingAll || testingIds.size > 0;
   const activeNode = nodes[activeIndex];
   const pages = Math.max(1, Math.ceil(filteredNodes.length / PAGE_SIZE));
   const initialPage = sortByLatency || searchQuery ? 0 : Math.floor(Math.max(activeIndex, 0) / PAGE_SIZE);
@@ -140,7 +141,7 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
     if (isSwitching) return;
     if (fastestNode) {
       onSelectNode(fastestNode);
-    } else if (!testingAll && nodes.length > 0) {
+    } else if (!testing && nodes.length > 0) {
       onTestAllLatencies();
     }
   };
@@ -175,7 +176,7 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
           <button
             type="button"
             onClick={handleSelectFastest}
-            disabled={isSwitching || filteredNodes.length === 0 || (!fastestNode && testingAll)}
+            disabled={isSwitching || testing || filteredNodes.length === 0}
             title={t("proxies.pickFastest")}
             className="sketch-btn text-xs px-2 disabled:pointer-events-none"
           >
@@ -185,7 +186,7 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
           <button
             type="button"
             onClick={onTestAllLatencies}
-            disabled={testingAll || nodes.length === 0}
+            disabled={testing || nodes.length === 0}
             className="sketch-btn text-xs disabled:pointer-events-none"
           >
             <SkinIcon
@@ -362,7 +363,7 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
                     onTestLatency(node.id);
                   }}
                   aria-label={t("proxies.testNodeLatency", { name: node.name, value: latencyInfo.text })}
-                  disabled={isTesting}
+                  disabled={isTesting || testingAll}
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-[1px] border text-[11px] font-mono tabular-nums whitespace-nowrap transition-colors hover:opacity-80 disabled:pointer-events-none ${latencyInfo.badgeClass}`}
                 >
                   {isTesting && (

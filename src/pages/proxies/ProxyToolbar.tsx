@@ -9,7 +9,7 @@ import type { ProxiesState } from "./useProxies";
 export function ProxyToolbar({ state }: { state: ProxiesState }) {
   const {
     t, activeNode, platformInfo, isNoClashApi, isMoonlit, pageKicker, nodes,
-    setManagingGroups, loadError, testingAll, testMode, setTestMode, setSelectedIds,
+    setManagingGroups, loadError, testing, testingAll, testMode, setTestMode, setSelectedIds,
     mobileBatchMode, setMobileBatchMode, setIsAddOpen, setIsQuickImportOpen, fileInputRef,
     fetchAll, switchingNodeId, handleLocalFileChange, handleTestAll, filteredNodes,
     handlePickFastest, handleJumpToActiveNode,
@@ -43,7 +43,7 @@ export function ProxyToolbar({ state }: { state: ProxiesState }) {
           <>
             <button
               type="button"
-              disabled={testingAll || nodes.length === 0}
+              disabled={testing || nodes.length === 0}
             onClick={handleTestAll}
             aria-label={t("proxies.testAll")}
             title={t("proxies.testAll")}
@@ -156,6 +156,7 @@ export function ProxyToolbar({ state }: { state: ProxiesState }) {
           <div className="sketch-segment">
             <button
               type="button"
+              disabled={testing}
               onClick={() => setTestMode("tcp")}
               title={t("proxies.testModeTcpHint")}
               className={`sketch-segment-item px-2.5 py-1 text-[11px] ${
@@ -166,6 +167,7 @@ export function ProxyToolbar({ state }: { state: ProxiesState }) {
             </button>
             <button
               type="button"
+              disabled={testing}
               onClick={() => setTestMode("url")}
               title={t("proxies.testModeUrlHint")}
               className={`sketch-segment-item px-2.5 py-1 text-[11px] ${
@@ -178,7 +180,7 @@ export function ProxyToolbar({ state }: { state: ProxiesState }) {
 
           <button
             type="button"
-            disabled={testingAll || nodes.length === 0}
+            disabled={testing || nodes.length === 0}
             onClick={handleTestAll}
             className="sketch-btn px-3 py-1.5 text-xs"
           >
@@ -192,7 +194,7 @@ export function ProxyToolbar({ state }: { state: ProxiesState }) {
 
           <button
             type="button"
-            disabled={filteredNodes.length === 0 || Boolean(switchingNodeId)}
+            disabled={testing || filteredNodes.length === 0 || Boolean(switchingNodeId)}
             onClick={handlePickFastest}
             className="sketch-btn px-3 py-1.5 text-xs"
           >

@@ -64,13 +64,13 @@ describe("Chinese UI", () => {
       const state = useProxies();
       const nodes: typeof state.nodes = [{
         id: "n1", name: "示例", server: "example.test", port: 443, protocol: "trojan",
-        settings: { kind: "trojan", password: "fixture" }, latency: null, transport: null, tls: null,
+        settings: { kind: "trojan", password: "fixture" }, latency: -1, transport: null, tls: null,
         multiplex: null, preferred_core: null, ipv4_only_egress: null, subscription_id: null,
         group_id: null, dialer_proxy: null, sort_order: 0,
       }];
       return <NodeGrid state={{
         ...state, loading: false, nodes, filteredNodes: nodes, visibleNodes: nodes,
-        mobileVisibleNodes: nodes, failedIds: new Set(["n1"]), selectedIds: new Set(["n1"]),
+        mobileVisibleNodes: nodes, selectedIds: new Set(["n1"]),
       }} />;
     }
     const html = renderToStaticMarkup(<LoadedGrid />);

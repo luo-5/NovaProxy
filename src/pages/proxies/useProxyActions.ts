@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from "react";
+import { useNodeLatency } from "../../hooks/useNodeLatency";
 import { usePageVisibility } from "../../hooks/usePageVisibility";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore";
@@ -7,7 +8,7 @@ import { toast } from "../../lib/toastStore";
 import { importSmartPayload } from "../../lib/importPayload";
 import {
   getAppSettings, listNodes, listSubscriptions, listGroups, deleteNode, selectActiveNode,
-  testNodeLatency, testAllNodesLatency, exportNodeLink, importConfigContent, scanMobileQr,
+  exportNodeLink, importConfigContent, scanMobileQr,
   pickMobileQrImage, type LatencyTestMode, type NodeGroup, type ProxyNode,
   type Subscription,
 } from "../../lib/ipc";
@@ -30,9 +31,6 @@ export function useProxyActions() {
   const [groups, setGroups] = useState<NodeGroup[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [testingAll, setTestingAll] = useState<boolean>(false);
-  const [testingIds, setTestingIds] = useState<Set<string>>(new Set());
-  const [failedIds, setFailedIds] = useState<Set<string>>(new Set());
   const [testMode, setTestMode] = useState<LatencyTestMode>("url");
 
   // Filters & Search
@@ -66,6 +64,8 @@ export function useProxyActions() {
   );
 
   const fetchSeqRef = useRef<number>(0);
+  const { testingIds, testingAll, measure } = useNodeLatency(setNodes, fetchSeqRef);
+  const testing = testingAll || testingIds.size > 0;
   const mountedRef = useRef(false);
   const switchingRef = useRef(false);
   const coalesceTimer = useRef<number | null>(null);
@@ -129,6 +129,7 @@ export function useProxyActions() {
     mountedRef.current = true;
     void fetchAll();
     const onUpdated = () => {
+      fetchSeqRef.current += 1;
       cancelQueuedRefresh();
       coalesceTimer.current = window.setTimeout(() => {
         coalesceTimer.current = null;
@@ -325,61 +326,18 @@ export function useProxyActions() {
   // Test single node latency
   const handleTestLatency = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    if (testingIds.has(id)) return;
-    setTestingIds((prev) => new Set(prev).add(id));
     try {
-      const ms = await testNodeLatency(id, testMode);
-      setNodes((prev) =>
-        prev.map((n) => (n.id === id ? { ...n, latency: ms } : n))
-      );
-      setFailedIds((prev) => {
-        const next = new Set(prev);
-        if (ms === null) next.add(id);
-        else next.delete(id);
-        return next;
-      });
-      const latestActive = useAppStore.getState().activeNode;
-      if (latestActive?.id === id) {
-        setActiveNode({ ...latestActive, latency: ms });
-      }
-      if (ms === null) {
-        showToast(t("proxies.pingFailed"));
-      }
+      const delays = await measure(testMode, id);
+      if (delays?.get(id) === null) showToast(t("proxies.pingFailed"));
     } catch (err) {
-      setFailedIds((prev) => new Set(prev).add(id));
       showToast(String(err));
-    } finally {
-      setTestingIds((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
     }
   };
 
-  // Test all nodes latency
   const handleTestAll = async () => {
-    if (testingAll || nodes.length === 0) return;
-    setTestingAll(true);
+    if (nodes.length === 0) return;
     try {
-      const results = await testAllNodesLatency(testMode);
-      const map = new Map<string, number | null>(results);
-      setNodes((prev) =>
-        prev.map((n) => (map.has(n.id) ? { ...n, latency: map.get(n.id)! } : n))
-      );
-      setFailedIds((prev) => {
-        const next = new Set(prev);
-        for (const [id, ms] of map.entries()) {
-          if (ms === null) next.add(id);
-          else next.delete(id);
-        }
-        return next;
-      });
-      // F-09: Read latest activeNode from store instead of stale closure from before batch test
-      const latestActive = useAppStore.getState().activeNode;
-      if (latestActive && map.has(latestActive.id)) {
-        setActiveNode({ ...latestActive, latency: map.get(latestActive.id)! });
-      }
+      if (!(await measure(testMode))) return;
       const modeLabel =
         testMode === "url"
           ? t("proxies.testModeUrlLabel")
@@ -392,8 +350,6 @@ export function useProxyActions() {
       );
     } catch (err) {
       showToast(String(err));
-    } finally {
-      setTestingAll(false);
     }
   };
 
@@ -447,7 +403,7 @@ export function useProxyActions() {
     t, activeNode, setActiveNode, isConnected, platformInfo, setCurrentTab,
     exitCheckEnabled, isNoClashApi, isMoonlit, pageKicker, nodes, setNodes, subscriptions,
     managingGroups, setManagingGroups, groups, setGroups, loading, loadError, testingAll,
-    testingIds, failedIds, testMode, setTestMode, searchQuery, setSearchQuery,
+    testingIds, testing, testMode, setTestMode, searchQuery, setSearchQuery,
     selectedSubId, setSelectedSubId, selectedGroupId, setSelectedGroupId, selectedProtocol,
     setSelectedProtocol, sortBy, setSortBy, selectedIds, setSelectedIds, mobileBatchMode,
     setMobileBatchMode, isAddOpen, setIsAddOpen, isQuickImportOpen, setIsQuickImportOpen,

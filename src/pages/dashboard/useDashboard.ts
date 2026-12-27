@@ -1,10 +1,11 @@
+import { useNodeLatency } from "../../hooks/useNodeLatency";
 import { redactSensitiveText } from "../../lib/diagnosticText";
 import { useMemo } from "react";
 import { useAppStore } from "../../stores/appStore";
 import {
   coreStart, coreStatus, coreStop, getAppSettings, getSysproxyStatus, setSysproxy,
-  checkWintunStatus, getHelperServiceInfo, selectActiveNode, testNodeLatency,
-  testAllNodesLatency, getAndroidVpnStatus, prepareAndroidVpn, grantTunCapabilities,
+  checkWintunStatus, getHelperServiceInfo, selectActiveNode,
+  getAndroidVpnStatus, prepareAndroidVpn, grantTunCapabilities,
   getComponentsHealth, installCoreUpdate, installWintunDriver, logFrontendEvent,
   type ProxyNode,
 } from "../../lib/ipc";
@@ -27,7 +28,7 @@ export function useDashboard() {
     health, setHealth, downloadingComponents, setDownloadingComponents,
     setStartWarningOpen, setElevationPrompt, helperInfo, setHelperInfo, currentSpeed,
     allNodes, setAllNodes, setNodeSheetOpen, setSwitchingNodeId,
-    testingNodeIds, setTestingNodeIds, testingAllNodes, setTestingAllNodes, setPortCopied,
+    setPortCopied,
     nowMs, portCopyTimerRef, opLockRef, mountedRef, syncSeqRef,
   } = base;
 
@@ -370,52 +371,23 @@ export function useDashboard() {
     }
   };
 
+  const { testingIds: testingNodeIds, testingAll: testingAllNodes, measure } =
+    useNodeLatency(setAllNodes, syncSeqRef);
+
   const handleQuickTestLatency = async (nodeId: string) => {
-    setTestingNodeIds((prev) => new Set(prev).add(nodeId));
     try {
-      const ms = await testNodeLatency(nodeId, "url");
-      setAllNodes((prev) =>
-        prev.map((n) => (n.id === nodeId ? { ...n, latency: ms ?? -1 } : n))
-      );
-      const latestActive = useAppStore.getState().activeNode;
-      if (latestActive?.id === nodeId) {
-        setActiveNode({ ...latestActive, latency: ms ?? -1 });
-      }
-    } catch {
-      setAllNodes((prev) =>
-        prev.map((n) => (n.id === nodeId ? { ...n, latency: -1 } : n))
-      );
-    } finally {
-      setTestingNodeIds((prev) => {
-        const next = new Set(prev);
-        next.delete(nodeId);
-        return next;
-      });
+      await measure("url", nodeId);
+    } catch (err) {
+      setErrorMsg(String(err));
     }
   };
 
   const handleQuickTestAllLatencies = async () => {
-    if (testingAllNodes || allNodes.length === 0) return;
-    setTestingAllNodes(true);
+    if (allNodes.length === 0) return;
     try {
-      const results = await testAllNodesLatency("url");
-      const latencyMap = new Map<string, number | null>(results);
-      setAllNodes((prev) =>
-        prev.map((n) =>
-          latencyMap.has(n.id) ? { ...n, latency: latencyMap.get(n.id) ?? -1 } : n
-        )
-      );
-      const latestActive = useAppStore.getState().activeNode;
-      if (latestActive && latencyMap.has(latestActive.id)) {
-        setActiveNode({
-          ...latestActive,
-          latency: latencyMap.get(latestActive.id) ?? -1,
-        });
-      }
+      await measure("url");
     } catch (err) {
       setErrorMsg(String(err));
-    } finally {
-      setTestingAllNodes(false);
     }
   };
 
@@ -487,7 +459,8 @@ export function useDashboard() {
     startCoreInner, startCoreNow, switchToSysproxyAndStart, handleToggleConnect,
     activateTunMode, currentTrafficMode, handleTrafficModeChange,
     handleDownloadMissingComponents, handleRoutingModeChange, handleQuickSelectNode,
-    handleQuickTestLatency, handleQuickTestAllLatencies, protocolBadge, latencyBadge,
+    handleQuickTestLatency, handleQuickTestAllLatencies, testingNodeIds, testingAllNodes,
+    protocolBadge, latencyBadge,
     activePort, copyProxyPort, proxyUrl, uptimeText, handleCopyProxyUrl, downSpeedValue, downSpeedUnit,
     upSpeedValue, upSpeedUnit, isTransitioning, connectionLabel, protocolFrame, isTesting,
   } as const;

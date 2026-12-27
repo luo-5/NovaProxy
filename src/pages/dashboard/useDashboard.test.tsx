@@ -13,6 +13,7 @@ vi.mock("../../lib/ipc", () => ({
   getSysproxyStatus: async () => ({ enabled: false }), checkWintunStatus: async () => ({ ready: true }),
   getComponentsHealth: async () => null, isProcessElevated: async () => false,
   checkAppUpdate: async () => null, logFrontendEvent: vi.fn(),
+  testNodeLatency: vi.fn(), testAllNodesLatency: vi.fn(),
 }));
 vi.mock("../../lib/clipboard", () => ({ writeClipboardText: vi.fn() }));
 
@@ -94,5 +95,35 @@ describe("dashboard runtime", () => {
     });
     expect(useAppStore.getState().appSettings).toBe(newer);
     expect(useAppStore.getState().coreStatus).toBe(stopped);
+  });
+
+  it("prevents concurrent batch and single tests and ignores a batch after navigation", async () => {
+    const result = deferred<[string, number | null][]>();
+    vi.mocked(ipc.testAllNodesLatency).mockReturnValue(result.promise);
+    vi.mocked(ipc.testNodeLatency).mockResolvedValue(null);
+    const page = await mountHook(useDashboard);
+    await act(async () => {
+      void page().handleQuickTestAllLatencies();
+      void page().handleQuickTestAllLatencies();
+      await page().handleQuickTestLatency("a");
+    });
+    await unmountHook();
+    await act(async () => result.resolve([["a", 5]]));
+    expect(ipc.testAllNodesLatency).toHaveBeenCalledTimes(1);
+    expect(ipc.testNodeLatency).not.toHaveBeenCalled();
+    expect(useAppStore.getState().activeNode?.latency).toBe(12);
+  });
+
+  it("shows a measured timeout but preserves latency if a later probe is cancelled", async () => {
+    const page = await mountHook(useDashboard);
+    vi.mocked(ipc.testNodeLatency).mockResolvedValueOnce(17).mockRejectedValueOnce(new Error("取消"))
+      .mockResolvedValueOnce(null);
+    await act(() => page().handleQuickTestLatency("a"));
+    await act(() => page().handleQuickTestLatency("a"));
+    expect(page().allNodes[0].latency).toBe(17);
+    expect(page().activeNode?.latency).toBe(17);
+    await act(() => page().handleQuickTestLatency("a"));
+    expect(page().allNodes[0].latency).toBe(-1);
+    expect(page().activeNode?.latency).toBe(-1);
   });
 });

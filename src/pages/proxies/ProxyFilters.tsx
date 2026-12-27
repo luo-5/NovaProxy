@@ -11,7 +11,7 @@ import type { ProxiesState } from "./useProxies";
 
 export function ProxyFilters({ state }: { state: ProxiesState }) {
   const {
-    t, activeNode, nodes, subscriptions, setManagingGroups, groups, testMode, setTestMode,
+    t, activeNode, nodes, subscriptions, setManagingGroups, groups, testing, testMode, setTestMode,
     searchQuery, setSearchQuery, selectedSubId, setSelectedSubId, selectedGroupId,
     setSelectedGroupId, selectedProtocol, setSelectedProtocol, sortBy, setSortBy,
     setSelectedIds, mobileBatchMode, setMobileBatchMode, switchingNodeId, showToast,
@@ -60,6 +60,7 @@ export function ProxyFilters({ state }: { state: ProxiesState }) {
 
           <button
             type="button"
+            disabled={testing}
             onClick={() => {
               const nextMode: LatencyTestMode = testMode === "url" ? "tcp" : "url";
               setTestMode(nextMode);
@@ -132,7 +133,7 @@ export function ProxyFilters({ state }: { state: ProxiesState }) {
           {filteredNodes.length > 0 && (
             <button
               type="button"
-              disabled={Boolean(switchingNodeId)}
+              disabled={testing || Boolean(switchingNodeId)}
               onClick={handlePickFastest}
               className="sketch-pill h-7 px-2.5 text-[11px] shrink-0 inline-flex items-center gap-1 border-[color:var(--sketch-green)] bg-[color:var(--sketch-green-soft)] text-[color:var(--sketch-green-ink)] font-semibold transition-colors disabled:opacity-50"
             >

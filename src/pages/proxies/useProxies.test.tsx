@@ -10,6 +10,7 @@ import { MOBILE_CARD_ROW_HEIGHT } from "./grid";
 vi.mock("../../lib/ipc", () => ({
   listNodes: vi.fn(), listSubscriptions: vi.fn(), listGroups: async () => [],
   selectActiveNode: vi.fn(), getAppSettings: vi.fn(), deleteNode: vi.fn(),
+  testNodeLatency: vi.fn(), testAllNodesLatency: vi.fn(),
 }));
 
 const nodes = Array.from({ length: 120 }, (_, i) => ({
@@ -17,6 +18,7 @@ const nodes = Array.from({ length: 120 }, (_, i) => ({
   sort_order: i, latency: 120 - i, subscription_id: "sub",
 } as ipc.ProxyNode));
 const settings = { active_node_id: nodes[0].id } as ipc.AppSettings;
+const event = { stopPropagation: vi.fn() } as unknown as React.MouseEvent;
 
 beforeEach(() => {
   useAppStore.setState({ appSettings: settings, coreStatus: null, activeNode: null });
@@ -24,6 +26,7 @@ beforeEach(() => {
   vi.mocked(ipc.listNodes).mockResolvedValue(nodes);
   vi.mocked(ipc.listSubscriptions).mockResolvedValue([{ id: "sub" } as ipc.Subscription]);
   vi.mocked(ipc.deleteNode).mockResolvedValue(true);
+  vi.mocked(ipc.testAllNodesLatency).mockResolvedValue([]);
 });
 
 describe("node table", () => {
@@ -74,5 +77,24 @@ describe("node table", () => {
     await act(async () => selection.resolve());
     expect(ipc.selectActiveNode).toHaveBeenCalledTimes(1);
     expect(useAppStore.getState().activeNode?.id).toBe(nodes[0].id);
+  });
+
+  it("keeps duplicate or batch tests from racing a single probe and discards stale latency", async () => {
+    const result = deferred<number>();
+    vi.mocked(ipc.testNodeLatency).mockReturnValue(result.promise);
+    const page = await mountHook(useProxies);
+    await act(async () => {
+      void page().handleTestLatency(event, nodes[0].id);
+      void page().handleTestLatency(event, nodes[0].id);
+      await page().handleTestAll();
+    });
+    vi.mocked(ipc.listNodes).mockResolvedValue([{ ...nodes[0], latency: null }]);
+    await act(() => page().fetchAll());
+    await act(async () => result.resolve(45));
+    expect(ipc.testNodeLatency).toHaveBeenCalledTimes(1);
+    expect(ipc.testAllNodesLatency).not.toHaveBeenCalled();
+    expect(page().testingIds.size).toBe(0);
+    expect(page().nodes[0].latency).toBeNull();
+    expect(page().activeNode?.latency).toBeNull();
   });
 });
