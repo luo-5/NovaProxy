@@ -81,22 +81,24 @@ pub async fn refresh_subscription_by_id(
     id: &str,
 ) -> Result<SubscriptionParseReport, String> {
     let (_guard, current) = begin_subscription_refresh(db, id).await?;
-    let sub = current.ok_or_else(|| "找不到此订阅，请刷新列表".to_string())?;
-    refresh_locked_subscription(db, core_manager, sub).await
+    let (sub, revision) = current.ok_or_else(|| "找不到此订阅，请刷新列表".to_string())?;
+    refresh_locked_subscription(db, core_manager, sub, revision).await
 }
+
+type LockedRefresh = (
+    tokio::sync::OwnedMutexGuard<()>,
+    Option<(Subscription, String)>,
+);
 
 /// Read the source only once and under the same lock as its download. A
 /// scheduled job can wait behind a manual refresh or a source edit.
-async fn begin_subscription_refresh(
-    db: &Database,
-    id: &str,
-) -> Result<(tokio::sync::OwnedMutexGuard<()>, Option<Subscription>), String> {
+async fn begin_subscription_refresh(db: &Database, id: &str) -> Result<LockedRefresh, String> {
     let guard = subscription_refresh_mutex(id).lock_owned().await;
     let reader = db.clone();
     let key = id.to_owned();
     let sub = run_blocking(move || {
         reader
-            .get_subscription(&key)
+            .subscription_refresh_snapshot(&key)
             .map_err(|_| "无法读取订阅，请检查本地存储".to_string())
     })
     .await?;
@@ -107,6 +109,7 @@ async fn refresh_locked_subscription(
     db: &Database,
     core_manager: &CoreManager,
     sub: Subscription,
+    revision: String,
 ) -> Result<SubscriptionParseReport, String> {
     if sub.url.starts_with(crate::parser::LOCAL_CONFIG_URL_PREFIX) {
         return Err(
@@ -159,7 +162,7 @@ async fn refresh_locked_subscription(
             .map(|n| crate::generator::dns::detect_node_region(&n.server, &[]));
 
         let report = db_for_write
-            .commit_subscription_report(&sub, Some(&user_info), report)
+            .commit_subscription_report(&sub, Some((&user_info, &revision)), report)
             .map_err(|e| match e {
                 crate::storage::StorageError::NotFound(message) => message,
                 _ => "订阅保存失败，请检查本地存储后重试".to_string(),
@@ -440,9 +443,11 @@ pub async fn run_scheduler(
         // retries for this run without reading unrelated encrypted URLs.
         let now = chrono::Utc::now().timestamp();
         match current {
-            Ok((_guard, Some(sub))) if should_auto_refresh_subscription(&sub, now, startup) => {
+            Ok((_guard, Some((sub, revision))))
+                if should_auto_refresh_subscription(&sub, now, startup) =>
+            {
                 let fp = subscription_retry_fingerprint(&sub);
-                let result = refresh_locked_subscription(db, core, sub).await;
+                let result = refresh_locked_subscription(db, core, sub, revision).await;
                 let finished = chrono::Utc::now().timestamp();
                 if startup {
                     if result.is_ok() {
@@ -563,7 +568,7 @@ mod schedule_tests {
         assert!(changes.has_changed().unwrap());
         assert!(lock.try_lock().is_err());
         assert!(!should_auto_refresh_subscription(
-            &current.unwrap(),
+            &current.unwrap().0,
             1000,
             false
         ));

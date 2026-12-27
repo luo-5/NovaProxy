@@ -20,9 +20,17 @@ fn refresh_fixture() -> (
     (db, sub, report)
 }
 
+fn refresh_revision(db: &Database, sub: &Subscription) -> String {
+    db.subscription_refresh_snapshot(&sub.id)
+        .unwrap()
+        .unwrap()
+        .1
+}
+
 #[test]
 fn refresh_preserves_user_edits_and_ignores_obsolete_responses() {
     let (db, sub, report) = refresh_fixture();
+    let rev = refresh_revision(&db, &sub);
     let mut edited = sub.clone();
     edited.name = "renamed".into();
     edited.update_interval_mins = Some(120);
@@ -32,7 +40,7 @@ fn refresh_preserves_user_edits_and_ignores_obsolete_responses() {
         update_interval_mins: Some(60),
         ..Default::default()
     };
-    db.commit_subscription_report(&sub, Some(&info), report.clone())
+    db.commit_subscription_report(&sub, Some((&info, &rev)), report.clone())
         .unwrap();
     let saved = db.get_subscription(&sub.id).unwrap().unwrap();
     assert_eq!(saved.name, edited.name);
@@ -41,12 +49,12 @@ fn refresh_preserves_user_edits_and_ignores_obsolete_responses() {
     edited.url = "https://example.invalid/new".into();
     db.upsert_subscription(&edited).unwrap();
     assert!(db
-        .commit_subscription_report(&sub, Some(&info), report.clone())
+        .commit_subscription_report(&sub, Some((&info, &rev)), report.clone())
         .is_err());
     assert_eq!(db.get_subscription(&sub.id).unwrap(), Some(edited));
     db.delete_subscription(&sub.id).unwrap();
     assert!(db
-        .commit_subscription_report(&sub, Some(&info), report)
+        .commit_subscription_report(&sub, Some((&info, &rev)), report)
         .is_err());
     assert!(db.list_subscriptions().unwrap().is_empty());
     assert!(db.list_nodes().unwrap().is_empty());
@@ -55,6 +63,7 @@ fn refresh_preserves_user_edits_and_ignores_obsolete_responses() {
 #[test]
 fn group_write_failure_rolls_back_entire_refresh() {
     let (db, sub, mut report) = refresh_fixture();
+    let rev = refresh_revision(&db, &sub);
     report.groups.push(NodeGroup {
         id: "group".into(),
         name: "example".into(),
@@ -67,10 +76,11 @@ fn group_write_failure_rolls_back_entire_refresh() {
     });
     db.conn.lock().execute_batch("CREATE TRIGGER fail_group BEFORE INSERT ON groups BEGIN SELECT RAISE(ABORT, 'test rollback'); END;").unwrap();
     assert!(db
-        .commit_subscription_report(&sub, Some(&Default::default()), report)
+        .commit_subscription_report(&sub, Some((&Default::default(), &rev)), report)
         .is_err());
     assert!(db.list_nodes().unwrap().is_empty());
     assert!(db.list_groups().unwrap().is_empty());
+    assert_eq!(refresh_revision(&db, &sub), rev);
     assert_eq!(db.get_subscription(&sub.id).unwrap(), Some(sub));
 }
 
@@ -163,6 +173,7 @@ fn partial_settings_updates_never_replace_unreadable_rows_with_defaults() {
 fn policy_group_survives_refresh_and_matches_new_nodes() {
     use crate::service::groups::resolve_group_member_node_ids as members;
     let (db, sub, mut report) = refresh_fixture();
+    let rev = refresh_revision(&db, &sub);
     let group = NodeGroup {
         id: "sub:source:manual".into(),
         name: "香港".into(),
@@ -177,7 +188,7 @@ fn policy_group_survives_refresh_and_matches_new_nodes() {
     db.save_user_group(&group, true).unwrap();
     assert!(db.save_user_group(&group, true).is_err());
     report.nodes[0].name = "HK".into();
-    db.commit_subscription_report(&sub, Some(&Default::default()), report.clone())
+    db.commit_subscription_report(&sub, Some((&Default::default(), &rev)), report.clone())
         .unwrap();
     let first = db.list_nodes().unwrap();
     assert_eq!(members(&group, &first), vec![first[0].id.clone()]);
@@ -188,8 +199,8 @@ fn policy_group_survives_refresh_and_matches_new_nodes() {
     excluded.name = "香港 过期".into();
     excluded.port = 447;
     report.nodes = vec![second, excluded];
-    let sub = db.get_subscription(&sub.id).unwrap().unwrap();
-    db.commit_subscription_report(&sub, Some(&Default::default()), report)
+    let (sub, rev) = db.subscription_refresh_snapshot(&sub.id).unwrap().unwrap();
+    db.commit_subscription_report(&sub, Some((&Default::default(), &rev)), report)
         .unwrap();
     let persisted = db.get_group(&group.id).unwrap().unwrap();
     assert_eq!(group, persisted);
@@ -469,15 +480,16 @@ fn deleting_a_policy_and_saving_a_rule_are_mutually_exclusive_in_either_order() 
 #[test]
 fn empty_refresh_preserves_nodes_groups_metadata_and_observers() {
     let (db, sub, mut report) = refresh_fixture();
+    let rev = refresh_revision(&db, &sub);
     report.groups.push(NodeGroup {
         id: "providers".into(),
         name: "代理".into(),
         node_ids: vec![report.nodes[0].id.clone()],
         ..Default::default()
     });
-    db.commit_subscription_report(&sub, Some(&Default::default()), report)
+    db.commit_subscription_report(&sub, Some((&Default::default(), &rev)), report)
         .unwrap();
-    let saved = db.get_subscription(&sub.id).unwrap().unwrap();
+    let (saved, rev) = db.subscription_refresh_snapshot(&sub.id).unwrap().unwrap();
     let groups = db.list_groups().unwrap();
     let nodes = db.list_nodes().unwrap();
     assert_eq!(groups.len(), 1);
@@ -485,7 +497,7 @@ fn empty_refresh_preserves_nodes_groups_metadata_and_observers() {
     for text in ["proxies: []", r#"{"outbounds":[{"type":"direct"}]}"#] {
         let empty = crate::parser::parse_subscription_content(text).unwrap();
         assert!(db
-            .commit_subscription_report(&saved, Some(&Default::default()), empty)
+            .commit_subscription_report(&saved, Some((&Default::default(), &rev)), empty)
             .is_err());
         assert_eq!(db.list_nodes().unwrap(), nodes);
         assert_eq!(db.list_groups().unwrap(), groups);
@@ -497,14 +509,64 @@ fn empty_refresh_preserves_nodes_groups_metadata_and_observers() {
 #[test]
 fn late_refresh_cannot_overwrite_a_peer_commit() {
     let (db, sub, mut report) = refresh_fixture();
-    db.commit_subscription_report(&sub, Some(&Default::default()), report.clone())
+    let rev = refresh_revision(&db, &sub);
+    db.commit_subscription_report(&sub, Some((&Default::default(), &rev)), report.clone())
         .unwrap();
     let changed = db.subscription_changes();
     let nodes = db.list_nodes().unwrap();
     report.nodes[0].port = 9999;
     assert!(db
-        .commit_subscription_report(&sub, Some(&Default::default()), report)
+        .commit_subscription_report(&sub, Some((&Default::default(), &rev)), report)
         .is_err());
     assert_eq!(db.list_nodes().unwrap(), nodes);
     assert!(!changed.has_changed().unwrap());
+}
+
+#[test]
+fn same_second_refresh_checks_revision_even_when_timestamp_and_source_match() {
+    let (db, sub, mut report) = refresh_fixture();
+    let first = refresh_revision(&db, &sub);
+    assert_eq!(first, refresh_revision(&db, &sub));
+    db.commit_subscription_report(&sub, Some((&Default::default(), &first)), report.clone())
+        .unwrap();
+    // Reproduce an identical seconds timestamp deterministically, independent
+    // of where a wall-clock second rolls over during this test.
+    let (same_second, second) = db.subscription_refresh_snapshot(&sub.id).unwrap().unwrap();
+    assert_ne!(first, second);
+    let nodes = db.list_nodes().unwrap();
+    let changed = db.subscription_changes();
+    report.nodes[0].port = 9999;
+    assert!(db
+        .commit_subscription_report(
+            &same_second,
+            Some((&Default::default(), &first)),
+            report.clone()
+        )
+        .is_err());
+    assert!(!changed.has_changed().unwrap());
+    assert_eq!(nodes, db.list_nodes().unwrap());
+    db.commit_subscription_report(&same_second, Some((&Default::default(), &second)), report)
+        .unwrap();
+    assert_eq!(db.list_nodes().unwrap()[0].port, 9999);
+}
+
+#[test]
+fn restore_or_recreate_invalidates_inflight_refresh_even_on_first_fetch() {
+    use crate::service::backup::BackupRestoreMode;
+    let (db, sub, report) = refresh_fixture();
+    let before = db.backup_snapshot().unwrap();
+    let first = refresh_revision(&db, &sub);
+    db.apply_backup(before, BackupRestoreMode::Replace).unwrap();
+    assert!(db
+        .commit_subscription_report(&sub, Some((&Default::default(), &first)), report.clone())
+        .is_err());
+    let second = refresh_revision(&db, &sub);
+    assert_ne!(first, second);
+    db.delete_subscription(&sub.id).unwrap();
+    db.upsert_subscription(&sub).unwrap();
+    assert!(db
+        .commit_subscription_report(&sub, Some((&Default::default(), &second)), report)
+        .is_err());
+    assert_ne!(second, refresh_revision(&db, &sub));
+    assert!(db.list_nodes().unwrap().is_empty());
 }

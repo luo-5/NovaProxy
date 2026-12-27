@@ -38,7 +38,8 @@ impl Database {
             BackupRestoreMode::Replace => {
                 tx.execute_batch(
                     "DELETE FROM latency_history; DELETE FROM nodes;
-                    DELETE FROM groups; DELETE FROM subscriptions; DELETE FROM routing_rules;",
+                    DELETE FROM groups; DELETE FROM subscriptions; DELETE FROM routing_rules;
+                    DELETE FROM settings WHERE key GLOB 'subscription_refresh:*';",
                 )?;
                 let settings = encrypt_app_settings_for_storage(&self.secrets, &data.app_settings)?;
                 write_json_setting_tx(&tx, APP_SETTINGS_KEY, &settings)?;

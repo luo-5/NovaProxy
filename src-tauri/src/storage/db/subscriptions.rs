@@ -4,7 +4,18 @@ use crate::parser::{
 };
 use rusqlite::{params, OptionalExtension};
 
+use super::settings::{read_json_setting_conn, write_json_setting_tx};
 use super::{Database, StorageError, StorageResult};
+
+fn refresh_key(id: &str) -> String {
+    format!("subscription_refresh:{id}")
+}
+
+fn next_refresh_revision(tx: &rusqlite::Transaction<'_>, id: &str) -> StorageResult<String> {
+    let revision = uuid::Uuid::new_v4().to_string();
+    write_json_setting_tx(tx, &refresh_key(id), &revision)?;
+    Ok(revision)
+}
 
 impl Database {
     pub(super) fn notify_subscription_change(&self) {
@@ -151,17 +162,37 @@ impl Database {
         }
     }
 
+    /// Capture source and generation together before network I/O. Seed old
+    /// databases here so a delete/restore cannot reuse an absent generation.
+    /// This internal marker never alters the seconds displayed in the UI.
+    pub(crate) fn subscription_refresh_snapshot(
+        &self,
+        id: &str,
+    ) -> StorageResult<Option<(Subscription, String)>> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let Some(sub) = self.subscription_conn(&tx, id)? else {
+            return Ok(None);
+        };
+        let mut revision: String = read_json_setting_conn(&tx, &refresh_key(id), true)?;
+        if revision.is_empty() {
+            revision = next_refresh_revision(&tx, id)?;
+        }
+        tx.commit()?;
+        Ok(Some((sub, revision)))
+    }
+
     /// Commit metadata, nodes and groups as one unit. A completed network request may
     /// belong to a subscription that has since been edited or removed in another client.
     pub(crate) fn commit_subscription_report(
         &self,
         source: &Subscription,
-        info: Option<&SubscriptionUserInfo>,
+        remote: Option<(&SubscriptionUserInfo, &str)>,
         mut report: SubscriptionParseReport,
     ) -> StorageResult<SubscriptionParseReport> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if let Some(info) = info {
+        if let Some((info, revision)) = remote {
             // Error pages can be valid empty YAML/JSON documents. Only explicit
             // deletion may remove the entire cached inventory.
             if report.nodes.is_empty() {
@@ -178,6 +209,9 @@ impl Database {
                 || current.allow_insecure_http != source.allow_insecure_http
                 || current.enabled != source.enabled
                 || current.updated_at != source.updated_at
+                || revision.is_empty()
+                || read_json_setting_conn::<String>(&tx, &refresh_key(&source.id), true)?
+                    != revision
             {
                 return Err(StorageError::NotFound(
                     "订阅已被修改或刷新，已忽略过期结果".into(),
@@ -185,6 +219,7 @@ impl Database {
             }
             apply_userinfo_to_subscription(&mut current, info);
             self.upsert_subscription_conn(&tx, &current)?;
+            next_refresh_revision(&tx, &source.id)?;
         } else {
             // A local import explicitly creates or replaces its source.
             self.upsert_subscription_conn(&tx, source)?;
@@ -262,6 +297,7 @@ impl Database {
             params![exact_prefix],
         )?;
         let affected = tx.execute("DELETE FROM subscriptions WHERE id = ?1", params![id])?;
+        tx.execute("DELETE FROM settings WHERE key = ?1", [refresh_key(id)])?;
         tx.commit()?;
         drop(conn);
         self.notify_subscription_change();
