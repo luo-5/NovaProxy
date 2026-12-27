@@ -1,0 +1,491 @@
+// pnpm build, then NODE_PATH=<tools>/node_modules CHROMIUM=<path> node scripts/test-browser.cjs
+// Pass "bench" for 1024 connections (one warm-up and nine samples), or a
+// regular expression such as "v10-clean light 768 loaded" for a matrix subset.
+// Set DIST to compare an earlier production build with exactly the same fixture.
+// Uses an external playwright-core and an installed Chromium with Chinese fonts. No Tauri process required.
+const { chromium } = require("playwright-core");
+const { readFile } = require("node:fs/promises");
+const path = require("node:path");
+const dist = process.env.DIST || path.resolve(__dirname, "../dist");
+const skins = ["architectural-sketch", "soft-sketch", "classic-modern", "moonlit-sketch", "v10-clean"];
+const widths = [
+  [360, 800],
+  [390, 844],
+  [768, 1024],
+  [1280, 800],
+  [1440, 900],
+];
+const cases = ["empty", "loaded", "long", "failure"];
+
+function mock({ skin, theme, state }) {
+  localStorage.setItem("novaproxy-ui-theme", skin);
+  localStorage.setItem("novaproxy-theme", theme);
+  const empty = state === "empty",
+    busy = state === "loaded",
+    long = state === "long";
+  const label = long ? "中文节点" + "EXTRA-LONG".repeat(24) + "很长的测试名称".repeat(10) : "测试";
+  const server = long ? "2001:0db8:1234:0000:0000:0000:0abc:0def" : "demo.example.org";
+  const rows = (n, fn) => Array.from({ length: empty ? 0 : busy ? n : 3 }, (_, i) => fn(i));
+  const nodes = rows(512, (i) => ({
+    id: "n" + i,
+    name: label + i,
+    server,
+    port: 443,
+    protocol: "trojan",
+    subscription_id: "s" + (i % 6),
+    latency: i + 1,
+    sort_order: i,
+    settings: { kind: "trojan", password: "demo" },
+  }));
+  const subscriptions = rows(6, (i) => ({
+    id: "s" + i,
+    name: label + i,
+    sort_order: i,
+    enabled: true,
+    url: "https://example.org/" + (long ? "path/".repeat(40) : "") + i,
+    update_interval_mins: 60,
+    updated_at: 1732011000,
+  }));
+  const connections = rows(1024, (i) => ({
+    id: "c" + i,
+    metadata: {
+      host: label + i + ".example.org",
+      network: i % 2 ? "udp" : "tcp",
+      type: "HTTP",
+      sourceIP: "127.0.0.1",
+      sourcePort: "1234",
+      destinationIP: server,
+      destinationPort: "443",
+      process: label,
+    },
+    start: new Date(1723100000000 + i * 1000).toISOString(),
+    chains: ["n" + (i % nodes.length)],
+    rule: "Domain",
+    upload: i,
+    download: i * 2,
+  }));
+  const settings = {
+    mixed_port: 7890,
+    clash_api_port: 9090,
+    routing_mode: "rule",
+    language: "zh-CN",
+    theme,
+    ui_theme: skin,
+    active_node_id: empty ? null : "n0",
+    log_level: "info",
+    allow_lan_username: "",
+    allow_lan_password: "",
+    android_per_app_mode: "all",
+    android_per_app_packages: [],
+    failover_failure_threshold: 3,
+  };
+  const rules = rows(16, (i) => ({
+    id: "r" + i,
+    enabled: true,
+    rule_type: "domain",
+    pattern: label + i + ".org",
+    sort_order: i,
+    action: { type: "proxy" },
+  }));
+  const totals = { proxy_up: 0, proxy_down: 0, direct_up: 0, direct_down: 0 };
+  const fixtures = {
+    "plugin:window|is_visible": true,
+    get_platform_info: {
+      os: "linux",
+      arch: "x86_64",
+      supports_autostart: true,
+      supports_system_proxy: true,
+      supports_tun: true,
+      supports_core_update: true,
+    },
+    get_app_settings: settings,
+    get_app_version: "0.2.31",
+    list_nodes: nodes,
+    list_subscriptions: subscriptions,
+    core_status: {
+      lifecycle: { state: empty ? "stopped" : "running" },
+      supports_clash_api: !empty,
+      active_core: empty ? null : "sing-box",
+      pid: empty ? null : 42,
+      actual_mixed_port: 7890,
+      actual_clash_api_port: 9090,
+      started_at: 1723100000,
+      runtime_active_node_id: settings.active_node_id,
+    },
+    get_core_traffic: { up: 200, down: 300 },
+    get_traffic_stats: { days: [], month_totals: totals, all_time_totals: totals },
+    get_routing_settings: { mode: "rule", scene_groups: [], custom_rules: rules, default_outbound: "proxy" },
+    get_dns_settings: {
+      enabled: true,
+      fake_ip: true,
+      fake_ip_range: "198.18.0.0/15",
+      domestic_dns: ["223.5.5.5"],
+      remote_dns: ["1.1.1.1"],
+      fallback_dns: [],
+      strategy: "prefer_ipv4",
+    },
+    get_core_connections: { connections, uploadTotal: 1024, downloadTotal: 2048 },
+    list_routing_rules: rules,
+    core_logs: rows(512, (i) => ({
+      seq: i + 1,
+      source: "sing-box",
+      core: "sing-box",
+      stream: "stdout",
+      level: "info",
+      timestamp: 1723100000000 + i,
+      message: label + i,
+    })),
+    get_telemetry_summary: {
+      recent_starts: [],
+      recent_crashes: [],
+      recent_frontend_errors: [],
+      latency_by_protocol: [],
+      insights: [],
+      total_log_bytes: 0,
+    },
+    get_sysproxy_status: { enabled: false },
+    get_service_status: {},
+    get_core_versions: [],
+    get_log_files: [],
+    get_components_health: { cores: [], missing_components: [], wintun: {}, all_ready: true },
+    get_url_scheme_status: {},
+    get_helper_service_info: { supported: false },
+    check_wintun_status: {},
+    list_groups: [],
+    get_default_scene_groups: [],
+    take_pending_deep_links: [],
+    get_autostart_status: false,
+  };
+  window.calls = {};
+  const callbacks = new Map();
+  const events = new Map();
+  window.fire = (event, payload) => callbacks.get(events.get(event))?.({ event, payload });
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
+    transformCallback(cb) {
+      const key = callbacks.size + 1;
+      callbacks.set(key, cb);
+      return key;
+    },
+    unregisterCallback() {},
+    async invoke(name, args) {
+      window.calls[name] = (window.calls[name] || 0) + 1;
+      if (name === "plugin:event|listen") {
+        events.set(args.event, args.handler);
+        return args.handler;
+      }
+      if (name === "patch_app_settings") return Object.assign(settings, args.patch);
+      if (
+        state === "failure" &&
+        [
+          "list_nodes",
+          "list_subscriptions",
+          "get_routing_settings",
+          "get_core_connections",
+          "core_logs",
+          "get_core_versions",
+        ].includes(name)
+      )
+        throw "临时读取失败，请重试";
+      if (name === "get_core_connections") window.feedStarted = performance.now();
+      return fixtures[name] ?? null;
+    },
+  };
+}
+const cache = new Map();
+async function serve(route) {
+  const url = new URL(route.request().url());
+  if (url.origin !== "http://localhost") return route.abort();
+  const file = path.resolve(dist, "." + url.pathname);
+  if (!file.startsWith(dist + path.sep)) return route.abort();
+  const ext = path.extname(file).slice(1);
+  if (!cache.has(file)) cache.set(file, readFile(file));
+  return route.fulfill({
+    body: await cache.get(file),
+    contentType: {
+      html: "text/html",
+      js: "text/javascript",
+      css: "text/css",
+      svg: "image/svg+xml",
+      webp: "image/webp",
+      png: "image/png",
+      woff2: "font/woff2",
+    }[ext],
+  });
+}
+async function open(browser, options) {
+  const { width, height } = options;
+  const page = await browser.newPage({
+    viewport: { width, height },
+    locale: "zh-CN",
+    reducedMotion: "reduce",
+  });
+  page.on("pageerror", (e) => options.errors.push("error " + e.message));
+  page.on("console", (e) => {
+    if (["warning", "error"].includes(e.type())) options.errors.push(e.type() + " " + e.text().slice(0, 200));
+  });
+  await page.route("**/*", serve);
+  await page.addInitScript(mock, options);
+  await page.goto("http://localhost/index.html");
+  await page.waitForSelector("main button:visible", { timeout: 4000 });
+  return page;
+}
+async function bench(browser) {
+  for (const [width, height] of [widths[1], widths[4]]) {
+    const page = await open(browser, {
+      width,
+      height,
+      skin: skins[0],
+      theme: "light",
+      state: "loaded",
+      errors: [],
+    });
+    const samples = [];
+    for (let i = 0; i < 10; i++) {
+      if (i > 0) {
+        await page.keyboard.press("Control+1");
+        await page.waitForSelector(".dashboard-fg-layer", { state: "attached" });
+      }
+      await page.waitForFunction(() => window.calls["plugin:event|listen"]);
+      const result = await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            const main = document.querySelector("main");
+            const timer = setTimeout(
+              () => resolve({ timeout: true, text: main.innerText.slice(0, 60) }),
+              6000,
+            );
+            const observer = new MutationObserver(() => {
+              const buttons = main.querySelectorAll('button[aria-label="断开"]');
+              if (buttons.length < 80) return;
+              observer.disconnect();
+              clearTimeout(timer);
+              const ms = performance.now() - window.feedStarted;
+              resolve({ ms, buttons: buttons.length, elements: main.querySelectorAll("*").length });
+            });
+            observer.observe(main, { childList: true, subtree: true });
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "5", ctrlKey: true }));
+          }),
+      );
+      if (result.timeout) throw Error(JSON.stringify(result));
+      if (i) samples.push(result);
+    }
+    samples.sort((a, b) => a.ms - b.ms);
+    console.log(
+      width,
+      "median",
+      samples[4],
+      "samples",
+      samples.map((s) => s.ms.toFixed(1)),
+    );
+    await page.close();
+  }
+}
+const counts = { pages: 0, sheets: 0, drawers: 0, toasts: 0 };
+async function audit(browser, options) {
+  const { skin, theme, width, state } = options;
+  const label = [skin, theme, width, state].join(" ");
+  const errors = [];
+  const page = await open(browser, { ...options, errors });
+  page.setDefaultTimeout(6500);
+  const check = (cond, detail) => {
+    if (!cond) errors.push(detail);
+  };
+  try {
+    for (let tab = 1; tab <= 7; tab++) {
+      if (tab !== 1) await page.keyboard.press("Control+" + tab);
+      const command = [
+        null,
+        "get_components_health",
+        "list_groups",
+        "list_subscriptions",
+        "list_routing_rules",
+        "get_core_connections",
+        "core_logs",
+        "get_autostart_status",
+      ][tab];
+      if (tab === 3) await page.getByRole("button", { name: "添加订阅", exact: true }).first().waitFor();
+      if (tab !== 5 || state !== "empty") await page.waitForFunction((key) => window.calls[key], command);
+      if (tab === 5 && state === "empty")
+        await page.waitForFunction(() => document.querySelector("main").innerText.includes("代理服务未启动"));
+      await page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+      );
+      const info = await page.evaluate(() => {
+        const main = document.querySelector("main");
+        const visible = (e) => e.checkVisibility() && e.getBoundingClientRect().width > 0;
+        const unnamed = [...document.querySelectorAll("button")].filter(
+          (e) =>
+            visible(e) &&
+            !(
+              e.getAttribute("aria-label") ||
+              e.textContent.trim() ||
+              e.title ||
+              e.getAttribute("aria-labelledby")
+            ),
+        );
+        const cropped = [...document.querySelectorAll("button,main input,main select")].filter((e) => {
+          if (!visible(e)) return false;
+          const r = e.getBoundingClientRect();
+          if (r.left >= -1 && r.right <= innerWidth + 1) return false;
+          for (let p = e.parentElement; p && p != main; p = p.parentElement)
+            if (["scroll", "auto"].includes(getComputedStyle(p).overflowX)) return false;
+          return true;
+        });
+        return {
+          over: Math.max(
+            ...[document.documentElement, document.body, main].map((x) => x.scrollWidth - x.clientWidth),
+          ),
+          unnamed: unnamed.map((e) => e.outerHTML.slice(0, 92)).slice(0, 2),
+          cropped: cropped.map((e) => e.outerHTML.slice(0, 92)).slice(0, 2),
+          body: main.innerText.slice(0, 140),
+          filterClips: [...main.querySelectorAll(".sketch-segment-item")].some(
+            (e) => visible(e) && e.scrollWidth > e.clientWidth + 1,
+          ),
+          visible: main.querySelectorAll('button[aria-label="断开"]').length,
+          skin: document.documentElement.dataset.uiTheme,
+          dark: document.documentElement.classList.contains("dark"),
+        };
+      });
+      if (process.env.DEBUG)
+        console.log(label, tab, info.body.replaceAll("\n", " ").slice(0, 32), info.visible);
+      counts.pages++;
+      check(info.skin === skin && info.dark === (theme === "dark"), [tab, "skin"]);
+      check(info.over <= 0, [tab, "overflow", info.over]);
+      check(!info.unnamed.length, [tab, "unnamed", ...info.unnamed]);
+      check(!info.cropped.length, [tab, "cropped", ...info.cropped]);
+      check(info.body && !info.body.includes("界面渲染出现异常"), [tab, "failed render"]);
+      if (tab === 5 && state === "failure")
+        check(
+          (await page.locator("main [role=status]").filter({ hasText: "连接列表刷新失败" }).count()) === 1,
+          [tab, "missing failed read"],
+        );
+      if (tab === 7)
+        check((await page.getByRole("switch", { name: "开机自动启动" }).count()) === 1, [
+          tab,
+          "duplicate settings",
+        ]);
+      if (tab === 1) {
+        await page.evaluate(() =>
+          window.fire("core://health-alert", { node_name: "测试", failure_count: 3 }),
+        );
+        const toast = page.locator(".nova-toast").first();
+        await toast.waitFor();
+        const placed = await toast.evaluate((el) => {
+          const r = el.getBoundingClientRect(),
+            bar = document.querySelector("header");
+          return (
+            r.left >= 0 &&
+            r.right <= innerWidth &&
+            r.bottom <= innerHeight &&
+            (innerWidth >= 768 || r.top >= bar.getBoundingClientRect().bottom)
+          );
+        });
+        counts.toasts++;
+        check(placed, [tab, "toast"]);
+        await toast.locator("button").last().click();
+      }
+      if (tab === 2 && state === "loaded") check(info.body.includes("512"), [tab, "missing nodes"]);
+      if (tab === 5) {
+        check(!info.filterClips, [tab, "network filter label overflow"]);
+        if (state === "loaded")
+          check(info.visible === 80 && info.body.includes("1024"), [tab, "row count", info.visible]);
+      }
+      const modal = ["", "界面主题风格", "添加节点", "添加订阅", "添加规则", "断开全部"][tab];
+      if (modal && (tab !== 5 || state === "loaded" || state === "long")) {
+        const menu = page.getByRole("button", { name: "打开导航菜单", exact: true });
+        const drawer = tab === 1 && width < 768;
+        if (drawer) {
+          await menu.focus();
+          await page.keyboard.press("Enter");
+          counts.drawers++;
+        }
+        const trigger = page.getByRole("button", { name: modal, exact: true }).first();
+        await trigger.focus();
+        await page.keyboard.press("Enter");
+        const dialog = page.locator("dialog.nova-modal-dialog[open]").last();
+        await page.waitForFunction(() => {
+          const d = document.querySelector("dialog.nova-modal-dialog[open]");
+          return (
+            d && !d.querySelector("h2")?.textContent.includes("加载中") && d.contains(document.activeElement)
+          );
+        });
+        if (tab === 1)
+          check((await dialog.locator("button[aria-pressed]").count()) === 5, [tab, "skin count"]);
+        const focus = () => dialog.evaluate((d) => d.contains(document.activeElement));
+        check(await focus(), [tab, "initial focus"]);
+        await page.keyboard.press("Tab");
+        check(await focus(), [tab, "tab"]);
+        check(
+          await dialog.evaluate(
+            (d) =>
+              d.scrollWidth === d.clientWidth &&
+              [...d.querySelectorAll("*")].every(
+                (e) => getComputedStyle(e).overflowY !== "auto" || e.scrollWidth === e.clientWidth,
+              ),
+          ),
+          [tab, "modal overflow"],
+        );
+        const outline = await page.evaluate(() => {
+          const el = document.activeElement,
+            style = getComputedStyle(el);
+          return (
+            el.matches(":focus-visible") && (style.outlineStyle !== "none" || style.boxShadow !== "none")
+          );
+        });
+        check(outline, [tab, "tab outline"]);
+        if (state === "failure")
+          await dialog.getByRole("button", { name: "关闭", exact: true }).first().press("Enter");
+        else await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "detached" });
+        counts.sheets++;
+        check(await (drawer ? menu : trigger).evaluate((e) => document.activeElement === e), [
+          tab,
+          "return focus",
+        ]);
+      }
+    }
+  } catch (e) {
+    errors.push(e.message.slice(0, 330));
+  } finally {
+    await page.close();
+  }
+  if (errors.length) console.log(label, JSON.stringify(errors));
+  return errors.length;
+}
+(async () => {
+  const b = await chromium.launch({
+    executablePath: process.env.CHROMIUM,
+    args: ["--disable-gpu", "--disable-dev-shm-usage"],
+  });
+  try {
+    if (process.argv[2] === "bench") return await bench(b);
+    const items = [];
+    for (const skin of skins)
+      for (const theme of ["light", "dark"])
+        for (const [width, height] of widths)
+          for (const state of cases) {
+            if (process.argv[2] && !new RegExp(process.argv[2]).test([skin, theme, width, state].join(" ")))
+              continue;
+            items.push({ width, height, theme, skin, state });
+          }
+    let failed = 0,
+      cursor = 0,
+      done = 0;
+    console.log("Chromium", b.version());
+    await Promise.all(
+      Array.from({ length: 3 }, async () => {
+        while (cursor < items.length) {
+          const index = cursor++;
+          if (await audit(b, items[index])) failed++;
+          if (++done % 20 === 0) console.log({ done, failed, ...counts });
+        }
+      }),
+    );
+    console.log({ total: items.length, failed, ...counts });
+    if (failed || !items.length) process.exitCode = 1;
+  } finally {
+    await b.close();
+  }
+})();
