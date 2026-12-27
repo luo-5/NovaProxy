@@ -27,6 +27,9 @@ vi.mock("../lib/ipc", () => ({
   }),
   simulateRoutingRule: vi.fn(),
   listRoutingRules: vi.fn(async () => []),
+  reorderRoutingRules: vi.fn(),
+  upsertRoutingRule: vi.fn(async (rule) => rule),
+  deleteRoutingRule: vi.fn(async () => true),
   listGroups: async () => [],
   listNodes: async () => [],
   saveDnsSettings: vi.fn(),
@@ -123,6 +126,40 @@ describe("page IPC response ordering", () => {
     await act(async () => state().handleSimulate());
     await act(async () => state().setPortInput("443"));
     expect(state().simulation).toBeNull();
+  });
+
+  const orderedRules = (): ipc.RuleItem[] => ["a", "b", "c"].map((id, sort_order) => ({
+    id, sort_order, enabled: true, description: null, pattern: id + ".test",
+    rule_type: "domain", action: { type: "block" },
+  }));
+
+  it("keeps the SQLite priority when toggling a rule after a move", async () => {
+    vi.mocked(ipc.listRoutingRules).mockResolvedValueOnce(orderedRules());
+    const state = await mountHook(useRules);
+    await act(() => state().handleMoveRule(1, "up"));
+    await act(() => state().handleToggleRuleEnabled(state().rules[0]));
+    expect(ipc.upsertRoutingRule).toHaveBeenCalledWith(expect.objectContaining({
+      id: "b", enabled: false, sort_order: 0,
+    }));
+  });
+
+  it("a failed move cannot undo a later deletion or write a speculative priority", async () => {
+    const pending = deferred<void>();
+    vi.mocked(ipc.listRoutingRules).mockResolvedValueOnce(orderedRules());
+    vi.mocked(ipc.reorderRoutingRules).mockReturnValueOnce(pending.promise.then(() => {
+      throw new Error("order rejected");
+    }));
+    const state = await mountHook(useRules);
+    await act(() => { void state().handleMoveRule(1, "up"); });
+    await act(() => {
+      void state().handleToggleRuleEnabled(state().rules[0]);
+      void state().handleDeleteRule("c");
+    });
+    await act(async () => pending.resolve());
+    expect(state().rules.map((rule) => [rule.id, rule.enabled])).toEqual([["a", true], ["b", false]]);
+    expect(ipc.upsertRoutingRule).toHaveBeenCalledWith(expect.objectContaining({
+      id: "b", enabled: false, sort_order: 1,
+    }));
   });
 
   it("finds rule types by their translated labels or original codes", async () => {

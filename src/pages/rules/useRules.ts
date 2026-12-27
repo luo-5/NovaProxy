@@ -30,6 +30,8 @@ export function useRules() {
   const dnsSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const prevNonIpv4StrategyRef = useRef<DnsStrategy>("prefer_ipv4");
   const [rules, setRules] = useState<RuleItem[]>([]);
+  // Each write starts from the last committed list, even if an optimistic move failed.
+  const ruleQueue = useRef(Promise.resolve<RuleItem[]>([]));
   const [activeTab, setActiveTab] = useState<"routing" | "dns">("routing");
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
   const [editingRule, setEditingRule] = useState<RuleItem | null>(null);
@@ -65,10 +67,11 @@ export function useRules() {
     const seq = ++fetchSeq.current;
     try {
       setLoadError(null);
+      const writes = ruleQueue.current;
       const [rSettings, dSettings, rRules, fetchedGroups, fetchedNodes] = await Promise.all([
         getRoutingSettings(),
         getDnsSettings(),
-        listRoutingRules(),
+        writes.then(() => listRoutingRules()),
         listGroups(true).catch(() => [] as NodeGroup[]),
         listNodes().catch(() => [] as ProxyNode[]),
       ]);
@@ -83,7 +86,10 @@ export function useRules() {
       setDnsSettings(dSettings);
       setDomesticDnsInput(dSettings.domestic_dns.join(", "));
       setRemoteDnsInput(dSettings.remote_dns.join(", "));
-      setRules(rRules);
+      if (writes === ruleQueue.current) {
+        ruleQueue.current = Promise.resolve(rRules);
+        setRules(rRules);
+      }
 
       const nextNodes = new Map<string, ProxyNode>();
       for (const n of fetchedNodes) {
@@ -116,19 +122,31 @@ export function useRules() {
     toast.show({ message: msg, tone });
   };
 
-  const handleToggleRuleEnabled = async (rule: RuleItem) => {
-    const next = { ...rule, enabled: !rule.enabled };
-    setRules((prev) => prev.map((r) => (r.id === rule.id ? next : r)));
-    try {
-      await upsertRoutingRule(next);
-      showToast(
-        next.enabled ? t("rules.ruleEnabled") : t("rules.ruleDisabled"),
-        "success"
-      );
-    } catch (err) {
-      setRules((prev) => prev.map((r) => (r.id === rule.id ? rule : r)));
-      showToast(String(err), "error");
-    }
+  const enqueueRuleWrite = async (write: (current: RuleItem[]) => Promise<RuleItem[]>) => {
+    const seq = fetchSeq.current;
+    const operation = ruleQueue.current.then(async (current) => {
+      try {
+        return await write(current);
+      } catch (err) {
+        if (seq === fetchSeq.current) showToast(String(err), "error");
+        return current;
+      }
+    });
+    ruleQueue.current = operation;
+    const committed = await operation;
+    if (seq === fetchSeq.current && operation === ruleQueue.current) setRules(committed);
+  };
+
+  const handleToggleRuleEnabled = (rule: RuleItem) => {
+    const enabled = !rule.enabled;
+    setRules((prev) => prev.map((r) => r.id === rule.id ? { ...r, enabled } : r));
+    return enqueueRuleWrite(async (current) => {
+      const target = current.find((r) => r.id === rule.id);
+      if (!target) return current;
+      const saved = await upsertRoutingRule({ ...target, enabled });
+      showToast(enabled ? t("rules.ruleEnabled") : t("rules.ruleDisabled"), "success");
+      return current.map((r) => r.id === rule.id ? saved : r);
+    });
   };
 
   const getRuleActionPresentation = (rule: RuleItem): { label: string; style: string; searchText: string } => {
@@ -307,24 +325,24 @@ export function useRules() {
     );
   };
 
-  // Persist reordered rules with optimistic update & rollback on failure
-  const persistRuleOrder = async (nextRules: RuleItem[], previousRules: RuleItem[]) => {
-    setRules(nextRules);
-    try {
-      await reorderRoutingRules(nextRules.map((r) => r.id));
-    } catch (err) {
-      setRules(previousRules);
-      showToast(String(err));
-    }
+  const persistRuleOrder = (nextRules: RuleItem[]) => {
+    const ordered = nextRules.map((rule, sort_order) => ({ ...rule, sort_order }));
+    setRules(ordered);
+    return enqueueRuleWrite(async (current) => {
+      await reorderRoutingRules(ordered.map((r) => r.id));
+      const committed = new Map(current.map((r) => [r.id, r]));
+      return ordered.map((rule) => ({
+        ...(committed.get(rule.id) ?? rule), sort_order: rule.sort_order,
+      }));
+    });
   };
 
   // Move rule up or down (keyboard / button accessible fallback)
   const handleMoveRule = async (index: number, direction: "up" | "down") => {
     const targetIdx = direction === "up" ? index - 1 : index + 1;
     if (targetIdx < 0 || targetIdx >= rules.length) return;
-    const previous = rules;
     const next = reorderItemsByIndex(rules, index, targetIdx);
-    await persistRuleOrder(next, previous);
+    await persistRuleOrder(next);
   };
 
   // Drag-and-drop drop handler
@@ -333,21 +351,16 @@ export function useRules() {
     setDraggingId(null);
     setDragOverId(null);
     if (!sourceId || sourceId === targetId) return;
-    const previous = rules;
     const next = reorderItemsById(rules, sourceId, targetId);
-    await persistRuleOrder(next, previous);
+    await persistRuleOrder(next);
   };
 
   // Delete rule
-  const handleDeleteRule = async (id: string) => {
-    try {
-      await deleteRoutingRule(id);
-      setRules((prev) => prev.filter((r) => r.id !== id));
-      showToast(t("rules.ruleDeleted"));
-    } catch (err) {
-      showToast(String(err));
-    }
-  };
+  const handleDeleteRule = (id: string) => enqueueRuleWrite(async (current) => {
+    await deleteRoutingRule(id);
+    showToast(t("rules.ruleDeleted"));
+    return current.filter((r) => r.id !== id);
+  });
 
   // Save DNS settings (serialized through dnsSettingsRef to prevent blur + click races)
   const handleSaveDns = (partial: Partial<DnsSettings>) => {
