@@ -64,6 +64,15 @@ impl StartupRulesets {
         }
     }
 
+    // Exercise the real cache and fallback path without a socket or a timer.
+    #[cfg(test)]
+    pub(crate) fn offline_for_test() -> Self {
+        Self {
+            deadline: Some(Instant::now()),
+            ..Self::new()
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn pending_for_test() -> Self {
         let key = "sing-geosite-ads";

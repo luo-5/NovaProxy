@@ -388,3 +388,77 @@ async fn refill_changes_only_the_active_instances_pending_state() {
     assert!(!mgr.status().ruleset_requires_restart);
     assert!(mgr.status().ruleset_warning.is_none());
 }
+
+// Companion to tests/core_intent_matrix_test.rs. Cache rewriting and the
+// transition into the running state are deliberately private to the manager.
+#[tokio::test]
+async fn cold_start_intent_and_phase() {
+    use crate::core::rulesets::StartupRulesets;
+    use serde_json::{json, Value};
+    let tmp = crate::test_support::WorkDir::new();
+    let hop = crate::parser::parse_share_link("socks5://192.0.2.2:1080#hop").unwrap();
+    let offline_cidrs = json!(crate::generator::cn_ip::cn_cidrs());
+    assert!(!offline_cidrs.as_array().unwrap().is_empty());
+    for core in [CoreType::SingBox, CoreType::Mihomo, CoreType::Xray] {
+        let raw = crate::generator::generate_core_config(
+            core,
+            std::slice::from_ref(&hop),
+            &[],
+            &AppSettings::default(),
+            &DnsSettings::default(),
+            &RoutingSettings::default(),
+            Some(&hop.id),
+        )
+        .unwrap();
+        let mut startup = StartupRulesets::offline_for_test();
+        let config = startup.prepare(core, &raw, &tmp.0).await.unwrap();
+        let mut status = CoreStatusInfo::default();
+        let mut items = startup.degraded_items();
+        items.sort();
+        status.begin_rulesets(items.clone());
+        assert!(!status.ruleset_requires_restart);
+
+        if core == CoreType::Xray {
+            // Standalone Xray has no downloadable default providers.
+            assert_eq!(config, raw);
+            assert_eq!(status.ruleset_phase, Some(RulesetPhase::Complete));
+            assert!(status.ruleset_degraded_items.is_none());
+            continue;
+        }
+        assert_eq!(items, ["ads", "cn-domain", "cn-ip"]);
+        assert_eq!(status.ruleset_phase, Some(RulesetPhase::FallbackRefilling));
+        assert_eq!(status.ruleset_degraded_items, Some(items));
+        assert_eq!(startup.wait, Duration::ZERO);
+        if core == CoreType::SingBox {
+            let root: Value = serde_json::from_str(&config).unwrap();
+            let sets = root["route"]["rule_set"].as_array().unwrap();
+            assert_eq!(sets.len(), 2);
+            assert!(sets.iter().all(|s| s["type"] == "inline"));
+            let entry = |name: &str| sets.iter().find(|s| s["tag"] == name).unwrap();
+            assert_eq!(
+                entry("geosite-cn")["rules"][0]["domain_suffix"],
+                json!(["cn"])
+            );
+            assert_eq!(entry("geoip-cn")["rules"][0]["ip_cidr"], offline_cidrs);
+            let rules = root["route"]["rules"].as_array().unwrap();
+            assert!(rules
+                .iter()
+                .any(|r| r["rule_set"] == json!(["geosite-cn", "geoip-cn"])
+                    && r["outbound"] == "direct"));
+            assert!(!config.contains("geosite-ads"));
+        } else {
+            let root: Value = serde_yaml::from_str(&config).unwrap();
+            let providers = &root["rule-providers"];
+            assert_eq!(providers.as_object().unwrap().len(), 2);
+            assert_eq!(providers["cn-domain"]["type"], "inline");
+            assert_eq!(providers["cn-domain"]["payload"], json!(["+.cn"]));
+            assert_eq!(providers["cn-ip"]["type"], "inline");
+            assert_eq!(providers["cn-ip"]["payload"], offline_cidrs);
+            assert!(root["rules"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("RULE-SET,cn-ip,DIRECT,no-resolve")));
+            assert!(!config.contains("ads-domain"));
+        }
+    }
+}
