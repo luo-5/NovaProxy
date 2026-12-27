@@ -388,12 +388,18 @@ mod tests {
             None,
         );
         tokio::pin!(switch);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(100), &mut switch)
-                .await
-                .is_err()
-        );
+        tokio::select! {
+            biased;
+            _ = &mut switch => panic!("switch bypassed the selector lock"),
+            _ = tokio::task::yield_now() => {},
+        }
         drop(guard);
-        assert!(!switch.await.unwrap().hot_switched);
+        // Tokio's mutex is FIFO. A later waiter must not acquire it first,
+        // even if the original switch yielded to SQLite on the blocking pool.
+        tokio::select! {
+            biased;
+            _ = state.core_manager.lock_hot_switch() => panic!("switch was not queued first"),
+            result = &mut switch => assert!(!result.unwrap().hot_switched),
+        }
     }
 }

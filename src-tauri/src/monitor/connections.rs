@@ -96,7 +96,7 @@ pub async fn close_clash_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     #[tokio::test]
@@ -106,15 +106,8 @@ mod tests {
         let server = tokio::spawn(async move {
             for path in ["/connections/a%2Fb%3Fc", "/connections"] {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                let mut bytes = Vec::new();
-                while !bytes.ends_with(b"\r\n\r\n") && bytes.len() < 4096 {
-                    bytes.push(stream.read_u8().await.unwrap());
-                }
-                let request = String::from_utf8(bytes).unwrap();
-                assert_eq!(
-                    request.split("\r\n").next(),
-                    Some(format!("DELETE {path} HTTP/1.1").as_str())
-                );
+                let (line, _) = crate::http_request::read(&mut stream).await.unwrap();
+                assert_eq!(line.trim_end(), format!("DELETE {path} HTTP/1.1"));
                 stream
                     .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
                     .await
@@ -145,14 +138,12 @@ mod tests {
         let server = tokio::spawn(async move {
             for _ in 0..2 {
                 if let Ok((mut stream, _)) = listener.accept().await {
-                    let mut buf = [0u8; 1024];
-                    let n = stream.read(&mut buf).await.unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let (req, _) = crate::http_request::read(&mut stream).await.unwrap();
                     if req.starts_with("GET /connections") {
                         let body =
                             r#"{"downloadTotal":100,"uploadTotal":50,"connections":[{"id":"c1"}]}"#;
                         let resp = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                             body.len(),
                             body
                         );
@@ -162,6 +153,7 @@ mod tests {
                             .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
                             .await;
                     }
+                    let _ = stream.shutdown().await;
                 }
             }
         });
@@ -169,12 +161,16 @@ mod tests {
         let conns = fetch_clash_connections(port, Some("test-secret")).await;
         assert_eq!(conns["downloadTotal"], 100);
         assert_eq!(conns["connections"].as_array().unwrap().len(), 1);
-        assert!(try_fetch_clash_connections(1, None).await.is_none());
+        // Reserve an unused local port rather than assuming port 1 is free.
+        let reservation = tokio::net::TcpSocket::new_v4().unwrap();
+        reservation.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let refused = reservation.local_addr().unwrap().port();
+        assert!(try_fetch_clash_connections(refused, None).await.is_none());
 
         close_clash_connection(port, Some("test-secret"), Some("c1"))
             .await
             .expect("delete connection succeeds");
 
-        server.abort();
+        server.await.unwrap();
     }
 }

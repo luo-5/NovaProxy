@@ -45,11 +45,13 @@ async fn test_url_latency_via_ephemeral_singbox_and_local_socks5_http204() {
     let http_task = tokio::spawn(async move {
         while let Ok((mut sock, _)) = http_listener.accept().await {
             tokio::spawn(async move {
-                let mut buf = [0u8; 1024];
-                let _ = sock.read(&mut buf).await;
+                if crate::http_request::read(&mut sock).await.is_err() {
+                    return;
+                }
                 let _ = sock
                     .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                     .await;
+                let _ = sock.shutdown().await;
             });
         }
     });
@@ -119,8 +121,8 @@ async fn test_url_latency_via_ephemeral_singbox_and_local_socks5_http204() {
         }
     });
 
-    let work_dir = std::env::temp_dir().join("novaproxy_test_url_latency");
-    let mgr = CoreManager::new(cores_dir, work_dir);
+    let work = crate::test_support::WorkDir::new();
+    let mgr = CoreManager::new(cores_dir, &work.0);
     let node = ProxyNode {
         id: "socks-loopback".to_string(),
         name: "Loopback SOCKS5".to_string(),

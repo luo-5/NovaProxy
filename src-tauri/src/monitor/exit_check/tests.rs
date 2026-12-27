@@ -1,5 +1,5 @@
 use super::*;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 
 #[test]
@@ -47,8 +47,7 @@ async fn test_read_bounded_text_and_throughput_cancel() {
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         if let Ok((mut stream, _)) = listener.accept().await {
-            let mut req = [0u8; 512];
-            let _ = stream.read(&mut req).await;
+            crate::http_request::read(&mut stream).await.unwrap();
             let payload = vec![b'A'; 128 * 1024];
             let hdr = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
@@ -56,6 +55,7 @@ async fn test_read_bounded_text_and_throughput_cancel() {
             );
             let _ = stream.write_all(hdr.as_bytes()).await;
             let _ = stream.write_all(&payload).await;
+            let _ = stream.shutdown().await;
         }
     });
 
@@ -81,44 +81,41 @@ async fn test_read_bounded_text_and_throughput_cancel() {
     )
     .await;
     assert!(res.error.is_some());
-    server.abort();
+    server.await.unwrap();
 }
 
 #[tokio::test]
 async fn test_exit_check_cancel_aborts_stalled_probe_immediately() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        if let Ok((_stream, _)) = listener.accept().await {
-            // Intentionally hold connection open with no response bytes.
-            tokio::time::sleep(Duration::from_secs(10)).await;
-        }
-    });
-
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let cancel = ExitCheckCancelToken::new();
-    let cancel_bg = cancel.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(40)).await;
-        cancel_bg.cancel();
-    });
-
-    let started = Instant::now();
-    let res = run_capped_throughput_probe(
+    let url = format!("http://{addr}/stalled");
+    let probe = run_capped_throughput_probe(
         &client,
-        &format!("http://{addr}/stalled"),
+        &url,
         MAX_SPEEDTEST_BYTES,
         Duration::from_secs(8),
         &cancel,
-    )
-    .await;
-    let elapsed = started.elapsed();
-    assert_eq!(res.error.as_deref(), Some("Cancelled"));
-    assert!(
-        elapsed < Duration::from_millis(500),
-        "expected instant cancel, took {elapsed:?}"
     );
-    server.abort();
+    tokio::pin!(probe);
+    // Wait for an actual pending request. Keep the socket open until the
+    // cancellation has been observed, so neither EOF nor a timer can win.
+    let mut stream = tokio::select! {
+        result = &mut probe => panic!("probe finished before cancellation: {result:?}"),
+        stream = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            crate::http_request::read(&mut stream).await.unwrap();
+            stream
+        } => stream,
+    };
+    cancel.cancel();
+    tokio::select! {
+        biased;
+        result = probe => assert_eq!(result.error.as_deref(), Some("Cancelled")),
+        _ = tokio::task::yield_now() => panic!("probe did not observe cancellation"),
+    }
+    let _ = stream.shutdown().await;
 }
 
 #[test]
@@ -175,12 +172,12 @@ async fn exit_check_rejects_incomplete_success_bodies() {
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
-        let mut req = [0u8; 512];
-        let _ = stream.read(&mut req).await.unwrap();
+        crate::http_request::read(&mut stream).await.unwrap();
         stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nloc=US\n")
             .await
             .unwrap();
+        let _ = stream.shutdown().await;
     });
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let result = probe_single_service(

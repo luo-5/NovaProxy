@@ -202,7 +202,7 @@ impl HealthMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     #[tokio::test]
     async fn authenticated_health_probe_uses_the_live_listener_and_never_exposes_its_url() {
@@ -210,15 +210,15 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let request = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
-            let mut bytes = Vec::new();
-            while !bytes.ends_with(b"\r\n\r\n") && bytes.len() < 4096 {
-                bytes.push(stream.read_u8().await.unwrap());
-            }
+            let (_, headers, _) = crate::http_request::read_with_headers(&mut stream)
+                .await
+                .unwrap();
             stream
                 .write_all(b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n")
                 .await
                 .unwrap();
-            String::from_utf8(bytes).unwrap().to_lowercase()
+            let _ = stream.shutdown().await;
+            headers.to_ascii_lowercase()
         });
         let work = crate::test_support::WorkDir::new();
         let manager = CoreManager::new(&work.0, &work.0);

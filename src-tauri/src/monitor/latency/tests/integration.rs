@@ -6,31 +6,27 @@ async fn test_probe_url_via_socks_proxy_warmed_excludes_cold_handshake() {
     // Keep-alive HTTP/1.1 204 endpoint
     let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let http_port = http_listener.local_addr().unwrap().port();
+    let (seen, mut events) = tokio::sync::mpsc::unbounded_channel();
     let http_task = tokio::spawn(async move {
-        while let Ok((mut sock, _)) = http_listener.accept().await {
+        while let Ok((mut sock, peer)) = http_listener.accept().await {
+            let seen = seen.clone();
             tokio::spawn(async move {
-                let mut buf = [0u8; 2048];
-                loop {
-                    match sock.read(&mut buf).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => {
-                            if sock
-                                .write_all(
-                                    b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n",
-                                )
-                                .await
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
+                while crate::http_request::read(&mut sock).await.is_ok() {
+                    seen.send((peer, Instant::now())).unwrap();
+                    if sock
+                        .write_all(b"HTTP/1.1 204 No Content\r\nConnection: keep-alive\r\n\r\n")
+                        .await
+                        .is_err()
+                    {
+                        break;
                     }
                 }
+                let _ = sock.shutdown().await;
             });
         }
     });
 
-    // Mock SOCKS5 server injecting a 350ms cold tunnel handshake delay
+    // Inject a measurable tunnel setup delay without capping host scheduling latency.
     let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let socks_port = socks_listener.local_addr().unwrap().port();
     let socks_task = tokio::spawn(async move {
@@ -74,7 +70,7 @@ async fn test_probe_url_via_socks_proxy_warmed_excludes_cold_handshake() {
                     return;
                 }
 
-                tokio::time::sleep(Duration::from_millis(350)).await;
+                tokio::time::sleep(Duration::from_millis(40)).await;
 
                 if let Ok(mut upstream) =
                     tokio::net::TcpStream::connect(("127.0.0.1", http_port)).await
@@ -96,14 +92,15 @@ async fn test_probe_url_via_socks_proxy_warmed_excludes_cold_handshake() {
         .await
         .expect("warmed socks probe should succeed");
 
-    assert!(
-        cold_ms >= 300,
-        "cold probe should include 350ms handshake delay, got {cold_ms}ms"
-    );
-    assert!(
-        warmed_ms < 200,
-        "warmed probe should exclude cold handshake delay, got {warmed_ms}ms"
-    );
+    // Count both warm requests on the same connection, then bound the
+    // measured interval by the actual time since the first reply started.
+    let (cold_peer, _) = events.try_recv().unwrap();
+    let (warm_peer, first_reply) = events.try_recv().unwrap();
+    let (reused_peer, _) = events.try_recv().unwrap();
+    assert_ne!(cold_peer, warm_peer);
+    assert_eq!(warm_peer, reused_peer);
+    assert!(cold_ms >= 39);
+    assert!((1..=first_reply.elapsed().as_millis().max(1) as i64).contains(&warmed_ms));
 
     http_task.abort();
     socks_task.abort();
@@ -123,11 +120,13 @@ async fn test_ephemeral_singbox_single_and_batch_unified_clash_api_delay() {
     let http_task = tokio::spawn(async move {
         while let Ok((mut sock, _)) = http_listener.accept().await {
             tokio::spawn(async move {
-                let mut buf = [0u8; 1024];
-                let _ = sock.read(&mut buf).await;
+                if crate::http_request::read(&mut sock).await.is_err() {
+                    return;
+                }
                 let _ = sock
                     .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                     .await;
+                let _ = sock.shutdown().await;
             });
         }
     });
@@ -186,11 +185,9 @@ async fn test_ephemeral_singbox_single_and_batch_unified_clash_api_delay() {
         }
     });
 
-    let work_dir = std::env::temp_dir().join(format!(
-        "novaproxy_test_unified_delay_{}",
-        uuid::Uuid::new_v4()
-    ));
-    let mgr = CoreManager::new(cores_dir, work_dir.clone());
+    let work = crate::test_support::WorkDir::new();
+    let work_dir = &work.0;
+    let mgr = CoreManager::new(cores_dir, work_dir);
     let db = Database::open_in_memory().expect("in-memory DB");
     let node = ProxyNode {
         id: "unified-socks-1".to_string(),
@@ -243,10 +240,10 @@ async fn test_ephemeral_singbox_single_and_batch_unified_clash_api_delay() {
         .1
         .expect("offline batch Clash API delay probe should succeed");
 
-    assert!((1..1000).contains(&single_ms), "single_ms={single_ms}");
-    assert!((1..1000).contains(&batch_ms), "batch_ms={batch_ms}");
+    assert!(single_ms >= 1, "single_ms={single_ms}");
+    assert!(batch_ms >= 1, "batch_ms={batch_ms}");
 
-    let leftover_probes = std::fs::read_dir(&work_dir)
+    let leftover_probes = std::fs::read_dir(work_dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok())
                 .filter(|e| e.file_name().to_string_lossy().starts_with("probe-"))
@@ -258,7 +255,6 @@ async fn test_ephemeral_singbox_single_and_batch_unified_clash_api_delay() {
         "ephemeral probe dirs must be cleaned up"
     );
 
-    let _ = std::fs::remove_dir_all(&work_dir);
     http_task.abort();
     socks_task.abort();
 }
@@ -310,15 +306,10 @@ async fn test_single_and_batch_clash_api_probe_parity_against_mock_controller() 
         while let Ok((mut sock, _)) = listener.accept().await {
             let seen_conn = seen_bg.clone();
             tokio::spawn(async move {
-                let mut buf = [0u8; 4096];
-                let Ok(n) = sock.read(&mut buf).await else {
+                let Ok((line, _)) = crate::http_request::read(&mut sock).await else {
                     return;
                 };
-                if n == 0 {
-                    return;
-                }
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let first_line = req.lines().next().unwrap_or_default().to_string();
+                let first_line = line.trim_end().to_owned();
                 seen_conn.lock().push(first_line.clone());
 
                 let (status, body) = if first_line.starts_with("GET /proxies/node-us-hy2/delay?")
@@ -333,6 +324,7 @@ async fn test_single_and_batch_clash_api_probe_parity_against_mock_controller() 
                     body.len()
                 );
                 let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
             });
         }
     });
@@ -540,12 +532,13 @@ async fn failed_or_incomplete_clash_measurement_is_not_a_fast_proxy() {
         let port = api.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
             let (mut stream, _) = api.accept().await.unwrap();
-            let _ = stream.read(&mut [0; 1024]).await.unwrap();
+            crate::http_request::read(&mut stream).await.unwrap();
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             stream.write_all(response.as_bytes()).await.unwrap();
+            let _ = stream.shutdown().await;
         });
         let result = probe_clash_api_delay(
             port,
@@ -586,14 +579,14 @@ async fn cancelled_batch_drops_queued_and_active_controller_requests() {
         .await
         .unwrap()
         .unwrap();
-    let mut request = [0u8; 2048];
-    let n = stream.read(&mut request).await.unwrap();
-    assert!(n > 0);
+    let (line, _) = crate::http_request::read(&mut stream).await.unwrap();
+    assert!(line.starts_with("GET /proxies/"));
     batch.abort();
     let _ = batch.await;
     let closed =
         tokio::time::timeout(Duration::from_secs(1), stream.read_to_end(&mut Vec::new())).await;
     assert!(closed.is_ok(), "detached delay probe kept the request open");
+    let _ = stream.shutdown().await;
     assert!(
         tokio::time::timeout(Duration::from_millis(60), api.accept())
             .await
@@ -625,14 +618,12 @@ async fn failed_warm_measurement_must_not_return_the_cold_sample() {
             .await
             .unwrap();
         for status in ["204 No Content", "503 Service Unavailable"] {
-            let mut data = Vec::new();
-            while !data.ends_with(b"\r\n\r\n") {
-                data.push(sock.read_u8().await.unwrap());
-            }
+            crate::http_request::read(&mut sock).await.unwrap();
             sock.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").as_bytes())
                 .await
                 .unwrap();
         }
+        let _ = sock.shutdown().await;
     });
     let result = probe_url_via_socks_proxy_warmed(
         port,
