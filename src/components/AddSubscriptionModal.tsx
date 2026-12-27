@@ -84,7 +84,7 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
 
   const handleUrlChange = (nextUrl: string) => {
     setUrl(nextUrl);
-    if (!isHttpUrl(nextUrl)) {
+    if (url.trim() !== nextUrl.trim()) {
       setAllowInsecureHttp(false);
     }
   };
@@ -128,7 +128,7 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
           }
         : {
             id: `sub-${Date.now()}`,
-            name: name.trim() || `Sub-${new Date().toLocaleDateString()}`,
+            name: name.trim() || `${t("proxies.defaultSubscriptionName")} ${new Date().toLocaleDateString()}`,
             url: url.trim(),
             enabled: true,
             user_agent: userAgent.trim() ? userAgent.trim() : null,
@@ -192,11 +192,12 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
         )}
 
         <div>
-          <label className="block text-xs font-medium text-muted-foreground mb-1">
+          <label htmlFor={`${formId}-name`} className="block text-xs font-medium text-muted-foreground mb-1">
             {t("subscriptions.subName")}
           </label>
           <input
             type="text"
+            id={`${formId}-name`}
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder={t("nodeForm.subscriptionName")}
@@ -205,12 +206,13 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-muted-foreground mb-1">
+          <label htmlFor={`${formId}-url`} className="block text-xs font-medium text-muted-foreground mb-1">
             {t("subscriptions.subUrl")} *
           </label>
           <input
             type="url"
             required
+            id={`${formId}-url`}
             value={url}
             onChange={(e) => handleUrlChange(e.target.value)}
             placeholder="https://example.com/api/v1/client/subscribe?token=..."
@@ -240,11 +242,12 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
 
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs font-medium text-muted-foreground mb-1">
+            <label htmlFor={`${formId}-userAgent`} className="block text-xs font-medium text-muted-foreground mb-1">
               {t("subscriptions.userAgent")}
             </label>
             <input
               type="text"
+              id={`${formId}-userAgent`}
               value={userAgent}
               onChange={(e) => setUserAgent(e.target.value)}
               placeholder="clash.meta / sing-box"
@@ -252,10 +255,11 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-muted-foreground mb-1">
+            <label htmlFor={`${formId}-refreshMode`} className="block text-xs font-medium text-muted-foreground mb-1">
               {t("subscriptions.refreshMode")}
             </label>
             <select
+              id={`${formId}-refreshMode`}
               value={refreshMode}
               onChange={(e) => setRefreshMode(e.target.value as RefreshMode)}
               className="sketch-input w-full min-h-[44px] md:min-h-[38px] text-xs"
@@ -269,12 +273,13 @@ export const AddSubscriptionModal: React.FC<AddSubscriptionModalProps> = ({
 
         {refreshMode === "interval" && (
           <div>
-            <label className="block text-xs font-medium text-muted-foreground mb-1">
+            <label htmlFor={`${formId}-updateIntervalMins`} className="block text-xs font-medium text-muted-foreground mb-1">
               {t("subscriptions.updateInterval")}
             </label>
             <input
               type="number"
               min={MIN_PERIODIC_MINS}
+              id={`${formId}-updateIntervalMins`}
               value={updateIntervalMins}
               onChange={(e) => setUpdateIntervalMins(Number(e.target.value))}
               className="sketch-input w-full min-h-[44px] md:min-h-[38px] text-xs"

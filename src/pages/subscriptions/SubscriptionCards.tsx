@@ -6,6 +6,19 @@ import { SkinCornerOrnaments, SkinEmptyIllustration, SkinIcon } from "../../comp
 import { MOONLIT_ASSETS } from "../../lib/skinAssets";
 import type { SubscriptionsState } from "./useSubscriptions";
 
+// Share links may carry secrets in userinfo, the path or the query. Keep
+// the original available only to explicit copy and edit actions.
+function displaySource(url: string): string {
+  if (/^local:\/\//i.test(url)) return url.slice("local://".length);
+  try {
+    const source = new URL(url);
+    if (source.protocol === "https:" || source.protocol === "http:") return source.origin;
+  } catch {
+    // Older imports can contain a malformed address.
+  }
+  return "—";
+}
+
 export function SubscriptionCards({ state }: { state: SubscriptionsState }) {
   const {
     t, isMoonlit, isV10Clean, subscriptions, loading, updatingIds, setIsAddOpen,
@@ -81,8 +94,8 @@ export function SubscriptionCards({ state }: { state: SubscriptionsState }) {
             const expireDate = sub.expire
               ? new Date(sub.expire * 1000).toLocaleDateString()
               : null;
-            const isLocalFile = sub.url.startsWith("local://");
-            const displayUrl = isLocalFile ? sub.url.replace(/^local:\/\//, "") : sub.url;
+            const isLocalFile = sub.url.toLowerCase().startsWith("local://");
+            const displayUrl = displaySource(sub.url);
 
             return (
               <div
@@ -116,7 +129,7 @@ export function SubscriptionCards({ state }: { state: SubscriptionsState }) {
                           </span>
                         )}
                       </div>
-                      <p className="text-[11px] text-muted-foreground font-mono tabular-nums truncate" title={sub.url}>
+                      <p className="text-[11px] text-muted-foreground font-mono tabular-nums truncate" title={displayUrl}>
                         {displayUrl}
                       </p>
                     </div>
@@ -126,6 +139,7 @@ export function SubscriptionCards({ state }: { state: SubscriptionsState }) {
                   <button
                     type="button"
                     role="switch"
+                    disabled={isUpdating}
                     aria-checked={sub.enabled}
                     onClick={() => handleToggleSubEnabled(sub)}
                     aria-label={sub.enabled ? t("common.enabled") : t("common.disabled")}
@@ -258,6 +272,7 @@ export function SubscriptionCards({ state }: { state: SubscriptionsState }) {
                         </button>
                         <button
                           type="button"
+                          disabled={isUpdating}
                           onClick={() => {
                             setEditingSub(sub);
                             setIsAddOpen(true);
@@ -273,6 +288,7 @@ export function SubscriptionCards({ state }: { state: SubscriptionsState }) {
 
                     <button
                       type="button"
+                      disabled={isUpdating}
                       onClick={() => setPendingDeleteId(sub.id)}
                       title={t("common.delete")}
                       aria-label={t("common.delete")}

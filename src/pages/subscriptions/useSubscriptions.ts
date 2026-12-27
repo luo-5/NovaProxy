@@ -39,6 +39,20 @@ export function useSubscriptions() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const fetchSeqRef = useRef<number>(0);
   const mountedRef = useRef(false);
+  const syncSeqRef = useRef(0);
+  const pending = useRef(new Set<string>());
+
+  // Reserve the IDs before the first await, including those later in a batch.
+  const reserve = (ids: string[]) => {
+    if (ids.some((id) => pending.current.has(id))) return false;
+    for (const id of ids) pending.current.add(id);
+    setUpdatingIds(new Set(pending.current));
+    return true;
+  };
+  const release = (ids: string[]) => {
+    for (const id of ids) pending.current.delete(id);
+    setUpdatingIds(new Set(pending.current));
+  };
 
   const fetchSubs = async () => {
     if (!mountedRef.current) return;
@@ -71,6 +85,7 @@ export function useSubscriptions() {
     return () => {
       mountedRef.current = false;
       fetchSeqRef.current += 1;
+      syncSeqRef.current += 1;
       window.removeEventListener("novaproxy:subscriptions-updated", onUpdated);
     };
   }, [isPageVisible]);
@@ -94,16 +109,20 @@ export function useSubscriptions() {
   }, [subscriptions, searchQuery]);
 
   const syncActiveNodeFromDb = async () => {
+    if (!mountedRef.current) return;
+    const seq = ++syncSeqRef.current;
     try {
-      const previous = useAppStore.getState().appSettings;
+      const previous = useAppStore.getState();
       const [freshSettings, allNodes] = await Promise.all([
         getAppSettings().catch(() => null),
         listNodes().catch(() => null),
       ]);
-      if (freshSettings && useAppStore.getState().appSettings === previous) {
+      if (!mountedRef.current || syncSeqRef.current !== seq) return;
+      const current = useAppStore.getState();
+      if (freshSettings && current.appSettings === previous.appSettings) {
         setAppSettings(freshSettings);
       }
-      if (allNodes) {
+      if (allNodes && current.activeNode === previous.activeNode && current.coreStatus === previous.coreStatus) {
         const { appSettings, coreStatus } = useAppStore.getState();
         setActiveNode(resolveActiveNode(allNodes, appSettings?.active_node_id, coreStatus));
       }
@@ -114,8 +133,7 @@ export function useSubscriptions() {
 
   // Update single subscription
   const handleRefreshSub = async (id: string) => {
-    if (updatingIds.has(id)) return;
-    setUpdatingIds((prev) => new Set(prev).add(id));
+    if (!reserve([id])) return;
     try {
       const report = await refreshSubscription(id);
       await Promise.all([fetchSubs(), syncActiveNodeFromDb()]);
@@ -124,17 +142,13 @@ export function useSubscriptions() {
     } catch (err) {
       showToast(t("subscriptions.subUpdateFailed", { err: String(err) }));
     } finally {
-      setUpdatingIds((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
+      release([id]);
     }
   };
 
   // Update all subscriptions
   const handleUpdateAll = async () => {
-    if (updatingAll || subscriptions.length === 0) return;
+    if (pending.current.size || subscriptions.length === 0) return;
     const targets = subscriptions.filter(
       (sub) => sub.enabled && !sub.url.toLowerCase().startsWith("local://")
     );
@@ -142,6 +156,8 @@ export function useSubscriptions() {
       showToast(t("subscriptions.noUpdatableSubs"));
       return;
     }
+    const ids = targets.map((sub) => sub.id);
+    if (!reserve(ids)) return;
     setUpdatingAll(true);
     setUpdateAllProgress({ done: 0, total: targets.length, failed: 0 });
     let totalImported = 0;
@@ -176,6 +192,7 @@ export function useSubscriptions() {
         })
       );
     } finally {
+      release(ids);
       setUpdatingAll(false);
       setUpdateAllProgress(null);
     }
@@ -185,15 +202,18 @@ export function useSubscriptions() {
   const handleConfirmDeleteSub = async () => {
     if (!pendingDeleteId) return;
     const id = pendingDeleteId;
+    if (!reserve([id])) return;
     try {
-      await deleteSubscription(id);
+      const deleted = await deleteSubscription(id);
+      void fetchSubs();
       setSubscriptions((prev) => prev.filter((s) => s.id !== id));
       await syncActiveNodeFromDb();
       window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
-      showToast(t("subscriptions.subDeleted"));
+      if (deleted) showToast(t("subscriptions.subDeleted"));
     } catch (err) {
       showToast(String(err), "error");
     } finally {
+      release([id]);
       setPendingDeleteId(null);
     }
   };
@@ -346,14 +366,17 @@ export function useSubscriptions() {
 
   // Toggle subscription enabled
   const handleToggleSubEnabled = async (sub: Subscription) => {
+    if (!reserve([sub.id])) return;
     try {
-      const updated = { ...sub, enabled: !sub.enabled };
-      await upsertSubscription(updated);
+      const updated = await upsertSubscription({ ...sub, enabled: !sub.enabled });
+      void fetchSubs();
       setSubscriptions((prev) =>
         prev.map((s) => (s.id === sub.id ? updated : s))
       );
     } catch (err) {
       showToast(String(err));
+    } finally {
+      release([sub.id]);
     }
   };
 

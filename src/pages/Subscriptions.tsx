@@ -20,7 +20,7 @@ const AddSubscriptionModal = lazy(() =>
 export const Subscriptions: React.FC = () => {
   const state = useSubscriptions();
   const {
-    t, platformInfo, isMoonlit, pageKicker, subscriptions, updatingAll, updateAllProgress,
+    t, platformInfo, isMoonlit, pageKicker, subscriptions, updatingIds, updatingAll, updateAllProgress,
     isAddOpen, setIsAddOpen, editingSub, setEditingSub, pendingDeleteId,
     setPendingDeleteId, searchQuery, setSearchQuery, loadError, fileInputRef, fetchSubs,
     showToast, handleRefreshSub, handleUpdateAll, handleConfirmDeleteSub,
@@ -33,7 +33,7 @@ export const Subscriptions: React.FC = () => {
       <MobileHeaderActions>
         <button
           type="button"
-          disabled={updatingAll || subscriptions.length === 0}
+          disabled={updatingIds.size > 0 || subscriptions.length === 0}
           onClick={handleUpdateAll}
           title={
             updatingAll && updateAllProgress
@@ -242,7 +242,7 @@ export const Subscriptions: React.FC = () => {
           )}
 
           <button
-            disabled={updatingAll || subscriptions.length === 0}
+            disabled={updatingIds.size > 0 || subscriptions.length === 0}
             onClick={handleUpdateAll}
             className="sketch-btn text-xs"
           >
@@ -281,7 +281,7 @@ export const Subscriptions: React.FC = () => {
 
       <SkinDivider variant="bow" className="h-5 md:-my-1" />
 
-      {subscriptions.length > 3 && (
+      {(subscriptions.length > 3 || searchQuery) && (
         <div className="relative">
           <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" aria-hidden="true" />
           <input
