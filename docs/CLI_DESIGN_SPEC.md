@@ -334,7 +334,7 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
     - `sub add <URL>`：
       - 参数：`-n, --name <NAME>`、`--proxy`（经当前代理拉取）、`--interval <MINS>`（`0` 手动 / `1` 启动刷新 / `>=10` 按分钟定时刷新）、`--allow-http`（显式允许明文 HTTP，保留 SSRF 内网拦截）、`--no-refresh`（只保存暂不拉取）
       - 默认添加后立即拉取解析。`sub edit` 与 `sub add` 均拒绝 2–9 分钟。存量订阅的 2–9 分钟按 10 分钟调度和显示，本地配置不自动刷新。
-    - `sub update [SUB]`（别名：`refresh`）：参数 `--all` 刷新全部已启用订阅，显示每个订阅刷新前后节点数变化与流量信息更新。
+    - `sub update [SUB]`（别名：`refresh`）：参数 `--all` 刷新全部已启用订阅，显示每个订阅刷新前后节点数变化与流量信息更新。单个订阅可用 `--preview` 只读预览合并影响，与 `--all` 互斥。独立的 `sub.preview` 请求可防止旧守护进程忽略该参数后直接执行更新。
     - `sub rm <SUB>`：删除订阅及其关联节点（带 `-y/--yes` 确认，复用无死锁的 `clear_stale_active_node_in_db`）。
 
 #### E. 路由、自定义规则与场景分流
@@ -373,7 +373,7 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
     - `config path`：打印数据目录、SQLite DB、日志目录、核心目录、IPC Socket、密钥模式与路径。
 18. **`core`（别名：`cores`）**
     - `core ls`：列出 `sing-box`、`mihomo`、`xray` 的安装状态、版本号、实际路径、Linux `CAP_NET_ADMIN` 能力状态。
-    - `core update [sing-box|mihomo|xray]`（参数：`--all`、`--check`、`--proxy`、`--no-proxy`）：复用 `CoreUpdater` 校验 SHA-256。与 `ruleset update`、`self-update` 一样，默认优先使用守护进程中的运行中代理（含局域网认证与 Xray 的 `socks5h` 入口），代理未运行时直连。`--proxy` 强制代理，`--no-proxy` 强制直连。
+    - `core update [sing-box|mihomo|xray]`（参数：`--all`、`--check`、`--proxy`、`--no-proxy`）：复用 `CoreUpdater` 校验 SHA-256。手动安装前用候选程序预检实际配置，使用中的内核在替换后重启。启动失败时重新校验并尝试恢复唯一的上一版和原连接。与 `ruleset update`、`self-update` 一样，默认优先使用守护进程中的运行中代理（含局域网认证与 Xray 的 `socks5h` 入口），代理未运行时直连。`--proxy` 强制代理，`--no-proxy` 强制直连。
 19. **`tun`**
     - `tun status`：复用 `system::tun::check_wintun_status_with_context`，清晰汇报 `/dev/net/tun` 存在性、当前权限（root / `CAP_NET_ADMIN` / Helper）、就绪结论与一键修复建议。
     - `tun on` / `tun off`：切换 TUN 模式（互斥关闭 `system_proxy`），若核心正在运行则平滑重启生效（权限不足时提前拦截不破坏当前连接）。

@@ -46,7 +46,7 @@ Linux 默认数据目录为 `$XDG_DATA_HOME/NovaProxy` 或 `~/.local/share/NovaP
 | 查看或筛选 | `node ls --search 香港 --sort latency`、`node show 1`、`sub ls` |
 | 选择节点 | `use`、`use 东京`、`use 2 --up`、`node use abcd` |
 | 导入与移除 | `node add URI --use`、`node import config.yaml`、`node rm 2 -y` |
-| 订阅 | `sub add URL --name 主订阅 --interval 360`、`sub update --all`、`sub rm 1 -y` |
+| 订阅 | `sub add URL --name 主订阅 --interval 360`、`sub update 1 --preview`、`sub update --all`、`sub rm 1 -y` |
 | 测速与出口体检 | `node test --all --top 5 --best`、`node test 1 -m tcp`、`node check 1 --force --speed` |
 | 路由 | `mode global`、`mode rule`、`mode direct`、`rule add domain-suffix example.org direct`、`rule test www.example.org`、`rule rm 1` |
 | 场景 | `scene ls`、`scene enable`、`scene set scene-ai node --node 2`、`scene disable` |
@@ -54,6 +54,8 @@ Linux 默认数据目录为 `$XDG_DATA_HOME/NovaProxy` 或 `~/.local/share/NovaP
 | 排错 | `doctor`、`doctor --online`、`config show`、`config preview --core sing-box`、`config path` |
 | 配置 | `config get mixed-port`、`config set mixed-port 17899`、`config set dns.strategy prefer_ipv4`、`restart` |
 | 核心与权限 | `core update --all --check`、`tun status`、`tun grant --print-only`、`tun on`、`tun off` |
+
+用 `novaproxy-cli sub update 1 --preview --json` 下载并预览单个订阅，查看新增、移除、变更和未变数量，以及当前线路、策略组和前置链路受到的影响。预览不会写入订阅或节点，不能与 `--all` 同用。确认后执行 `novaproxy-cli sub update 1` 会重新下载并直接更新，服务端内容可能已经变化。空响应不会清空原有节点。
 
 序号取自默认列表，筛选和排序后仍可使用显示的序号。也支持完整 ID、至少四位的唯一前缀、精确名称或唯一子串。订阅周期 0 表示手动，1 表示守护进程启动时刷新，定时刷新至少 10 分钟。默认拒绝明文 HTTP 和内网订阅，`--allow-http` 只允许明文传输。规则模拟和单次体检不会改变诊断功能默认值。修改规则或收到 `requires_restart` 提示后执行 `restart`。
 
@@ -182,6 +184,8 @@ novaproxy-cli backup import profile.nvpbackup --mode merge
 补拉不会自动重启。未校验通过的缓存不会交给内核。修复时保留的 `.corrupt-*` 文件不参与匹配。
 
 `ruleset ls` 显示锁定条目、镜像与本地校验结果。用 `ruleset update KEY` 或 `ruleset update --all --no-proxy` 更新，完整性校验失败会拒绝写入。用 `ruleset clear -y` 清理。Linux amd64 和 arm64 可用 `self-update --check` 检查发布清单，使用 `self-update` 确认安装，自动化需加 `-y`。`self-update`、`core update` 和 `ruleset update` 默认优先复用当前守护进程中正在运行的代理，支持局域网认证与 Xray 的 `socks5h` 入口。代理未启动时使用直连。指定 `--proxy` 后若无代理则报错，`--no-proxy` 则强制直连。只有签名、匹配的 CLI 包摘要和版本探测通过才会替换程序。安装目录需可写，原程序保留为 `novaproxy-cli.bak`。更新后请重启守护进程，内核另行维护。
+
+手动执行 `core update sing-box` 时，新内核须先通过当前配置预检。正在使用该内核时，预检通过后会短暂断开并重启整条线路。若新版本启动失败，程序会校验并尝试恢复上一版和原连接。即使恢复成功，更新命令仍会返回失败，请用 `status` 和 `core ls` 确认实际状态。只检查版本请加 `--check`。
 
 ## Docker Compose
 
