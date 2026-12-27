@@ -68,9 +68,66 @@ pub fn redact(v: &mut Value) {
 pub fn text(v: &Value) -> String {
     match v {
         Value::Null => "–".to_string(),
+        Value::Bool(value) => if *value { "是" } else { "否" }.into(),
         Value::String(s) => s.chars().filter(|c| !c.is_control()).collect(),
         _ => v.to_string(),
     }
+}
+
+// Only translate known protocol fields, never names, rule patterns or JSON.
+fn label(v: &Value) -> String {
+    match v.as_str() {
+        Some("mode") => "路由模式",
+        Some("proxy") => "代理",
+        Some("direct") => "直连",
+        Some("block" | "blocked") => "已阻止",
+        Some("tag") => "指定出站",
+        Some("unknown") => "未确定",
+        Some("domain") => "域名",
+        Some("domain_suffix") => "域名后缀",
+        Some("domain_regex") => "域名正则",
+        Some("domain_keyword") => "域名关键词",
+        Some("port") => "端口",
+        Some("process" | "process_name") => "进程",
+        Some("ip_cidr") => "IP 网段",
+        Some("ipv4") => "IPv4",
+        Some("ipv6") => "IPv6",
+        Some("selector") => "手动选择",
+        Some("fallback") => "故障转移",
+        Some("urltest") => "自动测速",
+        Some("loadbalance") => "负载均衡",
+        Some("valid") => "有效",
+        Some("missing") => "未缓存",
+        Some("corrupt") => "已损坏",
+        Some("ipv6_disabled") => "已关闭 IPv6",
+        Some("dns_ipv4_only") => "DNS 仅解析 IPv4",
+        Some("node_ipv4_only" | "ipv4_only_egress") => "节点仅使用 IPv4 出站",
+        Some("private_direct") => "内网直连",
+        Some("custom_rule") => "自定义规则",
+        Some("custom_rule_ruleset") => "自定义规则集",
+        Some("scene_group") => "场景分流",
+        Some("xray_ads") => "Xray 广告拦截",
+        Some("xray_cn" | "geoip_cn") => "中国大陆直连",
+        Some("default_outbound") => "默认出站",
+        Some("ok") => "正常",
+        Some("unresolved") => "找不到前置节点",
+        Some("cycle") => "循环引用",
+        Some("depth_limit") => "超出链路深度限制",
+        Some("dns_inconsistent") => "解析结果不一致",
+        Some("dns_failed") => "解析失败",
+        Some("udp_unverified") => "未验证 UDP 连通性",
+        Some("tcp_connected") => "TCP 连接成功",
+        Some("tcp_failed") => "TCP 连接失败",
+        _ => return text(v),
+    }
+    .into()
+}
+
+fn direct_percent(stats: &Value) -> u64 {
+    if stats["proxy"] == 0 && stats["direct"] == 0 {
+        return 0;
+    }
+    100u64.saturating_sub(stats["proxy_percent"].as_u64().unwrap_or_default())
 }
 
 fn bytes(v: &Value) -> String {
@@ -186,6 +243,7 @@ fn table(rows: &[Value], color: bool) -> String {
                         }
                         "latency" if v.is_null() && row.get("index").is_none() => "超时".into(),
                         "latency" => v.as_i64().map(|n| format!("{n}ms")).unwrap_or("–".into()),
+                        "type" | "action" | "status" => label(v),
                         "used" => usage(v, &row["total"]),
                         "expire" | "updated" => v
                             .as_i64()
@@ -285,11 +343,11 @@ fn diagnosis_reason(code: &str) -> Option<&'static str> {
 
 fn cache_summary(cache: &Value) -> String {
     if cache["unavailable"] == true {
-        return "[WARN] 无法读取规则集缓存，请检查路径和权限".into();
+        return "[提示] 无法读取规则集缓存，请检查路径和权限".into();
     }
     let missing = cache["missing"].as_array().map_or(0, Vec::len);
     let corrupt = cache["corrupt"].as_array().map_or(0, Vec::len);
-    let prefix = if corrupt > 0 { "[FAIL]" } else { "[OK]" };
+    let prefix = if corrupt > 0 { "[异常]" } else { "[通过]" };
     let mut message = format!(
         "{prefix} 锁定规则集  有效 {}  未缓存 {missing}（按需下载）  损坏 {corrupt}",
         text(&cache["valid"])
@@ -323,7 +381,7 @@ pub fn print(v: Value, json: bool, color: bool) {
         println!(
             "目标  {}  {} / {} / {}",
             text(&v["target"]),
-            text(&v["kind"]),
+            label(&v["kind"]),
             text(&v["proto"]),
             text(&v["port"])
         );
@@ -338,14 +396,14 @@ pub fn print(v: Value, json: bool, color: bool) {
             text(&dns["remote"]),
             text(&dns["fake_ip"]),
             text(&dns["aaaa_suppressed"]),
-            text(&dns["reason"])
+            label(&dns["reason"])
         );
         println!(
             "路由  {} → {}  规则 {} {}  场景 {}  策略组 {}  成员数 {}",
-            text(&route["source"]),
-            text(&route["action"]),
+            label(&route["source"]),
+            label(&route["action"]),
             text(&route["rule_index"]),
-            text(&route["rule_type"]),
+            label(&route["rule_type"]),
             text(&route["scene_index"]),
             text(&route["group_index"]),
             text(&route["group_members"])
@@ -365,7 +423,7 @@ pub fn print(v: Value, json: bool, color: bool) {
             text(&engines["upstream"]),
             text(&engines["protocol"]),
             text(&engines["dialers"]),
-            text(&engines["chain_state"])
+            label(&engines["chain_state"])
         );
         if engines["dirty"] == true {
             println!("当前配置尚未全部生效");
@@ -373,7 +431,7 @@ pub fn print(v: Value, json: bool, color: bool) {
         if !v["online"].is_null() {
             println!(
                 "本机直连  {}  两次系统解析有交集 {}",
-                text(&v["online"]["status"]),
+                label(&v["online"]["status"]),
                 text(&v["online"]["consistent"])
             );
         }
@@ -385,12 +443,12 @@ pub fn print(v: Value, json: bool, color: bool) {
     }
     if let Some(days) = v["days"].as_array() {
         println!(
-            "今日 ↑ {}  ↓ {}  共 {}   代理 {}%  直连 {}%",
+            "今日 ↑ {}  ↓ {}  共 {}   统计期内代理 {}%  直连 {}%",
             bytes(&v["today"]["up"]),
             bytes(&v["today"]["down"]),
             bytes(&v["today"]["total"]),
             v["proxy_percent"],
-            100 - v["proxy_percent"].as_u64().unwrap_or(0)
+            direct_percent(&v)
         );
         let max = days
             .iter()
@@ -416,17 +474,43 @@ pub fn print(v: Value, json: bool, color: bool) {
             }
             let check = if v.get("integrity").is_some() {
                 match (k.as_str(), val.as_bool()) {
-                    ("integrity" | "private", Some(false)) => "[FAIL] ",
-                    (_, Some(false)) => "[WARN] ",
-                    _ => "[OK] ",
+                    ("integrity" | "private", Some(false)) => "[异常] ",
+                    (_, Some(false)) => "[提示] ",
+                    _ => "[通过] ",
                 }
             } else {
                 ""
             };
-            if val.is_object() || val.is_array() {
-                println!("{check}[{k}]\n{val:#}")
+            let key = match k.as_str() {
+                "platform" => "平台",
+                "directory" => "数据目录",
+                "key" => "密钥来源",
+                "integrity" => "数据库完整性",
+                "cores" => "内核",
+                "tun_ready" => "TUN 就绪",
+                "elevated" => "已提权",
+                "tun_device" => "TUN 设备",
+                "daemon" => "守护进程",
+                "port" => "端口",
+                "port_free" => "端口可用",
+                "online" => "在线检查",
+                "private" => "目录权限",
+                "saved" => "已保存",
+                "requires_restart" => "需要重启",
+                "name" => "名称",
+                "nodes" => "节点数",
+                "groups" => "策略组数",
+                _ => k,
+            };
+            if let Some(cores) = val
+                .as_array()
+                .filter(|_| k == "cores" && v.get("integrity").is_some())
+            {
+                println!("{key}\n{}", table(cores, color));
+            } else if val.is_object() || val.is_array() {
+                println!("{check}[{key}]\n{val:#}")
             } else {
-                println!("{check}{k}  {}", text(val))
+                println!("{check}{key}  {}", text(val))
             }
         }
     } else {
@@ -463,11 +547,11 @@ mod tests {
     #[test]
     fn cache_summary_only_flags_corruption_or_unavailable_checks() {
         let mut summary = json!({"missing":["a"],"valid":1,"corrupt":[]});
-        assert!(cache_summary(&summary).starts_with("[OK]"));
+        assert!(cache_summary(&summary).starts_with("[通过]"));
         summary["corrupt"] = json!(["broken"]);
-        assert!(cache_summary(&summary).starts_with("[FAIL]"));
+        assert!(cache_summary(&summary).starts_with("[异常]"));
         assert!(cache_summary(&summary).contains("broken"));
-        assert!(cache_summary(&json!({"unavailable":true})).starts_with("[WARN]"));
+        assert!(cache_summary(&json!({"unavailable":true})).starts_with("[提示]"));
         assert!(diagnosis_reason("empty_import").unwrap().contains("直连"));
         assert!(diagnosis_reason("untrusted text").is_none());
     }
@@ -485,6 +569,25 @@ mod tests {
         );
         assert!(table(&rows, true).contains("\x1b[32m"))
     }
+    #[test]
+    fn localize_only_machine_columns_and_keep_empty_traffic_at_zero() {
+        let rows = [json!({"name":"direct","action":"direct","enabled":true,"status":"corrupt"})];
+        let rendered = table(&rows, false);
+        for word in ["direct", "直连", "是", "已损坏"] {
+            assert!(rendered.contains(word));
+        }
+        assert_eq!(rows[0]["action"], "direct");
+        assert_eq!(label(&json!("dns_inconsistent")), "解析结果不一致");
+        assert_eq!(
+            direct_percent(&json!({"proxy":0,"direct":0,"proxy_percent":0})),
+            0
+        );
+        assert_eq!(
+            direct_percent(&json!({"proxy":3,"direct":1,"proxy_percent":75})),
+            25
+        );
+    }
+
     #[test]
     fn secrets() {
         assert!(!clean("GET https://example.org/hidden?token=hidden").contains("hidden"));
