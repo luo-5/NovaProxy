@@ -176,7 +176,7 @@ export const RuleSimulatorPanel: React.FC = () => {
                 {redactSensitiveText(result.normalized_host)}
                 {result.resolved_port ? `:${result.resolved_port}` : ""}{" "}
                 <span className="text-[10px] font-normal text-muted-foreground">
-                  ({result.detected_kind})
+                  ({t(`diagnosis.labels.${result.detected_kind}`)})
                 </span>
               </div>
               <div className="text-[11px] text-muted-foreground mt-0.5">
@@ -219,7 +219,7 @@ export const RuleSimulatorPanel: React.FC = () => {
               <ul className="mt-1.5 space-y-1 text-[11px] font-mono text-muted-foreground">
                 {result.trace.map((step, idx) => (
                   <li key={idx}>
-                    [{step.matched ? t("ruleSimulator.traceHit") : t("ruleSimulator.traceInfo")}] {step.stage}: {redactSensitiveText(step.detail)}
+                    [{step.matched ? t("ruleSimulator.traceHit") : t("ruleSimulator.traceInfo")}] {t(`diagnosis.labels.${step.stage}`)} · {redactSensitiveText(step.detail)}
                   </li>
                 ))}
               </ul>

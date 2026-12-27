@@ -62,6 +62,19 @@ describe("optional target diagnosis", () => {
     expect(html).not.toContain("非公网地址");
   });
 
+  it("translates the actual route and explains why a scene cannot start", () => {
+    const report: TargetDiagnosis = {
+      ...sample,
+      route: { ...sample.route, reason: "empty_scene_group" },
+      engines: { ...sample.engines, running: false, plan_available: false },
+    };
+    const html = renderToStaticMarkup(<DiagnosticReport report={report} />);
+    expect(html).toContain("自定义规则 → 使用场景");
+    expect(html).toContain("场景策略组没有可用节点");
+    expect(html).toContain("无法生成启动方案");
+    expect(html).not.toMatch(/custom_rule|empty_scene_group|diagnosis\.| · auto| · domain/);
+  });
+
   it("does not claim TCP connectivity when DNS answers disagree", () => {
     const online = {
       status: "dns_inconsistent", resolved: true, consistent: false, tcp_connected: null,

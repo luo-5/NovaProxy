@@ -21,13 +21,15 @@ export function DiagnosticReport({ report }: { report: TargetDiagnosis }) {
   const { dns, route, engines, online } = report;
   const yesNo = (value: boolean) => value ? t("diagnosis.yes") : t("diagnosis.no");
   const list = (values: string[]) => values.join(", ") || t("common.none");
+  const label = (code: string | null) =>
+    t(`diagnosis.labels.${code}`, { defaultValue: t("diagnosis.unavailable") });
   const reasons = {
     ipv6_disabled: t("diagnosis.ipv6Disabled"),
     dns_ipv4_only: t("diagnosis.dnsIpv4Only"),
     node_ipv4_only: t("diagnosis.nodeIpv4Only"),
   };
   const rows: Array<[string, string]> = [
-    [t("diagnosis.target"), `${report.kind} · ${report.proto.toUpperCase()} · ${report.port}`],
+    [t("diagnosis.target"), `${label(report.kind)} · ${report.proto.toUpperCase()} · ${report.port}`],
   ];
   if (report.non_public !== null) rows.push([t("diagnosis.nonPublic"), yesNo(report.non_public)]);
   if (report.cn_ip !== null) rows.push([t("diagnosis.cnIp"), yesNo(report.cn_ip)]);
@@ -38,11 +40,12 @@ export function DiagnosticReport({ report }: { report: TargetDiagnosis }) {
     ["Fake-IP", yesNo(dns.fake_ip)],
     [t("diagnosis.adapted"), yesNo(dns.adapted)],
     [t("diagnosis.suppression"), dns.reason ? reasons[dns.reason] : yesNo(dns.aaaa_suppressed)],
-    [t("diagnosis.route"), `${route.source} → ${route.action}`]
+    [t("diagnosis.route"), `${label(route.source)} → ${label(route.action)}`]
   );
-  if (route.rule_index !== null) rows.push([t("diagnosis.rule"), `#${route.rule_index} · ${route.rule_type}`]);
-  if (route.scene_index !== null) rows.push([t("diagnosis.scene"), `#${route.scene_index} · ${route.scene_mode}`]);
+  if (route.rule_index !== null) rows.push([t("diagnosis.rule"), `#${route.rule_index} · ${label(route.rule_type)}`]);
+  if (route.scene_index !== null) rows.push([t("diagnosis.scene"), `#${route.scene_index} · ${label(route.scene_mode)}`]);
   if (route.group_index !== null) rows.push([t("diagnosis.group"), `#${route.group_index}`]);
+  if (route.reason) rows.push([t("diagnosis.explanation"), t(`diagnosis.reasons.${route.reason}`)]);
   if (route.group_members !== null) rows.push([t("diagnosis.members"), String(route.group_members)]);
   rows.push(
     [t("diagnosis.runtimeRules"), yesNo(route.requires_runtime_ruleset)],
@@ -60,7 +63,11 @@ export function DiagnosticReport({ report }: { report: TargetDiagnosis }) {
     };
     rows.push([t("diagnosis.incompleteChain"), reasons[engines.chain_state]]);
   }
-  if (engines.dirty) rows.push([t("diagnosis.configuration"), t("diagnosis.dirty")]);
+  if (engines.plan_available === false) {
+    rows.push([t("diagnosis.configuration"), t("diagnosis.noPlan")]);
+  } else if (engines.dirty) {
+    rows.push([t("diagnosis.configuration"), t("diagnosis.dirty")]);
+  }
   if (online) {
     const status = onlineLabels[online.status];
     rows.push([t("diagnosis.onlineResult"), status ? t(status) : t("diagnosis.unavailable")]);

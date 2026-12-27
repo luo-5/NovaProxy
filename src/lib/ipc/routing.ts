@@ -99,11 +99,14 @@ export interface TargetDiagnosis {
     scene_mode: SceneTargetMode | null;
     group_index: number | null;
     group_members: number | null;
+    reason?: "empty_policy" | "empty_import" | "empty_scene_group" | "missing_scene_group"
+      | "scene_node_auto" | "inactive_target" | "xray_uses_active" | null;
     requires_runtime_ruleset: boolean;
     trace: Array<{ stage: string; matched: boolean }>;
   };
   engines: {
     running: boolean;
+    plan_available?: boolean;
     primary: CoreType | null;
     upstream: CoreType | null;
     protocol: string | null;
