@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use url::Url;
 
+// A forwarded link shares its frame with a hyphenated UUID, a tab and LF.
+const MAX_INSTANCE_FRAME: usize = 16 * 1024;
+const MAX_LINK_BYTES: usize = MAX_INSTANCE_FRAME - uuid::fmt::Hyphenated::LENGTH - 2;
+
 mod instance;
 mod schemes;
 #[cfg(test)]
@@ -120,6 +124,9 @@ pub struct UrlSchemeStatus {
 /// Enforces `http://`/`https://` target scheme and tolerates unencoded `&` inside `url=` values (B-08).
 pub fn parse_deep_link(uri: &str) -> Option<DeepLinkAction> {
     let trimmed = uri.trim();
+    if trimmed.len() > MAX_LINK_BYTES || trimmed.contains(char::is_control) {
+        return None;
+    }
     let lower = trimmed.to_ascii_lowercase();
     if !lower.starts_with("novaproxy://") && !lower.starts_with("clash://") {
         return None;
@@ -184,7 +191,10 @@ pub fn parse_deep_link(uri: &str) -> Option<DeepLinkAction> {
     sub_url.and_then(|u| {
         let trimmed_u = u.trim();
         let u_lower = trimmed_u.to_ascii_lowercase();
-        if u_lower.starts_with("http://") || u_lower.starts_with("https://") {
+        if (u_lower.starts_with("http://") || u_lower.starts_with("https://"))
+            && !trimmed_u.contains(char::is_control)
+            && Url::parse(trimmed_u).is_ok_and(|url| url.has_host())
+        {
             Some(DeepLinkAction {
                 subscription_url: trimmed_u.to_string(),
                 name,

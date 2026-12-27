@@ -52,16 +52,16 @@ fn pending_deep_links_queue() -> &'static parking_lot::Mutex<Vec<String>> {
 }
 
 pub(crate) fn queue_pending_deep_link(uri: String) {
-    let trimmed = uri.trim().to_string();
-    if trimmed.is_empty() {
+    let trimmed = uri.trim();
+    if crate::system::parse_deep_link(trimmed).is_none() {
         return;
     }
     let mut q = pending_deep_links_queue().lock();
-    if !q.contains(&trimmed) {
+    if !q.iter().any(|link| link == trimmed) {
         if q.len() >= crate::service::tickets::MAX_DEEP_LINK_TICKETS {
             q.remove(0);
         }
-        q.push(trimmed);
+        q.push(trimmed.to_owned());
     }
 }
 
@@ -103,6 +103,11 @@ mod tests {
         queue_pending_deep_link(first.into());
         queue_pending_deep_link(format!(" {first} "));
         queue_pending_deep_link(second.into());
+        // Invalid arrivals must not evict a valid link before the webview mounts.
+        for i in 0..crate::service::tickets::MAX_DEEP_LINK_TICKETS {
+            queue_pending_deep_link(format!("novaproxy://install-config?url=https://:{i}"));
+        }
+        queue_pending_deep_link(format!("{second}{}", "a".repeat(16 * 1024)));
         assert_eq!(drain_pending_deep_links(), [first, second]);
         assert!(drain_pending_deep_links().is_empty());
     }

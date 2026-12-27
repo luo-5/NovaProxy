@@ -204,3 +204,18 @@ fn test_instance_mutex_name_for_data_dir_isolation() {
         );
     }
 }
+
+#[test]
+fn deep_link_targets_must_be_valid_and_fit_the_instance_frame() {
+    let prefix = "clash://install-config?url=https://";
+    for target in ["", ":443", "example.org:65536", "example.org%0Ainvalid"] {
+        assert!(parse_deep_link(&format!("{prefix}{target}")).is_none());
+    }
+    assert!(
+        parse_deep_link("clash://install-config?url=https%3A%2F%2Fexample.org%2Fa%0Ab").is_none()
+    );
+    let base = format!("{prefix}[::1]:65535/");
+    let link = format!("{base}{}", "a".repeat(MAX_LINK_BYTES - base.len()));
+    assert!(parse_deep_link(&link).is_some());
+    assert!(parse_deep_link(&(link + "a")).is_none());
+}

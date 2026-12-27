@@ -169,7 +169,6 @@ where
         .name("novaproxy-instance-ipc".to_string())
         .spawn(move || {
             use std::io::Read as _;
-            const MAX_IPC_LINE_BYTES: u64 = 16 * 1024;
             for stream in listener.incoming() {
                 if !running.load(Ordering::SeqCst) {
                     break;
@@ -181,11 +180,11 @@ where
                 let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
                 let mut line = String::new();
                 let read_ok = {
-                    let mut limited = (&stream).take(MAX_IPC_LINE_BYTES + 1);
+                    let mut limited = (&stream).take(super::MAX_INSTANCE_FRAME as u64 + 1);
                     let mut reader = BufReader::new(&mut limited);
                     reader
                         .read_line(&mut line)
-                        .map(|n| n > 0 && (n as u64) <= MAX_IPC_LINE_BYTES)
+                        .map(|n| n > 0 && n <= super::MAX_INSTANCE_FRAME)
                         .unwrap_or(false)
                 };
                 if read_ok && line.ends_with('\n') {
@@ -211,6 +210,10 @@ where
 
 /// Attempts to forward a deep-link URI (or window focus signal) to an existing IPC endpoint.
 pub fn forward_to_ipc_endpoint(endpoint_file: &Path, deep_link: Option<&str>) -> bool {
+    let body = deep_link.unwrap_or(FOCUS_COMMAND);
+    if body.len() > super::MAX_LINK_BYTES || body.contains(char::is_control) {
+        return false;
+    }
     let Ok(bytes) = std::fs::read(endpoint_file) else {
         return false;
     };
@@ -222,10 +225,6 @@ pub fn forward_to_ipc_endpoint(endpoint_file: &Path, deep_link: Option<&str>) ->
         return false;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
-    let body = deep_link.unwrap_or(FOCUS_COMMAND);
-    if body.contains(['\r', '\n']) {
-        return false;
-    }
     let msg = format!("{}\t{}\n", info.token, body);
     if stream.write_all(msg.as_bytes()).is_err() {
         return false;
