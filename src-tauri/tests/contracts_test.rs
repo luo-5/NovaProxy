@@ -112,12 +112,26 @@ mod cli {
         assert_eq!(
             status,
             json!({
+                "config_dirty":true,"scene_routing_enabled":false,
                 "connections":0,"core":null,"daemon":false,"down":null,"failover":false,"latency":null,
                 "mixed_port":7890,"mode":"rule","node":null,"pid":null,"port":7890,"protocol":null,
                 "running":false,"speed":{"down":0,"up":0},"supports_clash_api":false,"system_proxy":false,
                 "tun":false,"up":null,"upstream_core":null,"upstream_pid":null,"uptime":null
             })
         );
+        assert_eq!(
+            dir.invoke(&["config", "get", "ui-theme"], 0),
+            "architectural-sketch"
+        );
+        assert_eq!(
+            dir.invoke(&["config", "set", "ui-theme", "celestial-atlas"], 0),
+            json!({"saved":true,"requires_restart":false})
+        );
+        assert_eq!(
+            dir.invoke(&["config", "get", "ui_theme"], 0),
+            "celestial-atlas"
+        );
+        assert_eq!(dir.invoke(&["status"], 0), status);
         let presets = dir.invoke(&["rule", "preset", "ls"], 0);
         assert_eq!(presets.as_array().unwrap().len(), 4);
         let rules = dir.invoke(&["rule", "ls"], 0);
