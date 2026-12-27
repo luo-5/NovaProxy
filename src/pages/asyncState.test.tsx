@@ -6,6 +6,7 @@ import * as ipc from "../lib/ipc";
 import { writeClipboardText } from "../lib/clipboard";
 import { useTrafficStats } from "../components/TrafficStatsCard";
 import { useLogs } from "./logs/useLogs";
+import { useRuleSimulation } from "../components/RuleSimulatorPanel";
 import { useRules } from "./rules/useRules";
 
 vi.mock("../lib/clipboard", () => ({ writeClipboardText: vi.fn() }));
@@ -24,6 +25,7 @@ vi.mock("../lib/ipc", () => ({
   getDnsSettings: async () => ({
     strategy: "ipv4_only", domestic_dns: ["1.1.1.1"], remote_dns: ["9.9.9.9"],
   }),
+  simulateRoutingRule: vi.fn(),
   listRoutingRules: vi.fn(async () => []),
   listGroups: async () => [],
   listNodes: async () => [],
@@ -134,6 +136,42 @@ describe("page IPC response ordering", () => {
     });
     await act(async () => initial.resolve("default"));
     expect(state().configText).toBe("draft");
+  });
+
+  it("invalidates pending and completed simulations when any input changes", async () => {
+    const old = deferred<ipc.RuleSimulationResult>();
+    const sample: ipc.RuleSimulationResult = {
+      normalized_host: "new.test", detected_kind: "domain", resolved_port: null,
+      final_action: "direct", resolved_target_label: "DIRECT", matched_rule_source: "mode",
+      matched_rule_summary: "Global Direct Mode", matched_rule_id: null, ruleset_caveats: [], trace: [],
+    };
+    vi.mocked(ipc.simulateRoutingRule).mockReturnValueOnce(old.promise).mockResolvedValue(sample);
+    const state = await mountHook(useRuleSimulation);
+    await act(async () => state().setQuery("old.test"));
+    await act(async () => { void state().handleSimulate(); });
+    expect(state().running).toBe(true);
+    await act(async () => state().setQuery("new.test"));
+    expect(state().running).toBe(false);
+    await act(async () => state().handleSimulate());
+    await act(async () => old.resolve({ ...sample, normalized_host: "old.test" }));
+    expect(state().simulation?.result.normalized_host).toBe("new.test");
+    await act(async () => state().setProcessName("browser"));
+    expect(state().simulation).toBeNull();
+    await act(async () => state().handleSimulate());
+    await act(async () => state().setPortInput("443"));
+    expect(state().simulation).toBeNull();
+  });
+
+  it("finds rule types by their translated labels or original codes", async () => {
+    vi.mocked(ipc.listRoutingRules).mockResolvedValueOnce([{
+      id: "geo", rule_type: "geo_site", pattern: "cn", action: { type: "block" },
+      enabled: true, description: null, sort_order: 0,
+    }]);
+    const state = await mountHook(useRules);
+    for (const q of ["域名规则集", "geo_site"]) {
+      await act(async () => state().setSearchQuery(q));
+      expect(state().filteredRules.map((r) => r.id)).toEqual(["geo"]);
+    }
   });
 
   it("ignores an old rules snapshot after a newer reload completes", async () => {

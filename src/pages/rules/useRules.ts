@@ -1,3 +1,4 @@
+import { ruleTypeLabel } from "../../lib/rulePresentation";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -226,6 +227,7 @@ export function useRules() {
         return (
           r.pattern.toLowerCase().includes(q) ||
           r.rule_type.toLowerCase().includes(q) ||
+          ruleTypeLabel(r.rule_type, t).toLowerCase().includes(q) ||
           actionInfo.searchText.toLowerCase().includes(q)
         );
       })

@@ -1,3 +1,4 @@
+import { presentSimulation } from "../lib/rulePresentation";
 import { redactSensitiveText } from "../lib/diagnosticText";
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -19,10 +20,9 @@ export function parseStrictPortInput(raw: string): number | null | "invalid" {
   return parsed;
 }
 
-export const RuleSimulatorPanel: React.FC = () => {
+export function useRuleSimulation() {
   const { t } = useTranslation();
   const [query, setQuery] = useState<string>("");
-  const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
   const [processName, setProcessName] = useState<string>("");
   const [portInput, setPortInput] = useState<string>("");
   const [simulation, setSimulation] = useState<{
@@ -30,9 +30,7 @@ export const RuleSimulatorPanel: React.FC = () => {
     process: string | null;
     seq: number;
   } | null>(null);
-  const result = simulation?.result;
   const [running, setRunning] = useState<boolean>(false);
-  const [showTrace, setShowTrace] = useState<boolean>(false);
   const reqSeqRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(true);
 
@@ -44,6 +42,13 @@ export const RuleSimulatorPanel: React.FC = () => {
     };
   }, []);
 
+  const edit = (update: (value: string) => void) => (value: string) => {
+    reqSeqRef.current += 1;
+    setRunning(false);
+    setSimulation(null);
+    update(value);
+  };
+
   const handleSimulate = async () => {
     const trimmed = query.trim();
     const trimmedProcess = processName.trim();
@@ -54,6 +59,7 @@ export const RuleSimulatorPanel: React.FC = () => {
       return;
     }
     const seq = ++reqSeqRef.current;
+    setSimulation(null);
     setRunning(true);
     try {
       const res = await simulateRoutingRule({
@@ -75,25 +81,26 @@ export const RuleSimulatorPanel: React.FC = () => {
     }
   };
 
+  return {
+    query, setQuery: edit(setQuery), processName, setProcessName: edit(setProcessName),
+    portInput, setPortInput: edit(setPortInput), simulation, running, handleSimulate,
+  };
+}
+
+export const RuleSimulatorPanel: React.FC = () => {
+  const { t } = useTranslation();
+  const { query, setQuery, processName, setProcessName, portInput, setPortInput,
+    simulation, running, handleSimulate } = useRuleSimulation();
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showTrace, setShowTrace] = useState(false);
+  const result = simulation?.result;
+  const display = result && presentSimulation(result, t);
+
   const actionBadgeClass = (action: string) => {
     if (action === "direct") return "sketch-badge-green";
     if (action === "block") return "sketch-badge-red";
     if (action === "scene") return "sketch-badge-blue";
     return "sketch-badge-amber";
-  };
-
-  const localizeCaveat = (caveat: string) => {
-    if (caveat.includes("geosite-ads")) return t("ruleSimulator.caveatAds");
-    if (caveat.includes("geosite-cn")) return t("ruleSimulator.caveatCn");
-    const rulesetMatch = caveat.match(
-      /^Rule ([^:]+):(.+) requires compiled binary ruleset evaluation in core$/
-    );
-    if (rulesetMatch) {
-      return t("ruleSimulator.caveatRuleset", {
-        rule: `${rulesetMatch[1]}:${rulesetMatch[2]}`,
-      });
-    }
-    return caveat;
   };
 
   return (
@@ -120,6 +127,7 @@ export const RuleSimulatorPanel: React.FC = () => {
               void handleSimulate();
             }
           }}
+          aria-label={t("ruleSimulator.placeholder")}
           placeholder={t("ruleSimulator.placeholder")}
           className="sketch-input flex-1 min-w-0 px-3 py-2 text-xs font-mono"
         />
@@ -127,6 +135,8 @@ export const RuleSimulatorPanel: React.FC = () => {
           type="button"
           onClick={() => setShowAdvanced((v) => !v)}
           className="sketch-btn px-2.5 py-2 text-xs shrink-0"
+          aria-expanded={showAdvanced}
+          aria-label={t("ruleSimulator.advancedToggle")}
           title={t("ruleSimulator.advancedToggle")}
         >
           {showAdvanced ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
@@ -153,6 +163,7 @@ export const RuleSimulatorPanel: React.FC = () => {
                 void handleSimulate();
               }
             }}
+            aria-label={t("ruleSimulator.processPlaceholder")}
             placeholder={t("ruleSimulator.processPlaceholder")}
             className="sketch-input px-3 py-1.5 text-xs font-mono"
           />
@@ -162,13 +173,14 @@ export const RuleSimulatorPanel: React.FC = () => {
             max={65535}
             value={portInput}
             onChange={(e) => setPortInput(e.target.value)}
+            aria-label={t("ruleSimulator.portPlaceholder")}
             placeholder={t("ruleSimulator.portPlaceholder")}
             className="sketch-input px-3 py-1.5 text-xs font-mono"
           />
         </div>
       )}
 
-      {result && (
+      {result && display && (
         <div className="sketch-card-flat p-3 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
@@ -179,47 +191,38 @@ export const RuleSimulatorPanel: React.FC = () => {
                   ({t(`diagnosis.labels.${result.detected_kind}`)})
                 </span>
               </div>
-              <div className="text-[11px] text-muted-foreground mt-0.5">
-                {redactSensitiveText(localizeCaveat(result.matched_rule_summary))}
+              <div className="text-[11px] text-muted-foreground mt-0.5 break-words">
+                {display.summary}
               </div>
             </div>
-            <span className={`sketch-badge text-[11px] font-mono ${actionBadgeClass(result.final_action)}`}>
-              {result.final_action === "unknown"
-                ? t("ruleSimulator.unknownAction")
-                : redactSensitiveText(result.resolved_target_label)}
+            <span className={`sketch-badge max-w-full whitespace-normal break-all text-[11px] font-mono ${actionBadgeClass(result.final_action)}`}>
+              {display.badge}
             </span>
           </div>
 
-          {(() => {
-            const visibleCaveats = result.ruleset_caveats.filter(
-              (c) => !(result.final_action === "unknown" && c === result.matched_rule_summary)
-            );
-            if (visibleCaveats.length === 0) return null;
-            return (
-              <div className="sketch-banner-warn p-2 text-[11px] flex items-start gap-2">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <div className="space-y-0.5">
-                  {visibleCaveats.map((c, idx) => (
-                    <div key={idx}>{redactSensitiveText(localizeCaveat(c))}</div>
-                  ))}
-                </div>
+          {display.caveats.length > 0 && (
+            <div className="sketch-banner-warn p-2 text-[11px] flex items-start gap-2">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                {display.caveats.map((c, idx) => <div key={idx}>{c}</div>)}
               </div>
-            );
-          })()}
+            </div>
+          )}
 
           <div>
             <button
               type="button"
+              aria-expanded={showTrace}
               onClick={() => setShowTrace((v) => !v)}
               className="text-[11px] text-muted-foreground hover:text-foreground underline underline-offset-2"
             >
               {showTrace ? t("ruleSimulator.hideTrace") : t("ruleSimulator.showTrace")}
             </button>
             {showTrace && (
-              <ul className="mt-1.5 space-y-1 text-[11px] font-mono text-muted-foreground">
+              <ul className="mt-1.5 space-y-1 text-[11px] font-mono text-muted-foreground break-words">
                 {result.trace.map((step, idx) => (
                   <li key={idx}>
-                    [{step.matched ? t("ruleSimulator.traceHit") : t("ruleSimulator.traceInfo")}] {t(`diagnosis.labels.${step.stage}`)} · {redactSensitiveText(step.detail)}
+                    [{step.matched ? t("ruleSimulator.traceHit") : t("ruleSimulator.traceInfo")}] {display.trace[idx]}
                   </li>
                 ))}
               </ul>

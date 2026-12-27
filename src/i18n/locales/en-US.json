@@ -1050,6 +1050,7 @@
     "showTrace": "Show evaluation trace",
     "hideTrace": "Hide trace",
     "traceHit": "HIT",
+    "traceMiss": "No match",
     "traceInfo": "INFO",
     "unknownAction": "Ruleset pending",
     "caveatRuleset": "{{rule}} depends on a compiled core ruleset; the simulator cannot confirm a match",

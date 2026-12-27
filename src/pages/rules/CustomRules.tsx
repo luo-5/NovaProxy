@@ -1,3 +1,4 @@
+import { ruleTypeLabel } from "../../lib/rulePresentation";
 import { isImeComposing } from "../../lib/shortcuts";
 import {
   Plus, ArrowUp, ArrowDown, GripVertical, Trash2, Pencil, Search, X,
@@ -187,7 +188,7 @@ export function CustomRules({ state }: { state: RulesState }) {
 
                     {/* Rule Type */}
                     <span className="sketch-badge font-mono text-[11px] shrink-0">
-                      {rule.rule_type}
+                      {ruleTypeLabel(rule.rule_type, t)}
                     </span>
 
                     {/* Match Pattern */}
