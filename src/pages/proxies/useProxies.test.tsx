@@ -97,4 +97,39 @@ describe("node table", () => {
     expect(page().nodes[0].latency).toBeNull();
     expect(page().activeNode?.latency).toBeNull();
   });
+
+  it("does not resurrect a removed switch target when its IPC reply arrives after a reload", async () => {
+    const selection = deferred<void>();
+    vi.mocked(ipc.selectActiveNode).mockReturnValueOnce(selection.promise);
+    const page = await mountHook(useProxies);
+    await act(() => { void page().handleSelectActive(nodes[1]); });
+    vi.mocked(ipc.listNodes).mockResolvedValue(nodes.slice(2));
+    vi.mocked(ipc.getAppSettings).mockResolvedValue({ ...settings, active_node_id: nodes[2].id });
+    await act(() => page().fetchAll());
+    await act(async () => selection.resolve());
+    expect(useAppStore.getState().appSettings?.active_node_id).toBe(nodes[2].id);
+    expect(useAppStore.getState().activeNode?.id).toBe(nodes[2].id);
+    expect(page().switchingNodeId).toBeNull();
+  });
+
+  it("keeps only failed visible rows selected for retry after a partial batch delete", async () => {
+    const page = await mountHook(useProxies);
+    await act(() => {
+      page().setMobileBatchMode(true);
+      page().toggleSelect("1");
+      page().toggleSelect("2");
+      page().toggleSelect("3");
+    });
+    vi.mocked(ipc.deleteNode).mockRejectedValueOnce(new Error("busy"));
+    vi.mocked(ipc.listNodes).mockResolvedValue(nodes.filter(({ id }) => id !== "2" && id !== "3"));
+    await act(() => page().executeBatchDelete());
+    expect([...page().selectedIds]).toEqual(["1"]);
+    expect(page().mobileBatchMode).toBe(true);
+    expect(page().batchDeleteOpen).toBe(false);
+    vi.mocked(ipc.listNodes).mockResolvedValue(nodes.slice(4));
+    await act(() => page().executeBatchDelete());
+    expect(vi.mocked(ipc.deleteNode).mock.calls.flat()).toEqual(["1", "2", "3", "1"]);
+    expect(page().selectedIds.size).toBe(0);
+    expect(page().mobileBatchMode).toBe(false);
+  });
 });

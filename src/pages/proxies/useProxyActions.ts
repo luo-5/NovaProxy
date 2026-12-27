@@ -299,12 +299,19 @@ export function useProxyActions() {
   ): Promise<boolean> => {
     if (switchingRef.current) return false;
     switchingRef.current = true;
+    const revision = fetchSeqRef.current;
     setSwitchingNodeId(node.id);
     try {
       await selectActiveNode(node.id);
       if (!mountedRef.current) {
         window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
         return false;
+      }
+      if (revision !== fetchSeqRef.current) {
+        // A subscription refresh or deletion raced this reply. Reconcile
+        // both possible commit orders without republishing the captured node.
+        await fetchAll();
+        return mountedRef.current && useAppStore.getState().appSettings?.active_node_id === node.id;
       }
       setActiveNode(node);
       const curSettings = useAppStore.getState().appSettings;

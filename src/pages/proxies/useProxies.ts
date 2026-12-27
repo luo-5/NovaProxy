@@ -34,8 +34,10 @@ export function useProxies() {
     }
     const failedCount = targetIds.length - deleted.size;
     if (deleted.size > 0) applyDeletedNodes(deleted);
-    setSelectedIds(new Set());
-    setMobileBatchMode(false);
+    // Keep failures available for retry. Filters may have pruned the
+    // selection during IPC, so only subtract successful deletions.
+    setSelectedIds((current) => new Set([...current].filter((id) => !deleted.has(id))));
+    if (failedCount === 0) setMobileBatchMode(false);
     setBatchDeleteOpen(false);
     if (deleted.size === 0) {
       showToast(t("proxies.batchDeleteFailed"), "error");
