@@ -20,7 +20,16 @@ pub async fn parse_subscription_text(content: String) -> Result<SubscriptionPars
 #[tauri::command]
 pub async fn list_subscriptions(state: State<'_, AppState>) -> Result<Vec<Subscription>, String> {
     let db = state.db.clone();
-    run_blocking(move || db.list_subscriptions().map_err(|e| e.to_string())).await
+    run_blocking(move || {
+        let mut subs = db.list_subscriptions().map_err(|e| e.to_string())?;
+        for sub in &mut subs {
+            sub.update_interval_mins = sub
+                .update_interval_mins
+                .map(effective_refresh_interval_mins);
+        }
+        Ok(subs)
+    })
+    .await
 }
 
 #[tauri::command]

@@ -188,6 +188,15 @@ fn normalize_unix_secs(raw: i64) -> i64 {
     }
 }
 
+/// Older databases and restored profiles may predate the periodic minimum.
+/// Keep the original value on disk and preserve manual/startup sentinels.
+pub(crate) fn effective_refresh_interval_mins(mins: u32) -> u32 {
+    match mins {
+        model::SUBSCRIPTION_REFRESH_MANUAL | model::SUBSCRIPTION_REFRESH_ON_STARTUP => mins,
+        _ => mins.max(model::SUBSCRIPTION_REFRESH_MIN_PERIODIC_MINS),
+    }
+}
+
 /// Evaluates whether a subscription should be refreshed during the startup pass or a periodic tick.
 /// Uses Unix seconds to match `subscriptions.updated_at` (`Utc::now().timestamp()`).
 pub fn should_auto_refresh_subscription(
@@ -210,7 +219,7 @@ pub fn should_auto_refresh_subscription(
     if startup_pass {
         return false;
     }
-    let interval_secs = (mins as i64).saturating_mul(60);
+    let interval_secs = i64::from(effective_refresh_interval_mins(mins)) * 60;
     let last_secs = normalize_unix_secs(sub.updated_at.unwrap_or(0));
     now_secs.saturating_sub(last_secs) >= interval_secs
 }
@@ -303,7 +312,8 @@ fn next_refresh<'a>(
             let due = if startup {
                 startup_at?
             } else {
-                normalize_unix_secs(*updated).saturating_add(i64::from(*mins) * 60)
+                normalize_unix_secs(*updated)
+                    .saturating_add(i64::from(effective_refresh_interval_mins(*mins)) * 60)
             };
             let due = due.max(retry.get(id).map_or(0, |&(d, _)| d));
             (due != i64::MAX).then_some((id.as_str(), due, startup))
@@ -478,6 +488,24 @@ pub async fn run_scheduler(
 #[cfg(test)]
 mod schedule_tests {
     use super::*;
+    #[test]
+    fn legacy_short_intervals_use_the_same_minimum_when_planning_and_rechecking() {
+        let mut sub: Subscription = serde_json::from_value(serde_json::json!({
+            "id":"legacy", "url":"https://example.invalid", "name":"A","updated_at":1000
+        }))
+        .unwrap();
+        for mins in 2..=10 {
+            sub.update_interval_mins = Some(mins);
+            let rows = vec![(sub.id.clone(), mins, 1000)];
+            assert_eq!(
+                next_refresh(&rows, None, &HashMap::new()),
+                Some(("legacy", 1600, false))
+            );
+            assert!(!should_auto_refresh_subscription(&sub, 1599, false));
+            assert!(should_auto_refresh_subscription(&sub, 1600, false));
+        }
+    }
+
     #[test]
     fn schedule_sleeps_when_empty_and_tracks_commits() {
         let db = Database::open_in_memory().unwrap();
