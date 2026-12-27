@@ -88,7 +88,7 @@ pub async fn start(rt: &Runtime, up: Up, restart: bool) -> Result<Value> {
     } else {
         runtime::core_start(&(), s, req).await
     };
-    if result.is_err() {
+    if let Err(cause) = result {
         if changed {
             let dirty =
                 s.db.modify_app_settings_atomic(
@@ -111,7 +111,9 @@ pub async fn start(rt: &Runtime, up: Up, restart: bool) -> Result<Value> {
             } else {
                 1
             },
-            "启动失败，请检查核心、端口、节点与规则集，运行 doctor 或 logs --file".into(),
+            runtime::selection_error_message(&cause).unwrap_or_else(|| {
+                "启动失败，请检查核心、端口、节点与规则集，运行 doctor 或 logs --file".into()
+            }),
         ));
     }
     if !next.system_proxy && s.sysproxy_manager.is_active() {
@@ -128,7 +130,7 @@ pub async fn pick(rt: &Runtime, p: Pick) -> Result<Value> {
     let old = s.core_manager.status().pid;
     runtime::hot_switch_or_restart_node(&(), s, id)
         .await
-        .safe("节点切换失败，请检查配置和核心")?;
+        .map_err(|cause| selection_failure(&cause, "节点切换失败，请检查配置和核心"))?;
     if !running(s) && p.up {
         return start(rt, Up::default(), false).await;
     }
@@ -137,26 +139,57 @@ pub async fn pick(rt: &Runtime, p: Pick) -> Result<Value> {
     Ok(v)
 }
 
+pub(super) fn ruleset_fields(result: &mut Value, st: &crate::core::CoreStatusInfo) {
+    result["ruleset_requires_restart"] = json!(st.ruleset_requires_restart);
+    if let Some(phase) = st.ruleset_phase {
+        result["ruleset_phase"] = json!(phase);
+    }
+    if let Some(items) = &st.ruleset_degraded_items {
+        result["ruleset_degraded_items"] = json!(items);
+    }
+    if let Some(warning) = &st.ruleset_warning {
+        result["ruleset_warning"] = json!(warning);
+    }
+}
+
+pub(super) fn runtime_fields(result: &mut Value, st: &crate::core::CoreStatusInfo) {
+    ruleset_fields(result, st);
+    if let Some(id) = st.instance_id {
+        result["instance_id"] = json!(id);
+    }
+    if let Some(timing) = st.startup_timing {
+        result["startup_timing"] = json!(timing);
+    }
+    if let Some(notice) = st.selection_notice() {
+        result["selection_notice"] = json!(notice);
+    }
+    if let Some(reason) = &st.selection_reason {
+        result["selection_reason"] = json!(reason);
+    }
+}
+
 pub async fn status(rt: &Runtime) -> Result<Value> {
     let s = &rt.state;
     let st = s.core_manager.status();
     let a = s.db.get_app_settings()?;
-    let id = st.runtime_active_node_id.or(a.active_node_id);
+    let id = st.runtime_active_node_id.clone().or(a.active_node_id);
     let n = id.as_ref().and_then(|k| s.db.get_node(k).ok().flatten());
     let (traffic, conn) = if let Some((port, secret)) = runtime::resolve_running_clash_api(s) {
-        tokio::join!(
+        let (traffic, conn) = tokio::join!(
             monitor::fetch_clash_traffic(port, secret.as_deref()),
-            monitor::fetch_clash_connections(port, secret.as_deref())
-        )
+            s.core_manager.connection_snapshot(st.instance_id)
+        );
+        (traffic, conn.ok())
     } else {
-        (Default::default(), Value::Null)
+        (Default::default(), None)
     };
+    let conn = conn.as_deref().unwrap_or(&Value::Null);
     let port = st
         .local_sysproxy_port
         .or(st.actual_mixed_port)
         .unwrap_or(a.mixed_port);
     let mut result = json!({
-        "running": running(s),
+        "running": st.lifecycle == crate::core::CoreLifecycleState::Running,
         "daemon": rt.online,
         "scene_routing_enabled": s.db.scene_routing_enabled()?,
         "config_dirty": s.core_manager.is_config_dirty(),
@@ -176,13 +209,12 @@ pub async fn status(rt: &Runtime) -> Result<Value> {
         "failover": st.is_failover_active,
         "uptime": st.started_at.map(|t|(chrono::Utc::now().timestamp_millis()-t)/1000),
         "speed": traffic,
+        "connections_available": !conn.is_null(),
         "connections": conn["connections"].as_array().map_or(0,Vec::len),
         "up": conn["uploadTotal"],
         "down": conn["downloadTotal"],
     });
-    if let Some(warning) = s.core_manager.ruleset_warning() {
-        result["ruleset_warning"] = json!(warning);
-    }
+    runtime_fields(&mut result, &st);
     Ok(result)
 }
 
@@ -266,9 +298,11 @@ pub async fn mode(s: &AppState, new: Option<String>) -> Result<Value> {
             && old == RoutingMode::Rule
             && mode == RoutingMode::Global
             && activate_mihomo_global(s).await;
-        if !hot && runtime::core_restart(&(), s, None).await.is_err() {
-            patch(s, json!({"routing_mode":old}))?;
-            return Err(failed("路由重载失败"));
+        if !hot {
+            if let Err(cause) = runtime::core_restart(&(), s, None).await {
+                patch(s, json!({"routing_mode":old}))?;
+                return Err(selection_failure(&cause, "路由重载失败"));
+            }
         }
     }
     Ok(json!(mode))

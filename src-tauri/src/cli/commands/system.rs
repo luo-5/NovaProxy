@@ -171,20 +171,16 @@ pub async fn doctor(rt: &Runtime, online: bool) -> Result<Value> {
     let s = &rt.state;
     let app = s.db.get_app_settings()?;
     let tun = tun_status(s);
-    let port = s
-        .core_manager
-        .status()
-        .actual_mixed_port
-        .unwrap_or(app.mixed_port);
     let os = crate::system::detect_platform_info();
     let work = s.core_manager.work_dir().to_path_buf();
     let mut cache = tokio::task::spawn_blocking(move || super::ruleset::cache_report(&work))
         .await
         .safe("规则集检查未完成")?
         .unwrap_or_else(|_| json!({"unavailable": true}));
-    if let Some(warning) = s.core_manager.ruleset_warning() {
-        cache["ruleset_warning"] = json!(warning);
-    }
+    let status = s.core_manager.status();
+    let port = status.actual_mixed_port.unwrap_or(app.mixed_port);
+    // Keep the legacy doctor.rulesets.ruleset_warning path alongside status keys.
+    lifecycle::ruleset_fields(&mut cache, &status);
     let mut v = json!({
         "platform": format!("{} {} {}",os.os,os.arch,os.distro.unwrap_or_default()),
         "directory": s.app_data_dir,
@@ -199,6 +195,7 @@ pub async fn doctor(rt: &Runtime, online: bool) -> Result<Value> {
         "port": port,
         "port_free": crate::core::is_port_available(port,app.allow_lan),
     });
+    lifecycle::runtime_fields(&mut v, &status);
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

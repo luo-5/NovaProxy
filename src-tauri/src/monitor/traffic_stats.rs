@@ -4,7 +4,6 @@
 
 use crate::core::{CoreLifecycleState, CoreManager};
 use crate::model::RoutingMode;
-use crate::monitor::try_fetch_clash_connections;
 use crate::storage::{Database, TrafficDelta, TrafficStatsSummary};
 use chrono::Local;
 use parking_lot::Mutex;
@@ -219,6 +218,7 @@ impl TrafficStatsRecorder {
         #[cfg(not(feature = "gui"))]
         use tokio::spawn;
         spawn(async move {
+            let mut previous_instance = None;
             loop {
                 let status = core_manager.status();
                 let port = status.actual_clash_api_port.filter(|_| {
@@ -241,7 +241,6 @@ impl TrafficStatsRecorder {
                     }
                 };
 
-                let secret = core_manager.active_clash_api_secret();
                 let mode = core_manager
                     .active_routing_mode()
                     .unwrap_or(RoutingMode::Rule);
@@ -249,14 +248,20 @@ impl TrafficStatsRecorder {
                     biased;
                     _ = &mut stopped => break,
                     _ = changes.changed() => continue,
-                    snap = try_fetch_clash_connections(port, secret.as_deref()) => snap,
+                    snap = core_manager.connection_snapshot(status.instance_id) => snap,
                 };
-                if let Some(snap) = snap {
+                if let Ok(snap) = snap {
                     // Serialize the last sample with stop() so a late response cannot
                     // repopulate a tracker that has already been drained.
                     let _slot = recorder.stop_sender.lock();
                     if stopped.try_recv().is_ok() {
                         break;
+                    }
+                    // A fast restart can coalesce watch notifications and reuse
+                    // the same PID/port without an observed stopped state.
+                    if previous_instance != status.instance_id {
+                        recorder.inner.lock().tracker.reset();
+                        previous_instance = status.instance_id;
                     }
                     recorder.record_sample((status.pid, port), mode, &snap);
                 }

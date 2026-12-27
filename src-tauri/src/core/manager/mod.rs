@@ -40,6 +40,7 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 #[cfg(test)]
 use ts_rs::TS;
 
+mod connections;
 mod lifecycle;
 mod planning;
 mod preflight;
@@ -457,6 +458,7 @@ pub struct CoreManager {
     stop_notify: Arc<Notify>,
     status_changed: tokio::sync::watch::Sender<()>,
     instance_seq: Arc<AtomicU64>,
+    connection_sampler: Arc<crate::monitor::connections::ConnectionSampler>,
     logs: LogRingBuffer,
     telemetry: TelemetryTracker,
     capabilities: CoreCapabilitiesRegistry,
@@ -500,6 +502,7 @@ impl CoreManager {
             stop_notify: Arc::new(Notify::new()),
             status_changed: tokio::sync::watch::channel(()).0,
             instance_seq: Arc::new(AtomicU64::new(1)),
+            connection_sampler: Arc::default(),
             logs: LogRingBuffer::default(),
             telemetry,
             capabilities: CoreCapabilitiesRegistry::new(),

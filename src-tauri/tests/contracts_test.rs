@@ -158,6 +158,7 @@ mod cli {
             status,
             json!({
                 "config_dirty":true,"scene_routing_enabled":false,
+                "connections_available":false,"ruleset_requires_restart":false,
                 "connections":0,"core":null,"daemon":false,"down":null,"failover":false,"latency":null,
                 "mixed_port":7890,"mode":"rule","node":null,"pid":null,"port":7890,"protocol":null,
                 "running":false,"speed":{"down":0,"up":0},"supports_clash_api":false,"system_proxy":false,

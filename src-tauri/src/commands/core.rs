@@ -3,9 +3,8 @@ use crate::core::CoreLifecycleState;
 use crate::core::{CoreStartRequest, CoreStatusInfo};
 use crate::model::DnsSettings;
 use crate::monitor::{
-    close_clash_connection, fetch_clash_connections, fetch_clash_traffic,
-    test_nodes_batch_with_dns, CoreLogEntry, LatencyTestMode, DEFAULT_LATENCY_TEST_URL,
-    DEFAULT_TCP_TIMEOUT_MS, DEFAULT_URL_TIMEOUT_MS,
+    fetch_clash_traffic, test_nodes_batch_with_dns, CoreLogEntry, LatencyTestMode,
+    DEFAULT_LATENCY_TEST_URL, DEFAULT_TCP_TIMEOUT_MS, DEFAULT_URL_TIMEOUT_MS,
 };
 use std::time::Duration;
 use tauri::{AppHandle, State};
@@ -520,26 +519,27 @@ pub async fn clear_traffic_stats(state: State<'_, AppState>) -> Result<(), Strin
 }
 
 #[tauri::command]
-pub async fn get_core_connections(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let Some((port, secret)) = resolve_running_clash_api(&state) else {
-        return Ok(serde_json::json!({
-            "downloadTotal": 0,
-            "uploadTotal": 0,
-            "connections": []
-        }));
-    };
-    Ok(fetch_clash_connections(port, secret.as_deref()).await)
+pub async fn get_core_connections(
+    state: State<'_, AppState>,
+    expected_instance_id: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    state
+        .core_manager
+        .connection_snapshot(expected_instance_id)
+        .await
+        .map(std::sync::Arc::unwrap_or_clone)
 }
 
 #[tauri::command]
 pub async fn close_core_connection(
     state: State<'_, AppState>,
     id: Option<String>,
+    expected_instance_id: Option<u64>,
 ) -> Result<(), String> {
-    let Some((port, secret)) = resolve_running_clash_api(&state) else {
-        return Err("当前内核未提供连接管理接口".to_owned());
-    };
-    close_clash_connection(port, secret.as_deref(), id.as_deref()).await
+    state
+        .core_manager
+        .close_connection(expected_instance_id, id.as_deref())
+        .await
 }
 
 #[tauri::command]

@@ -89,23 +89,22 @@ pub fn logs(
 }
 
 pub async fn connections(s: &AppState, c: Conn) -> Result<Value> {
-    if running(s) && !s.core_manager.status().supports_clash_api && matches!(c, Conn::Ls { .. }) {
+    let status = s.core_manager.status();
+    if !matches!(status.lifecycle, crate::core::CoreLifecycleState::Running) {
+        return Err(offline());
+    }
+    if !status.supports_clash_api && matches!(c, Conn::Ls { .. }) {
         return Ok(json!([]));
     }
-    let (port, secret) = runtime::resolve_running_clash_api(s).ok_or_else(offline)?;
-    let sec = secret.as_deref();
-    let mut v = monitor::try_fetch_clash_connections(port, sec)
+    let snapshot = s
+        .core_manager
+        .connection_snapshot(status.instance_id)
         .await
-        .ok_or_else(offline)?;
-    // Mihomo encodes an idle connection list as null. An absent key or
-    // failed API call must still surface as an error.
-    if v.get("connections").is_some_and(Value::is_null)
-        && v["uploadTotal"].is_u64()
-        && v["downloadTotal"].is_u64()
-    {
-        v["connections"] = json!([]);
-    }
-    let rows = v["connections"].as_array_mut().ok_or_else(offline)?;
+        .map_err(|msg| Error(5, msg))?;
+    let mut v = Arc::unwrap_or_clone(snapshot);
+    let rows = v["connections"]
+        .as_array_mut()
+        .ok_or_else(|| Error(5, "连接列表格式异常".into()))?;
     match c {
         Conn::Close { id_prefix, all } => {
             let id = if all {
@@ -124,7 +123,8 @@ pub async fn connections(s: &AppState, c: Conn) -> Result<Value> {
                 }
                 Some(ids[0])
             };
-            monitor::close_clash_connection(port, sec, id)
+            s.core_manager
+                .close_connection(status.instance_id, id)
                 .await
                 .safe("关闭连接失败")?;
             Ok(json!("已关闭"))
