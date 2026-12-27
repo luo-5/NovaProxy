@@ -29,10 +29,16 @@ impl ListenerScope {
             Self::All => {
                 // A wildcard Go listener can also claim IPv6. Do not disqualify
                 // every LAN port on hosts where IPv6 itself is unavailable.
+                // On Windows, binding `0.0.0.0` or `::` can succeed while `127.0.0.1`
+                // or `::1` is already bound, so check loopback and wildcard per family.
+                let ipv6_loopback_ok = TcpListener::bind(("::1", port)).is_ok()
+                    || TcpListener::bind(("::1", 0)).is_err();
+                let ipv6_wildcard_ok = TcpListener::bind(("::", port)).is_ok()
+                    || TcpListener::bind(("::", 0)).is_err();
                 TcpListener::bind(("127.0.0.1", port)).is_ok()
                     && TcpListener::bind(("0.0.0.0", port)).is_ok()
-                    && (TcpListener::bind(("::", port)).is_ok()
-                        || TcpListener::bind(("::", 0)).is_err())
+                    && ipv6_loopback_ok
+                    && ipv6_wildcard_ok
             }
         }
     }
