@@ -1,3 +1,4 @@
+import { isImeComposing } from "../lib/shortcuts";
 import React, { lazy } from "react";
 import {
   Plus, RefreshCw, Clipboard, QrCode, FileUp, Image as ImageIcon, Search, X,
@@ -289,7 +290,7 @@ export const Subscriptions: React.FC = () => {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") {
+              if (e.key === "Escape" && !isImeComposing(e)) {
                 if (searchQuery) {
                   e.preventDefault();
                   setSearchQuery("");
@@ -298,6 +299,7 @@ export const Subscriptions: React.FC = () => {
                 }
               }
             }}
+            aria-label={t("subscriptions.searchPlaceholder")}
             placeholder={t("subscriptions.searchPlaceholder")}
             className="sketch-input w-full pl-9 pr-8 py-2 text-xs"
           />

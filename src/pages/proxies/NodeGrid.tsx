@@ -1,3 +1,4 @@
+import { isRowActivation } from "../../lib/shortcuts";
 import {
   Server, Plus, Search, Check, QrCode, Copy, Trash2, RefreshCw, CheckSquare, Square,
   Pencil, Clipboard, MoreVertical, Crosshair,
@@ -122,12 +123,12 @@ export function NodeGrid({ state }: { state: ProxiesState }) {
                   key={node.id}
                   role="button"
                   tabIndex={0}
-                  aria-pressed={isActive}
+                  aria-pressed={mobileBatchMode ? isSelected : isActive}
                   onClick={() =>
                     mobileBatchMode ? toggleSelect(node.id) : handleSelectActive(node)
                   }
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
+                    if (isRowActivation(e)) {
                       e.preventDefault();
                       if (mobileBatchMode) toggleSelect(node.id);
                       else void handleSelectActive(node);
@@ -284,7 +285,7 @@ export function NodeGrid({ state }: { state: ProxiesState }) {
                       aria-pressed={isActive}
                       onClick={() => handleSelectActive(node)}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
+                        if (isRowActivation(e)) {
                           e.preventDefault();
                           void handleSelectActive(node);
                         }

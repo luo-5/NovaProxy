@@ -1,3 +1,4 @@
+import { isImeComposing } from "../lib/shortcuts";
 import React, { useEffect, useRef, useState, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -305,7 +306,7 @@ export const Connections: React.FC = () => {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") {
+              if (e.key === "Escape" && !isImeComposing(e)) {
                 if (searchQuery) {
                   e.preventDefault();
                   setSearchQuery("");
@@ -314,6 +315,7 @@ export const Connections: React.FC = () => {
                 }
               }
             }}
+            aria-label={t("connections.searchPlaceholder")}
             placeholder={t("connections.searchPlaceholder")}
             className="sketch-input w-full pl-9 pr-8 min-h-[40px] md:min-h-0 py-1.5 text-xs"
           />
@@ -321,7 +323,7 @@ export const Connections: React.FC = () => {
             <button
               type="button"
               onClick={() => setSearchQuery("")}
-              aria-label={t("common.close")}
+              aria-label={t("common.clearSearch")}
               className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground transition-colors"
             >
               <X className="w-3.5 h-3.5" aria-hidden="true" />

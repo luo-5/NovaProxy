@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   isEditableTarget,
   isImeComposing,
+  isRowActivation,
   resolveGlobalShortcut,
   SHORTCUT_TABS,
   type ShortcutKeyEvent,
@@ -119,7 +120,23 @@ describe("Global Keyboard Shortcuts", () => {
     expect(resolveGlobalShortcut(makeEvent({ key: "?", ctrlKey: true }), false)).toBeNull();
   });
 
+  it("leaves nested actions and held keys alone when activating node rows", () => {
+    const row = new EventTarget();
+    for (const key of ["Enter", " "]) {
+      const event = {
+        target: row, currentTarget: row, key, nativeEvent: {},
+        defaultPrevented: false, repeat: false,
+      };
+      expect(isRowActivation(event)).toBe(true);
+      expect(isRowActivation({ ...event, target: new EventTarget() })).toBe(false);
+      expect(isRowActivation({ ...event, repeat: true })).toBe(false);
+      expect(isRowActivation({ ...event, nativeEvent: { isComposing: true } })).toBe(false);
+    }
+  });
+
   it("guards IME composition including Safari keyCode 229", () => {
+    expect(resolveGlobalShortcut(makeEvent({ key: "1", ctrlKey: true, keyCode: 229 }), false)).toBeNull();
+    expect(isImeComposing({ keyCode: 0, nativeEvent: { keyCode: 229 } })).toBe(true);
     expect(isImeComposing({ isComposing: true, keyCode: 13 })).toBe(true);
     expect(isImeComposing({ isComposing: false, keyCode: 229 })).toBe(true);
     expect(isImeComposing({ nativeEvent: { isComposing: true } })).toBe(true);

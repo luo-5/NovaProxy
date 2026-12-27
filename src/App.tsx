@@ -111,19 +111,7 @@ export const App: React.FC = () => {
       const hasOpenDialog = Boolean(
         document.querySelector('dialog[open], [role="dialog"]')
       );
-      const action = resolveGlobalShortcut(
-        {
-          key: e.key,
-          ctrlKey: e.ctrlKey,
-          metaKey: e.metaKey,
-          altKey: e.altKey,
-          shiftKey: e.shiftKey,
-          defaultPrevented: e.defaultPrevented,
-          isComposing: e.isComposing,
-          target: e.target,
-        },
-        hasOpenDialog
-      );
+      const action = resolveGlobalShortcut(e, hasOpenDialog);
       if (!action) return;
       if (action.type === "switch-tab") {
         e.preventDefault();

@@ -1,3 +1,4 @@
+import { isImeComposing, isRowActivation } from "../lib/shortcuts";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -206,12 +207,13 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Escape" && searchQuery) {
+                if (e.key === "Escape" && !isImeComposing(e) && searchQuery) {
                   e.preventDefault();
                   e.stopPropagation();
                   setSearchQuery("");
                 }
               }}
+              aria-label={t("proxies.searchPlaceholder")}
               placeholder={t("proxies.searchPlaceholder")}
               className="sketch-input min-h-[40px] md:min-h-[36px] pl-8 pr-8 py-2 text-xs"
             />
@@ -219,7 +221,7 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
               <button
                 type="button"
                 onClick={() => setSearchQuery("")}
-                aria-label={t("common.close")}
+                aria-label={t("common.clearSearch")}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
@@ -268,7 +270,7 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
               }}
               onKeyDown={(e) => {
                 if (isSwitching) return;
-                if (e.key === "Enter" || e.key === " ") {
+                if (isRowActivation(e)) {
                   e.preventDefault();
                   onSelectNode(node);
                 }
@@ -323,6 +325,7 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
                     e.stopPropagation();
                     onTestLatency(node.id);
                   }}
+                  aria-label={t("proxies.latency")}
                   disabled={isTesting}
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-[1px] border text-[11px] font-mono tabular-nums whitespace-nowrap transition-colors hover:opacity-80 disabled:pointer-events-none ${latencyInfo.badgeClass}`}
                 >

@@ -18,6 +18,7 @@ export interface ShortcutKeyEvent {
   shiftKey: boolean;
   defaultPrevented?: boolean;
   isComposing?: boolean;
+  keyCode?: number;
   target: EventTarget | null;
 }
 
@@ -35,8 +36,21 @@ export function isImeComposing(event: {
   nativeEvent?: { isComposing?: boolean; keyCode?: number };
 }): boolean {
   if (event.isComposing || event.nativeEvent?.isComposing) return true;
-  const code = event.keyCode ?? event.nativeEvent?.keyCode;
-  return code === 229;
+  return event.keyCode === 229 || event.nativeEvent?.keyCode === 229;
+}
+
+/** Leave Enter/Space on an embedded action to the focused control. */
+export function isRowActivation(event: {
+  key: string;
+  target: EventTarget;
+  currentTarget: EventTarget;
+  repeat: boolean;
+  defaultPrevented: boolean;
+  nativeEvent: { isComposing?: boolean; keyCode?: number };
+}): boolean {
+  return event.target === event.currentTarget &&
+    !event.defaultPrevented && !event.repeat && !isImeComposing(event) &&
+    (event.key === "Enter" || event.key === " ");
 }
 
 /**
@@ -70,7 +84,7 @@ export function resolveGlobalShortcut(
   event: ShortcutKeyEvent,
   hasOpenDialog: boolean
 ): GlobalShortcutAction | null {
-  if (hasOpenDialog || event.defaultPrevented || event.isComposing) {
+  if (hasOpenDialog || event.defaultPrevented || isImeComposing(event)) {
     return null;
   }
 

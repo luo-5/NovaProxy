@@ -503,7 +503,7 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
                   if (e.key === "Enter" && !isImeComposing(e)) {
                     e.preventDefault();
                     void handleAddScene();
-                  } else if (e.key === "Escape") {
+                  } else if (e.key === "Escape" && !isImeComposing(e)) {
                     e.preventDefault();
                     setNewName("");
                     setAdding(false);

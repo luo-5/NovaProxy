@@ -1,3 +1,4 @@
+import { isImeComposing } from "../../lib/shortcuts";
 import {
   Plus, ArrowUp, ArrowDown, GripVertical, Trash2, Pencil, Search, X,
 } from "../../components/icons/SketchIcons";
@@ -47,7 +48,7 @@ export function CustomRules({ state }: { state: RulesState }) {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Escape") {
+                if (e.key === "Escape" && !isImeComposing(e)) {
                   if (searchQuery) {
                     e.preventDefault();
                     setSearchQuery("");
@@ -56,6 +57,7 @@ export function CustomRules({ state }: { state: RulesState }) {
                   }
                 }
               }}
+              aria-label={t("rules.searchPlaceholder")}
               placeholder={t("rules.searchPlaceholder")}
               className="sketch-input w-full pl-9 pr-8 py-2 text-xs"
             />

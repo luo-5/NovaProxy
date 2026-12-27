@@ -1,3 +1,4 @@
+import { isImeComposing } from "../../lib/shortcuts";
 import {
   Zap, Search, CheckSquare, Layers, ArrowUpDown, X, Crosshair,
 } from "../../components/icons/SketchIcons";
@@ -32,7 +33,7 @@ export function ProxyFilters({ state }: { state: ProxiesState }) {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Escape") {
+                if (e.key === "Escape" && !isImeComposing(e)) {
                   if (searchQuery) {
                     e.preventDefault();
                     setSearchQuery("");
@@ -41,6 +42,7 @@ export function ProxyFilters({ state }: { state: ProxiesState }) {
                   }
                 }
               }}
+              aria-label={t("proxies.searchPlaceholder")}
               placeholder={t("proxies.searchPlaceholder")}
               className="sketch-input w-full h-9 pl-8 pr-7 text-xs"
             />
@@ -48,7 +50,7 @@ export function ProxyFilters({ state }: { state: ProxiesState }) {
               <button
                 type="button"
                 onClick={() => setSearchQuery("")}
-                aria-label={t("common.close")}
+                aria-label={t("common.clearSearch")}
                 className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground"
               >
                 <X className="w-3.5 h-3.5" />
@@ -231,7 +233,7 @@ export function ProxyFilters({ state }: { state: ProxiesState }) {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Escape") {
+                if (e.key === "Escape" && !isImeComposing(e)) {
                   if (searchQuery) {
                     e.preventDefault();
                     setSearchQuery("");
@@ -240,6 +242,7 @@ export function ProxyFilters({ state }: { state: ProxiesState }) {
                   }
                 }
               }}
+              aria-label={t("proxies.searchPlaceholder")}
               placeholder={t("proxies.searchPlaceholder")}
               className="sketch-input w-full pl-9 pr-8 py-1.5 text-xs"
             />
@@ -247,7 +250,7 @@ export function ProxyFilters({ state }: { state: ProxiesState }) {
               <button
                 type="button"
                 onClick={() => setSearchQuery("")}
-                aria-label={t("common.close")}
+                aria-label={t("common.clearSearch")}
                 className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground transition-colors"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />

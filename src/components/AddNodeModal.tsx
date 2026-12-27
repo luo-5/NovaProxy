@@ -1,3 +1,4 @@
+import { isImeComposing } from "../lib/shortcuts";
 import React, { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Sparkles, Plus, AlertCircle, Pencil, Clipboard } from "./icons/SketchIcons";
@@ -361,7 +362,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                 value={shareUri}
                 onChange={(e) => setShareUri(e.target.value)}
                 onKeyDown={(e) => {
-                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && shareUri.trim() && !loading) {
+                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !isImeComposing(e) && shareUri.trim() && !loading) {
                     e.preventDefault();
                     void handleQuickImport();
                   }

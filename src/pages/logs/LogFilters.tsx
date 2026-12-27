@@ -1,3 +1,4 @@
+import { isImeComposing } from "../../lib/shortcuts";
 import {
   Copy, Check, Search, Pause, ArrowDownCircle, AlertTriangle, FileText, X,
 } from "../../components/icons/SketchIcons";
@@ -49,7 +50,7 @@ export function LogFilters({ state }: { state: LogsState }) {
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Escape") {
+                    if (e.key === "Escape" && !isImeComposing(e)) {
                       if (searchQuery) {
                         e.preventDefault();
                         setSearchQuery("");
@@ -58,6 +59,7 @@ export function LogFilters({ state }: { state: LogsState }) {
                       }
                     }
                   }}
+                  aria-label={t("logs.searchPlaceholder")}
                   placeholder={t("logs.searchPlaceholder")}
                   className="sketch-input w-full pl-8 pr-8 min-h-[38px] md:min-h-0 py-1.5 text-xs"
                 />
@@ -65,7 +67,7 @@ export function LogFilters({ state }: { state: LogsState }) {
                   <button
                     type="button"
                     onClick={() => setSearchQuery("")}
-                    aria-label={t("common.close")}
+                    aria-label={t("common.clearSearch")}
                     className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground transition-colors"
                   >
                     <X className="w-3.5 h-3.5" aria-hidden="true" />
