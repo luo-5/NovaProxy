@@ -563,13 +563,30 @@ mod tests {
         let mut envelope: Envelope = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(envelope.iterations, 600_000);
         assert_eq!(envelope.format, FORMAT);
-        assert!(inspect_backup(&bytes, "wrong-passphrase").is_err());
+        let before = serde_json::to_value(db.backup_snapshot().unwrap()).unwrap();
+        let manager = CoreManager::new("unused", "unused");
+        assert!(restore_backup(
+            &db,
+            &manager,
+            &bytes,
+            "wrong-passphrase",
+            BackupRestoreMode::Replace
+        )
+        .is_err());
+        assert!(restore_backup(
+            &db,
+            &manager,
+            &bytes[..bytes.len() - 1],
+            password,
+            BackupRestoreMode::Merge
+        )
+        .is_err());
+        assert!(before == serde_json::to_value(db.backup_snapshot().unwrap()).unwrap());
         envelope.app_version.push('x');
         assert!(inspect_backup(&serde_json::to_vec(&envelope).unwrap(), password).is_err());
         envelope.iterations = 1;
         assert!(inspect_backup(&serde_json::to_vec(&envelope).unwrap(), password).is_err());
         let out = Database::open_in_memory().unwrap();
-        let manager = CoreManager::new("unused", "unused");
         let summary =
             restore_backup(&out, &manager, &bytes, password, BackupRestoreMode::Replace).unwrap();
         assert_eq!(summary.nodes, 1);
@@ -583,6 +600,25 @@ mod tests {
             out.list_subscriptions().unwrap()
         );
         assert!(db.get_app_settings().unwrap().clash_api_secret.is_some());
+    }
+
+    #[test]
+    fn invalid_backups_leave_existing_snapshot_unchanged_in_both_modes() {
+        let db = seed();
+        let root = crate::test_support::WorkDir::new();
+        let manager = CoreManager::new(&root.0, root.0.join("runtime"));
+        let snapshot = || serde_json::to_value(db.backup_snapshot().unwrap()).unwrap();
+        let before = snapshot();
+        let oversized = vec![b' '; MAX_BYTES + 1];
+        for mode in [BackupRestoreMode::Merge, BackupRestoreMode::Replace] {
+            for bad in [b"{".as_slice(), b"null", b"{}", b"[]", &oversized] {
+                assert!(restore_backup(&db, &manager, bad, "long-test-pass", mode).is_err());
+                assert!(
+                    before == snapshot(),
+                    "database changed after a rejected {mode:?} restore"
+                );
+            }
+        }
     }
 
     #[test]
