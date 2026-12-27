@@ -1,14 +1,26 @@
+import i18n from "../i18n";
 import { describe, it, expect } from "vitest";
 import {
   formatBytes,
   formatSpeed,
   formatLatency,
   getProtocolBadge,
-  formatRelativeTime,
+  formatRelativeTime as formatTime,
   cn,
 } from "./utils";
 
+const formatRelativeTime = (stamp: number | null | undefined) =>
+  formatTime(stamp, i18n.getFixedT("en-US"));
+
 describe("Frontend Utility Functions", () => {
+  it("renders subscription timestamps in the current language", () => {
+    const now = Math.floor(Date.now() / 1000);
+    const zh = i18n.getFixedT("zh-CN");
+    expect([0, 120, 7200, 172800].map((age) => formatTime(now - age, zh)))
+      .toEqual(["刚刚", "2 分钟前", "2 小时前", "2 天前"]);
+    expect(formatTime(null, zh)).toBe("尚未更新");
+  });
+
   it("formats byte values accurately across scales", () => {
     expect(formatBytes(0)).toBe("0 B");
     expect(formatBytes(-10)).toBe("0 B");

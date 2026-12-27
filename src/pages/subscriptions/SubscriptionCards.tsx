@@ -212,7 +212,7 @@ export function SubscriptionCards({ state }: { state: SubscriptionsState }) {
                     <span>
                       {t("subscriptions.lastUpdated")}:{" "}
                       <strong className="text-foreground font-normal">
-                        {formatRelativeTime(sub.updated_at)}
+                        {formatRelativeTime(sub.updated_at, t)}
                       </strong>
                     </span>
                     {!isLocalFile && (

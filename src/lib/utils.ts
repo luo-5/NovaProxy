@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import { type ClassValue, clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
 
@@ -149,19 +150,19 @@ export function getProtocolBadge(protocol: string): {
 }
 
 export function formatRelativeTime(
-  timestampSec: number | null | undefined
+  timestampSec: number | null | undefined, t: TFunction
 ): string {
-  if (!timestampSec || !Number.isFinite(timestampSec) || timestampSec <= 0) return "Never";
+  if (!timestampSec || !Number.isFinite(timestampSec) || timestampSec <= 0) return t("subscriptions.neverUpdated");
   // Older database rows store milliseconds, matching the scheduler's compatibility path.
   if (timestampSec > 10_000_000_000) timestampSec = Math.floor(timestampSec / 1000);
-  if (timestampSec > 8_640_000_000_000) return "Never";
+  if (timestampSec > 8_640_000_000_000) return t("subscriptions.neverUpdated");
   const now = Math.floor(Date.now() / 1000);
   const diff = now - timestampSec;
   if (diff < -5) {
     return new Date(timestampSec * 1000).toISOString().slice(0, 10);
   }
-  if (diff < 60) return "Just now";
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  return `${Math.floor(diff / 86400)}d ago`;
+  if (diff < 60) return t("subscriptions.justUpdated");
+  if (diff < 3600) return t("subscriptions.minutesAgo", { value: Math.floor(diff / 60) });
+  if (diff < 86400) return t("subscriptions.hoursAgo", { value: Math.floor(diff / 3600) });
+  return t("subscriptions.daysAgo", { value: Math.floor(diff / 86400) });
 }

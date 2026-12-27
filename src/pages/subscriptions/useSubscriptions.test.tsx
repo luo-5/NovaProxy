@@ -33,6 +33,7 @@ describe("subscriptions", () => {
     const state = await mountHook(useSubscriptions);
     const html = renderToStaticMarkup(<SubscriptionCards state={state()} />);
     expect(html).toContain("https://feed.example.test");
+    expect(html).toContain("尚未更新");
     expect(html).not.toMatch(/sensitive|private-key|guest|demo|#part/);
     expect(state().subscriptions[0].url).toBe(source.url);
   });
