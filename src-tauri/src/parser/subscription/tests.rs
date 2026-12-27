@@ -613,3 +613,100 @@ fn refresh_matches_exact_and_named_endpoints_before_weak_matches() {
     assert_eq!(refreshed[2].sort_order, 9);
     assert_eq!(refreshed[2].latency, None);
 }
+
+#[test]
+fn mixed_links_recover_from_broken_prefix_and_keep_warnings_private() {
+    let valid =
+        "vless://id@[2001:db8::5]:443?FLOW=vision&PACKETENCODING=xudp&TYPE=ws&PATH=%252Fapi#%20";
+    for prefix in ["[invalid]", "{broken", "proxies: not-a-list", "bad-token"] {
+        let text = format!("{prefix}\nhttps://source.test/down?token=hidden\n{valid}");
+        let encoded = crate::parser::base64::encode_base64_url_nopad(text.as_bytes());
+        for input in [text, encoded] {
+            let report = parse_subscription_content(&input).unwrap();
+            assert_eq!(report.nodes.len(), 1);
+            let node = &report.nodes[0];
+            assert_eq!(node.name, "[2001:db8::5]:443");
+            let crate::model::ProtocolConfig::Vless(v) = &node.settings else {
+                panic!()
+            };
+            assert_eq!(v.flow.as_deref(), Some("vision"));
+            assert_eq!(v.packet_encoding.as_deref(), Some("xudp"));
+            assert!(
+                matches!(&node.transport, Some(crate::model::TransportConfig::Ws { path, .. }) if path == "%2Fapi")
+            );
+            assert_eq!(report.warnings.len(), 2);
+            assert!(!report
+                .warnings
+                .iter()
+                .any(|w| w.contains("hidden") || w.contains("bad-token")));
+        }
+    }
+}
+
+#[test]
+fn mixed_json_dispatches_each_record_independently_of_first_item() {
+    let input = r#"[
+        null,
+        {"server":"[2001:db8::1]","server_port":443,"method":"aes-256-gcm","password":"fixture"},
+        {"type":"socks","server":"proxy.test","server_port":1080},
+        {"protocol":"vless","settings":{"address":"x.test","port":8443,"id":"test"}},
+        {"type":"socks","server":"bad.test","server_port":65536},
+        {"server":"bad.test","server_port":0,"method":"aes-256-gcm","password":"fixture"}
+    ]"#;
+    let report = parse_subscription_content(input).unwrap();
+    assert_eq!(
+        report.nodes.iter().map(|n| n.port).collect::<Vec<_>>(),
+        [443, 1080, 8443]
+    );
+    assert_eq!(report.warnings.len(), 3);
+    assert_eq!(report.nodes[0].name, "[2001:db8::1]:443");
+    assert_eq!(report.nodes[0].server, "2001:db8::1");
+}
+
+#[test]
+fn default_ports_mixed_case_and_ipv6_survive_link_lists() {
+    let (nodes, warnings) = parse_multiline_links(
+        "http://[2001:db8::1]:80#http\nhttps://edge.test:443#https\nhttps://web.test:443/renew\nsS://aes-256-gcm:fixture@edge.test:8080\nvmess://id@edge.test:443?ALTERID=7&ScY=aes-128-gcm",
+    );
+    assert_eq!(
+        nodes.iter().map(|n| n.port).collect::<Vec<_>>(),
+        [80, 443, 8080, 443]
+    );
+    assert_eq!(warnings.len(), 1);
+    let crate::model::ProtocolConfig::Vmess(v) = &nodes[3].settings else {
+        panic!()
+    };
+    assert_eq!(v.alter_id, 7);
+    assert_eq!(v.security, "aes-128-gcm");
+}
+
+#[test]
+fn port_overflow_does_not_silently_become_hysteria_default() {
+    let input = r#"{"outbounds":[
+        {"type":"hysteria2","server":"h.test","server_port":65536,"password":"fixture"},
+        {"type":"socks","server":"[2001:db8::8]","server_port":1080}
+    ]}"#;
+    let report = parse_subscription_content(input).unwrap();
+    assert_eq!(report.nodes.len(), 1);
+    assert_eq!(report.nodes[0].name, "[2001:db8::8]:1080");
+    assert_eq!(report.warnings.len(), 1);
+}
+
+#[test]
+fn empty_ipv6_names_are_unambiguous_across_import_formats() {
+    let vmess = format!(
+        "vmess://{}",
+        crate::parser::base64::encode_base64_url_nopad(
+            br#"{"add":"2001:db8::5","port":"443","id":"test","ps":" "}"#
+        )
+    );
+    for input in [
+        vmess.as_str(),
+        "proxies:\n  - {type: socks5, server: '2001:db8::5', port: 443}",
+        r#"{"outbounds":[{"protocol":"socks","settings":{"address":"2001:db8::5","port":443}}]}"#,
+    ] {
+        let report = parse_subscription_content(input).unwrap();
+        assert_eq!(report.nodes[0].server, "2001:db8::5");
+        assert_eq!(report.nodes[0].name, "[2001:db8::5]:443");
+    }
+}

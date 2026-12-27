@@ -23,6 +23,10 @@ pub fn format_host_for_uri(host: &str) -> String {
     }
 }
 
+pub(crate) fn endpoint_label(server: &str, port: u16) -> String {
+    format!("{}:{port}", format_host_for_uri(server))
+}
+
 /// Parses `host:port` or `[ipv6]:port`
 pub fn parse_host_port(input: &str) -> ParseResult<(String, u16)> {
     let trimmed = input.trim();
@@ -320,7 +324,7 @@ pub fn extract_remarks(url: &Url, server: &str, port: u16) -> String {
             return trimmed.to_string();
         }
     }
-    format!("{}:{}", format_host_for_uri(server), port)
+    endpoint_label(server, port)
 }
 
 /// Percent-encodes node name for `#fragment`

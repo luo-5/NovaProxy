@@ -229,22 +229,25 @@ pub fn parse_json_subscription_with_groups(
 }
 
 fn parse_json_array(arr: &[Value]) -> ParseResult<(Vec<ProxyNode>, Vec<String>)> {
-    if arr.first().and_then(Value::as_object).is_some_and(|o| {
-        o.contains_key("server_port") && o.contains_key("method") && !o.contains_key("type")
-    }) {
-        return parse_sip008_servers(arr);
-    }
-
     let mut nodes = Vec::new();
     let mut warnings = Vec::new();
     for (idx, item) in arr.iter().enumerate() {
-        if let Some(ob_map) = item.as_object() {
-            if let Some(res) = parse_sb_outbound(ob_map, idx as i32) {
-                match res {
-                    Ok(n) => nodes.push(n),
-                    Err(e) => warnings.push(format!("skipped item[{idx}]: {e}")),
-                }
-            }
+        let Some(obj) = item.as_object() else {
+            warnings.push(format!("第 {} 项不是节点对象，已跳过", idx + 1));
+            continue;
+        };
+        // A malformed first record must not decide the schema of its siblings.
+        let result = if obj.contains_key("type") {
+            parse_sb_outbound(obj, idx as i32)
+        } else if obj.contains_key("protocol") {
+            crate::parser::xray_json::parse_xray_outbound(obj, idx as i32)
+        } else {
+            Some(parse_sip008_server(obj, idx))
+        };
+        match result {
+            Some(Ok(node)) => nodes.push(node),
+            Some(Err(_)) => warnings.push(format!("第 {} 项节点格式不正确，已跳过", idx + 1)),
+            None => {}
         }
     }
     Ok((nodes, warnings))
@@ -261,52 +264,51 @@ pub fn parse_sip008_servers(servers: &[Value]) -> ParseResult<(Vec<ProxyNode>, V
             continue;
         };
 
-        let parse_one = || -> ParseResult<ProxyNode> {
-            let raw_server = j_string(obj, "server").ok_or(ParseError::MissingField("server"))?;
-            let server = normalize_host(&raw_server);
-            let port = j_u16(obj, "server_port")
-                .or_else(|| j_u16(obj, "port"))
-                .filter(|&p| p > 0)
-                .ok_or_else(|| ParseError::InvalidPort("missing server_port".to_string()))?;
-            let method = j_string(obj, "method").ok_or(ParseError::MissingField("method"))?;
-            let password = j_string(obj, "password").ok_or(ParseError::MissingField("password"))?;
-            let name = j_string(obj, "remarks")
-                .or_else(|| j_string(obj, "name"))
-                .unwrap_or_else(|| format!("{server}:{port}"));
-            let plugin = j_string(obj, "plugin");
-            let plugin_opts = j_string(obj, "plugin_opts");
-
-            Ok(ProxyNode {
-                id: Uuid::new_v4().to_string(),
-                name,
-                server,
-                port,
-                protocol: ProtocolType::Shadowsocks,
-                tls: None,
-                transport: None,
-                settings: ProtocolConfig::Shadowsocks(ShadowsocksConfig {
-                    method,
-                    password,
-                    plugin,
-                    plugin_opts,
-                    uot: None,
-                }),
-                subscription_id: None,
-                group_id: None,
-                latency: None,
-                dialer_proxy: None,
-                preferred_core: None,
-                sort_order: idx as i32,
-                multiplex: None,
-                ipv4_only_egress: None,
-            })
-        };
-
-        match parse_one() {
+        match parse_sip008_server(obj, idx) {
             Ok(n) => nodes.push(n),
-            Err(e) => warnings.push(format!("skipped SIP008 server[{idx}]: {e}")),
+            Err(_) => warnings.push(format!("第 {} 个 SIP008 节点格式不正确，已跳过", idx + 1)),
         }
     }
-
     Ok((nodes, warnings))
+}
+
+fn parse_sip008_server(obj: &Map<String, Value>, idx: usize) -> ParseResult<ProxyNode> {
+    let raw_server = j_string(obj, "server").ok_or(ParseError::MissingField("server"))?;
+    let server = normalize_host(&raw_server);
+    let port = j_u16(obj, "server_port")
+        .or_else(|| j_u16(obj, "port"))
+        .filter(|&p| p > 0)
+        .ok_or_else(|| ParseError::InvalidPort("missing server_port".to_string()))?;
+    let method = j_string(obj, "method").ok_or(ParseError::MissingField("method"))?;
+    let password = j_string(obj, "password").ok_or(ParseError::MissingField("password"))?;
+    let name = j_string(obj, "remarks")
+        .or_else(|| j_string(obj, "name"))
+        .unwrap_or_else(|| crate::parser::uri_common::endpoint_label(&server, port));
+    let plugin = j_string(obj, "plugin");
+    let plugin_opts = j_string(obj, "plugin_opts");
+
+    Ok(ProxyNode {
+        id: Uuid::new_v4().to_string(),
+        name,
+        server,
+        port,
+        protocol: ProtocolType::Shadowsocks,
+        tls: None,
+        transport: None,
+        settings: ProtocolConfig::Shadowsocks(ShadowsocksConfig {
+            method,
+            password,
+            plugin,
+            plugin_opts,
+            uot: None,
+        }),
+        subscription_id: None,
+        group_id: None,
+        latency: None,
+        dialer_proxy: None,
+        preferred_core: None,
+        sort_order: idx as i32,
+        multiplex: None,
+        ipv4_only_egress: None,
+    })
 }

@@ -24,7 +24,7 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
     }
 
     let (server, port) = extract_url_host_port(&url, None)?;
-    let params = parse_query_map(&url);
+    let params = crate::parser::uri_common::lowercase_keys(&parse_query_map(&url));
     let (transport, tls) = parse_v2ray_transport_and_tls(&params, false);
     let name = extract_remarks(&url, &server, port);
     let multiplex = parse_multiplex_params(&params);
@@ -41,7 +41,7 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
         .unwrap_or_else(|| "none".to_string());
 
     let packet_encoding = params
-        .get("packetEncoding")
+        .get("packetencoding")
         .or_else(|| params.get("packet_encoding"))
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());

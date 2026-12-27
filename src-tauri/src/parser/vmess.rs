@@ -98,9 +98,10 @@ fn value_to_bool(val: &Value) -> bool {
 pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
     let trimmed = uri.trim();
     let payload = trimmed
-        .strip_prefix("vmess://")
-        .or_else(|| trimmed.strip_prefix("VMESS://"))
-        .ok_or_else(|| ParseError::UnsupportedScheme(trimmed.to_string()))?;
+        .split_once("://")
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("vmess"))
+        .map(|(_, payload)| payload)
+        .ok_or_else(|| ParseError::UnsupportedScheme("vmess".into()))?;
 
     if payload.is_empty() {
         return Err(ParseError::EmptyInput);
@@ -155,7 +156,7 @@ fn parse_vmess_json(json_str: &str) -> ParseResult<ProxyNode> {
     };
 
     let name = if raw.ps.trim().is_empty() {
-        format!("{server}:{port}")
+        crate::parser::uri_common::endpoint_label(&server, port)
     } else {
         raw.ps.trim().to_string()
     };
@@ -269,7 +270,7 @@ fn parse_shadowrocket_vmess(
         .cloned()
         .filter(|s| !s.is_empty())
         .or(frag_name)
-        .unwrap_or_else(|| format!("{server}:{port}"));
+        .unwrap_or_else(|| crate::parser::uri_common::endpoint_label(&server, port));
 
     let obfs = params
         .get("obfs")
@@ -362,7 +363,7 @@ fn parse_url_style_vmess(uri: &str) -> ParseResult<ProxyNode> {
         return Err(ParseError::MissingField("uuid"));
     }
     let (server, port) = extract_url_host_port(&url, None)?;
-    let params = parse_query_map(&url);
+    let params = crate::parser::uri_common::lowercase_keys(&parse_query_map(&url));
     let (transport, tls) = parse_v2ray_transport_and_tls(&params, false);
     let name = extract_remarks(&url, &server, port);
 
@@ -374,7 +375,7 @@ fn parse_url_style_vmess(uri: &str) -> ParseResult<ProxyNode> {
         .unwrap_or_else(|| "auto".to_string());
     let alter_id = params
         .get("aid")
-        .or_else(|| params.get("alterId"))
+        .or_else(|| params.get("alterid"))
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(0);
 

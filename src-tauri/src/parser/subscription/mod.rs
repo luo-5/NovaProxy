@@ -137,7 +137,15 @@ fn looks_like_http_proxy_uri(line: &str) -> bool {
         return false;
     }
     let has_auth = !url.username().is_empty() || url.password().is_some();
-    let has_explicit_port = url.port().is_some();
+    // url::Url normalizes explicit :80 and :443 away. Recover only the
+    // authority's port, never a colon from userinfo, an IPv6 host or query.
+    let has_explicit_port = url.port().is_some()
+        || line
+            .split_once("://")
+            .and_then(|(_, tail)| tail.split(['/', '?', '#']).next())
+            .and_then(|authority| authority.rsplit('@').next())
+            .and_then(|host| host.rsplit_once(':'))
+            .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
     has_auth || has_explicit_port
 }
 
@@ -200,11 +208,7 @@ pub fn parse_multiline_links(text: &str) -> (Vec<ProxyNode>, Vec<String>) {
         if (lower.starts_with("http://") || lower.starts_with("https://"))
             && !looks_like_http_proxy_uri(line)
         {
-            warnings.push(format!(
-                "Line {}: ignored non-proxy web URL '{}'",
-                idx + 1,
-                line
-            ));
+            warnings.push(format!("第 {} 行是网页地址，已跳过", idx + 1));
             continue;
         }
 
@@ -214,7 +218,14 @@ pub fn parse_multiline_links(text: &str) -> (Vec<ProxyNode>, Vec<String>) {
                 nodes.push(node);
             }
             Err(err) => {
-                warnings.push(format!("Line {}: {}", idx + 1, err));
+                // Parser errors may contain credentials or a complete input line.
+                let reason = match err {
+                    ParseError::InvalidPort(_) => "端口不合法",
+                    ParseError::MissingField(_) => "缺少必要字段",
+                    ParseError::UnsupportedScheme(_) => "不支持的节点格式",
+                    _ => "节点格式不正确",
+                };
+                warnings.push(format!("第 {} 行{reason}，已跳过", idx + 1));
             }
         }
     }
@@ -239,9 +250,29 @@ pub fn parse_subscription_content(raw_input: &str) -> ParseResult<SubscriptionPa
         ));
     }
 
+    // A broken first record can resemble a structured document. Recover
+    // independent share links only when parsing the document itself failed.
+    let recover_links = |error| {
+        if cleaned.lines().any(looks_like_share_link_line) {
+            let (nodes, warnings) = parse_multiline_links(cleaned);
+            if !nodes.is_empty() {
+                return Ok(SubscriptionParseReport {
+                    format: SubscriptionFormat::PlainLinks,
+                    nodes: deduplicate_nodes(nodes),
+                    groups: Vec::new(),
+                    warnings,
+                });
+            }
+        }
+        Err(error)
+    };
+
     // 1. WireGuard .conf INI (check BEFORE JSON because `[Interface]` starts with `[`)
     if cleaned.contains("[Interface]") && cleaned.contains("[Peer]") {
-        let node = parse_wg_conf(cleaned)?;
+        let node = match parse_wg_conf(cleaned) {
+            Ok(node) => node,
+            Err(e) => return recover_links(e),
+        };
         return Ok(SubscriptionParseReport {
             format: SubscriptionFormat::WireGuardConf,
             nodes: vec![node],
@@ -252,7 +283,10 @@ pub fn parse_subscription_content(raw_input: &str) -> ParseResult<SubscriptionPa
 
     // 2. JSON (sing-box outbounds or SIP008 servers)
     if cleaned.starts_with('{') || cleaned.starts_with('[') {
-        let (nodes, groups, warnings) = parse_json_subscription_with_groups(cleaned)?;
+        let (nodes, groups, warnings) = match parse_json_subscription_with_groups(cleaned) {
+            Ok(parsed) => parsed,
+            Err(e) => return recover_links(e),
+        };
         let (deduped_nodes, id_map) = deduplicate_nodes_with_id_map(nodes);
         let mapped_groups = remap_groups_after_dedup(groups, &id_map);
         return Ok(SubscriptionParseReport {
@@ -265,8 +299,10 @@ pub fn parse_subscription_content(raw_input: &str) -> ParseResult<SubscriptionPa
 
     // 3. Clash / Mihomo YAML
     if looks_like_clash_yaml(cleaned) {
-        let (nodes, groups, warnings) = parse_clash_yaml_with_groups(cleaned)?;
-        return Ok(build_clash_yaml_report(nodes, groups, warnings));
+        return match parse_clash_yaml_with_groups(cleaned) {
+            Ok((nodes, groups, warnings)) => Ok(build_clash_yaml_report(nodes, groups, warnings)),
+            Err(e) => recover_links(e),
+        };
     }
 
     // 4. Plain-text share links (if at least one line starts with a known URI scheme)

@@ -11,9 +11,10 @@ use uuid::Uuid;
 pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
     let trimmed = uri.trim();
     let rest = trimmed
-        .strip_prefix("ss://")
-        .or_else(|| trimmed.strip_prefix("SS://"))
-        .ok_or_else(|| ParseError::UnsupportedScheme(trimmed.to_string()))?;
+        .split_once("://")
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("ss"))
+        .map(|(_, payload)| payload)
+        .ok_or_else(|| ParseError::UnsupportedScheme("ss".into()))?;
 
     if rest.is_empty() {
         return Err(ParseError::EmptyInput);

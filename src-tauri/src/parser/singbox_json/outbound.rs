@@ -45,7 +45,10 @@ pub(super) fn parse_sb_outbound(
                 .or_else(|| first_peer.and_then(|p| j_string(p, "server")))
                 .ok_or(ParseError::MissingField("server"))?;
             let server = normalize_host(&raw_server);
-            let fallback_hy2_port = if ob_type == "hysteria2" {
+            let fallback_hy2_port = if ob_type == "hysteria2"
+                && !obj.contains_key("server_port")
+                && !obj.contains_key("port")
+            {
                 // Prefer an exact/single port spec (e.g. `443:443` or `443`) over a wide hop range (`20000:50000`)
                 server_ports
                     .iter()
@@ -80,7 +83,8 @@ pub(super) fn parse_sb_outbound(
             (server, port)
         };
 
-        let name = j_string(obj, "tag").unwrap_or_else(|| format!("{server}:{port}"));
+        let name = j_string(obj, "tag")
+            .unwrap_or_else(|| crate::parser::uri_common::endpoint_label(&server, port));
         let dialer_proxy = j_string(obj, "detour");
         let tls = parse_sb_tls(obj);
         let transport = parse_sb_transport(obj);

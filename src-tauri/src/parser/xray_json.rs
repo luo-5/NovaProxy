@@ -565,7 +565,8 @@ fn parse_xray_inner(
         transport = None;
     }
 
-    let name = j_string(ob, "tag").unwrap_or_else(|| format!("{server}:{port}"));
+    let name = j_string(ob, "tag")
+        .unwrap_or_else(|| crate::parser::uri_common::endpoint_label(&server, port));
     let dialer_proxy = obj_at(stream, "sockopt").and_then(|s| j_string(s, "dialerProxy"));
 
     Ok(ProxyNode {

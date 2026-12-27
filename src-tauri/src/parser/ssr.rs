@@ -8,9 +8,10 @@ use uuid::Uuid;
 pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
     let trimmed = uri.trim();
     let b64_payload = trimmed
-        .strip_prefix("ssr://")
-        .or_else(|| trimmed.strip_prefix("SSR://"))
-        .ok_or_else(|| ParseError::UnsupportedScheme(trimmed.to_string()))?;
+        .split_once("://")
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("ssr"))
+        .map(|(_, payload)| payload)
+        .ok_or_else(|| ParseError::UnsupportedScheme("ssr".into()))?;
 
     let decoded = decode_base64_to_string(b64_payload)?;
     let (main_part, query_opt) = match decoded.split_once("/?") {

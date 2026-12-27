@@ -29,7 +29,8 @@ pub fn parse_clash_proxy_map(map: &serde_yaml::Mapping, sort_order: i32) -> Pars
         .filter(|&p| p > 0)
         .ok_or_else(|| ParseError::InvalidPort("missing or invalid port".to_string()))?;
 
-    let name = get_string(map, "name").unwrap_or_else(|| format!("{server}:{port}"));
+    let name = get_string(map, "name")
+        .unwrap_or_else(|| crate::parser::uri_common::endpoint_label(&server, port));
     let dialer_proxy = get_string(map, "dialer-proxy");
     let multiplex = parse_clash_smux(map);
 
