@@ -510,3 +510,48 @@ pub fn uninstall_helper_service(
         work_dir,
     ))
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn stop_over_unix_socket_requires_the_matching_reply_and_closes_on_timeout() {
+    for reply in [
+        Some("{\"event\":\"stopped\"}\n"),
+        Some("{\"event\":\"started\",\"pid\":123}\n"),
+        Some(""),
+        None,
+    ] {
+        // Keep the filename short enough for Darwin's sockaddr_un.sun_path.
+        let id = uuid::Uuid::new_v4().as_u64_pair().0;
+        let path = std::env::temp_dir().join(format!("np-{id:x}"));
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert_eq!(
+                serde_json::from_str::<HelperRequest>(&line).unwrap(),
+                HelperRequest::Stop
+            );
+            if let Some(frame) = reply {
+                reader.get_mut().write_all(frame.as_bytes()).await.unwrap();
+                reader.get_mut().shutdown().await.unwrap();
+            } else {
+                // No reply. The client's deadline must close the connection.
+                assert_eq!(reader.read_line(&mut line).await.unwrap(), 0);
+            }
+        };
+        let timeout = if reply.is_some() {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_millis(150)
+        };
+        let outcome = tokio::time::timeout(Duration::from_secs(4), async {
+            tokio::join!(stop_helper_core_on(path.to_str().unwrap(), timeout), server)
+        })
+        .await;
+        std::fs::remove_file(path).unwrap();
+        let (result, ()) = outcome.unwrap();
+        assert_eq!(result.is_ok(), reply == Some("{\"event\":\"stopped\"}\n"));
+    }
+}
