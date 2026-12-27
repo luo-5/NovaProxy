@@ -58,15 +58,25 @@ export function dropPendingDeepLink(
 
 /** Pairs the confirm and cancel paths so callers (and tests) share one guarded implementation. */
 export function createDeepLinkConfirmController(deps: DeepLinkConfirmDeps) {
+  const active = new Set<string>();
   return {
     /** "Confirm import": consumes the one-time ticket, then refreshes. */
-    confirm: (
+    confirm: async (
       pending: PendingDeepLink | null | undefined,
       insecureHttpAcknowledged: boolean
-    ) => confirmPendingDeepLink(deps, pending, insecureHttpAcknowledged),
+    ): Promise<DeepLinkConfirmResult> => {
+      if (!pending || active.has(pending.ticket_id)) return { status: "blocked" };
+      active.add(pending.ticket_id);
+      try {
+        return await confirmPendingDeepLink(deps, pending, insecureHttpAcknowledged);
+      } finally {
+        active.delete(pending.ticket_id);
+      }
+    },
     /** Cancel / backdrop / close: discards the ticket and drops the head item. */
     cancel: (queue: readonly PendingDeepLink[]) => {
       const [head, ...rest] = queue;
+      if (head && active.has(head.ticket_id)) return [...queue];
       if (head?.ticket_id?.trim()) {
         void Promise.resolve(deps.cancelSubscription?.(head.ticket_id)).catch(
           () => undefined
@@ -75,4 +85,10 @@ export function createDeepLinkConfirmController(deps: DeepLinkConfirmDeps) {
       return rest;
     },
   };
+}
+
+/** Native previews contain masked URLs. Only the backend knows which inputs are identical. */
+export function enqueueDeepLink(queue: PendingDeepLink[], item: PendingDeepLink) {
+  if (queue.some((other) => other.ticket_id === item.ticket_id)) return queue;
+  return [...queue, item];
 }

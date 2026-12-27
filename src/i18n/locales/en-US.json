@@ -466,7 +466,8 @@
     "confirmSubtitle": "Review the subscription details before saving locally",
     "nameLabel": "Subscription Name",
     "urlLabel": "Subscription URL",
-    "maskedHint": "Sensitive query parameters are masked. The full URL is only used after you confirm.",
+    "importFailed": "Import failed. Check the subscription address or reopen the link if confirmation expired.",
+    "maskedHint": "Only the origin is displayed. The full URL is used after confirmation.",
     "willUpdateExisting": "An existing subscription matches this URL. Confirming will update '{{name}}'.",
     "confirmImport": "Confirm Import",
     "pendingConfirmation": "Please confirm the subscription import in the dialog"

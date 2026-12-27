@@ -5,11 +5,7 @@ use tauri::AppHandle;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::RuntimeHandles;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use crate::{
-    commands::{preview_deep_link_subscription, AppState},
-    parser,
-    system::{acquire_single_instance_with_retry, SingleInstanceOutcome},
-};
+use crate::system::{acquire_single_instance_with_retry, SingleInstanceOutcome};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri::{Emitter, Manager};
 
@@ -62,6 +58,9 @@ pub(crate) fn queue_pending_deep_link(uri: String) {
     }
     let mut q = pending_deep_links_queue().lock();
     if !q.contains(&trimmed) {
+        if q.len() >= crate::service::tickets::MAX_DEEP_LINK_TICKETS {
+            q.remove(0);
+        }
         q.push(trimmed);
     }
 }
@@ -86,24 +85,25 @@ pub(super) fn focus_main_window(app: &AppHandle) {
 pub(super) fn handle_incoming_deep_link(app: &AppHandle, uri: Option<String>) {
     focus_main_window(app);
     if let Some(raw_uri) = uri {
-        let Some(state) = app.try_state::<AppState>() else {
-            // B-08: AppState/DB not yet managed (warm startup race); buffer for frontend drain
-            queue_pending_deep_link(raw_uri);
-            return;
-        };
-        match preview_deep_link_subscription(&state.db, &state.deep_link_tickets, &raw_uri) {
-            Ok(Some(pending)) => {
-                let _ = app.emit("app://deep-link", &pending);
-            }
-            Ok(None) => {
-                tracing::warn!(
-                    "Ignored unrecognized deep-link URI: {}",
-                    parser::redact_url_query(&raw_uri)
-                );
-            }
-            Err(err) => {
-                tracing::error!("Failed to parse deep-link subscription: {}", err);
-            }
-        }
+        // A managed AppState does not mean the webview has subscribed. Keep
+        // the link in the native queue until the frontend actually drains it.
+        queue_pending_deep_link(raw_uri);
+        let _ = app.emit("app://deep-link", ());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_events_preserve_distinct_links_and_drain_once() {
+        let first = "novaproxy://install-config?url=https://example.org/a";
+        let second = "clash://install-config?url=https://example.org/A";
+        queue_pending_deep_link(first.into());
+        queue_pending_deep_link(format!(" {first} "));
+        queue_pending_deep_link(second.into());
+        assert_eq!(drain_pending_deep_links(), [first, second]);
+        assert!(drain_pending_deep_links().is_empty());
     }
 }

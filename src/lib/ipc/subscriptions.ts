@@ -83,9 +83,9 @@ export async function importConfigContent(
 }
 
 export function onDeepLinkImport(
-  handler: (pending: PendingDeepLink) => void
+  handler: (pending: PendingDeepLink | null) => void
 ): Promise<UnlistenFn> {
-  return listen<PendingDeepLink>("app://deep-link", (event) => {
+  return listen<PendingDeepLink | null>("app://deep-link", (event) => {
     handler(event.payload);
   });
 }

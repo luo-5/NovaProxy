@@ -45,8 +45,8 @@ export const DeepLinkConfirmModal: React.FC<DeepLinkConfirmModalProps> = ({
     setErrorMsg(null);
     try {
       await onConfirm(pending, isHttp && allowInsecureHttp);
-    } catch (err) {
-      setErrorMsg(String(err));
+    } catch {
+      setErrorMsg(t("deepLink.importFailed"));
     } finally {
       setSubmitting(false);
     }
@@ -56,6 +56,7 @@ export const DeepLinkConfirmModal: React.FC<DeepLinkConfirmModalProps> = ({
     <MobileSheet
       isOpen={pending !== null}
       onClose={handleClose}
+      dismissDisabled={submitting}
       title={t("deepLink.confirmTitle")}
       subtitle={t("deepLink.confirmSubtitle")}
       icon={
@@ -128,7 +129,7 @@ export const DeepLinkConfirmModal: React.FC<DeepLinkConfirmModalProps> = ({
           <p className="sketch-card-flat px-3 py-2 text-[11px] font-mono text-foreground break-all select-all">
             {pending.display_url}
           </p>
-          {pending.display_url !== pending.url && (
+          {(pending.display_url.endsWith("/***") || pending.display_url !== pending.url) && (
             <p className="text-[11px] text-muted-foreground mt-1">
               {t("deepLink.maskedHint")}
             </p>

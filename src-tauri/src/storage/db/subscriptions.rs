@@ -19,6 +19,37 @@ impl Database {
         Ok(())
     }
 
+    /// Serialize lookup and insert across windows and other database handles.
+    /// URL parsing normalizes host names but preserves path and token case.
+    #[cfg(feature = "gui")]
+    pub(crate) fn save_link_subscription(
+        &self,
+        incoming: Subscription,
+        url: &url::Url,
+        rename: bool,
+    ) -> StorageResult<Subscription> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let saved =
+            if let Some(mut sub) = self.list_subscriptions_conn(&tx)?.into_iter().find(|sub| {
+                url::Url::parse(sub.url.trim()).is_ok_and(|candidate| candidate == *url)
+            }) {
+                if rename {
+                    sub.name = incoming.name;
+                }
+                sub.enabled = true;
+                sub.allow_insecure_http = incoming.allow_insecure_http;
+                sub
+            } else {
+                incoming
+            };
+        self.upsert_subscription_conn(&tx, &saved)?;
+        tx.commit()?;
+        drop(conn);
+        self.notify_subscription_change();
+        Ok(saved)
+    }
+
     #[cfg(feature = "cli")]
     pub(crate) fn edit_subscription(
         &self,

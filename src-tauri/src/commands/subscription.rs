@@ -3,7 +3,7 @@ use crate::parser::{
     parse_subscription_content, validate_subscription_url_with_options, SubscriptionParseReport,
 };
 use crate::storage::Database;
-use crate::system::{mask_url_sensitive_params, parse_deep_link, PendingDeepLink};
+use crate::system::{parse_deep_link, PendingDeepLink};
 use tauri::{AppHandle, State};
 #[cfg(target_os = "android")]
 use tauri_plugin_android_vpn::AndroidVpnExt;
@@ -69,6 +69,14 @@ pub async fn refresh_subscription(
 
 pub use crate::service::tickets::*;
 
+fn safe_link_name(name: &str) -> String {
+    if name.contains("://") {
+        "链接订阅".into()
+    } else {
+        crate::monitor::sanitize_log_message(name)
+    }
+}
+
 /// Parses a deep-link URI into a confirmation payload and issues a one-time server ticket
 /// without writing to SQLite or refreshing (WP-02, WP-05).
 pub fn preview_deep_link_subscription(
@@ -91,21 +99,24 @@ pub fn preview_deep_link_subscription(
 
     let existing_subscription_name = db.list_subscriptions().ok().and_then(|list| {
         list.into_iter()
-            .find(|s| s.url.trim().eq_ignore_ascii_case(normalized_url))
-            .map(|s| s.name)
+            .find(|s| reqwest::Url::parse(s.url.trim()).is_ok_and(|u| u == parsed))
+            .map(|s| safe_link_name(&s.name))
     });
 
     let cleaned_name = action
         .name
         .map(|n| n.trim().to_string())
         .filter(|n| !n.is_empty());
-    let ticket_id = tickets.issue(normalized_url.to_string(), cleaned_name.clone(), is_http);
+    // The ticket holds the source. Neither the path nor arbitrary query values
+    // are safe to echo in an event, even when the key is not named "token".
+    let display_url = format!("{}/***", parsed.origin().ascii_serialization());
+    let ticket_id = tickets.issue(parsed.to_string(), cleaned_name.clone(), is_http);
 
     Ok(Some(PendingDeepLink {
         ticket_id,
-        url: normalized_url.to_string(),
-        display_url: mask_url_sensitive_params(normalized_url),
-        name: cleaned_name,
+        url: display_url.clone(),
+        display_url,
+        name: cleaned_name.as_deref().map(safe_link_name),
         is_http,
         existing_subscription_name,
     }))
@@ -124,25 +135,9 @@ pub fn save_confirmed_deep_link_subscription(
     let effective_allow_http = validated.scheme() == "http" && allow_insecure_http;
     let cleaned_name = name.map(str::trim).filter(|n| !n.is_empty());
 
-    if let Ok(existing_list) = db.list_subscriptions() {
-        if let Some(mut existing) = existing_list
-            .into_iter()
-            .find(|s| s.url.trim().eq_ignore_ascii_case(normalized_url))
-        {
-            if let Some(new_name) = cleaned_name {
-                existing.name = new_name.to_string();
-            }
-            existing.enabled = true;
-            existing.allow_insecure_http = effective_allow_http;
-            db.upsert_subscription(&existing)
-                .map_err(|e| e.to_string())?;
-            return Ok(existing);
-        }
-    }
-
     let sub = Subscription {
         id: format!("sub-{}", uuid::Uuid::new_v4()),
-        name: cleaned_name.unwrap_or("Imported Subscription").to_string(),
+        name: cleaned_name.unwrap_or("导入的订阅").to_string(),
         url: normalized_url.to_string(),
         enabled: true,
         user_agent: Some("clash.meta".to_string()),
@@ -158,8 +153,8 @@ pub fn save_confirmed_deep_link_subscription(
         allow_insecure_http: effective_allow_http,
     };
 
-    db.upsert_subscription(&sub).map_err(|e| e.to_string())?;
-    Ok(sub)
+    db.save_link_subscription(sub, &validated, cleaned_name.is_some())
+        .map_err(|_| "订阅保存失败，请重试".to_owned())
 }
 
 /// Atomically consumes a one-time preview ticket before validating and persisting the subscription (WP-05).
@@ -169,15 +164,9 @@ pub(crate) fn confirm_deep_link_ticket_with_http(
     ticket_id: &str,
     allow_insecure_http: bool,
 ) -> Result<Subscription, String> {
-    let ticket = tickets.peek_with_http_confirmation(ticket_id, allow_insecure_http)?;
-    let saved = save_confirmed_deep_link_subscription(
-        db,
-        &ticket.url,
-        ticket.name.as_deref(),
-        ticket.allow_http && allow_insecure_http,
-    )?;
-    tickets.consume_with_http_confirmation(ticket_id, allow_insecure_http)?;
-    Ok(saved)
+    tickets.confirm(ticket_id, allow_insecure_http, |url, name, allow_http| {
+        save_confirmed_deep_link_subscription(db, url, name, allow_http)
+    })
 }
 
 #[tauri::command]
@@ -189,13 +178,16 @@ pub async fn confirm_deep_link_subscription(
     let state = state.inner().clone();
     let allow_insecure_http = allow_insecure_http.unwrap_or(false);
     run_blocking(move || {
-        let sub = confirm_deep_link_ticket_with_http(
+        let mut sub = confirm_deep_link_ticket_with_http(
             &state.db,
             &state.deep_link_tickets,
             &ticket_id,
             allow_insecure_http,
         )?;
         state.core_manager.mark_config_dirty();
+        sub.url = "已隐藏".into();
+        sub.name = safe_link_name(&sub.name);
+        sub.home_url = None;
         Ok(sub)
     })
     .await
@@ -230,16 +222,14 @@ pub fn take_pending_deep_links(
     for uri in raw_uris {
         match preview_deep_link_subscription(&state.db, &state.deep_link_tickets, &uri) {
             Ok(Some(item)) => {
-                let key = item.url.to_ascii_lowercase();
+                let key = item.ticket_id.clone();
                 if seen.insert(key) {
                     pending.push(item);
-                } else {
-                    state.deep_link_tickets.discard(&item.ticket_id);
                 }
             }
             Ok(None) => {}
-            Err(err) => {
-                tracing::warn!("Ignored invalid queued deep-link URI: {}", err);
+            Err(_) => {
+                tracing::warn!("已忽略无效的订阅链接");
             }
         }
     }

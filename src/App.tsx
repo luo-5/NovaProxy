@@ -47,7 +47,7 @@ import {
   type PendingDeepLink,
 } from "./lib/ipc";
 import { DeepLinkConfirmModal } from "./components/DeepLinkConfirmModal";
-import { createDeepLinkConfirmController } from "./lib/deepLinkConfirm";
+import { createDeepLinkConfirmController, enqueueDeepLink } from "./lib/deepLinkConfirm";
 import { syncTabBackHistory } from "./lib/mobileBackStack";
 import { findVisiblePageSearch, resolveGlobalShortcut } from "./lib/shortcuts";
 
@@ -551,14 +551,7 @@ export const App: React.FC = () => {
 
   const enqueuePendingDeepLink = useCallback((item: PendingDeepLink | null | undefined) => {
     if (!item || !item.ticket_id?.trim() || !item.url?.trim()) return;
-    const normalized = item.url.trim().toLowerCase();
-    setPendingDeepLinks((prev) => {
-      if (prev.some((existing) => existing.url.trim().toLowerCase() === normalized)) {
-        void cancelDeepLinkSubscription(item.ticket_id).catch(() => undefined);
-        return prev;
-      }
-      return [...prev, item];
-    });
+    setPendingDeepLinks((prev) => enqueueDeepLink(prev, item));
   }, []);
 
   // WP-02 / WP-05: a deep link is persisted only by consuming its one-time server ticket.
@@ -570,8 +563,8 @@ export const App: React.FC = () => {
         cancelSubscription: (ticketId) => cancelDeepLinkSubscription(ticketId),
         refresh: (subscriptionId) => {
           refreshSubscription(subscriptionId)
-            .catch((err) => {
-              void logFrontendEvent("warn", "deep-link", `Auto-refresh failed: ${String(err)}`);
+            .catch(() => {
+              void logFrontendEvent("warn", "deep-link", "导入后自动刷新失败");
             })
             .finally(() => {
               window.dispatchEvent(new CustomEvent("novaproxy:subscriptions-updated"));
@@ -602,8 +595,10 @@ export const App: React.FC = () => {
 
   // WP-02: cancelling only drops the pending link; nothing is imported or refreshed.
   const handleCancelDeepLink = useCallback(() => {
-    setPendingDeepLinks((prev) => deepLinkConfirmController.cancel(prev));
-  }, [deepLinkConfirmController]);
+    const head = pendingDeepLinks[0];
+    if (!head || deepLinkConfirmController.cancel([head]).length) return;
+    setPendingDeepLinks((prev) => prev.filter((item) => item.ticket_id !== head.ticket_id));
+  }, [deepLinkConfirmController, pendingDeepLinks]);
 
   useEffect(() => {
     let disposed = false;
@@ -617,14 +612,27 @@ export const App: React.FC = () => {
     };
     window.addEventListener("novaproxy:pending-deep-link", onPendingEvent);
 
+    // Subscribe before draining to close the startup gap. Serialize drains
+    // so consecutive native notifications cannot reorder pending decisions.
+    let drain = Promise.resolve();
+    const requestDrain = () => {
+      drain = drain.then(async () => {
+        if (disposed) return;
+        const items = await takePendingDeepLinks();
+        if (!disposed) items.forEach(enqueuePendingDeepLink);
+      }).catch(() => undefined);
+    };
     onDeepLinkImport((pending) => {
-      if (!disposed) enqueuePendingDeepLink(pending);
+      if (disposed) return;
+      if (pending) enqueuePendingDeepLink(pending);
+      else requestDrain();
     })
       .then((fn) => {
         if (disposed) fn();
         else unlisteners.push(fn);
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(requestDrain);
 
     // C-05 + WP-02: Connect Android plugin warm deep-link events to unified confirmation queue
     onAndroidVpnPluginEvent<{ url?: string }>("deep-link", (payload) => {
@@ -634,23 +642,13 @@ export const App: React.FC = () => {
         .then((pending) => {
           if (!disposed && pending) enqueuePendingDeepLink(pending);
         })
-        .catch((err) => {
-          void logFrontendEvent("warn", "deep-link", `Android deep-link parse failed: ${String(err)}`);
+        .catch(() => {
+          void logFrontendEvent("warn", "deep-link", "无法解析 Android 订阅链接");
         });
     })
       .then((fn) => {
         if (disposed) fn();
         else unlisteners.push(fn);
-      })
-      .catch(() => undefined);
-
-    // B-08 + C-05 + WP-02: Drain cold-start / startup-window queued deep links into confirmation queue
-    takePendingDeepLinks()
-      .then((items) => {
-        if (disposed) return;
-        for (const pending of items) {
-          enqueuePendingDeepLink(pending);
-        }
       })
       .catch(() => undefined);
 
@@ -708,6 +706,7 @@ export const App: React.FC = () => {
           </div>
         )}
         <DeepLinkConfirmModal
+          key={pendingDeepLinks[0]?.ticket_id}
           pending={pendingDeepLinks[0] ?? null}
           onConfirm={handleConfirmDeepLink}
           onCancel={handleCancelDeepLink}

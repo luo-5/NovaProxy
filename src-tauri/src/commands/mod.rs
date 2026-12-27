@@ -399,14 +399,11 @@ mod wave2_tests {
             .expect("pending deep link");
 
         assert!(pending.ticket_id.starts_with("dlt-"));
-        assert_eq!(
-            pending.url,
-            "https://example.com/sub?token=secret123&flag=clash"
-        );
-        assert_eq!(
-            pending.display_url,
-            "https://example.com/sub?token=***&flag=clash"
-        );
+        assert_eq!(pending.url, "https://example.com/***");
+        assert_eq!(pending.display_url, pending.url);
+        assert!(!serde_json::to_string(&pending)
+            .unwrap()
+            .contains("secret123"));
         assert_eq!(pending.name.as_deref(), Some("MySub"));
         assert!(!pending.is_http);
         assert!(pending.existing_subscription_name.is_none());
@@ -430,8 +427,41 @@ mod wave2_tests {
         .expect("http preview")
         .expect("pending http deep link");
         assert!(http_pending.is_http);
-        assert_eq!(http_pending.display_url, "http://example.com/sub?key=***");
+        assert_eq!(http_pending.display_url, "http://example.com/***");
         assert!(db.list_subscriptions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn deep_link_identity_preserves_case_and_hides_private_urls() {
+        let db = Database::open_in_memory().unwrap();
+        let tickets = DeepLinkTicketStore::default();
+        let preview = |scheme: &str, token: &str| {
+            let url = format!(
+                "https://account:private@example.com/pathSecret?token={token}&other=hidden"
+            );
+            let uri = format!(
+                "{scheme}://install-config?url={}",
+                urlencoding::encode(&url)
+            );
+            preview_deep_link_subscription(&db, &tickets, &uri)
+                .unwrap()
+                .unwrap()
+        };
+        let first = preview("novaproxy", "caseKey");
+        let json = serde_json::to_string(&first).unwrap();
+        for private in ["account", "private", "pathSecret", "caseKey", "hidden"] {
+            assert!(!json.contains(private));
+        }
+        assert_eq!(first.ticket_id, preview("clash", "caseKey").ticket_id);
+        let one =
+            confirm_deep_link_ticket_with_http(&db, &tickets, &first.ticket_id, false).unwrap();
+        assert!(one.url.contains("caseKey"));
+        let second = preview("clash", "CaseKey");
+        assert!(second.existing_subscription_name.is_none());
+        let two =
+            confirm_deep_link_ticket_with_http(&db, &tickets, &second.ticket_id, false).unwrap();
+        assert_ne!(one.id, two.id);
+        assert_eq!(db.list_subscriptions().unwrap().len(), 2);
     }
 
     #[test]

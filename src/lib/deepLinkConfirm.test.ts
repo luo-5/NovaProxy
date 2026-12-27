@@ -3,6 +3,7 @@ import type { PendingDeepLink } from "../types/bindings";
 import {
   canConfirmDeepLink,
   confirmPendingDeepLink,
+  enqueueDeepLink,
   createDeepLinkConfirmController,
   dropPendingDeepLink,
 } from "./deepLinkConfirm";
@@ -120,4 +121,26 @@ describe("deepLinkConfirm (WP-02 / WP-05)", () => {
     await expect(controller.confirm(httpsLink, false)).rejects.toThrow("expired ticket");
     expect(refresh).not.toHaveBeenCalled();
   });
+});
+
+it("deduplicates delivery by ticket, never by masked address", () => {
+  const queue = [httpsLink];
+  expect(enqueueDeepLink(queue, { ...httpsLink })).toBe(queue);
+  expect(enqueueDeepLink(queue, { ...httpsLink, ticket_id: "next" })).toHaveLength(2);
+});
+
+it("does not cancel or submit the same confirmation twice while the write is pending", async () => {
+  const deps = {
+    confirmSubscription: vi.fn(async () => ({ id: "one", name: "已导入" })),
+    cancelSubscription: vi.fn(), refresh: vi.fn(),
+  };
+  const controller = createDeepLinkConfirmController(deps);
+  const first = controller.confirm(httpsLink, false);
+  const again = controller.confirm(httpsLink, false);
+  expect(controller.cancel([httpsLink])).toEqual([httpsLink]);
+  expect((await first).status).toBe("confirmed");
+  expect((await again).status).toBe("blocked");
+  expect(deps.confirmSubscription).toHaveBeenCalledOnce();
+  expect(deps.refresh).toHaveBeenCalledOnce();
+  expect(deps.cancelSubscription).not.toHaveBeenCalled();
 });

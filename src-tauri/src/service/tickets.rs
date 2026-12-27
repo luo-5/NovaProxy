@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const DEEP_LINK_TICKET_TTL: Duration = Duration::from_secs(5 * 60);
-const MAX_DEEP_LINK_TICKETS: usize = 64;
+pub(crate) const MAX_DEEP_LINK_TICKETS: usize = 64;
 
 #[derive(Debug, Clone)]
 struct DeepLinkTicket {
@@ -11,13 +11,6 @@ struct DeepLinkTicket {
     name: Option<String>,
     allow_http: bool,
     expires_at: Instant,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct DeepLinkTicketPayload {
-    pub(crate) url: String,
-    pub(crate) name: Option<String>,
-    pub(crate) allow_http: bool,
 }
 
 /// Short-lived, one-time server-side ticket store binding deep-link previews to confirmations (WP-05).
@@ -41,6 +34,13 @@ impl DeepLinkTicketStore {
         let now = Instant::now();
         let mut map = self.inner.lock();
         map.retain(|_, ticket| ticket.expires_at > now);
+        // Repeated delivery through startup and window events must share a
+        // single decision. Names and case-sensitive URL parts are significant.
+        if let Some((id, _)) = map.iter().find(|(_, ticket)| {
+            ticket.url == url && ticket.name == name && ticket.allow_http == allow_http
+        }) {
+            return id.clone();
+        }
         while map.len() >= MAX_DEEP_LINK_TICKETS {
             let Some(oldest_key) = map
                 .iter()
@@ -64,54 +64,25 @@ impl DeepLinkTicketStore {
         ticket_id
     }
 
-    /// Reads a ticket without consuming it. Missing HTTP acknowledgement and later
-    /// validation failures must leave the ticket available for retry.
-    pub(crate) fn peek_with_http_confirmation(
+    /// Linearize confirmation and cancellation. The callback only validates
+    /// local data and commits a synchronous SQLite write. It never fetches a URL.
+    pub(crate) fn confirm<T>(
         &self,
         ticket_id: &str,
         allow_insecure_http: bool,
-    ) -> Result<DeepLinkTicketPayload, String> {
-        let trimmed = ticket_id.trim();
-        if trimmed.is_empty() {
-            return Err("Deep-link confirmation ticket is missing".to_string());
-        }
+        save: impl FnOnce(&str, Option<&str>, bool) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let id = ticket_id.trim();
+        let mut map = self.inner.lock();
         let now = Instant::now();
-        let mut map = self.inner.lock();
         map.retain(|_, ticket| ticket.expires_at > now);
-        let Some(ticket) = map.get(trimmed) else {
-            return Err(
-                "Deep-link confirmation ticket is invalid, expired, or already used".to_string(),
-            );
-        };
+        let ticket = map.get(id).ok_or("导入确认已失效，请重新打开订阅链接")?;
         if ticket.allow_http && !allow_insecure_http {
-            return Err(
-                "Plaintext HTTP deep-link subscriptions require explicit insecure HTTP confirmation"
-                    .to_string(),
-            );
+            return Err("请先确认允许使用明文 HTTP 订阅".into());
         }
-        Ok(DeepLinkTicketPayload {
-            url: ticket.url.clone(),
-            name: ticket.name.clone(),
-            allow_http: ticket.allow_http,
-        })
-    }
-
-    /// Consumes a ticket only after HTTP confirmation is satisfied. Missing HTTP
-    /// acknowledgement leaves the ticket in the store so the user can confirm again.
-    pub(crate) fn consume_with_http_confirmation(
-        &self,
-        ticket_id: &str,
-        allow_insecure_http: bool,
-    ) -> Result<DeepLinkTicketPayload, String> {
-        let payload = self.peek_with_http_confirmation(ticket_id, allow_insecure_http)?;
-        let trimmed = ticket_id.trim();
-        let mut map = self.inner.lock();
-        if map.remove(trimmed).is_none() {
-            return Err(
-                "Deep-link confirmation ticket is invalid, expired, or already used".to_string(),
-            );
-        }
-        Ok(payload)
+        let result = save(&ticket.url, ticket.name.as_deref(), ticket.allow_http)?;
+        map.remove(id);
+        Ok(result)
     }
 
     /// Drops a pending ticket when the user cancels confirmation or when deduplicating.
@@ -124,5 +95,43 @@ impl DeepLinkTicketStore {
             return false;
         }
         map.remove(trimmed).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn concurrent_confirmation_performs_one_write_and_failed_save_remains_retryable() {
+        let store = DeepLinkTicketStore::default();
+        let id = store.issue("https://example.org/feed".into(), None, false);
+        assert!(store
+            .confirm(&id, false, |_, _, _| Err::<(), _>("busy".into()))
+            .is_err());
+        let writes = AtomicUsize::new(0);
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        store.confirm(&id, false, |_, _, _| {
+                            writes.fetch_add(1, Ordering::SeqCst);
+                            Ok(())
+                        })
+                    })
+                })
+                .collect();
+            let success = workers
+                .into_iter()
+                .map(|w| w.join().unwrap())
+                .filter(Result::is_ok)
+                .count();
+            assert_eq!(success, 1);
+        });
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        assert!(!store.discard(&id));
     }
 }
