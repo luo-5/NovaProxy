@@ -120,21 +120,32 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
     }
   }, []);
 
+  // Queue unrelated routing changes, but never enqueue the same draft twice.
+  const submitting = useRef(false);
+  const submitDraft = async (task: () => Promise<void>) => {
+    if (submitting.current) return;
+    submitting.current = true;
+    try {
+      await enqueueMutation(task);
+    } finally {
+      submitting.current = false;
+    }
+  };
+
   const handleToggleMaster = () =>
-    enqueueMutation(async () => {
+    submitDraft(async () => {
       const current = latestRoutingRef.current;
       const nextEnabled = !current.scene_routing_enabled;
-      let nextGroups = current.scene_groups ?? [];
-      if (nextEnabled && nextGroups.length === 0) {
-        nextGroups = await getDefaultSceneGroups().catch(() => []);
-      }
-      const updated: RoutingSettings = {
-        ...current,
-        scene_routing_enabled: nextEnabled,
-        scene_groups: nextGroups,
-      };
       try {
-        const saved = await saveRoutingSettings(updated);
+        let nextGroups = current.scene_groups ?? [];
+        if (nextEnabled && nextGroups.length === 0) {
+          nextGroups = await getDefaultSceneGroups();
+        }
+        const saved = await saveRoutingSettings({
+          ...current,
+          scene_routing_enabled: nextEnabled,
+          scene_groups: nextGroups,
+        });
         commitRouting(saved);
         if (mountedRef.current) {
           toast.show({
@@ -224,7 +235,7 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
     });
 
   const handleSaveDomains = (sceneId: string, draftSnapshot: string) =>
-    enqueueMutation(async () => {
+    submitDraft(async () => {
       const parsed = draftSnapshot
         .split(/[\n,;]+/)
         .map((s) => s.trim().replace(/^\.+/, "").toLowerCase())
@@ -259,7 +270,7 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
   const handleAddScene = () => {
     const name = newName.trim();
     if (!name) return;
-    void enqueueMutation(async () => {
+    void submitDraft(async () => {
       const current = latestRoutingRef.current;
       const currentGroups = current.scene_groups ?? [];
       const slug = `custom-${Date.now().toString(36)}`;
@@ -422,6 +433,7 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
                     </div>
 
                     <select
+                      aria-label={displayName}
                       value={selectValueFor(scene)}
                       disabled={!scene.enabled}
                       onChange={(e) => void handleTargetChange(scene.id, e.target.value)}
@@ -448,6 +460,8 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
                   {isEditing ? (
                     <div className="space-y-1.5">
                       <textarea
+                        aria-label={`${displayName} · ${t("sceneRouting.editDomains")}`}
+                        disabled={busy}
                         value={domainDraft}
                         onChange={(e) => setDomainDraft(e.target.value)}
                         rows={3}
@@ -457,6 +471,7 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
                       <div className="flex justify-end gap-1.5">
                         <button
                           type="button"
+                          disabled={busy}
                           onClick={() => setEditingId(null)}
                           className="sketch-btn text-[11px] px-2 py-1"
                         >
@@ -464,6 +479,7 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
                         </button>
                         <button
                           type="button"
+                          disabled={busy}
                           onClick={() => void handleSaveDomains(scene.id, domainDraft)}
                           className="sketch-btn sketch-btn-primary text-[11px] px-2 py-1"
                         >
@@ -497,6 +513,8 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
             <div className="flex items-center gap-2 pt-1">
               <input
                 type="text"
+                aria-label={t("sceneRouting.addCustomScene")}
+                disabled={busy}
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 onKeyDown={(e) => {
@@ -514,6 +532,7 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
               />
               <button
                 type="button"
+                disabled={busy}
                 onClick={() => {
                   setNewName("");
                   setAdding(false);
@@ -524,7 +543,7 @@ export const SceneRoutingPanel: React.FC<SceneRoutingPanelProps> = ({
               </button>
               <button
                 type="button"
-                disabled={!newName.trim()}
+                disabled={busy || !newName.trim()}
                 onClick={() => void handleAddScene()}
                 className="sketch-btn sketch-btn-primary text-xs px-3 py-1.5 disabled:opacity-50"
               >
