@@ -1,49 +1,207 @@
-use super::*;
+//! macOS proxy settings. The public status summarizes one service, but
+//! restoration must retain every service and each protocol independently.
+use super::{normalize_bypass_domains, split_host_port, SysProxySnapshot, SystemError};
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
-pub fn list_active_services() -> Vec<String> {
-    let Ok(out) = Command::new("networksetup")
-        .arg("-listallnetworkservices")
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
+const PROTOCOLS: [&str; 3] = ["webproxy", "securewebproxy", "socksfirewallproxy"];
+
+#[cfg(target_os = "macos")]
+fn networksetup(args: &[&str]) -> Result<String, SystemError> {
+    let out = Command::new("networksetup")
+        .env("LC_ALL", "C")
+        .args(args)
+        .output()?;
+    let output = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() || output.lines().any(|line| line.starts_with("** Error")) {
+        return Err(SystemError::General(format!(
+            "networksetup failed ({})",
+            args[0]
+        )));
     }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
+    Ok(output.into_owned())
+}
+
+fn list_active_services(raw: &str) -> Vec<String> {
+    raw.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('*') && !l.starts_with("An asterisk"))
-        .map(|l| l.to_string())
+        .map(str::to_owned)
         .collect()
 }
 
-fn parse_networksetup_kv(raw: &str) -> (bool, Option<String>, Option<u16>) {
-    let mut enabled = false;
-    let mut server = None;
-    let mut port = None;
-    for line in raw.lines() {
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
-            let val = v.trim();
-            match key.as_str() {
-                "enabled" => enabled = val.eq_ignore_ascii_case("yes"),
-                "server" if !val.is_empty() => server = Some(val.to_string()),
-                "port" => {
-                    if let Ok(p) = val.parse::<u16>() {
-                        if p > 0 {
-                            port = Some(p);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    (enabled, server, port)
+fn field<'a>(raw: &'a str, name: &str) -> Option<&'a str> {
+    raw.lines()
+        .filter_map(|line| line.split_once(':'))
+        .find_map(|(k, v)| (k.trim().eq_ignore_ascii_case(name)).then_some(v.trim()))
 }
 
+fn enabled(raw: &str) -> Result<bool, SystemError> {
+    match field(raw, "Enabled") {
+        Some(s) if s.eq_ignore_ascii_case("yes") => Ok(true),
+        Some(s) if s.eq_ignore_ascii_case("no") => Ok(false),
+        _ => Err(SystemError::General(
+            "Missing networksetup proxy state".into(),
+        )),
+    }
+}
+
+#[derive(Clone)]
+struct Endpoint {
+    enabled: bool,
+    address: Option<(String, u16)>,
+}
+
+impl Endpoint {
+    fn parse(raw: &str) -> Result<Self, SystemError> {
+        let enabled = enabled(raw)?;
+        let host = field(raw, "Server").filter(|host| !host.is_empty() && *host != "(null)");
+        let port = field(raw, "Port")
+            .and_then(|p| p.parse::<u16>().ok())
+            .filter(|p| *p != 0);
+        let address = host.map(str::to_owned).zip(port);
+        if enabled && address.is_none() {
+            return Err(SystemError::General(
+                "Missing active macOS proxy endpoint".into(),
+            ));
+        }
+        Ok(Self { enabled, address })
+    }
+}
+
+#[derive(Clone)]
+struct Service {
+    name: String,
+    endpoints: [Endpoint; 3],
+    bypass: Vec<String>,
+    pac_enabled: bool,
+    pac_url: Option<String>,
+}
+
+impl Service {
+    fn read(
+        name: &str,
+        run: &mut impl FnMut(&[&str]) -> Result<String, SystemError>,
+    ) -> Result<Self, SystemError> {
+        let [web, https, socks] =
+            PROTOCOLS.map(|kind| Endpoint::parse(&run(&[&format!("-get{kind}"), name])?));
+        let pac = run(&["-getautoproxyurl", name])?;
+        let bypass = run(&["-getproxybypassdomains", name])?
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with("There aren't any bypass domains"))
+            .map(str::to_owned)
+            .collect();
+        Ok(Self {
+            name: name.to_owned(),
+            endpoints: [web?, https?, socks?],
+            bypass,
+            pac_enabled: enabled(&pac)?,
+            pac_url: field(&pac, "URL")
+                .filter(|u| !u.is_empty() && *u != "(null)")
+                .map(str::to_owned),
+        })
+    }
+
+    fn summary(self) -> SysProxySnapshot {
+        let active = self.endpoints.into_iter().find(|e| e.enabled);
+        SysProxySnapshot {
+            enabled: active.is_some(),
+            server: active.and_then(|e| e.address).map(|(host, port)| {
+                if host.contains(':') && !host.starts_with('[') {
+                    format!("[{host}]:{port}")
+                } else {
+                    format!("{host}:{port}")
+                }
+            }),
+            bypass: (!self.bypass.is_empty()).then(|| self.bypass.join(";")),
+            auto_config_url: self.pac_url.filter(|_| self.pac_enabled),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Baseline(Vec<Service>);
+
+impl Baseline {
+    #[cfg(target_os = "macos")]
+    pub(super) fn capture() -> Result<Self, SystemError> {
+        Self::capture_with(networksetup)
+    }
+
+    fn capture_with(
+        mut run: impl FnMut(&[&str]) -> Result<String, SystemError>,
+    ) -> Result<Self, SystemError> {
+        let names = list_active_services(&run(&["-listallnetworkservices"])?);
+        if names.is_empty() {
+            return Err(SystemError::General(
+                "No active macOS network services".into(),
+            ));
+        }
+        names
+            .iter()
+            .map(|name| Service::read(name, &mut run))
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn apply(&self, target: Option<(&str, &str)>) -> Result<(), SystemError> {
+        self.apply_with(target, networksetup)
+    }
+
+    fn apply_with(
+        &self,
+        target: Option<(&str, &str)>,
+        mut run: impl FnMut(&[&str]) -> Result<String, SystemError>,
+    ) -> Result<(), SystemError> {
+        let address = target.map(|(server, _)| split_host_port(server));
+        let bypass = target.map(|(_, domains)| normalize_bypass_domains(domains));
+        // Attempt every restoration step. Propagate the first failure so the
+        // manager retains the baseline for a later retry.
+        let mut result = Ok(());
+        let mut write = |args: &[&str]| {
+            if let Err(err) = run(args) {
+                if result.is_ok() {
+                    result = Err(err);
+                }
+            }
+        };
+        for service in &self.0 {
+            let name = service.name.as_str();
+            // Only toggle PAC. Its URL belongs to this service and is never replaced.
+            if target.is_some() {
+                write(&["-setautoproxystate", name, "off"]);
+            }
+            for (kind, old) in PROTOCOLS.into_iter().zip(&service.endpoints) {
+                if let Some((host, port)) = address.as_ref().or(old.address.as_ref()) {
+                    write(&[&format!("-set{kind}"), name, host, &port.to_string()]);
+                }
+                let state = if target.is_some() || old.enabled {
+                    "on"
+                } else {
+                    "off"
+                };
+                write(&[&format!("-set{kind}state"), name, state]);
+            }
+            let domains = bypass.as_ref().unwrap_or(&service.bypass);
+            let mut args = vec!["-setproxybypassdomains", name];
+            if domains.is_empty() {
+                args.push("Empty");
+            } else {
+                args.extend(domains.iter().map(String::as_str));
+            }
+            write(&args);
+            if target.is_none() {
+                let state = if service.pac_enabled { "on" } else { "off" };
+                write(&["-setautoproxystate", name, state]);
+            }
+        }
+        result
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn active_default_service(services: &[String]) -> Option<String> {
     let route_out = Command::new("route")
         .args(["-n", "get", "default"])
@@ -83,176 +241,27 @@ fn active_default_service(services: &[String]) -> Option<String> {
     None
 }
 
-pub fn query() -> Result<SysProxySnapshot, SystemError> {
-    let services = list_active_services();
+#[cfg(target_os = "macos")]
+pub(super) fn query() -> Result<SysProxySnapshot, SystemError> {
+    let services = list_active_services(&networksetup(&["-listallnetworkservices"])?);
     let primary = active_default_service(&services);
-    let Some(svc) = primary
-        .as_deref()
-        .or_else(|| services.first().map(String::as_str))
-    else {
+    let Some(name) = primary.as_ref().or_else(|| services.first()) else {
         return Ok(SysProxySnapshot::default());
     };
-    let web_out = Command::new("networksetup")
-        .args(["-getwebproxy", svc])
-        .output()?;
-    let (web_en, web_srv, web_port) =
-        parse_networksetup_kv(&String::from_utf8_lossy(&web_out.stdout));
-
-    let socks_out = Command::new("networksetup")
-        .args(["-getsocksfirewallproxy", svc])
-        .output()?;
-    let (socks_en, socks_srv, socks_port) =
-        parse_networksetup_kv(&String::from_utf8_lossy(&socks_out.stdout));
-
-    let auto_config_url = Command::new("networksetup")
-        .args(["-getautoproxyurl", svc])
-        .output()
-        .ok()
-        .and_then(|o| {
-            let raw = String::from_utf8_lossy(&o.stdout);
-            let mut url_val = None;
-            let mut pac_enabled = false;
-            for line in raw.lines() {
-                if let Some((k, v)) = line.split_once(':') {
-                    match k.trim().to_ascii_lowercase().as_str() {
-                        "url" => {
-                            let trimmed = v.trim();
-                            if !trimmed.is_empty() && trimmed != "(null)" {
-                                url_val = Some(trimmed.to_string());
-                            }
-                        }
-                        "enabled" => pac_enabled = v.trim().eq_ignore_ascii_case("yes"),
-                        _ => {}
-                    }
-                }
-            }
-            pac_enabled.then_some(url_val).flatten()
-        });
-
-    let enabled = web_en || socks_en;
-    let server = match (web_srv, web_port, socks_srv, socks_port) {
-        (Some(h), Some(p), _, _) if web_en => Some(format!("{h}:{p}")),
-        (_, _, Some(h), Some(p)) if socks_en => Some(format!("{h}:{p}")),
-        _ => None,
-    };
-
-    let bypass_out = Command::new("networksetup")
-        .args(["-getproxybypassdomains", svc])
-        .output()?;
-    let bypass_raw = String::from_utf8_lossy(&bypass_out.stdout);
-    let bypass_domains: Vec<&str> = bypass_raw
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.contains("There aren't any bypass domains"))
-        .collect();
-    let bypass = (!bypass_domains.is_empty()).then(|| bypass_domains.join(";"));
-
-    Ok(SysProxySnapshot {
-        enabled,
-        server,
-        bypass,
-        auto_config_url,
-    })
+    Ok(Service::read(name, &mut networksetup)?.summary())
 }
 
-pub fn set_bypass_domains(services: &[String], bypass_str: Option<&str>) {
-    let domains = bypass_str.map(normalize_bypass_domains).unwrap_or_default();
-    for svc in services {
-        let mut cmd = Command::new("networksetup");
-        cmd.arg("-setproxybypassdomains").arg(svc);
-        if domains.is_empty() {
-            cmd.arg("Empty");
-        } else {
-            for domain in &domains {
-                cmd.arg(domain);
-            }
-        }
-        let _ = cmd.status();
-    }
-}
-
-pub fn set(server: &str, bypass_str: &str) -> Result<(), SystemError> {
-    let services = list_active_services();
-    if services.is_empty() {
-        return Err(SystemError::General(
-            "No active macOS network services returned by networksetup".into(),
-        ));
-    }
-    let (host, port) = split_host_port(server);
-    let port_str = port.to_string();
-
-    let mut applied_any = false;
-    for svc in &services {
-        let _ = Command::new("networksetup")
-            .args(["-setautoproxystate", svc, "off"])
-            .status();
-        let web_ok = Command::new("networksetup")
-            .args(["-setwebproxy", svc, &host, &port_str])
-            .status()
-            .is_ok_and(|s| s.success());
-        let _ = Command::new("networksetup")
-            .args(["-setsecurewebproxy", svc, &host, &port_str])
-            .status();
-        let _ = Command::new("networksetup")
-            .args(["-setsocksfirewallproxy", svc, &host, &port_str])
-            .status();
-        let state_ok = Command::new("networksetup")
-            .args(["-setwebproxystate", svc, "on"])
-            .status()
-            .is_ok_and(|s| s.success());
-        let _ = Command::new("networksetup")
-            .args(["-setsecurewebproxystate", svc, "on"])
-            .status();
-        let _ = Command::new("networksetup")
-            .args(["-setsocksfirewallproxystate", svc, "on"])
-            .status();
-        if web_ok && state_ok {
-            applied_any = true;
+#[cfg(target_os = "macos")]
+pub(super) fn clear() -> Result<(), SystemError> {
+    let mut result = Ok(());
+    for name in list_active_services(&networksetup(&["-listallnetworkservices"])?) {
+        for kind in PROTOCOLS {
+            result =
+                result.and(networksetup(&[&format!("-set{kind}state"), &name, "off"]).map(|_| ()));
         }
     }
-    set_bypass_domains(&services, Some(bypass_str));
-    if !applied_any {
-        return Err(SystemError::General(
-            "networksetup failed to apply macOS proxy settings (administrator privileges required)"
-                .into(),
-        ));
-    }
-    Ok(())
+    result
 }
 
-pub fn clear() -> Result<(), SystemError> {
-    for svc in &list_active_services() {
-        let _ = Command::new("networksetup")
-            .args(["-setwebproxystate", svc, "off"])
-            .status();
-        let _ = Command::new("networksetup")
-            .args(["-setsecurewebproxystate", svc, "off"])
-            .status();
-        let _ = Command::new("networksetup")
-            .args(["-setsocksfirewallproxystate", svc, "off"])
-            .status();
-    }
-    Ok(())
-}
-
-pub(super) fn restore(snap: &SysProxySnapshot) -> Result<(), SystemError> {
-    if snap.enabled {
-        if let Some(ref srv) = snap.server {
-            set(srv, snap.bypass.as_deref().unwrap_or(DEFAULT_BYPASS))?;
-        }
-    } else {
-        clear()?;
-        set_bypass_domains(&list_active_services(), snap.bypass.as_deref());
-    }
-    if let Some(ref pac_url) = snap.auto_config_url {
-        for svc in &list_active_services() {
-            let _ = std::process::Command::new("networksetup")
-                .args(["-setautoproxyurl", svc, pac_url])
-                .status();
-            let _ = std::process::Command::new("networksetup")
-                .args(["-setautoproxystate", svc, "on"])
-                .status();
-        }
-    }
-    Ok(())
-}
+#[cfg(test)]
+mod tests;

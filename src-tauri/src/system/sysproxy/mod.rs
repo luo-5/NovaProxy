@@ -105,7 +105,7 @@ fn normalize_bypass_domains(bypass: &str) -> Vec<String> {
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 mod macos;
 #[cfg(target_os = "windows")]
 pub(crate) mod win32;
@@ -116,7 +116,9 @@ type AppliedProxyTarget = (String, Option<String>);
 
 #[cfg(target_os = "linux")]
 type Baseline = linux::Baseline;
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+type Baseline = macos::Baseline;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 type Baseline = SysProxySnapshot;
 
 struct SystemProxyInner {
@@ -139,9 +141,9 @@ impl SystemProxyInner {
             return Ok(());
         };
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         snap.apply(None)?;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         restore_os_proxy_snapshot(&snap)?;
 
         *self.baseline.lock() = None;
@@ -235,9 +237,9 @@ impl SystemProxyManager {
         {
             let mut baseline = self.inner.baseline.lock();
             if baseline.is_none() {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let original = Baseline::capture()?;
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let original = Self::query_current()?;
                 *baseline = Some(original);
             }
@@ -246,11 +248,7 @@ impl SystemProxyManager {
 
         #[cfg(target_os = "windows")]
         windows::set(&self.inner, server, bypass_str)?;
-        #[cfg(target_os = "macos")]
-        {
-            macos::set(server, bypass_str)?;
-        }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let result = self
                 .inner
@@ -330,12 +328,10 @@ fn clear_os_proxy() -> Result<(), SystemError> {
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn restore_os_proxy_snapshot(snap: &SysProxySnapshot) -> Result<(), SystemError> {
     #[cfg(target_os = "windows")]
     windows::restore(snap)?;
-    #[cfg(target_os = "macos")]
-    macos::restore(snap)?;
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = snap;
