@@ -493,7 +493,7 @@ fn sanitize_log_message_inner(input: Cow<'_, str>) -> String {
 
     // 3. Mask JSON `"key" : value` fields (sing-box, Xray, app configs) in a single pass
     if masked.contains('"') && masked.contains(':') {
-        masked = mask_json_fields(&masked);
+        masked = mask_json_fields(&masked, 0);
     }
 
     // 4. Mask Mihomo / YAML credentials (standard lines, block scalars, flow maps, log-prefixed lines)

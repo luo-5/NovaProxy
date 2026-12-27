@@ -81,6 +81,8 @@ jobs:
         run: |
           cargo build --manifest-path src-tauri/Cargo.toml --release --no-default-features --features cli --bin novaproxy-cli
           bash scripts/check-cli.sh src-tauri/target/release/novaproxy-cli
+          # Exercise the real CLI and GUI ZIP in the same redaction contract.
+          echo "NOVAPROXY_TEST_CLI=$GITHUB_WORKSPACE/src-tauri/target/release/novaproxy-cli" >> "$GITHUB_ENV"
 
       - name: CLI Clippy
         working-directory: src-tauri

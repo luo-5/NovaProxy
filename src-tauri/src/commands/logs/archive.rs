@@ -1,5 +1,5 @@
 //! Bound reads to the snapshot length even while the core appends new entries.
-use crate::monitor::sanitize_log_message;
+use crate::monitor::{redact_json_value, sanitize_log_message};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 
 pub(super) fn copy_tail(
@@ -26,8 +26,20 @@ pub(super) fn copy_tail(
         reader.skip_until(b'\n')?;
     }
     while reader.read_until(b'\n', &mut line)? != 0 {
-        let clean = sanitize_log_message(&String::from_utf8_lossy(&line));
-        dest.write_all(clean.as_bytes())?;
+        // Re-scrub JSONL entries as objects. A text pass over escaped YAML inside
+        // `message` can turn an escaped quote into an unescaped quote, breaking JSON.
+        if let Some(mut event) = line
+            .starts_with(b"{")
+            .then(|| serde_json::from_slice::<serde_json::Value>(&line).ok())
+            .flatten()
+        {
+            redact_json_value(&mut event);
+            serde_json::to_writer(&mut *dest, &event)?;
+            writeln!(dest)?;
+        } else {
+            let clean = sanitize_log_message(&String::from_utf8_lossy(&line));
+            dest.write_all(clean.as_bytes())?;
+        }
         line.clear();
     }
     Ok(())

@@ -852,3 +852,20 @@ fn logfmt_authorization_masks_the_scheme_and_the_following_credential() {
         assert!(clean.ends_with("status=200"));
     }
 }
+
+#[test]
+fn embedded_json_errors_keep_context_but_limit_recursive_decoding() {
+    let truncated = r#"failed: {"error":"{\"password\":\"sensitive-value"#;
+    assert!(!sanitize_log_message(truncated).contains("sensitive-value"));
+    let mut details = serde_json::json!({"password":"sensitive-value", "port":1080}).to_string();
+    for depth in 1..=5 {
+        details = serde_json::json!({"error": details, "status":503}).to_string();
+        let masked = sanitize_log_message(&details);
+        assert!(!masked.contains("sensitive-value"));
+        let parsed: serde_json::Value = serde_json::from_str(&masked).unwrap();
+        assert_eq!(parsed["status"], 503);
+        if depth <= 3 {
+            assert!(masked.contains("1080"));
+        }
+    }
+}

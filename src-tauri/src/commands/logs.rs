@@ -7,7 +7,7 @@ use crate::monitor::{
     TelemetrySummary,
 };
 use crate::storage::atomic::set_owner_only_file_perms;
-use crate::system::{detect_platform_info, SystemProxyManager};
+use crate::system::{detect_platform_info, SysProxySnapshot, SystemProxyManager};
 use std::io::Write;
 use std::path::PathBuf;
 use tauri::State;
@@ -141,7 +141,10 @@ pub fn log_frontend_event(
     Ok(())
 }
 
-fn build_redacted_diagnostics_value(state: &AppState) -> Result<serde_json::Value, String> {
+fn build_redacted_diagnostics_value(
+    state: &AppState,
+    proxy: Option<SysProxySnapshot>,
+) -> Result<serde_json::Value, String> {
     let mut settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
     if settings.clash_api_secret.is_some() {
         settings.clash_api_secret = Some("***REDACTED***".to_string());
@@ -162,7 +165,7 @@ fn build_redacted_diagnostics_value(state: &AppState) -> Result<serde_json::Valu
         "os_arch": std::env::consts::ARCH,
         "core_status": state.core_manager.status(),
         "available_cores": state.core_manager.available_cores(),
-        "sysproxy_status": SystemProxyManager::query_current().ok(),
+        "sysproxy_status": proxy,
         "node_count": counts.0,
         "subscription_count": counts.1,
         "rule_count": state.db.list_routing_rules().map(|v| v.len()).unwrap_or(0),
@@ -181,7 +184,10 @@ pub async fn export_diagnostics_report(
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
     let state = state.inner().clone();
-    run_blocking(move || build_redacted_diagnostics_value(&state)).await
+    run_blocking(move || {
+        build_redacted_diagnostics_value(&state, SystemProxyManager::query_current().ok())
+    })
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -394,13 +400,22 @@ pub(crate) fn build_bug_report_summary_markdown(
 pub async fn export_diagnostic_bundle(
     state: State<'_, AppState>,
 ) -> Result<DiagnosticBundleResult, String> {
-    let state_clone = state.inner().clone();
+    write_diagnostic_bundle(state.inner(), || SystemProxyManager::query_current().ok()).await
+}
+
+/// Build a bundle from an application state and a system proxy snapshot provider.
+/// The provider runs on the blocking pool together with the other snapshot reads.
+pub async fn write_diagnostic_bundle(
+    state: &AppState,
+    query_proxy: impl FnOnce() -> Option<SysProxySnapshot> + Send + 'static,
+) -> Result<DiagnosticBundleResult, String> {
+    let state_clone = state.clone();
     // Flush async log writer, snapshot diagnostics & DB inputs off the Tokio worker thread
     let (diag_json, bug_report_md, disk_log_files, plan_inputs, log_dir, exports_dir) =
         run_blocking(move || {
             state_clone.core_manager.logs_buffer().flush_file_writer();
             let exports_dir = state_clone.app_data_dir.join("exports");
-            let diag_val = build_redacted_diagnostics_value(&state_clone)?;
+            let diag_val = build_redacted_diagnostics_value(&state_clone, query_proxy())?;
             let diag_json = serde_json::to_string_pretty(&diag_val).map_err(|e| e.to_string())?;
             let log_dir = state_clone
                 .core_manager

@@ -117,10 +117,11 @@ impl Context {
 }
 
 fn error(e: Error, json: bool) -> u8 {
+    let message = crate::monitor::logs::terminal::render_error(e.0, &e.1, json);
     if json {
-        println!("{}", json!({"ok":false,"error":e.1,"code":e.0}))
+        println!("{message}")
     } else {
-        eprintln!("{}", e.1)
+        eprintln!("{message}")
     }
     e.0
 }

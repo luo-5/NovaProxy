@@ -1,5 +1,6 @@
 mod ring;
 mod sanitize;
+pub mod terminal;
 #[cfg(test)]
 mod tests;
 mod tracing_layer;

@@ -1,18 +1,6 @@
 use super::*;
+pub use crate::monitor::logs::terminal::clean;
 use unicode_width::UnicodeWidthStr;
-
-pub fn clean(v: &str) -> String {
-    static URL: std::sync::LazyLock<Option<regex::Regex>> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r#"(?i)[a-z][a-z0-9+.-]*://[^\s"']+"#).ok());
-    let masked = crate::monitor::sanitize_log_message(v);
-    let Some(url) = URL.as_ref() else {
-        return "[redacted]".into();
-    };
-    url.replace_all(&masked, "[URL]")
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect()
-}
 
 pub fn redact(v: &mut Value) {
     crate::monitor::redact_json_value(v);

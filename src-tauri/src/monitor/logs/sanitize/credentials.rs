@@ -176,7 +176,11 @@ fn find_unescaped_json_quote(s: &str) -> Option<usize> {
     None
 }
 
-pub(super) fn mask_json_fields(text: &str) -> String {
+fn contains_embedded_fields(text: &str) -> bool {
+    text.contains(r#"\""#) && text.contains(':') && needs_redaction(text)
+}
+
+pub(super) fn mask_json_fields(text: &str, depth: u8) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut emitted = 0;
@@ -186,11 +190,36 @@ pub(super) fn mask_json_fields(text: &str) -> String {
             i += 1;
             continue;
         }
-        let Some(key_len) = find_unescaped_json_quote(&text[i + 1..]) else {
+        let tail = &text[i + 1..];
+        let Some(key_len) = find_unescaped_json_quote(tail) else {
+            // A truncated encoded payload cannot be decoded safely.
+            if contains_embedded_fields(tail) {
+                out.push_str(&text[emitted..i]);
+                out.push_str(r#""***REDACTED***""#);
+                return out;
+            }
             break;
         };
         let key_close = i + 1 + key_len;
         let raw_key = &text[i + 1..key_close];
+        // A log error can contain a whole JSON document encoded as a string.
+        // Decode only candidates, preserve non-sensitive context, and cap nesting.
+        if contains_embedded_fields(raw_key) {
+            let clean = if depth < 3 {
+                serde_json::from_str::<String>(&text[i..=key_close])
+                    .ok()
+                    .and_then(|inner| {
+                        serde_json::to_string(&mask_json_fields(&inner, depth + 1)).ok()
+                    })
+            } else {
+                None
+            };
+            out.push_str(&text[emitted..i]);
+            out.push_str(clean.as_deref().unwrap_or(r#""***REDACTED***""#));
+            emitted = key_close + 1;
+            i = emitted;
+            continue;
+        }
         // Skip very long or multi-line quoted strings as keys
         if raw_key.is_empty() || raw_key.len() > 64 || raw_key.contains('\n') {
             i = key_close + 1;
