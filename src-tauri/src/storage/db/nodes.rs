@@ -59,7 +59,20 @@ impl Database {
     }
 
     pub fn node_display_name(&self, id: Option<&str>) -> StorageResult<Option<String>> {
-        let id = id.map(str::trim).filter(|s| !s.is_empty());
+        self.lookup_node_name(id.map(str::trim).filter(|s| !s.is_empty()), true)
+    }
+
+    /// A running core reports a concrete ID. Never reassign it to another
+    /// node whose display name happens to equal an ID removed by a refresh.
+    pub(crate) fn runtime_node_name(&self, id: &str) -> StorageResult<Option<String>> {
+        self.lookup_node_name(Some(id), false)
+    }
+
+    fn lookup_node_name(
+        &self,
+        id: Option<&str>,
+        allow_legacy: bool,
+    ) -> StorageResult<Option<String>> {
         let conn = self.conn.lock();
         if let Some(key) = id {
             if let Some(name) = conn
@@ -68,6 +81,9 @@ impl Database {
                 .optional()?
             {
                 return Ok(Some(name));
+            }
+            if !allow_legacy {
+                return Ok(None);
             }
         }
         let mut stmt =

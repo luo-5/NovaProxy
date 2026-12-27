@@ -123,14 +123,14 @@ fn android_node_name(
     runtime_id: Option<&str>,
 ) -> crate::storage::StorageResult<Option<String>> {
     if let Some(id) = runtime_id {
-        return db.node_display_name(Some(id));
+        return db.runtime_node_name(id);
     }
     db.node_display_name(db.get_app_settings()?.active_node_id.as_deref())
 }
 
 #[cfg(target_os = "android")]
 fn sync_android_tile_node_name(app: &AppHandle, state: &AppState, node_id: &str) {
-    let node_name = state.db.node_display_name(Some(node_id)).ok().flatten();
+    let node_name = state.db.runtime_node_name(node_id).ok().flatten();
     let _ = app.android_vpn().update_tile_state(node_name.as_deref());
     let status = state.core_manager.status();
     if matches!(status.lifecycle, CoreLifecycleState::Running) {
@@ -193,6 +193,14 @@ fn android_notification_prefers_runtime_id_and_tracks_same_id_renames() {
                 assert_eq!(update.active_node_name.as_deref(), Some(expected));
                 assert_eq!(update.preserve_rates, expected == "renamed");
             }
+            db.delete_node(&runtime.id).unwrap();
+            crate::service::nodes::edit(&db, &preferred.id, |node| node.name = runtime.id.clone())
+                .unwrap();
+            assert_eq!(android_node_name(&db, Some(&runtime.id)).unwrap(), None);
+            assert_eq!(
+                db.node_display_name(Some(&runtime.id)).unwrap().as_deref(),
+                Some(runtime.id.as_str())
+            );
             drop(owner);
             tokio::select! {
                 biased;

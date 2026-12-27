@@ -310,11 +310,16 @@ impl Database {
     /// Recheck the selected ID in the same transaction as the settings write.
     /// A concurrent refresh may already have reintroduced a deleted ID.
     pub(crate) fn clear_deleted_selection(&self, deleted: Option<&str>) -> Result<(), String> {
+        let Some(deleted) = deleted else {
+            // Subscription deletion has no single known ID. Apply the same
+            // legacy display-name resolution as startup in one transaction.
+            return self.reconcile_start_selection(None, true).map(|_| ());
+        };
         self.update_settings_in_tx(false, false, |tx, settings| {
             let Some(id) = settings.active_node_id.as_deref() else {
                 return Ok((false, ()));
             };
-            if deleted.is_some_and(|target| target != id) || node_id_exists(tx, id)? {
+            if deleted != id || node_id_exists(tx, id)? {
                 return Ok((false, ()));
             }
             settings.active_node_id = None;

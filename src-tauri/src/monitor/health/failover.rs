@@ -281,10 +281,11 @@ impl HealthMonitor {
         // Default-off auto-failover: emit an alert notification only, never silently switch nodes.
         // Reset the streak once the threshold is reached so passive monitoring returns to zero timers.
         if !settings.auto_failover_enabled {
-            let runtime_name = self
-                .db
-                .node_display_name(Some(&runtime_id))?
-                .unwrap_or_else(|| "PROXY".into());
+            let runtime_name = match status.runtime_active_node_id.as_deref() {
+                Some(id) => self.db.runtime_node_name(id)?,
+                None => self.db.node_display_name(Some(&runtime_id))?,
+            }
+            .unwrap_or_else(|| "PROXY".into());
             self.alert_without_switch(
                 &runtime_id,
                 &runtime_name,

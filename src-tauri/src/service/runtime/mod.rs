@@ -306,7 +306,6 @@ pub fn resolve_persisted_active_node_id(
 }
 
 /// Clears a stored `active_node_id` that matches neither a node id nor a node name.
-/// Name matches stay selected, unlike `clear_stale_active_node(None)` which only looks up by id.
 fn clear_unresolvable_active_node(state: &AppState) {
     if state.db.reconcile_start_selection(None, true).is_err() {
         tracing::warn!("Could not verify the selected node before startup");

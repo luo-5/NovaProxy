@@ -300,6 +300,11 @@ fn selection_cleanup_rechecks_reimported_ids_and_legacy_names() {
         .unwrap()
     };
     select("测试线路");
+    db.clear_deleted_selection(None).unwrap();
+    assert_eq!(
+        db.get_app_settings().unwrap().active_node_id.as_deref(),
+        Some("测试线路")
+    );
     assert!(db.reconcile_start_selection(None, true).unwrap());
     assert!(db.reconcile_start_selection(Some(&node.id), false).unwrap());
     assert!(db.get_app_settings().unwrap().active_node_id.as_deref() == Some("测试线路"));
