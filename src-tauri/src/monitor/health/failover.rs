@@ -189,6 +189,40 @@ impl HealthMonitor {
         }))
     }
 
+    async fn probe_without_controller(
+        &self,
+        candidate: &ProxyNode,
+        inventory: &[ProxyNode],
+        settings: &crate::model::AppSettings,
+        url: &str,
+        probe: &SwitchProbe,
+    ) -> bool {
+        use crate::monitor::latency::{test_single_node_latency_with_context, LatencyTestMode};
+        let mut wake = probe.wake.clone();
+        let mut changes = probe.inventory.clone();
+        let needs_tunnel = is_udp_only_node(candidate)
+            || candidate.dialer_proxy.as_deref().is_some_and(|hop| {
+                !hop.trim().is_empty() && !hop.trim().eq_ignore_ascii_case("direct")
+            });
+        let (mode, timeout, dns) = if needs_tunnel {
+            let Ok(dns) = self.db.get_dns_settings() else {
+                return false;
+            };
+            (LatencyTestMode::Url, Duration::from_secs(5), Some(dns))
+        } else {
+            (LatencyTestMode::Tcp, Duration::from_millis(1500), None)
+        };
+        tokio::select! {
+            biased;
+            _ = wake.changed() => false,
+            _ = changes.changed() => false,
+            result = test_single_node_latency_with_context(
+                &self.core_manager, candidate, inventory, settings, dns.as_ref(),
+                mode, url, self.probe_timeout.min(timeout), None,
+            ) => result.is_ok(),
+        }
+    }
+
     fn alert_without_switch(
         &self,
         runtime_id: &str,
@@ -381,16 +415,9 @@ impl HealthMonitor {
                     )
                     .await
                     .is_ok()
-                } else if !is_udp_only_node(cand) {
-                    tcp_ping(
-                        &cand.server,
-                        cand.port,
-                        self.probe_timeout.min(Duration::from_millis(1500)),
-                    )
-                    .await
-                    .is_ok()
                 } else {
-                    true
+                    self.probe_without_controller(cand, &all_nodes, &settings, probe_url, &probe)
+                        .await
                 };
                 if alive {
                     chosen = Some(cand.clone());
@@ -661,6 +688,41 @@ mod tests {
         assert_eq!(
             failover_preference(remaining, &settings, &status, chosen).id,
             chosen.id
+        );
+    }
+
+    #[tokio::test]
+    async fn a_listening_tcp_port_does_not_prove_an_unverified_udp_or_relay_candidate_is_healthy() {
+        let work = crate::test_support::WorkDir::new();
+        let manager = CoreManager::new(&work.0, &work.0);
+        let db = Database::open_in_memory().unwrap();
+        let settings = db.get_app_settings().unwrap();
+        let monitor = HealthMonitor::new(db, manager);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/ping");
+        let probe = monitor.switch_probe();
+        let mut candidate =
+            crate::parser::parse_share_link(&format!("socks5://{addr}#test")).unwrap();
+        assert!(
+            monitor
+                .probe_without_controller(&candidate, &[], &settings, &url, &probe)
+                .await
+        );
+        candidate.dialer_proxy = Some("missing".into());
+        assert!(
+            !monitor
+                .probe_without_controller(&candidate, &[], &settings, &url, &probe)
+                .await
+        );
+        let udp = crate::parser::parse_share_link(&format!(
+            "vless://11111111-2222-4333-8444-555555555555@{addr}?type=quic#test"
+        ))
+        .unwrap();
+        assert!(
+            !monitor
+                .probe_without_controller(&udp, &[], &settings, &url, &probe)
+                .await
         );
     }
 
