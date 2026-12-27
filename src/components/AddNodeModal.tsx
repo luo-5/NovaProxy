@@ -8,9 +8,7 @@ import { MobileSheet } from "./MobileSheet";
 import {
   parseLink,
   upsertNode,
-  type MultiplexConfig,
   type ProtocolType,
-  type ProxyNode,
 } from "../lib/ipc";
 import { ALL_PROTOCOLS } from "../lib/protocols";
 import {
@@ -20,9 +18,6 @@ import {
   TLS_UNSUPPORTED_PROTOCOLS,
 } from "./node-modal/constants";
 import {
-  buildProtocolSettingsFromForm,
-  buildTlsFromForm,
-  buildTransportFromForm,
   createDefaultFormState,
   hydrateFormFromNode,
   mergeEditedMultiplex,
@@ -30,6 +25,7 @@ import {
   mergeEditedTls,
   mergeEditedTransport,
 } from "./node-modal/helpers";
+import { submitNode } from "./node-modal/submitNode";
 import { ProtocolFields } from "./node-modal/ProtocolFields";
 import { TransportTlsSection } from "./node-modal/TransportTlsSection";
 import type {
@@ -51,7 +47,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
   onClose,
   onSuccess,
   editNode,
-  existingNodes = [],
+  existingNodes,
 }) => {
   const { t } = useTranslation();
   const isEditing = Boolean(editNode);
@@ -144,8 +140,8 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
       const saved = await upsertNode(parsed);
       onSuccess(saved);
       onClose();
-    } catch (err) {
-      setErrorMsg(String(err));
+    } catch {
+      setErrorMsg(t("proxies.invalidPayload"));
     } finally {
       setLoading(false);
     }
@@ -154,86 +150,25 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loading) return;
-    const cleanServer = form.server.trim();
-    const parsedPort = Number(form.port);
-    if (
-      !cleanServer ||
-      !Number.isInteger(parsedPort) ||
-      parsedPort < 1 ||
-      parsedPort > 65535
-    ) {
-      setErrorMsg(t("proxies.invalidServerPort"));
-      return;
-    }
-
-    const built = buildProtocolSettingsFromForm(form, editNode);
+    const built = submitNode(form, editNode, existingNodes);
     if (!built.ok) {
       setErrorMsg(t(built.errorKey));
       return;
     }
-
-    const settings = mergeEditedProtocolSettings(editNode?.settings, built.settings);
-    const resolvedTls = mergeEditedTls(
-      editNode?.tls,
-      buildTlsFromForm(form, cleanServer, editNode)
-    );
-    const resolvedTransport = mergeEditedTransport(
-      editNode?.transport,
-      buildTransportFromForm(form)
-    );
-    const resolvedMux: MultiplexConfig | null = mergeEditedMultiplex(
-      editNode?.multiplex,
-      form.muxEnabled
-        ? {
-            enabled: true,
-            protocol: form.muxProtocol || "h2mux",
-            max_connections: null,
-            min_streams: null,
-            padding: form.muxPadding,
-            brutal_up_mbps: null,
-            brutal_down_mbps: null,
-          }
-        : null
-    );
-
-    // M-43: Resolve latest metadata (latency/sort_order/subscription_id/group_id) from existingNodes
-    // at submit time without resetting the user's in-progress form edits on background refreshes.
-    const latestEditBase = editNode
-      ? existingNodes.find((n) => n.id === editNode.id) ?? editNode
-      : null;
-
     setLoading(true);
     setErrorMsg(null);
     try {
-      const node: ProxyNode = {
-        id: latestEditBase?.id ?? `node-${Date.now()}`,
-        name: form.name.trim() || `${form.protocol.toUpperCase()}-${cleanServer}`,
-        server: cleanServer,
-        port: parsedPort,
-        protocol: form.protocol,
-        settings,
-        tls: resolvedTls,
-        transport: resolvedTransport,
-        multiplex: resolvedMux,
-        subscription_id: latestEditBase?.subscription_id ?? null,
-        group_id: latestEditBase?.group_id ?? null,
-        latency: latestEditBase?.latency ?? null,
-        dialer_proxy: form.dialerProxy.trim() || null,
-        preferred_core: latestEditBase?.preferred_core ?? null,
-        sort_order: latestEditBase?.sort_order ?? 0,
-        ipv4_only_egress: form.ipv4OnlyEgress ? true : null,
-      };
-      const saved = await upsertNode(node);
+      const saved = await upsertNode(built.node);
       onSuccess(saved);
       onClose();
-    } catch (err) {
-      setErrorMsg(String(err));
+    } catch {
+      setErrorMsg(t("proxies.nodeSaveFailed"));
     } finally {
       setLoading(false);
     }
   };
 
-  const chainCandidates = existingNodes.filter((n) => n.id !== editNode?.id);
+  const chainCandidates = (existingNodes ?? []).filter((n) => n.id !== editNode?.id);
   const isQuickMode = !isEditing && tab === "quick";
 
   return (

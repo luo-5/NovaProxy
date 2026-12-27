@@ -1,3 +1,4 @@
+import { submitNode } from "./submitNode";
 import { describe, expect, it } from "vitest";
 import type { ProtocolConfig, ProxyNode, TransportConfig } from "../../lib/ipc";
 import { ALL_PROTOCOLS } from "../../lib/protocols";
@@ -38,6 +39,7 @@ describe("node form edit round trips", () => {
       name: saved.name, server: saved.server, port: "8443", protocol: value,
       dialerProxy: "relay", ipv4OnlyEgress: true,
     });
+    expect(submitNode(hydrated, saved)).toEqual({ ok: true, node: saved });
     const next = buildProtocolSettingsFromForm(hydrated, saved);
     if (!next.ok) throw new Error(next.errorKey);
     expect(mergeEditedProtocolSettings(first.settings, next.settings)).toEqual(first.settings);
@@ -85,5 +87,77 @@ describe("node form edit round trips", () => {
 
   it("does not restore a disabled transport", () => {
     expect(mergeEditedTransport({ type: "grpc", authority: null, service_name: "svc", multi_mode: true }, null)).toBeNull();
+  });
+});
+
+describe("manual node submission", () => {
+  const imported: ProxyNode = {
+    ...node({kind: "vless", uuid: "sample", encryption: "none", flow: null, packet_encoding: "xudp"}),
+    group_id: "g", subscription_id: "sub", sort_order: 81, preferred_core: "xray",
+    latency: 24, ipv4_only_egress: false,
+    tls: {
+      enabled: true, server_name: null, fragment: false, ech_config: "fixture", insecure: false,
+      fingerprint: "firefox", alpn: ["h2", "http/1.1"],
+      reality: { public_key: "pub", short_id: "0102", spider_x: "/path", support_x25519mlkem768: false },
+    },
+    multiplex: {
+      enabled: false, protocol: "smux", padding: true, max_connections: 4, min_streams: 2,
+      brutal_down_mbps: 300, brutal_up_mbps: 40,
+    },
+  };
+
+  it.each<TransportConfig>([
+    { type: "grpc", service_name: "", multi_mode: true, authority: "edge.test" },
+    { type: "xhttp", path: "/edge", host: "", mode: null, extra: '{"noSSEHeader":true}' },
+    { type: "httpupgrade", path: "", host: null, headers: {"x-header": "test"} },
+    { type: "ws", path: "", host: "edge.test", headers: { "x-header": "test" }, max_early_data: 0, early_data_header_name: "x-data" },
+  ])("renames a $type node without synthesizing defaults or dropping disabled options", (transport) => {
+    const saved = { ...imported, transport };
+    const edit = { ...hydrateFormFromNode(saved), name: "重命名" };
+    expect(submitNode(edit, saved, [saved])).toEqual({ ok: true, node: { ...saved, name: edit.name } });
+  });
+
+  it("applies the edited WireGuard key without inventing a new MTU or addresses", () => {
+    const saved = node({kind: "wireguard", private_key: "key", public_key: "old", local_address: [],
+      mtu: null, reserved: [0, 1, 2], workers: 3, persistent_keepalive: 5, preshared_key: null});
+    const edit = { ...hydrateFormFromNode(saved), wgPublicKey: "next" };
+    expect(submitNode(edit, saved)).toEqual({ok: true, node: {...saved, settings:{...saved.settings, public_key:"next"}}});
+  });
+
+  it("rebases an edited field on refreshed credentials and current metadata", () => {
+    const saved = node({ kind: "hysteria2", password: "old", up_mbps: 150, down_mbps: 400,
+      obfs_type: "salamander", obfs_password: " spaced ", disable_mtu_discovery: false,
+      ports: "1000-1100", hop_interval: 5 });
+    const latest = {...saved, server: "new.test", latency: 7, dialer_proxy: "other", preferred_core: "mihomo" as const,
+      subscription_id: "sub", group_id: "group", sort_order: 5, settings: {...saved.settings, password:"rotated"}};
+    const edit = {...hydrateFormFromNode(saved), upMbps:"200"};
+    expect(submitNode(edit, saved, [latest])).toEqual({ok:true,node:{...latest,settings:{...latest.settings,up_mbps:200}}});
+  });
+
+  it("applies explicit edits to optional controls, including toggles and cleared fields", () => {
+    const saved: ProxyNode = { ...imported, transport: {
+      type: "grpc", service_name: "", authority: "first.test", multi_mode: true,
+    } };
+    const form = { ...hydrateFormFromNode(saved), muxEnabled: true, muxPadding: false,
+      realityShortId: "03", dialerProxy: "", transHost: "" };
+    expect(submitNode(form, saved)).toEqual({ ok: true, node: {
+      ...saved, dialer_proxy: null,
+      multiplex: { ...saved.multiplex, enabled: true, padding: false },
+      tls: { ...saved.tls, reality: { ...saved.tls?.reality, short_id: "03" } },
+      transport: { ...saved.transport, authority: null },
+    } });
+  });
+
+  it("does not resurrect a removed node or overwrite a changed protocol", () => {
+    const edit = hydrateFormFromNode(imported);
+    const changed = node({kind:"trojan", password: "fixture"});
+    for (const rows of [[], [changed]]) expect(submitNode(edit, imported, rows)).toEqual({ok:false,errorKey:"proxies.staleNode"});
+  });
+
+  it("rejects a non-decimal port before submitting", () => {
+    const form = hydrateFormFromNode(imported);
+    for (const port of ["0x50", "1e3", "0", "65536"]) {
+      expect(submitNode({...form, port}, imported)).toEqual({ok:false,errorKey:"proxies.invalidServerPort"});
+    }
   });
 });
