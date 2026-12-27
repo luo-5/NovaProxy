@@ -8,6 +8,17 @@ fn test_validate_windows_sid_and_pipe_sddl() {
     assert!(validate_windows_sid("S-2-5-18").is_err());
     assert!(validate_windows_sid("S-1-5-21-bad;injection").is_err());
 
+    for sid in [
+        "S-1-281474976710656-1",
+        "S-1-5-4294967296",
+        "S-1-5-1-2-3-4-5-6-7-8-9-10-11-12-13-14-15-16",
+    ] {
+        assert!(build_pipe_sddl(sid).is_err());
+    }
+    assert_eq!(
+        build_pipe_sddl(" S-1-5-18 ").unwrap(),
+        build_pipe_sddl("S-1-5-18").unwrap()
+    );
     let sddl = build_pipe_sddl("S-1-5-21-100-200-300-1001").unwrap();
     assert_eq!(
         sddl,

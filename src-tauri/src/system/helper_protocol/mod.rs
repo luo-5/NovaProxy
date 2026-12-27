@@ -35,6 +35,7 @@ pub const HELPER_ADMIN_ONLY_FILE_SDDL: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)";
 /// and the specific Windows user SID recorded during elevated installation.
 pub fn build_pipe_sddl(owner_sid: &str) -> Result<String, String> {
     validate_windows_sid(owner_sid)?;
+    let owner_sid = owner_sid.trim();
     Ok(format!(
         "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{owner_sid})"
     ))
@@ -47,12 +48,16 @@ pub fn validate_windows_sid(sid: &str) -> Result<(), String> {
         return Err("Owner SID is empty or exceeds maximum length".to_string());
     }
     let parts: Vec<&str> = trimmed.split('-').collect();
-    if parts.len() < 4 || parts[0] != "S" || parts[1] != "1" {
+    if !(4..=18).contains(&parts.len()) || parts[0] != "S" || parts[1] != "1" {
         return Err(format!("Invalid Windows SID format: '{trimmed}'"));
     }
+    // SID_IDENTIFIER_AUTHORITY occupies six bytes. Each of the up to
+    // fifteen sub-authorities is a DWORD.
     if parts[2..]
         .iter()
-        .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+        .any(|p| !p.bytes().all(|b| b.is_ascii_digit()))
+        || !parts[2].parse::<u64>().is_ok_and(|n| n < (1u64 << 48))
+        || parts[3..].iter().any(|p| p.parse::<u32>().is_err())
     {
         return Err(format!(
             "Invalid Windows SID authority/sub-authority: '{trimmed}'"
