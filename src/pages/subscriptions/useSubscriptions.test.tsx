@@ -118,6 +118,24 @@ describe("subscriptions", () => {
     expect(useToastStore.getState().items[0].message).toContain("已跳过 1 个订阅");
   });
 
+  it.each([true, false])("invalidates the inventory on leaving a batch only if a commit succeeded (%s)", async (approved) => {
+    vi.mocked(ipc.listSubscriptions).mockResolvedValue([source, { ...source, id: "other" }]);
+    vi.mocked(ipc.previewSubscriptionRefresh).mockResolvedValueOnce(impact);
+    const commit = deferred<ipc.SubscriptionParseReport>();
+    if (approved) vi.mocked(ipc.applySubscriptionRefresh).mockReturnValueOnce(commit.promise);
+    const state = await mountHook(useSubscriptions);
+    let done!: Promise<void>;
+    await act(async () => { done = state().handleUpdateAll(); });
+    if (approved) await act(async () => state().review!.decide(true));
+    await unmountHook();
+    commit.resolve(result);
+    await done;
+    expect(ipc.previewSubscriptionRefresh).toHaveBeenCalledTimes(1);
+    expect(ipc.applySubscriptionRefresh).toHaveBeenCalledTimes(Number(approved));
+    const changes = vi.mocked(window.dispatchEvent).mock.calls.filter(([event]) => event.type === "novaproxy:nodes-updated");
+    expect(changes).toHaveLength(Number(approved));
+  });
+
   it("serializes independent card decisions and ignores a stale callback on the next sheet", async () => {
     vi.mocked(ipc.listSubscriptions).mockResolvedValue([source, { ...source, id: "other", name: "乙" }]);
     vi.mocked(ipc.previewSubscriptionRefresh).mockResolvedValueOnce(impact)

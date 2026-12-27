@@ -192,7 +192,6 @@ export function useSubscriptions() {
         }
       }
       await Promise.all([fetchSubs(), syncActiveNodeFromDb()]);
-      window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
       const summary = t("subscriptions.allSubsUpdatedDetailed", {
         updated: succeededCount,
         total: targets.length,
@@ -205,6 +204,9 @@ export function useSubscriptions() {
       release(ids);
       setUpdatingAll(false);
       setUpdateAllProgress(null);
+      // Navigation can cancel the remaining previews after a previous commit.
+      // Other pages still need to invalidate results derived from those nodes.
+      if (succeededCount) window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
     }
   };
 
