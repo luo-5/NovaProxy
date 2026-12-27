@@ -284,11 +284,7 @@ object RootProxyManager {
             }
             """
             set +e
-            ip -6 route replace default dev "${'$'}TUN_IF" table "${'$'}TABLE_ID" 2>/dev/null || true
-            while ip -6 rule del pref "${'$'}SUBNET_PRIO" 2>/dev/null; do :; done
-            while ip -6 rule del pref "${'$'}RULE_PRIO" 2>/dev/null; do :; done
-            ip -6 rule add to fdfe:dcba:9876::/126 table "${'$'}TABLE_ID" priority "${'$'}SUBNET_PRIO" 2>/dev/null || true
-            ip -6 rule add fwmark "${'$'}MARK" table "${'$'}TABLE_ID" priority "${'$'}RULE_PRIO" 2>/dev/null || true
+            ${RootTunnelRoutes.V6.install}
             ip6tables -w -t mangle -N "${'$'}CHAIN" 2>/dev/null || true
             ip6tables -w -t mangle -F "${'$'}CHAIN" 2>/dev/null || true
             ip6tables -w -t mangle -A "${'$'}CHAIN" -m mark --mark "${'$'}EXEMPT_MARK" -j RETURN 2>/dev/null || true
@@ -477,11 +473,7 @@ EOF_NOVAPROXY_TARGETS
             echo 0 > /proc/sys/net/ipv4/conf/all/rp_filter 2>/dev/null || true
             echo 0 > "/proc/sys/net/ipv4/conf/${'$'}TUN_IF/rp_filter" 2>/dev/null || true
             ip link set dev "${'$'}TUN_IF" up
-            ip route replace default dev "${'$'}TUN_IF" table "${'$'}TABLE_ID"
-            while ip rule del pref "${'$'}SUBNET_PRIO" 2>/dev/null; do :; done
-            while ip rule del pref "${'$'}RULE_PRIO" 2>/dev/null; do :; done
-            ip rule add to 172.19.0.0/30 table "${'$'}TABLE_ID" priority "${'$'}SUBNET_PRIO"
-            ip rule add fwmark "${'$'}MARK" table "${'$'}TABLE_ID" priority "${'$'}RULE_PRIO"
+            ${RootTunnelRoutes.V4.install}
 
             iptables -w -t mangle -N "${'$'}CHAIN" 2>/dev/null || true
             iptables -w -t mangle -F "${'$'}CHAIN"
@@ -525,6 +517,7 @@ EOF_NOVAPROXY_TARGETS
             TABLE_ID='$TABLE'
             RULE_PRIO='$PRIORITY'
             SUBNET_PRIO='$SUBNET_PRIORITY'
+            MARK='$MARK'
             CORE_PID='$corePid'
 
             while iptables -w -t mangle -D OUTPUT -j "${'$'}CHAIN" 2>/dev/null; do :; done
@@ -539,12 +532,8 @@ EOF_NOVAPROXY_TARGETS
             ip6tables -w -t filter -F "${'$'}V6_BLOCK_CHAIN" 2>/dev/null || true
             ip6tables -w -t filter -X "${'$'}V6_BLOCK_CHAIN" 2>/dev/null || true
 
-            while ip rule del pref "${'$'}SUBNET_PRIO" 2>/dev/null; do :; done
-            while ip rule del pref "${'$'}RULE_PRIO" 2>/dev/null; do :; done
-            while ip -6 rule del pref "${'$'}SUBNET_PRIO" 2>/dev/null; do :; done
-            while ip -6 rule del pref "${'$'}RULE_PRIO" 2>/dev/null; do :; done
-            ip route flush table "${'$'}TABLE_ID" 2>/dev/null || true
-            ip -6 route flush table "${'$'}TABLE_ID" 2>/dev/null || true
+            ${RootTunnelRoutes.V4.cleanup}
+            ${RootTunnelRoutes.V6.cleanup}
             ip link set dev "${'$'}TUN_IF" down 2>/dev/null || true
 
             if [ -f $qOomPid ]; then
