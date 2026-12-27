@@ -281,6 +281,15 @@ fn parse_host_port(addr: &str) -> Option<(&str, u16)> {
     Some((host, port))
 }
 
+// Only these top-level listener scalars are inspected. A trailing YAML
+// comment can itself contain a colon and digits, e.g. "# previous: 9090".
+fn listener_scalar(value: &str) -> &str {
+    value
+        .split_once('#')
+        .map_or(value, |(scalar, _)| scalar)
+        .trim()
+}
+
 fn resolve_and_patch_mihomo_yaml_ports_with_reserved(
     config_raw: &str,
     preferred_port: u16,
@@ -298,11 +307,11 @@ fn resolve_and_patch_mihomo_yaml_ports_with_reserved(
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("mixed-port:") {
-            if let Ok(p) = rest.trim().parse::<u16>() {
+            if let Ok(p) = listener_scalar(rest).parse::<u16>() {
                 detected_mixed = Some(p);
             }
         } else if let Some(rest) = trimmed.strip_prefix("external-controller:") {
-            if let Some((h, p)) = parse_host_port(rest) {
+            if let Some((h, p)) = parse_host_port(listener_scalar(rest)) {
                 detected_ctrl = Some((h.to_string(), p));
             }
         }
@@ -397,7 +406,7 @@ pub fn extract_clash_api_port(core: CoreType, config_raw: &str) -> Option<u16> {
             for line in clean.lines() {
                 if !line.starts_with(char::is_whitespace) {
                     if let Some(rest) = line.trim().strip_prefix("external-controller:") {
-                        if let Some((_, p)) = parse_host_port(rest) {
+                        if let Some((_, p)) = parse_host_port(listener_scalar(rest)) {
                             return Some(p);
                         }
                     }

@@ -280,3 +280,33 @@ fn relay_fallback_leaves_unrelated_proxies_with_similar_names_alone() {
     assert_eq!(v["outbounds"][0]["server_port"], 18889);
     assert_eq!(v["outbounds"][1]["server_port"], 18999);
 }
+
+#[test]
+fn mihomo_ignores_inline_comments_when_detecting_listener_conflicts() {
+    let mixed = TcpListener::bind("127.0.0.1:0").unwrap();
+    let control = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = mixed.local_addr().unwrap().port();
+    let api = control.local_addr().unwrap().port();
+    let yaml = format!(
+        "mixed-port: {port}  # local\nexternal-controller: '127.0.0.1:{api}' # api: 0\ndns:\n  listen: 127.0.0.1:5353\n"
+    );
+    assert_eq!(extract_clash_api_port(CoreType::Mihomo, &yaml), Some(api));
+    let resolve =
+        |fallback| resolve_and_patch_core_ports(CoreType::Mihomo, &yaml, 0, false, fallback);
+    assert!(matches!(resolve(false), Err(ProcessError::PortInUse(p)) if p == port));
+    let result = resolve(true).unwrap();
+    assert_eq!(result.requested_port, port);
+    assert!(result.reassigned);
+    let updated_api = extract_clash_api_port(CoreType::Mihomo, &result.config_content).unwrap();
+    assert!(![api, port, result.actual_port, 0].contains(&updated_api));
+    let parsed: serde_yaml::Value = serde_yaml::from_str(&result.config_content).unwrap();
+    assert_eq!(
+        parsed["mixed-port"].as_u64(),
+        Some(u64::from(result.actual_port))
+    );
+    assert_eq!(
+        parsed["external-controller"].as_str().unwrap(),
+        format!("127.0.0.1:{updated_api}")
+    );
+    assert_eq!(parsed["dns"]["listen"], "127.0.0.1:5353");
+}
