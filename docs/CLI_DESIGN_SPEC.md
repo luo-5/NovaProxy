@@ -210,7 +210,7 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
   - 普通响应单行 JSON：`{"id":1,"ok":true,"result":{...},"error":null,"code":0}\n`
   - 流式事件使用 `event` 和 `data`。日志跟随持续接收 `log` 事件直到断开，测速流发送 `latency` 事件并以 `done=true` 结束。
   - 普通 IPC 调用默认超时 15 秒。启动、重启、切换、测速、出口体检、订阅、内核和规则集等操作的调用超时为 180 秒。单次请求须小于 4 MiB，普通响应读取上限为 32 MiB。
-  - 配套写入 套接字同目录的 `daemon.json`（`0600`）记录 `pid`、`version`、`socket_path`、`data_dir`、`auto_spawned`、`started_at`、`managed_by_systemd`（通过 `INVOCATION_ID` 环境变量自动检测！）。
+  - 在套接字同目录写入 `daemon.json`（`0600`）记录 `pid`、`version`、`socket_path`、`data_dir`、`auto_spawned`、`started_at`、`managed_by_systemd`（通过 `INVOCATION_ID` 环境变量自动检测！）。
 
 ---
 
