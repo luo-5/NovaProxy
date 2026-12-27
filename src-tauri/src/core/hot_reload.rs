@@ -473,12 +473,9 @@ pub async fn try_smart_hot_switch(
 }
 
 #[cfg(test)]
-#[path = "../../tests/support/http_request.rs"]
-mod http_request;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http_request;
 
     #[tokio::test]
     async fn test_hot_switch_proxy_handles_offline_gracefully() {

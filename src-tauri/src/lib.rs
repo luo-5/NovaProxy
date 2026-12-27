@@ -17,4 +17,7 @@ pub mod service;
 pub use gui::*;
 
 #[cfg(test)]
+#[path = "../tests/support/http_request.rs"]
+mod http_request;
+#[cfg(test)]
 mod test_support;
