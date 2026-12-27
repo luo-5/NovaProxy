@@ -1,11 +1,12 @@
 import { useRef, useState } from "react";
+import { useBackupOperation } from "../hooks/useBackupOperation";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { MobileSheet } from "./MobileSheet";
 import { Database } from "./icons/SketchIcons";
 import { writeClipboardText } from "../lib/clipboard";
 import {
-  backupValidationError, canSubmitBackup, MAX_BACKUP_BYTES as maxBytes, type RestoreMode,
+  backupValidationError, canSubmitBackup, readBackupText, MAX_BACKUP_BYTES as maxBytes, type RestoreMode,
 } from "../lib/backupTransfer";
 
 const inputStyle = "sketch-input w-full px-3 py-2 text-sm";
@@ -81,7 +82,8 @@ function TransferSheet({ close }: { close: () => void }) {
   const [action, setAction] = useState<"export" | "import">("export");
   const [mode, setMode] = useState<RestoreMode>("merge");
   const [ack, setAck] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const operation = useBackupOperation();
+  const { busy } = operation;
   const [fileName, setFileName] = useState("");
   const [content, setContent] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -115,22 +117,21 @@ function TransferSheet({ close }: { close: () => void }) {
   }
 
   async function chooseFile(file?: File) {
-    if (!file) return;
+    if (!file || !operation.begin()) return;
     invalidate();
     setFileName("");
     setContent("");
-    if (file.size > maxBytes) {
-      setMessage(t("backup.tooLarge"));
-      return;
-    }
-    setBusy(true);
     try {
-      setContent(await file.text());
+      if (file.size > maxBytes) {
+        setMessage(t("backup.tooLarge"));
+        return;
+      }
+      setContent(await readBackupText(file));
       setFileName(file.name);
     } catch {
       setMessage(t("backup.fileError"));
     } finally {
-      setBusy(false);
+      operation.finish();
     }
   }
 
@@ -151,7 +152,7 @@ function TransferSheet({ close }: { close: () => void }) {
       setMessage(t(issue));
       return;
     }
-    setBusy(true);
+    if (!operation.begin()) return;
     setMessage("");
     try {
       if (exporting) {
@@ -171,15 +172,16 @@ function TransferSheet({ close }: { close: () => void }) {
       invalidate();
       setMessage(error === "Stop the core before restoring a backup" ? t("backup.stop") : t("backup.error"));
     } finally {
-      setBusy(false);
+      operation.finish();
     }
   }
 
   function dismiss() {
-    if (busy) return;
-    clearPasswords();
-    if (result) window.location.reload();
-    else close();
+    return operation.dismiss(() => {
+      clearPasswords();
+      if (result) window.location.reload();
+      else close();
+    });
   }
 
   function counts(c: Counts) {
@@ -187,7 +189,7 @@ function TransferSheet({ close }: { close: () => void }) {
   }
 
   return (
-    <MobileSheet isOpen onClose={dismiss} title={t("backup.title")} icon={<Database className="w-4 h-4" />}>
+    <MobileSheet isOpen dismissDisabled={busy} onClose={dismiss} title={t("backup.title")} icon={<Database className="w-4 h-4" />}>
       {result ? (
         <div className="space-y-3 text-sm" role="status">
           <p>{t("backup.restored")}</p>

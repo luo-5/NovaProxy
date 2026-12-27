@@ -30,3 +30,8 @@ export function backupValidationError(
   if (confirmation !== null) return passphrase === confirmation ? null : "backup.mismatch";
   return new Blob([content]).size > MAX_BACKUP_BYTES ? "backup.tooLarge" : null;
 }
+
+/** Do not replace malformed bytes or strip a BOM before native validation. */
+export async function readBackupText(file: Blob) {
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer());
+}

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { backupValidationError, canSubmitBackup, MAX_BACKUP_BYTES } from "./backupTransfer";
+import { backupValidationError, canSubmitBackup, readBackupText, MAX_BACKUP_BYTES } from "./backupTransfer";
 
 const restore = {
   busy: false, action: "import", content: "encrypted fixture", previewed: true,
@@ -55,4 +55,9 @@ describe("backup transfer", () => {
     expect(backupValidationError("fixture1", null, payload)).toBeNull();
     expect(backupValidationError("fixture1", null, payload + "a")).toBe("backup.tooLarge");
   });
+});
+
+it("passes the original backup text to native validation and rejects invalid UTF-8", async () => {
+  await expect(readBackupText(new Blob(["\uFEFF{}"]))).resolves.toBe("\uFEFF{}");
+  await expect(readBackupText(new Blob([new Uint8Array([0xff, 0x7b, 0x7d])]))).rejects.toThrow();
 });
