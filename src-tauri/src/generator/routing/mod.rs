@@ -113,20 +113,18 @@ fn sorted_custom_rules(rules: &[RuleItem]) -> Vec<&RuleItem> {
 }
 
 fn normalize_geosite_tag(pattern: &str) -> String {
-    let cleaned = pattern
-        .trim()
+    let normalized = pattern.trim().to_ascii_lowercase();
+    let cleaned = normalized
         .trim_start_matches("geosite:")
-        .trim_start_matches("geosite-")
-        .to_ascii_lowercase();
+        .trim_start_matches("geosite-");
     format!("geosite-{cleaned}")
 }
 
 fn normalize_geoip_tag(pattern: &str) -> String {
-    let cleaned = pattern
-        .trim()
+    let normalized = pattern.trim().to_ascii_lowercase();
+    let cleaned = normalized
         .trim_start_matches("geoip:")
-        .trim_start_matches("geoip-")
-        .to_ascii_lowercase();
+        .trim_start_matches("geoip-");
     format!("geoip-{cleaned}")
 }
 

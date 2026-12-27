@@ -635,3 +635,28 @@ fn mihomo_scalars_keep_rule_text_and_local_paths() {
         Some(path.as_str())
     );
 }
+
+#[test]
+fn mixed_case_geo_prefixes_match_canonical_rules_and_providers() {
+    let mut routing = RoutingSettings::default();
+    for (rule_type, pattern) in [
+        (RuleType::GeoSite, "GeoSite:OpenAI"),
+        (RuleType::GeoIp, "GEOIP-TeLeGrAm"),
+    ] {
+        routing.custom_rules.push(RuleItem {
+            id: pattern.to_string(),
+            enabled: true,
+            rule_type,
+            pattern: pattern.to_string(),
+            action: RuleAction::Proxy,
+            description: None,
+            sort_order: 0,
+        });
+    }
+    let singbox = generate_singbox_route(&routing, "proxy");
+    let mihomo = generate_mihomo_rules_yaml(&routing, "PROXY");
+    routing.custom_rules[0].pattern = "openai".into();
+    routing.custom_rules[1].pattern = "telegram".into();
+    assert_eq!(singbox, generate_singbox_route(&routing, "proxy"));
+    assert_eq!(mihomo, generate_mihomo_rules_yaml(&routing, "PROXY"));
+}
