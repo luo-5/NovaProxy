@@ -382,6 +382,15 @@ def check_json_help_tree():
     print(f"OK {len(paths)} JSON help paths")
 
 
+def check_stopped(status):
+    doctor = cli("doctor", "--json")
+    assert not status["running"] and not status["pid"]
+    for info in (status, doctor, doctor["rulesets"]):
+        assert info["ruleset_requires_restart"] is False
+        assert not {"ruleset_warning", "ruleset_phase", "ruleset_degraded_items",
+                    "instance_id", "startup_timing", "selection_notice", "selection_reason"}.intersection(info)
+
+
 def empty_inventory():
     for command in ("node", "sub", "group", "rule"):
         assert cli(command, "ls", "--json") == []
@@ -389,7 +398,7 @@ def empty_inventory():
     assert cli("rule", "preset", "ls", "--json")
     assert len(cli("core", "ls", "--json")) == 3
     status = cli("status", "--json")
-    assert not status["running"] and not status["pid"]
+    check_stopped(status)
     assert {"daemon", "node", "port", "scene_routing_enabled", "core"} <= status.keys()
     assert {"days", "direct", "proxy", "today"} <= cli("traffic", "--json").keys()
     assert {"route", "dns", "target", "engines"} <= cli("diagnose", "example.org", "--json").keys()
@@ -492,11 +501,14 @@ def exercise():
     state = statuses[0]
     assert state["running"] and not state["system_proxy"] and not state["tun"]
     assert state["port"] == port and len({s["pid"] for s in statuses}) == 1
+    assert state["instance_id"] > 0 and all(s["instance_id"] == state["instance_id"] for s in statuses)
     assert root.stat().st_mode & 0o777 == 0o700
     assert (root / "cli.sock").stat().st_mode & 0o777 == 0o600
     container_health(True)
     assert rpc("ping")["result"] == "pong"
-    assert rpc("core.status")["result"]["running"]
+    peer = rpc("core.status")["result"]
+    assert peer["running"] and peer["instance_id"] == state["instance_id"]
+    assert peer["startup_timing"] == state["startup_timing"]
     assert len(rpc("node.list")["result"]) == 2
     assert rpc("logs.follow")["event"] == "log"
     assert rpc("core.start", invalid=True)["code"] == 2
@@ -510,8 +522,15 @@ def exercise():
     cli("run", "--", "sh", "-c", "exit 17", code=17)
     switched = cli("use", "香港乙", "--json")
     assert switched["node"] == "香港乙" and switched["pid"] == state["pid"], switched
+    assert switched["instance_id"] == state["instance_id"]
     print("OK concurrent start, peer IPC, status, env, run, hot switch")
     cli("mode", "global")
+    live = cli("status", "--json")
+    doctor = cli("doctor", "--json")
+    assert live["instance_id"] == doctor["instance_id"] and live["startup_timing"] == doctor["startup_timing"]
+    for info in (live, doctor, doctor["rulesets"]):
+        assert info["ruleset_phase"] == "complete" and info["ruleset_requires_restart"] is False
+        assert "ruleset_warning" not in info and "ruleset_degraded_items" not in info
     cli("mode", "rule")
     cli("rule", "add", "domain", "example.org", "block")
     assert cli("rule", "test", "example.org", "--json")["final_action"] == "block"
@@ -546,7 +565,8 @@ def exercise():
     assert "setcap" in cli("tun", "grant", "--print-only")
     terminal()
     cli("down", "--keep-daemon")
-    assert rpc("core.status")["result"]["running"] is False
+    check_stopped(rpc("core.status")["result"])
+    assert cli("conn", "ls", "--json", code=5)["code"] == 5
     container_health(False)
     cli("up")
     state = cli("status", "--json")

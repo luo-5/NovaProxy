@@ -91,6 +91,7 @@ class Upstream(socketserver.StreamRequestHandler):
             if requested != self.server.target:
                 if requested == 443 and kind == 3:
                     self.server.rejected_https.append(address.decode("ascii"))
+                    self.server.allow_rejection.wait(timeout=20)
                 self.wfile.write(b"\x05\x02\x00\x01" + bytes(6))
                 return
             self.wfile.write(b"\x05\x00\x00\x01" + bytes(6))
@@ -122,8 +123,9 @@ def port():
         return s.getsockname()[1]
 
 
-def crash_owned_child(daemon, cli, pids, core):
-    """Signal only the selected fixture child, pinned against PID reuse."""
+@contextlib.contextmanager
+def owned_child(daemon, cli, pids, core):
+    """Pin only the selected fixture child against PID reuse."""
     status = cli("status")
     pid = status["pid"]
     if not status["running"] or pid not in pids or pid <= 1:
@@ -137,10 +139,49 @@ def crash_owned_child(daemon, cli, pids, core):
             raise RuntimeError("not the test daemon's child")
         if not (proc / "exe").samefile(CORES / core):
             raise RuntimeError("not the selected core executable")
-        signal.pidfd_send_signal(fd, signal.SIGKILL)
+        yield fd, status
     finally:
         os.close(fd)
-    return pid
+
+
+def crash_owned_child(daemon, cli, pids, core):
+    with owned_child(daemon, cli, pids, core) as (fd, status):
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
+        return status["pid"]
+
+
+def check_connection_timeout(daemon, cli, pids):
+    with owned_child(daemon, cli, pids, "sing-box") as (fd, status):
+        try:
+            signal.pidfd_send_signal(fd, signal.SIGSTOP)
+            error = cli("conn", "ls", code=5, timeout=12)
+            assert error["ok"] is False and "读取连接列表超时" in error["error"], error
+            assert f"sing-box，实例 {status['instance_id']}" in error["error"], error
+        finally:
+            signal.pidfd_send_signal(fd, signal.SIGCONT)
+    assert isinstance(cli("conn", "ls"), list)
+    assert cli("status")["instance_id"] == status["instance_id"]
+    print("OK conn ls reports a live API timeout (exit 5) and resumes on the same instance", flush=True)
+
+
+def check_runtime(cli, status, phase="complete"):
+    """Compare one stable live phase across status and both doctor paths."""
+    doctor = cli("doctor")
+    assert status["running"] and status["instance_id"] == doctor["instance_id"] > 0
+    timing = status["startup_timing"]
+    assert timing == doctor["startup_timing"]
+    parts = [timing[key] for key in ("config_prep_ms", "ruleset_wait_ms",
+                                     "preflight_check_ms", "spawn_ready_ms")]
+    assert all(type(ms) is int and ms >= 0 for ms in parts) and sum(parts) == timing["total_ms"], timing
+    assert doctor.get("selection_notice") == status.get("selection_notice")
+    for info in (status, doctor, doctor["rulesets"]):
+        assert info["ruleset_phase"] == phase and info["ruleset_requires_restart"] is False
+        if phase == "complete":
+            assert "ruleset_warning" not in info and "ruleset_degraded_items" not in info
+        else:
+            assert "基础分流" in info["ruleset_warning"]
+            assert sorted(info["ruleset_degraded_items"]) == ["ads", "cn-domain", "cn-ip"]
+    return doctor["rulesets"]
 
 
 def crash_cycle(daemon, cli, pids, forward, expected):
@@ -226,21 +267,29 @@ def cold_starts(core, root, cli, pids, forward, upstream, alternate, daemon):
         before = len(upstream.rejected_https)
         began = time.monotonic()
         # Allow for slower ARM hosts while still catching the old 30–90 second stall.
-        result = cli("up", "--core", core, "--port", str(port()), "--no-lan", timeout=20)
-        elapsed = time.monotonic() - began
-        pids.add(result["pid"])
+        # Hold the proxy's refusal until both status and doctor have observed
+        # the live refill. No sleeps or races against a fast loopback failure.
+        if mode == "rule":
+            upstream.allow_rejection.clear()
+        try:
+            result = cli("up", "--core", core, "--port", str(port()), "--no-lan", timeout=20)
+            elapsed = time.monotonic() - began
+            pids.add(result["pid"])
+            if mode == "rule":
+                check_runtime(cli, cli("status"), "fallback_refilling")
+        finally:
+            upstream.allow_rejection.set()
         assert result["running"] and result["core"] == core and result["mode"] == mode
         check_cold_config(runtime, core, mode == "rule")
         # Rule keeps the default private-address bypass and still proxies other destinations.
         forward(upstream if mode == "global" else None)
-        status = cli("status")
-        report = cli("doctor")["rulesets"]
         if mode == "rule":
-            # A refill can finish between the two reads. Both messages must
-            # describe the active fallback, even if progress has changed.
-            assert all("基础分流" in info["ruleset_warning"] for info in (status, report))
             forward(upstream, "probe.invalid")
-            wait_for(lambda: domain in upstream.rejected_https[before:])
+            wait_for(lambda: cli("status")["ruleset_phase"] == "fallback_failed")
+            assert domain in upstream.rejected_https[before:]
+            status = cli("status")
+            assert status["instance_id"] == result["instance_id"]
+            report = check_runtime(cli, status, "fallback_failed")
             if core == "mihomo" and not corrupt:
                 # A mode PATCH alone leaves Mihomo's built-in GLOBAL on DIRECT.
                 # The selected node may have changed since the original YAML.
@@ -248,7 +297,8 @@ def cold_starts(core, root, cli, pids, forward, upstream, alternate, daemon):
                 forward(alternate, "probe.invalid")
                 cli("mode", "global")
                 switched = cli("status")
-                assert switched["pid"] == result["pid"] and "ruleset_warning" not in switched
+                assert switched["pid"] == result["pid"] and switched["instance_id"] == result["instance_id"]
+                check_runtime(cli, switched)
                 forward(alternate)
                 # Recovery must not resurrect the old rule plan or refill its providers.
                 old_pid = crash_owned_child(daemon, cli, pids, core)
@@ -257,15 +307,21 @@ def cold_starts(core, root, cli, pids, forward, upstream, alternate, daemon):
                     return state["pid"] if state["running"] and state["pid"] != old_pid else None
 
                 pids.add(wait_for(restarted))
+                recovered = cli("status")
+                assert recovered["instance_id"] != result["instance_id"]
+                check_runtime(cli, recovered)
                 check_cold_config(runtime, core, False)
                 forward(alternate)
                 cli("use", "alpha")
                 forward(upstream)
         else:
-            assert all("ruleset_warning" not in info for info in (status, report))
+            check_runtime(cli, cli("status"))
             assert domain not in upstream.rejected_https[before:]
         cli("down")
-        assert "ruleset_warning" not in cli("status")
+        stopped = cli("status")
+        assert not stopped["running"] and stopped["ruleset_requires_restart"] is False
+        assert not {"ruleset_warning", "ruleset_phase", "ruleset_degraded_items",
+                    "instance_id", "startup_timing"}.intersection(stopped)
         if corrupt:
             assert key in report["corrupt"] and damaged.read_bytes() == payload
         print(f"OK offline {core} {mode} ({'corrupt' if corrupt else 'empty'}) {elapsed:.3f}s", flush=True)
@@ -277,7 +333,7 @@ def exercise(core, a, b, target, relay=None, offline=False):
         pids = set()
         password, rotated = "p%20:#?" + secrets.token_hex(16), secrets.token_hex(16)
 
-        def cli(*args, denied=False, rejected_update=False, stdin="", timeout=90):
+        def cli(*args, denied=False, rejected_update=False, stdin="", timeout=90, code=0):
             p = subprocess.run([CLI, "-d", root, "--json", *args], env=ENV, text=True,
                                capture_output=True, timeout=timeout, input=stdin)
             assert password[-16:] not in p.stdout + p.stderr and rotated not in p.stdout + p.stderr
@@ -289,7 +345,9 @@ def exercise(core, a, b, target, relay=None, offline=False):
                 assert p.returncode == data.get("code") == 1, data
                 assert "直连" not in p.stdout and "代理未启动" not in p.stdout, data
                 return
-            assert not p.returncode, (args[0], data)
+            assert p.returncode == code, (args[0], data)
+            if code:
+                assert data["code"] == code
             return data
 
         def forward(expected, host=HOST):
@@ -352,14 +410,16 @@ def exercise(core, a, b, target, relay=None, offline=False):
             pids.update(x for x in (status["pid"], status.get("upstream_pid")) if x)
             assert status["running"] and status["core"] == core, status
             assert not status["tun"] and not status["system_proxy"]
+            check_runtime(cli, cli("status"))
             if relay:
                 assert status["upstream_core"] == "xray" and len(pids) == 2, status
+                assert "Xray 上游中继" in status["selection_notice"]
                 chain = cli("diagnose", "example.org")
                 assert chain["engines"]["primary"] == "sing-box"
                 assert chain["engines"]["upstream"] == "xray"
                 for pid in pids:
                     assert Path(f"/proc/{pid}").exists()
-                assert cli("status")["running"]
+                assert cli("status")["selection_notice"] == status["selection_notice"]
                 forward(a)
                 nonce = secrets.token_hex(16)
                 before = a.hits
@@ -427,6 +487,8 @@ def exercise(core, a, b, target, relay=None, offline=False):
             switched = cli("use", "beta")
             pids.add(switched["pid"])
             assert switched["running"] and switched["hot_switched"] == (core != "xray"), switched
+            assert (switched["instance_id"] == status["instance_id"]) == switched["hot_switched"]
+            check_runtime(cli, switched)
             assert len(pids) == (2 if core == "xray" else 1)
             forward(b)
             cli("traffic")
@@ -453,6 +515,8 @@ def exercise(core, a, b, target, relay=None, offline=False):
                 assert cli("status")["pid"] == status["pid"]
             print(f"OK {core} real forwarding, switching and telemetry", flush=True)
             if core == "sing-box":
+                if sys.platform == "linux":
+                    check_connection_timeout(daemon, cli, pids)
                 crash_cycle(daemon, cli, pids, forward, b)
             before = b.hits
             refreshed = cli("sub", "add", f"http://feed.invalid:{target}/subscription",
@@ -494,6 +558,8 @@ with contextlib.ExitStack() as resources:
         proxy_server.target = endpoint
         proxy_server.hits = 0
         proxy_server.rejected_https = []
+        proxy_server.allow_rejection = threading.Event()
+        proxy_server.allow_rejection.set()
     available = [c for c in ("sing-box", "mihomo", "xray") if (CORES / c).is_file()]
     assert available, "Fetch at least one core first"
     if "NOVAPROXY_REQUIRE_CORES" in os.environ or "NOVAPROXY_TEST_CORES_DIR" in os.environ:

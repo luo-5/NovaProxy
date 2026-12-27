@@ -1,6 +1,7 @@
 // pnpm build, then NODE_PATH=<tools>/node_modules CHROMIUM=<path> node scripts/test-browser.cjs
 // Pass "bench" for 1024 connections (one warm-up and nine samples), or a
 // regular expression such as "v10-clean light 768 loaded" for a matrix subset.
+// "runtime" exercises live rule and connection transitions in eight desktop/mobile contexts.
 // No filter runs the full matrix plus a separate "narrow" long-label stress pass.
 // "previews <directory> [filename-regexp]" captures the illustrated desktop/mobile review set.
 // For just the Jade Ink Scroll review set, use previews <directory> '^jade-'.
@@ -122,6 +123,7 @@ function mock({ skin, theme, state, preview, narrow }) {
       supports_clash_api: !empty,
       active_core: empty ? null : "sing-box",
       pid: empty ? null : 42,
+      instance_id: empty ? null : 1,
       actual_mixed_port: 7890,
       actual_clash_api_port: 9090,
       started_at: 1723100000,
@@ -181,13 +183,49 @@ function mock({ skin, theme, state, preview, narrow }) {
       supports_clash_api: running,
       active_core: running ? "sing-box" : null,
       pid: running ? 4276 : null,
+      instance_id: running ? 1 : null,
       started_at: running ? Math.floor(Date.now() / 1000) - 4742 : null,
     });
   }
   window.calls = {};
   const callbacks = new Map();
   const events = new Map();
-  window.fire = (event, payload) => callbacks.get(events.get(event))?.({ event, payload });
+  // The app store and mounted Dashboard both subscribe to core://status.
+  window.fire = (event, payload) => {
+    for (const [id, key] of events) if (key === event) callbacks.get(id)?.({ event, id, payload });
+  };
+  if (state === "runtime") {
+    const running = { ...fixtures.core_status };
+    window.runtime = {
+      pending: new Map(),
+      status(instance, phase = "complete") {
+        fixtures.core_status = {
+          ...running,
+          lifecycle: { state: instance ? "running" : "stopped" },
+          instance_id: instance,
+          pid: instance ? running.pid : null,
+          active_core: instance ? running.active_core : null,
+          supports_clash_api: !!instance,
+          ruleset_phase: instance ? phase : null,
+          ruleset_requires_restart: phase === "refilled_pending_restart",
+          ruleset_degraded_items: phase === "complete" ? [] : ["ads", "cn-domain"],
+        };
+        window.fire("core://status", fixtures.core_status);
+        return fixtures.core_status;
+      },
+      finish(instance, host) {
+        const { resolve, reject } = this.pending.get(instance);
+        this.pending.delete(instance);
+        if (host === "failure") return reject("读取连接列表失败，内核返回 HTTP 503");
+        const row = connections[0];
+        resolve({
+          ...fixtures.get_core_connections,
+          connections: host ? [{ ...row, metadata: { ...row.metadata, host } }] : [],
+        });
+      },
+    };
+    window.runtime.status(1);
+  }
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
@@ -200,8 +238,25 @@ function mock({ skin, theme, state, preview, narrow }) {
     async invoke(name, args) {
       window.calls[name] = (window.calls[name] || 0) + 1;
       if (name === "plugin:event|listen") {
-        events.set(args.event, args.handler);
+        events.set(args.handler, args.event);
         return args.handler;
+      }
+      if (name === "plugin:event|unlisten") return events.delete(args.eventId);
+      if (state === "runtime" && name === "core_restart") {
+        return new Promise((resolve) => {
+          window.runtime.restarted = () => resolve(window.runtime.status(2));
+        });
+      }
+      if (state === "runtime" && name === "get_core_connections") {
+        // Resolve each read from the test, including a late answer from a superseded instance.
+        return new Promise((resolve, reject) => {
+          const key = args.expectedInstanceId;
+          if (window.runtime.pending.has(key)) {
+            console.error("overlapping IPC reads");
+            return reject("重复请求");
+          }
+          window.runtime.pending.set(key, { resolve, reject });
+        });
       }
       if (name === "patch_app_settings") return Object.assign(settings, args.patch);
       if (
@@ -270,7 +325,7 @@ async function open(browser, options) {
     if (["warning", "error"].includes(e.type())) options.errors.push(e.type() + " " + e.text().slice(0, 200));
   });
   await page.route("**/*", serve);
-  if (options.preview && options.state === "connected") await page.clock.install();
+  if ((options.preview && options.state === "connected") || options.state === "runtime") await page.clock.install();
   await page.addInitScript(mock, options);
   await page.goto("http://localhost/index.html");
   await page.waitForSelector("main button:visible");
@@ -385,6 +440,127 @@ async function textContrast() {
     }
   }
   return { checked, lowest, failures: [...failures.values()] };
+}
+async function runtime(browser) {
+  const summary = { contexts: 0, checks: 0, labels: 0, lowestContrast: Infinity };
+  for (const skin of [skins[0], "jade-landscape"])
+    for (const theme of ["light", "dark"])
+      for (const [width, height] of [[320, 700], [1440, 900]]) {
+        const errors = [];
+        const page = await open(browser, { width, height, skin, theme, state: "runtime", errors });
+        page.setDefaultTimeout(10000);
+        const main = page.locator("main");
+        const assert = (ok, message) => { if (!ok) throw Error(message); };
+        const status = (id, phase) => page.evaluate(([i, p]) => window.runtime.status(i, p), [id, phase]);
+        const waiting = (id) => page.waitForFunction((i) => window.runtime.pending.has(i), id);
+        const finish = (id, host) => page.evaluate(([i, h]) => window.runtime.finish(i, h), [id, host]);
+        let step = "initial";
+        async function check(name) {
+          step = name;
+          await page.evaluate(ready);
+          const layout = await page.evaluate(() => {
+            const root = document.documentElement;
+            const main = document.querySelector("main");
+            const targets = main.querySelectorAll("[data-ruleset-phase], [role=status], [data-ruleset-phase] button, [role=status] button");
+            return {
+              skin: root.dataset.uiTheme, dark: root.classList.contains("dark"),
+              overflow: [root, document.body, main, ...targets].some((el) => el.scrollWidth > el.clientWidth),
+              failed: main.innerText.includes("界面渲染出现异常"),
+            };
+          });
+          assert(layout.skin === skin && layout.dark === (theme === "dark") && !layout.overflow && !layout.failed,
+            JSON.stringify(layout));
+          const { checked, lowest, failures } = await page.evaluate(textContrast);
+          assert(checked && !failures.length, "Label contrast: " + JSON.stringify(failures));
+          assert(!errors.length, errors.join(", "));
+          summary.checks++;
+          summary.labels += checked;
+          summary.lowestContrast = Math.min(summary.lowestContrast, lowest);
+        }
+        try {
+          await page.waitForFunction(() => window.calls.get_components_health);
+          const row = main.locator("[data-ruleset-phase]");
+          const apply = main.getByRole("button", { name: "重启并应用", exact: true });
+          await check("complete");
+          assert(!await row.count(), "healthy rule row visible");
+          for (const [phase, phrase] of [
+            ["fallback_refilling", "正在补拉"],
+            ["fallback_failed", "未能全部补齐"],
+            ["refilled_pending_restart", "重启内核后生效"],
+          ]) {
+            await status(1, phase);
+            await main.locator('[data-ruleset-phase="' + phase + '"]').filter({ hasText: phrase }).waitFor();
+            await check(phase);
+            assert(await row.count() === 1 && await apply.count() === Number(phase === "refilled_pending_restart"),
+              "unexpected rule actions");
+          }
+          assert(!await page.evaluate(() => window.calls.core_restart), "automatic restart");
+          await apply.click();
+          await page.waitForFunction(() => window.runtime.restarted && document.querySelector("[data-ruleset-phase] button:disabled"));
+          await page.evaluate(() => window.runtime.restarted());
+          await row.waitFor({ state: "detached" });
+          assert(await page.evaluate(() => window.calls.core_restart === 1), "duplicate restart");
+          await check("applied");
+
+          await status(null);
+          await page.keyboard.press("Control+5");
+          await main.getByText("代理服务未启动").waitFor();
+          await check("stopped");
+          const empty = main.getByText("当前无活跃连接");
+          const retry = main.getByRole("button", { name: "重试", exact: true });
+          const close = main.getByRole("button", { name: "断开", exact: true });
+          const all = page.getByRole("button", { name: "断开全部", exact: true });
+          await status(3);
+          await waiting(3);
+          await finish(3, null);
+          await empty.waitFor();
+          await check("zero");
+          await status(4);
+          await waiting(4);
+          await finish(4, "failure");
+          await retry.waitFor();
+          assert(!await empty.count() && !await close.count() && await main.getByText(/连接列表刷新失败/).isVisible(),
+            "failure mistaken for empty");
+          await check("failed");
+          await retry.click();
+          await waiting(4);
+          await finish(4, "old.example");
+          const old = main.getByText(/old\.example/);
+          await old.waitFor();
+          assert(await close.isEnabled() && await all.isEnabled(), "healthy row locked");
+          await check("healthy");
+          await page.clock.fastForward(2600);
+          await waiting(4);
+          await finish(4, "failure");
+          await main.getByText(/当前显示 \d+ 秒前的数据/).waitFor();
+          assert(await old.isVisible() && await close.isDisabled() && await all.isDisabled(), "unsafe stale snapshot");
+          await check("stale");
+
+          // Keep PID, endpoint and timestamps unchanged. Only the generation advances.
+          await retry.click();
+          await waiting(4);
+          await status(5);
+          await waiting(5);
+          assert(!await old.count() && !await retry.count() && !await close.count(), "retained superseded rows");
+          await check("switching");
+          await finish(5, "fresh.example");
+          const fresh = main.getByText(/fresh\.example/);
+          await fresh.waitFor();
+          await finish(4, "late.example");
+          await check("switched");
+          assert(await fresh.isVisible() && !await main.getByText(/late\.example/).count(), "late reply replaced fresh data");
+          await status(null);
+          await main.getByText("代理服务未启动").waitFor();
+          assert(!await fresh.count() && !await close.count(), "stopped rows still visible");
+          assert(!errors.length, errors.join(", "));
+          summary.contexts++;
+        } catch (error) {
+          throw Error([skin, theme, width, step, error.message, ...errors].join(" "));
+        } finally {
+          await page.close();
+        }
+      }
+  console.log("Runtime", browser.version(), summary);
 }
 async function bench(browser) {
   for (const [width, height] of [widths[1], widths[4]]) {
@@ -760,6 +936,7 @@ async function audit(browser, options) {
     args: ["--disable-gpu", "--disable-dev-shm-usage"],
   });
   try {
+    if (process.argv[2] === "runtime") return await runtime(b);
     if (process.argv[2] === "bench") return await bench(b);
     if (process.argv[2] === "previews") return await previews(b, process.argv[3], process.argv[4]);
     const items = [], filter = process.argv[2] ? new RegExp(process.argv[2]) : null;
