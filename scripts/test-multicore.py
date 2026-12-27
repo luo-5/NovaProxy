@@ -26,6 +26,10 @@ CORES = Path(os.environ.get("NOVAPROXY_TEST_CORES_DIR", REPO / "src-tauri/resour
 HOST = "127.0.0.1"
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("NOVAPROXY_")
        and k not in ("DBUS_SESSION_BUS_ADDRESS", "CREDENTIALS_DIRECTORY")}
+# Under unshare -r the host sudo user is unmapped. Keep the fixture's
+# cache owned by the test process instead of asking sing-box to chown it.
+for variable in ("SUDO_USER", "SUDO_UID", "SUDO_GID"):
+    ENV.pop(variable, None)
 ENV["NO_COLOR"] = "1"
 
 

@@ -21,6 +21,10 @@ import time
 binary = Path(sys.argv[1]).resolve()
 env = {k: v for k, v in os.environ.items()
        if not k.startswith("NOVAPROXY_") and k not in ("DBUS_SESSION_BUS_ADDRESS", "CREDENTIALS_DIRECTORY")}
+# Under unshare -r the host sudo user is unmapped. Keep the fixture's
+# cache owned by the test process instead of asking sing-box to chown it.
+for variable in ("SUDO_USER", "SUDO_UID", "SUDO_GID"):
+    env.pop(variable, None)
 env["NO_COLOR"] = "1"
 secret = "nvp-Test-Secret-721"
 uuid = "12012265-957f-4258-9797-5c771d9ca748"
