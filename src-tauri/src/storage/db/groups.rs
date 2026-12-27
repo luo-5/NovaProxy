@@ -81,9 +81,7 @@ impl Database {
     }
 
     pub fn delete_group(&self, id: &str) -> StorageResult<bool> {
-        let conn = self.conn.lock();
-        let affected = conn.execute("DELETE FROM groups WHERE id = ?1", params![id])?;
-        Ok(affected > 0)
+        self.delete_group_checked(id, false)
     }
 
     /// Remaps parsed group `node_ids` against persisted node IDs (via node fingerprint),
@@ -286,20 +284,42 @@ impl Database {
     }
 
     pub(crate) fn delete_user_group(&self, id: &str) -> StorageResult<()> {
+        if !self.delete_group_checked(id, true)? {
+            return Err(StorageError::NotFound("Missing user group".into()));
+        }
+        Ok(())
+    }
+
+    fn delete_group_checked(&self, id: &str, user_only: bool) -> StorageResult<bool> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let affected = tx.execute(
+            "DELETE FROM groups WHERE id=?1 AND (?2=0 OR is_user_defined=1)",
+            params![id, user_only],
+        )?;
+        if affected == 0 {
+            return Ok(false);
+        }
         let routing: RoutingSettings = read_json_setting_conn(&tx, ROUTING_SETTINGS_KEY, true)?;
         if routing
             .scene_groups
             .iter()
-            .any(|s| s.target_group_id.as_deref() == Some(id))
+            .any(|s| s.target_group_id.as_deref().map(str::trim) == Some(id))
         {
             return Err(StorageError::NotFound("Group used by a scene".into()));
         }
-        if tx.execute("DELETE FROM groups WHERE id=?1 AND is_user_defined=1", [id])? == 0 {
-            return Err(StorageError::NotFound("Missing user group".into()));
+        // A disabled rule is still an editable reference. Never silently
+        // change its destination to the default proxy when it is re-enabled.
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM routing_rules WHERE action='tag' AND action_target=?1)",
+            [crate::service::groups::tag(id)],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(StorageError::NotFound(
+                "Group used by a routing rule".into(),
+            ));
         }
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 }

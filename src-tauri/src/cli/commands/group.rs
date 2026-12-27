@@ -131,7 +131,7 @@ pub async fn group(s: &AppState, c: Group) -> Result<Value> {
             }
             let g = find(&all, &group)?;
             groups::remove(s, &g.id)
-                .map_err(|_| invalid("订阅策略组或已被场景引用的策略组无法删除"))?;
+                .map_err(|_| invalid("订阅策略组或已被场景、规则引用的策略组无法删除"))?;
             Ok(json!({"removed":true,"requires_restart":running(s)}))
         }
         Group::Ls | Group::Show { .. } => {

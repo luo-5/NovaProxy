@@ -402,3 +402,65 @@ fn node_order_overflow_rolls_back_manual_and_subscription_imports() {
     assert_eq!(db.list_nodes().unwrap(), [full]);
     assert!(!changes.has_changed().unwrap());
 }
+
+fn domain_rule(id: &str, sort_order: i32) -> RuleItem {
+    RuleItem {
+        id: id.into(),
+        enabled: true,
+        rule_type: RuleType::Domain,
+        pattern: format!("{id}.example.org"),
+        action: RuleAction::Proxy,
+        description: None,
+        sort_order,
+    }
+}
+
+#[test]
+fn stale_or_duplicate_rule_orders_never_commit_partial_priorities() {
+    let db = Database::open_in_memory().unwrap();
+    let original = vec![
+        domain_rule("a", 0),
+        domain_rule("b", 1),
+        domain_rule("c", 2),
+    ];
+    for rule in &original {
+        db.upsert_routing_rule(rule).unwrap();
+    }
+    for ids in [
+        vec!["b", "a"],
+        vec!["b", "a", "b"],
+        vec!["b", "a", "deleted"],
+    ] {
+        let ids = ids.into_iter().map(String::from).collect::<Vec<_>>();
+        assert!(db.reorder_routing_rules(&ids).is_err());
+        assert_eq!(db.list_routing_rules().unwrap(), original);
+    }
+}
+
+#[test]
+fn deleting_a_policy_and_saving_a_rule_are_mutually_exclusive_in_either_order() {
+    let db = Database::open_in_memory().unwrap();
+    let group = NodeGroup {
+        id: "g".into(),
+        name: "policy".into(),
+        node_ids: vec!["node".into()],
+        is_user_defined: true,
+        ..Default::default()
+    };
+    db.save_user_group(&group, true).unwrap();
+    let mut rule = domain_rule("custom", 0);
+    rule.action = RuleAction::Tag(crate::service::groups::tag(&group.id));
+    for enabled in [true, false] {
+        rule.enabled = enabled;
+        db.upsert_routing_rule(&rule).unwrap();
+        assert!(db.delete_user_group(&group.id).is_err());
+        assert!(db.delete_group(&group.id).is_err());
+        assert_eq!(db.get_group(&group.id).unwrap().as_ref(), Some(&group));
+    }
+    let mut detached = rule.clone();
+    detached.action = RuleAction::Direct;
+    db.upsert_routing_rule(&detached).unwrap();
+    db.delete_user_group(&group.id).unwrap();
+    assert!(db.upsert_routing_rule(&rule).is_err());
+    assert_eq!(db.list_routing_rules().unwrap(), [detached]);
+}

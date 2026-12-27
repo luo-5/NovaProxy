@@ -1,13 +1,35 @@
 use crate::model::{RuleAction, RuleItem, RuleType};
 use rusqlite::params;
 
-use super::{Database, StorageResult};
+use super::{Database, StorageError, StorageResult};
 
 impl Database {
     // ==================== Routing Rules CRUD ====================
 
     pub fn upsert_routing_rule(&self, rule: &RuleItem) -> StorageResult<()> {
-        Self::upsert_routing_rule_conn(&self.conn.lock(), rule)
+        let tag = match &rule.action {
+            RuleAction::Tag(tag) if crate::service::groups::is_tag(tag) => tag,
+            _ => return Self::upsert_routing_rule_conn(&self.conn.lock(), rule),
+        };
+        // Serialize the editor's policy choice with group deletion.
+        // Backup restore uses the connection helper with its own ID mapping.
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        {
+            let mut stmt = tx.prepare_cached("SELECT id FROM groups")?;
+            let mut rows = stmt.query([])?;
+            loop {
+                let row = rows
+                    .next()?
+                    .ok_or_else(|| StorageError::NotFound("Missing routing rule group".into()))?;
+                if crate::service::groups::tag(&row.get::<_, String>(0)?) == *tag {
+                    break;
+                }
+            }
+        }
+        Self::upsert_routing_rule_conn(&tx, rule)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub(super) fn upsert_routing_rule_conn(
@@ -146,12 +168,23 @@ impl Database {
 
     pub fn reorder_routing_rules(&self, ids: &[String]) -> StorageResult<()> {
         let mut conn = self.conn.lock();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // The editor sends the entire list. A stale partial order after a
+        // concurrent add/delete would leave duplicate priorities.
+        let count: usize = tx.query_row("SELECT COUNT(*) FROM routing_rules", [], |r| r.get(0))?;
+        let mut seen = std::collections::HashSet::new();
+        if count != ids.len() {
+            return Err(StorageError::NotFound("Routing rule list changed".into()));
+        }
         for (idx, id) in ids.iter().enumerate() {
-            tx.execute(
-                "UPDATE routing_rules SET sort_order = ?1 WHERE id = ?2",
-                params![idx as i32, id],
-            )?;
+            if !seen.insert(id)
+                || tx.execute(
+                    "UPDATE routing_rules SET sort_order = ?1 WHERE id = ?2",
+                    params![idx as i32, id],
+                )? != 1
+            {
+                return Err(StorageError::NotFound("Routing rule list changed".into()));
+            }
         }
         tx.commit()?;
         Ok(())
