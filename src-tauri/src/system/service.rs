@@ -23,7 +23,10 @@ pub fn parse_sc_query_output(stdout: &str, stderr: &str, exit_code: Option<i32>)
     let upper = combined.to_ascii_uppercase();
 
     if exit_code == Some(1060)
-        || upper.contains("1060")
+        || (exit_code != Some(0)
+            && upper
+                .split(|c: char| !c.is_ascii_digit())
+                .any(|n| n == "1060"))
         || upper.contains("DOES NOT EXIST AS AN INSTALLED SERVICE")
         || combined.contains("指定的服务未安装")
     {
@@ -31,21 +34,17 @@ pub fn parse_sc_query_output(stdout: &str, stderr: &str, exit_code: Option<i32>)
     }
 
     for line in upper.lines() {
-        if line.contains("STATE") {
-            if line.contains("RUNNING") || line.contains(": 4") {
-                return ServiceState::Running;
-            }
-            if line.contains("PAUSED") || line.contains(": 7") {
-                return ServiceState::Paused;
-            }
-            if line.contains("STOPPED")
-                || line.contains("STOP_PENDING")
-                || line.contains("START_PENDING")
-                || line.contains(": 1")
-            {
-                return ServiceState::Stopped;
-            }
+        let Some((key, value)) = line.split_once([':', '：']) else {
+            continue;
+        };
+        if !matches!(key.trim(), "STATE" | "状态" | "狀態") {
+            continue;
         }
+        return match value.split_whitespace().next() {
+            Some("4" | "RUNNING") => ServiceState::Running,
+            Some("7" | "PAUSED") => ServiceState::Paused,
+            _ => ServiceState::Stopped,
+        };
     }
 
     if exit_code == Some(0) {
@@ -57,31 +56,55 @@ pub fn parse_sc_query_output(stdout: &str, stderr: &str, exit_code: Option<i32>)
 
 /// Parses `launchctl print system/com.novaproxy.helper` output into `ServiceState`.
 pub fn parse_launchctl_print_output(stdout: &str, exit_code: Option<i32>) -> ServiceState {
+    launchctl_job_state(stdout, exit_code).unwrap_or(ServiceState::Stopped)
+}
+
+// The first level describes the job. Nested coalition and resource records
+// can contain a different state or PID, even when the job is stopped.
+fn launchctl_job_state(stdout: &str, exit_code: Option<i32>) -> Option<ServiceState> {
     if exit_code != Some(0) {
-        return ServiceState::Stopped;
+        return None;
     }
-    let lower = stdout.to_ascii_lowercase();
-    for line in lower.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("state =") {
-            let state_val = rest.trim();
-            if state_val == "running" {
-                return ServiceState::Running;
+    let mut depth = 0usize;
+    let mut job_depth = 0;
+    let mut has_pid = false;
+    for (index, line) in stdout
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .enumerate()
+    {
+        if line.ends_with('{') {
+            depth += 1;
+            if index == 0 {
+                job_depth = 1;
             }
-            if state_val == "waiting"
-                || state_val == "not running"
-                || state_val == "spawn scheduled"
-            {
-                return ServiceState::Stopped;
-            }
+            continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("pid =") {
-            if rest.trim().parse::<u32>().is_ok_and(|pid| pid > 0) {
-                return ServiceState::Running;
+        if line == "}" {
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+        if depth != job_depth {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        if key.trim().eq_ignore_ascii_case("state") {
+            match value.to_ascii_lowercase().as_str() {
+                "running" => return Some(ServiceState::Running),
+                "waiting" | "not running" | "spawn scheduled" | "stopped" | "exited" => {
+                    return Some(ServiceState::Stopped)
+                }
+                _ => {}
             }
+        } else if key.trim().eq_ignore_ascii_case("pid") {
+            has_pid = value.parse::<i32>().is_ok_and(|pid| pid > 0);
         }
     }
-    ServiceState::Stopped
+    has_pid.then_some(ServiceState::Running)
 }
 
 /// Checks the live state of `NovaProxyHelper` across OS service managers.
@@ -132,9 +155,8 @@ pub fn query_service_state() -> Result<ServiceState, SystemError> {
             .output()
         {
             let stdout = String::from_utf8_lossy(&out.stdout);
-            let parsed = parse_launchctl_print_output(&stdout, out.status.code());
-            if parsed == ServiceState::Running {
-                return Ok(ServiceState::Running);
+            if let Some(state) = launchctl_job_state(&stdout, out.status.code()) {
+                return Ok(state);
             }
         }
         // Fallback when `launchctl print` is restricted or omits state: check socket presence.
@@ -217,6 +239,48 @@ system/com.novaproxy.helper = {
             parse_launchctl_print_output(failed, Some(113)),
             ServiceState::Stopped
         );
+    }
+
+    #[test]
+    fn localized_sc_state_uses_the_code_and_not_unrelated_digits() {
+        for line in [
+            "状态：4  正在运行",
+            "STATE :\t4",
+            "STATE : 4 RUNNING\nCHECKPOINT : 0x1060",
+        ] {
+            assert_eq!(
+                parse_sc_query_output(line, "", Some(0)),
+                ServiceState::Running
+            );
+        }
+        assert_eq!(
+            parse_sc_query_output("状态 : 7  已暂停", "", Some(0)),
+            ServiceState::Paused
+        );
+        assert_eq!(
+            parse_sc_query_output("STATE : 40", "", Some(0)),
+            ServiceState::Stopped
+        );
+    }
+
+    #[test]
+    fn launchctl_respects_job_state_over_nested_or_stale_pids() {
+        for output in ["state=running", "state\t=\trunning", "pid=42"] {
+            assert_eq!(
+                parse_launchctl_print_output(output, Some(0)),
+                ServiceState::Running
+            );
+        }
+        for output in [
+            "pid = 42\n state = not running",
+            "system/com.novaproxy.helper = {\n job = {\n state = running\n }\n state = waiting\n}",
+            "pid = 0",
+        ] {
+            assert_eq!(
+                parse_launchctl_print_output(output, Some(0)),
+                ServiceState::Stopped
+            );
+        }
     }
 
     #[test]
