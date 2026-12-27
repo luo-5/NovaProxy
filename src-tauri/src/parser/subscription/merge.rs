@@ -78,7 +78,7 @@ pub fn deduplicate_nodes(nodes: Vec<ProxyNode>) -> Vec<ProxyNode> {
 }
 
 /// Incrementally merges newly parsed subscription nodes with the subscription's existing nodes:
-/// - Matches by 4-tier greedy 1-to-1 matching (`fingerprint` -> `(protocol, server, port)` ->
+/// - Matches by 4-tier 1-to-1 matching (`fingerprint` -> `(protocol, server, port)` ->
 ///   `(protocol, name)` -> exact `name`) so node `id` stays stable across parameter/IP/port refreshes
 /// - Preserves existing `id`, user-customized `name`, `sort_order`, `latency`, `group_id`,
 ///   `dialer_proxy`, and `preferred_core` while updating server/port/tls/transport/settings in place
@@ -96,103 +96,50 @@ pub fn merge_subscription_nodes(
         .max()
         .unwrap_or(-1);
 
-    // NP-P2-02: O(n) HashMap-indexed 4-tier matching (replaces O(n^2) linear scans).
-    let mut fp_index: HashMap<String, Vec<usize>> = HashMap::with_capacity(existing_nodes.len());
-    let mut host_index: HashMap<(crate::model::ProtocolType, String, u16), Vec<usize>> =
-        HashMap::with_capacity(existing_nodes.len());
-    let mut proto_name_index: HashMap<(crate::model::ProtocolType, &str), Vec<usize>> =
-        HashMap::with_capacity(existing_nodes.len());
-    let mut name_index: HashMap<&str, Vec<usize>> = HashMap::with_capacity(existing_nodes.len());
-
+    // Reserve exact matches across the whole response before trying weaker
+    // keys. Otherwise an inserted account on the same host can take an
+    // unchanged account's ID, selection, personal settings and latency.
+    let mut claimed = vec![false; existing_nodes.len()];
+    let mut exact = HashMap::with_capacity(existing_nodes.len());
     for (idx, prev) in existing_nodes.iter().enumerate() {
-        fp_index
-            .entry(prev.compute_fingerprint())
-            .or_default()
-            .push(idx);
-        host_index
-            .entry((
-                prev.protocol,
-                prev.server.trim().to_ascii_lowercase(),
-                prev.port,
-            ))
-            .or_default()
-            .push(idx);
-        let pname = prev.name.trim();
-        if !pname.is_empty() {
-            proto_name_index
-                .entry((prev.protocol, pname))
-                .or_default()
-                .push(idx);
-            name_index.entry(pname).or_default().push(idx);
-        }
+        exact.entry(prev.compute_fingerprint()).or_insert(idx);
     }
-
-    let mut claimed_existing_ids: HashSet<&str> = HashSet::with_capacity(existing_nodes.len());
     let mut merged = Vec::with_capacity(incoming_nodes.len());
-
-    for mut incoming in incoming_nodes {
-        let incoming_fp = incoming.compute_fingerprint();
-        if !seen.insert(incoming_fp.clone()) {
+    let mut matches = Vec::with_capacity(incoming_nodes.len());
+    for node in incoming_nodes {
+        let fp = node.compute_fingerprint();
+        let previous = exact.get(&fp).copied();
+        if !seen.insert(fp) {
             continue;
         }
-        let incoming_server = incoming.server.trim().to_ascii_lowercase();
-        let incoming_name = incoming.name.trim();
+        if let Some(idx) = previous {
+            claimed[idx] = true;
+        }
+        matches.push(previous);
+        merged.push(node);
+    }
+
+    let endpoint = |n: &ProxyNode| (n.protocol, n.server.trim().to_ascii_lowercase(), n.port);
+    match_remaining(existing_nodes, &merged, &mut claimed, &mut matches, |n| {
+        let name = n.name.trim();
+        (!name.is_empty()).then(|| (endpoint(n), name))
+    });
+    match_remaining(existing_nodes, &merged, &mut claimed, &mut matches, |n| {
+        Some(endpoint(n))
+    });
+    match_remaining(existing_nodes, &merged, &mut claimed, &mut matches, |n| {
+        let name = n.name.trim();
+        (!name.is_empty()).then_some((n.protocol, name))
+    });
+    match_remaining(existing_nodes, &merged, &mut claimed, &mut matches, |n| {
+        let name = n.name.trim();
+        (!name.is_empty()).then_some(name)
+    });
+
+    for (incoming, matched_idx) in merged.iter_mut().zip(matches) {
         incoming.subscription_id = Some(subscription_id.to_string());
-
-        // Tier 1: Exact SHA-256 fingerprint match
-        let matched_idx = fp_index
-            .get(&incoming_fp)
-            .and_then(|idxs| {
-                idxs.iter()
-                    .copied()
-                    .find(|&idx| !claimed_existing_ids.contains(existing_nodes[idx].id.as_str()))
-            })
-            // Tier 2: Stable business key `(protocol, server, port)`, preferring identical name
-            .or_else(|| {
-                let idxs = host_index.get(&(incoming.protocol, incoming_server, incoming.port))?;
-                let mut best: Option<usize> = None;
-                for &idx in idxs {
-                    let prev = &existing_nodes[idx];
-                    if claimed_existing_ids.contains(prev.id.as_str()) {
-                        continue;
-                    }
-                    if !incoming_name.is_empty() && prev.name.trim() == incoming_name {
-                        return Some(idx);
-                    }
-                    if best.is_none() {
-                        best = Some(idx);
-                    }
-                }
-                best
-            })
-            // Tier 3: `(protocol, exact name)` when provider rotates server IP/port/credentials
-            .or_else(|| {
-                if incoming_name.is_empty() {
-                    return None;
-                }
-                proto_name_index
-                    .get(&(incoming.protocol, incoming_name))
-                    .and_then(|idxs| {
-                        idxs.iter().copied().find(|&idx| {
-                            !claimed_existing_ids.contains(existing_nodes[idx].id.as_str())
-                        })
-                    })
-            })
-            // Tier 4: exact `name` within the same subscription when protocol changes in place
-            .or_else(|| {
-                if incoming_name.is_empty() {
-                    return None;
-                }
-                name_index.get(incoming_name).and_then(|idxs| {
-                    idxs.iter().copied().find(|&idx| {
-                        !claimed_existing_ids.contains(existing_nodes[idx].id.as_str())
-                    })
-                })
-            });
-
         if let Some(idx) = matched_idx {
             let prev = &existing_nodes[idx];
-            claimed_existing_ids.insert(&prev.id);
             incoming.id = prev.id.clone();
             if !prev.name.trim().is_empty() {
                 incoming.name = prev.name.clone();
@@ -216,10 +163,37 @@ pub fn merge_subscription_nodes(
             max_sort_order = max_sort_order.saturating_add(1);
             incoming.sort_order = max_sort_order;
         }
-
-        merged.push(incoming);
     }
 
     merged.sort_by_key(|n| n.sort_order);
     merged
+}
+
+/// Consume each old row at most once per pass, in its original order.
+fn match_remaining<'a, K: std::hash::Hash + Eq>(
+    existing: &'a [ProxyNode],
+    incoming: &'a [ProxyNode],
+    claimed: &mut [bool],
+    matches: &mut [Option<usize>],
+    key: impl Fn(&'a ProxyNode) -> Option<K>,
+) {
+    if matches.iter().all(Option::is_some) || claimed.iter().all(|used| *used) {
+        return;
+    }
+    let mut available: HashMap<K, Vec<usize>> = HashMap::new();
+    for (idx, row) in existing.iter().enumerate().rev() {
+        if !claimed[idx] {
+            if let Some(k) = key(row) {
+                available.entry(k).or_default().push(idx);
+            }
+        }
+    }
+    for (row, slot) in incoming.iter().zip(matches) {
+        if slot.is_none() {
+            if let Some(idx) = key(row).and_then(|k| available.get_mut(&k)?.pop()) {
+                *slot = Some(idx);
+                claimed[idx] = true;
+            }
+        }
+    }
 }

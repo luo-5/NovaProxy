@@ -568,3 +568,48 @@ fn test_parse_subscription_userinfo_rejects_non_finite_and_out_of_range() {
     assert_eq!(valid.total, Some(100));
     assert_eq!(valid.expire, Some(1700000000));
 }
+
+#[test]
+fn refresh_matches_exact_and_named_endpoints_before_weak_matches() {
+    let node = |secret: &str, name: &str| {
+        parse_share_link(&format!("trojan://{secret}@shared.example:443#{name}")).unwrap()
+    };
+    let mut saved = node("kept", "用户名称");
+    saved.latency = Some(47);
+    saved.preferred_core = Some(crate::model::CoreType::Xray);
+    saved.dialer_proxy = Some("relay".into());
+    saved.group_id = Some("personal".into());
+    saved.sort_order = 7;
+    let mut rotated = node("old", "stable");
+    rotated.sort_order = 8;
+    let existing = [saved, rotated];
+    let inserted = node("new", "new");
+    let inserted_id = inserted.id.clone();
+    let refreshed = merge_subscription_nodes(
+        "example",
+        &existing,
+        vec![
+            inserted,
+            node("rotated", "stable"),
+            node("kept", "provider"),
+        ],
+    );
+    assert_eq!(
+        refreshed[0].compute_fingerprint(),
+        existing[0].compute_fingerprint()
+    );
+    assert_eq!(refreshed[0].id, existing[0].id);
+    assert_eq!(refreshed[0].name, existing[0].name);
+    assert_eq!(refreshed[0].latency, Some(47));
+    assert_eq!(refreshed[0].group_id, existing[0].group_id);
+    assert_eq!(refreshed[0].dialer_proxy, existing[0].dialer_proxy);
+    assert_eq!(refreshed[0].preferred_core, existing[0].preferred_core);
+    assert_eq!(refreshed[1].id, existing[1].id);
+    assert_eq!(
+        refreshed[1].compute_fingerprint(),
+        node("rotated", "stable").compute_fingerprint()
+    );
+    assert_eq!(refreshed[2].id, inserted_id);
+    assert_eq!(refreshed[2].sort_order, 9);
+    assert_eq!(refreshed[2].latency, None);
+}
