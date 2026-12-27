@@ -44,6 +44,17 @@
     "noMatchesHint": "请调整关键词或重置筛选条件",
     "cancelSelection": "取消选择"
   },
+  "coreSelection": {
+    "incompatible": "首选内核 {{core}} 不支持此节点的协议或传输配置，",
+    "unavailable": "内核 {{core}} 不可用，",
+    "switched": "已自动切换至 {{core}}",
+    "relay": "已启用 {{core}} 上游中继",
+    "missing": "此节点需要 {{cores}}，当前未安装兼容内核",
+    "or": " 或 ",
+    "unsupported": "没有内核支持此节点的协议或传输配置，请检查节点设置",
+    "tun": "TUN 分流需要主内核，请安装 sing-box 或 Mihomo",
+    "download": "所需内核 {{core}} 未安装且自动下载失败，请在设置中检查内核更新"
+  },
   "errorBoundary": {
     "title": "界面渲染出现异常",
     "subtitle": "NovaProxy 捕获到未处理的客户端异常",
@@ -138,6 +149,12 @@
     "selectProxy": "选择节点",
     "noProxySelected": "未选择任何节点",
     "coreInfo": "运行状态",
+    "ruleset": {
+      "fallback_refilling": "当前使用基础分流，正在补拉规则集。",
+      "refilled_pending_restart": "规则集已补齐，当前仍使用基础分流。重启内核后生效。",
+      "fallback_failed": "规则集未能全部补齐，当前使用基础分流。请检查网络并更新规则集。",
+      "apply": "重启并应用"
+    },
     "activeCore": "当前内核",
     "uptime": "已运行",
     "mixedPort": "本地混合端口",

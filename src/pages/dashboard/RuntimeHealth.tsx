@@ -1,13 +1,15 @@
 import { AlertTriangle, Cpu, Sparkles, CheckCircle2, Copy, Check } from "../../components/icons/SketchIcons";
 import { SkinDivider } from "../../components/SkinDecor";
 import { supportsInAppUpdate } from "../../lib/appUpdater";
+import { CoreSelectionHint } from "./CoreSelectionHint";
 import type { DashboardState } from "./useDashboard";
 
 export function RuntimeHealth({ state }: { state: DashboardState }) {
   const {
     t, isMoonlit, appSettings, setCurrentTab, platformInfo, appUpdateInfo, status, health,
-    portCopied, copyProxyPort, proxyUrl, uptimeText, handleCopyProxyUrl,
+    portCopied, copyProxyPort, proxyUrl, uptimeText, handleCopyProxyUrl, busy, applyRulesets,
   } = state;
+  const phase = status?.lifecycle.state === "running" ? status.ruleset_phase : null;
   return (
     <>
       {/* Core runtime + component health */}
@@ -29,11 +31,7 @@ export function RuntimeHealth({ state }: { state: DashboardState }) {
                     (PID: {status.pid})
                   </span>
                 )}
-                {status.upstream_core && (
-                  <span className="sketch-badge sketch-badge-blue text-[10px] md:text-[11px]">
-                    +{status.upstream_core}
-                  </span>
-                )}
+                <CoreSelectionHint status={status} />
               </div>
             ) : (
               <div />
@@ -120,6 +118,26 @@ export function RuntimeHealth({ state }: { state: DashboardState }) {
               )}
             </div>
           </div>
+          {phase && phase !== "complete" && (
+            <div
+              role="status"
+              data-ruleset-phase={phase}
+              className="sketch-card-flat dashboard-fg-card mt-2 flex flex-wrap items-center gap-2 px-4 py-2.5 text-xs leading-relaxed text-foreground md:px-5"
+            >
+              <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 flex-[1_1_12rem]">{t(`dashboard.ruleset.${phase}`)}</span>
+              {phase === "refilled_pending_restart" && status?.ruleset_requires_restart && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={applyRulesets}
+                  className="ml-auto rounded-sm border border-border bg-card px-3 py-2 font-medium text-foreground hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-wait"
+                >
+                  {t("dashboard.ruleset.apply")}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </>

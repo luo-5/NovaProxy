@@ -165,9 +165,17 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   coreStatus: null,
   setCoreStatus: (status) =>
-    set({
-      coreStatus: status,
-      isConnected: status ? status.lifecycle.state === "running" : false,
+    set((state) => {
+      // Settings and Logs can resolve a restart after the supervisor has already
+      // reported the result. A completed refill never starts again in-place.
+      const current = state.coreStatus;
+      if (status?.instance_id != null && current?.instance_id != null &&
+          (status.instance_id < current.instance_id ||
+           (status.instance_id === current.instance_id && status.ruleset_phase === "fallback_refilling" &&
+            (current.ruleset_phase === "refilled_pending_restart" || current.ruleset_phase === "fallback_failed")))) {
+        return state;
+      }
+      return { coreStatus: status, isConnected: status?.lifecycle.state === "running" };
     }),
 
   systemProxy: false,

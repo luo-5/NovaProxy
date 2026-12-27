@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import i18n from "../../i18n";
+import { localizeSelectionError } from "../coreSelection";
 import type { LogLevel } from "../../types/bindings";
 import { redactSensitiveText, sanitizeFrontendDiagnosticText } from "../diagnosticText";
 
@@ -54,6 +56,6 @@ export async function trackedInvoke<T>(
     }
     // Normal Tauri failures are strings. Do not let an exception with a raw
     // stack, cause or attached payload escape into a component's error state.
-    throw redactSensitiveText(err);
+    throw localizeSelectionError(redactSensitiveText(err), i18n.t);
   }
 }

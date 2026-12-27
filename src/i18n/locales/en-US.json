@@ -44,6 +44,17 @@
     "noMatchesHint": "Try adjusting your search or resetting filters",
     "cancelSelection": "Clear selection"
   },
+  "coreSelection": {
+    "incompatible": "{{core}} does not support this node configuration. ",
+    "unavailable": "{{core}} is unavailable. ",
+    "switched": "Switched to {{core}} automatically.",
+    "relay": "Using {{core}} as the upstream relay.",
+    "missing": "This node requires {{cores}}. No compatible core is installed.",
+    "or": " or ",
+    "unsupported": "No core supports this node configuration. Check the protocol and transport.",
+    "tun": "TUN routing requires sing-box or Mihomo. Install one as the primary core.",
+    "download": "The required {{core}} core is missing and the automatic download failed. Check Core Updates in Settings."
+  },
   "errorBoundary": {
     "title": "UI Rendering Error Occurred",
     "subtitle": "NovaProxy caught an unhandled client exception",
@@ -138,6 +149,12 @@
     "selectProxy": "Select Proxy",
     "noProxySelected": "No active proxy selected",
     "coreInfo": "Runtime Status",
+    "ruleset": {
+      "fallback_refilling": "Using basic routing while missing rule sets download.",
+      "refilled_pending_restart": "Rule sets are ready. Basic routing remains active until you restart the core.",
+      "fallback_failed": "Some rule sets are still missing. Basic routing is active. Check your network and update rule sets.",
+      "apply": "Restart & Apply"
+    },
     "activeCore": "Active Core",
     "uptime": "Uptime",
     "mixedPort": "Mixed Port",

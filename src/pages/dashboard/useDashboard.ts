@@ -3,7 +3,7 @@ import { redactSensitiveText } from "../../lib/diagnosticText";
 import { useMemo } from "react";
 import { useAppStore } from "../../stores/appStore";
 import {
-  coreStart, coreStatus, coreStop, getAppSettings, getSysproxyStatus, setSysproxy,
+  coreRestart, coreStart, coreStatus, coreStop, getAppSettings, getSysproxyStatus, setSysproxy,
   checkWintunStatus, getHelperServiceInfo, selectActiveNode,
   getAndroidVpnStatus, prepareAndroidVpn, grantTunCapabilities,
   getComponentsHealth, installCoreUpdate, installWintunDriver, logFrontendEvent,
@@ -55,12 +55,20 @@ export function useDashboard() {
     }
   };
 
-  const startCoreInner = async () => {
+  const startCoreInner = async (start = coreStart) => {
     setErrorMsg(null);
+    const before = useAppStore.getState().coreStatus;
     try {
-      const s = await coreStart();
-      setStatus(s);
-      setCoreStatus(s);
+      const s = await start();
+      if (!mountedRef.current) return;
+      // Refill can finish and publish a newer status before the start IPC resolves.
+      const current = useAppStore.getState().coreStatus;
+      if (current === before || current?.lifecycle.state === "starting") {
+        setStatus(s);
+        setCoreStatus(s);
+      } else if (current?.instance_id !== s.instance_id || current?.lifecycle.state !== "running") {
+        return;
+      }
       const running = s.lifecycle.state === "running";
       if (running) {
         const snap = await getSysproxyStatus().catch(() => null);
@@ -74,6 +82,14 @@ export function useDashboard() {
       setErrorMsg(String(err));
       void logFrontendEvent("error", "Dashboard.connect", String(err));
     }
+  };
+
+  const applyRulesets = async () => {
+    const current = useAppStore.getState().coreStatus;
+    if (busy || !mountedRef.current || !status?.instance_id || current?.instance_id !== status.instance_id ||
+        current.lifecycle.state !== "running" || current.ruleset_phase !== "refilled_pending_restart" ||
+        !current.ruleset_requires_restart) return;
+    await runSingleFlightOp("starting", () => startCoreInner(coreRestart));
   };
 
   const startCoreNow = async () => {
@@ -456,7 +472,7 @@ export function useDashboard() {
   return {
     ...base,
     isAndroid, isAndroidRootTun, isWindows, canInstallTunHelper, isLinux, runSingleFlightOp,
-    startCoreInner, startCoreNow, switchToSysproxyAndStart, handleToggleConnect,
+    applyRulesets, startCoreInner, startCoreNow, switchToSysproxyAndStart, handleToggleConnect,
     activateTunMode, currentTrafficMode, handleTrafficModeChange,
     handleDownloadMissingComponents, handleRoutingModeChange, handleQuickSelectNode,
     handleQuickTestLatency, handleQuickTestAllLatencies, testingNodeIds, testingAllNodes,

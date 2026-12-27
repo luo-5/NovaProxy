@@ -151,7 +151,7 @@ export function useDashboardSync() {
         } else if (
           running && sysproxyRes.status === "fulfilled" &&
           readStatus?.lifecycle.state === "running" &&
-          readStatus.pid === currentStatus.pid && readStatus.started_at === currentStatus.started_at &&
+          readStatus.instance_id === currentStatus.instance_id && readStatus.pid === currentStatus.pid && readStatus.started_at === currentStatus.started_at &&
           loadedSettings?.system_proxy === readSettings?.system_proxy
         ) {
           // Startup may hydrate a separate object for this same running session.
@@ -314,7 +314,7 @@ export function useDashboardSync() {
     };
   }, [
     isConnected, status?.supports_clash_api, isPageVisible, addTrafficPoint,
-    status?.active_core, status?.pid, status?.started_at, status?.actual_clash_api_port,
+    status?.instance_id, status?.active_core, status?.pid, status?.started_at, status?.actual_clash_api_port,
   ]);
 
   return {

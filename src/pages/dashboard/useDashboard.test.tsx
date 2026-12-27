@@ -8,7 +8,7 @@ import { writeClipboardText } from "../../lib/clipboard";
 import { useDashboard } from "./useDashboard";
 
 vi.mock("../../lib/ipc", () => ({
-  coreStatus: vi.fn(), coreStop: vi.fn(), getAppSettings: vi.fn(), listNodes: vi.fn(),
+  coreStatus: vi.fn(), coreStart: vi.fn(), coreRestart: vi.fn(), coreStop: vi.fn(), getAppSettings: vi.fn(), listNodes: vi.fn(),
   selectActiveNode: vi.fn(), getCoreTraffic: vi.fn(), onCoreStatusChange: vi.fn().mockResolvedValue(vi.fn()),
   getSysproxyStatus: vi.fn().mockResolvedValue({ enabled: false }), checkWintunStatus: async () => ({ ready: true }),
   getComponentsHealth: async () => null, isProcessElevated: async () => false,
@@ -36,6 +36,37 @@ beforeEach(() => {
 });
 
 describe("dashboard runtime", () => {
+  it("applies a verified refill only on request, once, and keeps newer events", async () => {
+    const pending = {
+      ...status, instance_id: 7, ruleset_phase: "refilled_pending_restart" as const, ruleset_requires_restart: true,
+    };
+    vi.mocked(ipc.coreStatus).mockResolvedValueOnce(pending);
+    const reply = deferred<ipc.CoreStatusInfo>();
+    vi.mocked(ipc.coreRestart).mockReturnValueOnce(reply.promise);
+    const page = await mountHook(useDashboard);
+    expect(ipc.coreRestart).not.toHaveBeenCalled();
+    const apply = page().applyRulesets;
+    let result: Promise<void>;
+    await act(async () => {
+      result = apply();
+      await apply();
+    });
+    expect(page().busy).toBe(true);
+    expect(ipc.coreRestart).toHaveBeenCalledTimes(1);
+    const emit = vi.mocked(ipc.onCoreStatusChange).mock.calls[0][0];
+    const latest = { ...pending, instance_id: 8 };
+    await act(async () => emit(latest));
+    await act(async () => {
+      reply.resolve({ ...latest, ruleset_phase: "fallback_refilling", ruleset_requires_restart: false });
+      await result;
+    });
+    expect(page().status).toBe(latest);
+    expect(useAppStore.getState().coreStatus).toBe(latest);
+    expect(page().busy).toBe(false);
+    await act(apply); // The original button belonged to instance 7.
+    expect(ipc.coreRestart).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps a completed stop when the initial node list returns late", async () => {
     const slowList = deferred<ipc.ProxyNode[]>();
     const stopped = { ...status, lifecycle: { state: "stopped" as const } };
@@ -80,15 +111,28 @@ describe("dashboard runtime", () => {
     expect(page().status).toBe(stopped);
   });
 
-  it("discards the previous core's sample across consecutive running events", async () => {
-    const first = { ...status, active_core: "sing-box" as const, supports_clash_api: true, pid: 100 };
+  it("ignores late start replies from Logs or Settings after refill and after replacement", () => {
+    const { setCoreStatus } = useAppStore.getState();
+    const filling = { ...status, instance_id: 4, ruleset_phase: "fallback_refilling" as const };
+    const done = { ...filling, ruleset_phase: "fallback_failed" as const };
+    setCoreStatus(done);
+    setCoreStatus(filling);
+    expect(useAppStore.getState().coreStatus).toBe(done);
+    const next = { ...filling, instance_id: 5 };
+    setCoreStatus(next);
+    setCoreStatus(done);
+    expect(useAppStore.getState().coreStatus).toBe(next);
+  });
+
+  it.each([{ pid: 101 }, { instance_id: 2 }])("discards samples across running events with a changed %j", async (change) => {
+    const first = { ...status, active_core: "sing-box" as const, supports_clash_api: true, pid: 100, instance_id: 1 };
     const delayed = deferred<ipc.CoreTraffic>();
     useAppStore.setState({ coreStatus: first });
     vi.mocked(ipc.coreStatus).mockResolvedValueOnce(first);
     vi.mocked(ipc.getCoreTraffic).mockReturnValueOnce(delayed.promise);
     const page = await mountHook(useDashboard);
     const emit = vi.mocked(ipc.onCoreStatusChange).mock.calls[0][0];
-    await act(async () => emit({ ...first, pid: 101 }));
+    await act(async () => emit({ ...first, ...change }));
     await act(async () => delayed.resolve({ up: 101, down: 202 }));
     expect(page().currentSpeed).toEqual({ up: 1, down: 2 });
     expect(ipc.getCoreTraffic).toHaveBeenCalledTimes(2);
