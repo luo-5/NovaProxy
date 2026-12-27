@@ -7,6 +7,7 @@ fun main() {
     checkRootTunnelRoutes()
     checkTunnelApps()
     checkTunnelActions()
+    checkTunnelTraffic()
     val starts = TunnelStarts()
     val timedOut = starts.prepare(starts.epoch)
     check(starts.await(timedOut, 0) != null)

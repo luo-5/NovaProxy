@@ -72,7 +72,7 @@ class NovaProxyVpnService : VpnService() {
             val inst = activeInstance ?: return
             if (!isRunningFlag.get()) return
             val pm = inst.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            if (pm != null && !pm.isInteractive) {
+            if (!force && pm != null && !pm.isInteractive) {
                 return
             }
             val now = SystemClock.elapsedRealtime()
@@ -299,14 +299,14 @@ class NovaProxyVpnService : VpnService() {
 
     private fun buildNotificationTitle(nodeName: String?): String {
         val appLabel = resolveAppLabel()
-        val trimmed = nodeName?.trim()?.takeIf { it.isNotEmpty() }
+        val trimmed = TunnelTraffic.nodeLabel(nodeName)
             ?: NovaProxyTileService.getSavedActiveNodeName(applicationContext)
         return if (!trimmed.isNullOrEmpty()) "$appLabel · $trimmed" else appLabel
     }
 
     private fun buildNotificationBody(upBps: Long, downBps: Long, supportsSpeed: Boolean): String {
         return if (supportsSpeed) {
-            NovaProxyTileService.formatRateText(upBps, downBps)
+            TunnelTraffic.formatRateText(upBps, downBps)
         } else if (isZhLocale()) {
             "已连接 · 独立内核不提供实时速率"
         } else {
@@ -696,6 +696,7 @@ class NovaProxyVpnService : VpnService() {
         } catch (_: Throwable) {
             clean = false
         }
+        NovaProxyTileService.resetTrafficMeta()
         NovaProxyTileService.requestSync(applicationContext)
         return clean
     }

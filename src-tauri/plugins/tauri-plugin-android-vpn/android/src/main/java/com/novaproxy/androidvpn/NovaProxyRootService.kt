@@ -66,7 +66,7 @@ class NovaProxyRootService : Service() {
             val inst = activeInstance ?: return
             if (!isRunningFlag.get()) return
             val pm = inst.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            if (pm != null && !pm.isInteractive) {
+            if (!force && pm != null && !pm.isInteractive) {
                 return
             }
             val now = SystemClock.elapsedRealtime()
@@ -235,14 +235,14 @@ class NovaProxyRootService : Service() {
 
     private fun buildNotificationTitle(nodeName: String?): String {
         val appLabel = resolveAppLabel()
-        val trimmed = nodeName?.trim()?.takeIf { it.isNotEmpty() }
+        val trimmed = TunnelTraffic.nodeLabel(nodeName)
             ?: NovaProxyTileService.getSavedActiveNodeName(applicationContext)
         return if (!trimmed.isNullOrEmpty()) "$appLabel · $trimmed" else appLabel
     }
 
     private fun buildNotificationBody(upBps: Long, downBps: Long, supportsSpeed: Boolean): String {
         return if (supportsSpeed) {
-            "Root · ${NovaProxyTileService.formatRateText(upBps, downBps)}"
+            "Root · ${TunnelTraffic.formatRateText(upBps, downBps)}"
         } else if (isZhLocale()) {
             "Root · 已连接（独立内核不提供实时速率）"
         } else {

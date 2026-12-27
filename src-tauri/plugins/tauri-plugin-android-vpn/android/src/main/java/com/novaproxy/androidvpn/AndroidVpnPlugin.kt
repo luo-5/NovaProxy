@@ -973,16 +973,16 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
     fun updateTrafficNotification(invoke: Invoke) {
         try {
             val args = invoke.parseArgs(UpdateTrafficNotificationArgs::class.java)
-            val nameChanged = NovaProxyTileService.saveTileMeta(activity, args.activeNodeName, null)
-            val (upBps, downBps, supportsSpeed) = if (args.preserveRates) {
-                val cached = NovaProxyTileService.getCachedTraffic()
-                NovaProxyTileService.saveTrafficMeta(cached.first, cached.second, args.supportsSpeed)
-                Triple(cached.first, cached.second, args.supportsSpeed)
-            } else {
-                NovaProxyTileService.saveTrafficMeta(args.upBps, args.downBps, args.supportsSpeed)
-                Triple(args.upBps, args.downBps, args.supportsSpeed)
+            val sample = NovaProxyTileService.traffic.update(
+                args.upBps, args.downBps, args.supportsSpeed, args.preserveRates
+            )
+            if (sample == null) {
+                invoke.resolve(JSObject().put("updated", false))
+                return
             }
-            val forceRefresh = args.preserveRates || nameChanged
+            val (upBps, downBps, supportsSpeed) = sample
+            val nameChanged = NovaProxyTileService.saveTileMeta(activity, args.activeNodeName, null)
+            val forceRefresh = sample.mustRefresh(nameChanged, args.preserveRates)
             if (NovaProxyVpnService.isRunningFlag.get()) {
                 NovaProxyVpnService.updateTrafficNotification(
                     args.activeNodeName,
@@ -1004,7 +1004,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             if (nameChanged) {
                 NovaProxyTileService.requestSync(activity)
             } else {
-                NovaProxyWidgetProvider.requestUpdate(activity, force = args.preserveRates)
+                NovaProxyWidgetProvider.requestUpdate(activity, force = forceRefresh)
             }
             invoke.resolve(JSObject().put("updated", true))
         } catch (ex: Exception) {

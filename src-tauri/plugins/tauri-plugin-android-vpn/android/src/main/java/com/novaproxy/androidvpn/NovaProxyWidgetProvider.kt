@@ -58,7 +58,7 @@ class NovaProxyWidgetProvider : AppWidgetProvider() {
 
             val running = NovaProxyTileService.isProxyRunning()
             val nodeName = NovaProxyTileService.getSavedActiveNodeName(appCtx)
-            val (upBps, downBps, supportsSpeed) = NovaProxyTileService.getCachedTraffic()
+            val (upBps, downBps, supportsSpeed) = NovaProxyTileService.traffic.current
             val zh = isZhLocale(appCtx)
 
             val title = if (running && !nodeName.isNullOrBlank()) {
@@ -68,7 +68,7 @@ class NovaProxyWidgetProvider : AppWidgetProvider() {
             }
             val subtitle = overrideSubtitle ?: if (running) {
                 if (supportsSpeed) {
-                    NovaProxyTileService.formatRateText(upBps, downBps)
+                    TunnelTraffic.formatRateText(upBps, downBps)
                 } else {
                     if (zh) "已连接" else "Connected"
                 }

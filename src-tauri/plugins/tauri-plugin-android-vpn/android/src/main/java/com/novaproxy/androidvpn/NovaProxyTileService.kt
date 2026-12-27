@@ -27,12 +27,7 @@ class NovaProxyTileService : TileService() {
         private const val KEY_LAST_ROOT_MODE = "last_root_mode"
 
         internal val actions = TunnelActions()
-        @Volatile
-        private var cachedUpBps: Long = 0L
-        @Volatile
-        private var cachedDownBps: Long = 0L
-        @Volatile
-        private var cachedSupportsSpeed: Boolean = true
+        internal val traffic = TunnelTraffic { isProxyRunning() }
 
         fun saveTileMeta(
             context: Context,
@@ -41,7 +36,7 @@ class NovaProxyTileService : TileService() {
             clearBlankNodeName: Boolean = true
         ): Boolean {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val normalized = activeNodeName?.trim()?.take(48)?.takeIf { it.isNotEmpty() }
+            val normalized = TunnelTraffic.nodeLabel(activeNodeName)
             val previous = prefs.getString(KEY_ACTIVE_NODE_NAME, null)?.takeIf { it.isNotBlank() }
             var nameChanged = false
             val editor = prefs.edit()
@@ -71,42 +66,7 @@ class NovaProxyTileService : TileService() {
             return prefs.getBoolean(KEY_LAST_ROOT_MODE, false)
         }
 
-        internal fun saveTrafficMeta(upBps: Long, downBps: Long, supportsSpeed: Boolean) {
-            cachedUpBps = upBps.coerceAtLeast(0L)
-            cachedDownBps = downBps.coerceAtLeast(0L)
-            cachedSupportsSpeed = supportsSpeed
-        }
-
-        internal fun resetTrafficMeta() {
-            cachedUpBps = 0L
-            cachedDownBps = 0L
-            cachedSupportsSpeed = true
-        }
-
-        internal fun getCachedTraffic(): Triple<Long, Long, Boolean> =
-            Triple(cachedUpBps, cachedDownBps, cachedSupportsSpeed)
-
-        internal fun formatRateText(upBps: Long, downBps: Long): String {
-            return "↑ ${formatSingleRate(upBps)}  ↓ ${formatSingleRate(downBps)}"
-        }
-
-        private fun formatSingleRate(bps: Long): String {
-            val safe = bps.coerceAtLeast(0L).toDouble()
-            return when {
-                safe < 1024.0 -> "${safe.toLong()} B/s"
-                safe < 1024.0 * 1024.0 -> String.format(java.util.Locale.US, "%.0f KB/s", safe / 1024.0)
-                safe < 1024.0 * 1024.0 * 1024.0 -> String.format(
-                    java.util.Locale.US,
-                    "%.1f MB/s",
-                    safe / (1024.0 * 1024.0)
-                )
-                else -> String.format(
-                    java.util.Locale.US,
-                    "%.2f GB/s",
-                    safe / (1024.0 * 1024.0 * 1024.0)
-                )
-            }
-        }
+        internal fun resetTrafficMeta() = traffic.resetIfIdle()
 
         fun consumePendingTileAction(): String? = actions.consume()
 
