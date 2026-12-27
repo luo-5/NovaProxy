@@ -201,7 +201,17 @@ fn test_mihomo_allow_lan_mandatory_auth_and_loopback_controller() {
         parsed["authentication"][0].as_str(),
         Some("lanuser:p\"w\\secret")
     );
-    assert!(on_cfg.contains(crate::core::rulesets::META_RULES_RELEASE_COMMIT));
+    assert!(parsed.get("geox-url").is_none());
+    for (provider, key) in [
+        ("ads-domain", "clash-reject-txt"),
+        ("cn-domain", "clash-direct-txt"),
+        ("cn-ip", "clash-cncidr-txt"),
+    ] {
+        assert_eq!(
+            parsed["rule-providers"][provider]["url"].as_str().unwrap(),
+            crate::core::rulesets::pinned_url(key).unwrap()
+        );
+    }
     assert!(!on_cfg.contains("@release/"));
 }
 
