@@ -740,3 +740,64 @@ fn passive_health_hints_exclude_app_logs_and_coalesce_core_warnings() {
     );
     assert!(!hints.has_changed().unwrap());
 }
+
+#[test]
+fn clearing_logs_does_not_resurrect_folded_entries_or_hide_the_next_line() {
+    let log = LogRingBuffer::new(16);
+    for _ in 0..10 {
+        log.push(None, LogStream::Stdout, "earlier sample");
+    }
+    let before = log.latest_seq();
+    let updates = log.subscribe();
+    log.clear();
+    assert!(updates.has_changed().unwrap());
+    log.push(None, LogStream::Stdout, "new sample");
+    let rows = log.list(Some(before), None);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].message, "new sample");
+    for _ in 0..8 {
+        log.push(None, LogStream::Stdout, "repeated");
+    }
+    log.clear();
+    log.push(None, LogStream::Stdout, "repeated");
+    assert_eq!(log.len(), 1);
+}
+
+#[test]
+fn log_components_are_redacted_before_persistence_and_oversized_entries_are_bounded() {
+    let root = crate::test_support::WorkDir::new();
+    let writer = PersistentLogWriter::open(&root.0).unwrap();
+    let log = LogRingBuffer::new(16);
+    log.attach_file_writer(writer);
+    let entry = log.push_detailed(
+        None,
+        LogStream::Frontend,
+        LogLevel::Warn,
+        Some("frontend::token=sample-value\nforged".into()),
+        None,
+        "界".repeat(20000),
+    );
+    let component = entry.source.unwrap();
+    assert!(!component.contains("sample-value") && !component.contains('\n'));
+    assert!(entry.message.len() <= 16 * 1024);
+    log.flush_file_writer();
+    for name in ["novaproxy.log", "events.jsonl"] {
+        let persisted = fs::read_to_string(root.0.join(name)).unwrap();
+        assert!(!persisted.is_empty() && !persisted.contains("sample-value"));
+        assert_eq!(persisted.lines().count(), 1);
+    }
+}
+
+#[test]
+fn diagnostic_text_redacts_short_form_credentials_in_json_yaml_and_logfmt() {
+    for raw in [
+        r#"{"pass":"local-sample"}"#,
+        "pwd: local-sample",
+        "cookie: local-sample",
+        "pass=local-sample",
+        "sid = local-sample",
+        "Cookie: sid=local-sample; value=local-sample",
+    ] {
+        assert!(!sanitize_log_message(raw).contains("local-sample"), "{raw}");
+    }
+}

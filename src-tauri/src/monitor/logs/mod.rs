@@ -21,6 +21,27 @@ use std::time::Duration;
 use ts_rs::TS;
 
 pub const DEFAULT_LOG_RING_CAPACITY: usize = 2000;
+pub(crate) const MAX_LOG_RECORD_BYTES: usize = 16 * 1024;
+pub(crate) const OVERSIZED_LOG_RECORD: &str = "日志内容过长，已省略本条记录";
+
+/// Apply the per-record budget to log and telemetry samples, not whole
+/// configuration exports. Never expose the middle of a truncated credential.
+pub(super) fn sanitize_record(input: String) -> String {
+    if input.len() > MAX_LOG_RECORD_BYTES {
+        return OVERSIZED_LOG_RECORD.into();
+    }
+    let text = sanitize::sanitize_owned(input);
+    if text.len() > MAX_LOG_RECORD_BYTES {
+        return OVERSIZED_LOG_RECORD.into();
+    }
+    text
+}
+
+pub(super) fn sanitize_component(input: String) -> String {
+    let mut component = sanitize_record(input);
+    component.retain(|c| !c.is_control());
+    component
+}
 pub const NORMAL_MAX_LOG_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub const VERBOSE_MAX_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024;
 pub const NORMAL_MAX_ROTATED_ARCHIVES: usize = 4;

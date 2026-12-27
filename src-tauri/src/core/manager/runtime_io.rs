@@ -89,7 +89,8 @@ impl CoreManager {
                     CoreLifecycleState::Running | CoreLifecycleState::Starting
                 ) && guard.status.tun_routing_warning.is_none()
                 {
-                    guard.status.tun_routing_warning = Some(line.trim().to_string());
+                    guard.status.tun_routing_warning =
+                        Some(crate::monitor::sanitize_log_message(line.trim()));
                     Some(guard.status.clone())
                 } else {
                     None
@@ -136,10 +137,39 @@ impl CoreManager {
     ) -> tokio::task::JoinHandle<()> {
         let mgr = self.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(reader).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                mgr.inspect_core_output_line(&line);
-                let _ = mgr.logs.push(Some(core), stream, line);
+            use crate::monitor::logs::{MAX_LOG_RECORD_BYTES, OVERSIZED_LOG_RECORD};
+            use tokio::io::AsyncReadExt;
+            let mut reader = BufReader::new(reader);
+            let mut bytes = Vec::new();
+            let mut skipping_oversized = false;
+            loop {
+                bytes.clear();
+                // A bad line must neither grow without bound nor close the
+                // child's stdout/stderr. Allow two extra bytes for CRLF.
+                let mut limited = (&mut reader).take((MAX_LOG_RECORD_BYTES + 2) as u64);
+                match limited.read_until(b'\n', &mut bytes).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let terminated = bytes.last() == Some(&b'\n');
+                if skipping_oversized {
+                    skipping_oversized = !terminated;
+                    continue;
+                }
+                if terminated {
+                    bytes.pop();
+                    if bytes.last() == Some(&b'\r') {
+                        bytes.pop();
+                    }
+                }
+                if bytes.len() > MAX_LOG_RECORD_BYTES {
+                    mgr.logs.push(Some(core), stream, OVERSIZED_LOG_RECORD);
+                    skipping_oversized = !terminated;
+                    continue;
+                }
+                let line = std::str::from_utf8(&bytes).unwrap_or("日志编码无效，已省略本条记录");
+                mgr.inspect_core_output_line(line);
+                mgr.logs.push(Some(core), stream, line);
             }
         })
     }
@@ -221,4 +251,29 @@ pub(super) fn format_startup_exit_reason(base: String, detail: Option<String>) -
         Some(d) => format!("{base}: {d}"),
         None => base,
     }
+}
+
+#[tokio::test]
+async fn pipe_reader_recovers_after_invalid_utf8_and_oversized_unterminated_output() {
+    let root = crate::test_support::WorkDir::new();
+    let mgr = CoreManager::new(&root.0, root.0.join("runtime"));
+    let mut input = b"first\n\xff\xfe\n".to_vec();
+    mgr.state.lock().status.lifecycle = CoreLifecycleState::Running;
+    input.resize(input.len() + 256 * 1024, b'x');
+    input.extend_from_slice(b"\nIPv4 forwarding is enabled on test token=test-fixture");
+    input.extend_from_slice(b"\nrecovered\r\nlast");
+    mgr.spawn_pipe_log_reader(
+        CoreType::SingBox,
+        LogStream::Stdout,
+        std::io::Cursor::new(input),
+    )
+    .await
+    .unwrap();
+    let warning = mgr.state.lock().status.tun_routing_warning.clone().unwrap();
+    assert!(!warning.contains("test-fixture"));
+    let rows = mgr.logs.list(None, None);
+    assert_eq!(rows.last().unwrap().message, "last");
+    assert!(rows.iter().any(|r| r.message == "recovered"));
+    assert!(rows.iter().all(|r| r.message.len() <= 16 * 1024));
+    assert!(rows.iter().any(|r| r.message.contains("过长")));
 }

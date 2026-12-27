@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{
-    current_log_rate_limit_per_sec, infer_log_level, is_verbose_logging, sanitize::sanitize_owned,
-    CoreLogEntry, LogStream, PersistentLogWriter, DEFAULT_LOG_RING_CAPACITY, LOG_DEDUP_ALLOW_BURST,
-    LOG_DEDUP_WINDOW,
+    current_log_rate_limit_per_sec, infer_log_level, is_verbose_logging, sanitize_component,
+    sanitize_record, CoreLogEntry, LogStream, PersistentLogWriter, DEFAULT_LOG_RING_CAPACITY,
+    LOG_DEDUP_ALLOW_BURST, LOG_DEDUP_WINDOW,
 };
 
 pub type LiveLogEmitter = Arc<dyn Fn(&CoreLogEntry) + Send + Sync>;
@@ -237,7 +237,8 @@ impl LogRingBuffer {
         duration_ms: Option<u64>,
         message: impl Into<String>,
     ) -> CoreLogEntry {
-        let sanitized = sanitize_owned(message.into());
+        let source = source.map(sanitize_component);
+        let sanitized = sanitize_record(message.into());
         let now_ms = Utc::now().timestamp_millis();
         let is_core_stream = matches!(stream, LogStream::Stdout | LogStream::Stderr);
 
@@ -482,6 +483,18 @@ impl LogRingBuffer {
     pub fn clear(&self) {
         let mut guard = self.inner.write();
         guard.entries.clear();
+        // Folded messages belong to the cleared history. Preserve health
+        // cooldowns and the current rate budget, but forget pending summaries.
+        let throttle = &mut guard.throttle;
+        throttle.last_core = None;
+        throttle.last_stream = None;
+        throttle.last_key.clear();
+        throttle.last_sample.clear();
+        throttle.repeat_count = 0;
+        throttle.suppressed_count = 0;
+        throttle.rate_dropped = 0;
+        drop(guard);
+        self.updates.send_replace(());
     }
 
     pub fn len(&self) -> usize {

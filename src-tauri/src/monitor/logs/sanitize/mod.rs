@@ -8,8 +8,9 @@ use super::LogStream;
 /// A negative match lets an owned ring message pass through without a copy.
 const SANITIZE_TRIGGER_TOKENS: &[&str] = &[
     "://",
-    "password",
-    "passwd",
+    "pass",
+    "pwd",
+    "cookie",
     "secret",
     "token",
     "psk",
@@ -21,9 +22,7 @@ const SANITIZE_TRIGGER_TOKENS: &[&str] = &[
     "auth",
     "obfs",
     "pbk",
-    "sid=",
-    "\"sid\"",
-    "sid:",
+    "sid",
     "short_id",
     "shortid",
     "short-id",
@@ -106,6 +105,10 @@ fn is_sensitive_key_normalized(norm: &str) -> bool {
     if matches!(
         norm,
         "password"
+            | "pass"
+            | "pwd"
+            | "cookie"
+            | "setcookie"
             | "passwd"
             | "uuid"
             | "privatekey"
@@ -175,9 +178,7 @@ pub fn redact_json_value(value: &mut serde_json::Value) {
                         }
                     }
                 }
-                if is_sensitive_key_normalized(&norm)
-                    || matches!(norm.as_str(), "pass" | "pwd" | "cookie")
-                {
+                if is_sensitive_key_normalized(&norm) {
                     let is_empty = match v {
                         serde_json::Value::Null => true,
                         serde_json::Value::String(s) => s.is_empty() || s == "***REDACTED***",
@@ -216,12 +217,6 @@ pub fn redact_json_value(value: &mut serde_json::Value) {
         }
         _ => {}
     }
-}
-
-/// YAML key names that always carry credentials in core configs but are not covered by the
-/// shared JSON predicate (Mihomo `pass`, `pwd`, `cookie`).
-fn is_sensitive_yaml_key_normalized(norm: &str) -> bool {
-    is_sensitive_key_normalized(norm) || matches!(norm, "pass" | "pwd" | "cookie")
 }
 
 /// YAML keys whose whole value is a credential rather than a single named field: Mihomo
@@ -289,9 +284,7 @@ pub fn redact_yaml_value(value: &mut serde_yaml::Value) {
                     .is_some_and(is_credential_container_key_normalized);
                 if is_container {
                     redact_yaml_credentials(val);
-                } else if norm
-                    .as_deref()
-                    .is_some_and(is_sensitive_yaml_key_normalized)
+                } else if norm.as_deref().is_some_and(is_sensitive_key_normalized)
                     && !is_empty_yaml_value(val)
                 {
                     *val = redacted_yaml_value();
