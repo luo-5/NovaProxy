@@ -173,6 +173,9 @@ def terminal_offline():
     assert inventory["corrupt"] == ["sing-geosite-ads"] and "sing-geoip-cn" in inventory["missing"]
     assert bad.read_bytes() == b"wrong"
     assert "损坏 1" in cli("doctor")
+    cli("config", "preview")
+    assert cli("doctor", "--json")["rulesets"] == inventory
+    assert bad.read_bytes() == b"wrong"
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         terminal(offline=True, terminate=sig)
     print("OK PTY resize, privacy, policy groups, opt-in scenes, daemon restarts and signal cleanup")
