@@ -188,6 +188,7 @@ fn policy_group_survives_refresh_and_matches_new_nodes() {
     excluded.name = "香港 过期".into();
     excluded.port = 447;
     report.nodes = vec![second, excluded];
+    let sub = db.get_subscription(&sub.id).unwrap().unwrap();
     db.commit_subscription_report(&sub, Some(&Default::default()), report)
         .unwrap();
     let persisted = db.get_group(&group.id).unwrap().unwrap();
@@ -463,4 +464,47 @@ fn deleting_a_policy_and_saving_a_rule_are_mutually_exclusive_in_either_order() 
     db.delete_user_group(&group.id).unwrap();
     assert!(db.upsert_routing_rule(&rule).is_err());
     assert_eq!(db.list_routing_rules().unwrap(), [detached]);
+}
+
+#[test]
+fn empty_refresh_preserves_nodes_groups_metadata_and_observers() {
+    let (db, sub, mut report) = refresh_fixture();
+    report.groups.push(NodeGroup {
+        id: "providers".into(),
+        name: "代理".into(),
+        node_ids: vec![report.nodes[0].id.clone()],
+        ..Default::default()
+    });
+    db.commit_subscription_report(&sub, Some(&Default::default()), report)
+        .unwrap();
+    let saved = db.get_subscription(&sub.id).unwrap().unwrap();
+    let groups = db.list_groups().unwrap();
+    let nodes = db.list_nodes().unwrap();
+    assert_eq!(groups.len(), 1);
+    let changed = db.subscription_changes();
+    for text in ["proxies: []", r#"{"outbounds":[{"type":"direct"}]}"#] {
+        let empty = crate::parser::parse_subscription_content(text).unwrap();
+        assert!(db
+            .commit_subscription_report(&saved, Some(&Default::default()), empty)
+            .is_err());
+        assert_eq!(db.list_nodes().unwrap(), nodes);
+        assert_eq!(db.list_groups().unwrap(), groups);
+        assert_eq!(db.get_subscription(&sub.id).unwrap().as_ref(), Some(&saved));
+        assert!(!changed.has_changed().unwrap());
+    }
+}
+
+#[test]
+fn late_refresh_cannot_overwrite_a_peer_commit() {
+    let (db, sub, mut report) = refresh_fixture();
+    db.commit_subscription_report(&sub, Some(&Default::default()), report.clone())
+        .unwrap();
+    let changed = db.subscription_changes();
+    let nodes = db.list_nodes().unwrap();
+    report.nodes[0].port = 9999;
+    assert!(db
+        .commit_subscription_report(&sub, Some(&Default::default()), report)
+        .is_err());
+    assert_eq!(db.list_nodes().unwrap(), nodes);
+    assert!(!changed.has_changed().unwrap());
 }

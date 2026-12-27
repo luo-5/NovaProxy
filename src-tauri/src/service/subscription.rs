@@ -111,10 +111,7 @@ pub async fn refresh_subscription_by_id(
     };
 
     let (report, user_info) = match fetch_and_parse_subscription(&sub, local_port, 15, 2).await {
-        Ok(res) => {
-            core_manager.telemetry().record_subscription_refresh(true);
-            res
-        }
+        Ok(res) => res,
         Err(err) => {
             core_manager.telemetry().record_subscription_refresh(false);
             tracing::warn!(
@@ -124,12 +121,6 @@ pub async fn refresh_subscription_by_id(
             return Err(err.to_string());
         }
     };
-    tracing::info!(
-        target: "novaproxy::subscription",
-        "Refreshed subscription: {} nodes",
-        report.nodes.len()
-    );
-
     let db_for_write = db.clone();
     let cm_for_write = core_manager.clone();
     let report = run_blocking(move || {
@@ -147,7 +138,10 @@ pub async fn refresh_subscription_by_id(
 
         let report = db_for_write
             .commit_subscription_report(&sub, Some(&user_info), report)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| match e {
+                crate::storage::StorageError::NotFound(message) => message,
+                _ => "订阅保存失败，请检查本地存储后重试".to_string(),
+            })?;
         cm_for_write.mark_config_dirty();
         if let Some(previous) = prev_settings
             .as_ref()
@@ -173,9 +167,11 @@ pub async fn refresh_subscription_by_id(
         }
         Ok(report)
     })
-    .await?;
-
-    Ok(report)
+    .await;
+    core_manager
+        .telemetry()
+        .record_subscription_refresh(report.is_ok());
+    report
 }
 
 /// Normalizes Unix timestamps stored as seconds (current) or legacy milliseconds into seconds.

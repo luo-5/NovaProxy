@@ -131,17 +131,25 @@ impl Database {
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(info) = info {
-            let mut current = self.subscription_conn(&tx, &source.id)?.ok_or_else(|| {
-                StorageError::NotFound("Subscription removed during refresh".into())
-            })?;
+            // Error pages can be valid empty YAML/JSON documents. Only explicit
+            // deletion may remove the entire cached inventory.
+            if report.nodes.is_empty() {
+                return Err(StorageError::NotFound(
+                    "订阅没有可用节点，已保留原有节点".into(),
+                ));
+            }
+            let mut current = self
+                .subscription_conn(&tx, &source.id)?
+                .ok_or_else(|| StorageError::NotFound("刷新期间订阅已删除".into()))?;
             if current.url != source.url
                 || current.user_agent != source.user_agent
                 || current.use_proxy != source.use_proxy
                 || current.allow_insecure_http != source.allow_insecure_http
                 || current.enabled != source.enabled
+                || current.updated_at != source.updated_at
             {
                 return Err(StorageError::NotFound(
-                    "Subscription source changed during refresh".into(),
+                    "订阅已被修改或刷新，已忽略过期结果".into(),
                 ));
             }
             apply_userinfo_to_subscription(&mut current, info);
