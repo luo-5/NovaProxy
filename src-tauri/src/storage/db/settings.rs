@@ -114,10 +114,13 @@ where
         Some(json_str) => match serde_json::from_str::<T>(&json_str) {
             Ok(parsed) => Ok(parsed),
             Err(err) => {
+                // Serde's display text can quote the offending value verbatim.
                 tracing::error!(
                     target: "novaproxy::storage",
                     setting_key = key,
-                    error = %err,
+                    category = ?err.classify(),
+                    line = err.line(),
+                    column = err.column(),
                     "Corrupted JSON detected in settings row; quarantining raw payload"
                 );
                 quarantine_corrupt_setting(conn, key, &json_str);

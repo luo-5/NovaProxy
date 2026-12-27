@@ -102,6 +102,28 @@ fn check_cli(root: &Path) {
     assert!(run(&["status"], 0).as_str().unwrap().contains("sample-503"));
     let status = run(&["--json", "status"], 0);
     assert!(status["node"].as_str().unwrap().contains("sample-503"));
+    let saved = run(
+        &[
+            "rule",
+            "expect",
+            "add",
+            "example.invalid",
+            "proxy",
+            "--note",
+            "office token=FAKEnote",
+            "--group",
+            "work https://example.invalid/sub?token=FAKEgroup",
+            "--json",
+        ],
+        0,
+    );
+    assert!(saved["note"].as_str().unwrap().contains("office"));
+    for command in ["ls", "check"] {
+        let text = run(&["rule", "expect", command], 0);
+        assert!(text.as_str().unwrap().contains("office"));
+        let json = run(&["rule", "expect", command, "--json"], 0);
+        assert!(json.to_string().contains("office"));
+    }
     assert!(!run(&["diagnose", INCIDENT], 2).as_str().unwrap().is_empty());
     let error = run(&["--json", "diagnose", INCIDENT], 2);
     assert_eq!(error["ok"], false);
@@ -172,7 +194,21 @@ async fn synthetic_incident_is_safe_across_all_outputs() {
     let root = Profile(std::env::temp_dir().join(format!("np-contract-{}", uuid::Uuid::new_v4())));
     let dir = root.0.join("logs");
     fs::create_dir_all(&dir).unwrap();
-    let db = Database::open_in_memory().unwrap();
+    // Local simulator notes must stay out of every ZIP member, including when
+    // the text has no credential syntax for the general sanitizer to recognize.
+    let path = root.0.join("diagnostics.db");
+    let db = Database::open_with_secrets(
+        &path,
+        std::sync::Arc::new(novaproxy_lib::storage::secrets::SecretBox::generate().unwrap()),
+    )
+    .unwrap();
+    rusqlite::Connection::open(&path).unwrap().execute(
+        "INSERT INTO settings(key, value_json, updated_at) VALUES ('routing_expectations', ?1, 1)",
+        [serde_json::json!([{
+            "id":"local", "target":"office.invalid", "expected_action":"proxy",
+            "note":"FAKE-private-note", "expected_target_group":"FAKE-private-group"
+        }]).to_string()],
+    ).unwrap();
     let mut node = parse_share_link("trojan://FAKEnode@127.0.0.1:443#sample").unwrap();
     node.name = INCIDENT.to_owned();
     db.upsert_node(&node).unwrap();

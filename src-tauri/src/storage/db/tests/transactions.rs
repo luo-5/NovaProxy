@@ -602,7 +602,17 @@ fn restore_or_recreate_invalidates_inflight_refresh_even_on_first_fetch() {
     let (db, sub, report) = refresh_fixture();
     let before = db.backup_snapshot().unwrap();
     let first = refresh_revision(&db, &sub);
+    let pending = db
+        .plan_subscription_refresh(
+            sub.clone(),
+            first.clone(),
+            report.clone(),
+            Default::default(),
+            None,
+        )
+        .unwrap();
     db.apply_backup(before, BackupRestoreMode::Replace).unwrap();
+    assert!(pending.commit(&db, None).is_err());
     assert!(db
         .commit_subscription_report(&sub, Some((&Default::default(), &first)), report.clone())
         .is_err());
@@ -615,6 +625,50 @@ fn restore_or_recreate_invalidates_inflight_refresh_even_on_first_fetch() {
         .is_err());
     assert_ne!(second, refresh_revision(&db, &sub));
     assert!(db.list_nodes().unwrap().is_empty());
+}
+
+#[test]
+fn subscription_preview_scrubs_active_replacement_and_policy_names() {
+    let (db, sub, mut report) = refresh_fixture();
+    let mut old = sample_node("old", Some(&sub.id));
+    old.name = "office password=FAKEpassword".into();
+    old.port = 4003;
+    db.upsert_node(&old).unwrap();
+    db.save_app_settings(&AppSettings {
+        active_node_id: Some(old.id.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    db.save_user_group(
+        &NodeGroup {
+            id: "policy".into(),
+            name: "office https://example.invalid/s/FAKEpath".into(),
+            node_ids: vec![old.id],
+            is_user_defined: true,
+            ..Default::default()
+        },
+        true,
+    )
+    .unwrap();
+    report.nodes[0].name = "backup token=FAKEtoken".into();
+    let revision = refresh_revision(&db, &sub);
+    let preview = db
+        .plan_subscription_refresh(sub, revision, report, Default::default(), None)
+        .unwrap()
+        .preview;
+    assert!(preview.active_node_removed && preview.high_impact);
+    assert!(preview
+        .active_node_name
+        .as_deref()
+        .unwrap()
+        .contains("office"));
+    assert!(preview
+        .replacement_node_name
+        .as_deref()
+        .unwrap()
+        .contains("backup"));
+    assert!(preview.affected_policy_groups[0].contains("office"));
+    assert!(!serde_json::to_string(&preview).unwrap().contains("FAKE"));
 }
 
 #[test]
@@ -827,4 +881,30 @@ fn subscription_preview_remaps_imported_groups_and_rolls_back_selection_on_write
     assert_eq!(db.get_app_settings().unwrap().active_node_id, Some(old));
     assert_eq!(db.list_nodes().unwrap(), first.nodes);
     assert_eq!(refresh_revision(&db, &sub), rev);
+}
+
+#[test]
+fn corrupt_examples_do_not_echo_an_unknown_protocol_in_storage_logs() {
+    use crate::service::expectations::{Edit, ExpectationError};
+    let db = Database::open_in_memory().unwrap();
+    let mut item = serde_json::json!({"target":"office.invalid", "expected_action":"direct"});
+    item["proto"] = "FAKE-private-value".into();
+    db.conn.lock().execute(
+        "INSERT INTO settings(key, value_json, updated_at) VALUES ('routing_expectations', ?1, 1)",
+        [serde_json::json!([item]).to_string()],
+    ).unwrap();
+    let dir = crate::test_support::WorkDir::new();
+    let path = dir.0.join("settings.log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(std::sync::Mutex::new(std::fs::File::create(&path).unwrap()))
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        assert_eq!(
+            db.routing_examples(true, Edit::List),
+            Err(ExpectationError::Storage)
+        );
+    });
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(text.contains("routing_expectations"));
+    assert!(!text.contains("FAKE-private-value"));
 }
