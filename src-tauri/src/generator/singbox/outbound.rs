@@ -184,6 +184,15 @@ pub(super) fn compile_singbox_outbound(
                 "up_mbps": hy.up_mbps,
                 "down_mbps": hy.down_mbps
             });
+            if let Some(window) = hy.recv_window_conn {
+                ob["recv_window_conn"] = json!(window);
+            }
+            if let Some(window) = hy.recv_window {
+                ob["recv_window"] = json!(window);
+            }
+            if let Some(disable) = hy.disable_mtu_discovery {
+                ob["disable_mtu_discovery"] = json!(disable);
+            }
             if let Some(auth) = &hy.auth_str {
                 ob["auth_str"] = json!(auth);
             }

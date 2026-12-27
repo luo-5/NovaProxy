@@ -492,6 +492,9 @@ async fn test_hysteria2_port_hopping_all_transports_and_naive_check() {
 
     // sing-box: Hy2 port hopping + Tcp/Ws/Grpc/Http/HttpUpgrade/Quic
     let sb_nodes = vec![
+        novaproxy_lib::parser::parse_share_link(
+            "hy://192.0.2.1:443?auth=sample&up=20&down=120&recv_window_conn=3145728&recv_window=12582912&disable_mtu_discovery=1",
+        ).unwrap(),
         hy2_hop.clone(),
         t_tcp_http.clone(),
         t_ws.clone(),
@@ -510,6 +513,9 @@ async fn test_hysteria2_port_hopping_all_transports_and_naive_check() {
         Some("node-hy2-hop"),
     )
     .expect("generate sing-box hy2+transports");
+    assert!(sb_cfg.contains("\"recv_window_conn\": 3145728"));
+    assert!(sb_cfg.contains("\"recv_window\": 12582912"));
+    assert!(sb_cfg.contains("\"disable_mtu_discovery\": true"));
     assert!(sb_cfg.contains("\"server_ports\""));
     assert!(sb_cfg.contains("20000:50000"));
     assert!(sb_cfg.contains("\"hop_interval\": \"30s\""));

@@ -157,29 +157,30 @@ fn strip_hy2_authority_ports(uri: &str) -> (String, Option<String>) {
     let mut hop_segments: Vec<String> = Vec::new();
     let mut primary_port: Option<u16> = None;
 
-    for seg in port_spec
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if let Some((start_s, end_s)) = seg.split_once('-') {
-            if let (Ok(start_p), Ok(end_p)) =
-                (start_s.trim().parse::<u16>(), end_s.trim().parse::<u16>())
-            {
-                if primary_port.is_none() && start_p > 0 {
-                    primary_port = Some(start_p);
-                }
-                if start_p > 0 && end_p >= start_p {
-                    hop_segments.push(format!("{start_p}-{end_p}"));
-                }
-            }
-        } else if let Ok(p) = seg.parse::<u16>() {
-            if primary_port.is_none() && p > 0 {
-                primary_port = Some(p);
-            } else if p > 0 {
-                hop_segments.push(p.to_string());
-            }
+    // Do not partially accept a malformed authority. Pass the original to
+    // Url::parse so that a bad segment cannot silently change the hop set.
+    for seg in port_spec.split(',').map(str::trim) {
+        let (start, end) = seg
+            .split_once('-')
+            .map_or((seg, None), |(a, b)| (a, Some(b)));
+        let Ok(port) = start.trim().parse::<u16>() else {
+            return (uri.to_string(), None);
+        };
+        if port == 0 {
+            return (uri.to_string(), None);
         }
+        if let Some(end) = end {
+            let Ok(last) = end.trim().parse::<u16>() else {
+                return (uri.to_string(), None);
+            };
+            if last < port {
+                return (uri.to_string(), None);
+            }
+            hop_segments.push(format!("{port}-{last}"));
+        } else if primary_port.is_some() {
+            hop_segments.push(port.to_string());
+        }
+        primary_port.get_or_insert(port);
     }
 
     let Some(port) = primary_port else {
@@ -298,7 +299,10 @@ pub fn parse_v1(uri: &str) -> ParseResult<ProxyNode> {
             recv_window: params
                 .get("recv_window")
                 .and_then(|v| v.parse::<u64>().ok()),
-            disable_mtu_discovery: None,
+            disable_mtu_discovery: params
+                .get("disable_mtu_discovery")
+                .or_else(|| params.get("disable-mtu-discovery"))
+                .map(|v| parse_bool_flag(Some(v))),
         }),
         subscription_id: None,
         group_id: None,
@@ -358,6 +362,9 @@ pub fn to_uri_v1(node: &ProxyNode) -> ParseResult<String> {
     }
     if let Some(rw) = hy.recv_window {
         pairs.push(("recv_window", rw.to_string()));
+    }
+    if let Some(disable) = hy.disable_mtu_discovery {
+        pairs.push(("disable_mtu_discovery", u8::from(disable).to_string()));
     }
     if let Some(ref obfs) = hy.obfs {
         if !obfs.is_empty() {
@@ -578,8 +585,8 @@ pub fn to_uri_v2(node: &ProxyNode) -> ParseResult<String> {
     if let Some(down) = hy2.down_mbps {
         pairs.push(("downmbps", down.to_string()));
     }
-    if hy2.disable_mtu_discovery == Some(true) {
-        pairs.push(("disable_mtu_discovery", "1".to_string()));
+    if let Some(disable) = hy2.disable_mtu_discovery {
+        pairs.push(("disable_mtu_discovery", u8::from(disable).to_string()));
     }
 
     let query = encode_query_pairs(&pairs);
@@ -642,5 +649,54 @@ mod tests {
         assert_eq!(hy2.down_mbps, Some(200));
         assert_eq!(hy2.ports.as_deref(), Some("20000-20099"));
         assert_eq!(hy2.hop_interval, Some(30));
+    }
+
+    #[test]
+    fn hysteria_window_sizes_and_mtu_survive_uri_and_singbox_round_trips() {
+        use crate::generator::generate_core_config;
+        use crate::model::{AppSettings, CoreType, DnsSettings, RoutingSettings};
+        let uri = "hy://192.0.2.1:443?auth=sample&recv_window_conn=3145728&recv_window=12582912&disable-mtu-discovery=1&up=20&down=120&obfs=xplus&obfsParam=abc";
+        let node = parse_v1(uri).unwrap();
+        let ProtocolConfig::Hysteria(hy) = &node.settings else {
+            panic!("expected Hysteria")
+        };
+        assert_eq!(hy.disable_mtu_discovery, Some(true));
+        assert_eq!(
+            parse_v1(&to_uri_v1(&node).unwrap()).unwrap().settings,
+            node.settings
+        );
+        let text = generate_core_config(
+            CoreType::SingBox,
+            std::slice::from_ref(&node),
+            &[],
+            &AppSettings::default(),
+            &DnsSettings::default(),
+            &RoutingSettings::default(),
+            Some(&node.id),
+        )
+        .unwrap();
+        let report = crate::parser::parse_subscription_content(&text).unwrap();
+        assert_eq!(report.nodes[0].settings, node.settings);
+    }
+
+    #[test]
+    fn hysteria2_preserves_explicit_false_and_rejects_partial_port_hops() {
+        for spec in [
+            "20000-10000",
+            "0,443",
+            "443,70000",
+            "443,,444",
+            "443,invalid",
+        ] {
+            assert!(
+                parse_v2(&format!("hy2://test@[2001:db8::1]:{spec}/")).is_err(),
+                "{spec}"
+            );
+        }
+        let node =
+            parse_v2("hy2://test@[2001:db8::1]:443,20000-21000/?disable_mtu_discovery=0").unwrap();
+        let reparsed = parse_v2(&to_uri_v2(&node).unwrap()).unwrap();
+        assert_eq!(reparsed.settings, node.settings);
+        assert_eq!(reparsed.server, node.server);
     }
 }
