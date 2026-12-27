@@ -491,3 +491,49 @@ fn test_resolve_core_archive_expected_sha256_api_digest_fallback_and_crosscheck(
         Err(UpdaterError::ChecksumUnavailable(_))
     ));
 }
+
+#[tokio::test]
+async fn cancellation_during_verification_does_not_publish_an_installer() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let temp = crate::test_support::WorkDir::new();
+    let part = temp.0.join("setup.exe.part");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let bytes = b"MZ0123456789";
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0; 1024];
+        stream.read(&mut request).await.unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        stream.write_all(bytes).await.unwrap();
+    });
+    let cancel = AtomicBool::new(false);
+    let client = build_http_client(None).unwrap();
+    let candidate = DownloadCandidate {
+        label: "test",
+        url: format!("http://{addr}/setup.exe"),
+        client: &client,
+        max_attempts: 1,
+        clear_part_before_start: false,
+    };
+    let result = download_verified_installer_from_candidates(
+        &[candidate],
+        &part,
+        "setup.exe",
+        Some(12),
+        &hex::encode(Sha256::digest(bytes)),
+        &cancel,
+        &mut |p| {
+            if p.stage == "verifying" {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        },
+    )
+    .await;
+    server.await.unwrap();
+    assert!(matches!(result, Err(UpdaterError::Cancelled)));
+    assert!(!part.exists());
+}

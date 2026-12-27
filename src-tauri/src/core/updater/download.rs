@@ -376,6 +376,10 @@ where
                         message: None,
                     });
 
+                    if cancel_flag.load(Ordering::Relaxed) {
+                        remove_part_file_with_retry(part_path);
+                        return Err(UpdaterError::Cancelled);
+                    }
                     if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
                         let _ = std::fs::remove_file(part_path);
                         let err = UpdaterError::ChecksumMismatch {
@@ -430,7 +434,13 @@ where
                     }
                     last_err = Some(err);
                     if attempt < candidate.max_attempts {
-                        tokio::time::sleep(Duration::from_millis(400 * attempt as u64)).await;
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_millis(400 * attempt as u64)) => {}
+                            _ = wait_until_cancelled(cancel_flag) => {
+                                remove_part_file_with_retry(part_path);
+                                return Err(UpdaterError::Cancelled);
+                            }
+                        }
                     }
                 }
             }
@@ -583,6 +593,9 @@ where
                     percent: Some(100),
                     message: Some("Verified cached installer".to_string()),
                 });
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return Err(UpdaterError::Cancelled);
+                }
                 return Ok(DownloadedAppInstaller {
                     release: check_result,
                     installer_path: final_path,
@@ -590,7 +603,6 @@ where
                 });
             }
         }
-        let _ = std::fs::remove_file(&final_path);
     }
 
     let part_path = updates_dir.join(format!("{safe_name}.part"));
@@ -647,10 +659,11 @@ where
     )
     .await?;
 
-    if final_path.exists() {
-        let _ = std::fs::remove_file(&final_path);
+    if cancel_flag.load(Ordering::Relaxed) {
+        remove_part_file_with_retry(&part_path);
+        return Err(UpdaterError::Cancelled);
     }
-    std::fs::rename(&part_path, &final_path)?;
+    crate::storage::atomic::replace_file_safely(&part_path, &final_path)?;
     cleanup_stale_update_files(updates_dir, &safe_name);
 
     Ok(DownloadedAppInstaller {
