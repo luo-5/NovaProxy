@@ -67,7 +67,7 @@ export function useProxyActions() {
 
   const fetchSeqRef = useRef<number>(0);
   const mountedRef = useRef(false);
-  const jumpTimerRef = useRef<number | null>(null);
+  const switchingRef = useRef(false);
   const coalesceTimer = useRef<number | null>(null);
   const cancelQueuedRefresh = useCallback(() => {
     if (coalesceTimer.current !== null) {
@@ -94,6 +94,9 @@ export function useProxyActions() {
       setNodes(nList);
       setSubscriptions(sList);
       setGroups(gList);
+      setSelectedSubId((id) =>
+        id === "manual" || sList.some((sub) => sub.id === id) ? id : "all"
+      );
       setSelectedGroupId((id) => gList.some((g) => g.id === id) ? id : "all");
       const current = useAppStore.getState().appSettings;
       if (current === previous && freshSettings) {
@@ -138,10 +141,6 @@ export function useProxyActions() {
       mountedRef.current = false;
       fetchSeqRef.current += 1;
       cancelQueuedRefresh();
-      if (jumpTimerRef.current !== null) {
-        window.clearTimeout(jumpTimerRef.current);
-        jumpTimerRef.current = null;
-      }
       window.removeEventListener("novaproxy:subscriptions-updated", onUpdated);
       window.removeEventListener("novaproxy:nodes-updated", onUpdated);
     };
@@ -293,10 +292,15 @@ export function useProxyActions() {
     node: ProxyNode,
     successToastOverride?: string
   ): Promise<boolean> => {
-    if (switchingNodeId) return false;
+    if (switchingRef.current) return false;
+    switchingRef.current = true;
     setSwitchingNodeId(node.id);
     try {
       await selectActiveNode(node.id);
+      if (!mountedRef.current) {
+        window.dispatchEvent(new CustomEvent("novaproxy:nodes-updated"));
+        return false;
+      }
       setActiveNode(node);
       const curSettings = useAppStore.getState().appSettings;
       if (curSettings) {
@@ -310,9 +314,10 @@ export function useProxyActions() {
       );
       return true;
     } catch (err) {
-      showToast(String(err));
+      if (mountedRef.current) showToast(String(err));
       return false;
     } finally {
+      switchingRef.current = false;
       setSwitchingNodeId(null);
     }
   };
@@ -415,7 +420,8 @@ export function useProxyActions() {
       const next = clearDeletedSelection(settings, deleted);
       if (next !== settings) setAppSettings(next);
     }
-    listGroups(true).then(setGroups).catch(() => {});
+    // Supersede reads started before deletion, including their group membership.
+    void fetchAll();
   };
 
   // Delete single node (confirmed via ConfirmSheet)
@@ -449,7 +455,7 @@ export function useProxyActions() {
     setBatchDeleteOpen, editNode, setEditNode, qrNode, setQrNode, exitCheckNode,
     setExitCheckNode, fileInputRef, scrollContainerRef, mobileScrollRef, scrollTop,
     setScrollTop, mobileScrollTop, setMobileScrollTop, viewportHeight, gridColumns,
-    jumpTimerRef, fetchAll, switchingNodeId, showToast, handleLocalFileChange,
+    fetchAll, switchingNodeId, showToast, handleLocalFileChange,
     handleImportClipboard, handleScanMobileQr, handlePickMobileQrImage, handleSelectActive,
     handleTestLatency, handleTestAll, copyShareLink, handleCopyLink, executeDeleteNode, applyDeletedNodes,
   } as const;

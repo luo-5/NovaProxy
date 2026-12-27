@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { deleteNode } from "../../lib/ipc";
 import {
   computeVirtualGridWindow, pickFastestNode,
@@ -15,7 +15,7 @@ export function useProxies() {
     selectedGroupId, setSelectedGroupId, selectedProtocol, setSelectedProtocol, sortBy,
     setSortBy, selectedIds, setSelectedIds, setMobileBatchMode, setBatchDeleteOpen,
     scrollContainerRef, mobileScrollRef, scrollTop, setScrollTop, mobileScrollTop,
-    setMobileScrollTop, viewportHeight, gridColumns, jumpTimerRef, switchingNodeId,
+    setMobileScrollTop, viewportHeight, gridColumns, switchingNodeId,
     showToast, handleSelectActive, handleTestAll,
   } = base;
 
@@ -275,24 +275,23 @@ export function useProxies() {
     }
   };
 
+  const pendingJump = useRef<string | null>(null);
+  useEffect(() => {
+    if (pendingJump.current === null) return;
+    // The restored list may be sorted by latency or name instead of storage order.
+    scrollToNodeByIndex(filteredNodes.findIndex((n) => n.id === pendingJump.current));
+    pendingJump.current = null;
+  }, [filteredNodes]);
+
   const handleJumpToActiveNode = () => {
     if (!activeNode) return;
     const idx = filteredNodes.findIndex((n) => n.id === activeNode.id);
     if (idx >= 0) {
       scrollToNodeByIndex(idx);
-      return;
-    }
-    const fullIdx = nodes.findIndex((n) => n.id === activeNode.id);
-    if (fullIdx >= 0) {
+    } else if (nodes.some((n) => n.id === activeNode.id)) {
+      pendingJump.current = activeNode.id;
       clearAllChipFilters();
       showToast(t("proxies.activeNodeFilteredOut"), "info");
-      if (jumpTimerRef.current !== null) {
-        window.clearTimeout(jumpTimerRef.current);
-      }
-      jumpTimerRef.current = window.setTimeout(() => {
-        jumpTimerRef.current = null;
-        scrollToNodeByIndex(fullIdx);
-      }, 60);
     }
   };
 
