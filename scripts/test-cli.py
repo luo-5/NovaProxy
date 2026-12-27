@@ -146,6 +146,23 @@ def terminal_offline():
     cli("node", "add", f"vless://{uuid}@127.0.0.1:19992#A")
     cli("group", "add", "演示分组", "--type", "selector", "--nodes", "1")
     terminal(offline=True)
+    # A once-populated policy may be emptied by edits or subscription refresh.
+    cli("scene", "enable")
+    cli("group", "edit", "演示分组", "--exclude", "香港")
+    report = cli("diagnose", "api.openai.com", "--json")
+    assert report["route"]["group_index"] == 1 and report["route"]["group_members"] == 0
+    assert report["route"]["reason"] == "empty_scene_group"
+    assert not report["engines"]["plan_available"]
+    assert "演示分组" not in json.dumps(report, ensure_ascii=False)
+    cli("scene", "disable")
+    cache = root / "runtime" / "rulesets"
+    cache.mkdir(parents=True, exist_ok=True)
+    bad = cache / "sing-geosite-ads.srs"
+    bad.write_bytes(b"wrong")
+    inventory = cli("doctor", "--json")["rulesets"]
+    assert inventory["corrupt"] == ["sing-geosite-ads"] and "sing-geoip-cn" in inventory["missing"]
+    assert bad.read_bytes() == b"wrong"
+    assert "损坏 1" in cli("doctor")
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         terminal(offline=True, terminate=sig)
     print("OK PTY resize, privacy, policy groups, opt-in scenes, daemon restarts and signal cleanup")
