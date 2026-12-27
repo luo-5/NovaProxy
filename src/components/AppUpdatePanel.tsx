@@ -1,4 +1,3 @@
-import { redactSensitiveText } from "../lib/diagnosticText";
 import React from "react";
 import { useTranslation } from "react-i18next";
 import { open as openExternalUrl } from "@tauri-apps/plugin-shell";
@@ -56,12 +55,14 @@ export const AppUpdatePanel: React.FC<AppUpdatePanelProps> = ({
     try {
       const res = await startAppUpdate(useProxy);
       if (res && onMessage) {
-        onMessage(redactSensitiveText(res.message));
+        onMessage(res.status === "permission_required"
+          ? t("dashboard.updateStagePermissionRequired")
+          : t("dashboard.updateStageLaunching"));
       }
-    } catch (err) {
-      if (onMessage) {
-        onMessage(redactSensitiveText(err));
-      }
+    } catch {
+      onMessage?.(useAppStore.getState().appUpdateUi.stage === "cancelled"
+        ? t("dashboard.updateStageCancelled")
+        : t("dashboard.updateRetryHint"));
     }
   };
 
@@ -247,7 +248,7 @@ export const AppUpdatePanel: React.FC<AppUpdatePanelProps> = ({
         <div className="sketch-banner-danger p-2.5 text-[11px] flex items-start gap-2">
           <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
           <span className="break-words">
-            {t("dashboard.updateStageFailed")}: {appUpdateUi.error}
+            {t("dashboard.updateRetryHint")}
           </span>
         </div>
       )}

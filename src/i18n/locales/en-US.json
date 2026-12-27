@@ -169,6 +169,7 @@
     "updateStageLaunching": "Verified. Launching system installer...",
     "updateStagePermissionRequired": "Allow NovaProxy to install unknown apps in Android settings, then return and tap Continue Install (no re-download needed).",
     "updateStageCancelled": "Update download cancelled",
+    "updateRetryHint": "Update incomplete. Check your network, proxy and disk space. Visit the release page if retrying fails.",
     "updateStageFailed": "Update failed",
     "trafficModeTitle": "Traffic Interception Mode",
     "trafficDirectOnly": "Direct Ports Only",

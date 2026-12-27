@@ -169,6 +169,7 @@
     "updateStageLaunching": "校验通过，正在拉起系统安装页面...",
     "updateStagePermissionRequired": "请在系统设置中允许 NovaProxy 安装应用，授权返回后点击“继续安装”（无需重新下载）",
     "updateStageCancelled": "已取消本次更新下载",
+    "updateRetryHint": "更新未完成。请检查网络、代理和可用磁盘空间，重试后仍失败请前往发布页查看。",
     "updateStageFailed": "更新失败",
     "trafficModeTitle": "流量接管模式",
     "trafficDirectOnly": "仅本地端口",

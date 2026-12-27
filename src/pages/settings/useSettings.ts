@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import {
   checkCoreUpdate, installCoreUpdate, installWintunDriver, grantTunCapabilities,
   installTunService, uninstallTunService, setClashUrlScheme, type CoreType,
@@ -15,11 +16,25 @@ export function useSettings() {
     setUrlSchemeStatus, refreshSystemReadiness, showToast,
   } = base;
 
+  const coreBusy = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  const beginCoreAction = () => {
+    if (!mounted.current || coreBusy.current || checkingAllCores || checkingCore || installingCore) return false;
+    coreBusy.current = true;
+    return true;
+  };
+
   const handleCheckCoreUpdate = async (core: CoreType) => {
-    if (checkingCore || installingCore) return;
+    if (!beginCoreAction()) return;
     setCheckingCore(core);
     try {
       const res = await checkCoreUpdate(core, updateViaProxy);
+      if (!mounted.current) return;
       setUpdateChecks((prev) => ({ ...prev, [core]: res }));
       showToast(
         res.has_update
@@ -34,18 +49,20 @@ export function useSettings() {
               defaultValue: `${core} 已是最新版本 (${res.latest_version})`,
             })
       );
-    } catch (err) {
-      showToast(String(err));
+    } catch {
+      if (mounted.current) showToast(t("dashboard.updateRetryHint"));
     } finally {
-      setCheckingCore(null);
+      coreBusy.current = false;
+      if (mounted.current) setCheckingCore(null);
     }
   };
 
   const handleInstallCoreUpdate = async (core: CoreType) => {
-    if (installingCore || checkingCore) return;
+    if (!beginCoreAction()) return;
     setInstallingCore(core);
     try {
       const res = await installCoreUpdate(core, updateViaProxy);
+      if (!mounted.current) return;
       showToast(
         t("settings.updateInstalled", {
           core,
@@ -54,20 +71,22 @@ export function useSettings() {
         })
       );
       await refreshSystemReadiness();
+      if (!mounted.current) return;
       setUpdateChecks((prev) => {
         const copy = { ...prev };
         delete copy[core];
         return copy;
       });
-    } catch (err) {
-      showToast(String(err));
+    } catch {
+      if (mounted.current) showToast(t("dashboard.updateRetryHint"));
     } finally {
-      setInstallingCore(null);
+      coreBusy.current = false;
+      if (mounted.current) setInstallingCore(null);
     }
   };
 
   const handleCheckAllCores = async () => {
-    if (checkingAllCores || checkingCore || installingCore || coreStatuses.length === 0) return;
+    if (coreStatuses.length === 0 || !beginCoreAction()) return;
     setCheckingAllCores(true);
     let updatesFound = 0;
     let failedCount = 0;
@@ -75,9 +94,11 @@ export function useSettings() {
       for (const cs of coreStatuses) {
         try {
           const res = await checkCoreUpdate(cs.core, updateViaProxy);
+          if (!mounted.current) return;
           setUpdateChecks((prev) => ({ ...prev, [cs.core]: res }));
           if (res.has_update) updatesFound += 1;
         } catch {
+          if (!mounted.current) return;
           failedCount += 1;
         }
       }
@@ -88,7 +109,8 @@ export function useSettings() {
         })
       );
     } finally {
-      setCheckingAllCores(false);
+      coreBusy.current = false;
+      if (mounted.current) setCheckingAllCores(false);
     }
   };
 
