@@ -720,12 +720,6 @@
     transition-duration: 80ms;
   }
 
-  .sketch-btn:disabled,
-  .sketch-btn[aria-disabled="true"] {
-    cursor: not-allowed;
-    opacity: 0.52;
-  }
-
   .sketch-btn-primary {
     border-color: var(--accent-blue);
     background: var(--accent-blue);
@@ -1990,4 +1984,14 @@ table tbody tr:hover {
     min-height: 0;
   }
   :root[data-ui-theme] .sketch-card-flat .skin-active-stamp { opacity: .14; }
+}
+
+/* Dim the surface instead of fading disabled labels into the paper. */
+:root[data-ui-theme] .sketch-btn:is(:disabled, [aria-disabled="true"]) {
+  cursor: not-allowed;
+  color: var(--ink-2b);
+  background: var(--paper-muted);
+  border-color: var(--line);
+  box-shadow: none;
+  opacity: 1;
 }

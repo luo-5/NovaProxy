@@ -355,6 +355,8 @@ async function textContrast() {
   let checked = 0, lowest = Infinity;
   const scope = document.querySelector("dialog[open]") || document.body;
   for (const el of scope.querySelectorAll("*")) {
+    // SVG drawings have their own fill and masks, unrelated to HTML text color.
+    if (el instanceof SVGElement) continue;
     const control = el.matches("input,textarea,select");
     if (!control && ![...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.data.trim())) continue;
     if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ||
@@ -512,8 +514,9 @@ async function previews(browser, directory, filter = ".") {
   }
   if (!saved) throw Error("No matching previews");
 }
-const counts = { pages: 0, sheets: 0, drawers: 0, toasts: 0, jadeLabels: 0 };
+const counts = { pages: 0, sheets: 0, drawers: 0, toasts: 0, labels: 0 };
 let lowestContrast = Infinity;
+const jade = { labels: 0, lowestContrast: Infinity };
 async function audit(browser, options) {
   const { skin, theme, width, state } = options;
   const label = [skin, theme, width, state].join(" ") + (options.narrow ? " narrow" : "");
@@ -523,9 +526,12 @@ async function audit(browser, options) {
     if (!cond) errors.push(detail);
   };
   const checkLabels = async (step) => {
-    if (skin !== "jade-landscape") return;
     const { checked, lowest, failures } = await page.evaluate(textContrast);
-    counts.jadeLabels += checked;
+    counts.labels += checked;
+    if (skin === "jade-landscape") {
+      jade.labels += checked;
+      jade.lowestContrast = Math.min(jade.lowestContrast, lowest);
+    }
     lowestContrast = Math.min(lowestContrast, lowest);
     check(checked && !failures.length, [step, "label contrast", ...failures]);
   };
@@ -558,6 +564,10 @@ async function audit(browser, options) {
       }
       if (tab === 7) await page.getByRole("switch", { name: "开机自动启动" }).first().waitFor();
       await page.evaluate(ready);
+      if (tab === 4 && state === "failure") {
+        // The notebook hover background used to hide the retry button text.
+        await page.locator("main .sketch-banner-danger button").first().hover();
+      }
       await checkLabels(tab);
       const info = await page.evaluate(() => {
         const main = document.querySelector("main");
@@ -619,6 +629,11 @@ async function audit(browser, options) {
           "duplicate settings",
         ]);
       if (tab === 1) {
+        if (width < 768) {
+          const unused = await page.evaluate(() => performance.getEntriesByType("resource")
+            .some((entry) => entry.name.endsWith("/heroes/sidebar-emblem.webp")));
+          check(!unused, [tab, "downloaded hidden desktop emblem"]);
+        }
         for (const pair of await page.evaluate(palette)) {
           lowestContrast = Math.min(lowestContrast, pair.ratio);
           check(pair.ratio >= 4.5, [tab, "contrast", pair]);
@@ -774,7 +789,7 @@ async function audit(browser, options) {
         }
       }),
     );
-    console.log({ total: items.length, matrix: items.length - narrow, narrow, failed, ...counts, lowestContrast });
+    console.log({ total: items.length, matrix: items.length - narrow, narrow, failed, ...counts, lowestContrast, jade });
     if (failed || !items.length) process.exitCode = 1;
   } finally {
     await b.close();

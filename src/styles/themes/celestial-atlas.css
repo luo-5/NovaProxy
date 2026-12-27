@@ -17,6 +17,7 @@
   --graphite-shadow: rgb(63 50 21 / 9%);
   --accent-blue: #1f4578;
   --status: #1d6f6a;
+  --sketch-green-ink: #185f5b;
   --atlas-gold: #a67c2e;
   --sketch-amber: #895a12;
   --sketch-red: #a02e33;
@@ -62,6 +63,7 @@
   --graphite-shadow: rgb(1 5 14 / 32%);
   --accent-blue: #72b4e8;
   --status: #54c9a4;
+  --sketch-green-ink: var(--status);
   --atlas-gold: #e0b862;
   --sketch-amber: #e0b862;
   --sketch-red: #ff9492;
@@ -107,7 +109,6 @@
   --sketch-blue: var(--accent-blue);
   --sketch-green: var(--status);
   --sketch-blue-hsl: var(--primary);
-  --sketch-green-ink: var(--status);
   --sketch-blue-ink: var(--accent-blue);
   --sketch-red-ink: var(--sketch-red);
   --sketch-amber-ink: var(--sketch-amber);

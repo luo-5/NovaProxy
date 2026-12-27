@@ -553,7 +553,7 @@ export const Connections: React.FC = () => {
                         <td className="py-2.5 px-3 font-mono text-[11px] text-muted-foreground whitespace-nowrap">
                           <span>↓ {formatBytes(c.download)} / ↑ {formatBytes(c.upload)}</span>
                           {duration && (
-                            <span className="connection-duration block text-[10px] opacity-80">{duration}</span>
+                            <span className="block text-[10px]">{duration}</span>
                           )}
                         </td>
                         <td className="py-3 px-4 text-right">

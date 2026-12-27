@@ -18,7 +18,7 @@
   --control-line: #94A3B8;
   --active-wash: rgba(29, 99, 237, 0.06);
   --graphite-shadow: rgba(15, 23, 42, 0.08);
-  --accent-blue: #1D63ED;
+  --accent-blue: #1558DC;
   --accent-blue-wash: rgba(29, 99, 237, 0.1);
   --status: #047857;
   --status-edge: rgba(4, 120, 87, 0.65);
@@ -65,7 +65,7 @@
   --sketch-amber-soft: rgba(180, 83, 9, 0.09);
   --sketch-red-soft: rgba(220, 38, 38, 0.085);
   --sketch-blue-ink: #1D4ED8;
-  --sketch-green-ink: #047857;
+  --sketch-green-ink: #036747;
   --sketch-amber-ink: #92400E;
   --sketch-red-ink: #B91C1C;
   --sketch-grid: #94A3B8;
@@ -92,7 +92,7 @@
   --control-line: #334155;
   --active-wash: rgba(59, 130, 246, 0.12);
   --graphite-shadow: rgba(0, 0, 0, 0.42);
-  --accent-blue: #3B82F6;
+  --accent-blue: #5395FF;
   --accent-blue-wash: rgba(59, 130, 246, 0.14);
   --status: #34D399;
   --status-edge: rgba(52, 211, 153, 0.65);

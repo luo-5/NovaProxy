@@ -19,15 +19,15 @@
   --control-line: rgba(38, 40, 48, 0.24);
   --active-wash: rgba(94, 120, 142, 0.075);
   --graphite-shadow: rgba(35, 35, 41, 0.075);
-  --accent-blue: #5E788E;
+  --accent-blue: #48647A;
   --accent-blue-wash: rgba(94, 120, 142, 0.1);
-  --status: #916975;
+  --status: #805563;
   --status-edge: rgba(158, 118, 130, 0.55);
-  --down: #5E788E;
-  --up: #9E7682;
+  --down: var(--accent-blue);
+  --up: var(--status);
   --latency-good: #738B91;
   --latency-mid: #A2835F;
-  --latency-bad: #A76870;
+  --latency-bad: #96565F;
   --hatch-opacity: 0.065;
   --serif: "Iowan Old Style", "Palatino Linotype", "Songti SC", "Noto Serif SC", Georgia, serif;
 
@@ -37,7 +37,7 @@
   --card-foreground: 240 8% 15%;
   --popover: 0 0% 100%;
   --popover-foreground: 240 8% 15%;
-  --primary: 208 20% 46%;
+  --primary: 208 20% 39%;
   --primary-foreground: 0 0% 100%;
   --secondary: 225 14% 96%;
   --secondary-foreground: 240 7% 26%;
@@ -73,7 +73,7 @@
   --sketch-red-soft: rgba(167, 104, 112, 0.09);
   --sketch-danger-soft: var(--sketch-red-soft);
   --sketch-blue-ink: #4F6A80;
-  --sketch-green-ink: #89626E;
+  --sketch-green-ink: #79515E;
   --sketch-amber-ink: #846744;
   --sketch-red-ink: #91565F;
   --sketch-grid: #A8ABB5;
@@ -300,21 +300,21 @@
 
 /* Ink assets placed on filled buttons (sketch-btn-primary / success / danger):
  * draw them in the button foreground instead of plain ink. */
-:root[data-ui-theme="moonlit-sketch"] .sketch-btn-primary {
+:root[data-ui-theme="moonlit-sketch"] .sketch-btn-primary:not(:disabled):not([aria-disabled="true"]) {
   color: #FFFFFF;
 }
 
-:root.dark[data-ui-theme="moonlit-sketch"] .sketch-btn-primary {
+:root.dark[data-ui-theme="moonlit-sketch"] .sketch-btn-primary:not(:disabled):not([aria-disabled="true"]) {
   color: #111215;
 }
 
 :root[data-ui-theme="moonlit-sketch"] .moonlit-ink-asset.moonlit-ink-on-accent,
-:root[data-ui-theme="moonlit-sketch"] .sketch-btn-primary .moonlit-ink-asset {
+:root[data-ui-theme="moonlit-sketch"] .sketch-btn-primary:not(:disabled):not([aria-disabled="true"]) .moonlit-ink-asset {
   filter: brightness(0) invert(1) contrast(1.35) drop-shadow(0 0 0.5px rgba(255, 255, 255, 0.75));
 }
 
 :root.dark[data-ui-theme="moonlit-sketch"] .moonlit-ink-asset.moonlit-ink-on-accent,
-:root.dark[data-ui-theme="moonlit-sketch"] .sketch-btn-primary .moonlit-ink-asset {
+:root.dark[data-ui-theme="moonlit-sketch"] .sketch-btn-primary:not(:disabled):not([aria-disabled="true"]) .moonlit-ink-asset {
   filter: brightness(0) contrast(1.2);
 }
 

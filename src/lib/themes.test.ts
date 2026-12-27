@@ -92,8 +92,8 @@ describe("UI theme registry", () => {
         light: {
           canvas: "#FAFAFB",
           paper: "#FFFFFF",
-          primary: "#5E788E",
-          status: "#916975",
+          primary: "#48647A",
+          status: "#805563",
         },
         dark: {
           canvas: "#111215",

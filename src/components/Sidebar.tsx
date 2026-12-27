@@ -315,7 +315,7 @@ export const Sidebar: React.FC = () => {
                   <span className="flex-1 min-w-0 truncate">{item.label}</span>
                   <span
                     aria-hidden="true"
-                    className="ml-auto font-mono text-[9px] tabular-nums text-[color:var(--ink-2h)]"
+                    className="ml-auto font-mono text-[9px] tabular-nums"
                   >
                     {navIndex}
                   </span>
@@ -326,7 +326,7 @@ export const Sidebar: React.FC = () => {
         </div>
 
         {illustration && (
-          <img src={illustration.heroes.sidebarEmblem} alt="" aria-hidden="true"
+          <img src={illustration.heroes.sidebarEmblem} loading="lazy" alt="" aria-hidden="true"
             className={`${illustration.prefix}-emblem pointer-events-none mx-auto select-none object-contain`} />
         )}
         {isMoonlit && (
@@ -575,7 +575,7 @@ export const Sidebar: React.FC = () => {
                       <span className="flex-1 min-w-0 truncate">{item.label}</span>
                       <span
                         aria-hidden="true"
-                        className="ml-auto font-mono text-[9px] tabular-nums text-[color:var(--ink-2h)]"
+                        className="ml-auto font-mono text-[9px] tabular-nums"
                       >
                         {String(navIdx + 1).padStart(2, "0")}
                       </span>

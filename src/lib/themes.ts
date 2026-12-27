@@ -106,13 +106,13 @@ export const UI_THEMES: readonly UiThemeDefinition[] = [
       light: {
         canvas: "#F3F6FA",
         paper: "#FFFFFF",
-        primary: "#1D63ED",
+        primary: "#1558DC",
         status: "#047857",
       },
       dark: {
         canvas: "#060B16",
         paper: "#0B1221",
-        primary: "#3B82F6",
+        primary: "#5395FF",
         status: "#34D399",
       },
     },
@@ -128,8 +128,8 @@ export const UI_THEMES: readonly UiThemeDefinition[] = [
       light: {
         canvas: "#FAFAFB",
         paper: "#FFFFFF",
-        primary: "#5E788E",
-        status: "#916975",
+        primary: "#48647A",
+        status: "#805563",
       },
       dark: {
         canvas: "#111215",

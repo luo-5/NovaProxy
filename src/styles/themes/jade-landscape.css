@@ -156,7 +156,7 @@
   opacity: 1;
   cursor: not-allowed;
 }
-:root[data-ui-theme="jade-landscape"] :is(.sketch-btn,.sketch-input):is(:disabled,[aria-disabled="true"]) {
+:root[data-ui-theme="jade-landscape"] .sketch-input:is(:disabled,[aria-disabled="true"]) {
   color: var(--ink-hb);
   border-color: var(--line);
   background: var(--paper-muted);
@@ -308,7 +308,6 @@
   border-radius: var(--sketch-organic-radius);
   border-color: var(--key-line);
 }
-:root[data-ui-theme="jade-landscape"] .connection-duration { opacity: 1; }
 :root.dark[data-ui-theme="jade-landscape"] .jade-emblem {
   filter: brightness(.85) saturate(1.3);
 }
