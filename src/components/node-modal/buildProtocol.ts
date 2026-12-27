@@ -46,7 +46,12 @@ export function buildProtocolSettingsFromForm(
   form: NodeFormState,
   editNode?: ProxyNode | null
 ): ProtocolBuildResult {
-  const secret = form.password.trim();
+  // Userinfo is literal. Trim identifiers and keys, but never trim a password
+  // or account just because it came through an editable text field.
+  const literal = (value: string) => value.trim() ? value : "";
+  const secret = ["vmess", "vless", "wireguard", "amneziawg", "masque", "tailscale", "sudoku"].includes(form.protocol)
+    ? form.password.trim()
+    : literal(form.password);
   const localAddrs = form.wgLocalAddress
     .split(",")
     .map((s) => s.trim())
@@ -135,7 +140,7 @@ export function buildProtocolSettingsFromForm(
           up_mbps: optInt(form.upMbps),
           down_mbps: optInt(form.downMbps),
           obfs_type: form.hyObfs.trim() || null,
-          obfs_password: form.hyObfsPassword.trim() || null,
+          obfs_password: literal(form.hyObfsPassword) || null,
           ports: form.hyPorts.trim() || null,
           hop_interval: optInt(form.hyHopInterval),
           disable_mtu_discovery: form.hy2DisableMtuDiscovery
@@ -228,7 +233,7 @@ export function buildProtocolSettingsFromForm(
           password: secret,
           inner_protocol: form.shadowtlsInnerProto.trim() || null,
           inner_method: form.shadowtlsInnerMethod.trim() || null,
-          inner_password: form.shadowtlsInnerPass.trim() || null,
+          inner_password: literal(form.shadowtlsInnerPass) || null,
         },
       };
     case "naive":
@@ -239,7 +244,7 @@ export function buildProtocolSettingsFromForm(
         ok: true,
         settings: {
           kind: "naive",
-          username: form.username.trim(),
+          username: literal(form.username),
           password: secret,
           extra_headers: {},
           insecure_concurrency: null,
@@ -266,7 +271,7 @@ export function buildProtocolSettingsFromForm(
         ok: true,
         settings: {
           kind: "mieru",
-          username: form.username.trim(),
+          username: literal(form.username),
           password: secret,
           transport: form.mieruTransport || "TCP",
           port_range: form.mieruPortRange.trim() || null,
@@ -281,10 +286,10 @@ export function buildProtocolSettingsFromForm(
         ok: true,
         settings: {
           kind: "ssh",
-          user: form.username.trim(),
+          user: literal(form.username),
           password: secret || null,
           private_key: form.sshPrivateKey.trim() || null,
-          private_key_passphrase: form.sshPassphrase.trim() || null,
+          private_key_passphrase: literal(form.sshPassphrase) || null,
           host_key: [],
           host_key_algorithms: [],
           client_version: null,
@@ -295,7 +300,7 @@ export function buildProtocolSettingsFromForm(
         ok: true,
         settings: {
           kind: "socks5",
-          username: form.username.trim() || null,
+          username: literal(form.username) || null,
           password: secret || null,
           udp: true,
         },
@@ -305,7 +310,7 @@ export function buildProtocolSettingsFromForm(
         ok: true,
         settings: {
           kind: "http",
-          username: form.username.trim() || null,
+          username: literal(form.username) || null,
           password: secret || null,
           headers: {},
         },
@@ -315,7 +320,7 @@ export function buildProtocolSettingsFromForm(
         ok: true,
         settings: {
           kind: "trusttunnel",
-          username: form.username.trim(),
+          username: literal(form.username),
           password: secret,
           quic: form.trustQuic,
           health_check: form.trustHealthCheck,

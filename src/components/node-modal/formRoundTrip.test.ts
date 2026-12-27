@@ -198,3 +198,25 @@ describe("manual node submission", () => {
     }
   });
 });
+
+describe("literal credentials in the editor", () => {
+  it.each(["http", "socks5", "ssh", "mieru", "naive", "trusttunnel"] as const)(
+    "keeps encoded separators, IPv6 and intentional spaces when changing %s credentials",
+    (protocol) => {
+      const username = " 用户 @ : % # ? ";
+      const password = " @:%25 # ? 中文 ";
+      const form = {
+        ...createDefaultFormState(), name: "入口", server: "2001:db8::1", port: "443",
+        protocol, username, password,
+      };
+      const created = submitNode(form);
+      if (!created.ok) throw new Error(created.errorKey);
+      const key = protocol === "ssh" ? "user" : "username";
+      expect(created.node.settings).toMatchObject({ [key]: username, password });
+      const edited = submitNode({ ...hydrateFormFromNode(created.node), password: password + " " }, created.node);
+      if (!edited.ok) throw new Error(edited.errorKey);
+      expect(edited.node.settings).toMatchObject({ [key]: username, password: password + " " });
+      expect(edited.node.server).toBe(form.server);
+    }
+  );
+});
