@@ -9,6 +9,7 @@ pub(crate) struct SwitchSnapshot {
 
 pub(crate) struct NodeSwitch<'a> {
     manager: &'a CoreManager,
+    generation: u64,
     _lifecycle: tokio::sync::MutexGuard<'a, ()>,
     pub(crate) hot_switched: Option<CoreType>,
 }
@@ -76,6 +77,7 @@ impl CoreManager {
         self.switch_is_current(expected, hot_switched.is_some())
             .then_some(NodeSwitch {
                 manager: self,
+                generation: expected.generation,
                 _lifecycle: lifecycle,
                 hot_switched,
             })
@@ -88,7 +90,7 @@ impl NodeSwitch<'_> {
         req: CoreStartRequest,
     ) -> Result<CoreStatusInfo, ManagerError> {
         self.manager.stop_locked().await?;
-        self.manager.start_locked(req).await
+        self.manager.start_locked(req, self.generation).await
     }
 
     pub(crate) async fn stop(&self) -> Result<CoreStatusInfo, ManagerError> {

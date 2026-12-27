@@ -26,10 +26,11 @@ impl CoreManager {
     pub(super) fn start_locked_boxed(
         &self,
         req: CoreStartRequest,
+        target_generation: u64,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<CoreStatusInfo, ManagerError>> + Send + '_>,
     > {
-        Box::pin(self.start_locked(req))
+        Box::pin(self.start_locked(req, target_generation))
     }
 
     /// Starts the proxy core with pre-flight configuration check, automatic port conflict resolution,
@@ -40,17 +41,24 @@ impl CoreManager {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<CoreStatusInfo, ManagerError>> + Send + '_>,
     > {
+        // The request is already rendered. An edit while queued must still
+        // require a restart, even if it happens before we acquire the mutex.
+        let target_generation = self.state.lock().config_generation;
         Box::pin(async move {
             let _lifecycle = self.lifecycle_lock.lock().await;
-            self.start_locked_boxed(req).await
+            // A manual start supersedes both a running process and a crashed
+            // session's pending retries, even if this request fails preflight.
+            self.stop_locked().await?;
+            self.start_locked_boxed(req, target_generation).await
         })
     }
 
     pub(super) async fn start_locked(
         &self,
         req: CoreStartRequest,
+        target_generation: u64,
     ) -> Result<CoreStatusInfo, ManagerError> {
-        let result = self.start_locked_impl(req).await;
+        let result = self.start_locked_impl(req, target_generation).await;
         if result.is_err() {
             // The start attempt failed: scrub every runtime config written during it so node
             // credentials never linger on disk while no core is running.
@@ -62,20 +70,9 @@ impl CoreManager {
     async fn start_locked_impl(
         &self,
         req: CoreStartRequest,
+        target_generation: u64,
     ) -> Result<CoreStatusInfo, ManagerError> {
         let start_total_timer = Instant::now();
-        let target_generation = self.state.lock().config_generation;
-
-        // If already running or starting, stop cleanly first while holding lifecycle_lock
-        {
-            let current = self.state.lock().status.lifecycle.clone();
-            if matches!(
-                current,
-                CoreLifecycleState::Running | CoreLifecycleState::Starting
-            ) {
-                self.stop_locked().await?;
-            }
-        }
 
         let core = req.core_type.unwrap_or(CoreType::SingBox);
         let record_start_err = |port_ms: u64, spawn_ms: u64, reassigned: bool, err: &str| {
@@ -714,8 +711,6 @@ impl CoreManager {
 
     /// Restarts the core with the given request under the same lifecycle mutex
     pub async fn restart(&self, req: CoreStartRequest) -> Result<CoreStatusInfo, ManagerError> {
-        let _lifecycle = self.lifecycle_lock.lock().await;
-        self.stop_locked().await?;
-        self.start_locked(req).await
+        self.start(req).await
     }
 }

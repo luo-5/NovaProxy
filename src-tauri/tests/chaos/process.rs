@@ -100,6 +100,11 @@ async fn sigkill_recovers_three_times_then_opens_the_one_minute_breaker() {
             assert!(Instant::now() >= earliest_restart, "retry skipped backoff");
             let running = events.recv().await.unwrap();
             assert!(matches!(running.lifecycle, CoreLifecycleState::Running));
+            assert_eq!(
+                manager.is_config_dirty(),
+                crash > 1,
+                "replaying a cached request must not mark later DB edits as applied"
+            );
             let pid = running.pid.expect("live child");
             assert!(pid > 1 && pid != std::process::id() && !pids.contains(&pid));
             pids.push(pid);
@@ -125,6 +130,9 @@ async fn sigkill_recovers_three_times_then_opens_the_one_minute_breaker() {
                 }
             ));
             assert!(exited.pid.is_none() && exited.upstream_pid.is_none());
+            if crash == 1 {
+                manager.mark_config_dirty();
+            }
             assert!(
                 !PathBuf::from(format!("/proc/{pid}")).exists(),
                 "child must be reaped"

@@ -290,6 +290,42 @@ async fn listener_readiness_distinguishes_closed_and_listening_sockets() {
 }
 
 #[tokio::test]
+async fn failed_manual_start_cancels_crashed_session_retries() {
+    let root = crate::test_support::WorkDir::new();
+    let mgr = CoreManager::new(&root.0, root.0.join("runtime"));
+    {
+        let mut state = mgr.state.lock();
+        state.status.lifecycle = CoreLifecycleState::Crashed {
+            exit_code: Some(1),
+            reason: "fixture".into(),
+        };
+        state.active_instance_id = 45;
+        state.last_start_request = Some(CoreStartRequest::default());
+        state.crash_timestamps.push_back(100);
+    }
+    // A missing replacement binary fails *after* entering Starting. The
+    // old supervisor must no longer match this new Crashed state.
+    let result = mgr
+        .start(CoreStartRequest {
+            core_type: Some(CoreType::Xray),
+            config_json: Some(r#"{"inbounds":[],"outbounds":[]}"#.into()),
+            ..Default::default()
+        })
+        .await;
+    assert!(matches!(
+        result,
+        Err(ManagerError::Process(ProcessError::BinaryNotFound(_)))
+    ));
+    let state = mgr.state.lock();
+    assert!(matches!(
+        state.status.lifecycle,
+        CoreLifecycleState::Crashed { .. }
+    ));
+    assert_ne!(state.active_instance_id, 45);
+    assert!(state.crash_timestamps.is_empty());
+}
+
+#[tokio::test]
 async fn stopping_crashed_relay_resets_session_and_pending_recovery() {
     let root = crate::test_support::WorkDir::new();
     let mgr = CoreManager::new(&root.0, root.0.join("runtime"));

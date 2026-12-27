@@ -52,7 +52,12 @@ impl CoreManager {
                             record_crash_in_sliding_window(&mut guard.crash_timestamps, now);
                         let count = recent_1m as u32;
                         let auto_heal = guard.auto_heal;
-                        let req = guard.last_start_request.clone();
+                        // Retrying reuses the old rendered config, even when a
+                        // DB edit happened before the crash or during backoff.
+                        let req = guard
+                            .last_start_request
+                            .clone()
+                            .zip(guard.started_generation);
 
                         let reason = format!(
                             "Core {} exited unexpectedly (exit code: {:?})",
@@ -103,7 +108,7 @@ impl CoreManager {
                 };
 
                 if should_retry {
-                    if let Some(req) = retry_req {
+                    if let Some((req, generation)) = retry_req {
                         let mgr = self.clone();
                         tokio::spawn(async move {
                             for cur_attempt in attempt..=3 {
@@ -149,7 +154,7 @@ impl CoreManager {
                                     }
                                     break;
                                 }
-                                match mgr.start_locked_boxed(req.clone()).await {
+                                match mgr.start_locked_boxed(req.clone(), generation).await {
                                     Ok(_) => {
                                         mgr.emit_log(
                                                 Some(core),
