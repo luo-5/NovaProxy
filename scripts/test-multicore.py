@@ -185,6 +185,14 @@ def exercise(core, a, b, target, relay=False):
             rows = cli("conn", "ls")
             if core == "xray":
                 assert rows == [] and not status["supports_clash_api"]
+                # A successful config check alone cannot prove that this Xray
+                # version enforces the block. Repeat the same live request.
+                cli("rule", "add", "port", str(target), "block")
+                blocked = cli("restart", "--core", "xray")
+                pids.add(blocked["pid"])
+                assert blocked["running"] and blocked["core"] == "xray"
+                forward("blocked")
+                print("OK standalone Xray blocked the previously reachable loopback port", flush=True)
             else:
                 pools = cli("group", "ls")
                 assert len(pools) == 3 and all(g["nodes"] == 2 and g["now"] in ("alpha", "beta")
