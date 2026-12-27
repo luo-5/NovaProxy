@@ -541,6 +541,9 @@ pub fn generate_multi_core_relay_with_resolved_ips(
 }
 
 #[cfg(test)]
+mod profile;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::TransportConfig;
