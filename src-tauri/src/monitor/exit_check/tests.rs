@@ -168,3 +168,58 @@ fn test_should_reuse_running_core_only_in_global_mode() {
         "node-1"
     ));
 }
+
+#[tokio::test]
+async fn exit_check_rejects_incomplete_success_bodies() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut req = [0u8; 512];
+        let _ = stream.read(&mut req).await.unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nloc=US\n")
+            .await
+            .unwrap();
+    });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let result = probe_single_service(
+        &client,
+        &ExitCheckCancelToken::new(),
+        "openai",
+        "OpenAI",
+        &format!("http://{addr}/trace"),
+    )
+    .await;
+    server.await.unwrap();
+    assert_eq!(result.http_status, Some(200));
+    assert_eq!(result.status, ServiceCheckStatus::Error);
+    assert_eq!(result.latency_ms, None);
+}
+
+#[tokio::test]
+async fn switching_a_live_route_or_cancelling_wins_over_queued_results() {
+    let (change, changes) = tokio::sync::watch::channel(());
+    change.send_replace(());
+    let store = ExitCheckCancelStore::default();
+    let old = store.start_new();
+    let active = store.start_new();
+    assert!(guard_exit_probe(&old, changes.clone(), false, async { 1 })
+        .await
+        .is_err());
+    assert!(
+        guard_exit_probe(&active, changes.clone(), true, async { 1 })
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        guard_exit_probe(&active, changes.clone(), false, async { 1 })
+            .await
+            .unwrap(),
+        1
+    );
+    store.cancel_current();
+    assert!(guard_exit_probe(&active, changes, false, async { 1 })
+        .await
+        .is_err());
+}

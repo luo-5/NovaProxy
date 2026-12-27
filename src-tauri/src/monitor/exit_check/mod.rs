@@ -145,9 +145,10 @@ pub struct NodeExitCheckReport {
 }
 
 fn build_proxied_client(proxy_url: &str) -> Result<reqwest::Client, String> {
-    let proxy = reqwest::Proxy::all(proxy_url).map_err(|e| format!("Invalid proxy URL: {e}"))?;
+    let proxy = reqwest::Proxy::all(proxy_url).map_err(|_| "本地代理地址无效")?;
     reqwest::Client::builder()
         .proxy(proxy)
+        .https_only(true)
         .user_agent("NovaProxy-ExitCheck/1.0")
         .pool_max_idle_per_host(0)
         .redirect(reqwest::redirect::Policy::limited(3))
@@ -168,7 +169,7 @@ async fn read_bounded_text(
         let next = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err("Cancelled".to_string()),
-            c = resp.chunk() => c.map_err(|e| e.to_string())?,
+            c = resp.chunk() => c.map_err(|e| if e.is_timeout() { "Timeout" } else { "响应正文不完整" })?,
         };
         let Some(chunk) = next else {
             break;
@@ -194,7 +195,7 @@ async fn probe_exit_ip(
     let primary = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err("Cancelled".to_string()),
-        res = tokio::time::timeout(IP_TIMEOUT, client.get("https://ipwho.is/").send()) => res,
+        res = tokio::time::timeout(IP_TIMEOUT, client.get("https://ipwho.is/").timeout(IP_TIMEOUT).send()) => res,
     };
     if let Ok(Ok(resp)) = primary {
         if resp.status().is_success() {
@@ -211,7 +212,7 @@ async fn probe_exit_ip(
     let fallback = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err("Cancelled".to_string()),
-        res = tokio::time::timeout(IP_TIMEOUT, client.get("https://ipapi.co/json/").send()) => res,
+        res = tokio::time::timeout(IP_TIMEOUT, client.get("https://ipapi.co/json/").timeout(IP_TIMEOUT).send()) => res,
     };
     match fallback {
         Ok(Ok(resp)) if resp.status().is_success() => {
@@ -229,7 +230,7 @@ async fn probe_single_service(
     cancel: &ExitCheckCancelToken,
     id: &'static str,
     label: &'static str,
-    url: &'static str,
+    url: &str,
 ) -> ServiceReachabilityItem {
     if cancel.is_cancelled() {
         return ServiceReachabilityItem {
@@ -256,7 +257,7 @@ async fn probe_single_service(
                 note: Some("Cancelled".to_string()),
             };
         }
-        res = tokio::time::timeout(SERVICE_TIMEOUT, client.get(url).send()) => res,
+        res = tokio::time::timeout(SERVICE_TIMEOUT, client.get(url).timeout(SERVICE_TIMEOUT).send()) => res,
     };
     match sent {
         Ok(Ok(resp)) => {
@@ -267,18 +268,21 @@ async fn probe_single_service(
             } else {
                 match read_bounded_text(resp, MAX_META_BODY_BYTES, cancel).await {
                     Ok(text) => text,
-                    Err(err) if err == "Cancelled" => {
+                    Err(err) => {
                         return ServiceReachabilityItem {
                             id: id.to_string(),
                             label: label.to_string(),
-                            status: ServiceCheckStatus::Error,
+                            status: if err == "Timeout" {
+                                ServiceCheckStatus::Timeout
+                            } else {
+                                ServiceCheckStatus::Error
+                            },
                             http_status: Some(code),
-                            latency_ms: Some(ms),
+                            latency_ms: None,
                             region: None,
-                            note: Some("Cancelled".to_string()),
+                            note: Some(err),
                         };
                     }
-                    Err(_) => String::new(),
                 }
             };
             let (status, region, note) = classify_service_response(id, code, &body);
@@ -295,18 +299,22 @@ async fn probe_single_service(
         Ok(Err(e)) => ServiceReachabilityItem {
             id: id.to_string(),
             label: label.to_string(),
-            status: ServiceCheckStatus::Error,
+            status: if e.is_timeout() {
+                ServiceCheckStatus::Timeout
+            } else {
+                ServiceCheckStatus::Error
+            },
             http_status: None,
-            latency_ms: Some(started.elapsed().as_millis() as u64),
+            latency_ms: None,
             region: None,
-            note: Some(e.to_string()),
+            note: Some("服务请求失败".to_owned()),
         },
         Err(_) => ServiceReachabilityItem {
             id: id.to_string(),
             label: label.to_string(),
             status: ServiceCheckStatus::Timeout,
             http_status: None,
-            latency_ms: Some(SERVICE_TIMEOUT.as_millis() as u64),
+            latency_ms: None,
             region: None,
             note: Some("Timeout".to_string()),
         },
@@ -331,6 +339,20 @@ pub(crate) fn should_reuse_running_core_for_exit_check(
         && (status.local_sysproxy_port.is_some() || status.actual_mixed_port.is_some())
 }
 
+async fn guard_exit_probe<T>(
+    cancel: &ExitCheckCancelToken,
+    mut status_changes: tokio::sync::watch::Receiver<()>,
+    reuse_running: bool,
+    probe: impl std::future::Future<Output = T>,
+) -> Result<T, String> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err("Cancelled".to_string()),
+        _ = status_changes.changed(), if reuse_running => Err("体检期间线路已更改，请重新体检".to_string()),
+        result = probe => Ok(result),
+    }
+}
+
 /// Runs an on-demand exit health check for `node` through either the active running core
 /// (only when currently running in Global mode on `node`) or an isolated ephemeral single-node core.
 pub async fn check_node_exit_health_impl(
@@ -346,6 +368,7 @@ pub async fn check_node_exit_health_impl(
         return Err("Cancelled".to_string());
     }
     let started = Instant::now();
+    let changes = core_manager.status_changes();
     let status = core_manager.status();
     let reuse_running = should_reuse_running_core_for_exit_check(
         &status,
@@ -356,21 +379,8 @@ pub async fn check_node_exit_health_impl(
 
     let mut ephemeral = None;
     let proxy_url = if reuse_running {
-        if let Some(lp) = status.local_sysproxy_port {
-            format!("socks5h://127.0.0.1:{lp}")
-        } else {
-            let port = status.actual_mixed_port.unwrap_or(settings.mixed_port);
-            if settings.allow_lan
-                && !settings.allow_lan_username.trim().is_empty()
-                && !settings.allow_lan_password.is_empty()
-            {
-                let u = urlencoding::encode(settings.allow_lan_username.trim());
-                let p = urlencoding::encode(&settings.allow_lan_password);
-                format!("socks5h://{u}:{p}@127.0.0.1:{port}")
-            } else {
-                format!("socks5h://127.0.0.1:{port}")
-            }
-        }
+        crate::service::runtime::build_updater_proxy_url(&status, Some(settings))
+            .ok_or_else(|| "当前内核未提供可用的本地代理端口".to_owned())?
     } else {
         let spawned = spawn_single_node_ephemeral_socks(
             core_manager,
@@ -400,64 +410,71 @@ pub async fn check_node_exit_health_impl(
         }
     };
 
-    let (ip_res, gemini, openai, claude, youtube, netflix) = tokio::join!(
-        probe_exit_ip(&client, &cancel),
-        probe_single_service(
-            &client,
-            &cancel,
-            "gemini",
-            "Gemini",
-            "https://gemini.google.com/"
-        ),
-        probe_single_service(
-            &client,
-            &cancel,
-            "openai",
-            "OpenAI / ChatGPT",
-            "https://chatgpt.com/cdn-cgi/trace"
-        ),
-        probe_single_service(
-            &client,
-            &cancel,
-            "claude",
-            "Claude",
-            "https://claude.ai/cdn-cgi/trace"
-        ),
-        probe_single_service(
-            &client,
-            &cancel,
-            "youtube",
-            "YouTube",
-            "https://www.youtube.com/generate_204"
-        ),
-        probe_single_service(
-            &client,
-            &cancel,
-            "netflix",
-            "Netflix",
-            "https://www.netflix.com/title/81280792"
-        ),
-    );
-
-    let throughput = if include_speed_test && !cancel.is_cancelled() {
-        Some(
-            run_capped_throughput_probe(
+    let probes = async {
+        let results = tokio::join!(
+            probe_exit_ip(&client, &cancel),
+            probe_single_service(
                 &client,
-                "https://speed.cloudflare.com/__down?bytes=3145728",
-                MAX_SPEEDTEST_BYTES,
-                SPEEDTEST_TIMEOUT,
                 &cancel,
-            )
-            .await,
-        )
-    } else {
-        None
-    };
+                "gemini",
+                "Gemini",
+                "https://gemini.google.com/"
+            ),
+            probe_single_service(
+                &client,
+                &cancel,
+                "openai",
+                "OpenAI / ChatGPT",
+                "https://chatgpt.com/cdn-cgi/trace"
+            ),
+            probe_single_service(
+                &client,
+                &cancel,
+                "claude",
+                "Claude",
+                "https://claude.ai/cdn-cgi/trace"
+            ),
+            probe_single_service(
+                &client,
+                &cancel,
+                "youtube",
+                "YouTube",
+                "https://www.youtube.com/generate_204"
+            ),
+            probe_single_service(
+                &client,
+                &cancel,
+                "netflix",
+                "Netflix",
+                "https://www.netflix.com/title/81280792"
+            ),
+        );
 
+        let throughput = if include_speed_test && !cancel.is_cancelled() {
+            Some(
+                run_capped_throughput_probe(
+                    &client,
+                    "https://speed.cloudflare.com/__down?bytes=3145728",
+                    MAX_SPEEDTEST_BYTES,
+                    SPEEDTEST_TIMEOUT,
+                    &cancel,
+                )
+                .await,
+            )
+        } else {
+            None
+        };
+
+        (results, throughput)
+    };
+    let result = guard_exit_probe(&cancel, changes, reuse_running, probes).await;
     if let Some(ep) = ephemeral {
         ep.shutdown().await;
     }
-
+    if cancel.is_cancelled() {
+        return Err("Cancelled".into());
+    }
+    let ((ip_res, gemini, openai, claude, youtube, netflix), throughput) = result?;
     let (exit_ip, country, country_code, city, asn, org, ip_error) = match ip_res {
         Ok(p) => (p.ip, p.country, p.country_code, p.city, p.asn, p.org, None),
         Err(e) => (None, None, None, None, None, None, Some(e)),

@@ -1,5 +1,5 @@
-import { redactSensitiveText } from "../lib/diagnosticText";
-import React, { useEffect, useRef, useState } from "react";
+import type React from "react";
+import { useNodeExitCheck } from "./useNodeExitCheck";
 import { useTranslation } from "react-i18next";
 import {
   Activity,
@@ -11,9 +11,6 @@ import {
   Globe,
 } from "./icons/SketchIcons";
 import {
-  cancelNodeExitCheck,
-  checkNodeExitHealth,
-  type NodeExitCheckReport,
   type ProxyNode,
   type ServiceCheckStatus,
 } from "../lib/ipc";
@@ -32,66 +29,8 @@ export const NodeExitCheckModal: React.FC<NodeExitCheckModalProps> = ({
   onClose,
 }) => {
   const { t } = useTranslation();
-  const [includeSpeedTest, setIncludeSpeedTest] = useState<boolean>(false);
-  const [running, setRunning] = useState<boolean>(false);
-  const [report, setReport] = useState<NodeExitCheckReport | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const runGenRef = useRef<number>(0);
-  const runningRef = useRef<boolean>(false);
-
-  const cancelActiveRun = () => {
-    if (!runningRef.current) return;
-    runningRef.current = false;
-    void cancelNodeExitCheck().catch(() => {
-      // Ignore cancel IPC failures while closing/switching
-    });
-  };
-
-  useEffect(() => {
-    cancelActiveRun();
-    runGenRef.current += 1;
-    setReport(null);
-    setErrorMsg(null);
-    setRunning(false);
-    return () => {
-      runGenRef.current += 1;
-      cancelActiveRun();
-    };
-  }, [isOpen, node?.id]);
-
-  const handleRun = async () => {
-    if (!node || runningRef.current) return;
-    const gen = ++runGenRef.current;
-    runningRef.current = true;
-    setRunning(true);
-    setErrorMsg(null);
-    try {
-      const res = await checkNodeExitHealth(node.id, includeSpeedTest);
-      if (runGenRef.current === gen) {
-        setReport(res);
-      }
-    } catch (err) {
-      if (runGenRef.current === gen) {
-        setErrorMsg(String(err));
-      }
-    } finally {
-      if (runGenRef.current === gen) {
-        runningRef.current = false;
-        setRunning(false);
-      }
-    }
-  };
-
-  const handleCancel = async () => {
-    runGenRef.current += 1;
-    runningRef.current = false;
-    setRunning(false);
-    try {
-      await cancelNodeExitCheck();
-    } catch {
-      // Ignore cancel IPC failures while closing
-    }
-  };
+  const { includeSpeedTest, setIncludeSpeedTest, running, report, errorMsg, handleRun, handleCancel } =
+    useNodeExitCheck(isOpen, node?.id);
 
   const statusBadge = (status: ServiceCheckStatus) => {
     switch (status) {
@@ -202,10 +141,10 @@ export const NodeExitCheckModal: React.FC<NodeExitCheckModalProps> = ({
               </div>
               {report.exit_ip ? (
                 <div className="space-y-1">
-                  <div className="text-sm font-mono font-semibold text-foreground select-all">
+                  <div className="text-sm font-mono font-semibold text-foreground select-all break-all">
                     {report.exit_ip}
                   </div>
-                  <div className="text-[11px] text-muted-foreground flex flex-wrap gap-x-3 gap-y-0.5">
+                  <div className="text-[11px] text-muted-foreground flex flex-wrap break-all gap-x-3 gap-y-0.5">
                     <span>
                       {[report.country_code, report.country, report.city]
                         .filter(Boolean)
@@ -217,7 +156,7 @@ export const NodeExitCheckModal: React.FC<NodeExitCheckModalProps> = ({
                 </div>
               ) : (
                 <div className="text-xs text-[color:var(--sketch-amber-ink)]">
-                  {redactSensitiveText(report.ip_error ?? t("exitCheck.statusError"))}
+                  {t("exitCheck.ipFailed")}
                 </div>
               )}
             </div>
@@ -251,7 +190,7 @@ export const NodeExitCheckModal: React.FC<NodeExitCheckModalProps> = ({
                             svc.region ?? null,
                           ]
                             .filter(Boolean)
-                            .join(" · ") || redactSensitiveText(svc.note || "--")}
+                            .join(" · ") || "--"}
                         </div>
                       </div>
                       <span className={`sketch-badge text-[10px] shrink-0 ${badge.cls}`}>
@@ -272,7 +211,7 @@ export const NodeExitCheckModal: React.FC<NodeExitCheckModalProps> = ({
                   </div>
                   <div className="text-[10px] font-mono text-muted-foreground mt-0.5">
                     {report.throughput.error
-                      ? redactSensitiveText(report.throughput.error)
+                      ? t("exitCheck.speedFailed")
                       : `${formatBytes(report.throughput.bytes_downloaded)} · ${
                           report.throughput.duration_ms
                         } ms`}
