@@ -229,31 +229,9 @@ pub fn generate_mihomo_config_with_verified_rulesets(
     out.push_str("profile:\n");
     out.push_str("  store-selected: false\n");
     out.push_str("  store-fake-ip: true\n");
-    if verified_rulesets.is_some() {
-        // Default locked rulesets and Geo databases are verified locally before startup;
-        // disable Mihomo auto-downloads and omit remote geox-url entries.
-        out.push_str("geo-auto-update: false\n");
-    } else {
-        out.push_str("geox-url:\n");
-        out.push_str(&format!(
-            "  geoip: \"{}\"\n",
-            crate::core::rulesets::pinned_url("mihomo-geoip-dat").unwrap_or(
-                "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@c901718ee805682b71574efb09e8114cfe955801/geoip.dat"
-            )
-        ));
-        out.push_str(&format!(
-            "  geosite: \"{}\"\n",
-            crate::core::rulesets::pinned_url("mihomo-geosite-dat").unwrap_or(
-                "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@c901718ee805682b71574efb09e8114cfe955801/geosite.dat"
-            )
-        ));
-        out.push_str(&format!(
-            "  mmdb: \"{}\"\n",
-            crate::core::rulesets::pinned_url("mihomo-country-mmdb").unwrap_or(
-                "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@c901718ee805682b71574efb09e8114cfe955801/country.mmdb"
-            )
-        ));
-    }
+    // All generated GeoIP/GeoSite matches use rule providers. Declaring geox-url
+    // would force preflight to stage three unrelated databases, even in Global.
+    out.push_str("geo-auto-update: false\n");
 
     if settings.tun_mode {
         out.push_str("tun:\n");

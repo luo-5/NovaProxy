@@ -662,3 +662,29 @@ fn generated_names_skip_explicit_suffixes_and_reserved_tags_in_slice_order() {
         ]
     );
 }
+
+#[test]
+fn generated_routes_never_require_native_geox_databases() {
+    for mode in [RoutingMode::Global, RoutingMode::Direct, RoutingMode::Rule] {
+        let routing = RoutingSettings {
+            mode,
+            ..Default::default()
+        };
+        let cfg = generate_mihomo_config(
+            &[],
+            &[],
+            &AppSettings::default(),
+            &DnsSettings::default(),
+            &routing,
+            None,
+        )
+        .unwrap();
+        assert!(!cfg.contains("geox-url:"), "{mode:?}");
+        assert!(cfg.contains("geo-auto-update: false"));
+        assert_eq!(cfg.contains("rule-providers:"), mode == RoutingMode::Rule);
+        assert_eq!(
+            cfg.contains("rule-set:cn-domain"),
+            mode == RoutingMode::Rule
+        );
+    }
+}
