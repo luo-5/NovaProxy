@@ -249,9 +249,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   setAppUpdateInfo: (info) => set({ appUpdateInfo: info }),
   appUpdateUi: INITIAL_APP_UPDATE_UI_STATE,
   applyAppUpdateProgress: (progress) =>
-    set((state) => ({
-      appUpdateUi: reduceAppUpdateProgress(state.appUpdateUi, progress),
-    })),
+    set((state) => {
+      // Terminal events may precede the command reply. Only the reply releases
+      // the install lock, and delayed events must not start a new download.
+      if (!state.appUpdateUi.running) return state;
+      const next = reduceAppUpdateProgress(state.appUpdateUi, progress);
+      return next.running ? { appUpdateUi: next } : state;
+    }),
   startAppUpdate: async (useProxy) => {
     if (get().appUpdateUi.running) return null;
     set({
@@ -285,5 +289,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // ignore cancellation transport errors
     }
   },
-  resetAppUpdateUi: () => set({ appUpdateUi: INITIAL_APP_UPDATE_UI_STATE }),
+  resetAppUpdateUi: () => {
+    if (!get().appUpdateUi.running) set({ appUpdateUi: INITIAL_APP_UPDATE_UI_STATE });
+  },
 }));

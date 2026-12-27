@@ -221,6 +221,28 @@ describe("appStore verbose_diagnostics & appUpdate integration", () => {
     expect(useAppStore.getState().appSettings?.verbose_diagnostics).toBe(true);
   });
 
+  it("ignores late progress and keeps the invocation locked until its final reply", async () => {
+    let reject!: (reason: string) => void;
+    vi.mocked(downloadAndInstallAppUpdate).mockImplementationOnce(
+      () => new Promise((_, fail) => { reject = fail; })
+    );
+    const { startAppUpdate, applyAppUpdateProgress } = useAppStore.getState();
+    const received = startAppUpdate(false);
+    const event = { stage: "downloading", downloaded_bytes: 3, total_bytes: 6, percent: 50 };
+    applyAppUpdateProgress(event);
+    expect(useAppStore.getState().appUpdateUi.percent).toBe(50);
+    applyAppUpdateProgress({ ...event, stage: "cancelled" });
+    useAppStore.getState().resetAppUpdateUi();
+    await startAppUpdate(false);
+    reject("更新已取消");
+    await expect(received).rejects.toBe("更新已取消");
+    expect(downloadAndInstallAppUpdate).toHaveBeenCalledTimes(1);
+    applyAppUpdateProgress(event);
+    expect(useAppStore.getState().appUpdateUi).toMatchObject({
+      stage: "cancelled", running: false, error: null,
+    });
+  });
+
   it("runs startAppUpdate and propagates error rollback cleanly", async () => {
     vi.mocked(downloadAndInstallAppUpdate).mockRejectedValueOnce(
       "SHA-256 checksum mismatch"

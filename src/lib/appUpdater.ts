@@ -150,7 +150,7 @@ export function reduceAppUpdateError(
   err: unknown
 ): AppUpdateUiState {
   const msg = redactSensitiveText(err);
-  const cancelled = msg.toLowerCase().includes("cancel");
+  const cancelled = /\bcancell?ed\b|已取消/i.test(msg);
   return {
     ...prev,
     running: false,
