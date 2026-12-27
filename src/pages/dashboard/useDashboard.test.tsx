@@ -9,8 +9,8 @@ import { useDashboard } from "./useDashboard";
 
 vi.mock("../../lib/ipc", () => ({
   coreStatus: vi.fn(), coreStop: vi.fn(), getAppSettings: vi.fn(), listNodes: vi.fn(),
-  selectActiveNode: vi.fn(), getCoreTraffic: vi.fn(), onCoreStatusChange: async () => vi.fn(),
-  getSysproxyStatus: async () => ({ enabled: false }), checkWintunStatus: async () => ({ ready: true }),
+  selectActiveNode: vi.fn(), getCoreTraffic: vi.fn(), onCoreStatusChange: vi.fn().mockResolvedValue(vi.fn()),
+  getSysproxyStatus: vi.fn().mockResolvedValue({ enabled: false }), checkWintunStatus: async () => ({ ready: true }),
   getComponentsHealth: async () => null, isProcessElevated: async () => false,
   checkAppUpdate: async () => null, logFrontendEvent: vi.fn(),
   testNodeLatency: vi.fn(), testAllNodesLatency: vi.fn(),
@@ -36,6 +36,65 @@ beforeEach(() => {
 });
 
 describe("dashboard runtime", () => {
+  it("keeps a completed stop when the initial node list returns late", async () => {
+    const slowList = deferred<ipc.ProxyNode[]>();
+    const stopped = { ...status, lifecycle: { state: "stopped" as const } };
+    const newer = { ...settings, active_node_id: "b", mixed_port: 8888 };
+    vi.mocked(ipc.listNodes).mockReturnValueOnce(slowList.promise);
+    vi.mocked(ipc.coreStop).mockResolvedValueOnce(stopped);
+    const page = await mountHook(useDashboard);
+    vi.mocked(ipc.getAppSettings).mockResolvedValueOnce(newer);
+    await act(() => page().handleToggleConnect());
+    expect(page().isConnected).toBe(false);
+    await act(async () => slowList.resolve(nodes));
+    expect(page().isConnected).toBe(false);
+    expect(page().status).toBe(stopped);
+    expect(page().appSettings).toBe(newer);
+    expect(page().activeNode?.id).toBe("b");
+  });
+
+  it("uses actual proxy state when global startup and dashboard observe the same session", async () => {
+    const slowList = deferred<ipc.ProxyNode[]>();
+    useAppStore.setState({ coreStatus: null, appSettings: null, systemProxy: false });
+    vi.mocked(ipc.listNodes).mockReturnValueOnce(slowList.promise);
+    vi.mocked(ipc.getSysproxyStatus).mockResolvedValueOnce({ enabled: true } as ipc.SysProxySnapshot);
+    const page = await mountHook(useDashboard);
+    await act(async () => {
+      useAppStore.getState().setAppSettings({ ...settings });
+      useAppStore.getState().setCoreStatus({ ...status });
+      slowList.resolve(nodes);
+    });
+    expect(page().systemProxy).toBe(true);
+  });
+
+  it("does not replay a debounced running event after the stop reply", async () => {
+    const stopped = { ...status, lifecycle: { state: "stopped" as const } };
+    vi.mocked(ipc.coreStop).mockResolvedValueOnce(stopped);
+    const page = await mountHook(useDashboard);
+    const emit = vi.mocked(ipc.onCoreStatusChange).mock.calls[0][0];
+    await act(async () => emit({ ...status }));
+    const timer = vi.mocked(window.setTimeout).mock.calls.find(([, ms]) => ms === 150)![0];
+    await act(() => page().handleToggleConnect());
+    await act(async () => { if (typeof timer === "function") timer(); });
+    expect(page().isConnected).toBe(false);
+    expect(page().status).toBe(stopped);
+  });
+
+  it("discards the previous core's sample across consecutive running events", async () => {
+    const first = { ...status, active_core: "sing-box" as const, supports_clash_api: true, pid: 100 };
+    const delayed = deferred<ipc.CoreTraffic>();
+    useAppStore.setState({ coreStatus: first });
+    vi.mocked(ipc.coreStatus).mockResolvedValueOnce(first);
+    vi.mocked(ipc.getCoreTraffic).mockReturnValueOnce(delayed.promise);
+    const page = await mountHook(useDashboard);
+    const emit = vi.mocked(ipc.onCoreStatusChange).mock.calls[0][0];
+    await act(async () => emit({ ...first, pid: 101 }));
+    await act(async () => delayed.resolve({ up: 101, down: 202 }));
+    expect(page().currentSpeed).toEqual({ up: 1, down: 2 });
+    expect(ipc.getCoreTraffic).toHaveBeenCalledTimes(2);
+    expect(page().trafficHistory.at(-1)).toMatchObject({ up: 1, down: 2 });
+  });
+
   it("copies the SOCKS endpoint for Xray without exposing LAN credentials or probing the Clash API", async () => {
     vi.mocked(ipc.getAppSettings).mockResolvedValue({
       ...settings, allow_lan: true, allow_lan_username: "guest", allow_lan_password: "demo",

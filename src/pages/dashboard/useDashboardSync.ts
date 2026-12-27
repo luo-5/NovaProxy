@@ -101,6 +101,9 @@ export function useDashboardSync() {
       includeEnvChecks = true
     ) => {
       const seq = ++syncSeqRef.current;
+      // A command reply can advance either snapshot while an unrelated node
+      // list is pending, without producing a new status event for this page.
+      const before = useAppStore.getState();
       try {
         const isAndroid = platformInfo?.os === "android";
         const [settingsRes, elevatedRes, sysproxyRes, statusRes, nodesRes, wintunRes] =
@@ -114,16 +117,17 @@ export function useDashboardSync() {
           ]);
         if (!active || seq !== syncSeqRef.current) return;
 
-        const currentStatus =
-          statusRes.status === "fulfilled" ? statusRes.value : null;
+        const current = useAppStore.getState();
+        const readStatus = statusRes.status === "fulfilled" ? statusRes.value : null;
+        const currentStatus = current.coreStatus === before.coreStatus ? readStatus : current.coreStatus;
         if (currentStatus) {
           setStatus(currentStatus);
-          setCoreStatus(currentStatus);
+          if (currentStatus !== current.coreStatus) setCoreStatus(currentStatus);
         }
         const running = currentStatus?.lifecycle.state === "running";
 
-        const loadedSettings =
-          settingsRes.status === "fulfilled" ? settingsRes.value : null;
+        const readSettings = settingsRes.status === "fulfilled" ? settingsRes.value : null;
+        const loadedSettings = current.appSettings === before.appSettings ? readSettings : current.appSettings;
         if (loadedSettings) {
           if (platformInfo?.os === "android" && loadedSettings.system_proxy) {
             // NP-P1-03: Respect user's Android tun_mode toggle (allow local-port-only mode);
@@ -131,14 +135,27 @@ export function useDashboardSync() {
             const normalized = { ...loadedSettings, system_proxy: false };
             setAppSettings(normalized);
             setTunMode(normalized.tun_mode);
-            setSystemProxy(false);
             setRoutingMode(normalized.routing_mode);
             void patchSettings({ system_proxy: false }).catch(() => {});
-          } else {
+          } else if (loadedSettings !== current.appSettings) {
             setAppSettings(loadedSettings);
             setTunMode(loadedSettings.tun_mode);
             setRoutingMode(loadedSettings.routing_mode);
           }
+        }
+
+        if (isAndroid) {
+          setSystemProxy(false);
+        } else if (!running && loadedSettings) {
+          setSystemProxy(loadedSettings.system_proxy);
+        } else if (
+          running && sysproxyRes.status === "fulfilled" &&
+          readStatus?.lifecycle.state === "running" &&
+          readStatus.pid === currentStatus.pid && readStatus.started_at === currentStatus.started_at &&
+          loadedSettings?.system_proxy === readSettings?.system_proxy
+        ) {
+          // Startup may hydrate a separate object for this same running session.
+          setSystemProxy(sysproxyRes.value.enabled);
         }
 
         if (elevatedRes.status === "fulfilled") {
@@ -159,14 +176,6 @@ export function useDashboardSync() {
         }
 
         if (!active || seq !== syncSeqRef.current) return;
-        if (platformInfo?.os === "android") {
-          setSystemProxy(false);
-        } else if (running && sysproxyRes.status === "fulfilled") {
-          setSystemProxy(sysproxyRes.value.enabled);
-        } else if (loadedSettings) {
-          setSystemProxy(loadedSettings.system_proxy);
-        }
-
         if (nodesRes.status === "fulfilled") {
           const nodes = nodesRes.value;
           setAllNodes(nodes);
@@ -239,15 +248,13 @@ export function useDashboardSync() {
       if (statusSyncTimer !== null) {
         window.clearTimeout(statusSyncTimer);
       }
-      const isTerminalState =
-        newStatus.lifecycle.state === "running" ||
-        newStatus.lifecycle.state === "stopped" ||
-        newStatus.lifecycle.state === "crashed";
       statusSyncTimer = window.setTimeout(() => {
         statusSyncTimer = null;
-        if (active) {
-          void syncDashboardState(newStatus, isTerminalState);
-        }
+        if (!active) return;
+        const latest = useAppStore.getState().coreStatus;
+        const phase = latest?.lifecycle.state;
+        const terminal = phase === "running" || phase === "stopped" || phase === "crashed";
+        void syncDashboardState(latest ?? undefined, terminal);
       }, 150);
     })
       .then((fn) => {
@@ -305,7 +312,10 @@ export function useDashboardSync() {
       cancelled = true;
       stop();
     };
-  }, [isConnected, status?.supports_clash_api, isPageVisible, addTrafficPoint]);
+  }, [
+    isConnected, status?.supports_clash_api, isPageVisible, addTrafficPoint,
+    status?.active_core, status?.pid, status?.started_at, status?.actual_clash_api_port,
+  ]);
 
   return {
     t, isMoonlit, isConnected, setCoreStatus, theme, systemProxy, setSystemProxy, tunMode,
