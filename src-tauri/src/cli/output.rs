@@ -370,6 +370,60 @@ fn cache_summary(cache: &Value) -> String {
     message
 }
 
+fn expectation_line(v: &Value) -> String {
+    let mut detail = text(&v["target"]);
+    if let Some(port) = v["port"].as_u64() {
+        detail.push_str(&format!("  端口 {port}"));
+    }
+    if let Some(proto) = v["proto"].as_str() {
+        detail.push_str(&format!("  {proto}"));
+    }
+    detail.push_str(&format!("  预期{}", label(&v["expected_action"])));
+    for field in ["expected_target_group", "note"] {
+        if let Some(value) = v[field].as_str() {
+            detail.push_str(&format!("  {value}"));
+        }
+    }
+    detail
+}
+
+fn print_expectations(v: &Value) {
+    println!(
+        "仅本地离线模拟，不代表实际转发。共 {} 条，符合预期 {}，发生变化 {}，无法判断 {}",
+        v["total"], v["matched"], v["changed"], v["indeterminate"]
+    );
+    for (index, row) in v["results"].as_array().into_iter().flatten().enumerate() {
+        let verdict = match row["verdict"].as_str() {
+            Some("matched") => "符合预期",
+            Some("changed") => "发生变化",
+            _ => "无法判断",
+        };
+        let reason = match row["reason"].as_str() {
+            Some("needs_dns") => "需要解析域名",
+            Some("external_ruleset") => "需要外部规则集判定",
+            Some("missing_context") => "缺少端口或进程信息",
+            Some("group_changed") => "分组不符",
+            Some("action_changed") => "动作不符",
+            Some("matched") => "",
+            _ => "缺少确定的离线结果",
+        };
+        let actual = if row["actual_action"].is_null() {
+            String::new()
+        } else {
+            format!(
+                "  模拟{} {}",
+                label(&row["actual_action"]),
+                row["actual_group"].as_str().unwrap_or("")
+            )
+        };
+        println!(
+            "{}  {verdict}  {}{actual}  {reason}",
+            index + 1,
+            expectation_line(&row["expectation"])
+        );
+    }
+}
+
 pub fn print(v: Value, json: bool, color: bool) {
     if json {
         println!("{v}");
@@ -377,6 +431,28 @@ pub fn print(v: Value, json: bool, color: bool) {
     }
     if let Some(s) = v.as_str() {
         println!("{s}");
+        return;
+    }
+    if v["offline_only"] == true && v["results"].is_array() {
+        print_expectations(&v);
+        return;
+    }
+    if v.get("expected_action").is_some() {
+        println!("已添加  {}", expectation_line(&v));
+        return;
+    }
+    if v.as_array()
+        .and_then(|a| a.first())
+        .is_some_and(|row| row.get("expected_action").is_some())
+    {
+        for (index, item) in v.as_array().into_iter().flatten().enumerate() {
+            println!(
+                "{}  {}  {}",
+                index + 1,
+                expectation_line(item),
+                text(&item["id"])
+            );
+        }
         return;
     }
     if let Some(rows) = v.as_array() {

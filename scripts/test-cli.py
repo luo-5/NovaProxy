@@ -382,7 +382,7 @@ def check_json_help_tree():
                 if match and match[1] != "help":
                     paths.append((*path, match[1]))
     leaf_paths.update(set(paths) - {path[:-1] for path in paths if path})
-    assert len(paths) >= 83 and len(paths) == len(set(paths)), len(paths)
+    assert len(paths) >= 88 and len(paths) == len(set(paths)), len(paths)
     print(f"OK {len(paths)} JSON help paths")
 
 
@@ -438,6 +438,42 @@ echo "fixture https://example.org/sub?token=$NVP_TEST_MARKER"
     print("OK empty inventory, strict JSON, offline TUN settings and service shim")
 
 
+def routing_examples():
+    def expect(*args, code=0):
+        return cli("rule", "expect", *args, "--json", code=code)
+
+    assert expect("ls") == []
+    assert expect("check")["total"] == 0
+    for args in [
+        ("add", "https://example.org/a", "proxy"),
+        ("add", "example.org", "proxy", "--port", "0"),
+        ("add", "example.org", "bad"), ("check", "--core", "bad"), ("rm", "0"),
+    ]:
+        assert expect(*args, code=2)["code"] == 2
+    first = expect("add", "Fixture.Example.", "direct", "--port", "443", "--proto", "tcp", "--note", "work")
+    assert (first["target"], first["port"], first["proto"], first["note"]) == ("fixture.example", 443, "tcp", "work")
+    second = expect("add", "192.168.1.10", "proxy", "--group", "Office")
+    last = expect("add", "unresolved.invalid", "proxy")
+    assert expect("ls") == [first, second, last] and second["expected_target_group"] == "Office"
+    for core in ("sing-box", "mihomo"):
+        report = expect("check", "--core", core)
+        assert report["offline_only"] and report["total"] == 3
+        verdicts = ["matched", "changed", "indeterminate"]
+        assert all(report[v] == 1 for v in verdicts)
+        rows = report["results"]
+        assert [r["verdict"] for r in rows] == verdicts
+        assert [r["actual_action"] for r in rows] == ["direct", "direct", None]
+        assert all(r["offline_only"] and r["reason"] and r["actual_source"] and "actual_group" in r for r in rows)
+    assert expect("check", "--core", "xray")["results"][0]["verdict"] == "matched"
+    assert "离线模拟" in cli("rule", "expect", "check")
+    expect("rm", "1")
+    expect("rm", last["id"])
+    assert expect("ls") == [second]
+    expect("rm", second["id"])
+    assert expect("ls") == [] and cli("config", "get", "rule-simulator", "--json") is False
+    print("OK offline routing expectations, three verdicts, explicit cores and stable IDs")
+
+
 def exercise():
     port = free_port(int(os.environ.get("NVP_TEST_PORT", "0")))
     api = free_port()
@@ -476,6 +512,7 @@ def exercise():
     cli("use", "香港", code=2)
     assert cli("node", "use", "1", "--json")["node"] == "香港甲"
     cli("rule", "add", "domain", "fixture.example", "direct")
+    routing_examples()
     cli("rule", "rm", "1")
     assert not cli("rule", "ls", "--json")
     cli("sub", "add", "https://example.org/unused", "--no-refresh")
@@ -539,6 +576,10 @@ def exercise():
     cli("mode", "rule")
     cli("rule", "add", "domain", "example.org", "block")
     assert cli("rule", "test", "example.org", "--json")["final_action"] == "block"
+    example = cli("rule", "expect", "add", "example.org", "block", "--json")
+    result = cli("rule", "expect", "check", "--json")["results"][0]
+    assert result["id"] == example["id"] and result["verdict"] == "matched"
+    cli("rule", "expect", "rm", example["id"])
     assert cli("config", "get", "rule-simulator", "--json") is False
     # Route through the live daemon without making any external network requests.
     before_pid = cli("status", "--json")["pid"]

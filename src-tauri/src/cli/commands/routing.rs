@@ -42,9 +42,88 @@ fn rule_preset(s: &AppState, command: RulePreset) -> Result<Value> {
     }))
 }
 
+fn expectation_error(code: String) -> Error {
+    match code.as_str() {
+        "expect:invalid" => invalid("请输入有效的域名或 IP、非零端口和简短的分组名或备注"),
+        "expect:full" => invalid("最多可保存 64 条路由预期"),
+        "expect:missing" => invalid("找不到这条路由预期，请核对序号或完整 ID"),
+        _ => failed("无法读取路由设置或保存预期"),
+    }
+}
+
+fn clean_example(item: &mut RoutingExpectation) {
+    for field in [&mut item.note, &mut item.expected_target_group]
+        .into_iter()
+        .flatten()
+    {
+        *field = output::clean(field);
+    }
+}
+
+async fn expectations(s: &AppState, command: RuleExpect) -> Result<Value> {
+    use crate::service::expectations::{self, Edit};
+    let change = match command {
+        RuleExpect::Ls => Edit::List,
+        RuleExpect::Rm { index_or_id } => Edit::Remove(index_or_id),
+        RuleExpect::Add {
+            target,
+            action,
+            port,
+            proto,
+            group,
+            note,
+        } => Edit::Add(RoutingExpectation {
+            id: String::new(),
+            target,
+            port,
+            proto: parse(json!(proto))?,
+            expected_action: parse(json!(action))?,
+            expected_target_group: group,
+            note,
+        }),
+        RuleExpect::Check { core } => {
+            let mut results = expectations::check(s, true, parse(json!(core))?)
+                .await
+                .map_err(expectation_error)?;
+            let mut matched = 0;
+            let mut changed = 0;
+            let mut indeterminate = 0;
+            for result in &mut results {
+                clean_example(&mut result.expectation);
+                if let Some(group) = &mut result.actual_group {
+                    *group = output::clean(group);
+                }
+                match result.verdict {
+                    ExpectationVerdict::Matched => matched += 1,
+                    ExpectationVerdict::Changed => changed += 1,
+                    ExpectationVerdict::Indeterminate => indeterminate += 1,
+                }
+            }
+            return Ok(
+                json!({"offline_only":true,"total":results.len(),"matched":matched,"changed":changed,
+                "indeterminate":indeterminate,"results":results}),
+            );
+        }
+    };
+    let added = matches!(change, Edit::Add(_));
+    let removed = matches!(change, Edit::Remove(_));
+    let mut items = expectations::edit(s, true, change)
+        .await
+        .map_err(expectation_error)?;
+    if removed {
+        return Ok(json!("路由预期已删除"));
+    }
+    items.iter_mut().for_each(clean_example);
+    if added {
+        return Ok(json!(items.last()));
+    }
+    Ok(json!(items))
+}
+
 pub async fn rule(s: &AppState, r: Rule) -> Result<Value> {
     let db = &s.db;
     match r {
+        Rule::Expect(cmd) => expectations(s, cmd).await,
         Rule::Preset(cmd) => rule_preset(s, cmd),
         Rule::Ls => {
             let rows = db

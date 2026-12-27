@@ -96,6 +96,23 @@ novaproxy-cli diagnose 2001:db8::1 --json
 - `blocked` 表示检查被目标策略阻止。`dns_failed` 表示未解析成功。`dns_inconsistent` 表示两次结果没有交集，地址轮换也可能造成这种现象。
 - `tcp_connected` 或 `tcp_failed` 只反映这次连接。此检查不会分别查询配置中的两组 DoH，也不能验证代理出口、TLS 握手或站点内容。分享 JSON 前请处理目标域名、IP 等隐私信息。
 
+## 离线复查常用线路
+
+改规则前先保存几个你关心的域名或 IP，改完后一次检查全部预期。每个数据目录最多保存 64 条，仅保存在本机。CLI 不会打开图形界面的规则模拟器，也不会改动分流规则。
+
+```bash
+novaproxy-cli rule expect add corp.example proxy --group Office --port 443 --proto tcp --note 办公网
+novaproxy-cli rule expect add 192.168.1.10 direct
+novaproxy-cli rule expect ls
+novaproxy-cli rule expect check
+novaproxy-cli rule expect check --core mihomo --json
+novaproxy-cli rule expect rm 1
+```
+
+预期动作可选 `proxy`、`direct` 或 `block`。可用 `--group` 附加策略组名或场景标识。未填端口时不会假设是 443。协议可记为 `tcp` 或 `udp`，当前规则不按协议分流。删除时可用从 1 开始的序号或完整 ID。所有子命令都支持 `--json`。
+
+检查只用本地设置做离线推演，不查询 DNS、不读取浏览历史或活跃连接，不能证明实际转发成功。依赖外部规则集、域名解析或缺少必要上下文时会显示“无法判断”。检查执行成功即返回 0，包括空列表。自动化脚本请读取 `total`、`matched`、`changed` 和 `indeterminate`，按需要求非空且全部符合预期。分享输出前请处理域名、地址、组名和备注。
+
 ## 预览和增量应用规则模板
 
 ```bash

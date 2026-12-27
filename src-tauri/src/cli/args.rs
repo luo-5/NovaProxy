@@ -401,6 +401,9 @@ pub enum Sub {
 #[derive(Clone, Subcommand, Serialize, Deserialize)]
 pub enum Rule {
     Ls,
+    /// 管理本地路由预期，仅离线模拟，不发起网络请求
+    #[command(subcommand)]
+    Expect(RuleExpect),
     /// 预览或增量追加内置规则，不修改已有规则或分流模式
     #[command(subcommand)]
     Preset(RulePreset),
@@ -426,6 +429,32 @@ pub enum Rule {
         proto: String,
         #[arg(long)]
         process: Option<String>,
+    },
+}
+#[derive(Clone, Subcommand, Serialize, Deserialize)]
+pub enum RuleExpect {
+    /// 列出已保存的预期
+    Ls,
+    /// 添加域名或 IP 的预期行为
+    Add {
+        target: String,
+        #[arg(value_parser=["proxy","direct","block"])]
+        action: String,
+        #[arg(long, value_parser=clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
+        #[arg(long, value_parser=["tcp","udp"])]
+        proto: Option<String>,
+        #[arg(long)]
+        group: Option<String>,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// 按序号或完整 ID 删除
+    Rm { index_or_id: String },
+    /// 离线检查全部预期，成功执行返回 0，差异见汇总
+    Check {
+        #[arg(long,value_parser=["sing-box","mihomo","xray"])]
+        core: Option<String>,
     },
 }
 #[derive(Clone, Subcommand, Serialize, Deserialize)]

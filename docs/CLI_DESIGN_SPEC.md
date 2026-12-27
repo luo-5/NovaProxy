@@ -347,7 +347,11 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
     - `rule rm <INDEX_OR_ID>`
     - `rule test <TARGET>`（规则模拟器）：
       - 参数：`--port <U16>`（默认 443）、`--proto <tcp|udp>`（默认 tcp）、`--process <NAME>`
-      - 复用 `generator::rule_simulator::simulate_routing_rule`（含完整的 `ipv4_only` 生效策略计算），清晰输出：最终动作、命中的规则/场景、命中原因与实际出站节点。
+      - 复用 `generator::rule_simulator::simulate_for_core`，按有效的 IPv4 策略推演动作、命中来源和候选出站。
+    - `rule expect` 只操作本地预期，命令不改变 GUI 开关、运行配置和备份格式。全部子命令支持 `--json`。
+      - `ls` 按保存顺序返回数组。`add <TARGET> <proxy|direct|block> [--group NAME] [--note TEXT] [--port PORT] [--proto tcp|udp]` 返回带稳定 ID 的预期。最多 64 条，端口范围 1–65535，协议作为备注信息保留。
+      - `rm <INDEX_OR_ID>` 按从 1 开始的序号或完整 ID 删除。非法参数和不存在的条目返回退出码 2。
+      - `check [--core sing-box|mihomo|xray]` 复用一次规则快照，不访问网络。显式指定内核只改变模拟语义，不安装或切换内核。成功执行返回 0。JSON 含 `total`、`matched`、`changed`、`indeterminate`、`results`，汇总和每项均含 `offline_only=true`。结果含原预期、`verdict`、`actual_action`、`actual_source`、`actual_group` 和 `reason`。无法确定的动作返回 `null`。
 13. **`scene`（别名：`scenes`）**
     - `scene ls`：展示总开关状态及各场景（AI、流媒体、开发、游戏等）的启用状态、当前策略（`auto`/`direct`/`block`/`node:<name>`）。
     - `scene enable` / `scene disable`：更改总开关。默认关闭。内核运行中返回 `requires_restart=true`，需手动重启。
