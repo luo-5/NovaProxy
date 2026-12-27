@@ -55,6 +55,39 @@ fn test_xray_config_generation() {
     assert!(cfg.contains("\"network\": \"xhttp\""));
     assert!(cfg.contains("\"security\": \"reality\""));
     assert!(cfg.contains("\"xhttpSettings\""));
+    let config: Value = serde_json::from_str(&cfg).unwrap();
+    let block = config["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["tag"] == "block")
+        .unwrap();
+    assert_eq!(block["protocol"], "blackhole");
+}
+
+#[test]
+fn ws_normalizes_legacy_host_and_preserves_other_headers() {
+    let mut node = crate::parser::parse_share_link("trojan://sample@example.org:443").unwrap();
+    for (host, expected) in [(None, "old.example"), (Some("new.example"), "new.example")] {
+        node.transport = Some(TransportConfig::Ws {
+            path: "/socket".into(),
+            headers: [
+                ("hOsT".into(), "old.example".into()),
+                ("X-Test".into(), "keep".into()),
+            ]
+            .into(),
+            host: host.map(str::to_string),
+            max_early_data: None,
+            early_data_header_name: None,
+        });
+        let stream = compile_xray_stream_settings(&node, None);
+        assert_eq!(
+            stream["wsSettings"],
+            json!({
+                "path": "/socket", "host": expected, "headers": {"X-Test": "keep"}
+            })
+        );
+    }
 }
 
 #[test]

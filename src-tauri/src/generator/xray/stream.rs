@@ -101,17 +101,22 @@ pub(super) fn compile_xray_stream_settings(node: &ProxyNode, dialer_proxy: Optio
                 headers,
                 ..
             } => {
-                let mut ws_headers = headers.clone();
-                if let Some(h) = host {
-                    ws_headers.insert("Host".to_string(), h.clone());
+                // Xray 26.x uses a dedicated host field. Older imports may
+                // still carry a case variant of Host in the header map.
+                let mut ws_host = host.as_ref();
+                let mut ws_headers = Map::new();
+                for (key, value) in headers {
+                    if key.eq_ignore_ascii_case("host") {
+                        ws_host.get_or_insert(value);
+                    } else {
+                        ws_headers.insert(key.clone(), json!(value));
+                    }
                 }
-                stream.insert(
-                    "wsSettings".to_string(),
-                    json!({
-                        "path": path,
-                        "headers": ws_headers
-                    }),
-                );
+                let mut ws = json!({ "path": path, "headers": ws_headers });
+                if let Some(h) = ws_host {
+                    ws["host"] = json!(h);
+                }
+                stream.insert("wsSettings".to_string(), ws);
             }
             TransportConfig::Grpc {
                 service_name,

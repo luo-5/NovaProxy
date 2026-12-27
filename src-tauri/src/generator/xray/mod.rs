@@ -1,4 +1,4 @@
-//! Xray-core 26.10 configuration generator
+//! Xray-core 26.x configuration generator
 
 use crate::generator::dns::{
     generate_xray_dns_for_routing, resolve_effective_ipv4_only_dns, resolve_target_node,
@@ -296,6 +296,8 @@ pub fn generate_xray_config_with_dns(
         "protocol": "freedom",
         "settings": {}
     }));
+    // 26.12.22 deprecates blackhole. 26.11.9 silently ignores freedom.firewall
+    // and connects instead. Keep the blocking outbound until the floor changes.
     outbounds.push(json!({
         "tag": "block",
         "protocol": "blackhole",

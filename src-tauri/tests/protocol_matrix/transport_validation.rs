@@ -30,9 +30,19 @@ fn verify_network(core: CoreType, config: &str, transport: &str, tag: &str) {
             .unwrap()["transport"]["type"]
             .as_str()
             .unwrap_or("tcp"),
-        CoreType::Xray => parsed["outbounds"][0]["streamSettings"]["network"]
-            .as_str()
-            .unwrap(),
+        CoreType::Xray => {
+            let stream = &parsed["outbounds"][0]["streamSettings"];
+            if transport == "ws" {
+                let ws = &stream["wsSettings"];
+                assert_eq!(ws["host"], "example.org");
+                assert!(!ws["headers"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case("host")));
+            }
+            stream["network"].as_str().unwrap()
+        }
     };
     let expected = match (core, transport) {
         (CoreType::Mihomo, "http") => "h2",
