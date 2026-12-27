@@ -493,6 +493,10 @@ async function previews(browser, directory, filter = ".") {
                   throw Error("Missing dashboard art: " + file);
               }
             }
+            if (prefix === "jade") {
+              const { checked, failures } = await page.evaluate(textContrast);
+              if (!checked || failures.length) throw Error("Label contrast: " + JSON.stringify(failures));
+            }
             await page.screenshot({ path: path.join(directory, name), animations: "disabled" });
             if (errors.length) throw Error(errors.join(", "));
             console.log(name);

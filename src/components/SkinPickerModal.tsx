@@ -21,7 +21,7 @@ export interface SkinPickerModalProps {
   onClose: () => void;
 }
 
-function ThemePreview({ item, dark }: { item: UiThemeDefinition; dark: boolean }) {
+function ThemePreview({ item, dark, wide }: { item: UiThemeDefinition; dark: boolean; wide: boolean }) {
   const { canvas, paper, primary, status } = dark ? item.swatches.dark : item.swatches.light;
   const radius = item.previewShape === "architectural" ? 1 : item.previewShape === "soft" ? 5 : 8;
   const ink = item.previewShape === "clean";
@@ -29,7 +29,7 @@ function ThemePreview({ item, dark }: { item: UiThemeDefinition; dark: boolean }
   return (
     <span
       aria-hidden="true"
-      className="pointer-events-none block aspect-video w-24 shrink-0 overflow-hidden border border-black/10 dark:border-white/10 sm:w-full"
+      className={`pointer-events-none block aspect-video w-24 shrink-0 overflow-hidden border border-black/10 dark:border-white/10 ${wide ? "sm:w-36" : "sm:w-full"}`}
       style={{ backgroundColor: canvas, borderRadius: radius }}
     >
       {item.coverImage ? (
@@ -119,7 +119,9 @@ export const SkinPickerModal: React.FC<SkinPickerModalProps> = ({
         )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          {UI_THEMES.map((item) => {
+          {UI_THEMES.map((item, index) => {
+            // Let an unpaired final cover use both columns, with the caption beside it.
+            const wide = index % 2 === 0 && index === UI_THEMES.length - 1;
             const selected = uiTheme === item.id;
             return (
               <button
@@ -127,13 +129,13 @@ export const SkinPickerModal: React.FC<SkinPickerModalProps> = ({
                 type="button"
                 aria-pressed={selected}
                 onClick={() => void handleSelectTheme(item.id)}
-                className={`sketch-card-flat relative w-full text-left p-2 flex items-center sm:flex-col sm:items-stretch gap-2 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
+                className={`sketch-card-flat relative w-full text-left p-2 flex items-center ${wide ? "sm:col-span-2 sm:gap-4" : "sm:flex-col sm:items-stretch sm:gap-1.5 sm:p-1.5"} gap-2 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
                   selected
                     ? "border-primary bg-[color:var(--accent-blue-wash)] ring-1 ring-primary"
                     : "hover:border-[color:var(--ink-hb)]"
                 }`}
               >
-                <ThemePreview item={item} dark={theme === "dark"} />
+                <ThemePreview item={item} dark={theme === "dark"} wide={wide} />
 
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center justify-between gap-x-1 gap-y-0.5">
