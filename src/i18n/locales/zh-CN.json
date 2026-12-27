@@ -309,6 +309,8 @@
     "noNodesHint": "请在订阅管理中添加订阅链接，或点击右上角添加单个节点",
     "selectActive": "设为当前活动节点",
     "latency": "延迟",
+    "testNodeLatency": "测试“{{name}}”的延迟（{{value}}）",
+    "batchSelectNode": "批量选择节点“{{name}}”",
     "copyLink": "复制分享链接",
     "showQr": "显示二维码",
     "editNode": "编辑节点",

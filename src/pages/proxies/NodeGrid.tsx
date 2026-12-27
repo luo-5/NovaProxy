@@ -21,6 +21,7 @@ export function NodeGrid({ state }: { state: ProxiesState }) {
     toggleSelect, filteredNodes, virtualWindow, visibleNodes, mobileVirtualWindow,
     mobileVisibleNodes, clearAllChipFilters,
   } = state;
+  const timeoutLabel = t("proxies.pingFailed");
   return (
     <>
       {/* Nodes Grid / List */}
@@ -112,7 +113,8 @@ export function NodeGrid({ state }: { state: ProxiesState }) {
                   ? node.latency
                   : failedIds.has(node.id)
                   ? -1
-                  : null
+                  : null,
+                timeoutLabel
               );
               const hints = getNodeCapabilityHints(
                 node as unknown as Parameters<typeof getNodeCapabilityHints>[0]
@@ -194,7 +196,7 @@ export function NodeGrid({ state }: { state: ProxiesState }) {
                         <button
                           type="button"
                           onClick={(e) => handleTestLatency(e, node.id)}
-                          aria-label={t("proxies.latency")}
+                          aria-label={t("proxies.testNodeLatency", { name: node.name, value: lat.text })}
                           className={`min-h-[26px] px-1.5 py-0.5 rounded-[1px] border font-mono tabular-nums text-[11px] leading-none inline-flex items-center gap-1 whitespace-nowrap ${lat.badgeClass}`}
                         >
                           <SkinIcon
@@ -271,7 +273,8 @@ export function NodeGrid({ state }: { state: ProxiesState }) {
                       ? node.latency
                       : failedIds.has(node.id)
                       ? -1
-                      : null
+                      : null,
+                    timeoutLabel
                   );
                   const hints = getNodeCapabilityHints(
                     node as unknown as Parameters<typeof getNodeCapabilityHints>[0]
@@ -299,7 +302,10 @@ export function NodeGrid({ state }: { state: ProxiesState }) {
                       {isActive && <SkinActiveNodeDecor />}
                       <div className="relative z-[1] flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <div
+                          <button
+                            type="button"
+                            aria-label={t("proxies.batchSelectNode", { name: node.name })}
+                            aria-pressed={isSelected}
                             onClick={(e) => {
                               e.stopPropagation();
                               toggleSelect(node.id);
@@ -311,7 +317,7 @@ export function NodeGrid({ state }: { state: ProxiesState }) {
                             ) : (
                               <Square className="w-4 h-4 text-muted-foreground/75 group-hover:text-muted-foreground" />
                             )}
-                          </div>
+                          </button>
 
                           <div className="flex items-center gap-1.5 min-w-0">
                             {isActive && (
@@ -348,6 +354,7 @@ export function NodeGrid({ state }: { state: ProxiesState }) {
                           <button
                             type="button"
                             onClick={(e) => handleTestLatency(e, node.id)}
+                            aria-label={t("proxies.testNodeLatency", { name: node.name, value: lat.text })}
                             className={`text-[11px] px-2 py-0.5 rounded-[1px] border font-mono tabular-nums transition-colors flex items-center gap-1 whitespace-nowrap ${lat.badgeClass}`}
                           >
                             <SkinIcon

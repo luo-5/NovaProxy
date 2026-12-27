@@ -19,7 +19,7 @@ export function formatSpeed(bytesPerSec: number) {
   return `${formatBytes(bytesPerSec, 1)}/s`;
 }
 
-export function formatLatency(ms: number | null | undefined): {
+export function formatLatency(ms: number | null | undefined, timeoutLabel: string): {
   text: string;
   badgeClass: string;
   textClass: string;
@@ -33,7 +33,7 @@ export function formatLatency(ms: number | null | undefined): {
   }
   if (ms < 0) {
     return {
-      text: "Timeout",
+      text: timeoutLabel,
       badgeClass: "!rounded-[1px] border border-dashed border-[#A63029]/55 bg-[#FAF8F3] text-[#A63029] dark:border-[#E47D75]/55 dark:bg-[#1C1B19] dark:text-[#E47D75]",
       textClass: "text-[#A63029] dark:text-[#E47D75]",
     };

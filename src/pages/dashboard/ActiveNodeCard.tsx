@@ -181,7 +181,7 @@ export function ActiveNodeCard({ state }: { state: DashboardState }) {
                 type="button"
                 onClick={() => void handleQuickTestLatency(activeNode.id)}
                 disabled={testingNodeIds.has(activeNode.id)}
-                aria-label={t("proxies.latency")}
+                aria-label={t("proxies.testNodeLatency", { name: activeNode.name, value: latencyBadge.text })}
                 title={latencyBadge.text}
                 className={`inline-flex min-h-10 min-w-10 items-center justify-center gap-1 rounded-lg border px-1.5 font-mono text-[10px] tabular-nums transition-opacity hover:opacity-80 disabled:opacity-60 lg:px-2 ${latencyBadge.badgeClass}`}
               >

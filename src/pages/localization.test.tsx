@@ -14,6 +14,8 @@ import { Connections } from "./Connections";
 import { Dashboard } from "./Dashboard";
 import { Logs } from "./Logs";
 import { Proxies } from "./Proxies";
+import { NodeGrid } from "./proxies/NodeGrid";
+import { useProxies } from "./proxies/useProxies";
 import { Rules } from "./Rules";
 import { Settings } from "./Settings";
 import { Subscriptions } from "./Subscriptions";
@@ -55,6 +57,26 @@ describe("Chinese UI", () => {
         }
       }
     }
+  });
+
+  it("names both latency buttons and exposes keyboard batch selection separately from the active node", () => {
+    function LoadedGrid() {
+      const state = useProxies();
+      const nodes: typeof state.nodes = [{
+        id: "n1", name: "示例", server: "example.test", port: 443, protocol: "trojan",
+        settings: { kind: "trojan", password: "fixture" }, latency: null, transport: null, tls: null,
+        multiplex: null, preferred_core: null, ipv4_only_egress: null, subscription_id: null,
+        group_id: null, dialer_proxy: null, sort_order: 0,
+      }];
+      return <NodeGrid state={{
+        ...state, loading: false, nodes, filteredNodes: nodes, visibleNodes: nodes,
+        mobileVisibleNodes: nodes, failedIds: new Set(["n1"]), selectedIds: new Set(["n1"]),
+      }} />;
+    }
+    const html = renderToStaticMarkup(<LoadedGrid />);
+    expect(html).toMatch(/<button [^>]*aria-label="批量选择节点“示例”" aria-pressed="true"/);
+    expect(html.match(/aria-label="测试“示例”的延迟（连接超时）"/g)).toHaveLength(2);
+    expect(html).not.toContain("Timeout");
   });
 
   it("localizes protocol form hints while retaining transport values", () => {

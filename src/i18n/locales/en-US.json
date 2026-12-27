@@ -309,6 +309,8 @@
     "noNodesHint": "Add a subscription in Subscriptions or click 'Add Node' to add one manually",
     "selectActive": "Set as Active",
     "latency": "Latency",
+    "testNodeLatency": "Test latency for {{name}} ({{value}})",
+    "batchSelectNode": "Select {{name}} for batch actions",
     "copyLink": "Copy Share Link",
     "showQr": "Show QR Code",
     "editNode": "Edit Node",

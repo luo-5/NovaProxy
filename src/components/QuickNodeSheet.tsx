@@ -123,6 +123,7 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
   const initialPage = sortByLatency || searchQuery ? 0 : Math.floor(Math.max(activeIndex, 0) / PAGE_SIZE);
   const current = Math.min(page ?? initialPage, pages - 1);
   const pageNodes = filteredNodes.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE);
+  const timeoutLabel = t("proxies.pingFailed");
 
   const goToPage = (next: number) => {
     setPage(next);
@@ -289,7 +290,7 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
           const isNodeSwitching = node.id === switchingId;
           const isTesting = testingIds.has(node.id);
           const protocolBadge = getProtocolBadge(node.protocol);
-          const latencyInfo = formatLatency(node.latency);
+          const latencyInfo = formatLatency(node.latency, timeoutLabel);
 
           return (
             <div
@@ -360,7 +361,7 @@ export const QuickNodeSheet: React.FC<QuickNodeSheetProps> = ({
                     e.stopPropagation();
                     onTestLatency(node.id);
                   }}
-                  aria-label={t("proxies.latency")}
+                  aria-label={t("proxies.testNodeLatency", { name: node.name, value: latencyInfo.text })}
                   disabled={isTesting}
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-[1px] border text-[11px] font-mono tabular-nums whitespace-nowrap transition-colors hover:opacity-80 disabled:pointer-events-none ${latencyInfo.badgeClass}`}
                 >

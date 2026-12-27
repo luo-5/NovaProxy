@@ -417,8 +417,8 @@ export function useDashboard() {
 
   // Latency badge
   const latencyBadge = useMemo(() => {
-    return activeNode ? formatLatency(activeNode.latency) : null;
-  }, [activeNode]);
+    return activeNode ? formatLatency(activeNode.latency, t("proxies.pingFailed")) : null;
+  }, [activeNode, t]);
 
   const activePort = status?.actual_mixed_port ?? appSettings?.mixed_port ?? 7890;
   const copyProxyPort = status?.local_sysproxy_port ?? activePort;
