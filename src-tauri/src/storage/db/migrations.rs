@@ -60,6 +60,20 @@ pub(super) fn run_migrations(conn: &mut Connection) -> StorageResult<()> {
 
         if applied.is_none() {
             if migration.version == 4 {
+                ensure_column(
+                    &tx,
+                    "nodes",
+                    "group_id",
+                    "TEXT REFERENCES groups(id) ON DELETE SET NULL",
+                )?;
+                // Profiles created with foreign key checks disabled can still
+                // point to removed groups. Apply the existing ON DELETE SET NULL
+                // policy before the first refresh tries to save these nodes.
+                tx.execute(
+                    "UPDATE nodes SET group_id = NULL WHERE group_id IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM groups WHERE groups.id = nodes.group_id)",
+                    [],
+                )?;
                 for (column, definition) in [
                     ("filter_regex", "TEXT"),
                     ("exclude_regex", "TEXT"),

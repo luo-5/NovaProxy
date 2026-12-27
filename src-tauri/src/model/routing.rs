@@ -35,7 +35,11 @@ impl RuleType {
     }
 
     pub fn from_str_lossy(s: &str) -> Self {
-        match s.to_ascii_lowercase().as_str() {
+        Self::from_stored_name(s).unwrap_or(Self::DomainSuffix)
+    }
+
+    pub(crate) fn from_stored_name(s: &str) -> Option<Self> {
+        Some(match s.to_ascii_lowercase().as_str() {
             "domain" | "full" => RuleType::Domain,
             "domain_suffix" | "suffix" => RuleType::DomainSuffix,
             "domain_keyword" | "keyword" => RuleType::DomainKeyword,
@@ -45,8 +49,8 @@ impl RuleType {
             "port" => RuleType::Port,
             "geosite" => RuleType::GeoSite,
             "geoip" => RuleType::GeoIp,
-            _ => RuleType::DomainSuffix,
-        }
+            _ => return None,
+        })
     }
 }
 

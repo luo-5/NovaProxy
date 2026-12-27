@@ -448,3 +448,53 @@ fn twenty_concurrent_patch_switch_import_and_traffic_workers_survive_reopen() {
         }
     );
 }
+
+#[test]
+fn partial_upgrade_keeps_valid_records_without_activating_unknown_rules() {
+    let profile = Profile::new();
+    populate_legacy(&profile, 3);
+    let raw = Connection::open(profile.path()).unwrap();
+    raw.execute_batch(
+        "PRAGMA foreign_keys=OFF;
+        ALTER TABLE groups ADD COLUMN filter_regex TEXT;
+        UPDATE nodes SET group_id='deleted', latency_ms='old timeout' WHERE id='plain';
+        INSERT INTO routing_rules(id,rule_type,pattern,action,action_target) VALUES
+        ('future-action','domain','example.org','future',NULL),
+        ('future-match','future','example.net','direct',NULL),
+        ('empty-tag','domain','example.com','tag','   '),
+        ('alias','suffix','alias.example','reject',NULL);",
+    )
+    .unwrap();
+    let mut future = parse_share_link("trojan://demo@future.invalid:443").unwrap();
+    future.id = "future".into();
+    let mut json = serde_json::to_value(&future).unwrap();
+    json["protocol"] = json!("future");
+    raw.execute(
+        "INSERT INTO nodes (id,name,server,port,protocol,fingerprint,node_json)
+        VALUES ('future','future','future.invalid',443,'future','future',?1)",
+        [json.to_string()],
+    )
+    .unwrap();
+    drop(raw);
+    for _ in 0..2 {
+        let db = profile.open();
+        assert!(db.check_integrity().unwrap());
+        assert_eq!(db.applied_migrations().unwrap(), [1, 2, 3, 4]);
+        let visible = db.list_nodes().unwrap();
+        assert_eq!(visible.len(), 2);
+        let plain = visible.iter().find(|n| n.id == "plain").unwrap();
+        assert!(plain.group_id.is_none() && plain.latency.is_none());
+        assert!(db.get_node("future").is_err());
+        assert_eq!(db.inventory_counts().unwrap().0, 3);
+        let rules = db.list_routing_rules().unwrap();
+        assert_eq!(rules.len(), 2);
+        assert!(rules
+            .iter()
+            .any(|r| r.id == "alias" && r.action == RuleAction::Block));
+        let raw = Connection::open(profile.path()).unwrap();
+        let count: i64 = raw
+            .query_row("SELECT count(*) FROM routing_rules", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 5);
+    }
+}

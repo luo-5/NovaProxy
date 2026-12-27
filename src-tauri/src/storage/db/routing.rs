@@ -70,11 +70,18 @@ impl Database {
     }
 
     pub fn list_routing_rules(&self) -> StorageResult<Vec<RuleItem>> {
-        Self::list_routing_rules_conn(&self.conn.lock())
+        Self::read_routing_rules(&self.conn.lock(), false)
     }
 
     pub(super) fn list_routing_rules_conn(
         conn: &rusqlite::Connection,
+    ) -> StorageResult<Vec<RuleItem>> {
+        Self::read_routing_rules(conn, true)
+    }
+
+    fn read_routing_rules(
+        conn: &rusqlite::Connection,
+        strict: bool,
     ) -> StorageResult<Vec<RuleItem>> {
         let mut stmt = conn.prepare(
             "SELECT id, enabled, rule_type, pattern, action, action_target, description, sort_order
@@ -86,27 +93,44 @@ impl Database {
             let action_str: String = row.get(4)?;
             let action_target: Option<String> = row.get(5)?;
 
+            // An older client must not reinterpret a future rule as an
+            // enabled suffix match, or change its destination to Proxy.
+            let Some(rule_type) = RuleType::from_stored_name(&rule_type_str) else {
+                return Ok(None);
+            };
             let action = match action_str.as_str() {
                 "direct" => RuleAction::Direct,
                 "block" | "reject" => RuleAction::Block,
-                "tag" => RuleAction::Tag(action_target.unwrap_or_default()),
-                _ => RuleAction::Proxy,
+                "tag" => match action_target {
+                    Some(tag) if !tag.trim().is_empty() => RuleAction::Tag(tag),
+                    _ => return Ok(None),
+                },
+                "proxy" => RuleAction::Proxy,
+                _ => return Ok(None),
             };
 
-            Ok(RuleItem {
+            Ok(Some(RuleItem {
                 id: row.get(0)?,
                 enabled: enabled_int != 0,
-                rule_type: RuleType::from_str_lossy(&rule_type_str),
+                rule_type,
                 pattern: row.get(3)?,
                 action,
                 description: row.get(6)?,
                 sort_order: row.get(7)?,
-            })
+            }))
         })?;
 
         let mut list = Vec::new();
         for r in rows {
-            list.push(r?);
+            match r? {
+                Some(rule) => list.push(rule),
+                None if strict => {
+                    return Err(StorageError::NotFound(
+                        "存在无法识别的分流规则，已停止写入或备份".into(),
+                    ))
+                }
+                None => tracing::warn!("已跳过无法识别的分流规则，保留数据库原始记录"),
+            }
         }
         Ok(list)
     }

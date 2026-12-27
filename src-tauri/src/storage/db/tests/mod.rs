@@ -458,6 +458,7 @@ fn test_subscription_allow_insecure_http_roundtrip_and_idempotent_upgrade() {
     // Running migrations twice must succeed idempotently and default legacy row to false (0)
     migrations::run_migrations(&mut conn).unwrap();
     migrations::run_migrations(&mut conn).unwrap();
+    assert!(conn.prepare("SELECT group_id FROM nodes").is_ok());
     let secrets = Arc::new(SecretBox::generate().unwrap());
     let db = Database {
         settings_tx: tokio::sync::watch::channel(()).0,
@@ -561,4 +562,29 @@ fn failed_measurements_never_publish_successful_latency() {
         .unwrap()
         .iter()
         .all(|m| m.latency_ms.is_none()));
+}
+
+#[test]
+fn unknown_rules_cannot_be_silently_exported_as_enabled_proxy_rules() {
+    let db = Database::open_in_memory().unwrap();
+    db.conn
+        .lock()
+        .execute_batch(
+            "INSERT INTO routing_rules(id,rule_type,pattern,action)
+        VALUES ('future','future','example.org','future'),('valid','full','example.net','direct')",
+        )
+        .unwrap();
+    assert!(db.backup_snapshot().is_err());
+    let rules = db.list_routing_rules().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].action, RuleAction::Direct);
+    assert!(db.delete_routing_rule("future").unwrap());
+    assert_eq!(
+        db.backup_snapshot()
+            .unwrap()
+            .routing_settings
+            .custom_rules
+            .len(),
+        1
+    );
 }
