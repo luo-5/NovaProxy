@@ -43,6 +43,19 @@ pub fn parse(uri: &str) -> ParseResult<ProxyNode> {
         return Err(ParseError::MissingField("uuid"));
     }
 
+    // TUIC v4 carries a token. The current model and generators only
+    // represent v5 UUID/password credentials. Do not treat a token as a UUID.
+    if params
+        .get("version")
+        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "4" | "v4"))
+        || params.contains_key("token") && password.is_empty()
+        || (password.is_empty() && Uuid::parse_str(uuid.trim()).is_err())
+    {
+        return Err(ParseError::InvalidUri(
+            "仅支持使用 UUID 和密码的 TUIC v5 节点".into(),
+        ));
+    }
+
     let congestion_control = params
         .get("congestion_control")
         .or_else(|| params.get("congestion-control"))

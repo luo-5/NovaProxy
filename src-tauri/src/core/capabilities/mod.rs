@@ -151,14 +151,9 @@ impl CoreCapabilities {
         let transport = node.transport_kind();
         let rule = self.find_rule(node.protocol, transport)?;
 
-        // M-25 parity: Xray-core does not support Shadowsocks SIP003 plugins (obfs-local / v2ray-plugin).
-        // Filter Xray out of effective_supported so core selection matches XrayGenerator::supports_node.
+        // A transport rule alone cannot express SIP003 or REALITY restrictions.
         let mut effective_supported = rule.supported_cores.clone();
-        if matches!(
-            &node.settings,
-            crate::model::ProtocolConfig::Shadowsocks(ss)
-                if ss.plugin.as_deref().is_some_and(|p| !p.trim().is_empty())
-        ) {
+        if !crate::generator::xray::is_xray_supported(node) {
             effective_supported.retain(|&c| c != CoreType::Xray);
         }
         if effective_supported.is_empty() {

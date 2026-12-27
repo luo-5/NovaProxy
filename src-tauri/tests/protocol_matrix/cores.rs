@@ -177,3 +177,142 @@ async fn selected_protocols_pass_installed_core_checks() {
         eprintln!("{core} generated {generated}, binary checked {checked}");
     }
 }
+
+#[tokio::test]
+async fn ipv6_credentials_and_protocol_variants_survive_storage_share_and_core_preflight() {
+    use novaproxy_lib::{
+        parser::{node_to_share_link, parse_share_link},
+        storage::Database,
+    };
+    let db = Database::open_in_memory().unwrap();
+    let account = " 用户 @ : % # ? ";
+    let secret = " @:%25 # ? 中文 ";
+    let u = urlencoding::encode(account);
+    let p = urlencoding::encode(secret);
+    let id = "11111111-2222-4333-8444-555555555555";
+    let endpoint = "[2001:db8::5]:443";
+    let reality = "security=reality&sni=example.org&fp=chrome&pbk=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&sid=01234567&spx=%2Fstart";
+    let mut links = vec![
+        format!("http://{u}:{p}@{endpoint}"),
+        format!("socks5://{u}:{p}@{endpoint}"),
+        format!("ssh://{u}:{p}@{endpoint}"),
+        format!("naive+https://{u}:{p}@{endpoint}?sni=example.org"),
+        format!("mieru://{u}:{p}@{endpoint}?transport=TCP"),
+        format!("anytls://{p}@{endpoint}?sni=example.org"),
+        format!("tuic://{id}:{p}@{endpoint}?sni=example.org&alpn=h3"),
+        format!("trojan://{p}@{endpoint}?sni=example.org&mux=1&muxProtocol=h2mux&muxPadding=1&brutalUp=20&brutalDown=100"),
+        format!("vmess://{id}@{endpoint}?alterId=0&type=ws&path=%2Fa%3Fb"),
+        format!("vmess://{id}@{endpoint}?alterId=64&type=tcp"),
+        format!("ss://2022-blake3-aes-128-gcm:YWJjZGVmZ2hpamtsbW5vcA%3D%3D@{endpoint}?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dexample.org"),
+    ];
+    for version in [2, 3] {
+        links.push(format!("shadowtls://{p}@{endpoint}?version={version}&sni=example.org&inner_protocol=shadowsocks&inner_method=2022-blake3-aes-128-gcm&inner_password=YWJjZGVmZ2hpamtsbW5vcA%3D%3D"));
+    }
+    for net in ["grpc", "httpupgrade", "xhttp"] {
+        links.push(format!("vless://{id}@{endpoint}?type={net}&{reality}&path=%2Fhello&serviceName=rpc&host=example.org"));
+    }
+    links.push(format!(
+        "vless://{id}@{endpoint}?type=httpupgrade&security=tls&sni=example.org&path=%2Fhello"
+    ));
+    let work = WorkDir::new();
+    let caps = CoreCapabilities::default_table();
+    let routing = RoutingSettings {
+        mode: RoutingMode::Global,
+        ..Default::default()
+    };
+    let mut failures = vec![];
+    let mut checks = 0;
+    for (index, uri) in links.iter().enumerate() {
+        let original = parse_share_link(&format!("{uri}#%E4%B8%AD%E6%96%87%23%20{index}"))
+            .unwrap_or_else(|_| panic!("parse fixture {index}"));
+        assert_eq!(original.server, "2001:db8::5");
+        let settings = serde_json::to_value(&original.settings).unwrap();
+        if index < 5 {
+            assert!(
+                settings[if index == 2 { "user" } else { "username" }] == account,
+                "account #{index}"
+            );
+        }
+        if index < 8 || (11..=12).contains(&index) {
+            assert!(settings["password"] == secret, "password #{index}");
+        }
+        if (8..=9).contains(&index) {
+            assert_eq!(settings["alter_id"], if index == 8 { 0 } else { 64 });
+        }
+        db.upsert_node(&original).unwrap();
+        let saved = db.get_node(&original.id).unwrap().unwrap();
+        assert!(saved == original, "database #{index}");
+        let link = node_to_share_link(&saved).unwrap();
+        let node = parse_share_link(&link).unwrap();
+        if node.settings != saved.settings
+            || node.tls != saved.tls
+            || node.transport != saved.transport
+            || node.multiplex != saved.multiplex
+            || node.name != saved.name
+            || node.server != saved.server
+            || node.port != saved.port
+        {
+            failures.push(format!(
+                "roundtrip #{index} settings={} tls={} transport={} mux={}",
+                node.settings == saved.settings,
+                node.tls == saved.tls,
+                node.transport == saved.transport,
+                node.multiplex == saved.multiplex
+            ));
+        }
+        for &core in &caps
+            .find_rule(node.protocol, node.transport_kind())
+            .unwrap()
+            .supported_cores
+        {
+            let cfg = generate_core_config(
+                core,
+                std::slice::from_ref(&node),
+                &[],
+                &AppSettings::default(),
+                &DnsSettings::default(),
+                &routing,
+                Some(&node.id),
+            );
+            let selection = caps.select_core_for_node(&node, Some(core), &[core]);
+            // Xray lacks SIP003 and does not accept HTTPUpgrade with REALITY.
+            if core == CoreType::Xray && (settings["plugin"].is_string() || index == 14) {
+                assert!(cfg.is_err() && selection.is_err());
+                let fallback = caps.select_core_for_node(&node, Some(core), &[]).unwrap();
+                assert!(!fallback.supported_cores.contains(&core));
+                continue;
+            }
+            assert_eq!(selection.unwrap().core, core);
+            let cfg = cfg.unwrap_or_else(|_| panic!("generation {index}/{core}"));
+            assert_active(core, &node, &cfg);
+            let bin = super::core_binary::locate_core(core);
+            if !bin.is_file() {
+                continue;
+            }
+            let path = work.0.join(if core == CoreType::Mihomo {
+                "matrix.yaml"
+            } else {
+                "matrix.json"
+            });
+            fs::write(&path, cfg).unwrap();
+            if check_core_config(core, &bin, &path, &work.0).await.is_err() {
+                failures.push(format!("rejected {index}/{core}"));
+            }
+            checks += 1;
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+    eprintln!("{} protocol variants, {checks} binary checks", links.len());
+}
+
+#[test]
+fn token_only_tuic_and_unknown_schemes_do_not_turn_into_other_protocols() {
+    assert!(novaproxy_lib::parser::parse_share_link("tuic://token-only@example.org:443").is_err());
+    for scheme in ["juicity", "anyportal", "tuic"] {
+        let uri = format!("{scheme}://opaque-token@example.org:443?version=4");
+        assert!(
+            novaproxy_lib::parser::parse_share_link(&uri).is_err(),
+            "{scheme}"
+        );
+    }
+}

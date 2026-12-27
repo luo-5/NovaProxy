@@ -7,6 +7,18 @@ pub(crate) fn is_xray_supported(node: &ProxyNode) -> bool {
     ) {
         return false;
     }
+    // Both 26.11.9 and 26.12.22 accept REALITY only on RAW, XHTTP and gRPC.
+    if node
+        .tls
+        .as_ref()
+        .is_some_and(|tls| tls.enabled && tls.reality.is_some())
+        && !matches!(
+            node.transport_kind(),
+            TransportKind::Tcp | TransportKind::Xhttp | TransportKind::Grpc
+        )
+    {
+        return false;
+    }
     match &node.settings {
         ProtocolConfig::Shadowsocks(ss) => ss
             .plugin
