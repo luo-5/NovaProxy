@@ -1,6 +1,9 @@
 #[path = "../src/test_support.rs"]
 mod test_support;
 
+#[path = "support/http_request.rs"]
+mod http_request;
+
 use novaproxy_lib::core::hot_reload::{
     try_hot_reload_config, try_hot_switch_proxy, try_smart_hot_switch,
 };
@@ -239,7 +242,7 @@ async fn test_wave3_db_ports_deeplink_telemetry_health_and_hot_switch() {
     use novaproxy_lib::monitor::latency::is_udp_only_node;
     use novaproxy_lib::monitor::TelemetryTracker;
     use novaproxy_lib::system::parse_deep_link;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     // 1. A-06: LIKE wildcard escape, delete_node cleans groups.node_ids_json, batch latency + pruning
@@ -461,21 +464,25 @@ async fn test_wave3_db_ports_deeplink_telemetry_health_and_hot_switch() {
     let hit_paths = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
     let hit_clone = hit_paths.clone();
     let srv_task = tokio::spawn(async move {
-        for _ in 0..2 {
-            if let Ok((mut sock, _)) = mock_listener.accept().await {
-                let mut buf = [0u8; 2048];
-                if let Ok(n) = sock.read(&mut buf).await {
-                    let req_line = String::from_utf8_lossy(&buf[..n])
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .to_string();
-                    hit_clone.lock().push(req_line);
-                }
-                let _ = sock
-                    .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
-                    .await;
-            }
+        for _ in 0..4 {
+            let (mut sock, _) = mock_listener.accept().await.unwrap();
+            let (line, body) = http_request::read(&mut sock).await.unwrap();
+            hit_clone.lock().push(line.trim_end().to_string());
+            let response = if line.starts_with("PUT ") {
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&body).unwrap()["name"],
+                    "NodeA"
+                );
+                "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_string()
+            } else {
+                let body = r#"{"now":"NodeA"}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            };
+            sock.write_all(response.as_bytes()).await.unwrap();
+            sock.shutdown().await.unwrap();
         }
     });
     try_hot_switch_for_core(
@@ -487,8 +494,14 @@ async fn test_wave3_db_ports_deeplink_telemetry_health_and_hot_switch() {
     )
     .await
     .expect("mihomo global hot switch must succeed");
-    let _ = tokio::time::timeout(Duration::from_secs(1), srv_task).await;
+    tokio::time::timeout(Duration::from_secs(2), srv_task)
+        .await
+        .unwrap()
+        .unwrap();
     let paths = hit_paths.lock().clone();
+    assert_eq!(paths.len(), 4);
+    assert!(paths[1].starts_with("GET /proxies/GLOBAL "));
+    assert!(paths[3].starts_with("GET /proxies/PROXY "));
     assert!(
         paths.iter().any(|p| p.contains("PUT /proxies/GLOBAL")),
         "expected PUT /proxies/GLOBAL, got {paths:?}"
