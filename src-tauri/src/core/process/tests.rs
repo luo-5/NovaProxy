@@ -233,3 +233,50 @@ fn secondary_ports_avoid_reserved_upstream_and_each_other() {
     assert!(![u64::from(relay), u64::from(mixed), u64::from(api)].contains(&second));
     assert!(![mixed, relay].contains(&api));
 }
+
+#[test]
+fn ipv6_loopback_conflicts_are_checked_for_inbounds_and_controllers() {
+    let Ok(listener) = TcpListener::bind(("::1", 0)) else {
+        return;
+    };
+    let port = listener.local_addr().unwrap().port();
+    assert!(!is_port_available(port, true));
+    let cfg = serde_json::json!({"inbounds":[{"listen":"::1","listen_port":port}]}).to_string();
+    assert!(
+        matches!(resolve_and_patch_config_port(&cfg,port,false,false),
+        Err(ProcessError::PortInUse(p)) if p == port)
+    );
+    let mixed = find_available_port_excluding(23010, false, &[port]).unwrap();
+    let yaml = format!("mixed-port: {mixed}\nexternal-controller: '[::1]:{port}'\n");
+    assert!(
+        matches!(resolve_and_patch_core_ports(CoreType::Mihomo,&yaml,mixed,false,false),
+        Err(ProcessError::PortInUse(p)) if p == port)
+    );
+    let result = resolve_and_patch_core_ports(CoreType::Mihomo, &yaml, mixed, false, true).unwrap();
+    let doc: serde_yaml::Value = serde_yaml::from_str(&result.config_content).unwrap();
+    let actual = extract_clash_api_port(CoreType::Mihomo, &result.config_content).unwrap();
+    assert_ne!(actual, port);
+    assert_eq!(
+        doc["external-controller"].as_str().unwrap(),
+        format!("[::1]:{actual}")
+    );
+}
+
+#[test]
+fn relay_fallback_leaves_unrelated_proxies_with_similar_names_alone() {
+    let yaml = "proxies:\n  - name: relay-west\n    type: socks5\n    server: example.org\n    port: 18889\n  - name: local (Relay via xray)\n    type: socks5\n    server: 127.0.0.1\n    port: 18889\n";
+    let patched = patch_relay_outbound_port(CoreType::Mihomo, yaml, 18889, 18999);
+    let mh: serde_yaml::Value = serde_yaml::from_str(&patched).unwrap();
+    assert_eq!(mh["proxies"][0]["port"].as_u64(), Some(18889));
+    assert_eq!(mh["proxies"][1]["port"].as_u64(), Some(18999));
+
+    let sb = serde_json::json!({"outbounds":[
+        {"type":"trojan","server":"example.org","tag":"relay-west","server_port":18889},
+        {"type":"socks","server":"127.0.0.1","tag":"relay-local","server_port":18889}
+    ]})
+    .to_string();
+    let patched = patch_relay_outbound_port(CoreType::SingBox, &sb, 18889, 18999);
+    let v: Value = serde_json::from_str(&patched).unwrap();
+    assert_eq!(v["outbounds"][0]["server_port"], 18889);
+    assert_eq!(v["outbounds"][1]["server_port"], 18999);
+}

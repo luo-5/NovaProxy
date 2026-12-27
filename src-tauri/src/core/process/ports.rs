@@ -2,20 +2,53 @@
 
 use super::*;
 
-/// Checks if a local TCP port is available for binding
+#[derive(Clone, Copy)]
+enum ListenerScope {
+    Loopback,
+    Ipv6Loopback,
+    All,
+}
+
+impl ListenerScope {
+    fn from_host(host: Option<&str>, allow_lan: bool) -> Self {
+        match host {
+            Some("::1" | "[::1]") => Self::Ipv6Loopback,
+            Some("::" | "[::]" | "0.0.0.0" | "*") => Self::All,
+            _ if allow_lan => Self::All,
+            _ => Self::Loopback,
+        }
+    }
+
+    fn available(self, port: u16) -> bool {
+        if port == 0 {
+            return false;
+        }
+        match self {
+            Self::Loopback => TcpListener::bind(("127.0.0.1", port)).is_ok(),
+            Self::Ipv6Loopback => TcpListener::bind(("::1", port)).is_ok(),
+            Self::All => {
+                // A wildcard Go listener can also claim IPv6. Do not disqualify
+                // every LAN port on hosts where IPv6 itself is unavailable.
+                TcpListener::bind(("127.0.0.1", port)).is_ok()
+                    && TcpListener::bind(("0.0.0.0", port)).is_ok()
+                    && (TcpListener::bind(("::", port)).is_ok()
+                        || TcpListener::bind(("::", 0)).is_err())
+            }
+        }
+    }
+
+    fn find(self, start_port: u16, excluded: &[u16]) -> Result<u16, ProcessError> {
+        let base = start_port.max(1024);
+        (base..=u16::MAX)
+            .chain(10000..base)
+            .find(|port| !excluded.contains(port) && self.available(*port))
+            .ok_or(ProcessError::NoAvailablePort(start_port))
+    }
+}
+
+/// Checks if a local TCP port is available for binding.
 pub fn is_port_available(port: u16, allow_lan: bool) -> bool {
-    if port == 0 {
-        return false;
-    }
-    let loopback_ok = TcpListener::bind(("127.0.0.1", port)).is_ok();
-    if !loopback_ok {
-        return false;
-    }
-    if allow_lan {
-        TcpListener::bind(("0.0.0.0", port)).is_ok()
-    } else {
-        true
-    }
+    ListenerScope::from_host(None, allow_lan).available(port)
 }
 
 /// Finds the first available TCP port starting at `start_port`, skipping any `excluded` ports.
@@ -24,18 +57,7 @@ pub fn find_available_port_excluding(
     allow_lan: bool,
     excluded: &[u16],
 ) -> Result<u16, ProcessError> {
-    let base = start_port.max(1024);
-    for port in base..=u16::MAX {
-        if !excluded.contains(&port) && is_port_available(port, allow_lan) {
-            return Ok(port);
-        }
-    }
-    for port in 10000..base {
-        if !excluded.contains(&port) && is_port_available(port, allow_lan) {
-            return Ok(port);
-        }
-    }
-    Err(ProcessError::NoAvailablePort(start_port))
+    ListenerScope::from_host(None, allow_lan).find(start_port, excluded)
 }
 
 /// Finds the first available TCP port starting at `start_port`
@@ -127,6 +149,10 @@ fn resolve_and_patch_config_port_with_reserved(
                 .position(|inb| inb.get("listen_port").is_some() || inb.get("port").is_some())
         });
 
+    let primary_host = primary_idx
+        .and_then(|idx| json_val["inbounds"][idx].get("listen"))
+        .and_then(Value::as_str);
+    let primary_scope = ListenerScope::from_host(primary_host, allow_lan);
     let detected_port = primary_idx
         .and_then(|idx| {
             json_val
@@ -142,30 +168,29 @@ fn resolve_and_patch_config_port_with_reserved(
         .and_then(|p| u16::try_from(p).ok())
         .unwrap_or(preferred_port);
 
-    let (actual_port, reassigned) = if !reserved_ports.contains(&detected_port)
-        && is_port_available(detected_port, allow_lan)
-    {
-        (detected_port, false)
-    } else {
-        if !auto_fallback {
-            return Err(ProcessError::PortInUse(detected_port));
-        }
-        let next_start = detected_port.saturating_add(1);
-        let new_port = find_available_port_excluding(next_start, allow_lan, reserved_ports)?;
-        if let (Some(idx), Some(inbounds)) = (
-            primary_idx,
-            json_val.get_mut("inbounds").and_then(|v| v.as_array_mut()),
-        ) {
-            if let Some(primary) = inbounds.get_mut(idx) {
-                if primary.get("listen_port").is_some() {
-                    primary["listen_port"] = Value::from(new_port);
-                } else if primary.get("port").is_some() {
-                    primary["port"] = Value::from(new_port);
+    let (actual_port, reassigned) =
+        if !reserved_ports.contains(&detected_port) && primary_scope.available(detected_port) {
+            (detected_port, false)
+        } else {
+            if !auto_fallback {
+                return Err(ProcessError::PortInUse(detected_port));
+            }
+            let next_start = detected_port.saturating_add(1);
+            let new_port = primary_scope.find(next_start, reserved_ports)?;
+            if let (Some(idx), Some(inbounds)) = (
+                primary_idx,
+                json_val.get_mut("inbounds").and_then(|v| v.as_array_mut()),
+            ) {
+                if let Some(primary) = inbounds.get_mut(idx) {
+                    if primary.get("listen_port").is_some() {
+                        primary["listen_port"] = Value::from(new_port);
+                    } else if primary.get("port").is_some() {
+                        primary["port"] = Value::from(new_port);
+                    }
                 }
             }
-        }
-        (new_port, true)
-    };
+            (new_port, true)
+        };
 
     // All sockets share the same set of reserved ports, even when automatic
     // reassignment is off. Never defer known conflicts until after spawning.
@@ -192,7 +217,9 @@ fn resolve_and_patch_config_port_with_reserved(
                 .get("listen")
                 .and_then(Value::as_str)
                 .is_some_and(|h| h != "127.0.0.1" && h != "::1");
-            let chosen = auxiliary_port(p, actual_port, inb_allow_lan, auto_fallback, &used_ports)?;
+            let scope =
+                ListenerScope::from_host(inb.get("listen").and_then(Value::as_str), inb_allow_lan);
+            let chosen = auxiliary_port(p, actual_port, scope, auto_fallback, &used_ports)?;
             if chosen != p {
                 inb[key] = Value::from(chosen);
             }
@@ -201,7 +228,13 @@ fn resolve_and_patch_config_port_with_reserved(
     }
     if let Some(slot) = json_val.pointer_mut("/experimental/clash_api/external_controller") {
         if let Some((host, port)) = slot.as_str().and_then(parse_host_port) {
-            let chosen = auxiliary_port(port, actual_port, false, auto_fallback, &used_ports)?;
+            let chosen = auxiliary_port(
+                port,
+                actual_port,
+                ListenerScope::from_host(Some(host), false),
+                auto_fallback,
+                &used_ports,
+            )?;
             if chosen != port {
                 *slot = Value::String(format!("{host}:{chosen}"));
             }
@@ -222,21 +255,17 @@ fn resolve_and_patch_config_port_with_reserved(
 fn auxiliary_port(
     requested: u16,
     primary: u16,
-    allow_lan: bool,
+    scope: ListenerScope,
     auto_fallback: bool,
     used_ports: &[u16],
 ) -> Result<u16, ProcessError> {
-    if !used_ports.contains(&requested) && is_port_available(requested, allow_lan) {
+    if !used_ports.contains(&requested) && scope.available(requested) {
         return Ok(requested);
     }
     if !auto_fallback {
         return Err(ProcessError::PortInUse(requested));
     }
-    find_available_port_excluding(
-        requested.max(primary).saturating_add(1),
-        allow_lan,
-        used_ports,
-    )
+    scope.find(requested.max(primary).saturating_add(1), used_ports)
 }
 
 fn parse_host_port(addr: &str) -> Option<(&str, u16)> {
@@ -292,7 +321,13 @@ fn resolve_and_patch_mihomo_yaml_ports_with_reserved(
     used_ports.push(actual_port);
 
     let new_ctrl = if let Some((host, port)) = detected_ctrl {
-        let chosen = auxiliary_port(port, actual_port, false, auto_fallback, &used_ports)?;
+        let chosen = auxiliary_port(
+            port,
+            actual_port,
+            ListenerScope::from_host(Some(&host), false),
+            auto_fallback,
+            &used_ports,
+        )?;
         (chosen != port).then(|| format!("{host}:{chosen}"))
     } else {
         None
@@ -317,7 +352,11 @@ fn resolve_and_patch_mihomo_yaml_ports_with_reserved(
             }
             if let Some(ref ctrl_val) = new_ctrl {
                 if t.starts_with("external-controller:") {
-                    patched_lines.push(format!("external-controller: {ctrl_val}"));
+                    if ctrl_val.starts_with('[') {
+                        patched_lines.push(format!("external-controller: \"{ctrl_val}\""));
+                    } else {
+                        patched_lines.push(format!("external-controller: {ctrl_val}"));
+                    }
                     continue;
                 }
             }
@@ -409,7 +448,11 @@ pub fn patch_relay_outbound_port(
                         .get("server_port")
                         .and_then(|p| p.as_u64())
                         .is_some_and(|p| p == u64::from(old_port));
-                    if is_relay && matches_port {
+                    if is_relay
+                        && matches_port
+                        && ob["type"] == "socks"
+                        && ob["server"] == "127.0.0.1"
+                    {
                         ob["server_port"] = Value::from(new_port);
                     }
                 }
@@ -430,7 +473,11 @@ pub fn patch_relay_outbound_port(
                             .get("port")
                             .and_then(|v| v.as_u64())
                             .is_some_and(|p| p == u64::from(old_port));
-                        if is_relay && port_matches {
+                        if is_relay
+                            && port_matches
+                            && proxy["type"] == "socks5"
+                            && proxy["server"] == "127.0.0.1"
+                        {
                             if let Some(map) = proxy.as_mapping_mut() {
                                 map.insert(
                                     serde_yaml::Value::String("port".to_string()),
@@ -448,35 +495,8 @@ pub fn patch_relay_outbound_port(
                     }
                 }
             }
-            // Fallback line-scoped replacement ONLY inside relay block (never global blind replace).
-            let old_line = format!("    port: {old_port}");
-            let new_line = format!("    port: {new_port}");
-            let mut in_relay_block = false;
-            let mut replaced = false;
-            let mut out_lines = Vec::new();
-            for line in config_raw.lines() {
-                let trimmed = line.trim_start();
-                if line.starts_with("  - name:") {
-                    in_relay_block = trimmed.contains("(Relay via ") || trimmed.contains("relay-");
-                } else if !line.starts_with(' ') {
-                    in_relay_block = false;
-                }
-                if in_relay_block && !replaced && line == old_line {
-                    out_lines.push(new_line.clone());
-                    replaced = true;
-                } else {
-                    out_lines.push(line.to_string());
-                }
-            }
-            if replaced {
-                let mut joined = out_lines.join("\n");
-                if config_raw.ends_with('\n') {
-                    joined.push('\n');
-                }
-                joined
-            } else {
-                config_raw.to_string()
-            }
+            // Never guess the relay from a display name in malformed YAML.
+            config_raw.to_string()
         }
         CoreType::Xray => config_raw.to_string(),
     }
