@@ -11,6 +11,14 @@ fun main() {
     checkTunnelApps()
     checkTunnelActions()
     checkTunnelTraffic()
+    val systemDetail = "system-detail-/data/com.example/token"
+    check(TunnelFailure.describe(SecurityException(systemDetail), "失败").contains("权限"))
+    check(TunnelFailure.describe(Exception(systemDetail), "启动失败") == "启动失败")
+    check(TunnelFailure.describe(TunnelFailure.rootSetup(-1), "失败").contains("超时"))
+    check(TunnelFailure.describe(TunnelFailure.rootSetup(17), "失败").contains("退出码 17"))
+    val error = runCatching { TunnelApps.targets("only", emptyList(), "app", 10001) { null } }
+    check(TunnelFailure.describe(error.exceptionOrNull(), "失败") == "请至少选择一个已安装且可代理的应用")
+    println("TunnelFailure passed for system details, permissions, Root exit codes and app selection")
     val starts = TunnelStarts()
     val timedOut = starts.prepare(starts.epoch)
     check(starts.await(timedOut, 0) != null)

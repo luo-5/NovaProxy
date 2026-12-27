@@ -191,7 +191,7 @@ class NovaProxyRootService : Service() {
                                 if (!starts.stoppedAfter(guardRevision)) return@stopRootAsync
                                 NovaProxyTileService.resetTrafficMeta()
                                 NovaProxyTileService.setPendingTileAction(NovaProxyTileService.TILE_ACTION_STOP)
-                                onRootStateLost?.invoke("Disconnected from Android Root TUN notification")
+                                onRootStateLost?.invoke("已从通知栏断开 Root 隧道")
                                 NovaProxyTileService.requestSync(appCtx)
                                 stopSelf(startId)
                             }
@@ -200,7 +200,7 @@ class NovaProxyRootService : Service() {
                     return START_NOT_STICKY
                 }
                 NovaProxyTileService.setPendingTileAction(NovaProxyTileService.TILE_ACTION_STOP)
-                onRootStateLost?.invoke("Disconnected from Android Root TUN notification")
+                onRootStateLost?.invoke("已从通知栏断开 Root 隧道")
             }
             starts.stop("隧道启动已取消")
             stopRequested = true
@@ -376,12 +376,12 @@ class NovaProxyRootService : Service() {
         }
 
         if (!stopRootInternal()) {
-            starts.complete(requestId, "Failed to stop the previous tunnel")
+            starts.complete(requestId, "无法停止上一个隧道，请重试")
             stopIfIdle()
             return
         }
         if (isSupersededOrStopped()) {
-            starts.complete(requestId, "Android root TUN startup was cancelled")
+            starts.complete(requestId, "Root 隧道启动已取消")
             stopIfIdle()
             return
         }
@@ -389,7 +389,7 @@ class NovaProxyRootService : Service() {
         val sessionId: Long
         synchronized(stateLock) {
             if (isSupersededOrStopped()) {
-                starts.complete(requestId, "Android root TUN startup was cancelled")
+                starts.complete(requestId, "Root 隧道启动已取消")
                 stopIfIdle()
                 return
             }
@@ -402,7 +402,7 @@ class NovaProxyRootService : Service() {
         try {
             val result = RootProxyManager.start(this, mixedPort, ipv6, mtu, logLevel, perAppMode, perAppPackages)
             if (result.isFailure) {
-                val errMsg = result.exceptionOrNull()?.message ?: "Failed to start root TUN bridge"
+                val errMsg = TunnelFailure.describe(result.exceptionOrNull(), "Root 隧道启动失败")
                 Log.e(TAG, "Failed to start root TUN bridge (${result.exceptionOrNull()?.javaClass?.simpleName})")
                 synchronized(stateLock) {
                     isRunningFlag.set(false)
@@ -430,7 +430,7 @@ class NovaProxyRootService : Service() {
                     watchdogThread?.interrupt()
                     watchdogThread = null
                 }
-                starts.complete(requestId, "Android root TUN startup was cancelled")
+                starts.complete(requestId, "Root 隧道启动已取消")
                 stopIfIdle()
                 return
             }
@@ -457,7 +457,7 @@ class NovaProxyRootService : Service() {
                 startedAtElapsedMs = 0L
                 activeSessionId += 1
             }
-            starts.complete(requestId, "Failed to start Android root TUN: ${ex.message}")
+            starts.complete(requestId, TunnelFailure.describe(ex, "Root 隧道启动失败"))
             stopIfIdle()
         }
     }
@@ -497,7 +497,7 @@ class NovaProxyRootService : Service() {
                     }
                     if (shouldHandle) {
                         stopRootInternal()
-                        onRootStateLost?.invoke("Root TUN bridge exited unexpectedly")
+                        onRootStateLost?.invoke("Root 隧道意外退出")
                         if (!starts.hasPending()) stopSelf(latestStartId)
                     }
                 }

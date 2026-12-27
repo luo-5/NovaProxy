@@ -115,13 +115,13 @@ object RootProxyManager {
         perAppPackages: List<String> = emptyList()
     ): Result<Unit> {
         if (mixedPort !in 1..65535) {
-            return Result.failure(IllegalArgumentException("Invalid mixed port: $mixedPort"))
+            return Result.failure(TunnelFailure("本地代理端口须为 1 至 65535"))
         }
 
         val singboxBin = File(context.applicationInfo.nativeLibraryDir, "libsingbox.so")
         if (!singboxBin.exists()) {
             return Result.failure(
-                IllegalStateException("libsingbox.so not found in nativeLibraryDir: ${singboxBin.absolutePath}")
+                TunnelFailure("缺少 libsingbox.so，请重新安装完整的 Android 应用")
             )
         }
 
@@ -168,7 +168,7 @@ object RootProxyManager {
             )
             cfgFile.writeText(json, Charsets.UTF_8)
         } catch (ex: Exception) {
-            return Result.failure(IllegalStateException("Failed to write root TUN bridge config: ${ex.message}"))
+            return Result.failure(TunnelFailure("无法写入 Root 隧道配置，请检查存储空间"))
         }
 
         val corePid = Process.myPid()
@@ -470,13 +470,7 @@ EOF_NOVAPROXY_TARGETS
         val res = RootShell.runScript(context, "setup-root-tun.sh", setupScript, timeoutSeconds = 30L)
         if (res.code != 0) {
             teardown(context)
-            val detail = res.output.trim().take(1200)
-            val msg = if (detail.isNotEmpty()) {
-                "Failed to start root TUN mode (exit ${res.code}): $detail"
-            } else {
-                "Failed to start root TUN mode (exit ${res.code})"
-            }
-            return Result.failure(IllegalStateException(msg))
+            return Result.failure(TunnelFailure.rootSetup(res.code))
         }
         return Result.success(Unit)
     }

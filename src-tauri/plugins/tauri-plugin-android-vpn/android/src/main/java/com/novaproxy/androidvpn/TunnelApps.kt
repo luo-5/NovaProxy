@@ -15,7 +15,7 @@ internal object TunnelApps {
         installedUid: (String) -> Int?
     ): List<Target> {
         if (mode == "all") return emptyList()
-        require(mode == "only" || mode == "bypass") { "分应用代理模式无效" }
+        if (mode != "only" && mode != "bypass") throw TunnelFailure("分应用代理模式无效")
         val seen = mutableSetOf(ownUid)
         val result = packages.asSequence()
             .map(String::trim)
@@ -26,7 +26,7 @@ internal object TunnelApps {
                 if (uid > 0 && seen.add(uid)) Target(name, uid) else null
             }
             .toList()
-        require(mode != "only" || result.isNotEmpty()) { "请至少选择一个已安装且可代理的应用" }
+        if (mode == "only" && result.isEmpty()) throw TunnelFailure("请至少选择一个已安装且可代理的应用")
         return result
     }
 
@@ -38,7 +38,9 @@ internal object TunnelApps {
         exclude: (String) -> Unit
     ) {
         if (mode == "only") {
-            check(targets.count { allow(it.packageName) } > 0) { "所选应用均无法加入 VPN，请重新选择" }
+            if (targets.count { allow(it.packageName) } == 0) {
+                throw TunnelFailure("所选应用均无法加入 VPN，请重新选择")
+            }
         } else {
             // A failed self-exemption must prevent establish(), never capture the proxy itself.
             exclude(ownPackage)

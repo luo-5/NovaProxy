@@ -23,7 +23,7 @@ internal class TunnelStarts {
 
     @Synchronized
     fun prepare(expectedEpoch: Long): Request {
-        check(epoch == expectedEpoch) { "隧道启动已取消" }
+        if (epoch != expectedEpoch) throw TunnelFailure("隧道启动已取消")
         pending?.let { complete(it.requestId, "已由新的隧道启动请求替换") }
         return Request(++revision, epoch).also { pending = it }
     }

@@ -308,12 +308,12 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                     try {
                         if (NovaProxyVpnService.isRunningFlag.get() || NovaProxyVpnService.activeInstance != null) {
                             if (!stopVpnServiceSync(vpnGuard)) {
-                                invoke.reject("Timed out stopping Android VpnService before switching to root TUN mode")
+                                invoke.reject("原 VPN 未能停止，已取消切换至 Root 模式")
                                 return@Thread
                             }
                         }
                         if (!RootManager.isRootAvailable(true)) {
-                            invoke.reject("Root access is unavailable or was denied by superuser manager")
+                            invoke.reject("Root 权限不可用或已被超级用户管理器拒绝")
                             return@Thread
                         }
                         val req = starts.prepare(expectedEpoch)
@@ -338,15 +338,15 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                             invoke.resolve(JSObject().put("started", true))
                         }
                     } catch (ex: Exception) {
-                        dispatched?.let { starts.complete(it.requestId, "Root launch failed") }
-                        invoke.reject("Failed to start Android root TUN service: ${ex.message}")
+                        dispatched?.let { starts.complete(it.requestId, "Root 隧道启动失败") }
+                        invoke.reject(TunnelFailure.describe(ex, "Root 隧道服务启动失败"))
                     }
                 }, "novaproxy-root-start-wait").start()
                 return
             }
 
             if (VpnService.prepare(activity) != null) {
-                invoke.reject("VPN permission not yet granted; call prepareVpn first")
+                invoke.reject("请先授予 VPN 权限")
                 return
             }
 
@@ -381,7 +381,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                         }
                     }, "novaproxy-vpn-start-wait").start()
                 } catch (ex: Exception) {
-                    starts.complete(req.requestId, "VPN launch failed")
+                    starts.complete(req.requestId, "VPN 隧道启动失败")
                     throw ex
                 }
             }
@@ -390,19 +390,19 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                 Thread({
                     try {
                         if (!stopRootServiceSync(rootGuard)) {
-                            invoke.reject("Failed to clean up root TUN mode before switching to VpnService")
+                            invoke.reject("Root 规则未能清理，已取消切换至 VPN 模式")
                             return@Thread
                         }
                         launchVpn()
                     } catch (ex: Exception) {
-                        invoke.reject("Failed to switch from root TUN to VpnService: ${ex.message}")
+                        invoke.reject(TunnelFailure.describe(ex, "无法从 Root 模式切换至 VPN 模式"))
                     }
                 }, "novaproxy-root-handoff").start()
             } else {
                 launchVpn()
             }
         } catch (ex: Exception) {
-            invoke.reject("Failed to start VpnService: ${ex.message}")
+            invoke.reject(TunnelFailure.describe(ex, "VPN 服务启动失败"))
         }
     }
 
@@ -422,12 +422,12 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                     true
                 }
                 if (!vpnStopped || !rootStopped) {
-                    invoke.reject("Timed out stopping Android proxy tunnel service")
+                    invoke.reject("隧道未能停止，请检查当前连接状态")
                 } else {
                     invoke.resolve(JSObject().put("stopped", true))
                 }
             } catch (ex: Exception) {
-                invoke.reject("Failed to stop VpnService: ${ex.message}")
+                invoke.reject(TunnelFailure.describe(ex, "VPN 服务停止失败"))
             }
         }, "novaproxy-vpn-stop").start()
     }
@@ -465,7 +465,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                 val available = RootManager.isRootAvailable(forceRefresh)
                 invoke.resolve(JSObject().put("available", available))
             } catch (ex: Exception) {
-                invoke.reject("Failed to check root availability: ${ex.message}")
+                invoke.reject(TunnelFailure.describe(ex, "无法检查 Root 权限"))
             }
         }, "novaproxy-root-check").start()
     }
@@ -476,13 +476,13 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
         Thread({
             try {
                 if (!NovaProxyRootService.stopActiveInstanceAndAwait(6000L, guard)) {
-                    invoke.reject("Root tunnel teardown did not finish cleanly")
+                    invoke.reject("Root 隧道未能完全停止")
                     return@Thread
                 }
                 val cleaned = NovaProxyRootService.cleanupAfterStop(activity, guard, force = true)
                 invoke.resolve(JSObject().put("cleaned", cleaned))
             } catch (ex: Exception) {
-                invoke.reject("Failed to clean up root rules: ${ex.message}")
+                invoke.reject(TunnelFailure.describe(ex, "Root 路由规则清理失败"))
             }
         }, "novaproxy-root-cleanup").start()
     }
@@ -961,7 +961,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             NovaProxyTileService.requestSync(activity)
             invoke.resolve(JSObject().put("updated", true))
         } catch (ex: Exception) {
-            invoke.reject("Failed to update Quick Settings tile: ${ex.message}")
+            invoke.reject(TunnelFailure.describe(ex, "快捷设置磁贴更新失败"))
         }
     }
 
@@ -1004,7 +1004,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             }
             invoke.resolve(JSObject().put("updated", true))
         } catch (ex: Exception) {
-            invoke.reject("Failed to update traffic notification: ${ex.message}")
+            invoke.reject(TunnelFailure.describe(ex, "流量通知更新失败"))
         }
     }
 

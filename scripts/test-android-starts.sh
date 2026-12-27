@@ -7,6 +7,7 @@ trap 'rm -r -- "$out"' EXIT
 kotlinc -Werror main/java/com/novaproxy/androidvpn/TunnelStarts.kt \
   main/java/com/novaproxy/androidvpn/TunnelTraffic.kt \
   test/java/com/novaproxy/androidvpn/TunnelTrafficTest.kt \
+  main/java/com/novaproxy/androidvpn/TunnelFailure.kt \
   main/java/com/novaproxy/androidvpn/TunnelActions.kt \
   test/java/com/novaproxy/androidvpn/TunnelActionsTest.kt \
   main/java/com/novaproxy/androidvpn/TunnelApps.kt \
