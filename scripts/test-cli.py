@@ -40,12 +40,21 @@ def free_port(port=0):
         return s.getsockname()[1]
 
 
+leaf_paths = set()
+exercised = set()
+
+
 def cli(*args, data="", code=0, more=None, directory=None, raw=False):
     cmd = [binary, "--data-dir", directory or root, *args]
     p = sp.run(cmd, env=env | (more or {}), input=data, text=True, capture_output=True, timeout=90)
     for part in (p.stdout, p.stderr):
         assert secret not in part and uuid not in part and "\x1b" not in part, "unsafe output"
     assert p.returncode == code, (args[:2], p.returncode, p.stderr[:300], p.stdout[:300])
+    if "--help" not in args:
+        words = tuple(word for word in args if word != "--json")
+        for path in leaf_paths:
+            if words[:len(path)] == path:
+                exercised.add(path)
     if "--json" in args and not raw:
         return json.loads(p.stdout)
     return p.stdout
@@ -79,6 +88,7 @@ def terminal(offline=False, terminate=None):
 
     resize(80, 24)
     before = termios.tcgetattr(slave)
+    exercised.add(("tui",))
     p = sp.Popen([binary, "-d", root, "tui"], stdin=slave, stdout=slave, stderr=slave, env=env)
     try:
         assert "场景".encode() not in expect("策略组")
@@ -334,6 +344,17 @@ def roadmap():
         cli("backup", "import", backup, "--mode", mode, "-y", more=opts, directory=dest)
         assert len(cli("node", "ls", "--json", directory=dest)) == 2
         assert len(cli("group", "ls", "--json", directory=dest)) == 1
+    damaged = out_dir / "damaged.nvpbackup"
+    before = cli("node", "ls", "--json", directory=dest)
+    for mode in ("replace", "merge"):
+        for body in (backup.read_bytes()[:-12], b"{}", b"not-json"):
+            damaged.write_bytes(body)
+            damaged.chmod(0o600)
+            result = cli("backup", "import", damaged, "--mode", mode, "-y", "--json",
+                         more=opts, directory=dest, code=4)
+            assert not result["ok"] and result["code"] == 4
+            assert cli("node", "ls", "--json", directory=dest) == before
+            assert cli("doctor", "--json", directory=dest)["integrity"]
     cli("group", "rm", "pool", "-y")
     print("OK edit, chain, speed limits, ruleset cache, update proxy refusal, groups and encrypted migration")
 
@@ -353,8 +374,52 @@ def check_json_help_tree():
                 match = re.match(r"^  ([a-z][-a-z0-9]*)(?:  |$)", line)
                 if match and match[1] != "help":
                     paths.append((*path, match[1]))
+    leaf_paths.update(set(paths) - {path[:-1] for path in paths if path})
     assert len(paths) >= 83 and len(paths) == len(set(paths)), len(paths)
     print(f"OK {len(paths)} JSON help paths")
+
+
+def empty_inventory():
+    for command in ("node", "sub", "group", "rule"):
+        assert cli(command, "ls", "--json") == []
+    assert cli("sub", "update", "--all", "--json") == []
+    assert cli("rule", "preset", "ls", "--json")
+    assert len(cli("core", "ls", "--json")) == 3
+    status = cli("status", "--json")
+    assert not status["running"] and not status["pid"]
+    assert {"daemon", "node", "port", "scene_routing_enabled", "core"} <= status.keys()
+    assert {"days", "direct", "proxy", "today"} <= cli("traffic", "--json").keys()
+    assert {"route", "dns", "target", "engines"} <= cli("diagnose", "example.org", "--json").keys()
+    assert Path(cli("config", "path", "--json")["data"]).resolve() == root.resolve()
+    assert "novaproxy-cli" in cli("completion", "bash", "--json")
+    for code, commands in (
+        (2, ["node use 1", "node show 1", "node check 1", "node test --all", "node rm 1 -y",
+             "sub rm 1 -y", "rule rm 1", "restart", "service status --user --system"]),
+        (5, ["logs", "conn ls", "conn close unknown", "core update --all --proxy"]),
+    ):
+        for command in commands:
+            error = cli(*command.split(), "--json", code=code)
+            assert error["ok"] is False and error["code"] == code and error["error"], command
+
+    # Never call the host service manager. Verify its argv and sanitised output.
+    shim = root / "systemctl"
+    shim.write_text("""#!/bin/sh
+[ "$*" = "--user status novaproxy.service --no-pager" ] || exit 1
+echo "fixture https://example.org/sub?token=$NVP_TEST_MARKER"
+""")
+    shim.chmod(0o700)
+    report = cli("service", "status", "--user", "--json",
+                 more={"PATH": str(root.resolve()), "NVP_TEST_MARKER": secret})
+    assert "fixture" in report
+    # With the core stopped, these only inspect readiness or edit the private DB.
+    ready = cli("tun", "status", "--json")["ready"]
+    if ready:
+        assert cli("tun", "on", "--json") == {"tun": True}
+    else:
+        assert cli("tun", "on", "--json", code=3)["code"] == 3
+    assert cli("tun", "off", "--json") == {"tun": False}
+    assert not cli("status", "--json")["running"]
+    print("OK empty inventory, strict JSON, offline TUN settings and service shim")
 
 
 def exercise():
@@ -368,6 +433,7 @@ def exercise():
         assert cli("--json", *args, code=2)["code"] == 2
     assert cli("--json", "status", code=4)["code"] == 4
     cli("init", "--key-mode", "file")
+    empty_inventory()
     cli("config", "set", "clash-api-port", str(api))
     cli("config", "set", "clash-api-secret", "-", data=secret + "\n")
     cli("config", "set", "allow-lan-password", "-", data=secret + "\nextra", code=2)
@@ -391,6 +457,13 @@ def exercise():
     cli("node", "import", "-", data=f"vless://{uuid}@127.0.0.1:19992#香港乙\n")
     assert len(cli("node", "ls", "--json")) == 2
     cli("use", "香港", code=2)
+    assert cli("node", "use", "1", "--json")["node"] == "香港甲"
+    cli("rule", "add", "domain", "fixture.example", "direct")
+    cli("rule", "rm", "1")
+    assert not cli("rule", "ls", "--json")
+    cli("sub", "add", "https://example.org/unused", "--no-refresh")
+    cli("sub", "rm", "1", "-y")
+    assert not cli("sub", "ls", "--json")
     cli("node", "show", "1")
     cli("node", "show", "2", "--json")
     for option in ("scene-routing", "exit-check", "rule-simulator"):
@@ -521,6 +594,8 @@ with contextlib.ExitStack() as stack:
         else:
             check_json_help_tree()
             exercise()
+            assert leaf_paths == exercised, leaf_paths - exercised
+            print(f"OK {len(exercised)} CLI leaves executed, including rejection paths")
     finally:
         if (root / "daemon.json").exists():
             with contextlib.suppress(OSError, ValueError):
