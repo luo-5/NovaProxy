@@ -1907,3 +1907,87 @@ table tbody tr:hover {
       0 10px 26px var(--graphite-shadow, rgba(0, 0, 0, 0.08));
   }
 }
+
+/* Architectural plate details stay inside the sticky study, behind the drawing. */
+:root[data-ui-theme="architectural-sketch"] :is(.draft-card, .sketch-card, .sketch-node-card) {
+  background-image: var(--paper-texture);
+  background-size: var(--paper-texture-size);
+  box-shadow: inset 0 1px 0 var(--active-wash), 0 2px 4px var(--graphite-shadow), 0 9px 21px var(--graphite-shadow);
+}
+:root[data-ui-theme="architectural-sketch"] .stage-title h2 {
+  color: var(--accent-blue);
+  letter-spacing: .08em;
+}
+:root[data-ui-theme="architectural-sketch"] .stage-title > span {
+  border-left: 1px solid var(--key-line);
+  padding-left: 9px;
+  line-height: 1.6;
+}
+.study-elevation {
+  width: 114%;
+  max-width: none;
+  right: -4%;
+  top: 15%;
+  opacity: .21;
+  mix-blend-mode: multiply;
+  mask-image: radial-gradient(ellipse at 50% 78%, transparent 8%, #0005 36%, black 76%),
+    linear-gradient(to top, transparent, black 26%),
+    linear-gradient(to right, transparent, black 8% 90%, transparent);
+  mask-composite: intersect;
+}
+:root.dark[data-ui-theme="architectural-sketch"] .structural-study-art {
+  --ink-hb: #d1cec3;
+}
+:root.dark .study-elevation {
+  mix-blend-mode: screen;
+  filter: invert(1) sepia(1) saturate(3) hue-rotate(160deg);
+  opacity: .19;
+}
+:root[data-ui-theme="architectural-sketch"] .skin-corner {
+  width: 19px;
+  height: 19px;
+  opacity: .48;
+}
+:root[data-ui-theme="architectural-sketch"] .hero-stage .skin-corner {
+  width: 25px;
+  height: 25px;
+  opacity: .68;
+}
+:root[data-ui-theme="architectural-sketch"] .skin-active-stamp {
+  width: 50px;
+  top: 50%;
+  right: 19%;
+  transform: translateY(-50%) rotate(-12deg);
+  opacity: .22;
+}
+:root[data-ui-theme="architectural-sketch"] .editorial-power-ring[aria-pressed="true"] {
+  box-shadow: 0 0 0 3px var(--sketch-green-soft), 0 3px 15px var(--sketch-green-soft);
+}
+:root.dark[data-ui-theme="architectural-sketch"] .skin-engraving {
+  filter: invert(1) hue-rotate(180deg);
+}
+:root[data-ui-theme="architectural-sketch"] .skin-empty-art { mix-blend-mode: multiply; }
+:root.dark[data-ui-theme="architectural-sketch"] .skin-empty-art {
+  mix-blend-mode: normal;
+  filter: brightness(.92) saturate(.85);
+}
+@media (min-width: 1024px) {
+  :root[data-ui-theme="architectural-sketch"] .stage-title { padding: 26px 26px 0; }
+}
+@media (max-width: 1023px) {
+  .study-elevation { width: min(106%, 520px); right: 50%; transform: translateX(50%); top: 17%; }
+}
+
+/* Keep the miniature in its own strip above the header controls. */
+:is([data-ui-theme="architectural-sketch"], [data-ui-theme="celestial-atlas"]) .skin-illustrated-header {
+  min-height: 112px;
+}
+.skin-page-study { width: 32%; height: 64px; opacity: .75; }
+:root[data-ui-theme="architectural-sketch"] .skin-page-study { opacity: .54; }
+:root.dark[data-ui-theme="architectural-sketch"] .skin-page-study { opacity: .72; }
+@media (max-width: 767px) {
+  :is([data-ui-theme="architectural-sketch"], [data-ui-theme="celestial-atlas"]) .skin-illustrated-header {
+    min-height: 0;
+  }
+  :root[data-ui-theme] .sketch-card-flat .skin-active-stamp { opacity: .14; }
+}
