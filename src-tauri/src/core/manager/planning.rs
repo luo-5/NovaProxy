@@ -7,12 +7,26 @@ impl CoreManager {
         core: CoreType,
         routing: &RoutingSettings,
         nodes: &[ProxyNode],
+        relay: Option<(&str, CoreType)>,
     ) -> Vec<SceneReconcileTarget> {
         if core == CoreType::Xray || !routing.scene_routing_enabled {
             return Vec::new();
         }
         let mihomo_names = if core == CoreType::Mihomo {
-            Some(crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(nodes, routing))
+            // Match the same name disambiguation as the generated relay, while
+            // keeping the map keyed by the original IDs stored in scene settings.
+            let mut candidates = std::borrow::Cow::Borrowed(nodes);
+            if let Some((id, upstream)) = relay {
+                if let Some(node) = candidates.to_mut().iter_mut().find(|n| n.id == id) {
+                    node.name = crate::generator::relay_name(&node.name, upstream);
+                }
+            }
+            Some(
+                crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(
+                    &candidates,
+                    routing,
+                ),
+            )
         } else {
             None
         };
@@ -43,10 +57,12 @@ impl CoreManager {
                         .target_node_id
                         .as_ref()
                         .and_then(|id| match &mihomo_names {
-                            Some(names) => names.get(id),
-                            None => nodes.iter().find(|n| n.id == *id).map(|n| &n.id),
+                            Some(names) => names.get(id).cloned(),
+                            None if relay.is_some_and(|(original, _)| original == id) => {
+                                Some(crate::generator::relay_id(id))
+                            }
+                            None => nodes.iter().find(|n| n.id == *id).map(|n| n.id.clone()),
                         })
-                        .cloned()
                         .unwrap_or_else(|| auto.to_owned()),
                     crate::model::routing::SceneTargetMode::Block => "REJECT".to_owned(),
                 };
@@ -259,7 +275,7 @@ impl CoreManager {
                 is_failover_active: false,
                 failover_reason: None,
                 scene_reconcile_targets: Self::build_scene_reconcile_targets(
-                    chosen, routing, nodes,
+                    chosen, routing, nodes, None,
                 ),
                 ..Default::default()
             });
@@ -344,6 +360,7 @@ impl CoreManager {
                     relay.primary_core,
                     routing,
                     nodes,
+                    Some((&node.id, relay.upstream_core)),
                 ),
             });
         }
@@ -379,7 +396,7 @@ impl CoreManager {
             CoreType::Xray => Vec::new(),
         };
         let scene_reconcile_targets =
-            Self::build_scene_reconcile_targets(selection.core, routing, nodes);
+            Self::build_scene_reconcile_targets(selection.core, routing, nodes, None);
         Ok(CoreStartRequest {
             core_type: Some(selection.core),
             config_json: Some(config_json),

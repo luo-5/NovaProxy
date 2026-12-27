@@ -27,8 +27,12 @@ fn scene_group_targets_only_use_engine_specific_tags() {
         (CoreType::Mihomo, ["AUTO", "DIRECT", "AUTO (2)"]),
         (CoreType::SingBox, ["auto", "direct", node.id.as_str()]),
     ] {
-        let targets =
-            CoreManager::build_scene_reconcile_targets(core, &routing, std::slice::from_ref(&node));
+        let targets = CoreManager::build_scene_reconcile_targets(
+            core,
+            &routing,
+            std::slice::from_ref(&node),
+            None,
+        );
         assert_eq!(targets.len(), 3);
         for (target, tag) in targets.iter().zip(expected) {
             assert_eq!(target.expected_candidates, [tag]);

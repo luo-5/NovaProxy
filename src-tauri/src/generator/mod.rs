@@ -256,6 +256,14 @@ pub fn generate_core_config_with_resolved_ips(
     }
 }
 
+pub(crate) fn relay_id(id: &str) -> String {
+    format!("relay-{id}")
+}
+
+pub(crate) fn relay_name(name: &str, upstream: CoreType) -> String {
+    format!("{name} (Relay via {upstream})")
+}
+
 /// Configuration bundle for multi-core cooperative relay
 /// (e.g. Xray upstream SOCKS relay + sing-box primary engine for TUN & routing)
 #[derive(Debug, Clone)]
@@ -332,6 +340,10 @@ pub fn generate_multi_core_relay_with_resolved_ips(
     let mut upstream_routing = routing.clone();
     upstream_routing.mode = RoutingMode::Global;
     upstream_routing.custom_rules.clear();
+    // Only the primary owns selectors. A scene referencing a user policy
+    // cannot be generated on the upstream, which receives no groups.
+    upstream_routing.scene_routing_enabled = false;
+    upstream_routing.scene_groups.clear();
     let mut upstream_dns = dns.clone();
     upstream_dns.fake_ip = false;
 
@@ -387,8 +399,8 @@ pub fn generate_multi_core_relay_with_resolved_ips(
     // because the upstream core already handles the dialer chain and copying it would route
     // `127.0.0.1:relay_port` through the remote hop.
     let relay_node = ProxyNode {
-        id: format!("relay-{}", upstream_node.id),
-        name: format!("{} (Relay via {})", upstream_node.name, upstream_core),
+        id: relay_id(&upstream_node.id),
+        name: relay_name(&upstream_node.name, upstream_core),
         server: "127.0.0.1".to_string(),
         port: relay_port,
         protocol: crate::model::node::ProtocolType::Socks5,
@@ -419,9 +431,30 @@ pub fn generate_multi_core_relay_with_resolved_ips(
 
     let mut merged_groups = groups.to_vec();
     for grp in &mut merged_groups {
+        // Match filters against the original names, before adding the relay suffix.
+        if grp.filter_regex.is_some() || grp.exclude_regex.is_some() {
+            grp.node_ids = crate::service::groups::resolve_group_member_node_ids(grp, all_nodes);
+            grp.filter_regex = None;
+            grp.exclude_regex = None;
+            grp.subscription_id = None;
+        }
         for nid in &mut grp.node_ids {
             if nid == &upstream_node.id {
                 *nid = relay_node.id.clone();
+            }
+        }
+    }
+
+    let mut primary_routing = routing.clone();
+    for scene in &mut primary_routing.scene_groups {
+        if scene.target_node_id.as_ref() == Some(&upstream_node.id) {
+            scene.target_node_id = Some(relay_node.id.clone());
+        }
+    }
+    for rule in &mut primary_routing.custom_rules {
+        if let crate::model::RuleAction::Tag(tag) = &mut rule.action {
+            if *tag == upstream_node.id {
+                tag.clone_from(&relay_node.id);
             }
         }
     }
@@ -454,7 +487,7 @@ pub fn generate_multi_core_relay_with_resolved_ips(
         &merged_groups,
         &primary_settings,
         &primary_dns,
-        routing,
+        &primary_routing,
         Some(&relay_node.id),
         &primary_resolved_ips,
     )?;

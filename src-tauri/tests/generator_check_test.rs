@@ -2106,3 +2106,85 @@ fn test_verbose_diagnostics_elevates_all_three_cores_log_level() {
     .unwrap();
     assert_eq!(xr_verbose["log"]["loglevel"], "debug");
 }
+
+#[tokio::test]
+async fn relay_resolves_user_filters_and_scene_targets_only_on_the_primary() {
+    use novaproxy_lib::model::{default_scene_groups, SceneTargetMode};
+    let nodes = sample_test_nodes();
+    let node = nodes.iter().find(|n| n.id == "node-ssr").unwrap();
+    let group = NodeGroup {
+        id: "policy".into(),
+        name: "测试策略组".into(),
+        is_user_defined: true,
+        filter_regex: Some("^SSR-Node$".into()),
+        ..Default::default()
+    };
+    let mut routing = RoutingSettings {
+        scene_routing_enabled: true,
+        scene_groups: default_scene_groups(),
+        ..Default::default()
+    };
+    routing.scene_groups[0].target_mode = SceneTargetMode::Auto;
+    routing.scene_groups[0].target_group_id = Some(group.id.clone());
+    routing.scene_groups[1].target_mode = SceneTargetMode::Node;
+    routing.scene_groups[1].target_node_id = Some(node.id.clone());
+    routing.custom_rules.push(RuleItem {
+        id: "custom".into(),
+        enabled: true,
+        rule_type: RuleType::Domain,
+        pattern: "example.test".into(),
+        action: RuleAction::Tag(node.id.clone()),
+        description: None,
+        sort_order: 0,
+    });
+    let bundle = generate_multi_core_relay(
+        CoreType::SingBox,
+        CoreType::Mihomo,
+        node,
+        std::slice::from_ref(node),
+        &[group],
+        &AppSettings::default(),
+        &DnsSettings::default(),
+        &routing,
+        18889,
+    )
+    .unwrap();
+    assert!(!bundle.upstream_config.contains(&routing.scene_groups[0].id));
+    let config: serde_json::Value = serde_json::from_str(&bundle.primary_config).unwrap();
+    let outbound = |id: &str| {
+        config["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == id)
+            .unwrap()
+    };
+    let policy = outbound(&routing.scene_groups[0].id)["default"]
+        .as_str()
+        .unwrap();
+    assert_eq!(outbound(policy)["outbounds"][0], bundle.primary_active_tag);
+    assert_eq!(
+        outbound(&routing.scene_groups[1].id)["default"],
+        bundle.primary_active_tag
+    );
+    assert!(config["route"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["domain"][0] == "example.test" && r["outbound"] == bundle.primary_active_tag));
+    let work = std::env::temp_dir().join(format!("nvp-relay-scene-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&work).unwrap();
+    seed_mihomo_test_rulesets(&work);
+    for (core, file, content) in [
+        (CoreType::SingBox, "primary.json", bundle.primary_config),
+        (CoreType::Mihomo, "upstream.yaml", bundle.upstream_config),
+    ] {
+        let bin = locate_core(core);
+        if bin.is_file() {
+            let path = work.join(file);
+            std::fs::write(&path, content).unwrap();
+            check_core_config(core, &bin, &path, &work).await.unwrap();
+        }
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}

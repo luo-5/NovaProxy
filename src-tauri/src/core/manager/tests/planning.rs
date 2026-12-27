@@ -106,6 +106,8 @@ fn test_plan_start_request_auto_and_multi_core_relay() {
     let mut routing_scenes = routing.clone();
     routing_scenes.scene_routing_enabled = true;
     routing_scenes.scene_groups = crate::model::routing::default_scene_groups();
+    routing_scenes.scene_groups[0].target_mode = crate::model::SceneTargetMode::Node;
+    routing_scenes.scene_groups[0].target_node_id = Some(xhttp_node.id.clone());
     let req_xhttp_scenes = mgr
         .plan_start_request(
             None,
@@ -125,6 +127,30 @@ fn test_plan_start_request_auto_and_multi_core_relay() {
     assert!(
         !req_xhttp_scenes.scene_reconcile_targets.is_empty(),
         "relay starts must still reconcile enabled scene selectors"
+    );
+
+    assert_eq!(
+        req_xhttp_scenes.scene_reconcile_targets[0].expected_candidates,
+        ["relay-node-xhttp"]
+    );
+    let rendered: serde_json::Value =
+        serde_json::from_str(req_xhttp_scenes.config_json.as_deref().unwrap()).unwrap();
+    let selector = rendered["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["tag"] == routing_scenes.scene_groups[0].id)
+        .unwrap();
+    assert_eq!(selector["default"], "relay-node-xhttp");
+    let targets = CoreManager::build_scene_reconcile_targets(
+        CoreType::Mihomo,
+        &routing_scenes,
+        std::slice::from_ref(&xhttp_node),
+        Some((&xhttp_node.id, CoreType::Xray)),
+    );
+    assert_eq!(
+        targets[0].expected_candidates,
+        ["VLESS XHTTP (Relay via xray)"]
     );
 
     // 2. XHTTP with explicit Xray and TUN=false runs solo Xray

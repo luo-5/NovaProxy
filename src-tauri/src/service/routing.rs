@@ -118,8 +118,18 @@ pub async fn switch_scene_group_target_impl(
 ) -> Result<crate::model::SceneSwitchResult, String> {
     let db = state.db.clone();
     let core_manager = state.core_manager.clone();
-    let planned_core = core_manager.status().active_core;
+    let planned = core_manager.status();
+    let planned_core = planned.active_core;
+    let relay = planned
+        .runtime_active_node_id
+        .clone()
+        .zip(planned.upstream_core);
     let clean_scene_id = scene_id.trim().to_string();
+    let target_group_id = target_group_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
     let clean_node_id = target_node_id
         .as_deref()
         .map(str::trim)
@@ -184,9 +194,14 @@ pub async fn switch_scene_group_target_impl(
             };
             let candidates = planned_core
                 .and_then(|core| {
-                    crate::core::CoreManager::build_scene_reconcile_targets(core, &routing, &nodes)
-                        .into_iter()
-                        .find(|target| target.group_tag == clean_scene_id)
+                    crate::core::CoreManager::build_scene_reconcile_targets(
+                        core,
+                        &routing,
+                        &nodes,
+                        relay.as_ref().map(|(id, kind)| (id.as_str(), *kind)),
+                    )
+                    .into_iter()
+                    .find(|target| target.group_tag == clean_scene_id)
                 })
                 .map(|target| target.expected_candidates)
                 .unwrap_or_default();
@@ -214,6 +229,9 @@ pub async fn switch_scene_group_target_impl(
     if is_running
         && status.supports_clash_api
         && status.active_core == planned_core
+        && status.pid == planned.pid
+        && status.upstream_core == planned.upstream_core
+        && status.runtime_active_node_id == planned.runtime_active_node_id
         && !core_manager.is_config_dirty()
         && scene_routing_enabled
         && scene_enabled
