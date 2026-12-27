@@ -343,14 +343,34 @@ fn rotate_log_archive(dir: &Path, stem: &str, ext: &str) -> bool {
     !active.exists()
 }
 
+fn live_file_metadata(entry: &fs::DirEntry) -> Option<fs::Metadata> {
+    #[cfg(windows)]
+    {
+        if !entry.file_type().ok()?.is_file() {
+            return None;
+        }
+        // On Windows NTFS, FindFirstFileW / DirEntry::metadata() can report stale cached sizes
+        // (often 0 bytes) for log files still held open by the background writer. Querying the
+        // opened handle via File::metadata() (GetFileInformationByHandle) returns the live length.
+        File::open(entry.path())
+            .and_then(|file| file.metadata())
+            .or_else(|_| entry.metadata())
+            .ok()
+            .filter(|m| m.is_file())
+    }
+    #[cfg(not(windows))]
+    {
+        entry.metadata().ok().filter(|m| m.is_file())
+    }
+}
+
 pub fn compute_log_dir_bytes(log_dir: &Path) -> u64 {
     let Ok(entries) = fs::read_dir(log_dir) else {
         return 0;
     };
     entries
         .flatten()
-        .filter_map(|e| e.metadata().ok())
-        .filter(|m| m.is_file())
+        .filter_map(|e| live_file_metadata(&e))
         .map(|m| m.len())
         .sum()
 }
@@ -362,10 +382,7 @@ pub fn list_log_files(log_dir: &Path) -> Vec<LogFileInfo> {
     let mut files: Vec<LogFileInfo> = entries
         .flatten()
         .filter_map(|entry| {
-            let meta = entry.metadata().ok()?;
-            if !meta.is_file() {
-                return None;
-            }
+            let meta = live_file_metadata(&entry)?;
             let name = entry.file_name().to_string_lossy().to_string();
             let modified_at = meta
                 .modified()
