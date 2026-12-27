@@ -813,3 +813,43 @@ fn mixed_case_schemes_survive_the_redaction_fast_path() {
     assert!(!masked.contains("first-test") && !masked.contains("ZXhhbXBsZTo0Mg=="));
     assert_eq!(sanitize_log_message("basic-mode"), "basic-mode");
 }
+
+#[test]
+fn credential_containers_agree_across_json_and_yaml_config_previews() {
+    let mut settings = serde_json::json!({
+        "authentication": ["user:fixture-marker"],
+        "users": [{"username":"operator","password":"fixture-marker"}],
+        "accounts": {"operator":"fixture-marker"},
+        "port": 1080
+    });
+    let preview = sanitize_config_text(&settings.to_string());
+    redact_json_value(&mut settings);
+    assert!(!settings.to_string().contains("fixture-marker"));
+    assert!(!preview.contains("fixture-marker"));
+    assert_eq!(settings["users"][0]["username"], "operator");
+    assert_eq!(settings["port"], 1080);
+    let parsed: serde_json::Value = serde_json::from_str(&preview).unwrap();
+    assert_eq!(parsed, settings);
+}
+
+#[test]
+fn encoded_subscription_query_names_are_redacted_without_decoding_values() {
+    for key in ["%74oken", "access%5Ftoken", "api%2Dkey", "pass%77ord"] {
+        let input = format!("https://example.org/sub?{key}=fixture-marker&limit=10");
+        let clean = sanitize_log_message(&input);
+        assert!(!clean.contains("fixture-marker"), "{key}");
+        assert!(clean.ends_with("&limit=10"));
+    }
+}
+
+#[test]
+fn logfmt_authorization_masks_the_scheme_and_the_following_credential() {
+    for header in [
+        "Authorization=Bearer fixture-marker",
+        "proxy_authorization = Basic Zm9vOmJhcg==",
+    ] {
+        let clean = sanitize_log_message(&format!("request {header} status=200"));
+        assert!(!clean.contains("fixture-marker") && !clean.contains("Zm9vOmJhcg"));
+        assert!(clean.ends_with("status=200"));
+    }
+}

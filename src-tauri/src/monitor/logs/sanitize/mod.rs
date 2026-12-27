@@ -150,6 +150,29 @@ pub fn redact_json_value(value: &mut serde_json::Value) {
         serde_json::Value::Object(map) => {
             for (k, v) in map.iter_mut() {
                 let norm = normalize_key_name(k);
+                // JSON is also valid YAML. Keep the same credential policy
+                // regardless of which parser accepts a runtime config first.
+                if is_credential_container_key_normalized(&norm) {
+                    match v {
+                        serde_json::Value::Array(items) => {
+                            for item in items {
+                                if item.is_object() {
+                                    redact_json_value(item);
+                                } else if !item.is_null() {
+                                    *item = serde_json::Value::String("***REDACTED***".into());
+                                }
+                            }
+                        }
+                        serde_json::Value::Object(map) => {
+                            for val in map.values_mut() {
+                                *val = serde_json::Value::String("***REDACTED***".into());
+                            }
+                        }
+                        serde_json::Value::Null => {}
+                        _ => *v = serde_json::Value::String("***REDACTED***".into()),
+                    }
+                    continue;
+                }
                 if norm == "obfs" {
                     match v {
                         serde_json::Value::Object(_) => {
@@ -375,7 +398,7 @@ fn sanitize_log_message_inner(input: Cow<'_, str>) -> String {
             input = Cow::Owned(clean);
         }
     }
-    if !needs_redaction(&input) {
+    if !(needs_redaction(&input) || input.contains('%') && input.contains('=')) {
         return input.into_owned();
     }
 

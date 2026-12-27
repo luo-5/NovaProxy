@@ -65,7 +65,7 @@ pub(super) fn mask_query_kv(text: &str) -> String {
         let mut key_start = key_end;
         while key_start > 0 {
             let b = bytes[key_start - 1];
-            if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
+            if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'%') {
                 key_start -= 1;
             } else {
                 break;
@@ -76,7 +76,10 @@ pub(super) fn mask_query_kv(text: &str) -> String {
             continue;
         }
         let raw_key = &text[key_start..key_end];
-        let norm = normalize_key_name(raw_key);
+        // Decode only the parameter name. Encoded delimiters inside a
+        // value must not be mistaken for the start of a second parameter.
+        let key = urlencoding::decode(raw_key).unwrap_or(Cow::Borrowed(raw_key));
+        let norm = normalize_key_name(&key);
         if !is_sensitive_key_normalized(&norm) {
             i += 1;
             continue;
@@ -126,17 +129,27 @@ pub(super) fn mask_query_kv(text: &str) -> String {
             continue;
         }
 
-        let val_tail = &text[val_start..];
+        // In unquoted logfmt the value of an Authorization field can
+        // contain a scheme separated from its credentials by whitespace.
+        let mut token_start = val_start;
+        if matches!(norm.as_str(), "authorization" | "proxyauthorization") {
+            if let Some((scheme, rest)) = text[val_start..].split_once([' ', '\t']) {
+                if scheme.eq_ignore_ascii_case("basic") || scheme.eq_ignore_ascii_case("bearer") {
+                    token_start = text.len() - rest.trim_start_matches([' ', '\t']).len();
+                }
+            }
+        }
+        let val_tail = &text[token_start..];
         let val_end_rel = val_tail
             .find(|c: char| {
                 c.is_whitespace()
                     || matches!(c, '&' | '#' | '"' | '\'' | ')' | ']' | '}' | ',' | ';')
             })
             .unwrap_or(val_tail.len());
-        if val_end_rel > 0 {
+        if val_end_rel > 0 || token_start > val_start {
             out.push_str(&text[emitted..val_start]);
             out.push_str("***");
-            emitted = val_start + val_end_rel;
+            emitted = token_start + val_end_rel;
             i = emitted;
         } else {
             i = val_start;
