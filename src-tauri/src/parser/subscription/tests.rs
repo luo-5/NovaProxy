@@ -710,3 +710,81 @@ fn empty_ipv6_names_are_unambiguous_across_import_formats() {
         assert_eq!(report.nodes[0].name, "[2001:db8::5]:443");
     }
 }
+
+#[tokio::test]
+async fn subscription_reuses_authenticated_http_and_xray_socks_listeners() {
+    use crate::core::{CoreLifecycleState, CoreStatusInfo};
+    use crate::model::{AppSettings, CoreType};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let sub: Subscription = serde_json::from_value(serde_json::json!({
+        "id":"source","name":"test","url":"http://source.invalid/list","use_proxy":true,
+        "allow_insecure_http":true
+    }))
+    .unwrap();
+    for core in [CoreType::SingBox, CoreType::Xray] {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let status = CoreStatusInfo {
+            lifecycle: CoreLifecycleState::Running,
+            active_core: Some(core),
+            actual_mixed_port: Some(port),
+            ..Default::default()
+        };
+        let settings = AppSettings {
+            allow_lan: core == CoreType::SingBox,
+            allow_lan_username: "fixture".into(),
+            allow_lan_password: "example".into(),
+            system_proxy: false,
+            ..Default::default()
+        };
+        let proxy =
+            crate::service::runtime::build_updater_proxy_url(&status, Some(&settings)).unwrap();
+        let fixture = tokio::spawn(async move {
+            let (mut stream, _) = socket.accept().await.unwrap();
+            if core == CoreType::Xray {
+                let mut greeting = [0; 3];
+                stream.read_exact(&mut greeting).await.unwrap();
+                assert_eq!(greeting, [5, 1, 0]);
+                stream.write_all(&[5, 0]).await.unwrap();
+                let mut request = [0; 5];
+                stream.read_exact(&mut request).await.unwrap();
+                assert_eq!(&request[..4], &[5, 1, 0, 3]);
+                let mut address = vec![0; request[4] as usize + 2];
+                stream.read_exact(&mut address).await.unwrap();
+                assert_eq!(&address[..address.len() - 2], b"source.invalid");
+                stream
+                    .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80])
+                    .await
+                    .unwrap();
+            }
+            let mut headers = Vec::new();
+            while !headers.ends_with(b"\r\n\r\n") {
+                assert!(headers.len() < 4096);
+                headers.push(stream.read_u8().await.unwrap());
+            }
+            let text = String::from_utf8(headers).unwrap().to_ascii_lowercase();
+            if core == CoreType::SingBox {
+                assert!(text.contains("proxy-authorization: basic "));
+            } else {
+                assert!(!text.contains("proxy-authorization"));
+            }
+            let body = "socks5://edge.invalid:1080";
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        });
+        let result = fetch_with_runtime_proxy(&sub, Some(&proxy), 3, 1).await;
+        tokio::time::timeout(Duration::from_secs(5), fixture)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.unwrap().0.nodes.len(), 1);
+    }
+}

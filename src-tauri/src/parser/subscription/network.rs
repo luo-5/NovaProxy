@@ -198,8 +198,7 @@ pub(super) async fn resolve_and_guard_subscription_hop(
     if force_proxy {
         let Some(port) = local_proxy_port else {
             return Err(ParseError::Network(
-                "Subscription is configured to update via proxy, but the proxy core is not running"
-                    .to_string(),
+                "订阅设置为通过代理更新，请先启动代理".to_string(),
             ));
         };
         return Ok(ResolvedHopTarget::ViaProxy(port));
@@ -268,6 +267,7 @@ pub(super) fn resolve_redirect_target(
 
 fn build_hop_http_client(
     target: &ResolvedHopTarget,
+    local_proxy: Option<&reqwest::Url>,
     timeout_secs: u64,
     user_agent: &str,
 ) -> ParseResult<reqwest::Client> {
@@ -283,9 +283,11 @@ fn build_hop_http_client(
 
     match target {
         ResolvedHopTarget::ViaProxy(port) => {
-            let proxy_url = format!("http://127.0.0.1:{port}");
-            let proxy = reqwest::Proxy::all(&proxy_url)
-                .map_err(|e| ParseError::Network(format!("invalid proxy '{proxy_url}': {e}")))?;
+            let proxy_url = local_proxy
+                .filter(|url| url.port_or_known_default() == Some(*port))
+                .ok_or_else(|| ParseError::Network("本地代理状态已改变，请重试".into()))?;
+            let proxy = reqwest::Proxy::all(proxy_url.as_str())
+                .map_err(|_| ParseError::Network("本地代理配置无效".into()))?;
             builder = builder.proxy(proxy);
         }
         ResolvedHopTarget::DirectLiteral => {
@@ -314,20 +316,25 @@ pub async fn fetch_and_parse_subscription(
     timeout_secs: u64,
     max_retries: usize,
 ) -> ParseResult<(SubscriptionParseReport, SubscriptionUserInfo)> {
+    let proxy = local_proxy_port.map(|p| format!("http://127.0.0.1:{p}"));
+    fetch_with_runtime_proxy(sub, proxy.as_deref(), timeout_secs, max_retries).await
+}
+
+/// The running core can expose an authenticated HTTP or SOCKS-only listener.
+/// Keep the entire URL for every proxy hop without logging its credentials.
+pub(crate) async fn fetch_with_runtime_proxy(
+    sub: &Subscription,
+    local_proxy: Option<&str>,
+    timeout_secs: u64,
+    max_retries: usize,
+) -> ParseResult<(SubscriptionParseReport, SubscriptionUserInfo)> {
     #[cfg(test)]
     let allow_private = std::env::var("NOVAPROXY_ALLOW_PRIVATE_SUBSCRIPTIONS")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
     #[cfg(not(test))]
     let allow_private = false;
-    fetch_and_parse_subscription_with_options(
-        sub,
-        local_proxy_port,
-        timeout_secs,
-        max_retries,
-        allow_private,
-    )
-    .await
+    fetch_impl(sub, local_proxy, timeout_secs, max_retries, allow_private).await
 }
 
 /// Configurable subscription fetcher allowing unit tests to permit local loopback mock servers.
@@ -340,10 +347,35 @@ pub async fn fetch_and_parse_subscription_with_options(
     max_retries: usize,
     allow_private_hosts: bool,
 ) -> ParseResult<(SubscriptionParseReport, SubscriptionUserInfo)> {
+    let proxy = local_proxy_port.map(|p| format!("http://127.0.0.1:{p}"));
+    fetch_impl(
+        sub,
+        proxy.as_deref(),
+        timeout_secs,
+        max_retries,
+        allow_private_hosts,
+    )
+    .await
+}
+
+async fn fetch_impl(
+    sub: &Subscription,
+    local_proxy: Option<&str>,
+    timeout_secs: u64,
+    max_retries: usize,
+    allow_private_hosts: bool,
+) -> ParseResult<(SubscriptionParseReport, SubscriptionUserInfo)> {
     const MAX_SUBSCRIPTION_BYTES: usize = 10 * 1024 * 1024;
     const MAX_SUBSCRIPTION_NODES: usize = 10_000;
     const MAX_SUBSCRIPTION_REDIRECTS: usize = 5;
 
+    let local_proxy = local_proxy
+        .map(reqwest::Url::parse)
+        .transpose()
+        .map_err(|_| ParseError::Network("本地代理配置无效".into()))?;
+    let local_proxy_port = local_proxy
+        .as_ref()
+        .and_then(reqwest::Url::port_or_known_default);
     let validated_url = validate_public_http_url_with_options(
         &sub.url,
         allow_private_hosts,
@@ -377,7 +409,8 @@ pub async fn fetch_and_parse_subscription_with_options(
             )
             .await?;
 
-            let client = build_hop_http_client(&hop_target, timeout_secs, ua)?;
+            let client =
+                build_hop_http_client(&hop_target, local_proxy.as_ref(), timeout_secs, ua)?;
 
             match client.get(current_url.clone()).send().await {
                 Ok(resp) if is_redirect_status(resp.status()) => {

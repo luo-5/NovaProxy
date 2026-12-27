@@ -1,8 +1,8 @@
 use super::runtime::pick_fallback_node;
 use super::{run_blocking, AppState};
-use crate::core::{CoreLifecycleState, CoreManager};
+use crate::core::CoreManager;
 use crate::model::Subscription;
-use crate::parser::{fetch_and_parse_subscription, SubscriptionParseReport};
+use crate::parser::{subscription::fetch_with_runtime_proxy, SubscriptionParseReport};
 use crate::storage::Database;
 use crate::{
     model,
@@ -101,16 +101,23 @@ pub async fn refresh_subscription_by_id(
     }
 
     let core_status = core_manager.status();
-    let local_port = if matches!(core_status.lifecycle, CoreLifecycleState::Running) {
-        core_status
-            .local_sysproxy_port
-            .or(core_status.actual_mixed_port)
-            .or(core_status.requested_port)
+    let proxy = if matches!(
+        core_status.lifecycle,
+        crate::core::CoreLifecycleState::Running
+    ) {
+        let reader = db.clone();
+        let app = run_blocking(move || {
+            reader
+                .get_app_settings()
+                .map_err(|_| "无法读取代理设置".to_string())
+        })
+        .await?;
+        super::runtime::build_updater_proxy_url(&core_status, Some(&app))
     } else {
         None
     };
 
-    let (report, user_info) = match fetch_and_parse_subscription(&sub, local_port, 15, 2).await {
+    let (report, user_info) = match fetch_with_runtime_proxy(&sub, proxy.as_deref(), 15, 2).await {
         Ok(res) => res,
         Err(err) => {
             core_manager.telemetry().record_subscription_refresh(false);

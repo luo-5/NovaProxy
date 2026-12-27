@@ -371,6 +371,7 @@ mod merge;
 use merge::{build_clash_yaml_report, deduplicate_nodes_with_id_map, remap_groups_after_dedup};
 pub use merge::{deduplicate_nodes, merge_subscription_nodes};
 mod network;
+pub(crate) use network::fetch_with_runtime_proxy;
 pub use network::{
     apply_userinfo_to_subscription, fetch_and_parse_subscription,
     fetch_and_parse_subscription_with_options, is_fake_ip_addr, is_private_or_local_ip,
