@@ -54,3 +54,15 @@ export function presentSimulation(result: RuleSimulationResult, t: TFunction) {
     }),
   };
 }
+
+/** Strictly parses an optional TCP/UDP port input (`1..=65535`), rejecting trailing junk like `"443abc"`. */
+export function parseStrictPortInput(raw: string): number | null | "invalid" {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!/^\d+$/.test(trimmed)) return "invalid";
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 65535) {
+    return "invalid";
+  }
+  return parsed;
+}

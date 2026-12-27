@@ -1,4 +1,5 @@
-import { presentSimulation } from "../lib/rulePresentation";
+import { RoutingExpectations, type RuleContext } from "./RoutingExpectations";
+import { parseStrictPortInput, presentSimulation } from "../lib/rulePresentation";
 import { redactSensitiveText } from "../lib/diagnosticText";
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -7,18 +8,6 @@ import { simulateRoutingRule, type RuleSimulationResult } from "../lib/ipc";
 import { isImeComposing } from "../lib/shortcuts";
 import { TargetDiagnostics } from "./TargetDiagnostics";
 import { toast } from "../lib/toastStore";
-
-/** Strictly parses an optional TCP/UDP port input (`1..=65535`), rejecting trailing junk like `"443abc"`. */
-export function parseStrictPortInput(raw: string): number | null | "invalid" {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  if (!/^\d+$/.test(trimmed)) return "invalid";
-  const parsed = Number(trimmed);
-  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 65535) {
-    return "invalid";
-  }
-  return parsed;
-}
 
 export function useRuleSimulation() {
   const { t } = useTranslation();
@@ -87,7 +76,7 @@ export function useRuleSimulation() {
   };
 }
 
-export const RuleSimulatorPanel: React.FC = () => {
+export const RuleSimulatorPanel: React.FC<RuleContext> = (context) => {
   const { t } = useTranslation();
   const { query, setQuery, processName, setProcessName, portInput, setPortInput,
     simulation, running, handleSimulate } = useRuleSimulation();
@@ -240,6 +229,8 @@ export const RuleSimulatorPanel: React.FC = () => {
           )}
         </div>
       )}
+
+      <RoutingExpectations {...context} />
     </div>
   );
 };

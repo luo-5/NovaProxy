@@ -1,5 +1,6 @@
 import type {
-  CoreType, DnsSettings, RoutingSettings, RuleItem, RuleSimulationInput,
+  CoreType, DnsSettings, RoutingExpectation, RoutingExpectationResult,
+  RoutingSettings, RuleItem, RuleSimulationInput,
   RuleSimulationResult, SceneGroup, SceneSwitchResult, SceneTargetMode,
 } from "../../types/bindings";
 import { trackedInvoke } from "./transport";
@@ -69,6 +70,22 @@ export async function simulateRoutingRule(
   input: RuleSimulationInput
 ): Promise<RuleSimulationResult> {
   return await trackedInvoke<RuleSimulationResult>("simulate_routing_rule", { input });
+}
+
+export function listRoutingExpectations() {
+  return trackedInvoke<RoutingExpectation[]>("list_routing_expectations");
+}
+
+export function addRoutingExpectation(input: RoutingExpectation) {
+  return trackedInvoke<RoutingExpectation[]>("add_routing_expectation", { input });
+}
+
+export function removeRoutingExpectation(id: string) {
+  return trackedInvoke<RoutingExpectation[]>("remove_routing_expectation", { id });
+}
+
+export function checkRoutingExpectations() {
+  return trackedInvoke<RoutingExpectationResult[]>("check_routing_expectations");
 }
 
 export type DiagnosticProtocol = "tcp" | "udp";

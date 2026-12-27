@@ -162,7 +162,7 @@ export function BuiltinRules({ state }: { state: RulesState }) {
           supportsClashApi={supportsClashApi}
         />
       )}
-      {ruleSimulatorEnabled && <RuleSimulatorPanel />}
+      {ruleSimulatorEnabled && <RuleSimulatorPanel routing={routingSettings} rules={state.rules} />}
     </>
   );
 }

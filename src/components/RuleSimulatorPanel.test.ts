@@ -1,8 +1,7 @@
 import i18n from "../i18n";
 import type { RuleSimulationResult } from "../lib/ipc";
-import { presentSimulation, ruleTypeLabel } from "../lib/rulePresentation";
+import { parseStrictPortInput, presentSimulation, ruleTypeLabel } from "../lib/rulePresentation";
 import { describe, expect, it } from "vitest";
-import { parseStrictPortInput } from "./RuleSimulatorPanel";
 
 describe("parseStrictPortInput", () => {
   it("accepts empty input as null and valid integer ports in 1..65535", () => {

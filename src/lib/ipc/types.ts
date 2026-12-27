@@ -51,6 +51,8 @@ export type {
   ProtocolType,
   ProxyNode,
   RealityConfig,
+  RoutingExpectation,
+  RoutingExpectationResult,
   RoutingMode,
   RoutingSettings,
   RuleAction,
