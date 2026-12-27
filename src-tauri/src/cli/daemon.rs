@@ -128,6 +128,65 @@ pub fn open(ctx: &Context, cmd: &Cmd, online: bool) -> Result<Runtime> {
     })
 }
 
+#[cfg(windows)]
+mod win_inherit {
+    use std::ffi::c_void;
+
+    const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+
+    extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> *mut c_void;
+        fn GetHandleInformation(h_object: *mut c_void, lpdw_flags: *mut u32) -> i32;
+        fn SetHandleInformation(h_object: *mut c_void, dw_mask: u32, dw_flags: u32) -> i32;
+    }
+
+    /// Temporarily clears `HANDLE_FLAG_INHERIT` on the parent's standard handles
+    /// so spawning a detached background daemon never holds caller stdout/stderr
+    /// pipes open on Windows (e.g. PowerShell `$x = & novaproxy-cli up` or
+    /// Python `subprocess.run(..., capture_output=True)`).
+    pub(super) struct NonInheritableStdioGuard {
+        restored: Vec<*mut c_void>,
+    }
+
+    impl NonInheritableStdioGuard {
+        pub(super) fn new() -> Self {
+            let invalid = -1isize as *mut c_void;
+            let mut restored = Vec::with_capacity(3);
+            for kind in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                // SAFETY: GetStdHandle accepts documented Win32 standard handle constants.
+                let handle = unsafe { GetStdHandle(kind) };
+                if handle.is_null() || handle == invalid {
+                    continue;
+                }
+                let mut flags = 0u32;
+                // SAFETY: `handle` is non-null and not INVALID_HANDLE_VALUE, and `flags` is valid writable storage.
+                let ok = unsafe { GetHandleInformation(handle, &mut flags) };
+                if ok != 0 && (flags & HANDLE_FLAG_INHERIT) != 0 {
+                    // SAFETY: clearing HANDLE_FLAG_INHERIT leaves the handle open and only prevents inheritance across CreateProcess.
+                    if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } != 0 {
+                        restored.push(handle);
+                    }
+                }
+            }
+            Self { restored }
+        }
+    }
+
+    impl Drop for NonInheritableStdioGuard {
+        fn drop(&mut self) {
+            for handle in self.restored.drain(..) {
+                // SAFETY: restores HANDLE_FLAG_INHERIT on standard handles that were inheritable when this guard was constructed.
+                unsafe {
+                    SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+                }
+            }
+        }
+    }
+}
+
 pub async fn spawn(ctx: &Context) -> Result<ipc::Client> {
     ipc::directory(&ctx.dir)?;
     let _guard = ipc::lock(&ctx.dir.join(".spawn.lock")).ok();
@@ -138,6 +197,11 @@ pub async fn spawn(ctx: &Context) -> Result<ipc::Client> {
         }
         let _keys = ipc::lock(&ctx.dir.join(".key.lock"))?;
         let key = keyring::prepare_cli_master_key(ctx, "auto", false)?;
+        let stdin_mode = if key.mode == "passphrase" {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        };
         let mut p = Command::new(std::env::current_exe()?);
         p.arg("daemon")
             .arg("--auto-spawned")
@@ -145,7 +209,7 @@ pub async fn spawn(ctx: &Context) -> Result<ipc::Client> {
             .arg(&ctx.dir)
             .arg("--socket")
             .arg(&ctx.socket)
-            .stdin(Stdio::piped())
+            .stdin(stdin_mode)
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         if let Some(f) = &ctx.args.key_file {
@@ -169,9 +233,14 @@ pub async fn spawn(ctx: &Context) -> Result<ipc::Client> {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            p.creation_flags(0x08000008);
+            // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP (DETACHED_PROCESS conflicts with CREATE_NO_WINDOW).
+            p.creation_flags(0x0800_0200);
         }
-        let mut c = p.spawn()?;
+        let mut c = {
+            #[cfg(windows)]
+            let _no_inherit = win_inherit::NonInheritableStdioGuard::new();
+            p.spawn()?
+        };
         if let Some(mut input) = c.stdin.take() {
             if key.mode == "passphrase" {
                 input.write_all(key.key.as_ref().ok_or_else(offline)?.as_slice())?
