@@ -58,6 +58,14 @@ fn resolve_xray_dialer_proxy(
     (!crate::generator::has_dialer_cycle(&node.id, &candidate, dialer_edges)).then_some(candidate)
 }
 
+// Passing a prebuilt Value back through json! serializes the entire nested
+// object again. Move the completed settings into the outbound instead.
+fn with_settings(tag: &str, protocol: &str, settings: Value) -> Value {
+    let mut outbound = json!({"tag": tag, "protocol": protocol});
+    outbound["settings"] = settings;
+    outbound
+}
+
 pub(super) fn compile_xray_outbound(
     node: &ProxyNode,
     tag: &str,
@@ -96,11 +104,7 @@ pub(super) fn compile_xray_outbound(
                 }
             }
 
-            let mut ob = json!({
-                "tag": tag,
-                "protocol": "vless",
-                "settings": settings_obj
-            });
+            let mut ob = with_settings(tag, "vless", settings_obj);
 
             ob["streamSettings"] = compile_xray_stream_settings(node, dialer.as_deref());
             Some(ob)
@@ -116,11 +120,7 @@ pub(super) fn compile_xray_outbound(
                 settings_obj["alterId"] = json!(vm.alter_id);
             }
 
-            let mut ob = json!({
-                "tag": tag,
-                "protocol": "vmess",
-                "settings": settings_obj
-            });
+            let mut ob = with_settings(tag, "vmess", settings_obj);
 
             ob["streamSettings"] = compile_xray_stream_settings(node, dialer.as_deref());
             Some(ob)
@@ -312,11 +312,7 @@ pub(super) fn compile_xray_outbound(
                 }
             }
 
-            let mut ob = json!({
-                "tag": tag,
-                "protocol": "wireguard",
-                "settings": wg_settings
-            });
+            let mut ob = with_settings(tag, "wireguard", wg_settings);
             if let Some(dp) = dialer {
                 ob["streamSettings"] = json!({
                     "sockopt": { "dialerProxy": dp }
@@ -336,11 +332,7 @@ pub(super) fn compile_xray_outbound(
                 }
             }
 
-            let mut ob = json!({
-                "tag": tag,
-                "protocol": "socks",
-                "settings": settings_obj
-            });
+            let mut ob = with_settings(tag, "socks", settings_obj);
             if let Some(dp) = dialer {
                 ob["streamSettings"] = json!({
                     "sockopt": { "dialerProxy": dp }
@@ -370,11 +362,7 @@ pub(super) fn compile_xray_outbound(
                 settings_obj["headers"] = Value::Object(safe_headers);
             }
 
-            let mut ob = json!({
-                "tag": tag,
-                "protocol": "http",
-                "settings": settings_obj
-            });
+            let mut ob = with_settings(tag, "http", settings_obj);
             if node.tls.as_ref().is_some_and(|t| t.enabled) {
                 ob["streamSettings"] = compile_xray_stream_settings(node, dialer.as_deref());
             } else if let Some(dp) = dialer {

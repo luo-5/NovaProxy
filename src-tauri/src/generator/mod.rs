@@ -112,6 +112,16 @@ pub(crate) fn has_dialer_cycle(
     true
 }
 
+/// Every node can be a target when even one detour is configured. In the
+/// common single-hop case there are no edges to validate or resolve.
+fn dialer_graph_nodes(nodes: &[ProxyNode]) -> &[ProxyNode] {
+    if nodes.iter().any(|node| node.dialer_proxy.is_some()) {
+        nodes
+    } else {
+        &[]
+    }
+}
+
 /// Only allocate a name index when at least one detour needs a name lookup.
 /// As before, the last runnable node with a duplicate name wins.
 fn dialer_names<'a>(
@@ -548,6 +558,35 @@ mod tests {
     use super::*;
     use crate::model::TransportConfig;
     use crate::parser::{parse_share_link, parse_subscription_content};
+
+    #[test]
+    fn single_hop_matches_empty_detour_and_scene_configuration() {
+        let mut node = parse_share_link("http://192.0.2.1:8080").unwrap();
+        let settings = AppSettings::default();
+        for core in [CoreType::SingBox, CoreType::Mihomo, CoreType::Xray] {
+            let generate = |node: &ProxyNode, scene_routing_enabled| {
+                generate_core_config(
+                    core,
+                    std::slice::from_ref(node),
+                    &[],
+                    &settings,
+                    &DnsSettings::default(),
+                    &RoutingSettings {
+                        scene_routing_enabled,
+                        ..Default::default()
+                    },
+                    Some(&node.id),
+                )
+            };
+            node.dialer_proxy = None;
+            let simple = generate(&node, false).unwrap();
+            // Force both indexes without changing the effective route.
+            node.dialer_proxy = Some(" ".into());
+            assert_eq!(generate(&node, true).unwrap(), simple, "{core}");
+            node.dialer_proxy = Some("missing".into());
+            assert!(generate(&node, false).is_err(), "{core}");
+        }
+    }
 
     #[test]
     fn websocket_and_upgrade_headers_round_trip_with_one_explicit_host() {

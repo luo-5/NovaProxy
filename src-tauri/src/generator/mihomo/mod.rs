@@ -286,7 +286,8 @@ pub fn generate_mihomo_config_with_verified_rulesets(
 
     let mut valid_proxy_names = Vec::with_capacity(nodes.len());
     let mut valid_id_to_name = HashMap::with_capacity(nodes.len() + groups.len());
-    let valid_supported_ids: HashSet<String> = nodes
+    let graph_nodes = super::dialer_graph_nodes(nodes);
+    let valid_supported_ids: HashSet<String> = graph_nodes
         .iter()
         .filter(|n| is_runnable(n))
         .map(|n| n.id.clone())
@@ -294,13 +295,16 @@ pub fn generate_mihomo_config_with_verified_rulesets(
     // The first runnable node matching either spelling wins, in slice
     // order. Validate the same graph that will be written to the YAML.
     let mut name_to_tag = HashMap::new();
-    if nodes
+    if graph_nodes
         .iter()
         .filter_map(|n| n.dialer_proxy.as_deref())
         .map(str::trim)
         .any(|target| !target.is_empty() && !valid_supported_ids.contains(target))
     {
-        for node in nodes.iter().filter(|n| valid_supported_ids.contains(&n.id)) {
+        for node in graph_nodes
+            .iter()
+            .filter(|n| valid_supported_ids.contains(&n.id))
+        {
             name_to_tag
                 .entry(node.name.trim())
                 .or_insert(node.id.as_str());
@@ -314,7 +318,7 @@ pub fn generate_mihomo_config_with_verified_rulesets(
     if routing.mode != RoutingMode::Direct {
         if let Err((node_name, reason)) = crate::generator::validate_active_dialer_chain(
             "mihomo",
-            nodes,
+            graph_nodes,
             active_node_id,
             &valid_supported_ids,
             &name_to_tag,
@@ -324,7 +328,7 @@ pub fn generate_mihomo_config_with_verified_rulesets(
         }
     }
 
-    let dialer_edges: HashMap<String, String> = nodes
+    let dialer_edges: HashMap<String, String> = graph_nodes
         .iter()
         .filter(|n| valid_supported_ids.contains(&n.id))
         .filter_map(|n| {
@@ -601,13 +605,16 @@ pub fn generate_mihomo_config_with_verified_rulesets(
     }
 
     // 5. Rules & Rule Providers
-    let mut valid_rule_targets: HashSet<String> = valid_proxy_names.into_iter().collect();
-    for (grp, g_name, _) in &resolved_groups {
-        valid_rule_targets.insert(g_name.clone());
-        valid_id_to_name.insert(grp.id.clone(), g_name.clone());
-    }
-    for s_name in scene_group_names {
-        valid_rule_targets.insert(s_name);
+    let mut valid_rule_targets = HashSet::new();
+    if super::routing::needs_target_index(routing) {
+        valid_rule_targets.extend(valid_proxy_names);
+        for (grp, g_name, _) in &resolved_groups {
+            valid_rule_targets.insert(g_name.clone());
+            valid_id_to_name.insert(grp.id.clone(), g_name.clone());
+        }
+        for s_name in scene_group_names {
+            valid_rule_targets.insert(s_name);
+        }
     }
     let rules_yaml = generate_mihomo_rules_yaml_with_verified_rulesets(
         routing,

@@ -13,6 +13,17 @@ use std::path::{Path, PathBuf};
 
 pub const SINGBOX_DIRECT_HTTP_CLIENT_TAG: &str = "rule-set-direct";
 
+/// Only scenes and explicitly named actions consult the outbound index.
+/// Keep filtering the emitted targets whenever either feature is in use.
+pub(super) fn needs_target_index(routing: &RoutingSettings) -> bool {
+    routing.mode == RoutingMode::Rule
+        && (routing.scene_routing_enabled
+            || routing
+                .custom_rules
+                .iter()
+                .any(|r| r.enabled && matches!(r.action, RuleAction::Tag(_))))
+}
+
 // The planning API has no local file lookup and cannot fail. A verified
 // resolver must return a local path or an error for each requested tag.
 type RulesetSource<'a, E> = dyn Fn(&str) -> Result<Option<&'a Path>, E> + 'a;

@@ -237,17 +237,18 @@ pub fn generate_singbox_config_with_resolved_ips(
     // Non-active Tailscale/Tor nodes are excluded so Lite sing-box builds (without `with_tailscale`,
     // e.g. the Android trimmed build, which also strips Tor) or hosts without a `tor` executable
     // never fail validation when connecting to normal nodes.
-    let runnable_tags: HashSet<String> = nodes
+    let graph_nodes = super::dialer_graph_nodes(nodes);
+    let runnable_tags: HashSet<String> = graph_nodes
         .iter()
         .filter(|n| is_runnable(n, active_node_id))
         .map(|n| n.id.clone())
         .collect();
-    let name_to_tag = super::dialer_names(nodes, &runnable_tags);
+    let name_to_tag = super::dialer_names(graph_nodes, &runnable_tags);
     // NP-P0-04: Fail closed if the active node's dialer_proxy chain is broken, cyclic, or unsupported.
     if routing.mode != RoutingMode::Direct {
         if let Err((node_name, reason)) = crate::generator::validate_active_dialer_chain(
             "sing-box",
-            nodes,
+            graph_nodes,
             active_node_id,
             &runnable_tags,
             &name_to_tag,
@@ -258,7 +259,7 @@ pub fn generate_singbox_config_with_resolved_ips(
     }
 
     // Build raw dialer graph for cycle detection across multi-hop chains (`A -> B -> A`)
-    let dialer_edges: HashMap<String, String> = nodes
+    let dialer_edges: HashMap<String, String> = graph_nodes
         .iter()
         .filter(|n| runnable_tags.contains(&n.id))
         .filter_map(|n| {
@@ -597,12 +598,15 @@ pub fn generate_singbox_config_with_resolved_ips(
     root.insert("outbounds".to_string(), Value::Array(final_outbounds));
 
     // 6. Route section (validate custom `RuleAction::Tag` targets against emitted tags)
-    let mut valid_route_tags: HashSet<String> = all_proxy_tags.into_iter().collect();
-    valid_route_tags.extend(group_tags);
-    valid_route_tags.extend(scene_tags);
-    valid_route_tags.insert("proxy".to_string());
-    valid_route_tags.insert("direct".to_string());
-    valid_route_tags.insert("block".to_string());
+    let mut valid_route_tags = HashSet::new();
+    if super::routing::needs_target_index(routing) {
+        valid_route_tags.extend(all_proxy_tags);
+        valid_route_tags.extend(group_tags);
+        valid_route_tags.extend(scene_tags);
+        valid_route_tags.insert("proxy".to_string());
+        valid_route_tags.insert("direct".to_string());
+        valid_route_tags.insert("block".to_string());
+    }
     let route_obj = generate_singbox_route_with_egress(
         routing,
         "proxy",
