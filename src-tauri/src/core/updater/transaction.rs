@@ -138,6 +138,14 @@ impl StagedBinary {
                 let digest = compute_file_sha256(&self.target)?;
                 let name = self.target.file_name().unwrap().to_string_lossy();
                 let slot = parent.join(format!(".{name}.rollback"));
+                // A crash before publication releases the lock but leaves a copy of
+                // the installed binary. Reclaim only that verified duplicate. After
+                // publication a different slot may be the only working version.
+                match verify(&slot, &digest) {
+                    Ok(()) => fs::remove_file(&slot)?,
+                    Err(UpdaterError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
                 // A hard link preserves file capabilities on Linux. Copy on
                 // filesystems without hard links, never follow an occupied slot.
                 let file = match fs::hard_link(&self.target, &slot) {
@@ -237,6 +245,39 @@ mod tests {
             target: root.join("core"),
             staging,
         }
+    }
+
+    #[tokio::test]
+    async fn interrupted_swap_reclaims_only_a_verified_duplicate_under_lock() {
+        let root = crate::test_support::WorkDir::new();
+        let target = root.0.join("core");
+        let slot = root.0.join(".core.rollback");
+        fs::write(&target, b"installed").unwrap();
+        fs::write(&slot, b"installed").unwrap();
+        let lock = File::create(root.0.join(".update.lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert!(candidate(&root.0).protect_previous(None).await.is_err());
+        assert_eq!(fs::read(&slot).unwrap(), b"installed");
+        drop(lock);
+
+        let mut swap = candidate(&root.0).protect_previous(None).await.unwrap();
+        assert_eq!(fs::read(&slot).unwrap(), b"installed");
+        swap.publish().unwrap();
+        swap.restore().await.unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"installed");
+        assert!(!slot.exists());
+
+        fs::write(&slot, b"previous session").unwrap();
+        assert!(matches!(
+            candidate(&root.0).protect_previous(None).await,
+            Err(UpdaterError::ChecksumMismatch { .. })
+        ));
+        assert_eq!(fs::read(&slot).unwrap(), b"previous session");
+        fs::remove_file(&slot).unwrap();
+        fs::create_dir(&slot).unwrap();
+        assert!(candidate(&root.0).protect_previous(None).await.is_err());
+        assert!(slot.is_dir());
+        assert_eq!(fs::read(&target).unwrap(), b"installed");
     }
 
     #[tokio::test]

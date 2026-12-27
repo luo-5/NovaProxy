@@ -2,7 +2,7 @@
 //! The staged wrapper can fail only check or only run, independently of version.
 use super::*;
 use crate::{
-    core::{updater::compute_file_sha256, CoreManager},
+    core::{manager::RulesetPhase, updater::compute_file_sha256, CoreManager, SelectionReason},
     monitor::TrafficStatsRecorder,
     storage::Database,
     system::SystemProxyManager,
@@ -88,6 +88,7 @@ async fn upgrade_checks_the_live_config_before_stop_and_recovers_a_failed_run() 
     let started = manager
         .start(CoreStartRequest {
             core_type: Some(core),
+            selection_reason: Some(SelectionReason::UserPreferred),
             config_json: Some(raw),
             mixed_port: Some(port),
             ..Default::default()
@@ -116,6 +117,11 @@ exec "$engine" "$@"
         let result = install_candidate((), &state, &updater, check(core), &candidate).await;
         let after = manager.status();
         assert_eq!(after.lifecycle, CoreLifecycleState::Running, "{result:?}");
+        assert!(after.instance_id.is_some() && after.startup_timing.is_some());
+        assert_eq!(after.selection_reason, Some(SelectionReason::UserPreferred));
+        assert_eq!(after.ruleset_phase, Some(RulesetPhase::Complete));
+        assert!(!after.ruleset_requires_restart);
+        assert!(after.ruleset_warning.is_none() && after.ruleset_degraded_items.is_none());
         assert!(
             manager.is_config_dirty(),
             "an unapplied DB edit must stay dirty"
