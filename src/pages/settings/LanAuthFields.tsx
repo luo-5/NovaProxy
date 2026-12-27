@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { RefreshCw } from "../../components/icons/SketchIcons";
 import { LanAuthCredentialFields } from "../../components/LanAuthConfirmModal";
 import { lanAuthErrorKey } from "../../lib/lanAuth";
@@ -15,7 +16,8 @@ export function LanAuthFields({ state }: { state: SettingsState }) {
         {t("settings.lanAuthActiveHint")}
       </p>
       <LanAuthCredentialFields
-        idPrefix="lan-auth-inline"
+        idPrefix={useId()}
+        disabled={lanSaving}
         username={lanUsername}
         password={lanPassword}
         passwordVisible={lanPasswordVisible}

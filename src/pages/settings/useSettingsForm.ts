@@ -51,16 +51,23 @@ export function useSettingsForm() {
 
   // Form fields
   const [preferredCore, setPreferredCore] = useState<CoreType | "">("");
-  const [mixedPortText, setMixedPortText] = useState<string>("7890");
-  const [allowLan, setAllowLan] = useState<boolean>(false);
+  // A snapshot may arrive while the user is editing a different field.
+  const [mixedDraft, setMixedPortText] = useState<string | null>(null);
+  const [apiDraft, setClashApiPortText] = useState<string | null>(null);
+  const mixedPortText = mixedDraft ?? String(appSettings?.mixed_port ?? 7890);
+  const clashApiPortText = apiDraft ?? String(appSettings?.clash_api_port ?? 9090);
+  const pendingPorts = useRef(new Map<string, { value: number }>());
+  const allowLan = Boolean(appSettings?.allow_lan);
   // WP-03: LAN inbound authentication — username + password are mandatory while sharing is ON.
-  const [lanUsername, setLanUsername] = useState<string>("");
-  const [lanPassword, setLanPassword] = useState<string>("");
+  const [userDraft, setLanUsername] = useState<string | null>(null);
+  const [passwordDraft, setLanPassword] = useState<string | null>(null);
+  const lanUsername = userDraft ?? appSettings?.allow_lan_username ?? "";
+  const lanPassword = passwordDraft ?? appSettings?.allow_lan_password ?? "";
+  const lanSavePending = useRef(false);
   const [lanPasswordVisible, setLanPasswordVisible] = useState<boolean>(false);
-  const [lanConfirmOpen, setLanConfirmOpen] = useState<boolean>(false);
+  const [lanConfirmOpen, setConfirmOpen] = useState<boolean>(false);
   const [lanSaving, setLanSaving] = useState<boolean>(false);
   const [autoPortFallback, setAutoPortFallback] = useState<boolean>(true);
-  const [clashApiPortText, setClashApiPortText] = useState<string>("9090");
   const [verboseDiagnostics, setVerboseDiagnostics] = useState<boolean>(
     appSettings?.verbose_diagnostics ?? false
   );
@@ -247,12 +254,7 @@ export function useSettingsForm() {
 
   const syncFormFromSettings = (s: AppSettings) => {
     setPreferredCore(s.preferred_core ?? "");
-    setMixedPortText(String(s.mixed_port));
-    setAllowLan(s.allow_lan);
-    setLanUsername(s.allow_lan_username);
-    setLanPassword(s.allow_lan_password);
     setAutoPortFallback(s.auto_port_fallback);
-    setClashApiPortText(String(s.clash_api_port));
     setVerboseDiagnostics(Boolean(s.verbose_diagnostics));
     setAutoFailoverEnabled(Boolean(s.auto_failover_enabled));
     setFailoverThreshold(s.failover_failure_threshold || 4);
@@ -436,17 +438,27 @@ export function useSettingsForm() {
   const verboseSummary = deriveVerboseDiagnosticsUiSummary(verboseDiagnostics);
 
   const handleSaveSettings = async (partial: Partial<AppSettings>, toastOverride?: string) => {
-    const prevSettings = useAppStore.getState().appSettings;
     try {
       const saved = await patchSettings(partial);
       syncFormFromSettings(saved);
       showToast(toastOverride ?? t("common.success"));
     } catch (err) {
-      if (prevSettings) {
-        syncFormFromSettings(prevSettings);
-      }
+      const latest = useAppStore.getState().appSettings;
+      if (latest) syncFormFromSettings(latest);
       showToast(String(err));
     }
+  };
+
+  const clearLanDraft = () => {
+    setLanUsername(null);
+    setLanPassword(null);
+    setLanPasswordVisible(false);
+  };
+
+  const setLanConfirmOpen = (open: boolean) => {
+    if (lanSavePending.current) return;
+    if (!open) clearLanDraft();
+    setConfirmOpen(open);
   };
 
   // WP-03: every LAN sharing change is saved through here, one atomic patch at a time.
@@ -454,19 +466,20 @@ export function useSettingsForm() {
     patch: Partial<AppSettings>,
     successMessage: string
   ): Promise<boolean> => {
-    if (lanSaving) return false;
+    if (lanSavePending.current) return false;
+    lanSavePending.current = true;
     setLanSaving(true);
     try {
-      const saved = await patchSettings(patch);
-      syncFormFromSettings(saved);
+      await patchSettings(patch);
+      clearLanDraft();
       showToast(successMessage);
       return true;
     } catch (err) {
       // Keep typed credentials so the user can correct them; only the switch reverts.
-      setAllowLan(Boolean(useAppStore.getState().appSettings?.allow_lan));
       showToast(String(err));
       return false;
     } finally {
+      lanSavePending.current = false;
       setLanSaving(false);
     }
   };
@@ -513,25 +526,34 @@ export function useSettingsForm() {
   const commitPortField = (field: "mixed_port" | "clash_api_port") => {
     if (!appSettings) return;
     const raw = field === "mixed_port" ? mixedPortText.trim() : clashApiPortText.trim();
-    const parsed = Number(raw);
+    const parsed = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
     const otherPort =
       field === "mixed_port" ? appSettings.clash_api_port : appSettings.mixed_port;
 
     if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535 || parsed === otherPort) {
       showToast(t("settings.invalidPortError"), "error");
-      if (field === "mixed_port") {
-        setMixedPortText(String(appSettings.mixed_port));
-      } else {
-        setClashApiPortText(String(appSettings.clash_api_port));
-      }
+      if (field === "mixed_port") setMixedPortText(null);
+      else setClashApiPortText(null);
       return;
     }
 
-    if (appSettings[field] === parsed) return;
+    const clearDraft = field === "mixed_port" ? setMixedPortText : setClashApiPortText;
+    const pending = pendingPorts.current;
+    if (pending.get(field)?.value === parsed) return;
+    if (!pending.has(field) && appSettings[field] === parsed) {
+      clearDraft(null);
+      return;
+    }
+    const request = { value: parsed };
+    pending.set(field, request);
     void handleSaveSettings(
       { [field]: parsed } as Partial<AppSettings>,
       t("settings.restartNeededHint")
-    );
+    ).finally(() => {
+      if (pending.get(field) !== request) return;
+      pending.delete(field);
+      clearDraft((draft) => draft?.trim() === raw ? null : draft);
+    });
   };
 
   const handleToggleAutostart = async () => {

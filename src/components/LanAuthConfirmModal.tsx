@@ -10,6 +10,7 @@ import { MobileSheet } from "./MobileSheet";
 
 export interface LanAuthCredentialFieldsProps {
   idPrefix: string;
+  disabled?: boolean;
   username: string;
   password: string;
   passwordVisible: boolean;
@@ -22,6 +23,7 @@ export interface LanAuthCredentialFieldsProps {
 /** Username + password inputs (with show/hide) for the LAN inbound authentication. */
 export const LanAuthCredentialFields: React.FC<LanAuthCredentialFieldsProps> = ({
   idPrefix,
+  disabled,
   username,
   password,
   passwordVisible,
@@ -45,6 +47,7 @@ export const LanAuthCredentialFields: React.FC<LanAuthCredentialFieldsProps> = (
         </label>
         <input
           id={usernameId}
+          disabled={disabled}
           type="text"
           value={username}
           onChange={(e) => onUsernameChange(e.target.value)}
@@ -65,6 +68,7 @@ export const LanAuthCredentialFields: React.FC<LanAuthCredentialFieldsProps> = (
         <div className="flex items-center gap-2">
           <input
             id={passwordId}
+            disabled={disabled}
             type={passwordVisible ? "text" : "password"}
             value={password}
             onChange={(e) => onPasswordChange(e.target.value)}
@@ -151,6 +155,7 @@ export const LanAuthConfirmModal: React.FC<LanAuthConfirmModalProps> = ({
   return (
     <MobileSheet
       isOpen={isOpen}
+      dismissDisabled={saving}
       onClose={handleClose}
       title={t("settings.lanAuthConfirmTitle")}
       subtitle={t("settings.lanAuthConfirmSubtitle")}
@@ -186,6 +191,7 @@ export const LanAuthConfirmModal: React.FC<LanAuthConfirmModalProps> = ({
 
         <LanAuthCredentialFields
           idPrefix="lan-auth-confirm"
+          disabled={saving}
           username={username}
           password={password}
           passwordVisible={passwordVisible}

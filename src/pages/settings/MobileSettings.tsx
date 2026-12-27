@@ -47,6 +47,7 @@ export function MobileSettings({ state }: { state: SettingsState }) {
                 {t("settings.preferredCore")}
               </label>
               <select
+                aria-label={t("settings.preferredCore")}
                 value={preferredCore}
                 onChange={(e) => {
                   const raw = e.target.value;
@@ -75,6 +76,7 @@ export function MobileSettings({ state }: { state: SettingsState }) {
                   type="number"
                   min={1}
                   max={65535}
+                  aria-label={t("settings.mixedPort")}
                   value={mixedPortText}
                   onChange={(e) => setMixedPortText(e.target.value)}
                   onBlur={() => commitPortField("mixed_port")}
@@ -107,6 +109,7 @@ export function MobileSettings({ state }: { state: SettingsState }) {
                   type="number"
                   min={1}
                   max={65535}
+                  aria-label={t("settings.clashApiPort")}
                   value={clashApiPortText}
                   onChange={(e) => setClashApiPortText(e.target.value)}
                   onBlur={() => commitPortField("clash_api_port")}
