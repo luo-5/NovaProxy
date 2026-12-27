@@ -105,29 +105,6 @@ object RootProxyManager {
             .toString(2)
     }
 
-    private val VALID_PACKAGE_NAME = Regex("^[A-Za-z0-9._]+$")
-
-    private data class TargetAppEntry(val packageName: String, val uid: Int)
-
-    private fun resolveTargetApps(context: Context, packages: List<String>, selfUid: Int): List<TargetAppEntry> {
-        val pm = context.packageManager
-        val seenUids = LinkedHashSet<Int>()
-        val entries = ArrayList<TargetAppEntry>()
-        for (raw in packages) {
-            val pkg = raw.trim()
-            if (pkg.isEmpty() || pkg == context.packageName || !VALID_PACKAGE_NAME.matches(pkg)) continue
-            try {
-                val appInfo = pm.getApplicationInfo(pkg, 0)
-                if (appInfo.uid > 0 && appInfo.uid != selfUid && seenUids.add(appInfo.uid)) {
-                    entries.add(TargetAppEntry(pkg, appInfo.uid))
-                }
-            } catch (_: Exception) {
-                // Ignore uninstalled packages cleanly.
-            }
-        }
-        return entries
-    }
-
     fun start(
         context: Context,
         mixedPort: Int,
@@ -146,6 +123,21 @@ object RootProxyManager {
             return Result.failure(
                 IllegalStateException("libsingbox.so not found in nativeLibraryDir: ${singboxBin.absolutePath}")
             )
+        }
+
+        val appUid = context.applicationInfo.uid
+        val appPkg = context.packageName.takeIf(TunnelApps::validPackage).orEmpty()
+        val normalizedPerAppMode = perAppMode.trim().lowercase()
+        val targetApps = try {
+            TunnelApps.targets(normalizedPerAppMode, perAppPackages, context.packageName, appUid) { pkg ->
+                try {
+                    context.packageManager.getApplicationInfo(pkg, 0).uid
+                } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+                    null
+                }
+            }
+        } catch (ex: Exception) {
+            return Result.failure(ex)
         }
 
         // Wipe any stale iptables/ip rules or leftover bridge processes before starting.
@@ -180,21 +172,6 @@ object RootProxyManager {
         }
 
         val corePid = Process.myPid()
-        val appUid = context.applicationInfo.uid
-        val appPkg = if (VALID_PACKAGE_NAME.matches(context.packageName)) context.packageName else ""
-        val normalizedPerAppMode = perAppMode.trim().lowercase()
-        val targetApps = if (normalizedPerAppMode == "only" || normalizedPerAppMode == "bypass") {
-            resolveTargetApps(context, perAppPackages, appUid)
-        } else {
-            emptyList()
-        }
-        if (normalizedPerAppMode == "only" && targetApps.isEmpty()) {
-            return Result.failure(
-                IllegalStateException(
-                    "Per-app proxy is set to 'Only selected apps', but no installed target apps were selected"
-                )
-            )
-        }
         val targetAppSpecLines = targetApps.joinToString("\n") { "${it.packageName}:${it.uid}" }
         val qBin = RootShell.shellSingleQuote(singboxBin.canonicalPath)
         val qCfg = RootShell.shellSingleQuote(cfgFile.canonicalPath)

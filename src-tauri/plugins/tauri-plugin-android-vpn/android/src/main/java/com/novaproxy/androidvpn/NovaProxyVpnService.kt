@@ -443,66 +443,25 @@ class NovaProxyVpnService : VpnService() {
                 builder.addDnsServer("fdfe:dcba:9876::2")
             }
 
-            when (perAppMode) {
-                "only" -> {
-                    val allowed = perAppPackages
-                        .asSequence()
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() && it != packageName }
-                        .distinct()
-                        .filter { pkg ->
-                            try {
-                                packageManager.getPackageInfo(pkg, 0)
-                                true
-                            } catch (_: Exception) {
-                                false
-                            }
-                        }
-                        .toList()
-                    if (allowed.isEmpty()) {
-                        starts.complete(
-                            requestId,
-                            "Per-app proxy is set to 'Only selected apps', but no installed target apps were selected"
-                        )
-                        stopIfIdle()
-                        return
-                    }
-                    // Android forbids mixing addAllowedApplication and addDisallowedApplication.
-                    // Omitting packageName from the allowlist keeps NovaProxy itself excluded.
-                    var accepted = 0
-                    for (pkg in allowed) {
-                        try {
-                            builder.addAllowedApplication(pkg)
-                            accepted++
-                        } catch (ex: Exception) {
-                            Log.w(TAG, "addAllowedApplication failed: ${ex.javaClass.simpleName}")
-                        }
-                    }
-                    check(accepted > 0) { "No selected application could be added to the VPN" }
-                }
-                "bypass" -> {
-                    try {
-                        builder.addDisallowedApplication(packageName)
-                    } catch (ex: Exception) {
-                        Log.w(TAG, "addDisallowedApplication(self) failed: ${ex.javaClass.simpleName}")
-                    }
-                    for (pkg in perAppPackages.asSequence().map { it.trim() }.filter { it.isNotEmpty() && it != packageName }.distinct()) {
-                        try {
-                            builder.addDisallowedApplication(pkg)
-                        } catch (_: Exception) {
-                            // Ignore uninstalled packages cleanly.
-                        }
-                    }
-                }
-                else -> {
-                    try {
-                        // Exempt NovaProxy and child proxy binaries to eliminate loopback routing loops.
-                        builder.addDisallowedApplication(packageName)
-                    } catch (ex: Exception) {
-                        Log.w(TAG, "addDisallowedApplication failed: ${ex.javaClass.simpleName}")
-                    }
+            val targets = TunnelApps.targets(perAppMode, perAppPackages, packageName, applicationInfo.uid) { pkg ->
+                try {
+                    packageManager.getApplicationInfo(pkg, 0).uid
+                } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+                    null
                 }
             }
+            TunnelApps.applyToVpn(
+                perAppMode, packageName, targets,
+                allow = { pkg ->
+                    try {
+                        builder.addAllowedApplication(pkg)
+                        true
+                    } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+                        false
+                    }
+                },
+                exclude = { pkg -> builder.addDisallowedApplication(pkg) }
+            )
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 builder.setMetered(false)

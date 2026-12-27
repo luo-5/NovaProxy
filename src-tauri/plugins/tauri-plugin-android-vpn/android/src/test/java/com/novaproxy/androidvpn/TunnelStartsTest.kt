@@ -5,6 +5,7 @@ import kotlin.concurrent.thread
 // Pure JVM regression test. See scripts/test-android-starts.sh.
 fun main() {
     checkRootTunnelRoutes()
+    checkTunnelApps()
     val starts = TunnelStarts()
     val timedOut = starts.prepare(starts.epoch)
     check(starts.await(timedOut, 0) != null)
