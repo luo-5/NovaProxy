@@ -140,6 +140,7 @@ pub async fn check_node_exit_health(
     node_id: String,
     include_speed_test: Option<bool>,
 ) -> Result<crate::monitor::NodeExitCheckReport, String> {
+    let watch = crate::monitor::latency::ProbeWatch::new(&state.db, &state.core_manager);
     let cancel = state.exit_check_cancel.start_new();
 
     let db = state.db.clone();
@@ -160,16 +161,16 @@ pub async fn check_node_exit_health(
     })
     .await?;
 
-    crate::monitor::check_node_exit_health_impl(
+    let probe = crate::monitor::check_node_exit_health_impl(
         &state.core_manager,
         &node,
         &all_nodes,
         &settings,
         dns_settings.as_ref(),
         include_speed_test.unwrap_or(false),
-        cancel,
-    )
-    .await
+        cancel.clone(),
+    );
+    watch.guard_exit(&cancel, probe).await
 }
 
 #[tauri::command]

@@ -516,3 +516,49 @@ fn cooperative_relay_uses_the_exact_running_selector() {
     status.runtime_active_node_id = None;
     assert!(active_probe_tag(&manager, &status, &node).is_none());
 }
+
+#[tokio::test]
+async fn changing_lan_credentials_invalidates_the_measurement_snapshot() {
+    let db = Database::open_in_memory().unwrap();
+    let work = crate::test_support::WorkDir::new();
+    let manager = CoreManager::new(&work.0, &work.0);
+    let mut watch = ProbeWatch::new(&db, &manager);
+    let settings = AppSettings {
+        allow_lan: true,
+        allow_lan_username: "local".into(),
+        allow_lan_password: "fixture".into(),
+        ..Default::default()
+    };
+    db.save_app_settings(&settings).unwrap();
+    assert!(watch.invalid());
+    tokio::time::timeout(Duration::from_secs(1), watch.changed())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn exit_probe_rejects_inventory_changes_and_awaits_cleanup() {
+    let db = Database::open_in_memory().unwrap();
+    let work = crate::test_support::WorkDir::new();
+    let manager = CoreManager::new(&work.0, &work.0);
+    let watch = ProbeWatch::new(&db, &manager);
+    let node = crate::parser::parse_share_link("socks5://127.0.0.1:1080#target").unwrap();
+    let cancel = crate::monitor::ExitCheckCancelToken::new();
+    let mut cleaned = false;
+    let probe = async {
+        db.upsert_node(&node).unwrap();
+        cancel.cancelled().await;
+        tokio::task::yield_now().await;
+        cleaned = true;
+        Ok(())
+    };
+    let result = tokio::time::timeout(Duration::from_secs(1), watch.guard_exit(&cancel, probe))
+        .await
+        .unwrap();
+    assert!(result.is_err() && cleaned);
+    let watch = ProbeWatch::new(&db, &manager);
+    db.delete_node(&node.id).unwrap();
+    let next = crate::monitor::ExitCheckCancelToken::new();
+    assert!(watch.guard_exit(&next, async { Ok(1) }).await.is_err());
+    assert!(next.is_cancelled());
+}

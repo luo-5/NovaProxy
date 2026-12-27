@@ -52,6 +52,7 @@ pub(crate) struct ProbeWatch {
     core: tokio::sync::watch::Receiver<()>,
     nodes: tokio::sync::watch::Receiver<()>,
     subscriptions: tokio::sync::watch::Receiver<()>,
+    settings: tokio::sync::watch::Receiver<()>,
 }
 
 impl ProbeWatch {
@@ -60,13 +61,39 @@ impl ProbeWatch {
             core: manager.status_changes(),
             nodes: db.node_edits(),
             subscriptions: db.subscription_changes(),
+            settings: db.settings_changes(),
         }
     }
 
     pub(crate) fn invalid(&self) -> bool {
-        [&self.core, &self.nodes, &self.subscriptions]
+        [&self.core, &self.nodes, &self.subscriptions, &self.settings]
             .iter()
             .any(|rx| rx.has_changed().unwrap_or(true))
+    }
+
+    // The probe owns a temporary core. Signal cancellation and allow its
+    // normal shutdown path to finish instead of dropping the running future.
+    #[cfg(any(feature = "gui", feature = "cli", test))]
+    pub(crate) async fn guard_exit<T>(
+        mut self,
+        cancel: &crate::monitor::ExitCheckCancelToken,
+        operation: impl std::future::Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        const STALE: &str = "体检期间节点、线路或设置已更改，请重新体检";
+        if self.invalid() {
+            cancel.cancel();
+            return Err(STALE.into());
+        }
+        tokio::pin!(operation);
+        tokio::select! {
+            biased;
+            _ = self.changed() => {
+                cancel.cancel();
+                let _ = operation.await;
+                Err(STALE.into())
+            }
+            result = &mut operation => if self.invalid() { Err(STALE.into()) } else { result },
+        }
     }
 
     pub(crate) async fn changed(&mut self) {
@@ -74,6 +101,7 @@ impl ProbeWatch {
             _ = self.core.changed() => {},
             _ = self.nodes.changed() => {},
             _ = self.subscriptions.changed() => {},
+            _ = self.settings.changed() => {},
         }
     }
 }

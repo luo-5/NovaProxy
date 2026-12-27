@@ -44,6 +44,8 @@ async fn switch(s: &AppState, id: String) -> Result<()> {
 }
 
 pub async fn nodes(s: &AppState, cmd: Node) -> Result<Value> {
+    let exit_watch = matches!(cmd, Node::Check { .. })
+        .then(|| monitor::latency::ProbeWatch::new(&s.db, &s.core_manager));
     let nodes = s.db.list_nodes()?;
     let db = &s.db;
     match cmd {
@@ -282,17 +284,23 @@ pub async fn nodes(s: &AppState, cmd: Node) -> Result<Value> {
             if !force && !a.exit_check_enabled {
                 return Err(invalid("出口体检未启用，可用 --force 单次执行"));
             }
-            let mut v = json!(monitor::check_node_exit_health_impl(
+            let watch = exit_watch.ok_or_else(|| invalid("无法初始化出口体检"))?;
+            let target = selected(s, &nodes, node.as_deref())?;
+            let dns = db.get_dns_settings()?;
+            let cancel = s.exit_check_cancel.start_new();
+            let probe = monitor::check_node_exit_health_impl(
                 &s.core_manager,
-                selected(s, &nodes, node.as_deref())?,
+                target,
                 &nodes,
                 &a,
-                Some(&db.get_dns_settings()?),
+                Some(&dns),
                 speed,
-                s.exit_check_cancel.start_new()
-            )
-            .await
-            .safe("出口体检失败")?);
+                cancel.clone(),
+            );
+            let mut v = json!(watch
+                .guard_exit(&cancel, probe)
+                .await
+                .safe("出口体检失败")?);
             output::redact(&mut v);
             Ok(v)
         }
