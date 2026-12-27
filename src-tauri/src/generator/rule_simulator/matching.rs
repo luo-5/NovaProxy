@@ -147,7 +147,11 @@ pub(super) fn resolve_node_label(
     fallback: &str,
 ) -> String {
     if let Some(id) = node_id {
-        if let Some(n) = nodes.iter().find(|n| n.id == id || n.name == id) {
+        if let Some(n) = nodes
+            .iter()
+            .find(|n| n.id == id)
+            .or_else(|| nodes.iter().find(|n| n.name == id))
+        {
             return n.name.clone();
         }
     }

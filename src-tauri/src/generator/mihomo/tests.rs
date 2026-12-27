@@ -609,6 +609,54 @@ fn mihomo_scalars_survive_yaml_controls_and_unicode_line_breaks() {
 }
 
 #[test]
+fn bare_node_id_and_explicit_policy_tag_remain_distinct_after_import() {
+    use crate::model::{RuleAction, RuleItem, RuleType};
+
+    let node = crate::parser::parse_share_link("socks5://192.0.2.1:1080#Office").unwrap();
+    let group = NodeGroup {
+        id: node.id.clone(),
+        name: "Office".into(),
+        is_user_defined: true,
+        node_ids: vec![node.id.clone()],
+        ..Default::default()
+    };
+    let policy = crate::service::groups::tag(&group.id);
+    let rule = |domain: &str, target: &str| RuleItem {
+        id: domain.into(),
+        enabled: true,
+        rule_type: RuleType::Domain,
+        pattern: domain.into(),
+        action: RuleAction::Tag(target.into()),
+        description: None,
+        sort_order: 0,
+    };
+    let routing = RoutingSettings {
+        custom_rules: vec![
+            rule("node.example", &node.id),
+            rule("group.example", &policy),
+        ],
+        ..Default::default()
+    };
+    let yaml = generate_mihomo_config(
+        std::slice::from_ref(&node),
+        &[group],
+        &AppSettings::default(),
+        &DnsSettings::default(),
+        &routing,
+        Some(&node.id),
+    )
+    .unwrap();
+    let config: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+    let rules = config["rules"].as_sequence().unwrap();
+    assert!(rules.contains(&serde_yaml::Value::String(
+        "DOMAIN,node.example,Office".into()
+    )));
+    assert!(rules.contains(&serde_yaml::Value::String(format!(
+        "DOMAIN,group.example,{policy}"
+    ))));
+}
+
+#[test]
 fn named_hops_validate_the_same_duplicate_as_the_emitted_proxy() {
     let mut nodes: Vec<_> = ["active", "hop", "hop"]
         .into_iter()

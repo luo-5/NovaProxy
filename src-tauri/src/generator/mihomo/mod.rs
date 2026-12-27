@@ -610,7 +610,11 @@ pub fn generate_mihomo_config_with_verified_rulesets(
         valid_rule_targets.extend(valid_proxy_names);
         for (grp, g_name, _) in &resolved_groups {
             valid_rule_targets.insert(g_name.clone());
-            valid_id_to_name.insert(grp.id.clone(), g_name.clone());
+            // As in the simulator, a bare ID selects the node first. A
+            // colliding user policy remains addressable by its grp- tag.
+            valid_id_to_name
+                .entry(grp.id.clone())
+                .or_insert_with(|| g_name.clone());
         }
         for s_name in scene_group_names {
             valid_rule_targets.insert(s_name);

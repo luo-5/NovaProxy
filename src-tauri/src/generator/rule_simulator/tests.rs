@@ -360,6 +360,11 @@ fn test_process_only_query_and_inactive_scene_fallback() {
 #[test]
 fn xray_only_resolves_supported_named_rule_and_scene_targets() {
     let mut nodes = sample_nodes();
+    // An earlier display name must not shadow the actual Xray outbound ID.
+    let mut decoy = nodes[0].clone();
+    decoy.id = "decoy".into();
+    decoy.name = "other".into();
+    nodes.push(decoy);
     let mut other = nodes[0].clone();
     other.id = "other".into();
     other.name = "Other".into();
