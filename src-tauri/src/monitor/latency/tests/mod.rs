@@ -421,3 +421,98 @@ fn udp_transports_promote_to_url_probes_even_for_tcp_capable_protocols() {
         assert_eq!(is_udp_only_node(&node), transport != "ws");
     }
 }
+
+#[test]
+fn probe_commit_skips_replaced_deleted_and_superseded_rows_only() {
+    let db = Database::open_in_memory().unwrap();
+    let snapshot: Vec<_> = (0..4)
+        .map(|i| {
+            let node = crate::parser::parse_share_link(&format!(
+                "socks5://127.0.0.1:{}#test-{i}",
+                1080 + i
+            ))
+            .unwrap();
+            db.upsert_node(&node).unwrap();
+            node
+        })
+        .collect();
+    let entries: Vec<_> = snapshot
+        .iter()
+        .map(|n| (n.id.clone(), Some(45), "tcp".into(), None))
+        .collect();
+    let mut replacement = snapshot[0].clone();
+    replacement.port = 8081;
+    db.upsert_node(&replacement).unwrap();
+    db.delete_node(&snapshot[1].id).unwrap();
+    db.record_latency(&snapshot[2].id, Some(5), "url", None)
+        .unwrap();
+    assert_eq!(
+        db.record_probe_results(&snapshot, &entries).unwrap(),
+        vec![3]
+    );
+    for node in &snapshot[..2] {
+        assert!(db.get_latency_history(&node.id, 5).unwrap().is_empty());
+    }
+    assert_eq!(db.get_node(&snapshot[0].id).unwrap().unwrap().latency, None);
+    assert_eq!(
+        db.get_node(&snapshot[2].id).unwrap().unwrap().latency,
+        Some(5)
+    );
+    assert_eq!(
+        db.get_node(&snapshot[3].id).unwrap().unwrap().latency,
+        Some(45)
+    );
+}
+
+#[tokio::test]
+async fn probe_watch_sees_edits_and_runtime_changes_before_first_poll() {
+    let db = Database::open_in_memory().unwrap();
+    let work = crate::test_support::WorkDir::new();
+    let manager = CoreManager::new(&work.0, &work.0);
+    for edit in [true, false] {
+        let mut watch = ProbeWatch::new(&db, &manager);
+        assert!(!watch.invalid());
+        if edit {
+            let node = crate::parser::parse_share_link("socks5://127.0.0.1:1080#target").unwrap();
+            db.upsert_node(&node).unwrap();
+        } else {
+            manager.record_hot_switch(CoreType::Mihomo, "target", Default::default());
+        }
+        assert!(watch.invalid());
+        tokio::time::timeout(Duration::from_secs(1), watch.changed())
+            .await
+            .unwrap();
+    }
+}
+
+#[test]
+fn cooperative_relay_uses_the_exact_running_selector() {
+    let work = crate::test_support::WorkDir::new();
+    let manager = CoreManager::new(&work.0, &work.0);
+    let node = crate::parser::parse_share_link("socks5://127.0.0.1:1080#DIRECT").unwrap();
+    let tag = "DIRECT (Relay via Xray) (2)";
+    manager.record_hot_switch(
+        CoreType::Mihomo,
+        &node.id,
+        crate::core::CoreStartRequest {
+            core_type: Some(CoreType::Mihomo),
+            runtime_active_node_id: Some(node.id.clone()),
+            expected_proxy_tags: vec![tag.to_owned()],
+            ..Default::default()
+        },
+    );
+    let mut status = manager.status();
+    status.upstream_core = Some(CoreType::Xray);
+    status.active_core = Some(CoreType::Mihomo);
+    assert_eq!(
+        active_probe_tag(&manager, &status, &node).as_deref(),
+        Some(tag)
+    );
+    status.active_core = Some(CoreType::SingBox);
+    assert_eq!(
+        active_probe_tag(&manager, &status, &node),
+        Some(format!("relay-{}", node.id))
+    );
+    status.runtime_active_node_id = None;
+    assert!(active_probe_tag(&manager, &status, &node).is_none());
+}

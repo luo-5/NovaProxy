@@ -84,7 +84,7 @@ impl Database {
 
     // SQLite updates these columns independently of the encrypted payload.
     // In particular ON DELETE SET NULL clears group_id, not node_json.
-    fn node_from_row(&self, row: &rusqlite::Row<'_>) -> StorageResult<ProxyNode> {
+    pub(super) fn node_from_row(&self, row: &rusqlite::Row<'_>) -> StorageResult<ProxyNode> {
         let stored_json: String = row.get(0)?;
         let json = Zeroizing::new(self.decrypt_secret(&stored_json)?);
         let mut node: ProxyNode = serde_json::from_str(&json)?;

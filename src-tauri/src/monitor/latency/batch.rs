@@ -120,6 +120,65 @@ pub async fn test_nodes_batch_with_dns(
         return Vec::new();
     }
 
+    let mut watch = ProbeWatch::new(db, core_manager);
+    let mut result_map = tokio::select! {
+        biased;
+        _ = watch.changed() => return Vec::new(),
+        results = measure_batch(db, core_manager, &nodes, settings, base_dns, mode, test_url, timeout_duration) => results,
+    };
+
+    let test_type = match mode {
+        LatencyTestMode::Tcp => "tcp",
+        LatencyTestMode::Url => "url",
+    };
+
+    let mut db_batch = Vec::with_capacity(nodes.len());
+    for node in &nodes {
+        let (lat, err) = result_map
+            .remove(&node.id)
+            .unwrap_or((None, Some("测速未完成".to_string())));
+        let effective_type = if mode == LatencyTestMode::Tcp && is_udp_only_node(node) {
+            "url".to_string()
+        } else {
+            test_type.to_string()
+        };
+        db_batch.push((node.id.clone(), lat, effective_type, err));
+    }
+    let db = db.clone();
+    let manager = core_manager.clone();
+    tokio::task::spawn_blocking(move || {
+        if watch.invalid() {
+            return Vec::new();
+        }
+        let accepted = match db.record_probe_results(&nodes, &db_batch) {
+            Ok(indices) => indices,
+            Err(err) => {
+                tracing::warn!(target: "novaproxy::latency", error = %err, "Failed to persist probe results");
+                return Vec::new();
+            }
+        };
+        let mut results = Vec::with_capacity(accepted.len());
+        for index in accepted {
+            let (id, lat, _, err) = &db_batch[index];
+            manager.telemetry().record_latency_probe(nodes[index].protocol, *lat, err.as_deref());
+            results.push((id.clone(), *lat));
+        }
+        manager.telemetry().persist_snapshot();
+        results
+    }).await.unwrap_or_default()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn measure_batch(
+    db: &Database,
+    core_manager: &CoreManager,
+    nodes: &[ProxyNode],
+    settings: &AppSettings,
+    base_dns: Option<&DnsSettings>,
+    mode: LatencyTestMode,
+    test_url: &str,
+    timeout_duration: Duration,
+) -> HashMap<String, (Option<i64>, Option<String>)> {
     let fallback_dns = DnsSettings::default();
     let effective_base_dns = base_dns.unwrap_or(&fallback_dns);
 
@@ -129,7 +188,7 @@ pub async fn test_nodes_batch_with_dns(
     let mut url_probe_nodes: Vec<ProxyNode> = Vec::new();
     if mode == LatencyTestMode::Tcp {
         let mut jobs = ProbeQueue::new(32);
-        for node in &nodes {
+        for node in nodes {
             if is_udp_only_node(node) {
                 url_probe_nodes.push(node.clone());
                 continue;
@@ -148,17 +207,45 @@ pub async fn test_nodes_batch_with_dns(
             result_map.insert(id, (lat, err));
         }
     } else {
-        url_probe_nodes = nodes.clone();
+        url_probe_nodes = nodes.to_vec();
     }
 
     if !url_probe_nodes.is_empty() {
         let available = core_manager.available_cores();
-        let live_mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names(&nodes);
+        // A CLI subscription filter need not include a node's relay or all duplicate names.
+        let status = core_manager.status();
+        let mihomo = status.active_core == Some(CoreType::Mihomo);
+        let inventory = if mihomo || url_probe_nodes.iter().any(|n| n.dialer_proxy.is_some()) {
+            db.list_nodes().ok()
+        } else {
+            None
+        };
+        let all_nodes = inventory.as_deref().unwrap_or(nodes);
+        let live_mihomo_names = if mihomo {
+            let routing = db.get_routing_settings().unwrap_or_default();
+            let mut inventory = std::borrow::Cow::Borrowed(all_nodes);
+            if let (Some(upstream), Some(id)) =
+                (status.upstream_core, &status.runtime_active_node_id)
+            {
+                if let Some(active) = inventory.to_mut().iter_mut().find(|n| &n.id == id) {
+                    active.name = crate::generator::relay_name(&active.name, upstream);
+                }
+            }
+            crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(&inventory, &routing)
+        } else {
+            HashMap::new()
+        };
         let mut singbox_nodes = Vec::new();
         let mut mihomo_nodes = Vec::new();
         let mut direct_single_probe_nodes = Vec::new();
 
         for node in &url_probe_nodes {
+            if status.upstream_core.is_some()
+                && status.runtime_active_node_id.as_ref() == Some(&node.id)
+            {
+                direct_single_probe_nodes.push(node.clone());
+                continue;
+            }
             match core_manager
                 .capabilities()
                 .select_core_for_node(
@@ -312,7 +399,7 @@ pub async fn test_nodes_batch_with_dns(
                 // F-05 / M-16: Preserve cross-region relay chains using unified trimmed matching
                 // and fail-closed on broken/cyclic dialer_proxy chains (never clear to direct).
                 let (sub_nodes, broken_targets) =
-                    collect_dialer_closure_fail_closed(&sub_targets, &nodes);
+                    collect_dialer_closure_fail_closed(&sub_targets, all_nodes);
                 let broken_ids: std::collections::HashSet<String> =
                     broken_targets.iter().map(|(id, _)| id.clone()).collect();
                 for (broken_id, reason) in broken_targets {
@@ -419,7 +506,7 @@ pub async fn test_nodes_batch_with_dns(
         // Xray-exclusive nodes (XHTTP / mKCP) and `sing-box` custom `http://` probes:
         // bounded ephemeral warmed SOCKS probes
         if !direct_single_probe_nodes.is_empty() {
-            let all_nodes_arc = Arc::new(nodes.clone());
+            let all_nodes_arc = Arc::new(all_nodes.to_vec());
             let mut jobs = ProbeQueue::new(4);
             for node in direct_single_probe_nodes {
                 let cm = core_manager.clone();
@@ -427,6 +514,7 @@ pub async fn test_nodes_batch_with_dns(
                 let dns_clone = effective_base_dns.clone();
                 let url = test_url.to_string();
                 let all_ref = all_nodes_arc.clone();
+                let live_name = live_mihomo_names.get(&node.id).cloned();
                 jobs.push(async move {
                     let res = test_single_node_latency_with_context(
                         &cm,
@@ -437,7 +525,7 @@ pub async fn test_nodes_batch_with_dns(
                         LatencyTestMode::Url,
                         &url,
                         timeout_duration,
-                        None,
+                        live_name.as_deref(),
                     )
                     .await;
                     (node.id, res)
@@ -454,45 +542,5 @@ pub async fn test_nodes_batch_with_dns(
         }
     }
 
-    let test_type = match mode {
-        LatencyTestMode::Tcp => "tcp",
-        LatencyTestMode::Url => "url",
-    };
-
-    let mut ordered_results = Vec::with_capacity(nodes.len());
-    let mut db_batch = Vec::with_capacity(nodes.len());
-    for node in nodes {
-        let (lat, err) = result_map
-            .remove(&node.id)
-            .unwrap_or((None, Some("Test did not complete".to_string())));
-        core_manager
-            .telemetry()
-            .record_latency_probe(node.protocol, lat, err.as_deref());
-        let effective_type = if mode == LatencyTestMode::Tcp && is_udp_only_node(&node) {
-            "url".to_string()
-        } else {
-            test_type.to_string()
-        };
-        db_batch.push((node.id.clone(), lat, effective_type, err));
-        ordered_results.push((node.id, lat));
-    }
-    let db_clone = db.clone();
-    let cm_clone = core_manager.clone();
-    if tokio::task::spawn_blocking(move || {
-        if let Err(err) = db_clone.record_latencies_batch(&db_batch) {
-            tracing::warn!(
-                target: "novaproxy::latency",
-                count = db_batch.len(),
-                error = %err,
-                "Failed to persist batch latency results to SQLite"
-            );
-        }
-        cm_clone.telemetry().persist_snapshot();
-    })
-    .await
-    .is_err()
-    {
-        tracing::warn!(target: "novaproxy::latency", "Latency persistence task did not complete");
-    }
-    ordered_results
+    result_map
 }

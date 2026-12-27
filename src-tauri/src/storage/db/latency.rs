@@ -1,8 +1,10 @@
-use crate::model::LatencyRecord;
+use crate::model::{LatencyRecord, ProxyNode};
 use chrono::Utc;
 use rusqlite::params;
 
 use super::{Database, StorageResult};
+
+type ProbeEntry = (String, Option<i64>, String, Option<String>);
 
 impl Database {
     // ==================== Latency History & Updates ====================
@@ -61,15 +63,37 @@ impl Database {
         &self,
         entries: &[(String, Option<i64>, String, Option<String>)],
     ) -> StorageResult<()> {
+        self.write_measurements(entries, None).map(|_| ())
+    }
+
+    /// Validate and persist a probe snapshot in one transaction. Return only the indices
+    /// still belonging to the measured nodes, including their prior latency values.
+    pub(crate) fn record_probe_results(
+        &self,
+        expected: &[ProxyNode],
+        entries: &[ProbeEntry],
+    ) -> StorageResult<Vec<usize>> {
+        self.write_measurements(entries, Some(expected))
+    }
+
+    fn write_measurements(
+        &self,
+        entries: &[ProbeEntry],
+        expected: Option<&[ProxyNode]>,
+    ) -> StorageResult<Vec<usize>> {
+        let mut accepted = Vec::with_capacity(entries.len());
         if entries.is_empty() {
-            return Ok(());
+            return Ok(accepted);
         }
         let now = Utc::now().timestamp_millis();
         let now_secs = now / 1000;
         let mut conn = self.conn.lock();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
         {
+            let mut read = tx.prepare_cached(
+                "SELECT node_json, latency_ms, sort_order, group_id FROM nodes WHERE id = ?1",
+            )?;
             let mut update = tx.prepare_cached(
                 "UPDATE nodes SET latency_ms = ?1, updated_at = ?2 WHERE id = ?3",
             )?;
@@ -77,7 +101,15 @@ impl Database {
                 "INSERT INTO latency_history (node_id, tested_at, latency_ms, test_type, error_msg)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
             )?;
-            for (node_id, latency_ms, test_type, error_msg) in entries {
+            for (index, (node_id, latency_ms, test_type, error_msg)) in entries.iter().enumerate() {
+                if let Some(snapshot) = expected {
+                    let mut rows = read.query([node_id])?;
+                    let Some(row) = rows.next()? else { continue };
+                    if snapshot.get(index) != Some(&self.node_from_row(row)?) {
+                        continue;
+                    }
+                }
+                accepted.push(index);
                 update.execute(params![latency_ms, now_secs, node_id])?;
                 insert.execute(params![
                     node_id,
@@ -87,6 +119,12 @@ impl Database {
                     error_msg.as_deref()
                 ])?;
             }
+        }
+        if expected.is_some()
+            && (accepted.is_empty() || (accepted.len() == 1 && tx.last_insert_rowid() % 100 != 0))
+        {
+            tx.commit()?;
+            return Ok(accepted);
         }
         let cutoff_ms = now - 30 * 24 * 3600 * 1000;
         if let Err(err) = tx.execute(
@@ -100,7 +138,7 @@ impl Database {
             );
         }
         tx.commit()?;
-        Ok(())
+        Ok(accepted)
     }
 
     /// Explicitly prunes `latency_history` to retain at most `max_rows` recent records.

@@ -6,6 +6,8 @@ pub async fn test_node_latency(
     mode: Option<LatencyTestMode>,
     test_url: Option<String>,
 ) -> Result<Option<i64>, String> {
+    const STALE: &str = "节点或内核已更改，请重新测速";
+    let mut watch = crate::monitor::latency::ProbeWatch::new(&state.db, &state.core_manager);
     let db_read = state.db.clone();
     let id_for_read = id.clone();
     let eff_mode = mode.unwrap_or(LatencyTestMode::Tcp);
@@ -14,7 +16,7 @@ pub async fn test_node_latency(
         let node = db_read
             .get_node(&id_for_read)
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| "Node not found".to_owned())?;
+            .ok_or_else(|| "节点不存在".to_owned())?;
         let need_proxy =
             eff_mode == LatencyTestMode::Url || crate::monitor::latency::is_udp_only_node(&node);
         let all_nodes = if need_proxy && (mihomo || node.dialer_proxy.is_some()) {
@@ -49,7 +51,7 @@ pub async fn test_node_latency(
         None
     };
 
-    let res = test_single_node_latency_with_context(
+    let measure = test_single_node_latency_with_context(
         &state.core_manager,
         &node,
         &all_nodes,
@@ -59,16 +61,16 @@ pub async fn test_node_latency(
         url,
         timeout,
         mihomo_proxy_name.as_deref(),
-    )
-    .await;
+    );
+    let res = tokio::select! {
+        biased;
+        _ = watch.changed() => return Err(STALE.into()),
+        result = measure => result,
+    };
     let (lat, err) = match res {
         Ok(ms) => (Some(ms), None),
         Err(e) => (None, Some(e)),
     };
-    state
-        .core_manager
-        .telemetry()
-        .record_latency_probe(node.protocol, lat, err.as_deref());
     let test_type =
         if eff_mode == LatencyTestMode::Url || crate::monitor::latency::is_udp_only_node(&node) {
             "url"
@@ -76,14 +78,23 @@ pub async fn test_node_latency(
             "tcp"
         };
     let db_write = state.db.clone();
-    let id_for_write = id.clone();
-    let err_for_write = err.clone();
+    let protocol = node.protocol;
+    let error = err.clone();
     run_blocking(move || {
-        db_write
-            .record_latency(&id_for_write, lat, test_type, err_for_write.as_deref())
-            .map_err(|e| e.to_string())?;
+        if watch.invalid()
+            || db_write
+                .record_probe_results(&[node], &[(id, lat, test_type.to_owned(), error)])
+                .map_err(|e| e.to_string())?
+                .is_empty()
+        {
+            return Err(STALE.to_string());
+        }
         Ok(())
     })
     .await?;
+    state
+        .core_manager
+        .telemetry()
+        .record_latency_probe(protocol, lat, err.as_deref());
     Ok(lat)
 }

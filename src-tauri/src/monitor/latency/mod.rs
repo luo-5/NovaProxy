@@ -46,6 +46,58 @@ use probe::{
     build_clash_delay_candidates, clash_api_supports_probe_url, shared_clash_delay_client,
 };
 
+/// Subscribe before reading the snapshot so edits during startup also cancel the run.
+#[derive(Clone)]
+pub(crate) struct ProbeWatch {
+    core: tokio::sync::watch::Receiver<()>,
+    nodes: tokio::sync::watch::Receiver<()>,
+    subscriptions: tokio::sync::watch::Receiver<()>,
+}
+
+impl ProbeWatch {
+    pub(crate) fn new(db: &Database, manager: &CoreManager) -> Self {
+        Self {
+            core: manager.status_changes(),
+            nodes: db.node_edits(),
+            subscriptions: db.subscription_changes(),
+        }
+    }
+
+    pub(crate) fn invalid(&self) -> bool {
+        [&self.core, &self.nodes, &self.subscriptions]
+            .iter()
+            .any(|rx| rx.has_changed().unwrap_or(true))
+    }
+
+    pub(crate) async fn changed(&mut self) {
+        tokio::select! {
+            _ = self.core.changed() => {},
+            _ = self.nodes.changed() => {},
+            _ = self.subscriptions.changed() => {},
+        }
+    }
+}
+
+/// An active relay is represented by a synthetic outbound in the primary core.
+/// Never resolve it through the original name, which can belong to another node.
+pub(crate) fn active_probe_tag(
+    manager: &CoreManager,
+    status: &crate::core::CoreStatusInfo,
+    node: &ProxyNode,
+) -> Option<String> {
+    if status.runtime_active_node_id.as_deref() != Some(&node.id) {
+        return None;
+    }
+    match status.active_core {
+        Some(CoreType::Mihomo) => manager.active_mihomo_tag(&node.id),
+        Some(CoreType::SingBox) if status.upstream_core.is_some() => {
+            Some(crate::generator::relay_id(&node.id))
+        }
+        Some(CoreType::SingBox) => Some(node.id.clone()),
+        _ => None,
+    }
+}
+
 pub const DEFAULT_LATENCY_TEST_URL: &str = "https://www.gstatic.com/generate_204";
 pub const DEFAULT_TCP_TIMEOUT_MS: u64 = 3000;
 pub const DEFAULT_URL_TIMEOUT_MS: u64 = 6000;
@@ -267,8 +319,10 @@ pub async fn test_single_node_latency_with_context(
             {
                 if clash_api_supports_probe_url(active_core, effective_url) {
                     let runtime_secret = core_manager.active_clash_api_secret();
-                    let candidates =
-                        build_clash_delay_candidates(active_core, node, mihomo_proxy_name);
+                    let candidates = match active_probe_tag(core_manager, &status, node) {
+                        Some(tag) => vec![tag],
+                        None => build_clash_delay_candidates(active_core, node, mihomo_proxy_name),
+                    };
                     let candidate_refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
                     match probe_clash_api_delay(
                         clash_port,
