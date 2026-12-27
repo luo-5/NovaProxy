@@ -133,7 +133,7 @@ for a in assets:
         continue
     if lower in ("checksums.txt", "checksums", "sha256sums", "sha256sums.txt", "sha256sum.txt", "sha256.txt") or (
         ("sha256" in lower or "checksum" in lower)
-        and not any(tok in lower for tok in (".tar.", ".zip", ".gz", ".deb", ".rpm", "amd64", "arm64", "386", "windows", "linux", "darwin"))
+        and not any(tok in lower for tok in (".tar.", ".zip", ".gz", ".deb", ".rpm", "amd64", "x86", "arm64", "aarch64", "386", "windows", "linux", "darwin"))
     ):
         print(a["browser_download_url"])
         sys.exit(0)
@@ -165,42 +165,55 @@ verify_archive_sha256() {
   local archive_path="$3"
   assert_safe_asset_name "${asset_name}"
   local cs_url=""
-  local expected_override=""
+  local cs_file=""
   if cs_url="$(pick_checksum_url "${json_file}" "${asset_name}")"; then
-    local cs_file="${TMP_DIR}/${asset_name}.checksum.txt"
+    cs_file="${TMP_DIR}/${asset_name}.checksum.txt"
     download_file "${cs_url}" "${cs_file}"
-    python3 - "${cs_file}" "${asset_name}" "${archive_path}" <<'PYEOF'
-import hashlib, sys
-cs_file, asset_name, archive_path = sys.argv[1:4]
-target = asset_name.strip().replace("\\", "/").lower()
-expected = None
-saw_filename_entry = False
-dgst_candidate = None
-with open(cs_file, "r", encoding="utf-8", errors="replace") as f:
-    for raw in f:
-        line = raw.strip()
-        if not line:
-            continue
-        parts = line.split(None, 1)
-        if len(parts) == 2 and len(parts[0]) == 64 and all(c in "0123456789abcdefABCDEF" for c in parts[0]):
-            fname = parts[1].strip().lstrip("*").replace("\\", "/").lower()
-            if fname:
-                saw_filename_entry = True
-                if fname == target or fname.endswith("/" + target):
-                    expected = parts[0].upper()
-                    break
+  fi
+  python3 - "${json_file}" "${asset_name}" "${archive_path}" "${cs_file}" <<'PYEOF'
+import hashlib, json, re, sys
+json_file, asset_name, archive_path, cs_file = sys.argv[1:]
+with open(json_file, "r", encoding="utf-8") as f:
+    assets = json.load(f).get("assets", [])
+asset = next(a for a in assets if a.get("name") == asset_name)
+raw = asset.get("digest")
+api_hash = raw[7:].upper() if isinstance(raw, str) and re.fullmatch(r"sha256:[0-9a-fA-F]{64}", raw) else None
+if cs_file:
+    target = asset_name.lower()
+    expected = None
+    saw_filename_entry = False
+    dgst_candidate = None
+    with open(cs_file, "r", encoding="utf-8", errors="replace") as f:
+        for raw in f:
+            line = raw.strip()
+            if not line:
                 continue
-        if dgst_candidate is None and "=" in line:
-            lhs, rhs = line.split("=", 1)
-            if lhs.strip().upper() in ("SHA2-256", "SHA256"):
-                cand = rhs.strip()
-                if len(cand) == 64 and all(c in "0123456789abcdefABCDEF" for c in cand):
-                    dgst_candidate = cand.upper()
-if not expected and not saw_filename_entry:
-    expected = dgst_candidate
-if not expected:
-    print(f"ERROR: No matching SHA-256 entry for {asset_name} in checksum asset", file=sys.stderr)
-    sys.exit(1)
+            parts = line.split(None, 1)
+            if len(parts) == 2 and len(parts[0]) == 64 and all(c in "0123456789abcdefABCDEF" for c in parts[0]):
+                fname = parts[1].strip().lstrip("*").replace("\\", "/").lower()
+                if fname:
+                    saw_filename_entry = True
+                    if fname == target or fname.endswith("/" + target):
+                        expected = parts[0].upper()
+                        break
+                    continue
+            if dgst_candidate is None and "=" in line:
+                lhs, rhs = line.split("=", 1)
+                if lhs.strip().upper() in ("SHA2-256", "SHA256"):
+                    cand = rhs.strip()
+                    if len(cand) == 64 and all(c in "0123456789abcdefABCDEF" for c in cand):
+                        dgst_candidate = cand.upper()
+    if not expected and not saw_filename_entry:
+        expected = dgst_candidate
+    if not expected:
+        print(f"ERROR: No matching SHA-256 entry for {asset_name} in checksum asset", file=sys.stderr)
+        sys.exit(1)
+    if api_hash and api_hash != expected:
+        sys.exit(f"ERROR: Checksum asset and API digest disagree for {asset_name}")
+elif api_hash:
+    expected = api_hash
+else:
+    sys.exit(f"ERROR: Official SHA-256 checksum asset and API digest missing for {asset_name} (fail-closed)")
 digest = hashlib.sha256()
 with open(archive_path, "rb") as f:
     for chunk in iter(lambda: f.read(65536), b""):
@@ -210,43 +223,6 @@ if actual != expected:
     print(f"ERROR: SHA-256 mismatch for {asset_name}: expected {expected}, got {actual}", file=sys.stderr)
     sys.exit(1)
 print(f"  -> Verified SHA-256 ({asset_name}): {actual}")
-PYEOF
-    return
-  fi
-
-  # Fallback: use GitHub Releases API immutable asset digest ("sha256:<64 hex>")
-  expected_override="$(python3 - "${json_file}" "${asset_name}" <<'PYEOF'
-import json, sys
-with open(sys.argv[1], "r", encoding="utf-8") as f:
-    data = json.load(f)
-target = sys.argv[2].strip().lower()
-for a in data.get("assets", []):
-    if a.get("name", "").strip().lower() == target:
-        d = (a.get("digest") or "").strip()
-        if d.lower().startswith("sha256:"):
-            h = d.split(":", 1)[1].strip()
-            if len(h) == 64 and all(c in "0123456789abcdefABCDEF" for c in h):
-                print(h.upper())
-                sys.exit(0)
-sys.exit(1)
-PYEOF
-)" || {
-    echo "ERROR: Official SHA-256 checksum asset and API digest missing for ${asset_name} (fail-closed)" >&2
-    exit 1
-  }
-
-  python3 - "${expected_override}" "${asset_name}" "${archive_path}" <<'PYEOF'
-import hashlib, sys
-expected, asset_name, archive_path = sys.argv[1:4]
-digest = hashlib.sha256()
-with open(archive_path, "rb") as f:
-    for chunk in iter(lambda: f.read(65536), b""):
-        digest.update(chunk)
-actual = digest.hexdigest().upper()
-if actual != expected:
-    print(f"ERROR: SHA-256 mismatch (API digest) for {asset_name}: expected {expected}, got {actual}", file=sys.stderr)
-    sys.exit(1)
-print(f"  -> Verified SHA-256 via GitHub API digest ({asset_name}): {actual}")
 PYEOF
 }
 

@@ -73,12 +73,7 @@ pub(super) fn select_checksum_asset<'a>(
 /// Parses an authoritative GitHub Release API asset `digest` field (e.g. `"sha256:<64-hex>"`)
 /// and returns the uppercase 64-character SHA-256 hex digest.
 pub fn parse_github_asset_sha256_digest(raw: Option<&str>) -> Option<String> {
-    let trimmed = raw?.trim();
-    let (algo, hex_str) = trimmed.split_once(':')?;
-    if !algo.trim().eq_ignore_ascii_case("sha256") {
-        return None;
-    }
-    let clean = hex_str.trim();
+    let clean = raw?.strip_prefix("sha256:")?;
     if clean.len() == 64 && clean.chars().all(|c| c.is_ascii_hexdigit()) {
         Some(clean.to_ascii_uppercase())
     } else {

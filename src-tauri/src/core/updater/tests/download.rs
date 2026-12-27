@@ -128,6 +128,16 @@ fn test_parse_github_asset_sha256_digest() {
     );
     assert_eq!(parse_github_asset_sha256_digest(Some("sha1:abcd")), None);
     assert_eq!(parse_github_asset_sha256_digest(Some("sha256:short")), None);
+    for invalid in [
+        format!(" {raw}"),
+        format!("{raw}\n"),
+        raw.replace(':', ": "),
+        raw.to_uppercase(),
+        format!("{raw}0"),
+        format!("sha256:{}", "z".repeat(64)),
+    ] {
+        assert_eq!(parse_github_asset_sha256_digest(Some(&invalid)), None);
+    }
     assert_eq!(parse_github_asset_sha256_digest(None), None);
 }
 

@@ -125,14 +125,18 @@ function Verify-ReleaseAssetSha256 {
             if ($isExcl) { return $false }
             ($ln -in @("checksums.txt","checksums","sha256sums","sha256sums.txt","sha256sum.txt","sha256.txt")) -or (
                 ($ln.Contains("sha256") -or $ln.Contains("checksum")) -and
-                -not ($ln -match "\.(tar\.|zip|gz|deb|rpm)|amd64|arm64|386|windows|linux|darwin")
+                -not ($ln -match "\.(tar\.|zip|gz|deb|rpm)|amd64|x86|arm64|aarch64|386|windows|linux|darwin")
             )
         } | Select-Object -First 1
     }
+    $targetAsset = $Release.assets | Where-Object { $_.name -ceq $AssetName } | Select-Object -First 1
+    $apiHash = $null
+    if ($targetAsset.digest -is [string] -and $targetAsset.digest -cmatch '\Asha256:([0-9a-fA-F]{64})\z') {
+        $apiHash = $Matches[1].ToUpperInvariant()
+    }
     if (-not $csAsset) {
-        $targetAsset = $Release.assets | Where-Object { $_.name.ToLowerInvariant() -eq $targetLower } | Select-Object -First 1
-        if ($targetAsset -and $targetAsset.digest -and ($targetAsset.digest -match '^(?i)sha256:([0-9a-f]{64})$')) {
-            $expected = $Matches[1].ToUpperInvariant()
+        if ($apiHash) {
+            $expected = $apiHash
             $actual = (Get-FileHash -Path $ArchivePath -Algorithm SHA256).Hash.ToUpperInvariant()
             if ($actual -ne $expected) {
                 throw "SHA-256 mismatch (API digest) for ${AssetName}: expected $expected, got $actual"
@@ -163,7 +167,7 @@ function Verify-ReleaseAssetSha256 {
                 continue
             }
         }
-        if (-not $dgstCandidate -and $line -match '^(?i)SHA2?-?256\s*=\s*([0-9a-f]{64})$') {
+        if (-not $dgstCandidate -and $line -match '^(?:SHA2-256|SHA256)\s*=\s*([0-9a-f]{64})$') {
             $dgstCandidate = $Matches[1].ToUpperInvariant()
         }
     }
@@ -172,6 +176,9 @@ function Verify-ReleaseAssetSha256 {
     }
     if (-not $expected) {
         throw "No valid SHA-256 digest found for $AssetName in $($csAsset.name)"
+    }
+    if ($apiHash -and $apiHash -ne $expected) {
+        throw "Checksum asset and API digest disagree for $AssetName"
     }
     $actual = (Get-FileHash -Path $ArchivePath -Algorithm SHA256).Hash.ToUpperInvariant()
     if ($actual -ne $expected) {
