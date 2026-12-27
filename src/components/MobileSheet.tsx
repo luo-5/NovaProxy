@@ -28,6 +28,10 @@ const SIZE_CLASSES: Record<NonNullable<MobileSheetProps["size"]>, string> = {
 
 type MobileSheetContentProps = Omit<MobileSheetProps, "isOpen">;
 
+// Close before React detaches the native dialog. A passive cleanup runs too
+// late for the browser to restore focus to the trigger (or an outer sheet).
+const useDialogEffect = typeof document === "undefined" ? useEffect : React.useLayoutEffect;
+
 const MobileSheetContent: React.FC<MobileSheetContentProps> = ({
   onClose,
   dismissDisabled = false,
@@ -49,7 +53,7 @@ const MobileSheetContent: React.FC<MobileSheetContentProps> = ({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = dismissDisabled ? () => false : onClose;
 
-  useEffect(() => {
+  useDialogEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
 
