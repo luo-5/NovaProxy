@@ -29,6 +29,40 @@ pub struct StartVpnOptions {
     pub active_node_name: Option<String>,
 }
 
+impl StartVpnOptions {
+    // Reject invalid arguments before the mobile plugin stops the previous tunnel.
+    fn validate(&self) -> Result<(), &'static str> {
+        if self.mixed_port == 0 {
+            return Err("本地代理端口须为 1 至 65535");
+        }
+        if self.mtu == 0 || (self.ipv6 && self.mtu < 1280) {
+            return Err("MTU 必须大于 0，启用 IPv6 时不得低于 1280");
+        }
+        if !self.root_mode {
+            if let Some(dns) = &self.dns_server {
+                let ip = dns
+                    .parse::<std::net::IpAddr>()
+                    .map_err(|_| "DNS 服务器必须是 IP 地址")?;
+                if ip.is_unspecified() || ip.is_multicast() || ip.is_loopback() {
+                    return Err("请选择有效的单播 DNS 服务器地址");
+                }
+                if !self.ipv6 && ip.is_ipv6() {
+                    return Err("仅使用 IPv4 时请选择 IPv4 DNS 服务器");
+                }
+            }
+        }
+        let mode = self.per_app_mode.as_deref().unwrap_or("all").trim();
+        if mode.eq_ignore_ascii_case("only") {
+            if self.per_app_packages.iter().all(|p| p.trim().is_empty()) {
+                return Err("请至少选择一个要代理的应用");
+            }
+        } else if !mode.eq_ignore_ascii_case("all") && !mode.eq_ignore_ascii_case("bypass") {
+            return Err("分应用代理模式无效");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AndroidInstalledApp {
@@ -46,20 +80,37 @@ struct InstalledAppsResponse {
     apps: Vec<AndroidInstalledApp>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrafficNotificationUpdate {
     #[serde(default)]
     pub active_node_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, serialize_with = "serialize_rate")]
     pub up_bps: u64,
-    #[serde(default)]
+    #[serde(default, serialize_with = "serialize_rate")]
     pub down_bps: u64,
     #[serde(default = "default_true")]
     pub supports_speed: bool,
     /// When true, keep the last sampled up/down rates and only refresh the node title.
     #[serde(default)]
     pub preserve_rates: bool,
+}
+
+// Jackson binds these two fields to Kotlin Long, even when preserveRates is set.
+fn serialize_rate<S: serde::Serializer>(bps: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_i64(i64::try_from(*bps).unwrap_or(i64::MAX))
+}
+
+impl Default for TrafficNotificationUpdate {
+    fn default() -> Self {
+        Self {
+            active_node_name: None,
+            up_bps: 0,
+            down_bps: 0,
+            supports_speed: default_true(),
+            preserve_rates: false,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -181,6 +232,7 @@ impl<R: Runtime> AndroidVpn<R> {
     }
 
     pub fn start_vpn(&self, opts: StartVpnOptions) -> Result<(), String> {
+        opts.validate()?;
         #[cfg(target_os = "android")]
         {
             let _: serde_json::Value = self
@@ -192,7 +244,7 @@ impl<R: Runtime> AndroidVpn<R> {
         #[cfg(not(target_os = "android"))]
         {
             let _ = opts;
-            Err("Android VpnService is only available on Android".to_string())
+            Err("当前平台不支持 Android VPN 服务".to_string())
         }
     }
 
@@ -615,4 +667,76 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             Ok(())
         })
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, to_value};
+
+    #[test]
+    fn notification_defaults_and_rates_fit_kotlin_long_fields() {
+        let implicit: TrafficNotificationUpdate = serde_json::from_value(json!({})).unwrap();
+        assert!(implicit.supports_speed);
+        assert_eq!(
+            to_value(TrafficNotificationUpdate::default()).unwrap(),
+            to_value(implicit).unwrap()
+        );
+        let update = TrafficNotificationUpdate {
+            up_bps: u64::MAX,
+            down_bps: i64::MAX as u64 + 1,
+            ..Default::default()
+        };
+        let wire = to_value(update).unwrap();
+        assert_eq!(wire["upBps"].as_i64(), Some(i64::MAX));
+        assert_eq!(wire["downBps"].as_i64(), Some(i64::MAX));
+    }
+
+    fn valid_options() -> StartVpnOptions {
+        serde_json::from_value(json!({
+            "mixedPort": 7890, "mtu": 8500, "ipv6": false, "dnsServer": "172.19.0.2"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn invalid_vpn_arguments_cannot_replace_an_active_tunnel() {
+        let valid = valid_options();
+        assert!(valid.validate().is_ok());
+        for invalid in [
+            json!({"mixedPort": 0}),
+            json!({"mtu":0}),
+            json!({"ipv6":true,"mtu":1279}),
+            json!({"perAppMode":"unknown"}),
+            json!({"perAppMode":"only","perAppPackages":[" "]}),
+            json!({"dnsServer":"dns.example"}),
+            json!({"dnsServer":"::1"}),
+            json!({"dnsServer":"0.0.0.0"}),
+            json!({"dnsServer":"2001:db8::1"}),
+        ] {
+            let mut options = to_value(&valid).unwrap();
+            for (field, value) in invalid.as_object().unwrap() {
+                options[field] = value.clone();
+            }
+            let parsed: StartVpnOptions = serde_json::from_value(options).unwrap();
+            assert!(parsed.validate().is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn vpn_arguments_keep_dual_stack_and_per_app_wire_compatibility() {
+        let options = StartVpnOptions {
+            mixed_port: u16::MAX,
+            mtu: 1280,
+            ipv6: true,
+            dns_server: Some("fdfe:dcba:9876::2".into()),
+            per_app_mode: Some(" Only ".into()),
+            per_app_packages: vec!["com.example".into()],
+            ..valid_options()
+        };
+        assert!(options.validate().is_ok());
+        let wire = to_value(options).unwrap();
+        assert_eq!(wire["perAppPackages"], json!(["com.example"]));
+        assert_eq!(wire["mixedPort"], 65535);
+    }
 }
