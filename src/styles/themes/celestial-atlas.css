@@ -1,0 +1,290 @@
+/* Celestial Atlas · gilded instruments on a vellum chart. */
+:root[data-ui-theme="celestial-atlas"] {
+  --canvas: #f5f1e6;
+  --paper: #fcf9f1;
+  --paper-muted: #f4efdf;
+  --sidebar: #efe8d7;
+  --ink-6b: #182235;
+  --ink-4b: #182235;
+  --ink-2b: #334459;
+  --ink-hb: #535d69;
+  --ink-2h: #706448;
+  --ink-rgb: 24 34 53;
+  --line: #c7b89b;
+  --key-line: #bdab86;
+  --control-line: #918161;
+  --line-soft: rgb(123 98 55 / 21%);
+  --graphite-shadow: rgb(63 50 21 / 9%);
+  --accent-blue: #1f4578;
+  --status: #1d6f6a;
+  --atlas-gold: #a67c2e;
+  --sketch-amber: #895a12;
+  --sketch-red: #a02e33;
+  --sketch-grid: #897349;
+  --sketch-backdrop: rgb(13 25 49 / 48%);
+  --background: 44 43% 93%;
+  --foreground: 219 38% 15%;
+  --paper-hsl: 44 65% 97%;
+  --primary: 214 59% 30%;
+  --primary-foreground: 44 65% 97%;
+  --muted: 42 44% 89%;
+  --secondary-foreground: 214 40% 23%;
+  --muted-foreground: 214 17% 34%;
+  --destructive: 357 55% 40%;
+  --destructive-foreground: 44 65% 97%;
+  --input: 39 22% 46%;
+  --sketch-green-hsl: 176 59% 27%;
+  --sketch-amber-hsl: 38 77% 30%;
+  --sketch-red-hsl: 357 55% 40%;
+  --atlas-paper: url("/themes/celestial-atlas/misc/paper-tile.webp");
+  --paper-texture: var(--atlas-paper);
+  --paper-texture-size: 320px 320px;
+  --sketch-organic-radius: 12px;
+  --sketch-control-radius: 6px;
+  --radius: 12px;
+}
+
+:root.dark[data-ui-theme="celestial-atlas"] {
+  --canvas: #0a1020;
+  --paper: #11192e;
+  --paper-muted: #16233c;
+  --sidebar: #0d1629;
+  --ink-6b: #f4f7fe;
+  --ink-4b: #eaf0fb;
+  --ink-2b: #cad8eb;
+  --ink-hb: #adbbcf;
+  --ink-2h: #bca87e;
+  --ink-rgb: 234 240 251;
+  --line: #394963;
+  --key-line: #485776;
+  --control-line: #7689a4;
+  --line-soft: rgb(156 180 213 / 20%);
+  --graphite-shadow: rgb(1 5 14 / 32%);
+  --accent-blue: #72b4e8;
+  --status: #54c9a4;
+  --atlas-gold: #e0b862;
+  --sketch-amber: #e0b862;
+  --sketch-red: #ff9492;
+  --sketch-grid: #7992b5;
+  --sketch-backdrop: rgb(2 5 14 / 74%);
+  --background: 224 52% 8%;
+  --foreground: 219 68% 95%;
+  --paper-hsl: 223 46% 12%;
+  --primary: 206 72% 68%;
+  --primary-foreground: 224 52% 8%;
+  --muted: 219 44% 21%;
+  --secondary-foreground: 216 50% 89%;
+  --muted-foreground: 216 32% 76%;
+  --destructive: 1 100% 79%;
+  --destructive-foreground: 224 52% 8%;
+  --input: 215 20% 55%;
+  --sketch-green-hsl: 161 52% 56%;
+  --sketch-amber-hsl: 41 67% 63%;
+  --sketch-red-hsl: 1 100% 79%;
+}
+
+:root[data-ui-theme="celestial-atlas"] {
+  --ink: var(--ink-4b);
+  --ink-hsl: var(--foreground);
+  --card: var(--paper-hsl);
+  --card-foreground: var(--foreground);
+  --popover: var(--paper-hsl);
+  --popover-foreground: var(--foreground);
+  --secondary: var(--muted);
+  --accent: var(--primary);
+  --accent-foreground: var(--primary-foreground);
+  --border: var(--input);
+  --ring: var(--primary);
+  --down: var(--accent-blue);
+  --up: var(--status);
+  --active-wash: color-mix(in srgb, var(--atlas-gold) 10%, transparent);
+  --accent-blue-wash: color-mix(in srgb, var(--accent-blue) 10%, transparent);
+  --status-edge: color-mix(in srgb, var(--status) 70%, transparent);
+  --latency-good: var(--status);
+  --latency-mid: var(--sketch-amber);
+  --latency-bad: var(--sketch-red);
+  --sketch-charcoal: var(--ink);
+  --sketch-blue: var(--accent-blue);
+  --sketch-green: var(--status);
+  --sketch-blue-hsl: var(--primary);
+  --sketch-green-ink: var(--status);
+  --sketch-blue-ink: var(--accent-blue);
+  --sketch-red-ink: var(--sketch-red);
+  --sketch-amber-ink: var(--sketch-amber);
+  --sketch-green-soft: color-mix(in srgb, var(--status) 10%, transparent);
+  --sketch-blue-soft: var(--accent-blue-wash);
+  --sketch-amber-soft: var(--active-wash);
+  --sketch-red-soft: color-mix(in srgb, var(--sketch-red) 10%, transparent);
+  --sketch-hatch-line: color-mix(in srgb, var(--atlas-gold) 11%, transparent);
+  --sketch-hatch-line-soft: color-mix(in srgb, var(--atlas-gold) 6%, transparent);
+}
+
+:root[data-ui-theme="celestial-atlas"] :is(.draft-card, .sketch-card, .sketch-node-card, .sketch-modal-panel, .editorial-fusion-card) {
+  border-radius: 12px;
+  border-color: var(--key-line);
+  box-shadow: inset 0 1px 0 var(--active-wash), 0 3px 5px var(--graphite-shadow), 0 12px 30px var(--graphite-shadow);
+}
+
+:root[data-ui-theme="celestial-atlas"] :is(.sketch-card-flat, .sketch-btn, .sketch-nav-item, .sketch-input, .sketch-segment) {
+  border-radius: var(--sketch-control-radius);
+}
+
+:root[data-ui-theme="celestial-atlas"] .sketch-nav-active {
+  background: var(--accent-blue-wash);
+  color: var(--accent-blue);
+  box-shadow: inset 3px 0 var(--atlas-gold);
+}
+
+:root[data-ui-theme="celestial-atlas"] .sketch-section-kicker {
+  color: var(--sketch-amber);
+  letter-spacing: .09em;
+}
+
+/* The original drafting marks run to square edges. The curved border carries the selection here. */
+:root[data-ui-theme="celestial-atlas"] .sketch-nav-active::before,
+:root[data-ui-theme="celestial-atlas"] .sketch-node-card-selected::before,
+:root[data-ui-theme="celestial-atlas"] .sketch-node-card-selected::after {
+  content: none;
+}
+:root[data-ui-theme="celestial-atlas"] .sketch-node-card-selected {
+  border-color: var(--status);
+  background: color-mix(in srgb, var(--status) 7%, var(--paper));
+}
+
+.atlas-emblem {
+  display: none;
+  width: 148px;
+  max-height: min(19vh, 154px);
+  opacity: .85;
+}
+@media (min-height: 740px) {
+  .atlas-emblem { display: block; }
+}
+
+/* Carry the same grain continuously beneath the sticky mobile stage. */
+:root[data-ui-theme="celestial-atlas"] main {
+  background-color: var(--canvas);
+  background-image: var(--atlas-paper);
+  background-size: var(--paper-texture-size);
+}
+:root[data-ui-theme="celestial-atlas"] :is(.sketch-mode-switch, .sketch-segment) {
+  overflow: hidden;
+  border-radius: 7px;
+  border-color: var(--key-line);
+}
+:root[data-ui-theme="celestial-atlas"] .sketch-mode-btn[aria-pressed="true"] {
+  background: var(--accent-blue);
+  color: hsl(var(--primary-foreground));
+  box-shadow: inset 0 -2px var(--atlas-gold);
+}
+
+/* The stage remains sticky on small screens, with the power dock in the foreground. */
+:root[data-ui-theme="celestial-atlas"] .hero-stage {
+  isolation: isolate;
+  background-image: radial-gradient(ellipse at center, var(--accent-blue-wash), transparent 68%);
+}
+:root[data-ui-theme="celestial-atlas"] .stage-title {
+  color: var(--accent-blue);
+  align-items: center;
+}
+:root[data-ui-theme="celestial-atlas"] .stage-title > span,
+:root[data-ui-theme="celestial-atlas"] .stage-title div span {
+  color: var(--sketch-amber);
+  font-size: 10px;
+}
+:root[data-ui-theme="celestial-atlas"] .stage-title h2 {
+  font-size: 20px;
+  color: var(--accent-blue);
+  letter-spacing: .08em;
+}
+:root[data-ui-theme="celestial-atlas"] .stage-study { margin: 0; }
+.atlas-voyage {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  height: clamp(154px, 49vw, 235px);
+  margin: 4px 0 16px;
+}
+.atlas-voyage img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: drop-shadow(0 6px 9px var(--graphite-shadow));
+}
+@media (min-width: 1024px) {
+  :root[data-ui-theme="celestial-atlas"] .hero-stage {
+    border-color: var(--atlas-gold);
+    border-radius: 14px;
+    background-image: radial-gradient(ellipse at center, var(--accent-blue-wash), transparent 68%), var(--atlas-paper);
+    background-size: auto, var(--paper-texture-size);
+    outline: 1px solid var(--line-soft);
+    outline-offset: -6px;
+  }
+  :root[data-ui-theme="celestial-atlas"] .stage-title {
+    padding: 32px 30px 0;
+  }
+  .atlas-voyage::before {
+    content: "";
+    position: absolute;
+    inset: 8% -10%;
+    z-index: -1;
+    border-radius: 50%;
+    border: 1px dashed var(--line);
+    outline: 1px solid var(--line-soft);
+    outline-offset: 10px;
+    transform: rotate(-33deg);
+    opacity: .6;
+  }
+  .atlas-voyage {
+    height: clamp(184px, 100dvh - 17rem, 352px);
+    margin: 14px 0 4px;
+  }
+}
+:root[data-ui-theme="celestial-atlas"] .editorial-power-ring {
+  border: none;
+  color: var(--accent-blue);
+  background: var(--paper);
+  box-shadow: 0 2px 7px var(--graphite-shadow);
+}
+:root[data-ui-theme="celestial-atlas"] .editorial-power-ring::before {
+  border: none;
+  background: var(--accent-blue-wash);
+}
+:root[data-ui-theme="celestial-atlas"] .editorial-power-ring[aria-pressed="true"] {
+  color: var(--status);
+  box-shadow: 0 0 12px var(--status-edge);
+}
+:root[data-ui-theme="celestial-atlas"] .editorial-power-ring[aria-pressed="true"]::before {
+  background: var(--sketch-green-soft);
+}
+.atlas-power-rim {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .atlas-turning { animation: atlas-orbit 8s linear infinite; }
+}
+@keyframes atlas-orbit { to { transform: rotate(360deg); } }
+
+:root[data-ui-theme="celestial-atlas"] .skin-corner {
+  width: 27px;
+  height: 27px;
+  opacity: .62;
+}
+:root[data-ui-theme="celestial-atlas"] .hero-stage .skin-corner {
+  width: 38px;
+  height: 38px;
+  opacity: .95;
+}
+:root[data-ui-theme="celestial-atlas"] .skin-active-stamp {
+  top: 0;
+  left: 50%;
+  width: 42px;
+  transform: translateX(-50%);
+  opacity: .8;
+}
+:root.dark[data-ui-theme="celestial-atlas"] .skin-engraving {
+  filter: brightness(1.25) drop-shadow(0 0 3px var(--active-wash));
+}

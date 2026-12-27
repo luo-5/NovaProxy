@@ -541,6 +541,15 @@ async function audit(browser, options) {
         await toast.locator("button").last().click();
       }
       if (tab === 2 && state === "loaded") check(info.body.includes("512"), [tab, "missing nodes"]);
+      if (tab === 2 && skin === "celestial-atlas" && width >= 768 && state === "loaded") {
+        const selected = page.locator(".sketch-node-card-selected").first();
+        await selected.waitFor();
+        check(await selected.evaluate((card) =>
+          getComputedStyle(card, "::before").content === "none" &&
+          getComputedStyle(card, "::after").content === "none" &&
+          !!card.querySelector('img[src$="/active-wing.webp"]')),
+          [tab, "rounded active node decoration"]);
+      }
       if (tab === 5) {
         check(!info.filterClips, [tab, "network filter label overflow"]);
         if (state === "loaded")
@@ -569,6 +578,9 @@ async function audit(browser, options) {
         if (tab === 1) {
           const cards = dialog.locator("button[aria-pressed]");
           check((await cards.count()) === skins.length, [tab, "skin count"]);
+          check(await cards.locator("img").evaluateAll((images) =>
+            images.every((image) => !getComputedStyle(image).filter.includes("invert("))),
+            [tab, "inverted cover"]);
           for (const file of covers)
             check((await cards.locator(`img[src="/themes/${file}"]`).count()) === 1, [tab, "cover", file]);
         }

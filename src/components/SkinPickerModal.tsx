@@ -38,7 +38,7 @@ function ThemePreview({ item, dark }: { item: UiThemeDefinition; dark: boolean }
           alt=""
           decoding="async"
           draggable={false}
-          className={`h-full w-full object-cover ${item.previewShape === "moonlit" ? "object-[58%_25%] dark:invert" : ""}`}
+          className={`h-full w-full object-cover ${item.previewShape === "moonlit" ? "object-[58%_25%] dark:brightness-90" : ""}`}
         />
       ) : (
         <svg viewBox="0 0 160 90" className="h-full w-full" fill={paper}>
