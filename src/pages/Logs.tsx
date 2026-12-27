@@ -6,7 +6,6 @@ import { MobileHeaderActions } from "../components/MobileHeaderActions";
 import { MobileSheet } from "../components/MobileSheet";
 import { SkinIcon, SkinOrnament } from "../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../lib/skinAssets";
-import { DEFAULT_MINIMAL_SINGBOX_CONFIG } from "./logs/defaultConfig";
 import { DiagnosticPanels } from "./logs/DiagnosticPanels";
 import { LogFilters } from "./logs/LogFilters";
 import { LogConsole } from "./logs/LogConsole";
@@ -16,7 +15,7 @@ export const Logs: React.FC = () => {
   const state = useLogs();
   const {
     t, platformInfo, status, verboseDiagnostics, showEffectiveConfig,
-    setShowEffectiveConfig, effectiveConfigText, loadingEffectiveConfig, configText,
+    setShowEffectiveConfig, effectiveConfigText, effectiveConfigError, loadingEffectiveConfig, configText,
     setConfigText, setConfigEdited, showConfigEditor, exportingBundle, showToast,
     handleClearLogs, handleExportBundle, handleOpenLogDirectory, lifecycleState,
     lifecycleLabel, isRunning, isMoonlit, pageKicker,
@@ -155,6 +154,7 @@ export const Logs: React.FC = () => {
         headerActions={
           <button
             type="button"
+            disabled={loadingEffectiveConfig || !effectiveConfigText}
             onClick={() => {
               void writeClipboardText(effectiveConfigText)
                 .then(() => showToast(t("common.copied")))
@@ -169,7 +169,7 @@ export const Logs: React.FC = () => {
         <pre className="w-full overflow-x-auto sketch-card-flat p-3 font-mono text-xs text-foreground/90 whitespace-pre-wrap break-all select-text">
           {loadingEffectiveConfig
             ? t("common.loading")
-            : effectiveConfigText || t("logs.emptyFile")}
+            : effectiveConfigError || effectiveConfigText || t("logs.emptyFile")}
         </pre>
       </MobileSheet>
 
@@ -182,7 +182,7 @@ export const Logs: React.FC = () => {
             </span>
             <button
               onClick={() => {
-                setConfigText(DEFAULT_MINIMAL_SINGBOX_CONFIG);
+                setConfigText(null);
                 setConfigEdited(false);
               }}
               className="text-[11px] text-primary hover:underline"
@@ -191,6 +191,7 @@ export const Logs: React.FC = () => {
             </button>
           </div>
           <textarea
+            aria-label={t("logs.configEditorTitle")}
             value={configText}
             onChange={(e) => {
               setConfigText(e.target.value);

@@ -1,0 +1,176 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import "../i18n";
+import * as ipc from "../lib/ipc";
+import { writeClipboardText } from "../lib/clipboard";
+import { useTrafficStats } from "../components/TrafficStatsCard";
+import { useLogs } from "./logs/useLogs";
+import { useRules } from "./rules/useRules";
+
+vi.mock("../lib/clipboard", () => ({ writeClipboardText: vi.fn() }));
+vi.mock("../lib/ipc", () => ({
+  coreStatus: async () => null,
+  getAppSettings: async () => null,
+  getAppVersion: async () => "",
+  getCoreDefaultConfig: vi.fn(async () => ""),
+  getEffectiveRuntimeConfig: vi.fn(),
+  getLogFiles: async () => [],
+  getTelemetrySummary: async () => null,
+  coreLogs: async () => [],
+  onCoreLog: async () => vi.fn(),
+  onCoreStatusChange: async () => vi.fn(),
+  getRoutingSettings: async () => ({ scene_groups: [] }),
+  getDnsSettings: async () => ({
+    strategy: "ipv4_only", domestic_dns: ["1.1.1.1"], remote_dns: ["9.9.9.9"],
+  }),
+  listRoutingRules: vi.fn(async () => []),
+  listGroups: async () => [],
+  listNodes: async () => [],
+  saveDnsSettings: vi.fn(),
+  saveRoutingSettings: vi.fn(),
+  sanitizeFrontendDiagnosticText: () => "[redacted]",
+  clearTrafficStats: vi.fn(),
+  getTrafficStats: vi.fn(),
+}));
+
+// Render only hooks, never DOM elements. The container needs event registration
+// and an owner document so React can mount, run real effects and unmount.
+let root: Root | undefined;
+async function mountHook<T>(useValue: () => T) {
+  const doc = { addEventListener: vi.fn(), removeEventListener: vi.fn() };
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("window", {
+    document: doc, HTMLIFrameElement: class {}, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    setTimeout: vi.fn(), clearTimeout: vi.fn(),
+  });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  root = createRoot({
+    nodeType: 1, tagName: "DIV", ownerDocument: doc, addEventListener: vi.fn(),
+  } as unknown as Element);
+  let value: T;
+  function Probe() {
+    value = useValue();
+    return null;
+  }
+  await act(async () => root?.render(<Probe />));
+  return () => value;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = undefined;
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+describe("page IPC response ordering", () => {
+  it("reloads the selected time window after clearing without showing a mismatched chart", async () => {
+    const clear = deferred<void>();
+    const totals = { proxy_up: 0, proxy_down: 0, direct_up: 0, direct_down: 0 };
+    vi.mocked(ipc.getTrafficStats).mockImplementation(async (days = 7) => ({
+      days: Array.from({ length: days }, (_, i) => ({
+        ...totals, date: `2026-12-${String(i + 1).padStart(2, "0")}`,
+      })),
+      month_key: "2026-12", month_totals: totals, all_time_totals: totals,
+    }));
+    vi.mocked(ipc.clearTrafficStats).mockReturnValueOnce(clear.promise);
+    const state = await mountHook(() => useTrafficStats({ isConnected: false, supportsClashApi: true }));
+    expect(state().chart?.days).toHaveLength(7);
+    await act(async () => { void state().handleClear(); });
+    await act(async () => state().setWindowDays(30));
+    expect(state().chart).toBeNull();
+    await act(async () => clear.resolve());
+    expect(ipc.getTrafficStats).toHaveBeenLastCalledWith(30);
+    expect(state().chart?.days).toHaveLength(30);
+  });
+
+  it("never displays the previous runtime config after closing and reopening its sheet", async () => {
+    const old = deferred<string>();
+    vi.mocked(ipc.getEffectiveRuntimeConfig).mockReturnValueOnce(old.promise).mockResolvedValueOnce("new");
+    const state = await mountHook(useLogs);
+    await act(async () => { void state().handleToggleEffectiveConfig(); });
+    await act(async () => state().setShowEffectiveConfig(false));
+    await act(async () => { void state().handleToggleEffectiveConfig(); });
+    expect(state().effectiveConfigText).toBe("new");
+    await act(async () => old.resolve("old"));
+    expect(state().effectiveConfigText).toBe("new");
+  });
+
+  it("does not copy error text as a configuration", async () => {
+    vi.mocked(ipc.getEffectiveRuntimeConfig).mockRejectedValueOnce(new Error("failed"));
+    const state = await mountHook(useLogs);
+    await act(async () => state().handleToggleEffectiveConfig());
+    expect(state().effectiveConfigError).toBe("[redacted]");
+    expect(state().effectiveConfigText).toBe("");
+    expect(state().loadingEffectiveConfig).toBe(false);
+  });
+
+  it("does not arm clipboard feedback timers after unmount", async () => {
+    const copied = deferred<void>();
+    vi.mocked(writeClipboardText).mockReturnValueOnce(copied.promise);
+    const state = await mountHook(useLogs);
+    state().handleCopyLogs();
+    await act(async () => root?.unmount());
+    root = undefined;
+    copied.resolve();
+    await copied.promise;
+    expect(window.setTimeout).not.toHaveBeenCalled();
+  });
+
+  it("keeps an editor draft typed before the default config arrives", async () => {
+    const initial = deferred<string>();
+    vi.mocked(ipc.getCoreDefaultConfig).mockReturnValueOnce(initial.promise);
+    const state = await mountHook(useLogs);
+    await act(async () => {
+      state().setConfigText("draft");
+      state().setConfigEdited(true);
+    });
+    await act(async () => initial.resolve("default"));
+    expect(state().configText).toBe("draft");
+  });
+
+  it("ignores an old rules snapshot after a newer reload completes", async () => {
+    const initial = deferred<ipc.RuleItem[]>();
+    vi.mocked(ipc.listRoutingRules).mockReturnValueOnce(initial.promise);
+    const state = await mountHook(useRules);
+    await act(async () => state().fetchAll());
+    await act(async () => initial.resolve([{
+      id: "deleted", rule_type: "domain", pattern: "example.org", action: { type: "block" },
+      enabled: true, description: null, sort_order: 0,
+    }]));
+    expect(state().rules).toEqual([]);
+  });
+
+  it("does not replace a new mirror address with the previous save response", async () => {
+    const saved = deferred<ipc.RoutingSettings>();
+    vi.mocked(ipc.saveRoutingSettings).mockReturnValueOnce(saved.promise);
+    const state = await mountHook(useRules);
+    await act(async () => state().setRulesetMirrorInput("https://old.example.org"));
+    await act(async () => { void state().handleSaveRulesetMirror(); });
+    await act(async () => state().setRulesetMirrorInput("https://new.example.org"));
+    await act(async () => saved.resolve(state().routingSettings!));
+    expect(state().rulesetMirrorInput).toBe("https://new.example.org");
+  });
+
+  it("keeps DNS field edits made while a save is in flight", async () => {
+    const saved = deferred<ipc.DnsSettings>();
+    vi.mocked(ipc.saveDnsSettings).mockReturnValueOnce(saved.promise);
+    const state = await mountHook(useRules);
+    await act(async () => state().setDomesticDnsInput("8.8.8.8"));
+    await act(async () => state().commitDnsField("domestic_dns"));
+    await act(async () => {
+      state().setDomesticDnsInput("8.8.4.4");
+      state().setRemoteDnsInput("1.0.0.1");
+    });
+    await act(async () => saved.resolve(state().dnsSettings!));
+    expect(state().domesticDnsInput).toBe("8.8.4.4");
+    expect(state().remoteDnsInput).toBe("1.0.0.1");
+  });
+});

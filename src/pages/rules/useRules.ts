@@ -59,7 +59,9 @@ export function useRules() {
     }
   };
 
+  const fetchSeq = useRef(0);
   const fetchAll = async () => {
+    const seq = ++fetchSeq.current;
     try {
       setLoadError(null);
       const [rSettings, dSettings, rRules, fetchedGroups, fetchedNodes] = await Promise.all([
@@ -69,6 +71,7 @@ export function useRules() {
         listGroups(true).catch(() => [] as NodeGroup[]),
         listNodes().catch(() => [] as ProxyNode[]),
       ]);
+      if (seq !== fetchSeq.current) return;
       routingSettingsRef.current = rSettings;
       setRoutingSettings(rSettings);
       setRulesetMirrorInput(rSettings.ruleset_mirror_base ?? "");
@@ -97,14 +100,15 @@ export function useRules() {
           }
         })
       );
-      setPolicyGroupMap(nextGroups);
+      if (seq === fetchSeq.current) setPolicyGroupMap(nextGroups);
     } catch (err) {
-      setLoadError(String(err));
+      if (seq === fetchSeq.current) setLoadError(String(err));
     }
   };
 
   useEffect(() => {
-    fetchAll();
+    void fetchAll();
+    return () => { fetchSeq.current += 1; };
   }, []);
 
   const showToast = (msg: string, tone: "info" | "success" | "warn" | "error" = "info") => {
@@ -295,7 +299,9 @@ export function useRules() {
         ...base,
         ruleset_mirror_base: trimmed || null,
       }),
-      (saved) => setRulesetMirrorInput(saved.ruleset_mirror_base ?? "")
+      (saved) => setRulesetMirrorInput((current) =>
+        current === rulesetMirrorInput ? saved.ruleset_mirror_base ?? "" : current
+      )
     );
   };
 
@@ -343,6 +349,19 @@ export function useRules() {
 
   // Save DNS settings (serialized through dnsSettingsRef to prevent blur + click races)
   const handleSaveDns = (partial: Partial<DnsSettings>) => {
+    // A blur can save one field while the user is already typing into either field.
+    const syncSubmittedFields = (settings: DnsSettings) => {
+      if (partial.domestic_dns) {
+        setDomesticDnsInput((current) =>
+          current === domesticDnsInput ? settings.domestic_dns.join(", ") : current
+        );
+      }
+      if (partial.remote_dns) {
+        setRemoteDnsInput((current) =>
+          current === remoteDnsInput ? settings.remote_dns.join(", ") : current
+        );
+      }
+    };
     const run = async () => {
       const base = dnsSettingsRef.current;
       if (!base) return;
@@ -353,8 +372,7 @@ export function useRules() {
         const saved = await saveDnsSettings(updated);
         dnsSettingsRef.current = saved;
         setDnsSettings(saved);
-        setDomesticDnsInput(saved.domestic_dns.join(", "));
-        setRemoteDnsInput(saved.remote_dns.join(", "));
+        syncSubmittedFields(saved);
         const nextIpv6 = !(saved.disable_ipv6 || saved.strategy === "ipv4_only");
         const latestApp = useAppStore.getState().appSettings;
         if (latestApp && latestApp.ipv6 !== nextIpv6) {
@@ -366,8 +384,7 @@ export function useRules() {
       } catch (err) {
         dnsSettingsRef.current = base;
         setDnsSettings(base);
-        setDomesticDnsInput(base.domestic_dns.join(", "));
-        setRemoteDnsInput(base.remote_dns.join(", "));
+        syncSubmittedFields(base);
         showToast(String(err));
       }
     };
@@ -385,8 +402,8 @@ export function useRules() {
       .filter(Boolean);
     if (list.length === 0) {
       showToast(t("rules.dnsRequiredError"));
-      setDomesticDnsInput(current.domestic_dns.join(", "));
-      setRemoteDnsInput(current.remote_dns.join(", "));
+      if (field === "domestic_dns") setDomesticDnsInput(current.domestic_dns.join(", "));
+      else setRemoteDnsInput(current.remote_dns.join(", "));
       return;
     }
     const prevList = current[field];

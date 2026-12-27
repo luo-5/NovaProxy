@@ -40,9 +40,10 @@ export function useLogs() {
     }
   }, [appSettings]);
   const [showEffectiveConfig, setShowEffectiveConfig] = useState<boolean>(false);
-  const [effectiveConfigText, setEffectiveConfigText] = useState<string>("");
-  const [loadingEffectiveConfig, setLoadingEffectiveConfig] = useState<boolean>(false);
-  const [configText, setConfigText] = useState<string>(DEFAULT_MINIMAL_SINGBOX_CONFIG);
+  const [effectiveConfig, setEffectiveConfig] = useState<{ text: string; error?: string } | null>(null);
+  const [defaultConfig, setDefaultConfig] = useState(DEFAULT_MINIMAL_SINGBOX_CONFIG);
+  const [configDraft, setConfigText] = useState<string | null>(null);
+  const configText = configDraft ?? defaultConfig;
   const [configEdited, setConfigEdited] = useState<boolean>(false);
   const [showConfigEditor, setShowConfigEditor] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
@@ -221,7 +222,7 @@ export function useLogs() {
 
     getCoreDefaultConfig(7890)
       .then((cfg) => {
-        if (!disposed && cfg) setConfigText(cfg);
+        if (!disposed && cfg) setDefaultConfig(cfg);
       })
       .catch(() => {});
 
@@ -434,21 +435,23 @@ export function useLogs() {
     }
   };
 
-  const handleToggleEffectiveConfig = async () => {
-    const next = !showEffectiveConfig;
-    setShowEffectiveConfig(next);
-    if (next) {
-      setLoadingEffectiveConfig(true);
-      try {
-        const cfg = await getEffectiveRuntimeConfig();
-        setEffectiveConfigText(cfg);
-      } catch (err) {
-        setEffectiveConfigText(String(err));
-      } finally {
-        setLoadingEffectiveConfig(false);
-      }
+  const handleToggleEffectiveConfig = () => setShowEffectiveConfig((open) => !open);
+
+  useEffect(() => {
+    if (!showEffectiveConfig) {
+      setEffectiveConfig(null);
+      return;
     }
-  };
+    let active = true;
+    void getEffectiveRuntimeConfig()
+      .then((text) => {
+        if (active) setEffectiveConfig({ text });
+      })
+      .catch((err) => {
+        if (active) setEffectiveConfig({ text: "", error: sanitizeFrontendDiagnosticText(String(err)) });
+      });
+    return () => { active = false; };
+  }, [showEffectiveConfig]);
 
   const entrySourceCategory = (entry: CoreLogEntry): string => {
     if (entry.stream === "frontend") return "frontend";
@@ -538,6 +541,7 @@ export function useLogs() {
 
     writeClipboardText(lines.join("\n"))
       .then(() => {
+        if (!isPageVisibleRef.current) return;
         setReportCopied(true);
         showToast(t("logs.bugReportCopied"));
         if (reportCopiedTimerRef.current !== null) {
@@ -558,6 +562,7 @@ export function useLogs() {
         : filteredLogs.map(formatLogLine).join("\n");
     writeClipboardText(text)
       .then(() => {
+        if (!isPageVisibleRef.current) return;
         setCopied(true);
         if (copiedTimerRef.current !== null) {
           window.clearTimeout(copiedTimerRef.current);
@@ -676,7 +681,10 @@ export function useLogs() {
     t, platformInfo, status, logs, selectedCore, setSelectedCore, setCoreManuallySelected,
     mixedPort, setMixedPort, mixedPortInput, setMixedPortInput, logLevel, setLogLevel,
     verboseDiagnostics, setVerboseDiagnostics, showEffectiveConfig, setShowEffectiveConfig,
-    effectiveConfigText, loadingEffectiveConfig, configText, setConfigText,
+    effectiveConfigText: effectiveConfig?.text ?? "",
+    effectiveConfigError: effectiveConfig?.error,
+    loadingEffectiveConfig: effectiveConfig === null,
+    configText, setConfigText,
     setConfigEdited, showConfigEditor, setShowConfigEditor, busy, errorMsg, viewMode,
     setViewMode, searchQuery, setSearchQuery, levelFilter, setLevelFilter, sourceFilter,
     setSourceFilter, autoScroll, setAutoScroll, copied, reportCopied, telemetry, logFiles,

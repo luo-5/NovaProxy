@@ -19,16 +19,19 @@ interface TrafficStatsCardProps {
   activeSubscriptionId?: string | null;
 }
 
-export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
+export function useTrafficStats({
   isConnected,
   supportsClashApi,
   activeSubscriptionId,
-}) => {
+}: TrafficStatsCardProps) {
   const { t } = useTranslation();
   const isPageVisible = usePageVisibility();
   const [expanded, setExpanded] = useState<boolean>(false);
   const [windowDays, setWindowDays] = useState<7 | 30>(7);
-  const [summary, setSummary] = useState<TrafficStatsSummary | null>(null);
+  const [snapshot, setSnapshot] = useState<{ days: 7 | 30; data: TrafficStatsSummary } | null>(null);
+  const [revision, setRevision] = useState(0);
+  const summary = snapshot?.data;
+  const chart = snapshot?.days === windowDays ? snapshot.data : null;
   const [subscription, setSubscription] = useState<{ id: string; quota: SubscriptionQuota | null } | null>(null);
   const activeSub = subscription?.id === activeSubscriptionId ? subscription?.quota : null;
   const [loading, setLoading] = useState<boolean>(false);
@@ -72,7 +75,7 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
     try {
       const data = await getTrafficStats(days);
       if (mountedRef.current && reqSeqRef.current === seq) {
-        setSummary(data);
+        setSnapshot({ days, data });
         pollErrorNotifiedRef.current = false;
       }
     } catch (err) {
@@ -92,24 +95,24 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!isPageVisible) return;
+    if (!isPageVisible || clearing) return;
     setHoverIdx(null);
     pollErrorNotifiedRef.current = false;
     void loadStats(windowDays, false);
     return () => {
       reqSeqRef.current += 1;
     };
-  }, [isPageVisible, loadStats, windowDays]);
+  }, [isPageVisible, loadStats, windowDays, clearing, revision]);
 
   useEffect(() => {
-    if (!isPageVisible || !expanded || !isConnected || !supportsClashApi || loading) return;
+    if (!isPageVisible || !expanded || !isConnected || !supportsClashApi || loading || clearing) return;
     let pending = false;
     return visibleInterval(() => {
       if (pending) return;
       pending = true;
       void loadStats(windowDays, true).finally(() => { pending = false; });
     }, 10000);
-  }, [isPageVisible, expanded, isConnected, supportsClashApi, loading, windowDays, loadStats]);
+  }, [isPageVisible, expanded, isConnected, supportsClashApi, loading, clearing, windowDays, loadStats]);
 
   // Quota data changes on subscription updates, independently of bandwidth samples.
   useEffect(() => {
@@ -128,40 +131,6 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
     };
   }, [isPageVisible, activeSubscriptionId, refreshActiveSubscription]);
 
-  const monthProxy = (summary?.month_totals.proxy_up ?? 0) + (summary?.month_totals.proxy_down ?? 0);
-  const monthDirect =
-    (summary?.month_totals.direct_up ?? 0) + (summary?.month_totals.direct_down ?? 0);
-  const allTotal =
-    (summary?.all_time_totals.proxy_up ?? 0) +
-    (summary?.all_time_totals.proxy_down ?? 0) +
-    (summary?.all_time_totals.direct_up ?? 0) +
-    (summary?.all_time_totals.direct_down ?? 0);
-
-  const maxDayTotal = useMemo(() => {
-    if (!summary) return 1;
-    let maxVal = 0;
-    for (const d of summary.days) {
-      const total = d.proxy_up + d.proxy_down + d.direct_up + d.direct_down;
-      if (total > maxVal) maxVal = total;
-    }
-    return Math.max(maxVal, 1);
-  }, [summary]);
-
-  const subUsed =
-    activeSub && activeSub.total != null && activeSub.total > 0
-      ? (activeSub.upload ?? 0) + (activeSub.download ?? 0)
-      : null;
-
-  const hasAnyWindowTraffic = useMemo(() => {
-    if (!summary) return false;
-    return summary.days.some(
-      (d) => d.proxy_up + d.proxy_down + d.direct_up + d.direct_down > 0
-    );
-  }, [summary]);
-
-  const focusedDay =
-    hoverIdx !== null && summary && summary.days[hoverIdx] ? summary.days[hoverIdx] : null;
-
   const handleClear = async () => {
     if (clearing) return;
     setConfirmClearOpen(false);
@@ -171,7 +140,10 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
       if (!mountedRef.current) return;
       setHoverIdx(null);
       toast.success(t("trafficStats.clearedToast"));
-      await loadStats(windowDays);
+      reqSeqRef.current += 1;
+      setSnapshot(null);
+      // Re-read the current window, even if it changed during the clear IPC.
+      setRevision((value) => value + 1);
     } catch (err) {
       if (mountedRef.current) {
         toast.error(String(err));
@@ -182,6 +154,55 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
       }
     }
   };
+
+  return {
+    t, expanded, setExpanded, windowDays, setWindowDays, summary, chart, activeSub,
+    loading, clearing, hoverIdx, setHoverIdx, confirmClearOpen, setConfirmClearOpen,
+    loadStats, handleClear,
+  };
+}
+
+export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = (props) => {
+  const { isConnected, supportsClashApi } = props;
+  const {
+    t, expanded, setExpanded, windowDays, setWindowDays, summary, chart, activeSub,
+    loading, clearing, hoverIdx, setHoverIdx, confirmClearOpen, setConfirmClearOpen,
+    loadStats, handleClear,
+  } = useTrafficStats(props);
+
+  const monthProxy = (summary?.month_totals.proxy_up ?? 0) + (summary?.month_totals.proxy_down ?? 0);
+  const monthDirect =
+    (summary?.month_totals.direct_up ?? 0) + (summary?.month_totals.direct_down ?? 0);
+  const allTotal =
+    (summary?.all_time_totals.proxy_up ?? 0) +
+    (summary?.all_time_totals.proxy_down ?? 0) +
+    (summary?.all_time_totals.direct_up ?? 0) +
+    (summary?.all_time_totals.direct_down ?? 0);
+
+  const maxDayTotal = useMemo(() => {
+    if (!chart) return 1;
+    let maxVal = 0;
+    for (const d of chart.days) {
+      const total = d.proxy_up + d.proxy_down + d.direct_up + d.direct_down;
+      if (total > maxVal) maxVal = total;
+    }
+    return Math.max(maxVal, 1);
+  }, [chart]);
+
+  const subUsed =
+    activeSub && activeSub.total != null && activeSub.total > 0
+      ? (activeSub.upload ?? 0) + (activeSub.download ?? 0)
+      : null;
+
+  const hasAnyWindowTraffic = useMemo(() => {
+    if (!chart) return false;
+    return chart.days.some(
+      (d) => d.proxy_up + d.proxy_down + d.direct_up + d.direct_down > 0
+    );
+  }, [chart]);
+
+  const focusedDay =
+    hoverIdx !== null && chart && chart.days[hoverIdx] ? chart.days[hoverIdx] : null;
 
   return (
     <section className="sketch-card p-3 md:p-4 space-y-3">
@@ -234,6 +255,7 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
                 <button
                   key={days}
                   type="button"
+                  aria-pressed={windowDays === days}
                   onClick={() => setWindowDays(days)}
                   className={`sketch-btn px-2.5 py-1 text-[11px] ${
                     windowDays === days ? "sketch-btn-primary" : ""
@@ -246,7 +268,7 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                disabled={loading}
+                disabled={loading || clearing}
                 onClick={() => void loadStats(windowDays)}
                 className="sketch-btn px-2 py-1 text-[11px] gap-1"
                 title={t("common.refresh")}
@@ -307,7 +329,7 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
             </div>
           )}
 
-          {summary && summary.days.length > 0 && (
+          {chart && chart.days.length > 0 && (
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-muted-foreground">
                 <div className="flex items-center gap-3 shrink-0">
@@ -375,8 +397,8 @@ export const TrafficStatsCard: React.FC<TrafficStatsCardProps> = ({
                     stroke="var(--line)"
                     strokeWidth="0.9"
                   />
-                  {summary.days.map((d, idx) => {
-                    const count = summary.days.length;
+                  {chart.days.map((d, idx) => {
+                    const count = chart.days.length;
                     const slot = 320 / count;
                     const barW = Math.max(4, Math.min(26, slot * 0.64));
                     const x = idx * slot + (slot - barW) / 2;
