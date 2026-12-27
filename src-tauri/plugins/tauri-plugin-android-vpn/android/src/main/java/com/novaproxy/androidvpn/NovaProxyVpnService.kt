@@ -110,16 +110,22 @@ class NovaProxyVpnService : VpnService() {
 
         // Called from a background thread. Do not wait for native teardown on the UI thread.
         fun stopActiveInstanceAndAwait(timeoutMs: Long = 3500L, expectedRevision: Long? = null): Boolean {
-            if (!starts.stop("隧道启动已取消", expectedRevision)) return false
-            val inst = activeInstance ?: return true
-            val stopId = inst.latestStartId
-            inst.cancelWatchdog()
-            isRunningFlag.set(false)
-            val future = vpnExecutor.submit<Boolean> {
-                try {
-                    inst.stopTunnelInternal()
-                } finally {
-                    if (!starts.hasPending()) inst.stopSelf(stopId)
+            val inst = activeInstance ?: return starts.stop("隧道启动已取消", expectedRevision)
+            // Enqueue before a replacement can be prepared, using the same
+            // stateLock -> starts order as the launch path. Never wait under either lock.
+            val future = synchronized(inst.stateLock) {
+                synchronized(starts) {
+                    if (activeInstance !== inst || !starts.stop("隧道启动已取消", expectedRevision)) return false
+                    val stopId = inst.latestStartId
+                    inst.cancelWatchdog()
+                    isRunningFlag.set(false)
+                    vpnExecutor.submit<Boolean> {
+                        try {
+                            inst.stopTunnelInternal()
+                        } finally {
+                            if (!starts.hasPending()) inst.stopSelf(stopId)
+                        }
+                    }
                 }
             }
             val finishedCleanly = try {

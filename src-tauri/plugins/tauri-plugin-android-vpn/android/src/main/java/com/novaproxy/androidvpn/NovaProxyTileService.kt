@@ -103,8 +103,8 @@ class NovaProxyTileService : TileService() {
             fun stillStopped() = NovaProxyVpnService.starts.stoppedAfter(expected.first) &&
                 NovaProxyRootService.starts.stoppedAfter(expected.second)
             if (!stillStopped()) return
-            if (hadRoot && rootStopped && RootProxyManager.hasStateFiles(appCtx)) {
-                RootProxyManager.teardown(appCtx)
+            if (hadRoot && rootStopped) {
+                NovaProxyRootService.cleanupAfterStop(appCtx, expected.second)
             }
             if (!stillStopped()) return
             resetTrafficMeta()

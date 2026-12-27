@@ -102,16 +102,22 @@ class NovaProxyRootService : Service() {
 
         // Called from a background thread. Do not wait for native teardown on the UI thread.
         fun stopActiveInstanceAndAwait(timeoutMs: Long = 6000L, expectedRevision: Long? = null): Boolean {
-            if (!starts.stop("隧道启动已取消", expectedRevision)) return false
-            val inst = activeInstance ?: return true
-            val stopId = inst.latestStartId
-            inst.cancelWatchdog()
-            isRunningFlag.set(false)
-            val future = rootExecutor.submit<Boolean> {
-                try {
-                    inst.stopRootInternal()
-                } finally {
-                    if (!starts.hasPending()) inst.stopSelf(stopId)
+            val inst = activeInstance ?: return starts.stop("隧道启动已取消", expectedRevision)
+            // Enqueue before a replacement can be prepared, using the same
+            // stateLock -> starts order as the launch path. Never wait under either lock.
+            val future = synchronized(inst.stateLock) {
+                synchronized(starts) {
+                    if (activeInstance !== inst || !starts.stop("隧道启动已取消", expectedRevision)) return false
+                    val stopId = inst.latestStartId
+                    inst.cancelWatchdog()
+                    isRunningFlag.set(false)
+                    rootExecutor.submit<Boolean> {
+                        try {
+                            inst.stopRootInternal()
+                        } finally {
+                            if (!starts.hasPending()) inst.stopSelf(stopId)
+                        }
+                    }
                 }
             }
             val finishedCleanly = try {
@@ -121,6 +127,19 @@ class NovaProxyRootService : Service() {
                 false
             }
             return finishedCleanly
+        }
+
+        internal fun cleanupAfterStop(context: Context, guard: Long, force: Boolean = false): Boolean {
+            val app = context.applicationContext
+            val cleanup = starts.submitCleanup(rootExecutor, guard) {
+                (!force && !RootProxyManager.hasStateFiles(app)) || RootProxyManager.teardown(app).code == 0
+            }
+            return try {
+                cleanup.get(16L, TimeUnit.SECONDS)
+            } catch (ex: Exception) {
+                Log.w(TAG, "Root cleanup failed: ${ex.javaClass.simpleName}")
+                false
+            }
         }
 
         internal fun currentControlEpoch(): Long = starts.epoch

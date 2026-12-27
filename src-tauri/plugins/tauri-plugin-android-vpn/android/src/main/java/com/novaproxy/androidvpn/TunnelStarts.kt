@@ -1,6 +1,7 @@
 package com.novaproxy.androidvpn
 
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 
 /** One pending launch per service. The waiter owns its result, including after cancellation. */
@@ -65,6 +66,19 @@ internal class TunnelStarts {
         pending?.let { complete(it.requestId, reason) }
         return true
     }
+
+    // Cancel permission waits synchronously. A worker that runs later may only
+    // stop the same generation, never a replacement launched in the meantime.
+    @Synchronized
+    fun reserveStop(reason: String): Long {
+        stop(reason)
+        return revision
+    }
+
+    // Run leftover cleanup on the same serial executor as setup. Recheck the
+    // generation *inside* the queue so cleanup cannot follow a newer setup.
+    fun submitCleanup(executor: ExecutorService, guard: Long, cleanup: () -> Boolean) =
+        executor.submit<Boolean> { stoppedAfter(guard) && cleanup() }
 
     @Synchronized
     fun stoppedAfter(guard: Long): Boolean = lastStop == guard + 1 && revision == lastStop

@@ -274,8 +274,8 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(JSObject().put("granted", granted))
     }
 
-    private fun stopVpnServiceSync(): Boolean {
-        return NovaProxyVpnService.stopActiveInstanceAndAwait(3500L)
+    private fun stopVpnServiceSync(guard: Long): Boolean {
+        return NovaProxyVpnService.stopActiveInstanceAndAwait(3500L, guard)
     }
 
     private fun shouldStopRootService(): Boolean {
@@ -284,17 +284,12 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             RootProxyManager.hasStateFiles(activity)
     }
 
-    private fun stopRootServiceSync(): Boolean {
+    private fun stopRootServiceSync(guard: Long): Boolean {
         // A timeout leaves teardown queued on the service executor. Never race it
         // with a second teardown or report that the handoff has completed.
-        if (!NovaProxyRootService.stopActiveInstanceAndAwait(6000L)) return false
-        val needsManualTeardown = RootProxyManager.hasStateFiles(activity)
-        val teardownOk = if (needsManualTeardown) {
-            RootProxyManager.teardown(activity).code == 0
-        } else {
-            true
-        }
-        return teardownOk && !NovaProxyRootService.isRunningFlag.get()
+        if (!NovaProxyRootService.stopActiveInstanceAndAwait(6000L, guard)) return false
+        return NovaProxyRootService.cleanupAfterStop(activity, guard) &&
+            !NovaProxyRootService.isRunningFlag.get()
     }
 
     @Command
@@ -305,14 +300,14 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             val perAppMode = args.perAppMode?.trim()?.lowercase() ?: "all"
             val perAppList = ArrayList(args.perAppPackages)
             if (args.rootMode) {
-                NovaProxyVpnService.starts.stop("Switching to root mode")
+                val vpnGuard = NovaProxyVpnService.starts.reserveStop("正在切换至 Root 模式")
                 val expectedEpoch = NovaProxyRootService.currentControlEpoch()
                 Thread({
                     val starts = NovaProxyRootService.starts
                     var dispatched: TunnelStarts.Request? = null
                     try {
                         if (NovaProxyVpnService.isRunningFlag.get() || NovaProxyVpnService.activeInstance != null) {
-                            if (!stopVpnServiceSync()) {
+                            if (!stopVpnServiceSync(vpnGuard)) {
                                 invoke.reject("Timed out stopping Android VpnService before switching to root TUN mode")
                                 return@Thread
                             }
@@ -355,7 +350,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
                 return
             }
 
-            NovaProxyRootService.starts.stop("Switching to VPN mode")
+            val rootGuard = NovaProxyRootService.starts.reserveStop("正在切换至 VPN 模式")
             val starts = NovaProxyVpnService.starts
             val expectedEpoch = starts.epoch
             val launchVpn = {
@@ -394,7 +389,7 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             if (shouldStopRootService()) {
                 Thread({
                     try {
-                        if (!stopRootServiceSync()) {
+                        if (!stopRootServiceSync(rootGuard)) {
                             invoke.reject("Failed to clean up root TUN mode before switching to VpnService")
                             return@Thread
                         }
@@ -414,15 +409,15 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun stopVpn(invoke: Invoke) {
         // A launch may still be awaiting permission or delivery to onStartCommand.
-        NovaProxyVpnService.starts.stop("VPN stopped")
-        NovaProxyRootService.starts.stop("Root tunnel stopped")
+        val vpnGuard = NovaProxyVpnService.starts.reserveStop("VPN 已停止")
+        val rootGuard = NovaProxyRootService.starts.reserveStop("Root 隧道已停止")
         Thread({
             try {
                 // C-04: Stop active service instance on background thread without calling startService()
                 // or blocking the main UI thread during TProxyStopService pthread_join.
-                val vpnStopped = stopVpnServiceSync()
+                val vpnStopped = stopVpnServiceSync(vpnGuard)
                 val rootStopped = if (shouldStopRootService()) {
-                    stopRootServiceSync()
+                    stopRootServiceSync(rootGuard)
                 } else {
                     true
                 }
@@ -477,14 +472,15 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun cleanupRootRules(invoke: Invoke) {
+        val guard = NovaProxyRootService.starts.reserveStop("正在清理 Root 路由规则")
         Thread({
             try {
-                if (!NovaProxyRootService.stopActiveInstanceAndAwait(6000L)) {
+                if (!NovaProxyRootService.stopActiveInstanceAndAwait(6000L, guard)) {
                     invoke.reject("Root tunnel teardown did not finish cleanly")
                     return@Thread
                 }
-                val res = RootProxyManager.teardown(activity)
-                invoke.resolve(JSObject().put("cleaned", res.code == 0))
+                val cleaned = NovaProxyRootService.cleanupAfterStop(activity, guard, force = true)
+                invoke.resolve(JSObject().put("cleaned", cleaned))
             } catch (ex: Exception) {
                 invoke.reject("Failed to clean up root rules: ${ex.message}")
             }

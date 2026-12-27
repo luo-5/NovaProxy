@@ -1,5 +1,8 @@
 package com.novaproxy.androidvpn
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 // Pure JVM regression test. See scripts/test-android-starts.sh.
@@ -54,6 +57,27 @@ fun main() {
     starts.cancelDelivered()
     check(starts.await(inTransit, 0) == "隧道服务已关闭，启动已取消")
     check(!starts.complete(inTransit.requestId, null))
+
+    val deferred = starts.reserveStop("停止")
+    val next = starts.prepare(starts.epoch)
+    check(!starts.stop("旧停止", deferred))
+    check(starts.complete(next.requestId, null))
+    val serial = Executors.newSingleThreadExecutor()
+    val release = CountDownLatch(1)
+    try {
+        val guard = starts.reserveStop("交接")
+        check(starts.stop("交接", guard))
+        check(starts.submitCleanup(serial, guard) { true }.get(2, TimeUnit.SECONDS))
+        serial.submit { release.await() }
+        val cleanup = starts.submitCleanup(serial, guard) { error("清理操作不得越过新启动") }
+        val newer = starts.prepare(starts.epoch)
+        release.countDown()
+        check(!cleanup.get(2, TimeUnit.SECONDS))
+        check(starts.complete(newer.requestId, null))
+    } finally {
+        release.countDown()
+        serial.shutdownNow()
+    }
 
     repeat(200) {
         val request = starts.prepare(starts.epoch)
