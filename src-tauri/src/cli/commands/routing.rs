@@ -57,9 +57,9 @@ pub async fn rule(s: &AppState, r: Rule) -> Result<Value> {
                         "id": r.id,
                         "enabled": r.enabled,
                         "type": r.rule_type.as_str(),
-                        "pattern": r.pattern,
+                        "pattern": output::clean(&r.pattern),
                         "action": r.action.as_str(),
-                        "note": r.description,
+                        "note": r.description.as_deref().map(output::clean),
                     })
                 })
                 .collect();
@@ -105,7 +105,10 @@ pub async fn rule(s: &AppState, r: Rule) -> Result<Value> {
             };
             db.upsert_routing_rule(&item)?;
             s.core_manager.mark_config_dirty();
-            Ok(json!(item))
+            let mut saved = json!(item);
+            saved["pattern"] = json!(output::clean(&item.pattern));
+            saved["description"] = json!(item.description.as_deref().map(output::clean));
+            Ok(saved)
         }
         Rule::Rm { index_or_id: q } => {
             let rules = db.list_routing_rules()?;
@@ -131,6 +134,7 @@ pub async fn rule(s: &AppState, r: Rule) -> Result<Value> {
             let mut v = json!(shared::simulate_routing_rule_impl(true, s, input)
                 .await
                 .map_err(|_| invalid("目标无效"))?);
+            output::redact(&mut v);
             v["protocol"] = json!(proto);
             Ok(v)
         }
@@ -376,6 +380,33 @@ mod tests {
         assert_eq!(applied["added"], applied["rules"].as_array().unwrap().len());
         assert_eq!(execute(&["apply", "dev"]).unwrap()["added"], 0);
         assert!(execute(&["apply", "unknown"]).is_err());
+    }
+
+    #[tokio::test]
+    async fn rule_previews_hide_embedded_subscription_urls_without_mutating_storage() {
+        let root = crate::test_support::WorkDir::new();
+        let state = Runtime::for_test(&root.0).state;
+        let secret = "https://example.org/private-source?token=fixture";
+        let added = rule(
+            &state,
+            Rule::Add {
+                kind: "domain".into(),
+                value: "example.org".into(),
+                action: "direct".into(),
+                note: Some(format!("来自 {secret}")),
+                disabled: false,
+            },
+        )
+        .await
+        .unwrap();
+        let list = rule(&state, Rule::Ls).await.unwrap();
+        for response in [added, list] {
+            assert!(!response.to_string().contains("private-source"));
+        }
+        assert_eq!(
+            state.db.list_routing_rules().unwrap()[0].description,
+            Some(format!("来自 {secret}"))
+        );
     }
 
     #[tokio::test]

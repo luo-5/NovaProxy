@@ -332,10 +332,15 @@ pub enum Node {
         #[arg(long)]
         reveal: bool,
     },
+    /// 导出含真实凭据的分享链接或二维码，仅供可信终端使用
     Export {
         node: String,
         #[arg(long)]
         qr: bool,
+        /// 允许在终端或 JSON 中显示完整分享链接
+        #[arg(long, conflicts_with = "qr", required_unless_present = "qr")]
+        #[serde(default)]
+        reveal: bool,
     },
     #[command(aliases=["del","delete","remove"])]
     Rm {

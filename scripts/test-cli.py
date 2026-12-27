@@ -372,6 +372,7 @@ def exercise():
     cli("use", "香港", code=2)
     cli("node", "show", "1")
     cli("node", "show", "2", "--json")
+    assert cli("node", "export", "1", "--json", code=2)["code"] == 2
     assert "█" in cli("node", "export", "1", "--qr")
     cli("sub", "add", f"https://example.org/{secret}?token={secret}", "--no-refresh")
     cli("sub", "ls", "--json")

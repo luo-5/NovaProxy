@@ -86,7 +86,11 @@ pub async fn nodes(s: &AppState, cmd: Node) -> Result<Value> {
                 "current": current.as_ref()==Some(&n.id),
                 "name": output::clean(&n.name),
                 "protocol": n.protocol.as_str(),
-                "address": format!("{}:{}",n.server,n.port),
+                "address": if n.server.parse::<std::net::Ipv6Addr>().is_ok() {
+                    format!("[{}]:{}",n.server,n.port)
+                } else {
+                    format!("{}:{}",n.server,n.port)
+                },
                 "latency": n.latency,
                 "subscription": subs.iter().find(|v|Some(&v.id)==n.subscription_id.as_ref()).map(|v|output::clean(&v.name)),
             })).collect::<Vec<_>>()))
@@ -182,7 +186,10 @@ pub async fn nodes(s: &AppState, cmd: Node) -> Result<Value> {
             }
             Ok(v)
         }
-        Node::Export { node, qr } => {
+        Node::Export { node, qr, reveal } => {
+            if qr == reveal {
+                return Err(invalid("请选择 --qr 或 --reveal，导出内容包含真实凭据"));
+            }
             let link = parser::node_to_share_link(selected(s, &nodes, Some(&node))?)
                 .safe("当前节点不支持导出")?;
             Ok(json!(if qr {
@@ -256,11 +263,15 @@ pub async fn nodes(s: &AppState, cmd: Node) -> Result<Value> {
                     return Err(failed("所有节点均超时"));
                 }
             }
+            let names: std::collections::HashMap<_, _> = targets
+                .iter()
+                .map(|node| (node.id.as_str(), node.name.as_str()))
+                .collect();
             Ok(json!(results
                 .into_iter()
                 .take(top.unwrap_or(usize::MAX))
                 .map(|(id, latency)| json!({
-                    "name": targets.iter().find(|n|n.id==id).map(|n|output::clean(&n.name)),
+                    "name": names.get(id.as_str()).copied().map(output::clean),
                     "id": id,
                     "latency": latency,
                 }))
@@ -461,5 +472,58 @@ pub async fn subs(s: &AppState, cmd: Sub) -> Result<Value> {
             Ok(json!("订阅已删除"))
         }
         _ => Err(invalid("需要 -y 确认")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn plaintext_sharing_requires_explicit_consent_and_ipv6_is_unambiguous() {
+        let root = crate::test_support::WorkDir::new();
+        let rt = Runtime::for_test(&root.0);
+        let uri = "trojan://sample-only@[2001:db8::1]:443#demo";
+        let node = parser::parse_share_link(uri).unwrap();
+        rt.state.db.upsert_node(&node).unwrap();
+        let export = |reveal| Node::Export {
+            node: "1".into(),
+            qr: false,
+            reveal,
+        };
+        assert!(matches!(
+            nodes(&rt.state, export(false)).await,
+            Err(Error(2, _))
+        ));
+        let link = nodes(&rt.state, export(true)).await.unwrap();
+        assert_eq!(
+            parser::parse_share_link(link.as_str().unwrap())
+                .unwrap()
+                .server,
+            "2001:db8::1"
+        );
+        let list = nodes(
+            &rt.state,
+            Node::Ls {
+                sub: None,
+                search: None,
+                protocol: None,
+                sort: "order".into(),
+                limit: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(list[0]["address"], "[2001:db8::1]:443");
+        let details = nodes(
+            &rt.state,
+            Node::Show {
+                node: "1".into(),
+                reveal: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!details.to_string().contains("sample-only"));
     }
 }

@@ -323,7 +323,7 @@ Linux 终端用户既需要**代理在后台持续运行**（关掉 SSH 会话�
       - 复用 `monitor::check_node_exit_health_impl`（包含已修复的独立临时核心防分流误测隔离逻辑），展示出口 IP、国家/地区、ISP、延迟、流媒体/AI 服务解锁结果（ChatGPT / Claude / Netflix / YouTube / Disney+ 等）。
       - 注意：遵循默认简洁原则，若 `exit_check_enabled == false`，CLI 在交互 TTY 下询问是否启用或直接通过 `--force` 执行一次，不悄悄改写数据库默认值。
     - `node show <NODE>`：展示节点详细参数（密码/UUID/私钥默认脱敏为 `***`，显式加 `--reveal` 才展示明文）。
-    - `node export <NODE>`：导出标准分享链接；加 `--qr` 在终端直接打印可被手机扫码导入的紧凑 Unicode 二维码！
+    - `node export <NODE> --reveal` 导出标准分享链接。改用 `--qr` 在终端直接打印可被手机扫码导入的紧凑 Unicode 二维码！
     - `node rm <NODE>`（别名：`del`, `delete`, `remove`）：删除节点（带 `-y/--yes` 跳过确认；自动清理失效 `active_node_id` 并标记配置脏）。
 
 #### D. 订阅管理（`sub`，别名：`subscription`, `subs`）

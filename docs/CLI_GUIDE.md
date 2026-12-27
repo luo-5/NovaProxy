@@ -37,7 +37,7 @@ Linux 默认数据目录为 `$XDG_DATA_HOME/NovaProxy` 或 `~/.local/share/NovaP
 4. `init --key-mode passphrase` 在终端无回显输入两次，使用 PBKDF2-HMAC-SHA256 600000 轮与 AES-256-GCM 保护随机主密钥。自动化通过安全的环境注入方式设置 `NOVAPROXY_PASSPHRASE`，请勿写入命令历史或 unit。离线命令需要解锁，守护进程在线时免重复输入。
 5. `init --key-mode file` 显式创建 `cli-master.key` 和授权记录。文件本身是明文密钥，只适合可信的专用账户。不会创建 GUI 的 `master.key`。
 
-使用 `--json` 或管道时不会提示输入。请勿把含口令的分享链接放进共享终端的命令历史。优先使用 `node import -`。只有在可信终端运行 `node show 1 --reveal`、`node export 1` 或 `node export 1 --qr`，这些操作会导出真实凭据。启用 LAN 认证且没有本地免认证端口时，`env` 和 `run` 的代理 URL 也可能包含认证信息。
+使用 `--json` 或管道时不会提示输入。请勿把含口令的分享链接放进共享终端的命令历史。优先使用 `node import -`。只有在可信终端运行 `node show 1 --reveal`、`node export 1 --reveal` 或 `node export 1 --qr`，这些操作会导出真实凭据。明文导出须显式传入 `--reveal`，省略输出方式会以退出码 2 拒绝，使用 `--json` 时也一样。启用 LAN 认证且没有本地免认证端口时，`env` 和 `run` 的代理 URL 也可能包含认证信息。
 
 ## 日常操作
 
