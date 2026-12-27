@@ -24,7 +24,7 @@ impl CoreManager {
         }
     }
 
-    fn switch_is_current(&self, expected: &SwitchSnapshot, switched: bool) -> bool {
+    pub(crate) fn switch_is_current(&self, expected: &SwitchSnapshot, switched: bool) -> bool {
         let state = self.state.lock();
         let current = &state.status;
         // A successful selector PUT already changed the running core. Record

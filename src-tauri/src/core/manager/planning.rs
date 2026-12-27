@@ -387,17 +387,9 @@ impl CoreManager {
                 let mihomo_names = crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(
                     nodes, routing,
                 );
-                let mut tags = Vec::with_capacity(3);
-                if let Some(mname) = mihomo_names.get(&node.id) {
-                    tags.push(mname.clone());
-                }
-                if !tags.contains(&node.id) {
-                    tags.push(node.id.clone());
-                }
-                if !node.name.trim().is_empty() && !tags.contains(&node.name) {
-                    tags.push(node.name.clone());
-                }
-                tags
+                // Raw names such as AUTO and duplicate labels can point to other
+                // selectors. Only the tag assigned by the generator is authoritative.
+                mihomo_names.get(&node.id).cloned().into_iter().collect()
             }
             CoreType::Xray => Vec::new(),
         };

@@ -135,20 +135,11 @@ impl HealthMonitor {
             && req.upstream_core_type.is_none()
             && live_status.actual_clash_api_port.is_some();
 
-        let mut candidates = Vec::with_capacity(3);
-        if topology_matches {
-            if live_status.active_core == Some(CoreType::Mihomo) {
-                let names = crate::generator::mihomo::resolve_mihomo_proxy_names_for_routing(
-                    all_nodes, &routing,
-                );
-                if let Some(name) = names.get(&target.id) {
-                    candidates.push(name.clone());
-                }
-            }
-            candidates.push(target.id.clone());
-            candidates.push(target.name.clone());
-        }
-        let tags: Vec<_> = candidates.iter().map(String::as_str).collect();
+        let tags: Vec<_> = if topology_matches {
+            req.expected_proxy_tags.iter().map(String::as_str).collect()
+        } else {
+            Vec::new()
+        };
         if probe.interrupted() {
             return Ok(None);
         }

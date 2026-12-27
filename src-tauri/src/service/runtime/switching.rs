@@ -50,18 +50,16 @@ pub async fn hot_switch_or_restart_node(
             && planned.upstream_core_type.is_none()
             && status.actual_clash_api_port.is_some();
 
-        let mut candidates = Vec::new();
-        if topology_matches {
-            if let Some(node) = state.db.get_node(&id).map_err(|e| e.to_string())? {
-                candidates = planned.expected_proxy_tags.clone();
-                for tag in [node.id, node.name] {
-                    if !candidates.contains(&tag) {
-                        candidates.push(tag);
-                    }
-                }
-            }
-        }
-        let tags: Vec<_> = candidates.iter().map(String::as_str).collect();
+        let tags: Vec<_> =
+            if topology_matches && state.db.get_node(&id).map_err(|e| e.to_string())?.is_some() {
+                planned
+                    .expected_proxy_tags
+                    .iter()
+                    .map(String::as_str)
+                    .collect()
+            } else {
+                Vec::new()
+            };
         let mode = state
             .core_manager
             .active_routing_mode()

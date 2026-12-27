@@ -118,7 +118,11 @@ pub async fn switch_scene_group_target_impl(
 ) -> Result<crate::model::SceneSwitchResult, String> {
     let db = state.db.clone();
     let core_manager = state.core_manager.clone();
-    let planned = core_manager.status();
+    // Preserve commit order through selector acknowledgement. This also
+    // serializes scene changes against node switches and automatic failover.
+    let _switch = core_manager.lock_hot_switch().await;
+    let snapshot = core_manager.switch_snapshot();
+    let planned = &snapshot.status;
     let planned_core = planned.active_core;
     let relay = planned
         .runtime_active_node_id
@@ -229,7 +233,7 @@ pub async fn switch_scene_group_target_impl(
     if is_running
         && status.supports_clash_api
         && status.active_core == planned_core
-        && status.pid == planned.pid
+        && core_manager.switch_is_current(&snapshot, false)
         && status.upstream_core == planned.upstream_core
         && status.runtime_active_node_id == planned.runtime_active_node_id
         && !core_manager.is_config_dirty()
@@ -249,6 +253,7 @@ pub async fn switch_scene_group_target_impl(
                 )
                 .await
                 .is_ok()
+                    && core_manager.switch_is_current(&snapshot, false)
                 {
                     return Ok(crate::model::SceneSwitchResult {
                         hot_switched: true,
@@ -351,4 +356,44 @@ pub async fn simulate_routing_rule_impl(
         )
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn scene_switch_waits_for_other_selector_changes_before_saving() {
+        let dir = crate::test_support::WorkDir::new();
+        let db = crate::storage::Database::open_in_memory().unwrap();
+        let state = AppState {
+            core_manager: crate::core::CoreManager::new(&dir.0, dir.0.join("runtime")),
+            sysproxy_manager: crate::system::SystemProxyManager::new(),
+            traffic_stats: crate::monitor::TrafficStatsRecorder::new(db.clone()),
+            db,
+            app_data_dir: dir.0.clone(),
+            app_update_cancel: Default::default(),
+            app_update_in_progress: Default::default(),
+            exit_check_cancel: Default::default(),
+            #[cfg(feature = "gui")]
+            deep_link_tickets: Default::default(),
+        };
+        let guard = state.core_manager.lock_hot_switch().await;
+        let scene = crate::model::default_scene_groups().remove(0);
+        let switch = switch_scene_group_target_impl(
+            &state,
+            scene.id,
+            crate::model::SceneTargetMode::Direct,
+            None,
+            None,
+        );
+        tokio::pin!(switch);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut switch)
+                .await
+                .is_err()
+        );
+        drop(guard);
+        assert!(!switch.await.unwrap().hot_switched);
+    }
 }

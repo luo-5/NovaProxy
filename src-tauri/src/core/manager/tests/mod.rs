@@ -434,3 +434,26 @@ async fn health_alert_listener_waits_for_core_warning_without_auto_failover() {
         settings.active_node_id
     );
 }
+
+#[test]
+fn reserved_mihomo_selector_names_cannot_match_an_unrelated_group() {
+    let root = crate::test_support::WorkDir::new();
+    let manager = CoreManager::new(&root.0, &root.0);
+    let mut node = crate::parser::parse_share_link("socks5://example.org:1080").unwrap();
+    node.name = "AUTO".to_owned();
+    let request = manager
+        .plan_start_request(
+            Some(CoreType::Mihomo),
+            None,
+            None,
+            None,
+            std::slice::from_ref(&node),
+            &[],
+            &AppSettings::default(),
+            &DnsSettings::default(),
+            &RoutingSettings::default(),
+            Some(&node.id),
+        )
+        .unwrap();
+    assert_eq!(request.expected_proxy_tags, ["AUTO (2)"]);
+}
