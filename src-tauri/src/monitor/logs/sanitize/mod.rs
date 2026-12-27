@@ -58,15 +58,6 @@ fn needs_redaction(input: &str) -> bool {
         .is_none_or(|re| re.is_match(input))
 }
 
-fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
-    let hay = haystack.as_bytes();
-    let ndl = needle.as_bytes();
-    if ndl.is_empty() {
-        return true;
-    }
-    hay.len() >= ndl.len() && hay.windows(ndl.len()).any(|w| w.eq_ignore_ascii_case(ndl))
-}
-
 /// Normalizes a key name by ASCII-lowercasing and stripping `_` and `-`.
 fn normalize_key_name(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -389,7 +380,7 @@ fn sanitize_log_message_inner(input: Cow<'_, str>) -> String {
     }
 
     // 0. Mask PEM private key blocks.
-    let mut masked = if contains_ascii_case_insensitive(&input, "-----begin") {
+    let mut masked = if input.contains("-----") {
         mask_pem_private_keys(&input)
     } else {
         input.into_owned()
@@ -488,10 +479,17 @@ fn sanitize_log_message_inner(input: Cow<'_, str>) -> String {
     }
 
     // 5. Mask all occurrences of `Bearer <token>` and `Basic <base64>` case-insensitively
-    for (scheme, base64) in [("bearer", false), ("basic", true)] {
-        if contains_ascii_case_insensitive(&masked, scheme) {
-            masked = mask_scheme_token(&masked, scheme, base64);
-        }
+    // The scheme parser requires a following space or tab. Most URLs and
+    // key/value records have neither scheme. Avoid two case-folded sliding
+    // windows over every byte of those lines, including diagnostic re-exports.
+    static AUTH_SCHEME: OnceLock<Option<regex::Regex>> = OnceLock::new();
+    if AUTH_SCHEME
+        .get_or_init(|| regex::Regex::new(r"(?i-u)(?:bearer|basic)[ \t]").ok())
+        .as_ref()
+        .is_none_or(|re| re.is_match(&masked))
+    {
+        masked = mask_scheme_token(&masked, "bearer", false);
+        masked = mask_scheme_token(&masked, "basic", true);
     }
     masked
 }

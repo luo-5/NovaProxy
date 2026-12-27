@@ -801,3 +801,15 @@ fn diagnostic_text_redacts_short_form_credentials_in_json_yaml_and_logfmt() {
         assert!(!sanitize_log_message(raw).contains("local-sample"), "{raw}");
     }
 }
+
+#[test]
+fn mixed_case_schemes_survive_the_redaction_fast_path() {
+    let line = format!(
+        "{} BeArEr\tfirst-test bAsIc\tZXhhbXBsZTo0Mg==",
+        "状态".repeat(200)
+    );
+    let masked = sanitize_log_message(&line);
+    assert_eq!(masked.matches("***REDACTED***").count(), 2);
+    assert!(!masked.contains("first-test") && !masked.contains("ZXhhbXBsZTo0Mg=="));
+    assert_eq!(sanitize_log_message("basic-mode"), "basic-mode");
+}
