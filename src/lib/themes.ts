@@ -127,7 +127,7 @@ export const UI_THEMES: readonly UiThemeDefinition[] = [
         canvas: "#FAFAFB",
         paper: "#FFFFFF",
         primary: "#5E788E",
-        status: "#9E7682",
+        status: "#916975",
       },
       dark: {
         canvas: "#111215",
