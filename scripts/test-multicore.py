@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Real cores and a closed loopback circuit. No system proxy, TUN or external test accounts."""
+"""Real cores and a closed loopback circuit. No system proxy, TUN or external test accounts.
+
+Set NOVAPROXY_TEST_OFFLINE=1 in a loopback-only network namespace to exercise
+cold starts without access to the public rule providers.
+"""
 import contextlib
 import json
 import os
@@ -157,15 +161,110 @@ def crash_cycle(daemon, cli, pids, forward, expected):
           flush=True)
 
 
-def exercise(core, a, b, target, relay=None):
+@contextlib.contextmanager
+def local_daemon(root, cli, pids):
+    daemon = subprocess.Popen([CLI, "-d", root, "daemon"], env=ENV)
+    try:
+        wait_for(lambda: (root / "cli.sock").is_socket())
+        yield daemon
+    finally:
+        try:
+            if (root / "cli.sock").exists():
+                cli("down")
+        finally:
+            if daemon.poll() is None:
+                daemon.terminate()
+                daemon.wait(timeout=12)
+        for _ in range(160):
+            if not (root / "cli.sock").exists() and not any(Path(f"/proc/{p}").exists() for p in pids):
+                break
+            time.sleep(.05)
+        else:
+            raise AssertionError("core or daemon survived shutdown")
+
+
+def check_cold_config(runtime, core, rule):
+    # Check the actual preflighted file while the daemon still owns it.
+    if core == "sing-box":
+        config = json.loads((runtime / "runtime_sing-box.json").read_text())
+        entries = config["route"].get("rule_set", [])
+        assert {e["tag"] for e in entries} == ({"geosite-cn", "geoip-cn"} if rule else set())
+        assert all(e["type"] == "inline" and e["rules"] for e in entries)
+        assert "geosite-ads" not in json.dumps(config)
+    else:
+        config = (runtime / "runtime_mihomo.yaml").read_text()
+        assert "geo-auto-update: false" in config and "geox-url:" not in config
+        assert not any(token in config for token in ("type: http", "type: file", "ads-domain"))
+        assert ("rule-providers:" in config) == rule
+        assert config.count("type: inline") == (2 if rule else 0)
+        assert ("rule-set:cn-domain" in config) == rule
+        assert not any((runtime / f).exists() for f in ("country.mmdb", "geoip.dat", "geosite.dat"))
+
+
+def cold_starts(core, root, cli, pids, forward, upstream, alternate):
+    """Run only inside an explicitly offline fixture with loopback available."""
+    runtime = root / "runtime"
+    cache = runtime / "rulesets"
+    key = "sing-geosite-cn" if core == "sing-box" else "clash-direct-txt"
+    entry = json.loads((REPO / "src-tauri/resources/rulesets.lock.json").read_text())["rulesets"][key]
+    domain = entry["url"].split("/")[2]
+    damaged = cache / (key + Path(entry["url"]).suffix)
+    # Same-length corruption forces real hash verification.
+    payload = b"x" * entry["size"]
+    for mode, corrupt in [("global", False), ("rule", False), ("direct", False), ("rule", True)]:
+        cli("config", "set", "routing-mode", mode)
+        assert not any(cache.glob("*"))
+        if corrupt:
+            cache.mkdir(exist_ok=True)
+            damaged.write_bytes(payload)
+        before = len(upstream.rejected_https)
+        began = time.monotonic()
+        # Allow for slower ARM hosts while still catching the old 30–90 second stall.
+        result = cli("up", "--core", core, "--port", str(port()), "--no-lan", timeout=20)
+        elapsed = time.monotonic() - began
+        pids.add(result["pid"])
+        assert result["running"] and result["core"] == core and result["mode"] == mode
+        check_cold_config(runtime, core, mode == "rule")
+        # Rule keeps the default private-address bypass and still proxies other destinations.
+        forward(upstream if mode == "global" else None)
+        status = cli("status")
+        report = cli("doctor")["rulesets"]
+        if mode == "rule":
+            # A refill can finish between the two reads. Both messages must
+            # describe the active fallback, even if progress has changed.
+            assert all("基础分流" in info["ruleset_warning"] for info in (status, report))
+            forward(upstream, "probe.invalid")
+            wait_for(lambda: domain in upstream.rejected_https[before:])
+            if core == "mihomo" and not corrupt:
+                # A mode PATCH alone leaves Mihomo's built-in GLOBAL on DIRECT.
+                # The selected node may have changed since the original YAML.
+                assert cli("use", "beta")["hot_switched"]
+                forward(alternate, "probe.invalid")
+                cli("mode", "global")
+                switched = cli("status")
+                assert switched["pid"] == result["pid"] and "ruleset_warning" not in switched
+                forward(alternate)
+                cli("use", "alpha")
+                forward(upstream)
+        else:
+            assert all("ruleset_warning" not in info for info in (status, report))
+            assert domain not in upstream.rejected_https[before:]
+        cli("down")
+        assert "ruleset_warning" not in cli("status")
+        if corrupt:
+            assert key in report["corrupt"] and damaged.read_bytes() == payload
+        print(f"OK offline {core} {mode} ({'corrupt' if corrupt else 'empty'}) {elapsed:.3f}s", flush=True)
+
+
+def exercise(core, a, b, target, relay=None, offline=False):
     with tempfile.TemporaryDirectory(prefix="nvp-matrix-") as tmp:
         root = Path(tmp)
         pids = set()
         password, rotated = "p%20:#?" + secrets.token_hex(16), secrets.token_hex(16)
 
-        def cli(*args, denied=False, rejected_update=False, stdin=""):
+        def cli(*args, denied=False, rejected_update=False, stdin="", timeout=90):
             p = subprocess.run([CLI, "-d", root, "--json", *args], env=ENV, text=True,
-                               capture_output=True, timeout=90, input=stdin)
+                               capture_output=True, timeout=timeout, input=stdin)
             assert password[-16:] not in p.stdout + p.stderr and rotated not in p.stdout + p.stderr
             data = json.loads(p.stdout)
             if denied:
@@ -201,6 +300,12 @@ def exercise(core, a, b, target, relay=None):
         api_secret = secrets.token_hex(16)
         cli("config", "set", "clash-api-port", str(api_port))
         cli("config", "set", "clash-api-secret", "-", stdin=api_secret)
+        if offline:
+            cli("node", "add", f"socks5://{HOST}:{a.server_address[1]}#alpha", "--use")
+            cli("node", "add", f"socks5://{HOST}:{b.server_address[1]}#beta")
+            with local_daemon(root, cli, pids):
+                cold_starts(core, root, cli, pids, forward, a, b)
+            return
         cli("config", "set", "dns.enabled", "false")
         # Supply a local scene and disable external rule providers in this fixture DB.
         route = dict(mode="rule", private_direct=False,
@@ -226,9 +331,7 @@ def exercise(core, a, b, target, relay=None):
             cli("config", "set", "allow-lan-password", "-", stdin=password)
         if core == "mihomo":
             cli("rule", "add", "domain", "blocked.invalid", "block")
-        daemon = subprocess.Popen([CLI, "-d", root, "daemon"], env=ENV)
-        try:
-            wait_for(lambda: (root / "cli.sock").is_socket())
+        with local_daemon(root, cli, pids) as daemon:
             status = cli("up", "--core", "auto" if relay else core, "--port", str(port()),
                          "--no-lan" if relay else "--lan")
             pids.update(x for x in (status["pid"], status.get("upstream_pid")) if x)
@@ -358,20 +461,6 @@ def exercise(core, a, b, target, relay=None):
                 assert blocked["running"] and blocked["core"] == "xray"
                 forward("blocked")
                 print("OK standalone Xray blocked the previously reachable loopback port", flush=True)
-        finally:
-            try:
-                if (root / "cli.sock").exists():
-                    cli("down")
-            finally:
-                if daemon.poll() is None:
-                    daemon.terminate()
-                    daemon.wait(timeout=12)
-            for _ in range(160):
-                if not (root / "cli.sock").exists() and not any(Path(f"/proc/{p}").exists() for p in pids):
-                    break
-                time.sleep(.05)
-            else:
-                raise AssertionError("core or daemon survived shutdown")
 
 
 if len(sys.argv) == 2:
@@ -395,6 +484,8 @@ with contextlib.ExitStack() as resources:
     if "NOVAPROXY_REQUIRE_CORES" in os.environ or "NOVAPROXY_TEST_CORES_DIR" in os.environ:
         assert len(available) == 3, f"expected all three cores, found {available}"
     for name in available:
+        if os.environ.get("NOVAPROXY_TEST_OFFLINE") == "1" and name in ("sing-box", "mihomo"):
+            exercise(name, *proxies, endpoint, offline=True)
         exercise(name, *proxies, endpoint)
     if {"sing-box", "xray"}.issubset(available):
         with xhttp_landing(proxies[0]) as landing:
