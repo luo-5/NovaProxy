@@ -137,16 +137,29 @@ fn looks_like_http_proxy_uri(line: &str) -> bool {
         return false;
     }
     let has_auth = !url.username().is_empty() || url.password().is_some();
-    // url::Url normalizes explicit :80 and :443 away. Recover only the
-    // authority's port, never a colon from userinfo, an IPv6 host or query.
-    let has_explicit_port = url.port().is_some()
-        || line
-            .split_once("://")
-            .and_then(|(_, tail)| tail.split(['/', '?', '#']).next())
-            .and_then(|authority| authority.rsplit('@').next())
-            .and_then(|host| host.rsplit_once(':'))
-            .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
-    has_auth || has_explicit_port
+    if has_auth || url.port().is_some() {
+        return true;
+    }
+    // url::Url elides :80 / :443. Accept those only with the exported
+    // proxy marker, keeping normal websites and subscription links out.
+    let has_port = line
+        .split_once("://")
+        .and_then(|(_, tail)| tail.split(['/', '?', '#']).next())
+        .and_then(|authority| authority.rsplit_once(':'))
+        .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+    if !has_port || url.fragment().is_none() {
+        return false;
+    }
+    let mut tcp = false;
+    for (key, value) in url.query_pairs() {
+        match key.to_ascii_lowercase().as_str() {
+            "type" if value == "tcp" => tcp = true,
+            "security" | "sni" | "fp" | "alpn" | "allowinsecure" | "ech" | "fragment" | "pbk"
+            | "sid" | "spx" => {}
+            _ => return false,
+        }
+    }
+    tcp
 }
 
 fn looks_like_share_link_line(line: &str) -> bool {

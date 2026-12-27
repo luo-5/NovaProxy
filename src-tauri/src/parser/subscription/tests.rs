@@ -666,13 +666,13 @@ fn mixed_json_dispatches_each_record_independently_of_first_item() {
 #[test]
 fn default_ports_mixed_case_and_ipv6_survive_link_lists() {
     let (nodes, warnings) = parse_multiline_links(
-        "http://[2001:db8::1]:80#http\nhttps://edge.test:443#https\nhttps://web.test:443/renew\nsS://aes-256-gcm:fixture@edge.test:8080\nvmess://id@edge.test:443?ALTERID=7&ScY=aes-128-gcm",
+        "http://[2001:db8::1]:80?type=tcp&security=none#http\nhttps://edge.test:443?type=tcp#https\nhttps://web.test:443/renew\nhttps://web.test:443?token=opaque&type=tcp#sub\nhttps://web.test:443\nsS://aes-256-gcm:fixture@edge.test:8080\nvmess://id@edge.test:443?ALTERID=7&ScY=aes-128-gcm",
     );
     assert_eq!(
         nodes.iter().map(|n| n.port).collect::<Vec<_>>(),
         [80, 443, 8080, 443]
     );
-    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings.len(), 3);
     let crate::model::ProtocolConfig::Vmess(v) = &nodes[3].settings else {
         panic!()
     };
