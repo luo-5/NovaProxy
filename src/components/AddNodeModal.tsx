@@ -1,5 +1,5 @@
 import { isImeComposing } from "../lib/shortcuts";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Sparkles, Plus, AlertCircle, Pencil, Clipboard } from "./icons/SketchIcons";
 import { readClipboardText } from "../lib/clipboard";
@@ -55,6 +55,12 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
   const [tab, setTab] = useState<"quick" | "manual">("quick");
   const [shareUri, setShareUri] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(false);
+  const shareInputId = useId();
+  const pasteSequence = useRef(0);
+  useEffect(() => () => {
+    pasteSequence.current++;
+  }, [isOpen, tab, editNode, loading]);
+
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
   const [form, setForm] = useState<NodeFormState>(() => createDefaultFormState());
@@ -271,14 +277,17 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
           <div className="space-y-4">
             <div>
               <div className="flex items-center justify-between gap-2 mb-1.5">
-                <label className="block text-xs font-medium text-muted-foreground">
+                <label htmlFor={shareInputId} className="block text-xs font-medium text-muted-foreground">
                   {t("proxies.manualImportTitle")}
                 </label>
                 <button
                   type="button"
+                  disabled={loading}
                   onClick={() => {
+                    const sequence = ++pasteSequence.current;
                     void readClipboardText()
                       .then((text) => {
+                        if (pasteSequence.current !== sequence) return;
                         const trimmed = text.trim();
                         if (!trimmed) {
                           toast.warn(t("common.clipboardEmpty"));
@@ -288,6 +297,7 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                         setErrorMsg(null);
                       })
                       .catch(() => {
+                        if (pasteSequence.current !== sequence) return;
                         toast.warn(t("common.clipboardUnavailable"));
                       });
                   }}
@@ -298,9 +308,14 @@ export const AddNodeModal: React.FC<AddNodeModalProps> = ({
                 </button>
               </div>
               <textarea
+                id={shareInputId}
                 rows={5}
+                disabled={loading}
                 value={shareUri}
-                onChange={(e) => setShareUri(e.target.value)}
+                onChange={(e) => {
+                  pasteSequence.current++;
+                  setShareUri(e.target.value);
+                }}
                 onKeyDown={(e) => {
                   if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !isImeComposing(e) && shareUri.trim() && !loading) {
                     e.preventDefault();
