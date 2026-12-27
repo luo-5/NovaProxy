@@ -87,6 +87,22 @@ mod tests {
         assert!(!dirty);
     }
     #[test]
+    fn celestial_atlas_persists_independently_of_color_mode_without_restart() {
+        let db = Database::open_in_memory().unwrap();
+        let current = AppSettings {
+            theme: "dark".into(),
+            ..Default::default()
+        };
+        let (updated, dirty) =
+            settings::merge_app_settings_patch(&current, &json!({"ui_theme":"celestial-atlas"}))
+                .unwrap();
+        assert!(!dirty);
+        db.save_app_settings(&updated).unwrap();
+        let saved = db.get_app_settings().unwrap();
+        assert_eq!(saved.ui_theme, "celestial-atlas");
+        assert_eq!(saved.theme, "dark");
+    }
+    #[test]
     fn toggling_mode_leaves_diagnostic_defaults_off() {
         let (s, dirty) = settings::merge_app_settings_patch(
             &AppSettings::default(),
