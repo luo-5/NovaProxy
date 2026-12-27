@@ -283,9 +283,12 @@ async fn run(ctx: &mut Context, cmd: Option<Cmd>) -> Result<u8> {
             return Ok(0);
         }
         Cmd::SelfUpdate {
-            check, yes, proxy, ..
+            check,
+            yes,
+            proxy,
+            no_proxy,
         } => {
-            show(update::run(ctx, *check, *yes, *proxy).await?);
+            show(update::run(ctx, *check, *yes, *proxy, *no_proxy).await?);
             return Ok(0);
         }
         Cmd::Service { .. } => {

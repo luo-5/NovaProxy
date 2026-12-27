@@ -16,7 +16,7 @@ pub async fn execute(s: &AppState, cmd: Ruleset) -> Result<Value> {
     regular(work, true)?;
     regular(&dir, true)?;
     let mirror = s.db.get_routing_settings()?.ruleset_mirror_base;
-    let mut proxy = None;
+    let mut route = None;
     let mut entries = lock.rulesets;
     match &cmd {
         Ruleset::Clear { yes: false } => return Err(invalid("需要 -y 确认")),
@@ -26,7 +26,7 @@ pub async fn execute(s: &AppState, cmd: Ruleset) -> Result<Value> {
             proxy: use_proxy,
             no_proxy,
         } => {
-            if key.is_some() == *all || *use_proxy && *no_proxy {
+            if key.is_some() == *all {
                 return Err(invalid("指定一个规则集或 --all"));
             }
             if let Some(k) = key {
@@ -35,10 +35,7 @@ pub async fn execute(s: &AppState, cmd: Ruleset) -> Result<Value> {
                     return Err(invalid("未知规则集"));
                 }
             }
-            if *use_proxy {
-                proxy =
-                    Some(runtime::resolve_updater_proxy_url(s, Some(true)).ok_or_else(offline)?);
-            }
+            route = Some(update::Route::resolve(s, *use_proxy, *no_proxy)?);
         }
         _ => {}
     }
@@ -59,11 +56,11 @@ pub async fn execute(s: &AppState, cmd: Ruleset) -> Result<Value> {
             }
             _ => entry.url.clone(),
         };
-        let status = if matches!(cmd, Ruleset::Update { .. }) {
+        let status = if let Some(route) = &route {
             let data =
-                download_ruleset_bytes_with_limit(proxy.as_deref(), &key, &url, entry.size, false)
+                download_ruleset_bytes_with_limit(route.url(), &key, &url, entry.size, false)
                     .await
-                    .safe("规则集下载或长度校验失败")?;
+                    .map_err(|_| route.download_error("规则集下载或长度校验失败"))?;
             regular(work, true)?;
             regular(&dir, true)?;
             regular(&path, false)?;

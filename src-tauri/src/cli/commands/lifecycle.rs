@@ -249,8 +249,9 @@ fn variables(s: &AppState) -> Result<Vec<(String, String)>> {
     } else {
         String::new()
     };
-    let socks_only =
-        st.active_core == Some(CoreType::Xray) && (!a.system_proxy || a.http_port.is_some());
+    let socks_only = st.local_sysproxy_port.is_none()
+        && st.active_core == Some(CoreType::Xray)
+        && (!a.system_proxy || a.http_port.is_some());
     Ok(VARS
         .iter()
         .map(|k| {

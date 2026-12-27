@@ -635,6 +635,60 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn self_update_uses_the_daemon_without_initializing_a_local_database() {
+        use crate::cli::update::self_update_route;
+        let ctx = fixture();
+        let route = self_update_route(&ctx, false, false).await.unwrap();
+        assert!(route.url().is_none());
+        assert!(!ctx.dir.exists());
+        let server = Server::bind(&ctx, false).await.unwrap();
+        let route = self_update_route(&ctx, false, true).await.unwrap();
+        assert!(route.url().is_none());
+
+        for (running, port) in [(false, 17890), (true, 17890), (true, 17891)] {
+            let url = "socks5h://local%40user:secret%3A%2Ftext@127.0.0.1:17890";
+            let respond = async {
+                let (mut stream, _) = server.listener.accept().await.unwrap();
+                let mut req = read(&mut stream, LIMIT).await.unwrap();
+                assert!(matches!(decode(&mut req), Ok(Cmd::Status { .. })));
+                send(
+                    &mut stream,
+                    json!({"ok":true,"result":{"running":running,"port":port}}),
+                )
+                .await
+                .unwrap();
+                if running {
+                    let (mut stream, _) = server.listener.accept().await.unwrap();
+                    let mut req = read(&mut stream, LIMIT).await.unwrap();
+                    assert!(
+                        matches!(decode(&mut req), Ok(Cmd::Env { shell, unset:false }) if shell == "internal")
+                    );
+                    send(
+                        &mut stream,
+                        json!({"ok":true,"result":[["HTTPS_PROXY", url]]}),
+                    )
+                    .await
+                    .unwrap();
+                }
+            };
+            let (route, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(self_update_route(&ctx, false, false), respond)
+            })
+            .await
+            .unwrap();
+            if port == 17890 {
+                assert_eq!(route.unwrap().url(), running.then_some(url));
+            } else {
+                assert!(matches!(route, Err(Error(1, msg)) if !msg.contains("secret")));
+            }
+        }
+        assert!(!ctx.dir.join("novaproxy.db").exists());
+        drop(server);
+        fs::remove_dir_all(ctx.dir).unwrap();
+    }
+
     #[tokio::test]
     async fn handles_live_and_stale_endpoints() {
         let ctx = fixture();

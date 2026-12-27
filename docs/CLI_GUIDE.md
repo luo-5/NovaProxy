@@ -158,7 +158,7 @@ novaproxy-cli backup import profile.nvpbackup --mode merge
 
 ## 缓存与自更新
 
-`ruleset ls` 显示锁定条目、镜像与本地校验结果。用 `ruleset update KEY` 或 `ruleset update --all --no-proxy` 更新，完整性校验失败会拒绝写入。用 `ruleset clear -y` 清理。Linux amd64 和 arm64 可用 `self-update --check` 检查发布清单，使用 `self-update` 确认安装，自动化需加 `-y`。两类下载均可指定 `--proxy` 或 `--no-proxy`。只有签名、匹配的 CLI 包摘要和版本探测通过才会替换程序。安装目录需可写，原程序保留为 `novaproxy-cli.bak`。更新后请重启守护进程，内核另行维护。
+`ruleset ls` 显示锁定条目、镜像与本地校验结果。用 `ruleset update KEY` 或 `ruleset update --all --no-proxy` 更新，完整性校验失败会拒绝写入。用 `ruleset clear -y` 清理。Linux amd64 和 arm64 可用 `self-update --check` 检查发布清单，使用 `self-update` 确认安装，自动化需加 `-y`。`self-update`、`core update` 和 `ruleset update` 默认优先复用当前守护进程中正在运行的代理，支持局域网认证与 Xray 的 `socks5h` 入口。代理未启动时使用直连。指定 `--proxy` 后若无代理则报错，`--no-proxy` 则强制直连。只有签名、匹配的 CLI 包摘要和版本探测通过才会替换程序。安装目录需可写，原程序保留为 `novaproxy-cli.bak`。更新后请重启守护进程，内核另行维护。
 
 ## Docker Compose
 

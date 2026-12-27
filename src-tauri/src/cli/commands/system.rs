@@ -45,19 +45,7 @@ pub async fn core(s: &AppState, c: Core) -> Result<Value> {
             proxy,
             no_proxy,
         } => {
-            let url = runtime::resolve_updater_proxy_url(
-                s,
-                if proxy {
-                    Some(true)
-                } else if no_proxy {
-                    Some(false)
-                } else {
-                    None
-                },
-            );
-            if proxy && url.is_none() {
-                return Err(offline());
-            }
+            let route = update::Route::resolve(s, proxy, no_proxy)?;
             let list = if all {
                 vec![CoreType::SingBox, CoreType::Mihomo, CoreType::Xray]
             } else {
@@ -67,9 +55,9 @@ pub async fn core(s: &AppState, c: Core) -> Result<Value> {
             for kind in list {
                 if check {
                     let r = updater
-                        .check_for_update(kind, url.as_deref())
+                        .check_for_update(kind, route.url())
                         .await
-                        .safe("版本检查失败")?;
+                        .map_err(|e| route.core_error(e, "版本检查失败"))?;
                     rows.push(json!({
                         "core": kind,
                         "installed": r.current_version,
@@ -83,9 +71,9 @@ pub async fn core(s: &AppState, c: Core) -> Result<Value> {
                         return Err(prereq("请先停止正在使用的核心"));
                     }
                     rows.push(json!(updater
-                        .update_core(kind, url.as_deref(), None)
+                        .update_core(kind, route.url(), None)
                         .await
-                        .safe("下载或完整性验证失败")?))
+                        .map_err(|e| route.core_error(e, "下载或完整性验证失败"))?))
                 }
             }
             Ok(json!(rows))

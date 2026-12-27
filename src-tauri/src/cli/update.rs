@@ -7,22 +7,119 @@ use crate::core::updater::release::{
 #[cfg(target_os = "linux")]
 use sha2::{Digest, Sha256};
 
+pub(super) enum Route {
+    Proxy(String),
+    Direct,
+    AutoDirect,
+}
+
+impl Route {
+    fn choose(proxy: bool, no_proxy: bool, running: Option<String>) -> Result<Self> {
+        match (proxy, no_proxy, running) {
+            (true, true, _) => Err(invalid("--proxy 与 --no-proxy 不能同时指定")),
+            (_, true, _) => Ok(Self::Direct),
+            (_, _, Some(url)) => Ok(Self::Proxy(url)),
+            (true, _, None) => Err(offline()),
+            _ => Ok(Self::AutoDirect),
+        }
+    }
+
+    pub(super) fn resolve(s: &AppState, proxy: bool, no_proxy: bool) -> Result<Self> {
+        let running = if no_proxy {
+            None
+        } else {
+            runtime::resolve_running_updater_proxy_url(s)
+        };
+        Self::choose(proxy, no_proxy, running)
+    }
+
+    pub(super) fn url(&self) -> Option<&str> {
+        match self {
+            Self::Proxy(url) => Some(url),
+            _ => None,
+        }
+    }
+
+    pub(super) fn download_error(&self, message: &str) -> Error {
+        match self {
+            Self::AutoDirect => failed(&format!(
+                "{message}。本地代理未启动，本次使用直连。请检查网络，或先执行 novaproxy-cli up 再重试"
+            )),
+            Self::Direct => failed(&format!("{message}。已指定直连，请检查网络或去掉 --no-proxy 重试")),
+            Self::Proxy(_) => failed(message),
+        }
+    }
+
+    pub(super) fn core_error(&self, error: crate::core::UpdaterError, message: &str) -> Error {
+        if matches!(error, crate::core::UpdaterError::Http(_)) {
+            self.download_error(message)
+        } else {
+            failed(message)
+        }
+    }
+}
+
+// Self-update must work before init, without opening SQLite or creating a master key.
+// Only query a live daemon. Never substitute local settings if it exits mid-request.
+#[cfg(target_os = "linux")]
+pub(super) async fn self_update_route(ctx: &Context, proxy: bool, no_proxy: bool) -> Result<Route> {
+    if no_proxy {
+        return Route::choose(proxy, no_proxy, None);
+    }
+    let Some(client) = ipc::connect(ctx).await? else {
+        return Route::choose(proxy, no_proxy, None);
+    };
+    let status = ipc::call(client, &Cmd::Status { watch: false }).await?;
+    if status["running"] != true {
+        return Route::choose(proxy, no_proxy, None);
+    }
+    let client = ipc::connect(ctx).await?.ok_or_else(offline)?;
+    let variables: Vec<(String, String)> = commands::parse(
+        ipc::call(
+            client,
+            &Cmd::Env {
+                unset: false,
+                shell: "internal".into(),
+            },
+        )
+        .await?,
+    )?;
+    let (_, url) = variables
+        .into_iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("https_proxy"))
+        .ok_or_else(offline)?;
+    let parsed = url::Url::parse(&url).safe("代理配置无效")?;
+    if parsed.host_str() != Some("127.0.0.1")
+        || !matches!(parsed.scheme(), "http" | "socks5h")
+        || parsed
+            .port_or_known_default()
+            .is_none_or(|port| port == 0 || status["port"] != port)
+    {
+        return Err(failed("本地代理配置已变化，请重试"));
+    }
+    Route::choose(proxy, no_proxy, Some(url))
+}
+
 #[cfg(not(target_os = "linux"))]
-pub(super) async fn run(_: &Context, _: bool, _: bool, _: bool) -> Result<Value> {
+pub(super) async fn run(_: &Context, _: bool, _: bool, _: bool, _: bool) -> Result<Value> {
     Err(invalid("CLI 自更新仅支持 Linux"))
 }
 
 #[cfg(target_os = "linux")]
-async fn get(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<u8>> {
+async fn get(client: &reqwest::Client, route: &Route, url: &str, limit: usize) -> Result<Vec<u8>> {
     let mut response = client
         .get(url)
         .send()
         .await
-        .safe("无法访问发布服务")?
+        .map_err(|_| route.download_error("无法访问发布服务"))?
         .error_for_status()
-        .safe("缺少发布文件或下载失败")?;
+        .map_err(|_| route.download_error("缺少发布文件或下载失败"))?;
     let mut data = Vec::new();
-    while let Some(chunk) = response.chunk().await.safe("下载中断")? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| route.download_error("下载中断"))?
+    {
         if data.len().saturating_add(chunk.len()) > limit {
             return Err(failed("发布文件过大"));
         }
@@ -32,9 +129,27 @@ async fn get(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<u8
 }
 
 #[cfg(target_os = "linux")]
-async fn manifest(client: &reqwest::Client, base: &str, key: &str, name: &str) -> Result<String> {
-    let sums = get(client, &format!("{base}/SHA256SUMS.txt"), 1024 * 1024).await?;
-    let sig = get(client, &format!("{base}/SHA256SUMS.txt.minisig"), 8192).await?;
+async fn manifest(
+    client: &reqwest::Client,
+    route: &Route,
+    base: &str,
+    key: &str,
+    name: &str,
+) -> Result<String> {
+    let sums = get(
+        client,
+        route,
+        &format!("{base}/SHA256SUMS.txt"),
+        1024 * 1024,
+    )
+    .await?;
+    let sig = get(
+        client,
+        route,
+        &format!("{base}/SHA256SUMS.txt.minisig"),
+        8192,
+    )
+    .await?;
     let hash = verify_signed_checksums_for_asset(
         &sums,
         std::str::from_utf8(&sig).safe("签名格式错误")?,
@@ -170,7 +285,13 @@ async fn install(
 }
 
 #[cfg(target_os = "linux")]
-pub(super) async fn run(ctx: &Context, check: bool, yes: bool, proxy: bool) -> Result<Value> {
+pub(super) async fn run(
+    ctx: &Context,
+    check: bool,
+    yes: bool,
+    proxy: bool,
+    no_proxy: bool,
+) -> Result<Value> {
     let arch = match std::env::consts::ARCH {
         "x86_64" => "amd64",
         "aarch64" => "arm64",
@@ -181,28 +302,14 @@ pub(super) async fn run(ctx: &Context, check: bool, yes: bool, proxy: bool) -> R
         .https_only(true)
         .user_agent("NovaProxy-CLI")
         .timeout(Duration::from_secs(120));
-    if proxy {
-        let st = ctx.request(Cmd::Status { watch: false }).await?;
-        if st["running"] != true {
-            return Err(offline());
-        }
-        // Match `run` for SOCKS-only Xray and authenticated LAN inbounds.
-        let variables: Vec<(String, String)> = commands::parse(
-            ctx.request(Cmd::Env {
-                unset: false,
-                shell: "internal".into(),
-            })
-            .await?,
-        )?;
-        let (_, url) = variables
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("https_proxy"))
-            .ok_or_else(offline)?;
+    let route = self_update_route(ctx, proxy, no_proxy).await?;
+    if let Some(url) = route.url() {
         builder = builder.proxy(reqwest::Proxy::all(url).safe("代理配置无效")?);
     }
     let client = builder.build().safe("下载器初始化失败")?;
     let metadata = get(
         &client,
+        &route,
         "https://api.github.com/repos/luo-5/NovaProxy/releases/latest",
         2 * 1024 * 1024,
     )
@@ -216,7 +323,7 @@ pub(super) async fn run(ctx: &Context, check: bool, yes: bool, proxy: bool) -> R
     let current = env!("CARGO_PKG_VERSION");
     let base = format!("https://github.com/luo-5/NovaProxy/releases/download/{tag}");
     let name = format!("NovaProxy-{version}-linux-{arch}-cli.tar.gz");
-    let hash = manifest(&client, &base, UPDATER_MINISIGN_PUBLIC_KEY, &name).await?;
+    let hash = manifest(&client, &route, &base, UPDATER_MINISIGN_PUBLIC_KEY, &name).await?;
     let newer = latest > semver::Version::parse(current).safe("当前版本无效")?;
     let mut report = json!({"current":current,"latest":version,"verified":true,"update":newer,"installed":false});
     if newer && !check {
@@ -231,7 +338,13 @@ pub(super) async fn run(ctx: &Context, check: bool, yes: bool, proxy: bool) -> R
                 return Err(cancel());
             }
         }
-        let data = get(&client, &format!("{base}/{name}"), 128 * 1024 * 1024).await?;
+        let data = get(
+            &client,
+            &route,
+            &format!("{base}/{name}"),
+            128 * 1024 * 1024,
+        )
+        .await?;
         let bytes = binary(&data, &hash)?;
         install(
             &std::env::current_exe()?,
@@ -257,6 +370,58 @@ RUT6NMQYZE0yxrQNKtU4PiITzYUDmCWp7EBxBb1Wm5az+2LYpXLg42Op6y0QPpZ9zlRyiwt0yZ+cbwNo
 trusted comment: timestamp:1798307989	file:sums	hashed
 UDY9BXaLqX1cOinDZUWJGrb209tAoBtj3IS/UoewiVhOMVCueB+4Bv/G7P+oBzSuLSaBD1pu/mFTMdoh/JnOCw==
 "#;
+    #[test]
+    fn updater_route_honors_explicit_options_and_keeps_verification_errors_separate() {
+        use crate::core::{CoreLifecycleState, CoreStatusInfo, UpdaterError};
+        use crate::model::{AppSettings, CoreType};
+        let mut status = CoreStatusInfo {
+            lifecycle: CoreLifecycleState::Running,
+            active_core: Some(CoreType::Xray),
+            actual_mixed_port: Some(18080),
+            requested_port: Some(7890),
+            ..Default::default()
+        };
+        let app = AppSettings {
+            system_proxy: false,
+            allow_lan: true,
+            allow_lan_username: "local@user".into(),
+            allow_lan_password: "secret:/text".into(),
+            ..Default::default()
+        };
+        let url = runtime::build_updater_proxy_url(&status, Some(&app));
+        for force in [false, true] {
+            let route = Route::choose(force, false, url.clone()).unwrap();
+            assert_eq!(
+                route.url(),
+                Some("socks5h://local%40user:secret%3A%2Ftext@127.0.0.1:18080")
+            );
+            assert!(!route.download_error("下载失败").1.contains("secret"));
+        }
+        status.local_sysproxy_port = Some(18888);
+        assert_eq!(
+            runtime::build_updater_proxy_url(&status, Some(&app)).as_deref(),
+            Some("http://127.0.0.1:18888")
+        );
+        let direct = Route::choose(false, true, url).unwrap();
+        assert!(direct.url().is_none());
+        assert!(direct.download_error("下载失败").1.contains("--no-proxy"));
+        assert!(matches!(Route::choose(true, true, None), Err(Error(2, _))));
+        assert!(matches!(Route::choose(true, false, None), Err(Error(5, _))));
+        let auto = Route::choose(false, false, None).unwrap();
+        assert!(auto
+            .download_error("下载失败")
+            .1
+            .contains("novaproxy-cli up"));
+        assert_eq!(
+            auto.core_error(
+                UpdaterError::ChecksumUnavailable("private".into()),
+                "校验失败"
+            )
+            .1,
+            "校验失败"
+        );
+    }
+
     #[tokio::test]
     async fn signed_mock_release() {
         for case in 0..4 {
@@ -283,6 +448,7 @@ UDY9BXaLqX1cOinDZUWJGrb209tAoBtj3IS/UoewiVhOMVCueB+4Bv/G7P+oBzSuLSaBD1pu/mFTMdoh
             });
             let r = manifest(
                 &reqwest::Client::builder().no_proxy().build().unwrap(),
+                &Route::Direct,
                 &base,
                 KEY,
                 NAME,
