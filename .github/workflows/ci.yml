@@ -84,7 +84,7 @@ jobs:
 
       - name: CLI Clippy
         working-directory: src-tauri
-        run: cargo clippy --no-default-features --features cli --bin novaproxy-cli -- -D warnings
+        run: cargo clippy --locked --no-default-features --features cli --all-targets -- -D warnings
 
       - run: pnpm build
 
@@ -95,11 +95,11 @@ jobs:
       - name: Rust Formatting Check
         if: matrix.os == 'ubuntu-22.04'
         working-directory: src-tauri
-        run: cargo fmt --check
+        run: cargo fmt --all -- --check
 
       - name: Rust Clippy Strict Check
         working-directory: src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Fetch Windows Core Binaries
         if: matrix.os == 'windows-latest'
@@ -115,22 +115,30 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           chmod +x scripts/fetch-cores.sh
-          ./scripts/fetch-cores.sh --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
+          mode=lite
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            mode=full
+            echo "NOVAPROXY_REQUIRE_CORES=1" >> "$GITHUB_ENV"
+          fi
+          ./scripts/fetch-cores.sh --platform ${{ matrix.platform }} --arch ${{ matrix.arch }} --core-mode "$mode"
 
-      - name: Linux CLI integration with bundled sing-box
+      - name: Linux CLI integration and offline packaging checks
         if: matrix.os == 'ubuntu-22.04'
         run: |
           python3 scripts/test-cli.py src-tauri/target/release/novaproxy-cli
+          python3 scripts/test-cli.py src-tauri/target/release/novaproxy-cli --tui-only
+          python3 scripts/test-fetch-cores.py
+          python3 scripts/test-release-contracts.py
           python3 scripts/test-multicore.py src-tauri/target/release/novaproxy-cli
           node scripts/test-configure-android.mjs
 
       - name: Headless CLI Tests
         working-directory: src-tauri
-        run: cargo test --no-default-features --features cli --lib -- --test-threads=4
+        run: cargo test --locked --no-default-features --features cli --lib -- --test-threads=4
 
       - name: All Features Clippy
         working-directory: src-tauri
-        run: cargo clippy --all-features --all-targets -- -D warnings
+        run: cargo clippy --locked --all-features --all-targets -- -D warnings
 
       - name: Run Backend Unit & Integration Tests
         working-directory: src-tauri
@@ -138,7 +146,7 @@ jobs:
           # Test/debug builds may opt into the file-key fallback so headless Linux CI can run.
           # Production/release builds compile this fallback out and remain Fail-Closed.
           NOVAPROXY_ALLOW_INSECURE_FILE_KEY: ${{ runner.os == 'Linux' && '1' || '' }}
-        run: cargo test --verbose -- --test-threads=4
+        run: cargo test --locked --verbose -- --test-threads=4
 
       - name: Assert Release Builds Keep Keyring Fail-Closed
         if: matrix.os == 'ubuntu-22.04'

@@ -24,6 +24,7 @@ $env:CARGO_TARGET_DIR = "$env:USERPROFILE\.cargo\target_novaproxy"
 
 Write-Host "=== Building NovaProxy Frontend ===" -ForegroundColor Cyan
 pnpm build
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "=== Building NovaProxy Desktop Application ===" -ForegroundColor Cyan
 if ($Release) {
@@ -31,5 +32,6 @@ if ($Release) {
 } else {
     pnpm tauri build --debug
 }
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "=== Build Completed ===" -ForegroundColor Green

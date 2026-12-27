@@ -47,55 +47,24 @@ jobs:
           cargo build --manifest-path src-tauri/Cargo.toml --release --target ${{ matrix.rust_target }} --bin novaproxy-helper
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item "src-tauri\target\${{ matrix.rust_target }}\release\novaproxy-helper.exe" "src-tauri\resources\cores\novaproxy-helper.exe" -Force
-      - name: Build Release NSIS & Binary
-        run: pnpm tauri build --target ${{ matrix.rust_target }} --bundles nsis
-      - name: Authenticode Sign Windows Binaries & Installer (Conditional)
+      - name: Build Windows binaries
+        run: pnpm tauri build --target ${{ matrix.rust_target }} --no-bundle
+      - name: Check and optionally sign Windows binaries before packaging
         shell: pwsh
         env:
           WINDOWS_SIGN_CERT_BASE64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 }}
           WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
           REQUIRE_DESKTOP_SIGNING: ${{ vars.REQUIRE_DESKTOP_SIGNING }}
-        run: |
-          $hasCert = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_CERT_BASE64)
-          $hasPass = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_CERT_PASSWORD)
-          if (-not ($hasCert -and $hasPass)) {
-            if ($env:REQUIRE_DESKTOP_SIGNING -eq "true") {
-              Write-Error "REQUIRE_DESKTOP_SIGNING=true but WINDOWS_SIGN_CERT_BASE64 / WINDOWS_SIGN_CERT_PASSWORD secrets are missing."
-              exit 1
-            }
-            Write-Warning "Windows Authenticode signing secrets are not configured; continuing with unsigned desktop artifacts."
-            exit 0
-          }
-          $pfxPath = Join-Path $env:RUNNER_TEMP "novaproxy-codesign.pfx"
-          try {
-            $certBytes = [Convert]::FromBase64String($env:WINDOWS_SIGN_CERT_BASE64)
-            [IO.File]::WriteAllBytes($pfxPath, $certBytes)
-            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
-              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
-            if (-not $signtool) {
-              $cmd = Get-Command signtool.exe -ErrorAction SilentlyContinue
-              if ($cmd) { $signtool = $cmd.Source }
-            }
-            if (-not $signtool) {
-              throw "signtool.exe not found on runner."
-            }
-            $targets = @(
-              "src-tauri\target\${{ matrix.rust_target }}\release\novaproxy.exe",
-              "src-tauri\target\${{ matrix.rust_target }}\release\novaproxy-helper.exe",
-              "src-tauri\resources\cores\novaproxy-helper.exe"
-            )
-            $nsisExes = Get-ChildItem "src-tauri\target\${{ matrix.rust_target }}\release\bundle\nsis\*.exe" | ForEach-Object { $_.FullName }
-            $targets += $nsisExes
-            foreach ($file in $targets) {
-              Write-Host "Signing $file..."
-              & $signtool sign /f $pfxPath /p $env:WINDOWS_SIGN_CERT_PASSWORD /fd SHA256 /tr https://timestamp.digicert.com /td SHA256 $file
-              if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $file" }
-              & $signtool verify /pa /v $file
-              if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for $file" }
-            }
-          } finally {
-            if (Test-Path $pfxPath) { Remove-Item -Force $pfxPath }
-          }
+        run: ./scripts/sign-windows.ps1 -RustTarget ${{ matrix.rust_target }}
+      - name: Bundle the checked Windows binaries
+        run: pnpm tauri bundle --target ${{ matrix.rust_target }} --bundles nsis
+      - name: Check and optionally sign the NSIS installer
+        shell: pwsh
+        env:
+          WINDOWS_SIGN_CERT_BASE64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 }}
+          WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
+          REQUIRE_DESKTOP_SIGNING: ${{ vars.REQUIRE_DESKTOP_SIGNING }}
+        run: ./scripts/sign-windows.ps1 -Installer -RustTarget ${{ matrix.rust_target }}
       - name: Package Release Artifacts
         shell: pwsh
         run: |
@@ -157,6 +126,20 @@ jobs:
           chmod 755 "src-tauri/resources/cores/novaproxy-helper"
       - name: Build Release App & DMG
         run: pnpm tauri build --target ${{ matrix.rust_target }} --bundles dmg,app
+      - name: Verify macOS bundle contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="src-tauri/target/${{ matrix.rust_target }}/release/bundle"
+          cores="$bundle/macos/NovaProxy.app/Contents/Resources/resources/cores"
+          for binary in novaproxy-helper sing-box; do
+            if [[ ! -f "$cores/$binary" || ! -s "$cores/$binary" || ! -x "$cores/$binary" ]]; then
+              echo "::error::Missing, empty or non-executable $cores/$binary"
+              exit 1
+            fi
+          done
+          images=("$bundle"/dmg/*.dmg)
+          [[ ${#images[@]} == 1 && -s "${images[0]}" ]]
       - name: Developer ID Sign & Notarize macOS App & DMG (Conditional)
         shell: bash
         env:
@@ -204,10 +187,7 @@ jobs:
           security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
 
-          codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "src-tauri/resources/cores/novaproxy-helper"
-          if [ -f "$APP_PATH/Contents/Resources/resources/cores/novaproxy-helper" ]; then
-            codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$APP_PATH/Contents/Resources/resources/cores/novaproxy-helper"
-          fi
+          codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$APP_PATH/Contents/Resources/resources/cores/novaproxy-helper"
           codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$APP_PATH"
           codesign --verify --deep --strict --verbose=2 "$APP_PATH"
           ditto -c -k --keepParent "$APP_PATH" "$NOTARY_ZIP"
@@ -745,23 +725,10 @@ jobs:
           copy_and_verify "x86_64" "NovaProxy-${ver}-android-x86_64.apk" "x86_64"
           copy_and_verify "universal" "NovaProxy-${ver}-android-universal.apk" ""
 
-          # Cross-check that every libnovaproxy_lib.so inside universal.apk is byte-identical to its split APK
-          python3 - "artifacts/NovaProxy-${ver}-android-universal.apk" \
+          python3 scripts/check-apk-parity.py "artifacts/NovaProxy-${ver}-android-universal.apk" \
             "arm64-v8a:artifacts/NovaProxy-${ver}-android-arm64-v8a.apk" \
             "armeabi-v7a:artifacts/NovaProxy-${ver}-android-armeabi-v7a.apk" \
-            "x86_64:artifacts/NovaProxy-${ver}-android-x86_64.apk" <<'PYEOF'
-          import hashlib, sys, zipfile
-          uni = zipfile.ZipFile(sys.argv[1])
-          for spec in sys.argv[2:]:
-              abi, split_path = spec.split(":", 1)
-              member = f"lib/{abi}/libnovaproxy_lib.so"
-              h_uni = hashlib.sha256(uni.read(member)).hexdigest()
-              with zipfile.ZipFile(split_path) as sp:
-                  h_sp = hashlib.sha256(sp.read(member)).hexdigest()
-              if h_uni != h_sp:
-                  raise SystemExit(f"MISMATCH {member}: universal={h_uni} split={h_sp}")
-              print(f"VERIFIED_PARITY {member} sha256={h_uni[:16]}...")
-          PYEOF
+            "x86_64:artifacts/NovaProxy-${ver}-android-x86_64.apk"
 
           # Reuse the signed standard build's Rust/JNI outputs only after the four
           # standard APKs and their ABI parity have been verified and copied.
