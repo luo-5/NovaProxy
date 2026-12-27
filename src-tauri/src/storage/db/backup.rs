@@ -168,7 +168,18 @@ impl Database {
             &mut data.groups,
             |g| &g.id,
             |g| &mut g.id,
-            |g| g.name.trim().to_owned(),
+            |g| {
+                // Provider default groups commonly share a label. Deduplication
+                // by name alone redirects rules into a different subscription.
+                let scope = if g.is_user_defined {
+                    "policy"
+                } else {
+                    g.id.strip_prefix("sub:")
+                        .and_then(|s| s.split_once(':'))
+                        .map_or("import", |(id, _)| id)
+                };
+                format!("{}:{scope}:{}", g.is_user_defined, g.name.trim())
+            },
         );
         // Compose the two maps from original identifiers, including the
         // source-specific prefixes used to derive routing rule target tags.
@@ -204,7 +215,11 @@ impl Database {
             .collect();
         for rule in &mut data.routing_settings.custom_rules {
             if let RuleAction::Tag(tag) = &mut rule.action {
-                if let Some(mapped) = tags.get(tag).or_else(|| node_map.get(tag)) {
+                if let Some(mapped) = tags
+                    .get(tag)
+                    .or_else(|| node_map.get(tag))
+                    .or_else(|| group_map.get(tag))
+                {
                     *tag = mapped.clone();
                 }
             }
@@ -217,15 +232,12 @@ impl Database {
             |r| &mut r.id,
             rule_merge_key,
         );
-        if !rules.is_empty() {
-            let mut next_order = rules
-                .iter()
-                .map(|r| r.sort_order)
-                .max()
-                .map_or(0, |m| m.saturating_add(1));
+        if let Some(mut order) = rules.iter().map(|r| r.sort_order).max() {
             for rule in &mut data.routing_settings.custom_rules {
-                rule.sort_order = next_order;
-                next_order = next_order.saturating_add(1);
+                order = order
+                    .checked_add(1)
+                    .ok_or_else(|| StorageError::NotFound("备份合并后规则排序号超出上限".into()))?;
+                rule.sort_order = order;
             }
         }
         Ok(())
@@ -522,6 +534,79 @@ mod tests {
         assert_eq!(added.dialer_proxy.as_deref(), Some("child"));
         assert_eq!(dest.get_app_settings().unwrap(), app);
         assert_eq!(dest.list_nodes().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn merge_keeps_same_named_groups_in_distinct_subscriptions_and_maps_raw_tags() {
+        let source = Database::open_in_memory().unwrap();
+        let dest = Database::open_in_memory().unwrap();
+        let mut local = sub("local");
+        local.url = "https://example.net/other".into();
+        dest.upsert_subscription(&local).unwrap();
+        dest.upsert_group(&NodeGroup {
+            id: "sub:local:auto".into(),
+            name: "自动选择".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut incoming = sub("local");
+        incoming.url = "https://example.org/new".into();
+        source.upsert_subscription(&incoming).unwrap();
+        source
+            .upsert_group(&NodeGroup {
+                id: "sub:local:auto".into(),
+                name: "自动选择".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        source
+            .upsert_routing_rule(&RuleItem {
+                id: "raw".into(),
+                enabled: true,
+                rule_type: RuleType::Domain,
+                pattern: "example.org".into(),
+                action: RuleAction::Tag("sub:local:auto".into()),
+                description: None,
+                sort_order: 7,
+            })
+            .unwrap();
+        for expected in [1, 0] {
+            let added = dest
+                .apply_backup(source.backup_snapshot().unwrap(), BackupRestoreMode::Merge)
+                .unwrap();
+            assert_eq!((added.groups, added.rules), (expected, expected));
+        }
+        let groups = dest.list_groups().unwrap();
+        assert_eq!(groups.len(), 2);
+        let mapped = groups.iter().find(|g| g.id != "sub:local:auto").unwrap();
+        assert_eq!(
+            dest.list_routing_rules().unwrap()[0].action,
+            RuleAction::Tag(mapped.id.clone())
+        );
+    }
+
+    #[test]
+    fn merge_order_overflow_rolls_back_related_entities() {
+        let source = Database::open_in_memory().unwrap();
+        let dest = Database::open_in_memory().unwrap();
+        source.upsert_subscription(&sub("new")).unwrap();
+        for (db, id) in [(&source, "new"), (&dest, "old")] {
+            db.upsert_routing_rule(&RuleItem {
+                id: id.into(),
+                enabled: true,
+                rule_type: RuleType::Domain,
+                pattern: format!("{id}.org"),
+                action: RuleAction::Direct,
+                description: None,
+                sort_order: i32::MAX,
+            })
+            .unwrap();
+        }
+        assert!(dest
+            .apply_backup(source.backup_snapshot().unwrap(), BackupRestoreMode::Merge)
+            .is_err());
+        assert!(dest.list_subscriptions().unwrap().is_empty());
+        assert_eq!(dest.list_routing_rules().unwrap().len(), 1);
     }
 
     #[test]
