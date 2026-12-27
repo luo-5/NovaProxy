@@ -242,6 +242,10 @@ pub struct CoreStartRequest {
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
     pub config_gen_ms: u64,
+    /// Generation of the inputs used to render this plan, never supplied by IPC.
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub planned_generation: Option<u64>,
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
     pub expected_proxy_tags: Vec<String>,
@@ -585,6 +589,10 @@ impl CoreManager {
     /// Keep a restore transaction mutually exclusive with core start, stop and recovery.
     pub(crate) fn try_lock_lifecycle(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
         self.lifecycle_lock.try_lock().ok()
+    }
+
+    pub(crate) fn config_generation(&self) -> u64 {
+        self.state.lock().config_generation
     }
 
     pub fn is_config_dirty(&self) -> bool {

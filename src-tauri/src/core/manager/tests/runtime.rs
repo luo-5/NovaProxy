@@ -9,9 +9,8 @@ async fn test_core_manager_start_stop_and_realtime_logs() {
         return;
     }
 
-    let work_dir =
-        std::env::temp_dir().join(format!("novaproxy_test_mgr_work_{}", uuid::Uuid::new_v4()));
-    let mgr = CoreManager::new(cores_dir, work_dir);
+    let work = crate::test_support::WorkDir::new();
+    let mgr = CoreManager::new(cores_dir, &work.0);
 
     let port = find_available_port(29890, false).unwrap();
     let status = mgr
@@ -31,11 +30,9 @@ async fn test_core_manager_start_stop_and_realtime_logs() {
     assert_eq!(status.actual_mixed_port, Some(port));
     assert!(status.pid.unwrap_or(0) > 0);
 
-    // Give sing-box a moment to flush initial startup logs
-    tokio::time::sleep(Duration::from_millis(300)).await;
-
-    let logs = mgr.logs(None, None);
-    assert!(!logs.is_empty());
+    // The manager emits its own running record synchronously before start resolves.
+    assert!(!mgr.is_config_dirty());
+    assert!(!mgr.logs(None, None).is_empty());
 
     let stopped = mgr.stop().await.expect("stop sing-box");
     assert_eq!(stopped.lifecycle, CoreLifecycleState::Stopped);
@@ -53,11 +50,8 @@ async fn test_core_manager_multi_core_relay_start_and_stop() {
         return;
     }
 
-    let work_dir = std::env::temp_dir().join(format!(
-        "novaproxy_test_mgr_relay_work_{}",
-        uuid::Uuid::new_v4()
-    ));
-    let mgr = CoreManager::new(cores_dir, work_dir);
+    let work = crate::test_support::WorkDir::new();
+    let mgr = CoreManager::new(cores_dir, &work.0);
 
     let mixed_port = find_available_port(29910, false).unwrap();
     let api_port = find_available_port(29960, false).unwrap();
@@ -125,7 +119,15 @@ async fn test_core_manager_multi_core_relay_start_and_stop() {
         )
         .expect("plan relay start");
 
+    // A subscription may commit after rendering but before launch (e.g. while
+    // the installer verifies the second core). Those edits are not in req.
+    assert!(serde_json::to_value(&req)
+        .unwrap()
+        .get("planned_generation")
+        .is_none());
+    mgr.mark_config_dirty();
     let status = mgr.start(req).await.expect("start dual-core relay");
+    let dirty = mgr.is_config_dirty();
     assert_eq!(status.lifecycle, CoreLifecycleState::Running);
     assert_eq!(status.active_core, Some(CoreType::SingBox));
     assert_eq!(status.upstream_core, Some(CoreType::Xray));
@@ -145,6 +147,10 @@ async fn test_core_manager_multi_core_relay_start_and_stop() {
     assert_eq!(stopped.lifecycle, CoreLifecycleState::Stopped);
     assert!(stopped.pid.is_none());
     assert!(stopped.upstream_pid.is_none());
+    assert!(
+        dirty,
+        "launching an old plan silently acknowledged a later edit"
+    );
 }
 #[tokio::test]
 async fn test_running_child_drop_terminates_live_subprocess() {

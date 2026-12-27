@@ -43,7 +43,9 @@ impl CoreManager {
     > {
         // The request is already rendered. An edit while queued must still
         // require a restart, even if it happens before we acquire the mutex.
-        let target_generation = self.state.lock().config_generation;
+        let target_generation = req
+            .planned_generation
+            .unwrap_or_else(|| self.config_generation());
         Box::pin(async move {
             let _lifecycle = self.lifecycle_lock.lock().await;
             // A manual start supersedes both a running process and a crashed

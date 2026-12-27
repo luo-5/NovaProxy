@@ -123,6 +123,7 @@ impl CoreManager {
         resolved_node_ips: &[std::net::IpAddr],
     ) -> Result<CoreStartRequest, ManagerError> {
         let plan_timer = Instant::now();
+        let planned_generation = Some(self.config_generation());
         let target_node_id = active_node_id.or(settings.active_node_id.as_deref());
         let active_node = match target_node_id {
             Some(req_id) if !req_id.trim().is_empty() => {
@@ -274,6 +275,7 @@ impl CoreManager {
                 routing_mode: cached_routing_mode,
                 tun_excluded_ips: cached_tun_ips,
                 config_gen_ms: plan_timer.elapsed().as_millis() as u64,
+                planned_generation,
                 preferred_node_id: target_node_id.map(str::to_string),
                 runtime_active_node_id: None,
                 is_failover_active: false,
@@ -361,6 +363,7 @@ impl CoreManager {
                 routing_mode: cached_routing_mode,
                 tun_excluded_ips: cached_tun_ips,
                 config_gen_ms: plan_timer.elapsed().as_millis() as u64,
+                planned_generation,
                 expected_proxy_tags: vec![relay.primary_active_tag.clone()],
                 preferred_node_id: Some(node.id.clone()),
                 runtime_active_node_id: Some(node.id.clone()),
@@ -416,6 +419,7 @@ impl CoreManager {
             routing_mode: cached_routing_mode,
             tun_excluded_ips: cached_tun_ips,
             config_gen_ms: plan_timer.elapsed().as_millis() as u64,
+            planned_generation,
             expected_proxy_tags,
             scene_reconcile_targets,
             preferred_node_id: Some(node.id.clone()),

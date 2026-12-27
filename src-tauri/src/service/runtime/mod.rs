@@ -401,6 +401,9 @@ pub async fn plan_core_request_with_auto_download(
     auto_port_fallback: Option<bool>,
     active_node_id: Option<&str>,
 ) -> Result<CoreStartRequest, String> {
+    // DNS lookup and an optional download may suspend after we read SQLite.
+    // Attribute the plan to these inputs even if rendering happens much later.
+    let generation = state.core_manager.config_generation();
     let app_settings = state.db.get_app_settings().map_err(|e| e.to_string())?;
     let nodes = state.db.list_nodes().map_err(|e| e.to_string())?;
     let groups = state.db.list_groups().map_err(|e| e.to_string())?;
@@ -409,7 +412,7 @@ pub async fn plan_core_request_with_auto_download(
     routing.mode = app_settings.routing_mode;
     let resolved_ips = resolve_target_node_ips(&nodes, &app_settings, &dns, active_node_id).await;
 
-    match state.core_manager.plan_start_request_with_resolved_ips(
+    let mut req = match state.core_manager.plan_start_request_with_resolved_ips(
         explicit_core,
         mixed_port,
         allow_lan,
@@ -461,7 +464,9 @@ pub async fn plan_core_request_with_auto_download(
                 .map_err(|e| e.to_string())
         }
         Err(e) => Err(e.to_string()),
-    }
+    }?;
+    req.planned_generation = Some(generation);
+    Ok(req)
 }
 
 pub async fn core_start(
