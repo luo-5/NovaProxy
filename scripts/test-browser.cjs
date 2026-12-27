@@ -1,6 +1,7 @@
 // pnpm build, then NODE_PATH=<tools>/node_modules CHROMIUM=<path> node scripts/test-browser.cjs
 // Pass "bench" for 1024 connections (one warm-up and nine samples), or a
 // regular expression such as "v10-clean light 768 loaded" for a matrix subset.
+// "expectations" verifies opt-in routing checks in the Rules page only.
 // "subscriptions" verifies manual refresh review, cancellation and stale revision rejection.
 // "runtime" exercises live rule and connection transitions in eight desktop/mobile contexts.
 // No filter runs the full matrix plus a separate "narrow" long-label stress pass.
@@ -82,6 +83,7 @@ function mock({ skin, theme, state, preview, narrow }) {
     download: i * 2,
   }));
   const settings = {
+    rule_simulator_enabled: state === "expectations",
     mixed_port: 7890,
     clash_api_port: 9090,
     routing_mode: "rule",
@@ -96,6 +98,12 @@ function mock({ skin, theme, state, preview, narrow }) {
     android_per_app_packages: [],
     failover_failure_threshold: 3,
   };
+  const expectations = state === "expectations" ? [
+    { id: "m", target: "192.168.1.10", port: null, proto: null, expected_action: "direct",
+      expected_target_group: null, note: "内网" },
+    { id: "u", target: "static.example", port: null, proto: null, expected_action: "block",
+      expected_target_group: null, note: "note".repeat(48) },
+  ] : [];
   const rules = rows(16, (i) => ({
     id: "r" + i,
     enabled: true,
@@ -243,6 +251,33 @@ function mock({ skin, theme, state, preview, narrow }) {
         return args.handler;
       }
       if (name === "plugin:event|unlisten") return events.delete(args.eventId);
+      if (state === "expectations") {
+        if (name === "list_routing_expectations") return expectations;
+        if (name === "add_routing_expectation") {
+          const input = args.input;
+          if (input.id || input.target !== "corp.example" || input.port !== 443 || input.proto !== "tcp" ||
+              input.expected_action !== "proxy" || input.expected_target_group !== "工作" || input.note !== "办公服务")
+            throw Error("incorrect expectation");
+          expectations.push({ ...input, id: "c" });
+          return expectations;
+        }
+        if (name === "remove_routing_expectation") {
+          if (args.id !== "c") throw Error("wrong deletion");
+          return expectations.filter((item) => item.id !== args.id);
+        }
+        if (name === "check_routing_expectations") {
+          const results = {
+            m: ["matched", "direct", "private_direct", "matched"],
+            c: ["changed", "proxy", "custom_rule", "group_changed"],
+            u: ["indeterminate", null, "custom_rule_ruleset", "external_ruleset"],
+          };
+          return expectations.map((expectation) => {
+            const [verdict, actual_action, actual_source, reason] = results[expectation.id];
+            return { id: expectation.id, expectation, verdict, actual_action, actual_source,
+              actual_group: expectation.id === "c" ? "备用" : null, reason, offline_only: true };
+          });
+        }
+      }
       if (state === "subscriptions") {
         const n = window.calls.preview_subscription_refresh;
         if (name === "preview_subscription_refresh") {
@@ -470,6 +505,85 @@ async function textContrast() {
   }
   return { checked, lowest, failures: [...failures.values()] };
 }
+async function expectations(browser) {
+  const summary = { contexts: 0, checks: 0, labels: 0, lowestContrast: Infinity };
+  for (const skin of [skins[0], "jade-landscape"])
+    for (const theme of ["light", "dark"])
+      for (const [width, height] of [[320, 700], [1440, 900]])
+        for (const enabled of [false, true]) {
+          const errors = [], state = enabled ? "expectations" : "simulator-off";
+          const page = await open(browser, { width, height, skin, theme, state, errors });
+          page.setDefaultTimeout(10000);
+          const main = page.locator("main");
+          const button = (name) => main.getByRole("button", { name, exact: true });
+          const disclosure = button("分流预期");
+          const assert = (ok, msg) => { if (!ok) throw Error(msg); };
+          let step = "initial";
+          async function check(label) {
+            step = label;
+            await page.evaluate(ready);
+            const layout = await page.evaluate(() => ({
+              skin: document.documentElement.dataset.uiTheme, dark: document.documentElement.classList.contains("dark"),
+              overflow: [...document.querySelectorAll("html,body,main,main section,main section :is(fieldset,li,button,p)")]
+                .some((el) => el.scrollWidth > el.clientWidth),
+              failed: document.querySelector("main").innerText.includes("界面渲染出现异常"),
+            }));
+            assert(layout.skin === skin && layout.dark === (theme === "dark") && !layout.overflow && !layout.failed,
+              JSON.stringify(layout));
+            const { checked, lowest, failures } = await page.evaluate(textContrast);
+            assert(checked && !failures.length, "Label contrast: " + JSON.stringify(failures));
+            assert(!errors.length, errors.join(", "));
+            summary.labels += checked;
+            summary.lowestContrast = Math.min(summary.lowestContrast, lowest);
+            summary.checks++;
+          }
+          try {
+            await page.keyboard.press("Control+4");
+            await main.getByText("内置分流集", { exact: true }).waitFor();
+            await check(enabled ? "collapsed" : "off");
+            const simulator = main.getByRole("heading", { name: /分流规则模拟器/ });
+            assert(await simulator.count() === Number(enabled) && await disclosure.count() === Number(enabled),
+              "incorrect simulator gate");
+            assert(!await page.evaluate(() => window.calls.list_routing_expectations || window.calls.check_routing_expectations),
+              "implicit expectation lookup");
+            if (enabled) {
+              await disclosure.click();
+              await button("添加预期").click();
+              const form = main.locator("form").filter({ has: page.locator('input[name="target"]') });
+              await form.getByLabel("域名或 IP 地址").fill("corp.example");
+              await form.getByLabel("预期动作").selectOption("proxy");
+              await form.getByLabel(/策略组或场景标签/).fill("工作");
+              await form.getByLabel(/端口/).fill("443");
+              await form.getByLabel("传输协议").selectOption("tcp");
+              await form.getByLabel(/备注/).fill("办公服务");
+              await check("add");
+              await form.getByRole("button", { name: "保存" }).click();
+              const remove = button("删除 corp.example:443 的分流预期");
+              await remove.waitFor();
+              await button("检查全部").click();
+              for (const text of ["符合预期", "发生变化", "无法判断", "模拟走向 · 代理 · 备用"])
+                await main.getByText(text, { exact: true }).waitFor();
+              assert((await main.innerText()).includes("结果不能证明流量的实际走向"), "missing offline disclaimer");
+              await check("verdicts");
+              await remove.click();
+              await remove.waitFor({ state: "detached" });
+              assert(!await main.getByText("符合预期", { exact: true }).count(), "stale verdicts after deletion");
+              const calls = await page.evaluate(() => window.calls);
+              assert(calls.list_routing_expectations === 1 && calls.check_routing_expectations === 1 &&
+                calls.add_routing_expectation === 1 && calls.remove_routing_expectation === 1 &&
+                !calls.diagnose_target && !calls.get_core_connections, "unexpected offline IPC");
+              await check("delete");
+            }
+            summary.contexts++;
+          } catch (error) {
+            throw Error([skin, theme, width, step, error.message, ...errors].join(" "));
+          } finally {
+            await page.close();
+          }
+        }
+  console.log("Expectations", browser.version(), summary);
+}
+
 async function subscriptions(browser) {
   const summary = { contexts: 0, checks: 0, labels: 0, lowestContrast: Infinity };
   for (const skin of ["architectural-sketch", "jade-landscape"])
@@ -1040,6 +1154,7 @@ async function audit(browser, options) {
     args: ["--disable-gpu", "--disable-dev-shm-usage"],
   });
   try {
+    if (process.argv[2] === "expectations") return await expectations(b);
     if (process.argv[2] === "subscriptions") return await subscriptions(b);
     if (process.argv[2] === "runtime") return await runtime(b);
     if (process.argv[2] === "bench") return await bench(b);
