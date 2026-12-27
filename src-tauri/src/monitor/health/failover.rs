@@ -278,6 +278,17 @@ impl HealthMonitor {
             .or_else(|| settings.active_node_id.clone())
             .unwrap_or_default();
 
+        // The last probe may already have returned when a manual switch or
+        // restart changes the session. Do not charge its failures to this one.
+        let stale = {
+            let context = self.failure_context.read();
+            !context.0.is_empty() && (context.0 != runtime_id || context.1 != status.instance_id)
+        };
+        if stale || probe.interrupted() {
+            self.consecutive_failures.store(0, Ordering::SeqCst);
+            return Ok(None);
+        }
+
         // Default-off auto-failover: emit an alert notification only, never silently switch nodes.
         // Reset the streak once the threshold is reached so passive monitoring returns to zero timers.
         if !settings.auto_failover_enabled {
@@ -463,8 +474,8 @@ impl HealthMonitor {
         self.core_manager.telemetry().record_failover();
         self.consecutive_failures.store(0, Ordering::SeqCst);
         self.preferred_recovery_streak.store(0, Ordering::SeqCst);
-        let new_started_at = self.core_manager.status().started_at;
-        self.sync_failure_context(&chosen.id, new_started_at);
+        let new_instance = self.core_manager.status().instance_id;
+        self.sync_failure_context(&chosen.id, new_instance);
         self.last_failover_at
             .store(Utc::now().timestamp_millis(), Ordering::SeqCst);
 
@@ -614,8 +625,8 @@ impl HealthMonitor {
 
         self.preferred_recovery_streak.store(0, Ordering::SeqCst);
         self.consecutive_failures.store(0, Ordering::SeqCst);
-        let new_started_at = self.core_manager.status().started_at;
-        self.sync_failure_context(&pref_node.id, new_started_at);
+        let new_instance = self.core_manager.status().instance_id;
+        self.sync_failure_context(&pref_node.id, new_instance);
 
         tracing::info!(
             target: "monitor::health",

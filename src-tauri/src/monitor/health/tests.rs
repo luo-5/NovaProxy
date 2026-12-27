@@ -370,3 +370,67 @@ async fn test_deleted_runtime_node_increments_failure_instead_of_stalling_health
     assert_eq!(ev.previous_node_id, "node-deleted");
     assert_eq!(ev.new_node_id, "node-keep");
 }
+
+#[tokio::test]
+async fn failures_do_not_follow_a_manual_selection_between_probe_and_evaluation() {
+    let db = Database::open_in_memory().unwrap();
+    let work = crate::test_support::WorkDir::new();
+    let manager = CoreManager::new(&work.0, &work.0);
+    let alerts = Arc::new(AtomicUsize::new(0));
+    let counter = alerts.clone();
+    let monitor = HealthMonitor::new(db.clone(), manager).with_health_alert_callback(move |_| {
+        counter.fetch_add(1, Ordering::SeqCst);
+    });
+    let mut settings = db.get_app_settings().unwrap();
+    settings.active_node_id = Some("removed".into());
+    db.save_app_settings(&settings).unwrap();
+    for _ in 0..settings.failover_failure_threshold {
+        assert!(!monitor.check_once().await.unwrap().success);
+    }
+    db.upsert_node(&make_test_node("new", "New", "127.0.0.1", None, None))
+        .unwrap();
+    settings.active_node_id = Some("new".into());
+    db.save_app_settings(&settings).unwrap();
+    monitor.evaluate_failover().await.unwrap();
+    assert_eq!(alerts.load(Ordering::SeqCst), 0);
+    assert_eq!(monitor.get_consecutive_failures(), 0);
+}
+
+#[tokio::test]
+async fn network_cooldown_includes_a_removed_active_node() {
+    let db = Database::open_in_memory().unwrap();
+    let work = crate::test_support::WorkDir::new();
+    db.save_app_settings(&crate::model::AppSettings {
+        active_node_id: Some("removed".into()),
+        ..Default::default()
+    })
+    .unwrap();
+    let monitor = HealthMonitor::new(db, CoreManager::new(&work.0, &work.0));
+    monitor.notify_network_or_resume_event("test");
+    let result = monitor.check_once().await.unwrap();
+    assert_eq!(monitor.get_consecutive_failures(), 0);
+    assert!(result.success && result.latency_ms.is_none());
+    assert!(monitor.get_last_result().is_none());
+}
+
+#[tokio::test]
+async fn restarting_monitor_cannot_revive_the_previous_worker() {
+    let db = Database::open_in_memory().unwrap();
+    let work = crate::test_support::WorkDir::new();
+    let monitor = Arc::new(HealthMonitor::new(db, CoreManager::new(&work.0, &work.0)));
+    // There is no scheduling point between these three calls.
+    let first = monitor.clone().run_loop();
+    monitor.stop();
+    let second = monitor.clone().run_loop();
+    tokio::select! {
+        biased;
+        _ = first => {}
+        _ = std::future::ready(()) => panic!("the retired worker is waiting for new probes"),
+    }
+    assert!(monitor.is_running());
+    drop(second);
+    assert!(
+        !monitor.is_running(),
+        "a dropped worker cannot report running"
+    );
+}

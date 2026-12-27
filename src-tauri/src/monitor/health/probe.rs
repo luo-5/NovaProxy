@@ -76,9 +76,20 @@ impl HealthMonitor {
             .or_else(|| settings.active_node_id.clone())
             .ok_or_else(|| HealthError::General("No active node configured".into()))?;
 
-        self.sync_failure_context(&runtime_id, core_status.started_at);
+        self.sync_failure_context(&runtime_id, core_status.instance_id);
 
-        let Some(node) = self.db.get_node(&runtime_id)? else {
+        let node = self.db.get_node(&runtime_id)?;
+        if self.is_suppressed() {
+            return Ok(HealthCheckResult {
+                node_id: runtime_id,
+                node_name: node.map_or_else(|| "PROXY".into(), |node| node.name),
+                latency_ms: None,
+                success: true,
+                error: Some("Health probe suppressed during network/resume cooldown".to_string()),
+            });
+        }
+
+        let Some(node) = node else {
             // NP-B-02: Never silently drop health monitoring when the live runtime node was
             // deleted or pruned by a subscription refresh; count it as a probe failure so
             // auto-failover or health alerts can recover/notify instead of stalling forever.
@@ -99,16 +110,6 @@ impl HealthMonitor {
             *self.last_result.write() = Some(res.clone());
             return Ok(res);
         };
-
-        if self.is_suppressed() {
-            return Ok(HealthCheckResult {
-                node_id: node.id,
-                node_name: node.name,
-                latency_ms: None,
-                success: true,
-                error: Some("Health probe suppressed during network/resume cooldown".to_string()),
-            });
-        }
 
         let probe_res = if matches!(core_status.lifecycle, CoreLifecycleState::Running) {
             let resolved_ips = resolve_node_ips_for_probe(&node).await;
@@ -151,7 +152,7 @@ impl HealthMonitor {
         };
         if watch.invalid()
             || post_runtime_id.as_deref() != Some(runtime_id.as_str())
-            || post_status.started_at != core_status.started_at
+            || post_status.instance_id != core_status.instance_id
         {
             return discarded();
         }

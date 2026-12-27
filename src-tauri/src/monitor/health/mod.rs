@@ -16,7 +16,7 @@ use crate::storage::Database;
 use chrono::Utc;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
@@ -88,12 +88,12 @@ type HealthAlertCallback = Arc<dyn Fn(&HealthAlertEvent) + Send + Sync>;
 pub struct HealthMonitor {
     db: Database,
     core_manager: CoreManager,
-    running: Arc<AtomicBool>,
+    worker: RwLock<Option<tokio::sync::oneshot::Sender<()>>>,
     wake: tokio::sync::watch::Sender<()>,
     preferred_mihomo_tag: RwLock<Option<(String, String)>>,
     consecutive_failures: Arc<AtomicU32>,
     preferred_recovery_streak: Arc<AtomicU32>,
-    failure_context: Arc<RwLock<(String, Option<i64>)>>,
+    failure_context: Arc<RwLock<(String, Option<u64>)>>,
     last_failover_at: Arc<AtomicI64>,
     last_alert_at: Arc<AtomicI64>,
     suppress_failover_until_ms: Arc<AtomicI64>,
@@ -152,7 +152,7 @@ impl HealthMonitor {
         Self {
             db,
             core_manager,
-            running: Arc::new(AtomicBool::new(false)),
+            worker: RwLock::new(None),
             wake: tokio::sync::watch::channel(()).0,
             preferred_mihomo_tag: RwLock::new(None),
             consecutive_failures: Arc::new(AtomicU32::new(0)),
@@ -210,11 +210,12 @@ impl HealthMonitor {
         until > Utc::now().timestamp_millis()
     }
 
-    fn sync_failure_context(&self, node_id: &str, started_at: Option<i64>) {
+    fn sync_failure_context(&self, node_id: &str, instance: Option<u64>) {
         let mut ctx = self.failure_context.write();
-        if ctx.0 != node_id || ctx.1 != started_at {
+        if ctx.0 != node_id || ctx.1 != instance {
             ctx.0 = node_id.to_string();
-            ctx.1 = started_at;
+            ctx.1 = instance;
+            self.preferred_recovery_streak.store(0, Ordering::SeqCst);
             self.consecutive_failures.store(0, Ordering::SeqCst);
         }
     }
@@ -238,7 +239,10 @@ impl HealthMonitor {
     }
 
     pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::SeqCst)
+        self.worker
+            .read()
+            .as_ref()
+            .is_some_and(|worker| !worker.is_closed())
     }
 
     pub fn get_last_result(&self) -> Option<HealthCheckResult> {
@@ -258,12 +262,25 @@ impl HealthMonitor {
     }
     /// Asynchronous background health monitor loop (safe to spawn via `tauri::async_runtime::spawn`)
     pub fn run_loop(self: Arc<Self>) -> impl std::future::Future<Output = ()> {
-        // Arm synchronously so stop() before the first poll cannot be overwritten.
-        self.running.store(true, Ordering::SeqCst);
-        self.monitor_until_stopped()
+        // Give each invocation its own lifetime. A stop followed immediately by
+        // start must not revive the previous loop, even before its first poll.
+        let (worker, stopped) = tokio::sync::oneshot::channel();
+        if self.worker.write().replace(worker).is_some() {
+            self.wake.send_replace(());
+        }
+        self.monitor_until_stopped(stopped)
     }
 
-    async fn monitor_until_stopped(self: Arc<Self>) {
+    async fn monitor_until_stopped(
+        self: Arc<Self>,
+        mut stopped: tokio::sync::oneshot::Receiver<()>,
+    ) {
+        let mut active = || {
+            matches!(
+                stopped.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            )
+        };
         let mut core_changed = self.core_manager.status_changes();
         let mut settings_changed = self.db.settings_changes();
         let mut wake = self.wake.subscribe();
@@ -272,7 +289,7 @@ impl HealthMonitor {
             self.check_interval
         );
 
-        while self.is_running() {
+        while active() {
             let monitoring = (self.core_manager.status().lifecycle == CoreLifecycleState::Running)
                 .then(|| self.db.get_app_settings().ok())
                 .flatten()
@@ -307,7 +324,7 @@ impl HealthMonitor {
                 _ = tokio::time::sleep(self.check_interval), if arm_timer => {},
                 _ = async { let _ = self.core_manager.logs_buffer().core_warnings().changed().await; }, if passive => {}
             }
-            if !self.is_running() {
+            if !active() {
                 break;
             }
             let elapsed_wall_ms = Utc::now()
@@ -332,7 +349,7 @@ impl HealthMonitor {
                     tracing::warn!(target: "monitor::health", "Health check failed: {}", crate::monitor::logs::sanitize_log_message(&err.to_string()));
                     continue;
                 }
-                if !self.is_running() || wake.has_changed().unwrap_or(true) {
+                if !active() || wake.has_changed().unwrap_or(true) {
                     continue;
                 }
                 match self.evaluate_failover().await {
@@ -351,7 +368,7 @@ impl HealthMonitor {
                         );
                     }
                 }
-                if !self.is_running() || wake.has_changed().unwrap_or(true) {
+                if !active() || wake.has_changed().unwrap_or(true) {
                     continue;
                 }
                 if let Err(err) = self.evaluate_failback().await {
@@ -373,7 +390,7 @@ impl HealthMonitor {
     }
 
     pub fn stop(&self) {
-        self.running.store(false, Ordering::SeqCst);
+        self.worker.write().take();
         self.wake.send_replace(());
     }
 }
