@@ -45,8 +45,11 @@ class Upstream(socketserver.StreamRequestHandler):
             if r.read(3) != b"\x05\x01\x00":
                 return
             kind = r.read(1)[0]
-            r.read({1: 4, 4: 16}[kind] if kind != 3 else r.read(1)[0])
-            if struct.unpack("!H", r.read(2))[0] != self.server.target:
+            address = r.read({1: 4, 4: 16}[kind] if kind != 3 else r.read(1)[0])
+            requested = struct.unpack("!H", r.read(2))[0]
+            if requested != self.server.target:
+                if requested == 443 and kind == 3:
+                    self.server.rejected_https.append(address.decode("ascii"))
                 self.wfile.write(b"\x05\x02\x00\x01" + bytes(6))
                 return
             self.wfile.write(b"\x05\x00\x00\x01" + bytes(6))
@@ -83,12 +86,16 @@ def exercise(core, a, b, target, relay=False):
         root = Path(tmp)
         pids = set()
 
-        def cli(*args, denied=False):
+        def cli(*args, denied=False, rejected_update=False):
             p = subprocess.run([CLI, "-d", root, "--json", *args], env=ENV, text=True,
                                capture_output=True, timeout=90)
             data = json.loads(p.stdout)
             if denied:
                 assert p.returncode in (22, 52, 56) and data.get("code") == p.returncode, data
+                return
+            if rejected_update:
+                assert p.returncode == data.get("code") == 1, data
+                assert "直连" not in p.stdout and "代理未启动" not in p.stdout, data
                 return
             assert not p.returncode, (args[0], data)
             return data
@@ -155,6 +162,20 @@ def exercise(core, a, b, target, relay=False):
                     assert rule["matched_rule_source"] == report["route"]["source"]
                 print("OK standalone Xray rule and diagnostic agreement", flush=True)
             forward(a)
+            # The upstream declines HTTPS without opening any external socket.
+            # Count each actual request to distinguish daemon reuse from a direct
+            # network error, including Xray's SOCKS-only local listener.
+            rules = json.loads((CORES.parent / "rulesets.lock.json").read_text())["rulesets"]
+            for command, domain in [
+                (("self-update", "--check"), "api.github.com"),
+                (("core", "update", "--check"), "api.github.com"),
+                (("ruleset", "update", "sing-geosite-ads"),
+                 rules["sing-geosite-ads"]["url"].split("/")[2]),
+            ]:
+                before = len(a.rejected_https)
+                cli(*command, rejected_update=True)
+                assert domain in a.rejected_https[before:], (core, command, a.rejected_https[before:])
+            print(f"OK {core} daemon reuse for all three update commands", flush=True)
             switched = cli("use", "beta")
             pids.add(switched["pid"])
             assert switched["running"] and switched["hot_switched"] == (core != "xray"), switched
@@ -198,6 +219,7 @@ with contextlib.ExitStack() as resources:
     for proxy_server in proxies:
         proxy_server.target = endpoint
         proxy_server.hits = 0
+        proxy_server.rejected_https = []
     available = [c for c in ("sing-box", "mihomo", "xray") if (CORES / c).is_file()]
     assert available, "Fetch at least one core first"
     for name in available:
