@@ -367,6 +367,19 @@ impl Database {
         })
     }
 
+    /// TUI status refreshes need the switch only, never the custom rule table.
+    #[cfg(feature = "cli")]
+    pub(crate) fn scene_routing_enabled(&self) -> StorageResult<bool> {
+        #[derive(Default, serde::Deserialize)]
+        struct Switch {
+            #[serde(default)]
+            scene_routing_enabled: bool,
+        }
+        Ok(self
+            .get_json_setting::<Switch>(ROUTING_SETTINGS_KEY)?
+            .scene_routing_enabled)
+    }
+
     pub fn get_routing_settings(&self) -> StorageResult<RoutingSettings> {
         let mut settings: RoutingSettings = self.get_json_setting(ROUTING_SETTINGS_KEY)?;
         // Attach custom rules from dedicated table

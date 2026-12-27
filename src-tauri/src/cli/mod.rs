@@ -78,7 +78,10 @@ struct Context {
 
 impl Context {
     fn interactive(&self) -> bool {
-        !self.args.json && std::io::stdout().is_terminal() && std::io::stdin().is_terminal()
+        !tui::active()
+            && !self.args.json
+            && std::io::stdout().is_terminal()
+            && std::io::stdin().is_terminal()
     }
     async fn request(&self, cmd: Cmd) -> Result<Value> {
         let starts = matches!(
@@ -376,7 +379,7 @@ async fn run(ctx: &mut Context, cmd: Option<Cmd>) -> Result<u8> {
         };
         let v = match result {
             Err(Error(2, msg)) if ctx.interactive() && msg.starts_with("多个匹配") => {
-                selector::retarget(&mut cmd, tui::choose(&msg)?)?;
+                selector::retarget(&mut cmd, tui::choose(&msg).await?)?;
                 continue;
             }
             v => v?,

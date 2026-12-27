@@ -58,40 +58,97 @@ def container_health(healthy):
     assert probe.returncode == (0 if healthy else 1) and not probe.stdout and not probe.stderr
 
 
-def terminal():
+def terminal(offline=False, terminate=None):
     master, slave = pty.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+
+    def resize(width, height):
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
+
+    def expect(text):
+        screen = b""
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if select.select([master], [], [], .5)[0]:
+                screen += os.read(master, 16384)
+                # Ratatui may move the cursor between adjacent wide glyphs.
+                visible = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", screen)
+                assert secret.encode() not in visible and uuid.encode() not in visible
+                if text.encode() in visible:
+                    return visible
+        raise AssertionError(f"缺少终端输出 {text}")
+
+    resize(80, 24)
     before = termios.tcgetattr(slave)
     p = sp.Popen([binary, "-d", root, "tui"], stdin=slave, stdout=slave, stderr=slave, env=env)
     try:
-        screen = b""
-        for _ in range(20):
-            if select.select([master], [], [], .5)[0]:
-                screen += os.read(master, 16384)
-                if b"NovaProxy" in screen:
-                    break
-        assert b"NovaProxy" in screen
-        for key, expected in [(b"i", "前置代理"), (b"i5", "场景")]:
-            os.write(master, key)
-            screen = visible = b""
-            deadline = time.monotonic() + 6
-            while time.monotonic() < deadline:
-                if select.select([master], [], [], .5)[0]:
-                    screen += os.read(master, 16384)
-                    # Ratatui may move the cursor between adjacent wide glyphs.
-                    visible = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", screen)
-                    if expected.encode() in visible:
-                        break
-            assert secret.encode() not in visible and uuid.encode() not in visible
-            assert expected.encode() in visible, expected
-        os.write(master, b"q")
-        assert p.wait(timeout=8) == 0 and before == termios.tcgetattr(slave)
+        assert "场景".encode() not in expect("策略组")
+        resize(45, 12)
+        expect("终端过小")
+        if terminate is not None:
+            p.send_signal(terminate)
+            assert p.wait(timeout=8) == 130
+        else:
+            resize(80, 24)
+            expect("NovaProxy")
+            os.write(master, b"i")
+            assert "已隐藏".encode() in expect("前置代理")
+            if offline:
+                # A change in sort order must keep the selected node by ID.
+                os.write(master, b"iooi")
+                assert b"19991" in expect("前置代理")
+                # The selected node disappears between refreshes. No action may
+                # fall through to the row that now occupies the old index.
+                os.write(master, b"iki")
+                expect("19992")
+                os.write(master, b"i")
+                cli("node", "rm", "2", "-y")
+                expect("重新选择")
+                os.write(master, b"i6")
+                expect("演示分组")
+                cli("scene", "enable")
+                expect("场景")
+                os.write(master, b"5")
+                expect("切换")
+                os.write(master, b"g")
+                expect("应用到场景")
+                os.write(master, b"\r")
+                expect("已保存")
+                assert cli("scene", "ls", "--json")[0]["group"] == "演示分组"
+                os.write(master, b"e")
+                wait_for(lambda: not cli("status", "--json")["scene_routing_enabled"])
+                # The same TUI must survive both service restarts, including a missing socket.
+                for _ in range(2):
+                    daemon = sp.Popen([binary, "-d", root, "daemon"], env=env)
+                    try:
+                        wait_for(lambda: (root / "daemon.json").exists())
+                        # Ratatui keeps the prefix “守护进程已” unchanged across reconnects.
+                        expect("连接")
+                    finally:
+                        daemon.terminate()
+                        assert daemon.wait(timeout=8) == 0
+                    expect("等待重连")
+            else:
+                os.write(master, b"i")
+            os.write(master, b"q")
+            assert p.wait(timeout=8) == 0
+        assert before == termios.tcgetattr(slave)
     finally:
         if p.poll() is None:
             p.kill()
             p.wait()
         os.close(slave)
         os.close(master)
+
+
+def terminal_offline():
+    cli("init", "--key-mode", "file")
+    cli("node", "add", f"trojan://{secret}@127.0.0.1:19991#香港甲", "--use")
+    cli("node", "add", f"vless://{uuid}@127.0.0.1:19992#A")
+    cli("group", "add", "演示分组", "--type", "selector", "--nodes", "1")
+    terminal(offline=True)
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        terminal(offline=True, terminate=sig)
+    print("OK PTY resize, privacy, policy groups, opt-in scenes, daemon restarts and signal cleanup")
 
 
 def rpc(method, **params):
@@ -398,13 +455,17 @@ def exercise():
 
 
 with contextlib.ExitStack() as stack:
-    if len(sys.argv) > 2:
+    tui_only = sys.argv[2:] == ["--tui-only"]
+    if len(sys.argv) > 2 and not tui_only:
         root = Path(sys.argv[2])
         root.mkdir(mode=0o700)
     else:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
     try:
-        exercise()
+        if tui_only:
+            terminal_offline()
+        else:
+            exercise()
     finally:
         if (root / "daemon.json").exists():
             with contextlib.suppress(OSError, ValueError):

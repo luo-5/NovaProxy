@@ -158,6 +158,8 @@ pub async fn status(rt: &Runtime) -> Result<Value> {
     Ok(json!({
         "running": running(s),
         "daemon": rt.online,
+        "scene_routing_enabled": s.db.scene_routing_enabled()?,
+        "config_dirty": s.core_manager.is_config_dirty(),
         "node": n.as_ref().map(|v|output::clean(&v.name)),
         "protocol": n.as_ref().map(|v|v.protocol.as_str()),
         "latency": n.and_then(|n|n.latency),

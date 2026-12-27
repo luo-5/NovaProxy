@@ -117,7 +117,7 @@ novaproxy-cli rule preset apply dev --dry-run --json
 
 `up` 自动启动后台进程，`down` 会同时退出自动启动的进程，`down --keep-daemon` 仅停核心。手动运行 `daemon` 或 `daemon --auto-connect` 后，`down` 保留守护进程。用 SIGTERM 停止它。`up -f` 适合前台调试。显式 `-d` 时默认 socket 位于数据目录，否则优先使用 `$XDG_RUNTIME_DIR/novaproxy/cli.sock`。可用 `--socket` 或 `NOVAPROXY_CLI_SOCKET` 指定专属目录下的路径；不要共用公共目录。单个 IPC 请求上限 4 MiB，大文件请用 `node import 文件名`，本地文件和标准输入上限 10 MiB。
 
-在 80×24 或更大终端运行 `tui`。按 Tab 换页，方向键或 j/k 移动，/ 搜索，Enter 切换，s 启停，m 切换模式，t/T 测速，o 排序。订阅页用 u/U 刷新，连接页用 x/X 关闭，日志页用 f 跟随、c 清屏、1–4 过滤级别。顶部波形保留最近 60 次下载速率采样。节点页按 i 查看脱敏详情。按 5 进入场景页，e 切换开关，Enter 轮换目标，按屏幕提示决定是否重启。按 ? 查看帮助。q 或 Ctrl+C 退出并保留代理，Q 停止代理再退出。
+在 80×24 或更大终端运行 `tui`。按 Tab 换页，方向键或 j/k 移动，/ 搜索，Enter 切换，s 启停，m 切换模式，t/T 测速，o 排序。订阅页用 u/U 刷新，连接页用 x/X 关闭，日志页用 f 跟随、c 清屏、1–4 过滤级别。顶部波形保留最近 60 次下载速率采样。节点页按 i 查看脱敏详情，地址会隐藏。按 6 查看策略组、成员数和当前节点。执行 `novaproxy-cli scene enable` 后，按 5 进入场景页，Enter 轮换目标，g 选择自定义策略组，e 关闭场景分流。屏幕会提示是否已热切换或需要重启。终端小于 80×24 时会暂停交互，放大后可继续。按 ? 查看帮助。q 或 Ctrl+C 退出并保留代理，Q 停止代理再退出。
 
 ## systemd 与 TUN
 
