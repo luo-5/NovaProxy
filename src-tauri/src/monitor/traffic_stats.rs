@@ -84,6 +84,10 @@ impl ConnectionTrafficDeltaTracker {
             if let Some(list) = conns {
                 for c in list {
                     if let Some(id) = c.get("id").and_then(|v| v.as_str()) {
+                        // Keep the first row, just like subsequent samples.
+                        if id.is_empty() || self.seen_conns.contains_key(id) {
+                            continue;
+                        }
                         let up = c.get("upload").and_then(|v| v.as_u64()).unwrap_or(0);
                         let down = c.get("download").and_then(|v| v.as_u64()).unwrap_or(0);
                         self.seen_conns.insert(id.to_string(), (up, down));
@@ -372,6 +376,26 @@ mod tests {
         assert!(ingest(json!({"uploadTotal":505})).is_zero());
         let delta = ingest(json!({"uploadTotal":520,"downloadTotal":660}));
         assert_eq!((delta.proxy_up, delta.proxy_down), (20, 60));
+    }
+
+    #[test]
+    fn duplicate_first_snapshot_does_not_move_proxy_bytes_into_direct_traffic() {
+        let mut tracker = ConnectionTrafficDeltaTracker::default();
+        let mut sample = |total, rows: serde_json::Value| {
+            tracker.ingest(
+                (Some(1), 9090),
+                RoutingMode::Rule,
+                &json!({
+                    "uploadTotal":total, "downloadTotal":0, "connections":rows
+                }),
+            )
+        };
+        let row = |bytes| json!({"id":"d","upload":bytes,"download":0,"chains":["DIRECT"]});
+        sample(100, json!([row(100), row(0)]));
+        for total in [125, 150] {
+            let delta = sample(total, json!([row(100 + (total - 100) / 25), row(0)]));
+            assert_eq!((delta.direct_up, delta.proxy_up), (1, 24));
+        }
     }
 
     #[test]
