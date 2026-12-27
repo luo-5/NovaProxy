@@ -42,6 +42,11 @@ struct Envelope {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BackupPayload {
+    // Some payloads include the local simulator key at the top level. Consume
+    // just this key without importing targets/notes or relaxing the rest of
+    // the schema. The authenticated envelope's size limit still applies.
+    #[serde(default, rename = "routing_expectations", skip_serializing)]
+    pub(crate) _local_examples: serde::de::IgnoredAny,
     pub subscriptions: Vec<Subscription>,
     pub nodes: Vec<ProxyNode>,
     pub groups: Vec<NodeGroup>,
@@ -600,6 +605,43 @@ mod tests {
             out.list_subscriptions().unwrap()
         );
         assert!(db.get_app_settings().unwrap().clash_api_secret.is_some());
+    }
+
+    #[test]
+    fn backup_preserves_only_local_examples_in_both_restore_modes() {
+        use crate::service::expectations::Edit;
+        let db = seed();
+        let input = serde_json::json!({
+            "target":"office.invalid", "expected_action":"direct", "note":"private-example"
+        });
+        let local = db
+            .routing_examples(
+                true,
+                Edit::Add(serde_json::from_value(input.clone()).unwrap()),
+            )
+            .unwrap();
+        let portable = serde_json::to_value(db.backup_snapshot().unwrap()).unwrap();
+        assert!(portable.get("routing_expectations").is_none());
+        assert!(!portable.to_string().contains("private-example"));
+        let mut unknown = portable.clone();
+        unknown["unrecognized"] = serde_json::json!([]);
+        assert!(serde_json::from_value::<BackupPayload>(unknown).is_err());
+        for mode in [BackupRestoreMode::Merge, BackupRestoreMode::Replace] {
+            for extra in [
+                None,
+                Some(serde_json::json!("invalid")),
+                Some(serde_json::json!(vec![&input; 65])),
+            ] {
+                let mut value = portable.clone();
+                if let Some(extra) = extra {
+                    value["routing_expectations"] = extra;
+                }
+                let mut data: BackupPayload = serde_json::from_value(value).unwrap();
+                data.validate_and_clean().unwrap();
+                db.apply_backup(data, mode).unwrap();
+                assert_eq!(db.routing_examples(true, Edit::List).unwrap(), local);
+            }
+        }
     }
 
     #[test]

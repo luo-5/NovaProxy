@@ -16,6 +16,7 @@ impl Database {
             read_json_setting_conn(&tx, ROUTING_SETTINGS_KEY, true)?;
         routing_settings.custom_rules = Self::list_routing_rules_conn(&tx)?;
         let data = BackupPayload {
+            _local_examples: serde::de::IgnoredAny,
             subscriptions: self.list_subscriptions_conn(&tx)?,
             nodes: self.list_nodes_conn(&tx, true)?,
             groups: Self::list_groups_conn(&tx)?,
