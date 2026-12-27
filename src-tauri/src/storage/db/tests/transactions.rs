@@ -298,3 +298,107 @@ fn selection_cleanup_rechecks_reimported_ids_and_legacy_names() {
     db.clear_deleted_selection(Some(&node.id)).unwrap();
     assert!(db.get_app_settings().unwrap().active_node_id.as_deref() == Some(node.id.as_str()));
 }
+
+#[test]
+fn subscription_refresh_preserves_surviving_groups_and_clears_deleted_references() {
+    let (db, sub, mut report) = refresh_fixture();
+    let group = NodeGroup {
+        id: format!("sub:{}:primary", sub.id),
+        name: "primary".into(),
+        node_ids: vec![report.nodes[0].id.clone()],
+        ..Default::default()
+    };
+    db.upsert_group(&group).unwrap();
+    let mut node = report.nodes[0].clone();
+    node.subscription_id = Some(sub.id.clone());
+    node.group_id = Some(group.id.clone());
+    db.upsert_node(&node).unwrap();
+    report.groups.push(group);
+    let refreshed = db
+        .commit_subscription_report(&sub, None, report.clone())
+        .unwrap();
+    assert_eq!(refreshed.nodes[0].group_id, node.group_id);
+    assert_eq!(
+        db.get_node(&node.id).unwrap().unwrap().group_id,
+        node.group_id
+    );
+
+    report.groups.clear();
+    let refreshed = db
+        .commit_subscription_report(&sub, None, report.clone())
+        .unwrap();
+    assert!(db.list_groups().unwrap().is_empty());
+    assert!(refreshed.nodes[0].group_id.is_none());
+    assert!(db.get_node(&node.id).unwrap().unwrap().group_id.is_none());
+    assert!(db.list_nodes().unwrap()[0].group_id.is_none());
+    assert!(db.list_nodes_by_subscription(&sub.id).unwrap()[0]
+        .group_id
+        .is_none());
+    assert!(db.backup_snapshot().unwrap().nodes[0].group_id.is_none());
+
+    // Force an actual write so a stale group ID would violate the foreign key.
+    report.nodes[0].port += 1;
+    let again = db.commit_subscription_report(&sub, None, report).unwrap();
+    assert!(again.nodes[0].group_id.is_none());
+}
+
+#[test]
+fn manual_reimport_does_not_resurrect_deleted_policy_membership() {
+    let db = Database::open_in_memory().unwrap();
+    let mut node = sample_node("manual", None);
+    let group = NodeGroup {
+        id: "policy".into(),
+        name: "policy".into(),
+        node_ids: vec![node.id.clone()],
+        is_user_defined: true,
+        ..Default::default()
+    };
+    db.save_user_group(&group, true).unwrap();
+    node.group_id = Some(group.id.clone());
+    db.upsert_node(&node).unwrap();
+    db.delete_user_group(&group.id).unwrap();
+    let saved = db
+        .import_manual_nodes(vec![sample_node("fresh", None)])
+        .unwrap();
+    assert_eq!(saved[0].id, node.id);
+    assert!(saved[0].group_id.is_none());
+}
+
+#[test]
+fn unreadable_inventory_rolls_back_refresh_without_notifying_observers() {
+    let (db, sub, report) = refresh_fixture();
+    let node = sample_node("stale", Some(&sub.id));
+    db.upsert_node(&node).unwrap();
+    let corrupt = db.encrypt_secret("{invalid").unwrap();
+    db.conn
+        .lock()
+        .execute("UPDATE nodes SET node_json=?1", [corrupt])
+        .unwrap();
+    let changes = db.subscription_changes();
+    let mut edited = sub.clone();
+    edited.name = "not committed".into();
+    assert!(db
+        .commit_subscription_report(&edited, None, report)
+        .is_err());
+    assert_eq!(db.get_subscription(&sub.id).unwrap(), Some(sub));
+    assert!(db.get_node("incoming").unwrap().is_none());
+    assert!(db.get_node(&node.id).is_err());
+    assert!(!changes.has_changed().unwrap());
+}
+
+#[test]
+fn node_order_overflow_rolls_back_manual_and_subscription_imports() {
+    let (db, sub, mut report) = refresh_fixture();
+    let mut full = sample_node("last", None);
+    full.sort_order = i32::MAX - 1;
+    db.upsert_node(&full).unwrap();
+    report.nodes[0].port = 444;
+    let mut another = sample_node("another", None);
+    another.port = 445;
+    report.nodes.push(another);
+    let changes = db.node_edits();
+    assert!(db.import_manual_nodes(report.nodes.clone()).is_err());
+    assert!(db.sync_subscription_nodes(&sub.id, report.nodes).is_err());
+    assert_eq!(db.list_nodes().unwrap(), [full]);
+    assert!(!changes.has_changed().unwrap());
+}

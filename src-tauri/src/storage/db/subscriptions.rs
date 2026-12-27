@@ -152,8 +152,20 @@ impl Database {
         }
         let keys = Self::group_keys(&report.nodes, &report.groups);
         report.nodes = self.sync_subscription_nodes_tx(&tx, &source.id, report.nodes)?;
-        report.groups =
+        let (groups, removed) =
             Self::sync_groups_tx(&tx, Some(&source.id), keys, &report.nodes, report.groups)?;
+        report.groups = groups;
+        if !removed.is_empty() {
+            for node in &mut report.nodes {
+                if node
+                    .group_id
+                    .as_ref()
+                    .is_some_and(|id| removed.contains(id))
+                {
+                    node.group_id = None;
+                }
+            }
+        }
         tx.commit()?;
         drop(conn);
         self.notify_subscription_change();

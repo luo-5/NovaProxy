@@ -82,23 +82,25 @@ impl Database {
         Ok(None)
     }
 
+    // SQLite updates these columns independently of the encrypted payload.
+    // In particular ON DELETE SET NULL clears group_id, not node_json.
+    fn node_from_row(&self, row: &rusqlite::Row<'_>) -> StorageResult<ProxyNode> {
+        let stored_json: String = row.get(0)?;
+        let json = Zeroizing::new(self.decrypt_secret(&stored_json)?);
+        let mut node: ProxyNode = serde_json::from_str(&json)?;
+        node.latency = row.get(1)?;
+        node.sort_order = row.get(2)?;
+        node.group_id = row.get(3)?;
+        Ok(node)
+    }
+
     pub fn get_node(&self, id: &str) -> StorageResult<Option<ProxyNode>> {
         let conn = self.conn.lock();
-        let row: Option<(String, Option<i64>, i32)> = conn
-            .prepare_cached("SELECT node_json, latency_ms, sort_order FROM nodes WHERE id = ?1")?
-            .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .optional()?;
-
-        match row {
-            Some((stored_json, latency_ms, sort_order)) => {
-                let json_str = Zeroizing::new(self.decrypt_secret(&stored_json)?);
-                let mut node: ProxyNode = serde_json::from_str(&json_str)?;
-                node.latency = latency_ms;
-                node.sort_order = sort_order;
-                Ok(Some(node))
-            }
-            None => Ok(None),
-        }
+        let mut stmt = conn.prepare_cached(
+            "SELECT node_json, latency_ms, sort_order, group_id FROM nodes WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query([id])?;
+        rows.next()?.map(|row| self.node_from_row(row)).transpose()
     }
 
     pub(crate) fn edit_nodes_checked(
@@ -130,76 +132,39 @@ impl Database {
         conn: &rusqlite::Connection,
         strict: bool,
     ) -> StorageResult<Vec<ProxyNode>> {
-        let mut stmt = conn.prepare_cached(
-            "SELECT id, node_json, latency_ms, sort_order
-             FROM nodes ORDER BY sort_order ASC, created_at ASC",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<i64>>(2)?,
-                r.get::<_, i32>(3)?,
-            ))
-        })?;
-        let mut nodes = Vec::new();
-        for row in rows {
-            let (row_id, stored_json, latency_ms, sort_order) = row?;
-            let json_str = Zeroizing::new(self.decrypt_secret(&stored_json)?);
-            match serde_json::from_str::<ProxyNode>(&json_str) {
-                Ok(mut node) => {
-                    node.latency = latency_ms;
-                    node.sort_order = sort_order;
-                    nodes.push(node);
-                }
-                Err(err) if strict => return Err(err.into()),
-                Err(err) => {
-                    tracing::warn!(
-                        node_id = %row_id,
-                        error = %err,
-                        "Skipping corrupted node row during list_nodes"
-                    );
-                }
-            }
-        }
-        Ok(nodes)
+        self.read_nodes(conn, None, strict)
     }
 
     pub fn list_nodes_by_subscription(
         &self,
         subscription_id: &str,
     ) -> StorageResult<Vec<ProxyNode>> {
-        let conn = self.conn.lock();
-        let mut stmt = conn.prepare_cached(
-            "SELECT id, node_json, latency_ms, sort_order
-             FROM nodes WHERE subscription_id = ?1 ORDER BY sort_order ASC, created_at ASC",
-        )?;
-        let rows = stmt.query_map(params![subscription_id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<i64>>(2)?,
-                r.get::<_, i32>(3)?,
-            ))
+        self.read_nodes(&self.conn.lock(), Some(subscription_id), false)
+    }
+
+    fn read_nodes(
+        &self,
+        conn: &rusqlite::Connection,
+        subscription_id: Option<&str>,
+        strict: bool,
+    ) -> StorageResult<Vec<ProxyNode>> {
+        let mut stmt = conn.prepare_cached(if subscription_id.is_some() {
+            "SELECT node_json, latency_ms, sort_order, group_id, id
+             FROM nodes WHERE subscription_id = ?1 ORDER BY sort_order ASC, created_at ASC"
+        } else {
+            "SELECT node_json, latency_ms, sort_order, group_id, id
+             FROM nodes ORDER BY sort_order ASC, created_at ASC"
         })?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(subscription_id))?;
         let mut nodes = Vec::new();
-        for row in rows {
-            let (row_id, stored_json, latency_ms, sort_order) = row?;
-            let json_str = Zeroizing::new(self.decrypt_secret(&stored_json)?);
-            match serde_json::from_str::<ProxyNode>(&json_str) {
-                Ok(mut node) => {
-                    node.latency = latency_ms;
-                    node.sort_order = sort_order;
-                    nodes.push(node);
+        while let Some(row) = rows.next()? {
+            match self.node_from_row(row) {
+                Ok(node) => nodes.push(node),
+                Err(super::StorageError::Json(_)) if !strict => {
+                    let row_id: String = row.get(4)?;
+                    tracing::warn!(node_id = %row_id, "Skipping corrupted node row");
                 }
-                Err(err) => {
-                    tracing::warn!(
-                        node_id = %row_id,
-                        subscription_id = %subscription_id,
-                        error = %err,
-                        "Skipping corrupted node row during list_nodes_by_subscription"
-                    );
-                }
+                Err(err) => return Err(err),
             }
         }
         Ok(nodes)
@@ -308,31 +273,9 @@ impl Database {
         subscription_id: &str,
         incoming_nodes: Vec<ProxyNode>,
     ) -> StorageResult<Vec<ProxyNode>> {
-        let existing = {
-            let mut stmt = tx.prepare_cached(
-                "SELECT node_json, latency_ms, sort_order FROM nodes
-                 WHERE subscription_id = ?1
-                 ORDER BY sort_order ASC, created_at ASC",
-            )?;
-            let rows = stmt.query_map(params![subscription_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<i64>>(1)?,
-                    r.get::<_, i32>(2)?,
-                ))
-            })?;
-            let mut list = Vec::new();
-            for row in rows {
-                let (stored_json, latency_ms, sort_order) = row?;
-                let json_str = Zeroizing::new(self.decrypt_secret(&stored_json)?);
-                if let Ok(mut node) = serde_json::from_str::<ProxyNode>(&json_str) {
-                    node.latency = latency_ms;
-                    node.sort_order = sort_order;
-                    list.push(node);
-                }
-            }
-            list
-        };
+        // A refresh must not silently retain unreadable rows while replacing
+        // the subscription metadata and the rest of its inventory.
+        let existing = self.read_nodes(tx, Some(subscription_id), true)?;
         let by_id: std::collections::HashMap<_, _> =
             existing.iter().map(|n| (n.id.as_str(), n)).collect();
         let mut merged =
@@ -345,14 +288,14 @@ impl Database {
                 "SELECT COALESCE(MAX(sort_order), -1) FROM nodes WHERE subscription_id IS NULL OR subscription_id != ?1",
                 params![subscription_id],
                 |r| r.get(0),
-            )
-            .unwrap_or(-1);
+            )?;
         let existing_max_sort: i32 = existing.iter().map(|n| n.sort_order).max().unwrap_or(-1);
-        let mut next_sort = global_max_sort.max(existing_max_sort).saturating_add(1);
+        let mut next_sort = i64::from(global_max_sort.max(existing_max_sort)) + 1;
         for node in &mut merged {
             if !by_id.contains_key(node.id.as_str()) {
-                node.sort_order = next_sort;
-                next_sort = next_sort.saturating_add(1);
+                node.sort_order = i32::try_from(next_sort)
+                    .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, next_sort))?;
+                next_sort += 1;
             }
         }
 
@@ -387,30 +330,7 @@ impl Database {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
 
-        let all_existing = {
-            let mut stmt = tx.prepare_cached(
-                "SELECT node_json, latency_ms, sort_order FROM nodes
-                 ORDER BY sort_order ASC, created_at ASC",
-            )?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<i64>>(1)?,
-                    r.get::<_, i32>(2)?,
-                ))
-            })?;
-            let mut list = Vec::new();
-            for row in rows {
-                let (stored_json, latency_ms, sort_order) = row?;
-                let json_str = Zeroizing::new(self.decrypt_secret(&stored_json)?);
-                if let Ok(mut node) = serde_json::from_str::<ProxyNode>(&json_str) {
-                    node.latency = latency_ms;
-                    node.sort_order = sort_order;
-                    list.push(node);
-                }
-            }
-            list
-        };
+        let all_existing = self.list_nodes_conn(&tx, true)?;
         let mut existing_manual_by_fp = std::collections::HashMap::new();
         let mut max_sort_order = all_existing
             .iter()
@@ -436,7 +356,9 @@ impl Database {
                 node.latency = prev.latency;
                 node.group_id = prev.group_id.clone();
             } else {
-                max_sort_order += 1;
+                max_sort_order = max_sort_order.checked_add(1).ok_or_else(|| {
+                    rusqlite::Error::IntegralValueOutOfRange(0, i64::from(max_sort_order) + 1)
+                })?;
                 node.sort_order = max_sort_order;
             }
             let plain_json = Zeroizing::new(serde_json::to_string(&node)?);
