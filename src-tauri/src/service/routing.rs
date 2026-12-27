@@ -288,24 +288,35 @@ pub fn resolve_simulator_ipv4_only(
     crate::generator::dns::resolve_effective_ipv4_only_dns(app_settings, dns, active_node).1
 }
 
-pub async fn simulate_routing_rule_impl(
-    once: bool,
-    state: &AppState,
-    input: crate::generator::rule_simulator::RuleSimulationInput,
-) -> Result<crate::generator::rule_simulator::RuleSimulationResult, String> {
-    let db = state.db.clone();
-    let core_manager = state.core_manager.clone();
-    run_blocking(move || {
-        let app_settings = db.get_app_settings().map_err(|e| e.to_string())?;
-        if !once && !app_settings.rule_simulator_enabled {
-            return Err("Routing rule simulator is disabled".to_string());
-        }
-        let nodes = db.list_nodes().map_err(|e| e.to_string())?;
-        let groups = db
-            .list_groups()
-            .map_err(|_| "Could not read routing groups".to_owned())?;
-        let dns = db.get_dns_settings().map_err(|e| e.to_string())?;
-        let mut routing = db.get_routing_settings().map_err(|e| e.to_string())?;
+// Build the simulator once per command. A batch never consults the online
+// diagnostics path or the connection feed, even when a target needs DNS.
+pub(super) struct Simulator {
+    pub routing: crate::model::RoutingSettings,
+    pub nodes: Vec<ProxyNode>,
+    pub groups: Vec<crate::model::NodeGroup>,
+    pub active_id: Option<String>,
+    pub ipv4_only: bool,
+    pub primary: Option<CoreType>,
+}
+
+impl Simulator {
+    pub(super) fn load(
+        state: &AppState,
+        once: bool,
+        explicit: Option<CoreType>,
+    ) -> Result<Self, String> {
+        let core_manager = &state.core_manager;
+        let crate::storage::db::SimulationInputs {
+            app_settings,
+            nodes,
+            groups,
+            dns,
+            mut routing,
+        } = state
+            .db
+            .simulation_inputs(once)
+            .map_err(|_| "expect:storage")?
+            .ok_or("expect:disabled")?;
         let (status, live_dns) = core_manager.diagnostic_snapshot();
         routing.mode = live_dns
             .as_ref()
@@ -326,7 +337,9 @@ pub async fn simulate_routing_rule_impl(
             || resolve_simulator_ipv4_only(&app_settings, &dns, &nodes, active_id),
             |d| !d.ipv6,
         );
-        let primary = if running {
+        let primary = if explicit.is_some() {
+            explicit
+        } else if running {
             status.active_core
         } else {
             // Avoid building a configuration on the common non-Xray path.
@@ -351,11 +364,40 @@ pub async fn simulate_routing_rule_impl(
                 None
             }
         };
+
+        Ok(Self {
+            active_id: active_id.map(str::to_owned),
+            routing,
+            nodes,
+            groups,
+            ipv4_only,
+            primary,
+        })
+    }
+
+    pub(super) fn simulate(
+        &self,
+        input: &crate::generator::rule_simulator::RuleSimulationInput,
+    ) -> Result<crate::generator::rule_simulator::RuleSimulationResult, String> {
         crate::generator::rule_simulator::simulate_for_core(
-            &input, &routing, &nodes, &groups, active_id, ipv4_only, primary,
+            input,
+            &self.routing,
+            &self.nodes,
+            &self.groups,
+            self.active_id.as_deref(),
+            self.ipv4_only,
+            self.primary,
         )
-    })
-    .await
+    }
+}
+
+pub async fn simulate_routing_rule_impl(
+    once: bool,
+    state: &AppState,
+    input: crate::generator::rule_simulator::RuleSimulationInput,
+) -> Result<crate::generator::rule_simulator::RuleSimulationResult, String> {
+    let state = state.clone();
+    run_blocking(move || Simulator::load(&state, once, None)?.simulate(&input)).await
 }
 
 #[cfg(test)]

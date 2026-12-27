@@ -1,5 +1,6 @@
 pub mod backup;
 pub mod diagnose;
+pub(crate) mod expectations;
 pub mod groups;
 pub mod nodes;
 pub mod routing;

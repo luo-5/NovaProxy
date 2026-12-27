@@ -21,7 +21,7 @@ use std::net::IpAddr;
 const INVALID: &str = "请输入有效的域名或 IP 地址和非零端口";
 const UNAVAILABLE: &str = "无法读取诊断所需的设置";
 
-fn normalize_target(raw: &str) -> Result<String, String> {
+pub(super) fn normalize_target(raw: &str) -> Result<String, String> {
     let raw = raw.trim();
     if let Ok(ip) = raw.parse::<IpAddr>() {
         return Ok(ip.to_string());

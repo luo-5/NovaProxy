@@ -1,11 +1,13 @@
 //! Data models for NovaProxy
 //! Includes ProxyNode, Subscription, Settings, and Routing rules.
 
+mod expectation;
 pub mod node;
 pub mod routing;
 pub mod settings;
 pub mod subscription;
 
+pub use expectation::*;
 pub use node::*;
 pub use routing::*;
 pub use settings::*;
@@ -127,6 +129,12 @@ pub fn generate_typescript_bindings() -> String {
         ServiceReachabilityItem::decl(),
         ThroughputCheckResult::decl(),
         NodeExitCheckReport::decl(),
+        ExpectedAction::decl(),
+        ExpectationProtocol::decl(),
+        RoutingExpectation::decl(),
+        ExpectationVerdict::decl(),
+        ExpectationReason::decl(),
+        RoutingExpectationResult::decl(),
         RuleSimulationInput::decl(),
         RuleEvaluationStep::decl(),
         RuleSimulationResult::decl(),

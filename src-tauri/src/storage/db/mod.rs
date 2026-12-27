@@ -1,4 +1,6 @@
 mod backup;
+mod expectations;
+pub(crate) use expectations::SimulationInputs;
 mod groups;
 mod latency;
 mod migrations;

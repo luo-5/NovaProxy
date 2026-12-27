@@ -1,4 +1,7 @@
-use crate::model::{CoreType, DnsSettings, RoutingSettings, RuleItem};
+use crate::model::{
+    CoreType, DnsSettings, RoutingExpectation, RoutingExpectationResult, RoutingSettings, RuleItem,
+};
+use crate::service::expectations::{self, Edit};
 use tauri::State;
 
 use super::core::resolve_target_node_ips;
@@ -202,4 +205,34 @@ pub async fn diagnose_target(
     online: bool,
 ) -> Result<serde_json::Value, String> {
     crate::service::diagnose::diagnose(&state, input, &proto, online, false).await
+}
+
+#[tauri::command]
+pub async fn list_routing_expectations(
+    state: State<'_, AppState>,
+) -> Result<Vec<RoutingExpectation>, String> {
+    expectations::edit(&state, false, Edit::List).await
+}
+
+#[tauri::command]
+pub async fn add_routing_expectation(
+    state: State<'_, AppState>,
+    input: RoutingExpectation,
+) -> Result<Vec<RoutingExpectation>, String> {
+    expectations::edit(&state, false, Edit::Add(input)).await
+}
+
+#[tauri::command]
+pub async fn remove_routing_expectation(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<RoutingExpectation>, String> {
+    expectations::edit(&state, false, Edit::Remove(id)).await
+}
+
+#[tauri::command]
+pub async fn check_routing_expectations(
+    state: State<'_, AppState>,
+) -> Result<Vec<RoutingExpectationResult>, String> {
+    expectations::check(&state, false, None).await
 }

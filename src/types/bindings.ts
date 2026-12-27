@@ -166,6 +166,18 @@ export type ThroughputCheckResult = { bytes_downloaded: number, duration_ms: num
 
 export type NodeExitCheckReport = { node_id: string, node_name: string, checked_at: number, duration_ms: number, exit_ip: string | null, country: string | null, country_code: string | null, city: string | null, asn: string | null, org: string | null, ip_error: string | null, services: Array<ServiceReachabilityItem>, throughput: ThroughputCheckResult | null, };
 
+export type ExpectedAction = "proxy" | "direct" | "block";
+
+export type ExpectationProtocol = "tcp" | "udp";
+
+export type RoutingExpectation = { id: string, target: string, port: number | null, proto: ExpectationProtocol | null, expected_action: ExpectedAction, expected_target_group: string | null, note: string | null, };
+
+export type ExpectationVerdict = "matched" | "changed" | "indeterminate";
+
+export type ExpectationReason = "matched" | "action_changed" | "group_changed" | "needs_dns" | "external_ruleset" | "missing_context" | "unsupported";
+
+export type RoutingExpectationResult = { id: string, expectation: RoutingExpectation, verdict: ExpectationVerdict, actual_action: ExpectedAction | null, actual_source: string, actual_group: string | null, reason: ExpectationReason, offline_only: boolean, };
+
 export type RuleSimulationInput = { query: string, process_name: string | null, port: number | null, };
 
 export type RuleEvaluationStep = { stage: string, matched: boolean, detail: string, };
