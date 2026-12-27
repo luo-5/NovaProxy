@@ -176,3 +176,74 @@ fn test_collect_tun_route_excludes_and_wg_ipv4_only() {
     assert_eq!(os_remote["server"], "8.8.8.8");
     assert_eq!(os_remote["detour"], "proxy");
 }
+
+#[test]
+fn explicit_dns_ports_and_transports_survive_xray_modes() {
+    let dns = DnsSettings {
+        domestic_dns: vec!["[2001:db8::1]:5353".into()],
+        remote_dns: vec![
+            "192.0.2.1:5300".into(),
+            "udp://192.0.2.2:5301".into(),
+            "tcp://[2001:db8::2]:9953".into(),
+            "https+local://example.org:444/dns-query".into(),
+            "tls://example.org:8853".into(),
+        ],
+        ..Default::default()
+    };
+    let mut route = RoutingSettings {
+        cn_direct: true,
+        ..Default::default()
+    };
+    let rule = generate_xray_dns_for_routing(&dns, &route);
+    assert_eq!(
+        rule["servers"][0],
+        json!({"address":"192.0.2.1", "port":5300})
+    );
+    assert_eq!(
+        rule["servers"][1],
+        json!({"address":"192.0.2.2", "port":5301})
+    );
+    for i in 2..5 {
+        assert_eq!(rule["servers"][i], dns.remote_dns[i]);
+    }
+    assert_eq!(
+        rule["servers"][5],
+        json!({"address":"2001:db8::1","port":5353,"domains":["domain:cn"]})
+    );
+    route.mode = RoutingMode::Direct;
+    let direct = generate_xray_dns_for_routing(&dns, &route);
+    assert_eq!(
+        direct["servers"],
+        json!([{"address":"2001:db8::1","port":5353}])
+    );
+    route.mode = RoutingMode::Global;
+    let global = generate_xray_dns_for_routing(&dns, &route);
+    assert_eq!(global["servers"].as_array().unwrap().len(), 5);
+}
+
+#[test]
+fn dns_strategy_only_restricts_addresses_even_without_the_disable_flag() {
+    let mut dns = DnsSettings {
+        strategy: DnsStrategy::Ipv4Only,
+        disable_ipv6: false,
+        fallback_dns: vec!["[2001:db8::1]:53".into(), "192.0.2.10:5353".into()],
+        domestic_dns: vec!["https://dns.example.org/dns-query".into()],
+        ..Default::default()
+    };
+    let mh: serde_yaml::Value = serde_yaml::from_str(&generate_mihomo_dns_yaml(&dns)).unwrap();
+    assert_eq!(mh["dns"]["ipv6"], false);
+    assert_eq!(
+        mh["dns"]["default-nameserver"].as_sequence().unwrap().len(),
+        1
+    );
+    assert_eq!(mh["dns"]["default-nameserver"][0], "192.0.2.10:5353");
+    let sb = generate_singbox_dns(&dns);
+    assert_eq!(sb["servers"][0]["tag"], "dns-bootstrap");
+    assert_eq!(sb["servers"][0]["server"], "192.0.2.10");
+    assert_eq!(sb["servers"][0]["server_port"], 5353);
+    assert_eq!(generate_xray_dns(&dns)["queryStrategy"], "UseIPv4");
+    dns.strategy = DnsStrategy::Ipv6Only;
+    assert_eq!(generate_xray_dns(&dns)["queryStrategy"], "UseIPv6");
+    dns.disable_ipv6 = true;
+    assert_eq!(generate_xray_dns(&dns)["queryStrategy"], "UseIPv4");
+}

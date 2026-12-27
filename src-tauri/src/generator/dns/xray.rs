@@ -5,55 +5,65 @@ pub fn generate_xray_dns(dns: &DnsSettings) -> Value {
     generate_xray_dns_for_routing(dns, &RoutingSettings::default())
 }
 
-pub fn generate_xray_dns_for_routing(dns: &DnsSettings, routing: &RoutingSettings) -> Value {
-    let mut servers: Vec<Value> = Vec::new();
-    let format_xray_dns_addr = |raw: &str| -> String {
-        let trimmed = raw.trim();
-        // Xray accepts `https+local://` / `https://` / plain IP directly
-        if trimmed.starts_with("https://")
-            || trimmed.starts_with("tls://")
-            || trimmed.starts_with("quic://")
-            || trimmed.parse::<std::net::IpAddr>().is_ok()
-        {
-            trimmed.to_string()
-        } else {
-            extract_server_host(trimmed)
+// Xray reads UDP ports from the object form. Other transports use a URI,
+// including any local resolver suffix, custom path and explicit port.
+fn xray_dns_server(raw: &str, cn_policy: bool) -> Option<Value> {
+    let raw = raw.trim();
+    let (address, port) = match raw.split_once("://") {
+        Some((scheme, rest)) if !scheme.eq_ignore_ascii_case("udp") => {
+            (format!("{}://{rest}", scheme.to_ascii_lowercase()), None)
+        }
+        _ => {
+            let endpoint = parse_dns_endpoint(raw);
+            (endpoint.host, endpoint.port)
         }
     };
+    if address.is_empty() {
+        return None;
+    }
+    if port.is_none() && !cn_policy {
+        return Some(Value::String(address));
+    }
+    let mut server = json!({"address": address});
+    if let Some(port) = port {
+        server["port"] = json!(port);
+    }
+    if cn_policy {
+        server["domains"] = json!(["domain:cn"]);
+    }
+    Some(server)
+}
 
-    if routing.mode == RoutingMode::Direct {
-        for dom in &dns.domestic_dns {
-            let addr = format_xray_dns_addr(dom);
-            if !addr.is_empty() {
-                servers.push(Value::String(addr));
-            }
-        }
+pub fn generate_xray_dns_for_routing(dns: &DnsSettings, routing: &RoutingSettings) -> Value {
+    let resolvers = if routing.mode == RoutingMode::Direct {
+        &dns.domestic_dns
     } else {
-        for remote in &dns.remote_dns {
-            let addr = format_xray_dns_addr(remote);
-            if !addr.is_empty() {
-                servers.push(Value::String(addr));
-            }
-        }
-        if routing.mode == RoutingMode::Rule && routing.cn_direct {
-            let domestic = dns
-                .domestic_dns
-                .first()
-                .map(|s| format_xray_dns_addr(s))
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "223.5.5.5".to_string());
-            servers.push(json!({
-                "address": domestic,
-                "domains": ["domain:cn"]
-            }));
-        }
+        &dns.remote_dns
+    };
+    let mut servers: Vec<_> = resolvers
+        .iter()
+        .filter_map(|s| xray_dns_server(s, false))
+        .collect();
+    if routing.mode == RoutingMode::Rule && routing.cn_direct {
+        servers.push(
+            dns.domestic_dns
+                .iter()
+                .find_map(|s| xray_dns_server(s, true))
+                .unwrap_or_else(|| json!({"address":"223.5.5.5","domains":["domain:cn"]})),
+        );
     }
 
     if servers.is_empty() {
         servers.push(Value::String("8.8.8.8".to_string()));
     }
 
-    let query_strategy = if dns.disable_ipv6 { "UseIPv4" } else { "UseIP" };
+    let query_strategy = if dns.disable_ipv6 || dns.strategy == DnsStrategy::Ipv4Only {
+        "UseIPv4"
+    } else if dns.strategy == DnsStrategy::Ipv6Only {
+        "UseIPv6"
+    } else {
+        "UseIP"
+    };
 
     json!({
         "queryStrategy": query_strategy,

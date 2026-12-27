@@ -7,6 +7,7 @@ pub fn generate_singbox_dns(dns: &DnsSettings) -> Value {
 
 /// Generates the `dns` section for sing-box 1.14 aligned with active routing settings.
 pub fn generate_singbox_dns_for_routing(dns: &DnsSettings, routing: &RoutingSettings) -> Value {
+    let ipv4_only = dns.disable_ipv6 || dns.strategy == DnsStrategy::Ipv4Only;
     let mut servers = Vec::new();
     let is_direct_mode = routing.mode == RoutingMode::Direct;
     let has_cn_ruleset = routing.mode == RoutingMode::Rule && routing.cn_direct;
@@ -21,23 +22,28 @@ pub fn generate_singbox_dns_for_routing(dns: &DnsSettings, routing: &RoutingSett
     if let Some(srv) = direct_dns_obj.get("server").and_then(Value::as_str) {
         if srv.parse::<std::net::IpAddr>().is_err() {
             direct_dns_obj["domain_resolver"] = json!("dns-bootstrap");
-            let bootstrap_ip = dns
+            let (ip, port) = dns
                 .fallback_dns
                 .iter()
-                .map(|s| extract_server_host(s))
-                .find(|s| s.parse::<std::net::IpAddr>().is_ok_and(is_cn_ip))
-                .or_else(|| {
-                    dns.fallback_dns
-                        .first()
-                        .map(|s| extract_server_host(s))
-                        .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
+                .filter_map(|entry| {
+                    let endpoint = parse_dns_endpoint(entry);
+                    let ip = endpoint.host.parse::<IpAddr>().ok()?;
+                    if ipv4_only && ip.is_ipv6() {
+                        return None;
+                    }
+                    Some((ip, endpoint.port.filter(|_| endpoint.dns_type == "udp")))
                 })
-                .unwrap_or_else(|| "223.5.5.5".to_string());
-            servers.push(json!({
+                .min_by_key(|(ip, _)| !is_cn_ip(*ip))
+                .unwrap_or((IpAddr::from([223, 5, 5, 5]), None));
+            let mut bootstrap = json!({
                 "type": "udp",
                 "tag": "dns-bootstrap",
-                "server": bootstrap_ip
-            }));
+                "server": ip
+            });
+            if let Some(port) = port {
+                bootstrap["server_port"] = json!(port);
+            }
+            servers.push(bootstrap);
         }
     }
     servers.push(direct_dns_obj);
@@ -78,7 +84,6 @@ pub fn generate_singbox_dns_for_routing(dns: &DnsSettings, routing: &RoutingSett
     servers.push(remote_dns_obj);
 
     // 3. Fake-IP DNS server if enabled (disabled in Direct mode)
-    let ipv4_only = dns.disable_ipv6 || dns.strategy == DnsStrategy::Ipv4Only;
     let use_fake_ip = dns.fake_ip && !is_direct_mode;
     if use_fake_ip {
         let mut fakeip_obj = json!({

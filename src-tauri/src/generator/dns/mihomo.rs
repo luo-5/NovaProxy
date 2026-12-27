@@ -22,9 +22,10 @@ pub fn generate_mihomo_dns_yaml_with_options(
     let mut out = String::new();
     // TUN mode hijacks port 53 into Mihomo's internal DNS; force DNS enabled when TUN is active
     let effective_enabled = dns.enabled || tun_mode;
+    let ipv4_only = dns.disable_ipv6 || dns.strategy == DnsStrategy::Ipv4Only;
     out.push_str("dns:\n");
     out.push_str(&format!("  enable: {}\n", effective_enabled));
-    out.push_str(&format!("  ipv6: {}\n", !dns.disable_ipv6));
+    out.push_str(&format!("  ipv6: {}\n", !ipv4_only));
     if dns.fake_ip && routing.mode != RoutingMode::Direct {
         out.push_str("  enhanced-mode: fake-ip\n");
         let safe_fake_ip_range = dns
@@ -51,7 +52,7 @@ pub fn generate_mihomo_dns_yaml_with_options(
             let trimmed = ns.trim();
             let ep = parse_dns_endpoint(trimmed);
             let ip = ep.host.parse::<std::net::IpAddr>().ok()?;
-            if dns.disable_ipv6 && ip.is_ipv6() {
+            if ipv4_only && ip.is_ipv6() {
                 return None;
             }
             if let Some(p) = ep.port {

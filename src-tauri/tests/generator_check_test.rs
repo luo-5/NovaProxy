@@ -2188,3 +2188,50 @@ async fn relay_resolves_user_filters_and_scene_targets_only_on_the_primary() {
     }
     std::fs::remove_dir_all(work).unwrap();
 }
+
+#[tokio::test]
+async fn test_custom_resolver_ports_and_yaml_controls_with_locked_cores() {
+    let mut node = novaproxy_lib::parser::parse_share_link(
+        "trojan://pass%1Bword%E2%80%A8final@192.0.2.55:443?sni=example.org#native",
+    )
+    .unwrap();
+    node.name = "测试\x1b\u{85}\u{2028}节点".into();
+    let routing = RoutingSettings {
+        cn_direct: false,
+        ads_block: false,
+        ..Default::default()
+    };
+    let dns = DnsSettings {
+        domestic_dns: vec!["tls://dns.example.org:8853".into()],
+        remote_dns: vec!["tcp://[2001:db8::2]:9953".into(), "192.0.2.1:5300".into()],
+        fallback_dns: vec!["192.0.2.10:5353".into()],
+        auto_adapt_node_dns: false,
+        ..Default::default()
+    };
+    let work = std::env::temp_dir().join(format!("nvp-dns-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&work).unwrap();
+    for (core, file) in [
+        (CoreType::SingBox, "singbox.json"),
+        (CoreType::Mihomo, "mihomo.yaml"),
+        (CoreType::Xray, "xray.json"),
+    ] {
+        let content = generate_core_config(
+            core,
+            std::slice::from_ref(&node),
+            &[],
+            &AppSettings::default(),
+            &dns,
+            &routing,
+            Some(&node.id),
+        )
+        .unwrap();
+        assert!(content.contains("9953"), "{core} lost the custom TCP port");
+        let bin = locate_core(core);
+        if bin.is_file() {
+            let path = work.join(file);
+            std::fs::write(&path, content).unwrap();
+            check_core_config(core, &bin, &path, &work).await.unwrap();
+        }
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}
