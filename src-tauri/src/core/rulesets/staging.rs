@@ -60,39 +60,32 @@ pub(super) fn resolve_custom_ruleset_cache_path(
     cache_dir: &Path,
     key: &str,
     url: &str,
+    access: CacheAccess,
 ) -> Option<PathBuf> {
     let (data_path, sidecar_path) = custom_cache_paths(cache_dir, key, url).ok()?;
     if !data_path.is_file() || !sidecar_path.is_file() {
         return None;
     }
-    let bytes = match std::fs::read(&data_path) {
-        Ok(b) => b,
-        Err(_) => {
+    let verified = std::fs::read(&data_path).and_then(|bytes| {
+        std::fs::read_to_string(&sidecar_path)
+            .map(|expected| sha256_hex(&bytes).eq_ignore_ascii_case(expected.trim()))
+    });
+    if !matches!(verified, Ok(true)) {
+        if access == CacheAccess::Maintain {
+            tracing::warn!(
+                target: "novaproxy::rulesets",
+                key = key,
+                "Cannot verify custom ruleset against SHA-256 sidecar; deleting cache entry"
+            );
             let _ = std::fs::remove_file(&data_path);
             let _ = std::fs::remove_file(&sidecar_path);
-            return None;
         }
-    };
-    let expected = match std::fs::read_to_string(&sidecar_path) {
-        Ok(s) => s.trim().to_ascii_lowercase(),
-        Err(_) => {
-            let _ = std::fs::remove_file(&data_path);
-            let _ = std::fs::remove_file(&sidecar_path);
-            return None;
-        }
-    };
-    if expected.len() != 64 || sha256_hex(&bytes) != expected {
-        tracing::warn!(
-            target: "novaproxy::rulesets",
-            key = key,
-            "Cached custom ruleset failed SHA-256 sidecar verification; deleting tampered file"
-        );
-        let _ = std::fs::remove_file(&data_path);
-        let _ = std::fs::remove_file(&sidecar_path);
         return None;
     }
-    crate::storage::atomic::set_owner_only_file_perms(&data_path);
-    crate::storage::atomic::set_owner_only_file_perms(&sidecar_path);
+    if access == CacheAccess::Maintain {
+        crate::storage::atomic::set_owner_only_file_perms(&data_path);
+        crate::storage::atomic::set_owner_only_file_perms(&sidecar_path);
+    }
     Some(data_path)
 }
 
@@ -134,7 +127,7 @@ pub(super) fn save_custom_ruleset(
     crate::storage::atomic::set_owner_only_file_perms(&sidecar_path);
 
     // Recheck the written cache against its sidecar before treating the download as valid.
-    match resolve_custom_ruleset_cache_path(cache_dir, key, url) {
+    match resolve_custom_ruleset_cache_path(cache_dir, key, url, CacheAccess::Maintain) {
         Some(path) => Ok(path),
         None => Err(format!(
             "Custom ruleset '{key}' failed SHA-256 sidecar recheck after download"
@@ -207,7 +200,9 @@ pub(super) async fn ensure_custom_ruleset(
 ) -> Result<PathBuf, String> {
     validate_custom_ruleset_url(tag, url, expected_url, allow_http_loopback)?;
     let key = sanitize_custom_ruleset_key(tag)?;
-    if let Some(cached) = resolve_custom_ruleset_cache_path(cache_dir, &key, url) {
+    if let Some(cached) =
+        resolve_custom_ruleset_cache_path(cache_dir, &key, url, CacheAccess::Maintain)
+    {
         return Ok(cached);
     }
     let bytes = download_ruleset_bytes_with_limit(

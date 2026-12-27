@@ -250,7 +250,9 @@ pub(super) async fn ensure_verified_ruleset_with_lock(
         .get(key)
         .ok_or_else(|| format!("Unknown ruleset key '{key}' in rulesets.lock.json"))?;
 
-    if let Some(cached) = resolve_verified_ruleset_cache_path_for_entry(cache_dir, key, entry) {
+    if let Some(cached) =
+        resolve_verified_ruleset_cache_path_for_entry(cache_dir, key, entry, CacheAccess::Maintain)
+    {
         return Ok(cached);
     }
 

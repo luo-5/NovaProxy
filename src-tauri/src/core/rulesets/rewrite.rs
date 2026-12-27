@@ -77,7 +77,12 @@ async fn verify_and_rewrite_singbox_json(
             )
             .await?
         } else if let Some(entry) = lock.rulesets.get(lock_key) {
-            match resolve_verified_ruleset_cache_path_for_entry(cache_dir, lock_key, entry) {
+            match resolve_verified_ruleset_cache_path_for_entry(
+                cache_dir,
+                lock_key,
+                entry,
+                CacheAccess::Preview,
+            ) {
                 Some(path) => path,
                 None => continue,
             }
@@ -98,7 +103,7 @@ async fn verify_and_rewrite_singbox_json(
             .await?
         } else {
             let key = sanitize_custom_ruleset_key(&tag)?;
-            match resolve_custom_ruleset_cache_path(cache_dir, &key, &url) {
+            match resolve_custom_ruleset_cache_path(cache_dir, &key, &url, CacheAccess::Preview) {
                 Some(path) => path,
                 None => continue,
             }
@@ -283,7 +288,12 @@ async fn verify_and_rewrite_mihomo_yaml(
             )
             .await?
         } else if let Some(entry) = lock.rulesets.get(lock_key) {
-            match resolve_verified_ruleset_cache_path_for_entry(cache_dir, lock_key, entry) {
+            match resolve_verified_ruleset_cache_path_for_entry(
+                cache_dir,
+                lock_key,
+                entry,
+                CacheAccess::Preview,
+            ) {
                 Some(path) => path,
                 None => continue,
             }
@@ -304,7 +314,7 @@ async fn verify_and_rewrite_mihomo_yaml(
             .await?
         } else {
             let key = sanitize_custom_ruleset_key(&name)?;
-            match resolve_custom_ruleset_cache_path(cache_dir, &key, &url) {
+            match resolve_custom_ruleset_cache_path(cache_dir, &key, &url, CacheAccess::Preview) {
                 Some(path) => path,
                 None => continue,
             }
@@ -440,7 +450,7 @@ pub async fn verify_and_rewrite_core_rulesets(
 }
 
 /// Rewrites `config_content` using already verified local cache files only.
-/// Never downloads rulesets or writes new cache entries; cache misses keep the original remote entries.
+/// Never downloads rulesets or changes the cache; cache misses keep the original remote entries.
 pub async fn rewrite_core_rulesets_from_cache(
     core: CoreType,
     config_content: &str,

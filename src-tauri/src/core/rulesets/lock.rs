@@ -111,6 +111,7 @@ pub(super) fn resolve_verified_ruleset_cache_path_for_entry(
     cache_dir: &Path,
     key: &str,
     entry: &RulesetEntry,
+    access: CacheAccess,
 ) -> Option<PathBuf> {
     let path = cache_path_for_entry(cache_dir, key, entry).ok()?;
     if !path.is_file() {
@@ -118,6 +119,7 @@ pub(super) fn resolve_verified_ruleset_cache_path_for_entry(
     }
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
+        Err(_) if access == CacheAccess::Preview => return None,
         Err(err) => {
             tracing::warn!(
                 target: "novaproxy::rulesets",
@@ -130,6 +132,9 @@ pub(super) fn resolve_verified_ruleset_cache_path_for_entry(
         }
     };
     if let Err(err) = verify_ruleset_bytes_for_entry(key, entry, &bytes) {
+        if access == CacheAccess::Preview {
+            return None;
+        }
         tracing::warn!(
             target: "novaproxy::rulesets",
             key = key,
@@ -148,7 +153,7 @@ pub(super) fn resolve_verified_ruleset_cache_path_for_entry(
 pub fn resolve_verified_ruleset_cache_path(cache_dir: &Path, key: &str) -> Option<PathBuf> {
     let lock = cached_lock().ok()?;
     let entry = lock.rulesets.get(key)?;
-    resolve_verified_ruleset_cache_path_for_entry(cache_dir, key, entry)
+    resolve_verified_ruleset_cache_path_for_entry(cache_dir, key, entry, CacheAccess::Maintain)
 }
 
 pub(super) fn save_verified_ruleset_for_entry(

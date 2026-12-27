@@ -46,6 +46,13 @@ const MIHOMO_GEOX_FILES: &[(&str, &str, &str)] = &[
     ("mmdb", "mihomo-country-mmdb", "country.mmdb"),
 ];
 
+// Preview must leave diagnostic evidence and file permissions untouched.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CacheAccess {
+    Preview,
+    Maintain,
+}
+
 mod lock;
 #[cfg(feature = "cli")]
 pub(crate) use lock::cache_path_for_entry;

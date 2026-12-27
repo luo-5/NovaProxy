@@ -82,7 +82,12 @@ fn test_matching_sha256_saves_and_resolves_verified_local_path() {
         .expect("matching sha256 must save");
     assert_eq!(saved, dir.join("sing-geosite-ads.srs"));
     assert_eq!(
-        resolve_verified_ruleset_cache_path_for_entry(&dir, "sing-geosite-ads", &entry),
+        resolve_verified_ruleset_cache_path_for_entry(
+            &dir,
+            "sing-geosite-ads",
+            &entry,
+            CacheAccess::Maintain
+        ),
         Some(saved.clone())
     );
     #[cfg(unix)]
@@ -94,9 +99,13 @@ fn test_matching_sha256_saves_and_resolves_verified_local_path() {
 
     // Mutating the cached file invalidates it and removes it from disk
     std::fs::write(&saved, b"synthetic-tampered-srs-bytes").unwrap();
-    assert!(
-        resolve_verified_ruleset_cache_path_for_entry(&dir, "sing-geosite-ads", &entry).is_none()
-    );
+    assert!(resolve_verified_ruleset_cache_path_for_entry(
+        &dir,
+        "sing-geosite-ads",
+        &entry,
+        CacheAccess::Maintain
+    )
+    .is_none());
     assert!(!saved.exists());
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -461,7 +470,8 @@ async fn test_verify_and_rewrite_core_rulesets_for_singbox_and_mihomo() {
     assert!(resolve_custom_ruleset_cache_path(
         &cache_dir,
         "custom-geosite-google",
-        &format!("{base}/google.srs")
+        &format!("{base}/google.srs"),
+        CacheAccess::Maintain
     )
     .is_none());
     assert!(!custom_path.exists());
@@ -604,7 +614,12 @@ fn test_custom_sidecar_mismatch_is_not_treated_as_valid() {
     let saved = save_custom_ruleset(&dir, "custom-geosite-google", url, b"google-bytes")
         .expect("save custom ruleset");
     assert_eq!(
-        resolve_custom_ruleset_cache_path(&dir, "custom-geosite-google", url),
+        resolve_custom_ruleset_cache_path(
+            &dir,
+            "custom-geosite-google",
+            url,
+            CacheAccess::Maintain
+        ),
         Some(saved.clone())
     );
     std::fs::write(
@@ -612,7 +627,13 @@ fn test_custom_sidecar_mismatch_is_not_treated_as_valid() {
         b"0".repeat(64),
     )
     .unwrap();
-    assert!(resolve_custom_ruleset_cache_path(&dir, "custom-geosite-google", url).is_none());
+    assert!(resolve_custom_ruleset_cache_path(
+        &dir,
+        "custom-geosite-google",
+        url,
+        CacheAccess::Maintain
+    )
+    .is_none());
     assert!(!saved.exists());
     assert!(save_custom_ruleset(
         &dir,
@@ -681,4 +702,68 @@ async fn staged_geox_mutations_do_not_corrupt_the_verified_cache() {
         .unwrap();
     std::fs::write(&dest, b"interrupted write").unwrap();
     assert_eq!(std::fs::read(&stored).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn previews_preserve_corrupt_locked_and_custom_cache_for_diagnostics() {
+    let root = crate::test_support::WorkDir::new();
+    let cache = root.0.join("rulesets");
+    std::fs::create_dir_all(&cache).unwrap();
+    for (core, key, input) in [
+        (
+            CoreType::SingBox,
+            "sing-geosite-cn",
+            serde_json::json!({
+                "route": {"rule_set":[
+                    {"tag":"geosite-cn", "type":"remote", "url":"https://example.invalid/cn.srs"},
+                    {"tag":"geosite-google", "type":"remote", "url":"https://example.invalid/google.srs"}
+                ]}
+            }),
+        ),
+        (
+            CoreType::Mihomo,
+            "clash-direct-txt",
+            serde_json::json!({
+                "geo-auto-update":false,
+                "rule-providers":{
+                    "cn-domain":{"type":"http","url":"https://example.invalid/cn.srs"},
+                    "geosite-google":{"type":"http","url":"https://example.invalid/google.srs"}
+                }
+            }),
+        ),
+    ] {
+        let mut lock = load_ruleset_lock().unwrap();
+        let entry = make_entry("https://example.invalid/cn.srs".into(), b"valid");
+        let stored = save_verified_ruleset_for_entry(&cache, key, &entry, b"valid").unwrap();
+        lock.rulesets.insert(key.into(), entry);
+        let custom = save_custom_ruleset(
+            &cache,
+            "custom-geosite-google",
+            "https://example.invalid/google.srs",
+            b"valid",
+        )
+        .unwrap();
+        let sidecar = cache.join("custom-geosite-google.srs.sha256");
+        let original = std::fs::read(&sidecar).unwrap();
+        std::fs::write(&stored, b"wrong").unwrap();
+        std::fs::write(&custom, b"wrong").unwrap();
+        let preview = verify_and_rewrite_core_rulesets_with_lock(
+            core,
+            &input.to_string(),
+            &cache,
+            &root.0,
+            &lock,
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            serde_yaml::from_str::<serde_json::Value>(&preview).unwrap(),
+            input
+        );
+        assert_eq!(std::fs::read(&stored).unwrap(), b"wrong");
+        assert_eq!(std::fs::read(&custom).unwrap(), b"wrong");
+        assert_eq!(std::fs::read(&sidecar).unwrap(), original);
+    }
 }
