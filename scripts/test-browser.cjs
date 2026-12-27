@@ -106,7 +106,7 @@ function mock({ skin, theme, state, preview, narrow }) {
   ] : [];
   const rules = rows(16, (i) => ({
     id: "r" + i,
-    enabled: true,
+    enabled: i !== 2, // Inactive rules still need readable labels and controls.
     rule_type: "domain",
     pattern: preview ? ["docs", "mail", "static"][i] + ".example.org" : label + i + ".org",
     sort_order: i,

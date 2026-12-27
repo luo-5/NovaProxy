@@ -130,8 +130,6 @@ export function CustomRules({ state }: { state: RulesState }) {
                     setDragOverId(null);
                   }}
                   className={`sketch-card-flat p-3 flex flex-col md:flex-row md:items-center md:justify-between gap-2 md:gap-4 text-xs group transition-all ${
-                    !rule.enabled ? "opacity-60" : ""
-                  } ${
                     isDragging
                       ? "opacity-50 border-primary/50"
                       : isDragOver
