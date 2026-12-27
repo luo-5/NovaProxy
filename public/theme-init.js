@@ -13,6 +13,7 @@
       "moonlit-sketch": true,
       "v10-clean": true,
       "celestial-atlas": true,
+      "jade-landscape": true,
     };
     document.documentElement.dataset.uiTheme =
       savedUiTheme && validUiThemes[savedUiTheme] === true

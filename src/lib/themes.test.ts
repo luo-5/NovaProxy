@@ -33,6 +33,7 @@ describe("UI theme registry", () => {
       "moonlit-sketch",
       "v10-clean",
       "celestial-atlas",
+      "jade-landscape",
     ]);
   });
 
@@ -56,6 +57,7 @@ describe("UI theme registry", () => {
     expect(isValidUiTheme("moonlit-sketch")).toBe(true);
     expect(isValidUiTheme("v10-clean")).toBe(true);
     expect(isValidUiTheme("celestial-atlas")).toBe(true);
+    expect(isValidUiTheme("jade-landscape")).toBe(true);
     expect(isValidUiTheme("unknown-theme")).toBe(false);
     expect(isValidUiTheme("")).toBe(false);
     expect(isValidUiTheme(null)).toBe(false);
@@ -66,6 +68,7 @@ describe("UI theme registry", () => {
     expect(normalizeUiTheme("moonlit-sketch")).toBe("moonlit-sketch");
     expect(normalizeUiTheme("v10-clean")).toBe("v10-clean");
     expect(normalizeUiTheme("celestial-atlas")).toBe("celestial-atlas");
+    expect(normalizeUiTheme("jade-landscape")).toBe("jade-landscape");
     expect(normalizeUiTheme("non-existent")).toBe(DEFAULT_UI_THEME);
     expect(normalizeUiTheme(undefined)).toBe(DEFAULT_UI_THEME);
 
@@ -116,6 +119,18 @@ describe("UI theme registry", () => {
     expect(atlas.swatches).toEqual({
       light: { canvas: "#F5F1E6", paper: "#FCF9F1", primary: "#1F4578", status: "#1D6F6A" },
       dark: { canvas: "#0A1020", paper: "#11192E", primary: "#72B4E8", status: "#54C9A4" },
+    });
+  });
+
+  it("keeps both Jade Ink Scroll color palettes and cover in the registry", () => {
+    const jade = getUiThemeById("jade-landscape");
+    expect(jade.previewShape).toBe("jade");
+    expect(jade.coverImage).toBe("/themes/jade-landscape/heroes/cover.webp");
+    expect(readNestedKey(zhCN, jade.nameKey)).toBe("青绿岚卷");
+    expect(readNestedKey(enUS, jade.nameKey)).toBe("Jade Ink Scroll");
+    expect(jade.swatches).toEqual({
+      light: { canvas: "#F3EFE6", paper: "#FBF8F1", primary: "#1E6B5C", status: "#254B63" },
+      dark: { canvas: "#0D1514", paper: "#141F1E", primary: "#5EC6AE", status: "#7BB3CE" },
     });
   });
 

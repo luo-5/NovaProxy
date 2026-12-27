@@ -80,6 +80,9 @@
     "atlasIdle": "Chart at rest",
     "atlasConnected": "Route illuminated",
     "atlasChart": "Nautical chart · 06",
+    "jadeScroll": "Landscape · 07",
+    "jadeConnected": "Clear passage",
+    "jadeIdle": "At rest",
     "liveSpeed": "LIVE / SPEED",
     "route": "ROUTE / 01",
     "trafficMode": "INTAKE / 02",
@@ -765,6 +768,11 @@
       "celestialAtlas": {
         "name": "Celestial Atlas",
         "desc": "A brass astrolabe and gilded routes across an ultramarine sky.",
+        "badge": "Art Skin"
+      },
+      "jadeLandscape": {
+        "name": "Jade Ink Scroll",
+        "desc": "White cranes drift through mist above pines and blue-green peaks.",
         "badge": "Art Skin"
       }
     },

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
+import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { ALL_PROTOCOLS } from "../lib/protocols";
@@ -48,8 +49,8 @@ describe("Chinese UI", () => {
           expect(html).toContain('aria-label="导航菜单"');
           expect(html).toContain('aria-label="界面主题风格"');
           expect(html).toContain("dashboard-fg-layer");
-          if (uiTheme === "celestial-atlas") {
-            expect(html).toContain("/themes/celestial-atlas/");
+          if (uiTheme === "celestial-atlas" || uiTheme === "jade-landscape") {
+            expect(html).toContain(`/themes/${uiTheme}/`);
           } else {
             expect(html).toContain(uiTheme === "moonlit-sketch" ? "moonlit-stage" : "结构研究");
           }
@@ -81,6 +82,22 @@ describe("Chinese UI", () => {
         }
         expect(renderToStaticMarkup(<SkinPickerModal isOpen={false} onClose={vi.fn()} />)).toBe("");
       }
+    }
+  });
+
+  it.each(["zh-CN", "en-US"])("localizes the jade preview in %s", (lng) => {
+    const locale = i18n.cloneInstance({ lng });
+    const html = renderToStaticMarkup(
+      <I18nextProvider i18n={locale}>
+        <SkinPickerModal isOpen onClose={vi.fn()} />
+      </I18nextProvider>
+    );
+    const card = html
+      .match(/<button\b[^>]*>.*?<\/button>/gs)
+      ?.find((button) => button.includes("/themes/jade-landscape/heroes/cover.webp"));
+    for (const key of ["name", "desc", "badge"]) {
+      const label = locale.t(`settings.uiThemes.jadeLandscape.${key}`);
+      expect(card).toContain(renderToStaticMarkup(<>{label}</>));
     }
   });
 

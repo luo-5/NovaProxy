@@ -131,6 +131,35 @@ export const CELESTIAL_ASSETS = {
   },
 } as const;
 
+export const JADE_ASSETS = {
+  heroes: {
+    cover: "/themes/jade-landscape/heroes/cover.webp",
+    desktopIdle: "/themes/jade-landscape/heroes/desktop-idle.webp",
+    desktopConnected: "/themes/jade-landscape/heroes/desktop-connected.webp",
+    mobileHero: "/themes/jade-landscape/heroes/mobile-hero.webp",
+    sidebarEmblem: "/themes/jade-landscape/heroes/sidebar-emblem.webp",
+  },
+  buttons: {
+    powerRingIdle: "/themes/jade-landscape/buttons/power-ring-idle.webp",
+    powerRingBusy: "/themes/jade-landscape/buttons/power-ring-busy.webp",
+    powerRingConnected: "/themes/jade-landscape/buttons/power-ring-connected.webp",
+  },
+  ornaments: {
+    cornerCloud: "/themes/jade-landscape/ornaments/corner-cloud.webp",
+    cornerPine: "/themes/jade-landscape/ornaments/corner-pine.webp",
+    dividerScroll: "/themes/jade-landscape/ornaments/divider-scroll.webp",
+    activeSeal: "/themes/jade-landscape/ornaments/active-seal.webp",
+  },
+  misc: {
+    emptyConnections: "/themes/jade-landscape/misc/empty-connections.webp",
+    emptyLogs: "/themes/jade-landscape/misc/empty-logs.webp",
+    headerRules: "/themes/jade-landscape/misc/header-rules.webp",
+    headerSubs: "/themes/jade-landscape/misc/header-subs.webp",
+    brandLogo: "/themes/jade-landscape/misc/brand-logo.webp",
+    paperTile: "/themes/jade-landscape/misc/paper-tile.webp",
+  },
+} as const;
+
 export const ARCHITECTURAL_ASSETS = {
   backdropElevation: "/themes/architectural-sketch/backdrop-elevation.webp",
   cornerDrafting: "/themes/architectural-sketch/corner-drafting.webp",
@@ -143,4 +172,5 @@ export const ARCHITECTURAL_ASSETS = {
 } as const;
 
 export type CelestialAssetPath = AssetValues<typeof CELESTIAL_ASSETS>;
+export type JadeAssetPath = AssetValues<typeof JADE_ASSETS>;
 export type ArchitecturalAssetPath = AssetValues<typeof ARCHITECTURAL_ASSETS>;

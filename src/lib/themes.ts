@@ -10,7 +10,7 @@
  * 3. Add matching `settings.uiThemes.<camelCase>.{name,desc,badge}` strings in
  *    `src/i18n/locales/zh-CN.json` and `src/i18n/locales/en-US.json`.
  */
-import { ARCHITECTURAL_ASSETS, CELESTIAL_ASSETS, MOONLIT_ASSETS } from "./skinAssets";
+import { ARCHITECTURAL_ASSETS, CELESTIAL_ASSETS, JADE_ASSETS, MOONLIT_ASSETS } from "./skinAssets";
 
 export type UiThemeId =
   | "architectural-sketch"
@@ -18,7 +18,8 @@ export type UiThemeId =
   | "classic-modern"
   | "moonlit-sketch"
   | "v10-clean"
-  | "celestial-atlas";
+  | "celestial-atlas"
+  | "jade-landscape";
 
 export type UiThemePreviewShape =
   | "architectural"
@@ -26,7 +27,8 @@ export type UiThemePreviewShape =
   | "modern"
   | "moonlit"
   | "clean"
-  | "celestial";
+  | "celestial"
+  | "jade";
 
 export interface UiThemeSwatches {
   canvas: string;
@@ -177,6 +179,28 @@ export const UI_THEMES: readonly UiThemeDefinition[] = [
         paper: "#11192E",
         primary: "#72B4E8",
         status: "#54C9A4",
+      },
+    },
+  },
+  {
+    id: "jade-landscape",
+    nameKey: "settings.uiThemes.jadeLandscape.name",
+    descKey: "settings.uiThemes.jadeLandscape.desc",
+    badgeKey: "settings.uiThemes.jadeLandscape.badge",
+    previewShape: "jade",
+    coverImage: JADE_ASSETS.heroes.cover,
+    swatches: {
+      light: {
+        canvas: "#F3EFE6",
+        paper: "#FBF8F1",
+        primary: "#1E6B5C",
+        status: "#254B63",
+      },
+      dark: {
+        canvas: "#0D1514",
+        paper: "#141F1E",
+        primary: "#5EC6AE",
+        status: "#7BB3CE",
       },
     },
   },

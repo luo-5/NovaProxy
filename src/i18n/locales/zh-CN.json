@@ -80,6 +80,9 @@
     "atlasIdle": "星盘待航",
     "atlasConnected": "航线已点亮",
     "atlasChart": "航海图志 · 06",
+    "jadeScroll": "山水册 · 07",
+    "jadeConnected": "云开",
+    "jadeIdle": "静候",
     "liveSpeed": "实时速率",
     "route": "分流 / 01",
     "trafficMode": "接管方式 / 02",
@@ -765,6 +768,11 @@
       "celestialAtlas": {
         "name": "星穹海图",
         "desc": "黄铜星盘映着群青星海，金色航线穿过星座",
+        "badge": "插画皮肤"
+      },
+      "jadeLandscape": {
+        "name": "青绿岚卷",
+        "desc": "石青石绿绘远山，白鹤掠过松间云岚",
         "badge": "插画皮肤"
       }
     },
