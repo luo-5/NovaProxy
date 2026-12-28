@@ -10,7 +10,7 @@ import {
 import {
   supportsInAppUpdate, deriveVerboseDiagnosticsUiSummary, normalizeVersionDisplay,
 } from "../../lib/appUpdater";
-import { useDraftingKicker, useIsMoonlitSketch } from "../../components/SkinDecor";
+import { useIsMoonlitSketch } from "../../components/SkinDecor";
 import {
   getAppVersion, getAppSettings, getAutostartStatus, setAutostartStatus, isProcessElevated,
   checkDatabaseIntegrity, backupDatabase, exportDiagnosticBundle, exportDiagnosticsReport,
@@ -43,9 +43,8 @@ export function useSettingsForm() {
     return patchSettingsRaw(partial);
   };
   const isMoonlit = useIsMoonlitSketch();
-  const pageKicker = useDraftingKicker(t("art.settings"), t("art.settingsClean"));
 
-  const [version, setVersion] = useState<string>("0.2.31");
+  const [version, setVersion] = useState<string>("0.2.32");
   const [autostart, setAutostart] = useState<boolean>(false);
   const [isElevated, setIsElevated] = useState<boolean>(false);
 
@@ -166,7 +165,7 @@ export function useSettingsForm() {
         if (mountedRef.current) setVersion(ver);
       })
       .catch(() => {
-        if (mountedRef.current) setVersion("0.2.31");
+        if (mountedRef.current) setVersion("0.2.32");
       });
 
     if (!mobile) {
@@ -637,7 +636,7 @@ export function useSettingsForm() {
 
   return {
     t, i18n, appSettings, platformInfo, isConnected, appUpdateInfo, patchSettings,
-    isMoonlit, pageKicker, version, autostart, isElevated, preferredCore, setPreferredCore,
+    isMoonlit, version, autostart, isElevated, preferredCore, setPreferredCore,
     mixedPortText, setMixedPortText, allowLan, lanUsername, setLanUsername, lanPassword,
     setLanPassword, lanPasswordVisible, lanConfirmOpen, setLanConfirmOpen, lanSaving,
     autoPortFallback, setAutoPortFallback, clashApiPortText, setClashApiPortText,

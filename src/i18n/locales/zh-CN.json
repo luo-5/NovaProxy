@@ -95,40 +95,11 @@
     "hintFooter": "输入中文组字、光标位于输入框或弹窗已打开时，单键快捷键会自动暂停。"
   },
   "art": {
-    "atlasTitle": "星穹海图",
-    "atlasIdle": "星盘待航",
-    "atlasConnected": "航线已点亮",
-    "atlasChart": "航海图志 · 06",
-    "jadeScroll": "山水册 · 07",
-    "jadeConnected": "云开",
-    "jadeBusy": "云动",
-    "jadeIdle": "静候",
-    "liveSpeed": "实时速率",
-    "route": "分流 / 01",
-    "trafficMode": "接管方式 / 02",
-    "plate": "图版 / 04",
-    "plateNumber": "图版 — 04",
-    "cover": "NovaProxy / 速写簿",
-    "study": "结构研究",
     "activeRoute": "当前线路",
-    "isometric": "等轴测图 · 1:100",
-    "figure": "图 004",
     "up": "↑ 上行",
     "down": "↓ 下行",
     "speedChart": "实时下行与上行速度曲线",
-    "compass": "等轴测立方体与罗盘速写",
-    "proxies": "图 02 / 节点研究",
-    "proxiesClean": "图版 02 · 代理节点",
-    "subscriptions": "图 03 / 订阅登记",
-    "subscriptionsClean": "图版 03 · 订阅管理",
-    "rules": "图 04 / 分流流程",
-    "rulesClean": "图版 04 · 分流规则",
-    "connections": "图 05 / 线路监测",
-    "connectionsClean": "图版 05 · 实时连接",
-    "logs": "图 06 / 运行记录",
-    "logsClean": "图版 06 · 日志与诊断",
-    "settings": "图 07 / 设置总览",
-    "settingsClean": "图版 07 · 系统设置"
+    "compass": "等轴测立方体与罗盘速写"
   },
   "logLevel": {
     "trace": "跟踪",
@@ -170,7 +141,6 @@
     "multiCoreRelay": "协同中继",
     "listeningOnPort": "本地监听端口 :{{port}}",
     "readyToConnect": "就绪，等待连接",
-    "stageCaption": "月光画册 · 铅笔少女",
     "testingBadge": "测速中",
     "errorBadge": "连接异常",
     "modeRule": "规则分流",
@@ -802,7 +772,7 @@
       },
       "moonlitSketch": {
         "name": "月光素描",
-        "desc": "冷白铅笔少女插画、全套手绘按钮与深色月光炭纸",
+        "desc": "冷白月下窗台与折纸铅笔插画、全套手绘按钮与深色月光炭纸",
         "badge": "插画皮肤"
       },
       "v10Clean": {

@@ -12,7 +12,7 @@ import { useSettings } from "./settings/useSettings";
 export const Settings: React.FC = () => {
   const state = useSettings();
   const {
-    t, appSettings, pageKicker, lanUsername, setLanUsername, lanPassword, setLanPassword,
+    t, appSettings, lanUsername, setLanUsername, lanPassword, setLanPassword,
     lanPasswordVisible, lanConfirmOpen, setLanConfirmOpen, lanSaving, perAppModalOpen,
     setPerAppModalOpen, scrollToSection, handleSavePerApp, handleToggleAllowLan,
     handleConfirmEnableLan, lanAuthNeedsAttention, toggleLanPasswordVisible,
@@ -21,7 +21,6 @@ export const Settings: React.FC = () => {
   return (
     <div className="p-3.5 md:p-8 max-w-5xl mx-auto space-y-4 md:space-y-6 overflow-x-clip">
       <div className="hidden md:flex flex-col">
-        <p className="sketch-section-kicker mb-1.5">{pageKicker}</p>
         <h2 className="text-2xl">{t("settings.title")}</h2>
         <p className="text-xs text-muted-foreground font-mono mt-1">{t("settings.subtitle")}</p>
       </div>

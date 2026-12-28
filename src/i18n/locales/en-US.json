@@ -95,40 +95,11 @@
     "hintFooter": "Single-key shortcuts pause while typing, composing with an IME, or when a modal dialog is open."
   },
   "art": {
-    "atlasTitle": "Celestial Atlas",
-    "atlasIdle": "Chart at rest",
-    "atlasConnected": "Route illuminated",
-    "atlasChart": "Nautical chart · 06",
-    "jadeScroll": "Landscape · 07",
-    "jadeConnected": "Clear passage",
-    "jadeBusy": "In motion",
-    "jadeIdle": "At rest",
-    "liveSpeed": "LIVE / SPEED",
-    "route": "ROUTE / 01",
-    "trafficMode": "INTAKE / 02",
-    "plate": "PLATE / 04",
-    "plateNumber": "PLATE — 04",
-    "cover": "NOVAPROXY / SKETCHBOOK",
-    "study": "Structural study",
     "activeRoute": "ACTIVE ROUTE",
-    "isometric": "ISOMETRIC STUDY · 1:100",
-    "figure": "PL. 004",
     "up": "↑ UP",
     "down": "↓ DOWN",
     "speedChart": "Live download and upload speeds",
-    "compass": "Structural study isometric compass sketch",
-    "proxies": "FIG. 02 / NODE STUDIES",
-    "proxiesClean": "PLATE — 02 · PROXY NODES",
-    "subscriptions": "FIG. 03 / FEED REGISTRY",
-    "subscriptionsClean": "PLATE — 03 · SUBSCRIPTIONS",
-    "rules": "FIG. 04 / FLOW CHART",
-    "rulesClean": "PLATE — 04 · ROUTING RULES",
-    "connections": "FIG. 05 / LINE SURVEY",
-    "connectionsClean": "PLATE — 05 · CONNECTIONS",
-    "logs": "FIG. 06 / FIELD NOTES",
-    "logsClean": "PLATE — 06 · LOGS",
-    "settings": "FIG. 07 / TITLE BLOCK",
-    "settingsClean": "PLATE — 07 · SYSTEM SETTINGS"
+    "compass": "Structural study isometric compass sketch"
   },
   "logLevel": {
     "trace": "Trace",
@@ -170,7 +141,6 @@
     "multiCoreRelay": "Multi-Core Relay",
     "listeningOnPort": "Listening on port :{{port}}",
     "readyToConnect": "Ready to connect",
-    "stageCaption": "Moonlit Album · Pencil Girl",
     "testingBadge": "Testing",
     "errorBadge": "Connection issue",
     "modeRule": "Rule",
@@ -802,7 +772,7 @@
       },
       "moonlitSketch": {
         "name": "Moonlit Sketch",
-        "desc": "Cool-white anime pencil character, bespoke hand-drawn buttons & dark charcoal paper",
+        "desc": "Cool-white moonlit window & origami pencil sketches, bespoke hand-drawn buttons & dark charcoal paper",
         "badge": "Art Skin"
       },
       "v10Clean": {

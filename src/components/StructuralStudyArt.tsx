@@ -431,8 +431,6 @@ export const StructuralStudyArt: React.FC<StructuralStudyArtProps> = ({
         <text x="403" y="278">E</text>
         <text x="225" y="507">S</text>
         <text x="31" y="278">W</text>
-        <text x="27" y="536">{t("art.isometric")}</text>
-        <text x="339" y="536">{t("art.figure")}</text>
       </g>
     </svg>
   );

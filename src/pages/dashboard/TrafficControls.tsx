@@ -58,8 +58,7 @@ export function TrafficControls({ state }: { state: DashboardState }) {
               </article>
             </div>
             <figure className="m-0 min-w-0">
-              <figcaption className="mb-1.5 flex min-h-[16px] items-center justify-between gap-3">
-                <span className="sketch-section-kicker">{t("art.liveSpeed")}</span>
+              <figcaption className="mb-1.5 flex min-h-[16px] items-center justify-end gap-3">
                 <span className="flex min-w-0 items-center gap-3 font-mono text-[9px] text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
                     <i className="inline-block w-[14px] border-t-[1.5px] border-[color:var(--down)] sm:w-[18px]" aria-hidden="true" />
@@ -86,7 +85,6 @@ export function TrafficControls({ state }: { state: DashboardState }) {
               {t("dashboard.routingMode")}
             </h3>
           </div>
-          <span className="sketch-section-kicker shrink-0">{t("art.route")}</span>
         </div>
         <div
           className="sketch-mode-switch w-full"
@@ -153,7 +151,7 @@ export function TrafficControls({ state }: { state: DashboardState }) {
                 {t("dashboard.trafficModeTitle")}
               </h3>
             </div>
-            {!isElevated ? (
+            {!isElevated && (
               <button
                 type="button"
                 onClick={() => void activateTunMode(false)}
@@ -162,8 +160,6 @@ export function TrafficControls({ state }: { state: DashboardState }) {
               >
                 {isLinux ? "setcap" : "UAC"}
               </button>
-            ) : (
-              <span className="sketch-section-kicker shrink-0">{t("art.trafficMode")}</span>
             )}
           </div>
           <div

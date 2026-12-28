@@ -17,7 +17,7 @@ const AddRuleModal = lazy(() =>
 export const Rules: React.FC = () => {
   const state = useRules();
   const {
-    t, isConnected, isMoonlit, pageKicker, routingSettings, rules, activeTab, setActiveTab,
+    t, isConnected, isMoonlit, routingSettings, rules, activeTab, setActiveTab,
     isAddOpen, setIsAddOpen, editingRule, setEditingRule, pendingDeleteRuleId,
     setPendingDeleteRuleId, loadError, fetchAll, showToast, handleDeleteRule,
   } = state;
@@ -75,7 +75,6 @@ export const Rules: React.FC = () => {
           className="absolute right-[2%] top-1 hidden h-20 w-16 opacity-[0.2] md:block"
         />
         <div className="hidden md:block min-w-0 relative z-10">
-          <p className="sketch-section-kicker mb-1.5">{pageKicker}</p>
           <h2 className="text-2xl">{t("rules.title")}</h2>
           <p className="text-xs text-muted-foreground font-mono mt-1">
             {t("rules.subtitle")}

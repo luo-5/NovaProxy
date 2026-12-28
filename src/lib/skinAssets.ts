@@ -187,11 +187,6 @@ interface IllustratedStage {
   heroes: Record<"desktopIdle" | "desktopConnected" | "mobileHero" | "sidebarEmblem", SkinImage>;
   prefix: string;
   picture: string;
-  kicker: string;
-  title: string;
-  idle: string;
-  connected: string;
-  busy?: string;
   seal?: SkinImage;
   corners?: "all" | "start";
 }
@@ -291,10 +286,6 @@ export const SKIN_ARTWORK = {
   "celestial-atlas": illustratedPlate(CELESTIAL_ASSETS, {
     prefix: "atlas",
     picture: "atlas-voyage",
-    kicker: "art.atlasChart",
-    title: "art.atlasTitle",
-    idle: "art.atlasIdle",
-    connected: "art.atlasConnected",
   }, {
     corner: CELESTIAL_ASSETS.ornaments.cornerAstrolabe,
     front: CELESTIAL_ASSETS.ornaments.cornerCompass,
@@ -304,11 +295,6 @@ export const SKIN_ARTWORK = {
   "jade-landscape": illustratedPlate(JADE_ASSETS, {
     prefix: "jade",
     picture: "jade-scroll",
-    kicker: "art.jadeScroll",
-    title: "settings.uiThemes.jadeLandscape.name",
-    idle: "art.jadeIdle",
-    connected: "art.jadeConnected",
-    busy: "art.jadeBusy",
     seal: JADE_ASSETS.ornaments.activeSeal,
     corners: "start",
   }, {

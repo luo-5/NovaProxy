@@ -13,7 +13,7 @@ import {
   type Subscription,
 } from "../../lib/ipc";
 import { clearDeletedSelection, resolveActiveNode } from "../../lib/listHelpers";
-import { useDraftingKicker, useIsMoonlitSketch } from "../../components/SkinDecor";
+import { useIsMoonlitSketch } from "../../components/SkinDecor";
 import { type SortOrderMode } from "./grid";
 
 export function useProxyActions() {
@@ -24,7 +24,6 @@ export function useProxyActions() {
   const exitCheckEnabled = Boolean(appSettings?.exit_check_enabled);
   const isNoClashApi = isConnected && coreStatus !== null && !coreStatus.supports_clash_api;
   const isMoonlit = useIsMoonlitSketch();
-  const pageKicker = useDraftingKicker(t("art.proxies"), t("art.proxiesClean"));
 
   const [nodes, setNodes] = useState<ProxyNode[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
@@ -412,7 +411,7 @@ export function useProxyActions() {
 
   return {
     t, activeNode, setActiveNode, isConnected, platformInfo, setCurrentTab, review,
-    exitCheckEnabled, isNoClashApi, isMoonlit, pageKicker, nodes, setNodes, subscriptions,
+    exitCheckEnabled, isNoClashApi, isMoonlit, nodes, setNodes, subscriptions,
     managingGroups, setManagingGroups, groups, setGroups, loading, loadError, testingAll,
     testingIds, testing, testMode, setTestMode, searchQuery, setSearchQuery,
     selectedSubId, setSelectedSubId, selectedGroupId, setSelectedGroupId, selectedProtocol,

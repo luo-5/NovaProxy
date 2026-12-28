@@ -184,20 +184,6 @@
   isolation: isolate;
   background-image: radial-gradient(ellipse at center, var(--accent-blue-wash), transparent 68%);
 }
-:root[data-ui-theme="celestial-atlas"] .stage-title {
-  color: var(--accent-blue);
-  align-items: center;
-}
-:root[data-ui-theme="celestial-atlas"] .stage-title > span,
-:root[data-ui-theme="celestial-atlas"] .stage-title div span {
-  color: var(--sketch-amber);
-  font-size: 10px;
-}
-:root[data-ui-theme="celestial-atlas"] .stage-title h2 {
-  font-size: 20px;
-  color: var(--accent-blue);
-  letter-spacing: .08em;
-}
 :root[data-ui-theme="celestial-atlas"] .stage-study { margin: 0; }
 .atlas-voyage {
   display: flex;
@@ -220,9 +206,6 @@
     background-size: auto, var(--paper-texture-size);
     outline: 1px solid var(--line-soft);
     outline-offset: -6px;
-  }
-  :root[data-ui-theme="celestial-atlas"] .stage-title {
-    padding: 32px 30px 0;
   }
   .atlas-voyage::before {
     content: "";

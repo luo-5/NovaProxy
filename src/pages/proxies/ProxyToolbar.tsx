@@ -8,7 +8,7 @@ import type { ProxiesState } from "./useProxies";
 
 export function ProxyToolbar({ state }: { state: ProxiesState }) {
   const {
-    t, activeNode, platformInfo, isNoClashApi, isMoonlit, pageKicker, nodes,
+    t, activeNode, platformInfo, isNoClashApi, isMoonlit, nodes,
     setManagingGroups, loadError, testing, testingAll, testMode, setTestMode, setSelectedIds,
     mobileBatchMode, setMobileBatchMode, setIsAddOpen, setIsQuickImportOpen, fileInputRef,
     fetchAll, switchingNodeId, handleLocalFileChange, handleTestAll, filteredNodes,
@@ -113,7 +113,6 @@ export function ProxyToolbar({ state }: { state: ProxiesState }) {
           className="absolute right-1 top-0 h-10 w-10 opacity-[0.24]"
         />
         <div className="min-w-0 relative z-10">
-          <p className="sketch-section-kicker mb-1.5">{pageKicker}</p>
           <h2 className="text-2xl">{t("proxies.title")}</h2>
           <p className="text-xs text-muted-foreground font-mono mt-1">
             {t("proxies.subtitle")}

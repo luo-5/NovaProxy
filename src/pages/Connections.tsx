@@ -28,7 +28,6 @@ import {
   SkinDivider,
   SkinEmptyIllustration,
   SkinOrnament,
-  useDraftingKicker,
   useIsMoonlitSketch,
   useHasIllustrations,
 } from "../components/SkinDecor";
@@ -56,7 +55,6 @@ export const Connections: React.FC = () => {
   const isStandaloneXray = isConnected && coreStatus !== null && !coreStatus.supports_clash_api;
   const isMoonlit = useIsMoonlitSketch();
   const hasIllustrations = useHasIllustrations();
-  const pageKicker = useDraftingKicker(t("art.connections"), t("art.connectionsClean"));
 
   const session = isConnected && !isStandaloneXray
     ? [coreStatus?.instance_id, coreStatus?.active_core, coreStatus?.pid, coreStatus?.started_at, coreStatus?.actual_clash_api_port].join("/")
@@ -184,7 +182,6 @@ export const Connections: React.FC = () => {
           className="absolute right-1 top-0 h-10 w-12 opacity-[0.24]"
         />
         <div className="min-w-0 relative z-10">
-          <p className="sketch-section-kicker mb-1.5">{pageKicker}</p>
           <h2 className="text-2xl">{t("connections.title")}</h2>
           <p className="text-xs text-muted-foreground font-mono mt-1">
             {t("connections.subtitle")}

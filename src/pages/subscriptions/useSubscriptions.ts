@@ -12,7 +12,7 @@ import { readClipboardText } from "../../lib/clipboard";
 import { useSubscriptionRefresh } from "../../hooks/useSubscriptionRefresh";
 import { useAppStore } from "../../stores/appStore";
 import { resolveActiveNode } from "../../lib/listHelpers";
-import { useDraftingKicker, useIsMoonlitSketch, useIsV10Clean } from "../../components/SkinDecor";
+import { useIsMoonlitSketch, useIsV10Clean } from "../../components/SkinDecor";
 
 export function useSubscriptions() {
   const { t } = useTranslation();
@@ -21,7 +21,6 @@ export function useSubscriptions() {
   const { setActiveNode, setAppSettings, platformInfo } = useAppStore();
   const isMoonlit = useIsMoonlitSketch();
   const isV10Clean = useIsV10Clean();
-  const pageKicker = useDraftingKicker(t("art.subscriptions"), t("art.subscriptionsClean"));
 
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -398,7 +397,7 @@ export function useSubscriptions() {
   };
 
   return {
-    t, platformInfo, isMoonlit, isV10Clean, pageKicker, subscriptions, loading, review,
+    t, platformInfo, isMoonlit, isV10Clean, subscriptions, loading, review,
     updatingAll, updateAllProgress, updatingIds, isAddOpen, setIsAddOpen, editingSub,
     setEditingSub, pendingDeleteId, setPendingDeleteId, searchQuery, setSearchQuery,
     loadError, fileInputRef, fetchSubs, showToast, handleCopySubUrl, filteredSubscriptions,

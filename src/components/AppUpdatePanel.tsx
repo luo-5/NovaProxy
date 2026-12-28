@@ -110,7 +110,7 @@ export const AppUpdatePanel: React.FC<AppUpdatePanelProps> = ({
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-start gap-2.5 min-w-0">
-          {/* Moonlit Sketch only: the girl presenting the ribboned gift stands in the banner's leading slot. */}
+          {/* Moonlit Sketch only: the ribboned gift parcel sketch stands in the banner's leading slot. */}
           <SkinIcon
             asset={MOONLIT_ASSETS.misc.updateGift}
             fallback={<Sparkles className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />}

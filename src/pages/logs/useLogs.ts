@@ -14,7 +14,7 @@ import { toast } from "../../lib/toastStore";
 import { deriveVerboseDiagnosticsUiSummary } from "../../lib/appUpdater";
 import { RecentLogs } from "../../lib/recentLogs";
 import { usePageVisibility } from "../../hooks/usePageVisibility";
-import { useDraftingKicker, useIsMoonlitSketch } from "../../components/SkinDecor";
+import { useIsMoonlitSketch } from "../../components/SkinDecor";
 import { DEFAULT_MINIMAL_SINGBOX_CONFIG } from "./defaultConfig";
 
 export function useLogs() {
@@ -608,7 +608,6 @@ export function useLogs() {
   const isRunning = lifecycleState === "running";
   const isZh = i18n.language.startsWith("zh");
   const isMoonlit = useIsMoonlitSketch();
-  const pageKicker = useDraftingKicker(t("art.logs"), t("art.logsClean"));
 
   const levelBadgeClass = (level: string) => {
     switch (level) {
@@ -706,7 +705,7 @@ export function useLogs() {
     handleExportBundle, handlePersistLogSettings, handleOpenLogDirectory,
     handleToggleEffectiveConfig, filteredLogs, handleCopyBugReport, handleCopyLogs,
     handleCopySingleLog, MOBILE_LOG_CAP, isLogsCapped, displayedLogs, lifecycleState,
-    lifecycleLabel, isRunning, isZh, isMoonlit, pageKicker, levelBadgeClass,
+    lifecycleLabel, isRunning, isZh, isMoonlit, levelBadgeClass,
     insightSeverityClass, warnErrorCount, levelLabels, mobileLevelChips, mobileSourceChips,
     hasLogFilters, resetLogFilters,
   } as const;

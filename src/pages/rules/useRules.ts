@@ -12,7 +12,7 @@ import { reorderItemsById, reorderItemsByIndex } from "../../lib/listHelpers";
 import { useAppStore } from "../../stores/appStore";
 import { getSceneDisplayName } from "../../components/SceneRoutingPanel";
 import { toast } from "../../lib/toastStore";
-import { useDraftingKicker, useIsMoonlitSketch } from "../../components/SkinDecor";
+import { useIsMoonlitSketch } from "../../components/SkinDecor";
 
 export function useRules() {
   const { t } = useTranslation();
@@ -20,7 +20,6 @@ export function useRules() {
   const ruleSimulatorEnabled = Boolean(appSettings?.rule_simulator_enabled);
   const supportsClashApi = !isConnected || (coreStatus?.supports_clash_api ?? true);
   const isMoonlit = useIsMoonlitSketch();
-  const pageKicker = useDraftingKicker(t("art.rules"), t("art.rulesClean"));
 
   const [routingSettings, setRoutingSettings] = useState<RoutingSettings | null>(null);
   const routingSettingsRef = useRef<RoutingSettings | null>(null);
@@ -432,7 +431,7 @@ export function useRules() {
   };
 
   return {
-    t, isConnected, ruleSimulatorEnabled, supportsClashApi, isMoonlit, pageKicker,
+    t, isConnected, ruleSimulatorEnabled, supportsClashApi, isMoonlit,
     routingSettings, setRoutingSettings, routingSettingsRef, dnsSettings,
     prevNonIpv4StrategyRef, rules, activeTab, setActiveTab, isAddOpen, setIsAddOpen,
     editingRule, setEditingRule, searchQuery, setSearchQuery, pendingDeleteRuleId,

@@ -170,29 +170,6 @@
 :root[data-ui-theme="jade-landscape"] .hero-stage {
   isolation: isolate;
 }
-:root[data-ui-theme="jade-landscape"] .stage-title {
-  align-items: center;
-  padding-inline: 10px;
-}
-:root[data-ui-theme="jade-landscape"] .stage-title h2 {
-  color: var(--accent-blue);
-  letter-spacing: .16em;
-  font-size: 23px;
-  font-family: "Songti SC", "STSong", "Noto Serif CJK SC", var(--serif);
-}
-:root[data-ui-theme="jade-landscape"] .stage-title div span {
-  color: var(--status);
-  font-size: 10px;
-  letter-spacing: .2em;
-}
-:root[data-ui-theme="jade-landscape"] .stage-title > span {
-  padding: 4px 6px;
-  font-size: 11px;
-  color: var(--sketch-red);
-  border: 1px solid var(--jade-seal);
-  border-radius: 3px;
-  letter-spacing: .12em;
-}
 :root[data-ui-theme="jade-landscape"] .stage-study {
   padding: 0;
   margin: 0;
@@ -238,7 +215,6 @@
     background-image: var(--paper-texture);
     background-size: var(--paper-texture-size);
   }
-  :root[data-ui-theme="jade-landscape"] .stage-title { padding: 38px 32px 0; }
   .jade-scroll { height: clamp(220px, 100dvh - 20rem, 380px); }
   .jade-scroll img {
     object-position: 93% center;
@@ -316,11 +292,9 @@
     margin-inline: -14px;
     padding-inline: 0;
   }
-  :root[data-ui-theme="jade-landscape"] .stage-title { padding-inline: 24px; }
 }
 @media (min-width: 768px) and (max-width: 1023px) {
   :root[data-ui-theme="jade-landscape"] .hero-stage { margin-inline: -32px; }
-  :root[data-ui-theme="jade-landscape"] .stage-title { padding-inline: 38px; }
 }
 @media (max-width: 767px) {
   :root[data-ui-theme="jade-landscape"] .sketch-card-flat:has(> .skin-active-stamp) {

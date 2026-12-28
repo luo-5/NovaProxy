@@ -21,7 +21,7 @@ const AddSubscriptionModal = lazy(() =>
 export const Subscriptions: React.FC = () => {
   const state = useSubscriptions();
   const {
-    t, platformInfo, isMoonlit, pageKicker, subscriptions, updatingIds, updatingAll, updateAllProgress,
+    t, platformInfo, isMoonlit, subscriptions, updatingIds, updatingAll, updateAllProgress,
     isAddOpen, setIsAddOpen, editingSub, setEditingSub, pendingDeleteId,
     setPendingDeleteId, searchQuery, setSearchQuery, loadError, fileInputRef, fetchSubs,
     showToast, handleRefreshSub, handleUpdateAll, handleConfirmDeleteSub,
@@ -171,7 +171,6 @@ export const Subscriptions: React.FC = () => {
       <div className={`subscription-heading hidden md:flex flex-wrap items-end justify-between gap-4 ${isMoonlit ? "relative min-h-[120px] overflow-x-clip" : "relative skin-illustrated-header"}`}>
         <SkinPageBanner kind="headerSubs" className="bottom-8" />
         <div className="relative z-10 min-w-0">
-          <p className="sketch-section-kicker mb-1.5">{pageKicker}</p>
           <h2 className="text-2xl">{t("subscriptions.title")}</h2>
           <p className="text-xs text-muted-foreground font-mono mt-1">
             {t("subscriptions.subtitle")}

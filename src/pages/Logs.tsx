@@ -18,7 +18,7 @@ export const Logs: React.FC = () => {
     setShowEffectiveConfig, effectiveConfigText, effectiveConfigError, loadingEffectiveConfig, configText,
     setConfigText, setConfigEdited, showConfigEditor, exportingBundle, showToast,
     handleClearLogs, handleExportBundle, handleOpenLogDirectory, lifecycleState,
-    lifecycleLabel, isRunning, isMoonlit, pageKicker,
+    lifecycleLabel, isRunning, isMoonlit,
   } = state;
 
   return (
@@ -58,7 +58,6 @@ export const Logs: React.FC = () => {
           className="absolute -right-1 -top-2 h-20 w-16 opacity-[0.22]"
         />
         <div className="min-w-0 relative z-10">
-          <p className="sketch-section-kicker mb-1.5">{pageKicker}</p>
           <div className="flex items-center gap-2">
             <h2 className="text-2xl">{t("logs.title")}</h2>
             {platformInfo?.is_debug_build && (

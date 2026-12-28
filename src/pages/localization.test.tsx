@@ -52,15 +52,14 @@ describe("Chinese UI", () => {
           if (uiTheme === "celestial-atlas" || uiTheme === "jade-landscape") {
             expect(html).toContain(`/themes/${uiTheme}/`);
           } else {
-            expect(html).toContain(uiTheme === "moonlit-sketch" ? "moonlit-stage" : "结构研究");
+            expect(html).toContain(uiTheme === "moonlit-sketch" ? "moonlit-stage" : "structural-study-art");
           }
           // Cover thumbnails are the sole exception and only mount in the open picker.
           for (const [, owner] of html.matchAll(/src="\/themes\/([^/]+)\//g)) {
             expect(owner).toBe(uiTheme);
           }
-          expect(html).toContain(uiTheme === "v10-clean" ? "图版 06" : "图 06");
           expect(html).toContain("仅看警告/错误");
-          expect(html).not.toMatch(/PLATE|FIG\. 0\d|ACTIVE ROUTE|LIVE \/ SPEED|>W\/E<|>ERR<|>WARN<|>DBG<|>Info</);
+          expect(html).not.toMatch(/PLATE|FIG\. 0\d|ACTIVE ROUTE|LIVE \/ SPEED|ROUTE \/ 01|INTAKE \/ 02|SKETCHBOOK|Structural study|结构研究|图版|月光画册|航海图志|山水册|星穹海图|青绿岚卷|分流 \/ 01|接管方式 \/ 02|等轴测图|图 004|图 0[2-7]|>W\/E<|>ERR<|>WARN<|>DBG<|>Info</);
           expect(html).not.toContain(i18n.t("ruleSimulator.title"));
           expect(html).not.toContain(i18n.t("exitCheck.actionBtn"));
           expect(renderToStaticMarkup(<Settings />)).not.toContain(i18n.t("settings.uiTheme"));

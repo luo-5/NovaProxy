@@ -29,10 +29,6 @@ export function useIsV10Clean(): boolean {
   return useAppStore((state) => state.uiTheme) === "v10-clean";
 }
 
-export function useDraftingKicker(legacy: string, clean: string): string {
-  return useIsV10Clean() ? clean : legacy;
-}
-
 export type MoonlitFrameVariant = "stamp" | "ticket" | "ribbon" | "oval";
 
 const PROTOCOL_FRAME_BY_PROTOCOL: Record<ProtocolType, MoonlitFrameVariant> = {

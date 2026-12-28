@@ -14,9 +14,6 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
     isAndroid, isAndroidRootTun, handleToggleConnect, activePort, copyProxyPort, proxyUrl,
     handleCopyProxyUrl, isTransitioning, connectionLabel, isTesting,
   } = state;
-  const plateLabel = illustration && (isTransitioning && illustration.busy
-    ? illustration.busy
-    : isConnected ? illustration.connected : illustration.idle);
   return (
     <>
       <section
@@ -85,13 +82,7 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
               className="moonlit-corners-ribbon hidden lg:block opacity-50"
             />
 
-            <div className="relative z-20 hidden w-full items-start justify-between gap-3 p-5 lg:flex">
-              <div>
-                <span className="sketch-section-kicker">{t("art.plate")}</span>
-                <p className="mt-1.5 font-serif text-sm text-muted-foreground">
-                  {t("dashboard.stageCaption")}
-                </p>
-              </div>
+            <div className="relative z-20 hidden w-full items-start justify-end p-5 lg:flex">
               <span
                 className={`mt-1 h-2 w-2 shrink-0 rounded-full ${
                   isConnected ? "bg-[color:var(--status)]" : "bg-[color:var(--down)]"
@@ -101,7 +92,7 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
             </div>
 
             {(errorMsg || isTesting) && (
-              <div className="absolute left-4 top-20 z-20 hidden max-w-[154px] flex-col gap-2 lg:flex">
+              <div className="absolute left-4 top-5 z-20 hidden max-w-[154px] flex-col gap-2 lg:flex">
                 {errorMsg && (
                   <div className="moonlit-stage-badge flex items-center gap-2 rounded-lg border border-[color:var(--key-line)] p-2 shadow-sm backdrop-blur-md">
                     <img
@@ -265,22 +256,7 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
               </div>
             )}
 
-            {/* Editorial header strip (desktop + mobile) */}
-            <div className="stage-title relative z-10 flex w-full items-start justify-between gap-3 px-1 pt-0.5 lg:px-5 lg:pt-5">
-              <div className="min-w-0">
-                <span className="block font-mono text-[9px] tracking-[1.2px] text-muted-foreground">
-                  {t(illustration?.kicker ?? "art.cover")}
-                </span>
-                <h2 className="mt-0.5 font-serif text-[16px] font-semibold leading-tight text-foreground lg:text-[18px]">
-                  {t(illustration?.title ?? "art.study")}
-                </h2>
-              </div>
-              <span className="shrink-0 whitespace-nowrap font-mono text-[9px] tracking-[1px] text-muted-foreground">
-                {t(plateLabel ?? "art.plateNumber")}
-              </span>
-            </div>
-
-            <div className="stage-study relative z-0 flex min-h-0 flex-1 items-center justify-center -mt-3 -mb-4 lg:my-0 lg:px-4">
+            <div className="stage-study relative z-0 flex min-h-0 flex-1 items-center justify-center pt-1 -mb-3 lg:my-0 lg:px-4 lg:pt-6">
               {illustration ? (
                 <picture className={illustration.picture} aria-hidden="true">
                   <source media="(max-width: 1023px)" srcSet={illustration.heroes.mobileHero} />
