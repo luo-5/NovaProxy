@@ -158,7 +158,7 @@ export function TrafficControls({ state }: { state: DashboardState }) {
                 type="button"
                 onClick={() => void activateTunMode(false)}
                 title={t("dashboard.relaunchAdminHint")}
-                className="sketch-badge sketch-badge-amber shrink-0 text-[10px] transition-opacity hover:opacity-80"
+                className="sketch-badge sketch-badge-amber shrink-0 text-[10px] transition-shadow hover:ring-1 hover:ring-current/35"
               >
                 {isLinux ? "setcap" : "UAC"}
               </button>

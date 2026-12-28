@@ -86,12 +86,12 @@ export function RuntimeHealth({ state }: { state: DashboardState }) {
                 <button
                   type="button"
                   onClick={() => setCurrentTab("settings")}
-                  className={`sketch-badge font-sans text-[10px] transition-colors md:text-[11px] ${
+                  className={`sketch-badge font-sans text-[10px] transition-shadow md:text-[11px] hover:ring-1 hover:ring-current/35 ${
                     health.missing_components.length > 0
-                      ? "sketch-badge-amber hover:opacity-80"
+                      ? "sketch-badge-amber"
                       : supportsInAppUpdate(platformInfo) && appUpdateInfo?.has_update
-                      ? "sketch-badge-blue hover:opacity-80"
-                      : "sketch-badge-green hover:opacity-80"
+                      ? "sketch-badge-blue"
+                      : "sketch-badge-green"
                   }`}
                 >
                   {health.missing_components.length > 0 ? (
