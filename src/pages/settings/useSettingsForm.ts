@@ -44,7 +44,7 @@ export function useSettingsForm() {
   };
   const isMoonlit = useIsMoonlitSketch();
 
-  const [version, setVersion] = useState<string>("0.2.32");
+  const [version, setVersion] = useState<string>("0.2.33");
   const [autostart, setAutostart] = useState<boolean>(false);
   const [isElevated, setIsElevated] = useState<boolean>(false);
 
@@ -165,7 +165,7 @@ export function useSettingsForm() {
         if (mountedRef.current) setVersion(ver);
       })
       .catch(() => {
-        if (mountedRef.current) setVersion("0.2.32");
+        if (mountedRef.current) setVersion("0.2.33");
       });
 
     if (!mobile) {
