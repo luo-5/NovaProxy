@@ -337,6 +337,8 @@ pub struct CoreStartRequest {
 pub trait CoreEventSink: Send + Sync {
     fn on_log(&self, entry: &CoreLogEntry);
     fn on_status_change(&self, status: &CoreStatusInfo);
+    /// Invoked only after background Supervisor auto-recovery restarts a crashed session.
+    fn on_auto_recovered(&self, _status: &CoreStatusInfo) {}
     /// A cache update must never re-apply system proxy settings or restart Android VPN.
     fn on_runtime_detail(&self, _status: &CoreStatusInfo) {}
 }
@@ -577,7 +579,7 @@ impl CoreManager {
     /// Returns `true` when the currently starting/running core session was launched in TUN mode
     /// or delegated to the privileged `NovaProxyHelper` service (regardless of whether the user
     /// subsequently toggled `settings.tun_mode` in SQLite without restarting yet).
-    pub async fn is_tun_or_helper_session_active(&self) -> bool {
+    pub fn is_active_session_tun(&self) -> bool {
         let guard = self.state.lock();
         matches!(
             guard.status.lifecycle,
@@ -587,6 +589,10 @@ impl CoreManager {
                 .last_start_request
                 .as_ref()
                 .is_some_and(|r| r.tun_mode == Some(true)))
+    }
+
+    pub async fn is_tun_or_helper_session_active(&self) -> bool {
+        self.is_active_session_tun()
     }
 
     pub fn update_last_start_request_after_hot_switch(&self, req: CoreStartRequest) {
@@ -618,7 +624,7 @@ impl CoreManager {
         if core == CoreType::SingBox && !switched_tag.trim().is_empty() {
             record_singbox_selector_state(&self.work_dir, Some(switched_tag.to_string()), false);
         }
-        self.emit_status(&snap);
+        self.emit_runtime_detail(&snap);
     }
 
     /// Updates runtime status after an automatic failover hot-switch WITHOUT overwriting the user's
@@ -649,7 +655,7 @@ impl CoreManager {
         if core == CoreType::SingBox && !runtime_id.trim().is_empty() {
             record_singbox_selector_state(&self.work_dir, Some(runtime_id.to_string()), false);
         }
-        self.emit_status(&snap);
+        self.emit_runtime_detail(&snap);
     }
 
     /// Acquires the shared hot-switch serialization lock used by manual `select_active_node`
@@ -678,7 +684,7 @@ impl CoreManager {
             }
             guard.status.clone()
         };
-        self.emit_status(&snap);
+        self.emit_runtime_detail(&snap);
     }
 
     pub fn reset_crash_count(&self) {
@@ -876,6 +882,11 @@ impl CoreManager {
         self.status_changed.send_replace(());
         let sink = self.event_sink.lock().clone();
         sink.on_status_change(status);
+    }
+
+    pub(super) fn emit_auto_recovered(&self, status: &CoreStatusInfo) {
+        let sink = self.event_sink.lock().clone();
+        sink.on_auto_recovered(status);
     }
 
     fn update_lifecycle(&self, next: CoreLifecycleState) -> Result<CoreStatusInfo, ManagerError> {

@@ -249,6 +249,11 @@ impl SystemProxyManager {
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let original = Self::query_current()?;
                 *baseline = Some(original);
+            } else {
+                #[cfg(target_os = "macos")]
+                if let Some(ref mut existing) = *baseline {
+                    existing.extend_new_services()?;
+                }
             }
         }
         let bypass_str = custom_bypass.unwrap_or(DEFAULT_BYPASS);

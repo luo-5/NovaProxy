@@ -19,6 +19,7 @@ pub mod wireguard;
 pub mod xray_json;
 
 pub use error::{ParseError, ParseResult};
+pub(crate) use subscription::pin_batch_dialer_proxies;
 pub use subscription::{
     apply_userinfo_to_subscription, deduplicate_nodes, fetch_and_parse_subscription,
     fetch_and_parse_subscription_with_options, import_local_config_into_db, is_private_or_local_ip,

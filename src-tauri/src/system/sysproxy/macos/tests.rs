@@ -103,3 +103,42 @@ fn incomplete_capture_is_rejected_and_restore_reports_failures_after_trying_all_
     assert!(result.is_err());
     assert!(reached_last);
 }
+
+#[test]
+fn extend_with_captures_hotplugged_service_without_overwriting_existing_baseline() {
+    let mut baseline = Baseline::capture_with(|args| match args {
+        ["-listallnetworkservices"] => {
+            Ok("An asterisk (*) denotes a disabled service.\nWi-Fi".into())
+        }
+        _ => simulated_networksetup(args),
+    })
+    .unwrap();
+    assert_eq!(baseline.0.len(), 1);
+    assert_eq!(baseline.0[0].name, "Wi-Fi");
+
+    // Simulate Wi-Fi now pointing to NovaProxy while a new USB Ethernet dock is plugged in.
+    baseline
+        .extend_with(|args| match args {
+            ["-listallnetworkservices"] => {
+                Ok("An asterisk (*) denotes a disabled service.\nWi-Fi\nUSB Ethernet".into())
+            }
+            ["-getwebproxy", "Wi-Fi"] => panic!("must not re-read already captured Wi-Fi baseline"),
+            _ => simulated_networksetup(args),
+        })
+        .unwrap();
+    assert_eq!(baseline.0.len(), 2);
+    assert_eq!(baseline.0[1].name, "USB Ethernet");
+
+    let mut writes = Vec::new();
+    baseline
+        .apply_with(Some(("127.0.0.1:7890", "localhost")), |args| {
+            writes.push(args.join("|"));
+            Ok(String::new())
+        })
+        .unwrap();
+    assert!(writes.contains(&"-setwebproxy|USB Ethernet|127.0.0.1|7890".to_string()));
+    assert_eq!(
+        baseline.0[0].clone().summary().server.as_deref(),
+        Some("web.example.org:8080")
+    );
+}

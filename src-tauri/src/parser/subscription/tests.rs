@@ -781,3 +781,47 @@ async fn subscription_reuses_authenticated_http_and_xray_socks_listeners() {
         assert_eq!(result.unwrap().0.nodes.len(), 1);
     }
 }
+
+#[test]
+fn merge_subscription_nodes_pins_same_subscription_dialer_ids_and_rotates_replaced_relays() {
+    let yaml_a = r#"
+proxies:
+  - { name: "Relay", type: socks5, server: 198.51.100.10, port: 1080 }
+  - { name: "Exit-A", type: socks5, server: 198.51.100.11, port: 1080, dialer-proxy: "Relay" }
+"#;
+    let yaml_b = r#"
+proxies:
+  - { name: "Relay", type: socks5, server: 203.0.113.10, port: 1080 }
+  - { name: "Exit-B", type: socks5, server: 203.0.113.11, port: 1080, dialer-proxy: "Relay" }
+"#;
+    let rep_a = parse_subscription_content(yaml_a).unwrap();
+    let rep_b = parse_subscription_content(yaml_b).unwrap();
+    let merged_a = merge_subscription_nodes("sub-a", &[], rep_a.nodes);
+    let merged_b = merge_subscription_nodes("sub-b", &[], rep_b.nodes);
+
+    let relay_a = merged_a.iter().find(|n| n.name == "Relay").unwrap();
+    let exit_a = merged_a.iter().find(|n| n.name == "Exit-A").unwrap();
+    let relay_b = merged_b.iter().find(|n| n.name == "Relay").unwrap();
+    let exit_b = merged_b.iter().find(|n| n.name == "Exit-B").unwrap();
+    assert_ne!(relay_a.id, relay_b.id);
+    assert_eq!(exit_a.dialer_proxy.as_deref(), Some(relay_a.id.as_str()));
+    assert_eq!(exit_b.dialer_proxy.as_deref(), Some(relay_b.id.as_str()));
+
+    let mut combined = merged_a.clone();
+    combined.extend(merged_b);
+    crate::service::nodes::normalize_chains(&mut combined)
+        .expect("pinned same-subscription relay IDs must not collide across subscriptions");
+
+    // Provider rotates Relay -> Relay-2 in a subsequent refresh of sub-a
+    let yaml_a_v2 = r#"
+proxies:
+  - { name: "Relay-2", type: socks5, server: 198.51.100.99, port: 1081 }
+  - { name: "Exit-A", type: socks5, server: 198.51.100.11, port: 1080, dialer-proxy: "Relay-2" }
+"#;
+    let rep_a_v2 = parse_subscription_content(yaml_a_v2).unwrap();
+    let refreshed_a = merge_subscription_nodes("sub-a", &merged_a, rep_a_v2.nodes);
+    let relay_a2 = refreshed_a.iter().find(|n| n.name == "Relay-2").unwrap();
+    let exit_a2 = refreshed_a.iter().find(|n| n.name == "Exit-A").unwrap();
+    assert_eq!(exit_a2.id, exit_a.id);
+    assert_eq!(exit_a2.dialer_proxy.as_deref(), Some(relay_a2.id.as_str()));
+}

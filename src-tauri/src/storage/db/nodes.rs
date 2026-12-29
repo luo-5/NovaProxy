@@ -373,7 +373,9 @@ impl Database {
             }
         }
 
-        let mut saved = Vec::with_capacity(deduped.len());
+        let raw_names: Vec<String> = deduped.iter().map(|n| n.name.clone()).collect();
+        let mut prepared = Vec::with_capacity(deduped.len());
+        let mut prepared_fps = Vec::with_capacity(deduped.len());
         for mut node in deduped {
             let fp = node.compute_fingerprint();
             if let Some(prev) = existing_manual_by_fp.get(&fp) {
@@ -390,6 +392,13 @@ impl Database {
                 })?;
                 node.sort_order = max_sort_order;
             }
+            prepared_fps.push(fp);
+            prepared.push(node);
+        }
+        crate::parser::pin_batch_dialer_proxies(&mut prepared, Some(&raw_names));
+
+        let mut saved = Vec::with_capacity(prepared.len());
+        for (node, fp) in prepared.into_iter().zip(prepared_fps) {
             let plain_json = Zeroizing::new(serde_json::to_string(&node)?);
             let node_json = self.encrypt_secret(&plain_json)?;
             tx.execute(

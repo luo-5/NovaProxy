@@ -97,7 +97,7 @@ impl CoreManager {
                 }
             };
             if let Some(snap) = snap_opt {
-                self.emit_status(&snap);
+                self.emit_runtime_detail(&snap);
             }
         } else if lower.contains("remote error: no ipv4 address available") {
             let snap_opt = {
@@ -124,7 +124,7 @@ impl CoreManager {
                 }
             };
             if let Some(snap) = snap_opt {
-                self.emit_status(&snap);
+                self.emit_runtime_detail(&snap);
             }
         }
     }

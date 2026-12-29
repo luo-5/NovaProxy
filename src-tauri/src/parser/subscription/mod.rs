@@ -381,6 +381,7 @@ pub fn parse_subscription_content(raw_input: &str) -> ParseResult<SubscriptionPa
 }
 
 mod merge;
+pub(crate) use merge::pin_batch_dialer_proxies;
 use merge::{build_clash_yaml_report, deduplicate_nodes_with_id_map, remap_groups_after_dedup};
 pub use merge::{deduplicate_nodes, merge_subscription_nodes};
 mod network;

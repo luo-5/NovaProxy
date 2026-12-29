@@ -139,6 +139,77 @@ pub fn normalize_chains(nodes: &mut [ProxyNode]) -> Result<(), String> {
     validate_chains(nodes)
 }
 
+/// Pins valid `dialer_proxy` names (preferring unique same-subscription matches before global
+/// unique matches) and clears dangling, ambiguous, or cyclic references on local snapshots so a
+/// single deleted upstream node never locks out backup export or local backup merge.
+pub(crate) fn sanitize_chains_best_effort(nodes: &mut [ProxyNode]) {
+    let mut ids = HashMap::with_capacity(nodes.len());
+    let mut global_names: HashMap<&str, Option<usize>> = HashMap::with_capacity(nodes.len());
+    let mut sub_names: HashMap<(&str, &str), Option<usize>> = HashMap::new();
+    for (i, node) in nodes.iter().enumerate() {
+        if ids.insert(node.id.as_str(), i).is_some() {
+            return;
+        }
+        let trimmed = node.name.trim();
+        if !trimmed.is_empty() {
+            global_names
+                .entry(trimmed)
+                .and_modify(|v| *v = None)
+                .or_insert(Some(i));
+            if let Some(sub_id) = node.subscription_id.as_deref() {
+                sub_names
+                    .entry((sub_id, trimmed))
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(i));
+            }
+        }
+    }
+
+    let mut targets: Vec<Option<usize>> = nodes
+        .iter()
+        .enumerate()
+        .map(|(self_idx, node)| {
+            let raw = node
+                .dialer_proxy
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())?;
+            if let Some(&idx) = ids.get(raw) {
+                return (idx != self_idx).then_some(idx);
+            }
+            if raw.eq_ignore_ascii_case("direct") && !global_names.contains_key(raw) {
+                return None;
+            }
+            if let Some(sub_id) = node.subscription_id.as_deref() {
+                if let Some(Some(idx)) = sub_names.get(&(sub_id, raw)) {
+                    return (*idx != self_idx).then_some(*idx);
+                }
+            }
+            global_names
+                .get(raw)
+                .copied()
+                .flatten()
+                .filter(|&idx| idx != self_idx)
+        })
+        .collect();
+
+    for start in 0..targets.len() {
+        let mut seen = HashSet::from([start]);
+        let mut cur = start;
+        while let Some(next) = targets[cur] {
+            if !seen.insert(next) {
+                targets[cur] = None;
+                break;
+            }
+            cur = next;
+        }
+    }
+
+    for (i, target) in targets.into_iter().enumerate() {
+        nodes[i].dialer_proxy = target.map(|idx| nodes[idx].id.clone());
+    }
+}
+
 fn change_node(
     nodes: &mut [ProxyNode],
     index: usize,

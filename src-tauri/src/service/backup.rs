@@ -1,6 +1,9 @@
 //! Portable configuration only. The authenticated envelope never carries a device key,
 //! core runtime state, local file names or latency history.
-use super::{groups::validate_group, nodes::normalize_chains};
+use super::{
+    groups::validate_group,
+    nodes::{normalize_chains, sanitize_chains_best_effort},
+};
 use crate::{
     core::{CoreLifecycleState, CoreManager},
     model::*,
@@ -21,6 +24,8 @@ const ROUNDS: u32 = 600_000;
 const FORMAT: &str = "novaproxy-backup";
 const KDF: &str = "pbkdf2-hmac-sha256";
 pub const INVALID: &str = "Invalid backup or incorrect passphrase";
+pub const EXPORT_INVALID: &str =
+    "Local configuration contains an invalid entry and cannot be exported";
 pub const BUSY: &str = "Stop the core before restoring a backup";
 const IO_ERROR: &str = "Backup file unavailable or too large";
 const STORAGE_ERROR: &str = "Could not read or write the configuration database";
@@ -148,17 +153,18 @@ impl Envelope {
 pub fn export_backup(db: &Database, passphrase: &str) -> Result<Vec<u8>, String> {
     check_pass(passphrase)?;
     let mut data = db.backup_snapshot().map_err(|_| STORAGE_ERROR)?;
-    data.validate_and_clean()?;
+    data.prepare_for_export();
+    data.validate_and_clean().map_err(|_| EXPORT_INVALID)?;
     let mut buffer = Zeroizing::new(Vec::new());
-    serde_json::to_writer(&mut *buffer, &data).map_err(|_| INVALID)?;
+    serde_json::to_writer(&mut *buffer, &data).map_err(|_| EXPORT_INVALID)?;
     drop(data);
     if buffer.len() > MAX_BYTES * 3 / 4 {
         return Err(IO_ERROR.into());
     }
     let mut salt = [0u8; 16];
     let mut nonce = [0u8; 12];
-    getrandom::getrandom(&mut salt).map_err(|_| INVALID)?;
-    getrandom::getrandom(&mut nonce).map_err(|_| INVALID)?;
+    getrandom::getrandom(&mut salt).map_err(|_| EXPORT_INVALID)?;
+    getrandom::getrandom(&mut nonce).map_err(|_| EXPORT_INVALID)?;
     let mut envelope = Envelope {
         format: FORMAT.into(),
         version: 1,
@@ -170,13 +176,14 @@ pub fn export_backup(db: &Database, passphrase: &str) -> Result<Vec<u8>, String>
         nonce_b64: B64.encode(nonce),
         ciphertext_b64: String::new(),
     };
-    let aad = envelope.aad()?;
-    cipher(passphrase, &salt)?
+    let aad = envelope.aad().map_err(|_| EXPORT_INVALID)?;
+    cipher(passphrase, &salt)
+        .map_err(|_| EXPORT_INVALID)?
         .encrypt_in_place(Nonce::from_slice(&nonce), &aad, &mut *buffer)
-        .map_err(|_| INVALID)?;
+        .map_err(|_| EXPORT_INVALID)?;
     envelope.ciphertext_b64 = B64.encode(&*buffer);
     drop(buffer);
-    let bytes = serde_json::to_vec(&envelope).map_err(|_| INVALID)?;
+    let bytes = serde_json::to_vec(&envelope).map_err(|_| EXPORT_INVALID)?;
     if bytes.len() > MAX_BYTES {
         return Err(IO_ERROR.into());
     }
@@ -250,6 +257,94 @@ fn unique_ids<'a>(ids: impl Iterator<Item = &'a String>) -> Result<HashSet<&'a s
 }
 
 impl BackupPayload {
+    fn prepare_for_export(&mut self) {
+        fn clean_label(raw: &str, fallback: &str) -> String {
+            let mapped: String = raw
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            let trimmed = mapped.trim();
+            if trimmed.is_empty() {
+                fallback.to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+
+        for sub in &mut self.subscriptions {
+            sub.name = clean_label(&sub.name, "Subscription");
+            sub.url = sub.url.trim().to_string();
+            if sub
+                .url
+                .get(..LOCAL_CONFIG_URL_PREFIX.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(LOCAL_CONFIG_URL_PREFIX))
+            {
+                let raw_suffix = sub.url[LOCAL_CONFIG_URL_PREFIX.len()..].trim();
+                let cleaned_suffix: String = raw_suffix
+                    .chars()
+                    .map(|c| {
+                        if c.is_control() || matches!(c, '/' | '\\') {
+                            '_'
+                        } else {
+                            c
+                        }
+                    })
+                    .collect();
+                let final_suffix = cleaned_suffix.trim();
+                sub.url = format!(
+                    "{LOCAL_CONFIG_URL_PREFIX}{}",
+                    if final_suffix.is_empty() {
+                        "imported-config"
+                    } else {
+                        final_suffix
+                    }
+                );
+                sub.allow_insecure_http = false;
+            }
+            if let Some(ua) = sub.user_agent.take() {
+                let cleaned: String = ua.chars().filter(|c| !c.is_control()).collect();
+                let trimmed = cleaned.trim();
+                if !trimmed.is_empty() {
+                    sub.user_agent = Some(trimmed.to_string());
+                }
+            }
+        }
+
+        let valid_subs: HashSet<String> = self
+            .subscriptions
+            .iter()
+            .filter(|s| valid_text(&s.id))
+            .map(|s| s.id.clone())
+            .collect();
+
+        for group in &mut self.groups {
+            group.name = clean_label(&group.name, "Group");
+            if group
+                .subscription_id
+                .as_deref()
+                .is_some_and(|id| !valid_text(id))
+            {
+                group.subscription_id = None;
+            }
+            group.node_ids.retain(|id| valid_text(id));
+        }
+
+        for node in &mut self.nodes {
+            if node
+                .subscription_id
+                .as_deref()
+                .is_some_and(|id| !valid_subs.contains(id))
+            {
+                node.subscription_id = None;
+            }
+            node.server = node.server.trim().to_string();
+            let fallback = format!("{}:{}", node.server, node.port);
+            node.name = clean_label(&node.name, &fallback);
+        }
+
+        sanitize_chains_best_effort(&mut self.nodes);
+    }
+
     fn validate_and_clean(&mut self) -> Result<BackupPreview, String> {
         let mut warnings = Vec::new();
         let subs = unique_ids(self.subscriptions.iter().map(|s| &s.id))?;
@@ -402,7 +497,7 @@ fn check_node_config(node: &mut ProxyNode) -> Result<(), String> {
         }
         (P::Vless, C::Vless(c)) => valid_text(&c.uuid),
         (P::Vmess, C::Vmess(c)) => valid_text(&c.uuid),
-        (P::Tuic, C::Tuic(c)) => valid_text(&c.uuid) && !c.password.is_empty(),
+        (P::Tuic, C::Tuic(c)) => valid_text(&c.uuid),
         (P::Shadowsocks, C::Shadowsocks(c)) => valid_text(&c.method) && !c.password.is_empty(),
         (P::ShadowsocksR, C::ShadowsocksR(c)) => valid_text(&c.method) && !c.password.is_empty(),
         (P::Trojan, C::Trojan(c)) => !c.password.is_empty(),
@@ -411,7 +506,7 @@ fn check_node_config(node: &mut ProxyNode) -> Result<(), String> {
         (P::AmneziaWg, C::AmneziaWg(c)) => valid_text(&c.private_key) && valid_text(&c.public_key),
         (P::Masque, C::Masque(c)) => valid_text(&c.private_key) && valid_text(&c.public_key),
         (P::Ssh, C::Ssh(c)) => valid_text(&c.user),
-        (P::TrustTunnel, C::TrustTunnel(c)) => valid_text(&c.username) && !c.password.is_empty(),
+        (P::TrustTunnel, C::TrustTunnel(c)) => !c.username.chars().any(char::is_control),
         (P::AnyTls, C::AnyTls(c)) => !c.password.is_empty(),
         (P::Snell, C::Snell(c)) => !c.psk.is_empty(),
         (P::Mieru, C::Mieru(c)) => valid_text(&c.username) && !c.password.is_empty(),
@@ -759,6 +854,79 @@ mod tests {
         }
         data.nodes[0].protocol = ProtocolType::Http;
         assert!(data.validate_and_clean().is_err());
+    }
+
+    #[test]
+    fn export_cleans_tabs_uppercase_local_dangling_chains_and_passwordless_tunnels() {
+        let db = seed();
+        let mut local_sub = Subscription {
+            id: "sub-local".into(),
+            name: "机场\t本地订阅".into(),
+            url: "LOCAL://clash/profile.yaml".into(),
+            enabled: true,
+            user_agent: Some("ClashMeta\t/1.19".into()),
+            update_interval_mins: None,
+            use_proxy: false,
+            updated_at: None,
+            upload: None,
+            download: None,
+            total: None,
+            expire: None,
+            home_url: None,
+            sort_order: 1,
+            allow_insecure_http: true,
+        };
+        db.upsert_subscription(&local_sub).unwrap();
+
+        let mut tuic = crate::parser::parse_share_link(
+            "tuic://11111111-1111-1111-1111-111111111111@example.org:443#TUIC\t无密",
+        )
+        .unwrap();
+        tuic.subscription_id = Some("sub-local".into());
+        tuic.dialer_proxy = Some("deleted-upstream-id".into());
+        db.upsert_node(&tuic).unwrap();
+
+        let mut trust =
+            crate::parser::parse_share_link("trusttunnel://user@example.org:443#Trust").unwrap();
+        if let ProtocolConfig::TrustTunnel(ref mut cfg) = trust.settings {
+            cfg.username.clear();
+            cfg.password.clear();
+        }
+        trust.dialer_proxy = Some("ambiguous-name".into());
+        db.upsert_node(&trust).unwrap();
+
+        let bytes = export_backup(&db, "long-test-password").unwrap();
+        let preview = inspect_backup(&bytes, "long-test-password").unwrap();
+        assert_eq!(preview.subscriptions, 2);
+        assert_eq!(preview.nodes, 3);
+
+        let restored = Database::open_in_memory().unwrap();
+        let manager = CoreManager::new("unused", "unused");
+        restore_backup(
+            &restored,
+            &manager,
+            &bytes,
+            "long-test-password",
+            BackupRestoreMode::Replace,
+        )
+        .unwrap();
+        let subs = restored.list_subscriptions().unwrap();
+        let saved_local = subs.iter().find(|s| s.id == "sub-local").unwrap();
+        assert_eq!(saved_local.url, "local://clash_profile.yaml");
+        assert_eq!(saved_local.name, "机场 本地订阅");
+        assert_eq!(saved_local.user_agent.as_deref(), Some("ClashMeta/1.19"));
+        let saved_tuic = restored.get_node(&tuic.id).unwrap().unwrap();
+        assert_eq!(saved_tuic.dialer_proxy, None);
+        let saved_trust = restored.get_node(&trust.id).unwrap().unwrap();
+        assert_eq!(saved_trust.dialer_proxy, None);
+
+        local_sub.url = "LOCAL://my-profile.yaml".into();
+        crate::service::subscription::normalize_subscription_for_save(&mut local_sub).unwrap();
+        assert_eq!(local_sub.url, "local://my-profile.yaml");
+        local_sub.url = "local://nested/path.yaml".into();
+        assert!(
+            crate::service::subscription::normalize_subscription_for_save(&mut local_sub).is_err()
+        );
     }
 
     #[cfg(unix)]

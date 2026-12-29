@@ -260,7 +260,7 @@ impl CoreManager {
                                     break;
                                 }
                                 match mgr.start_locked_boxed(req.clone(), generation).await {
-                                    Ok(_) => {
+                                    Ok(recovered_status) => {
                                         mgr.emit_log(
                                                 Some(core),
                                                 LogStream::System,
@@ -270,6 +270,8 @@ impl CoreManager {
                                                     core
                                                 ),
                                             );
+                                        drop(_lifecycle);
+                                        mgr.emit_auto_recovered(&recovered_status);
                                         break;
                                     }
                                     Err(e) => {

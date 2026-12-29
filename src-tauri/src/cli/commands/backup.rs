@@ -43,6 +43,8 @@ fn passphrase(ctx: &Context, export: bool) -> Result<Zeroizing<String>> {
 fn error(msg: String) -> Error {
     if msg == INVALID {
         Error(4, "备份口令有误或备份无效".into())
+    } else if msg == EXPORT_INVALID {
+        Error(4, "导出失败，本地订阅或节点配置包含异常项".into())
     } else if msg == BUSY {
         Error(5, "请先停止代理".into())
     } else {

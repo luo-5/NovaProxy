@@ -495,3 +495,53 @@ async fn cancelled_stop_finishes_even_if_child_holder_was_busy() {
         .expect("interrupted stop should finish without another command");
     }
 }
+
+#[test]
+fn hot_switch_and_runtime_warnings_emit_detail_only_without_lifecycle_status_change() {
+    let work = crate::test_support::WorkDir::new();
+    let mgr = CoreManager::new(&work.0, &work.0);
+    #[derive(Default)]
+    struct Sink {
+        lifecycle_calls: AtomicU64,
+        detail_calls: AtomicU64,
+    }
+    impl CoreEventSink for Sink {
+        fn on_log(&self, _: &CoreLogEntry) {}
+        fn on_status_change(&self, _: &CoreStatusInfo) {
+            self.lifecycle_calls.fetch_add(1, Ordering::SeqCst);
+        }
+        fn on_runtime_detail(&self, _: &CoreStatusInfo) {
+            self.detail_calls.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    {
+        let mut guard = mgr.state.lock();
+        guard.status.lifecycle = CoreLifecycleState::Running;
+        guard.active_effective_ipv6 = true;
+    }
+    let sink = Arc::new(Sink::default());
+    mgr.set_event_sink(sink.clone());
+
+    mgr.record_hot_switch(CoreType::SingBox, "node-a", CoreStartRequest::default());
+    mgr.record_failover_hot_switch(
+        CoreType::SingBox,
+        "node-a",
+        "node-b",
+        "probe timeout",
+        CoreStartRequest::default(),
+    );
+    mgr.clear_deleted_preferred_failover("node-b");
+    mgr.inspect_core_output_line("WARN ipv4 forwarding is enabled on eth0");
+    for _ in 0..3 {
+        mgr.inspect_core_output_line("ERROR remote error: no ipv4 address available");
+    }
+
+    assert_eq!(sink.lifecycle_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(sink.detail_calls.load(Ordering::SeqCst), 5);
+    let snap = mgr.status();
+    assert_eq!(snap.preferred_node_id.as_deref(), Some("node-b"));
+    assert!(!snap.is_failover_active);
+    assert!(snap.tun_routing_warning.is_some());
+    assert!(snap.ipv6_egress_warning.is_some());
+}

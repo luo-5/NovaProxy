@@ -353,6 +353,7 @@ pub fn run() {
 
             let sink = Arc::new(TauriEventSink {
                 app_handle: app.handle().clone(),
+                sysproxy_was_active_on_crash: AtomicBool::new(false),
             });
             core_manager.set_event_sink(sink);
 

@@ -50,18 +50,58 @@ impl Runtime {
     }
 }
 
-struct Events(std::sync::Weak<Runtime>);
+struct Events {
+    rt: std::sync::Weak<Runtime>,
+    sysproxy_was_active_on_crash: std::sync::atomic::AtomicBool,
+}
+impl Events {
+    fn new(rt: std::sync::Weak<Runtime>) -> Self {
+        Self {
+            rt,
+            sysproxy_was_active_on_crash: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
 impl CoreEventSink for Events {
     fn on_log(&self, _: &monitor::CoreLogEntry) {}
     fn on_status_change(&self, s: &CoreStatusInfo) {
-        if let Some(rt) = self.0.upgrade() {
+        if let Some(rt) = self.rt.upgrade() {
             match s.lifecycle {
+                CoreLifecycleState::Stopped => {
+                    self.sysproxy_was_active_on_crash
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
+                }
                 CoreLifecycleState::Crashed { .. } => {
                     let _ = rt.state.traffic_stats.flush_and_reset();
-                    let _ = rt.state.sysproxy_manager.restore_original();
+                    let was_active = rt.state.sysproxy_manager.is_active();
+                    self.sysproxy_was_active_on_crash
+                        .store(was_active, std::sync::atomic::Ordering::SeqCst);
+                    if was_active {
+                        let _ = rt.state.sysproxy_manager.restore_original();
+                    }
                 }
-                CoreLifecycleState::Running => runtime::sync_sysproxy_after_start(&rt.state, s),
                 _ => {}
+            }
+        }
+    }
+    fn on_auto_recovered(&self, s: &CoreStatusInfo) {
+        let Some(rt) = self.rt.upgrade() else {
+            return;
+        };
+        let cur = rt.state.core_manager.status();
+        if cur.lifecycle != CoreLifecycleState::Running || cur.instance_id != s.instance_id {
+            return;
+        }
+        if self
+            .sysproxy_was_active_on_crash
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+            && !rt.state.core_manager.is_active_session_tun()
+        {
+            if let Some(port) = cur.local_sysproxy_port.or(cur.actual_mixed_port) {
+                let _ = rt
+                    .state
+                    .sysproxy_manager
+                    .set_proxy(&format!("127.0.0.1:{port}"), None);
             }
         }
     }
@@ -313,7 +353,7 @@ pub async fn serve(ctx: &mut Context, auto: bool, start: Option<Up>) -> Result<u
     let server = ipc::Server::bind(ctx, auto).await?;
     let s = &rt.state;
     s.core_manager
-        .set_event_sink(Arc::new(Events(Arc::downgrade(&rt))));
+        .set_event_sink(Arc::new(Events::new(Arc::downgrade(&rt))));
     let health = Arc::new(HealthMonitor::new(s.db.clone(), s.core_manager.clone()));
     let h = health.clone();
     let net = Arc::new(

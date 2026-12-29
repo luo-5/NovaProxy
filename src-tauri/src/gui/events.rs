@@ -4,12 +4,14 @@ use crate::commands;
 use crate::commands::AppState;
 use crate::core::{CoreEventSink, CoreLifecycleState, CoreStatusInfo};
 use crate::monitor::CoreLogEntry;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
 #[cfg(target_os = "android")]
 use tauri_plugin_android_vpn::AndroidVpnExt;
 
 pub(super) struct TauriEventSink {
     pub(super) app_handle: AppHandle,
+    pub(super) sysproxy_was_active_on_crash: AtomicBool,
 }
 
 impl CoreEventSink for TauriEventSink {
@@ -32,12 +34,19 @@ impl CoreEventSink for TauriEventSink {
     fn on_status_change(&self, status: &CoreStatusInfo) {
         self.on_runtime_detail(status);
         // Automatically roll back system proxy / Android VPN on unexpected crash so the host
-        // never gets stranded pointing at a dead loopback port, and re-sync system proxy if
-        // auto-recovery reassigned the mixed inbound port.
+        // never gets stranded pointing at a dead loopback port. Foreground starts manage their
+        // own single-shot OS proxy & Android VPN sync; background auto-recovery uses `on_auto_recovered`.
         if let Some(state) = self.app_handle.try_state::<AppState>() {
             match status.lifecycle {
+                CoreLifecycleState::Stopped => {
+                    self.sysproxy_was_active_on_crash
+                        .store(false, Ordering::SeqCst);
+                }
                 CoreLifecycleState::Crashed { .. } => {
-                    if state.sysproxy_manager.is_active() {
+                    let was_active = state.sysproxy_manager.is_active();
+                    self.sysproxy_was_active_on_crash
+                        .store(was_active, Ordering::SeqCst);
+                    if was_active {
                         if let Err(err) = state.sysproxy_manager.restore_original() {
                             tracing::warn!(
                                 "Failed to restore system proxy after core crash: {}",
@@ -53,37 +62,40 @@ impl CoreEventSink for TauriEventSink {
                         }
                     }
                 }
-                CoreLifecycleState::Running => {
-                    if let Ok(settings) = state.db.get_app_settings() {
-                        if settings.system_proxy && !settings.tun_mode {
-                            let port = status
-                                .local_sysproxy_port
-                                .or(status.actual_mixed_port)
-                                .unwrap_or(settings.mixed_port);
-                            let srv = format!("127.0.0.1:{}", port);
-                            if let Err(err) = state.sysproxy_manager.set_proxy(&srv, None) {
-                                tracing::warn!(
-                                    "Failed to re-sync system proxy after core recovery: {}",
-                                    err
-                                );
-                            }
-                        }
-                        #[cfg(target_os = "android")]
-                        if settings.tun_mode {
-                            if let Err(err) = commands::sync_android_vpn_after_start(
-                                &self.app_handle,
-                                &state,
-                                status,
-                            ) {
-                                tracing::warn!(
-                                    "Failed to re-sync Android VPN after core recovery: {}",
-                                    err
-                                );
-                            }
-                        }
-                    }
-                }
                 _ => {}
+            }
+        }
+    }
+
+    fn on_auto_recovered(&self, status: &CoreStatusInfo) {
+        let Some(state) = self.app_handle.try_state::<AppState>() else {
+            return;
+        };
+        let cur = state.core_manager.status();
+        if cur.lifecycle != CoreLifecycleState::Running || cur.instance_id != status.instance_id {
+            return;
+        }
+        let tun_session = state.core_manager.is_active_session_tun();
+        if self
+            .sysproxy_was_active_on_crash
+            .swap(false, Ordering::SeqCst)
+            && !tun_session
+        {
+            if let Some(port) = cur.local_sysproxy_port.or(cur.actual_mixed_port) {
+                let srv = format!("127.0.0.1:{port}");
+                if let Err(err) = state.sysproxy_manager.set_proxy(&srv, None) {
+                    tracing::warn!(
+                        "Failed to re-sync system proxy after core recovery: {}",
+                        err
+                    );
+                }
+            }
+        }
+        #[cfg(target_os = "android")]
+        if tun_session {
+            if let Err(err) = commands::sync_android_vpn_after_start(&self.app_handle, &state, &cur)
+            {
+                tracing::warn!("Failed to re-sync Android VPN after core recovery: {}", err);
             }
         }
     }

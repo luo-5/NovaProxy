@@ -11,7 +11,7 @@ import type { DashboardState } from "./useDashboard";
 
 export function ConnectionSheets({ state }: { state: DashboardState }) {
   const {
-    t, setSystemProxy, setTunMode, activeNode, patchSettings, setCurrentTab, setTunReady,
+    t, setSystemProxy, setTunMode, activeNode, appSettings, patchSettings, setCurrentTab, setTunReady,
     setErrorMsg, startWarningOpen, setStartWarningOpen, elevationPrompt,
     setElevationPrompt, setHelperInfo, installingHelper, setInstallingHelper, allNodes,
     nodeSheetOpen, setNodeSheetOpen, switchingNodeId, testingNodeIds, testingAllNodes,
@@ -76,7 +76,9 @@ export function ConnectionSheets({ state }: { state: DashboardState }) {
               className="sketch-btn sketch-btn-primary w-full min-h-[44px] text-xs"
             >
               {isAndroid
-                ? t("dashboard.startWithAndroidVpn")
+                ? appSettings?.android_root_mode
+                  ? t("dashboard.startWithTun")
+                  : t("dashboard.startWithAndroidVpn")
                 : t("dashboard.startWithSysproxy")}
             </button>
 

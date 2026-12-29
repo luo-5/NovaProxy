@@ -129,6 +129,24 @@ impl Baseline {
         Self::capture_with(networksetup)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn extend_new_services(&mut self) -> Result<(), SystemError> {
+        self.extend_with(networksetup)
+    }
+
+    fn extend_with(
+        &mut self,
+        mut run: impl FnMut(&[&str]) -> Result<String, SystemError>,
+    ) -> Result<(), SystemError> {
+        let names = list_active_services(&run(&["-listallnetworkservices"])?);
+        for name in names {
+            if !self.0.iter().any(|s| s.name == name) {
+                self.0.push(Service::read(&name, &mut run)?);
+            }
+        }
+        Ok(())
+    }
+
     fn capture_with(
         mut run: impl FnMut(&[&str]) -> Result<String, SystemError>,
     ) -> Result<Self, SystemError> {

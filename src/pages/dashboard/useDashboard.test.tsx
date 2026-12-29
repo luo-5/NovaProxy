@@ -8,9 +8,12 @@ import { writeClipboardText } from "../../lib/clipboard";
 import { useDashboard } from "./useDashboard";
 
 vi.mock("../../lib/ipc", () => ({
-  coreStatus: vi.fn(), coreStart: vi.fn(), coreRestart: vi.fn(), coreStop: vi.fn(), getAppSettings: vi.fn(), listNodes: vi.fn(),
+  coreStatus: vi.fn(), coreStart: vi.fn(), coreRestart: vi.fn(), coreStop: vi.fn(), getAppSettings: vi.fn(),
+  patchAppSettings: vi.fn(), listNodes: vi.fn(),
   selectActiveNode: vi.fn(), getCoreTraffic: vi.fn(), onCoreStatusChange: vi.fn().mockResolvedValue(vi.fn()),
-  getSysproxyStatus: vi.fn().mockResolvedValue({ enabled: false }), checkWintunStatus: async () => ({ ready: true }),
+  getSysproxyStatus: vi.fn().mockResolvedValue({ enabled: false }), setSysproxy: vi.fn().mockResolvedValue({ enabled: false }),
+  checkWintunStatus: async () => ({ ready: true }),
+  prepareAndroidVpn: vi.fn(), getAndroidVpnStatus: vi.fn().mockResolvedValue(null),
   getComponentsHealth: async () => null, isProcessElevated: async () => false,
   checkAppUpdate: async () => null, logFrontendEvent: vi.fn(),
   testNodeLatency: vi.fn(), testAllNodesLatency: vi.fn(),
@@ -27,12 +30,25 @@ const settings = {
 const nodes = ["a", "b"].map((id) => ({ id, protocol: "vless", name: id, latency: 12 } as ipc.ProxyNode));
 
 beforeEach(() => {
-  useAppStore.setState({ appSettings: settings, coreStatus: status, isConnected: true, activeNode: nodes[0] });
+  useAppStore.setState({
+    platformInfo: null,
+    appSettings: settings,
+    coreStatus: status,
+    isConnected: true,
+    activeNode: nodes[0],
+    tunMode: false,
+    systemProxy: false,
+    routingMode: "rule",
+  });
   vi.mocked(ipc.getAppSettings).mockResolvedValue(settings);
+  vi.mocked(ipc.patchAppSettings).mockImplementation(async (patch) => ({ ...settings, ...patch } as ipc.AppSettings));
   vi.mocked(ipc.coreStatus).mockResolvedValue(status);
+  vi.mocked(ipc.coreStart).mockResolvedValue(status);
+  vi.mocked(ipc.coreRestart).mockResolvedValue(status);
   vi.mocked(ipc.coreStop).mockResolvedValue(status);
   vi.mocked(ipc.listNodes).mockResolvedValue(nodes);
   vi.mocked(ipc.getCoreTraffic).mockResolvedValue({ up: 1, down: 2 });
+  vi.mocked(ipc.prepareAndroidVpn).mockResolvedValue(true);
 });
 
 describe("dashboard runtime", () => {
@@ -259,5 +275,43 @@ describe("dashboard runtime", () => {
     await act(() => page().handleQuickTestLatency("a"));
     expect(page().allNodes[0].latency).toBe(-1);
     expect(page().activeNode?.latency).toBe(-1);
+  });
+
+  it("respects Android direct local-port mode, skips VpnService consent in Root mode, and restarts cleanly on live mode changes", async () => {
+    const stopped = { ...status, lifecycle: { state: "stopped" as const } };
+    const androidDirect = { ...settings, tun_mode: false, system_proxy: false, android_root_mode: false };
+    useAppStore.setState({
+      platformInfo: { os: "android", arch: "aarch64" } as ipc.PlatformInfo,
+      appSettings: androidDirect,
+      coreStatus: stopped,
+      isConnected: false,
+      tunMode: false,
+      systemProxy: false,
+    });
+    vi.mocked(ipc.coreStatus).mockResolvedValue(stopped);
+    vi.mocked(ipc.getAppSettings).mockResolvedValue(androidDirect);
+
+    const page = await mountHook(useDashboard);
+    await act(() => page().handleToggleConnect());
+    expect(page().startWarningOpen).toBe(true);
+    expect(ipc.prepareAndroidVpn).not.toHaveBeenCalled();
+    expect(ipc.coreStart).not.toHaveBeenCalled();
+
+    // Switch to Android Root TUN mode while stopped: connecting must skip VpnService consent
+    const androidRoot = { ...settings, tun_mode: true, system_proxy: false, android_root_mode: true };
+    vi.mocked(ipc.getAppSettings).mockResolvedValue(androidRoot);
+    await act(async () => {
+      page().setStartWarningOpen(false);
+      useAppStore.setState({ appSettings: androidRoot, tunMode: true });
+    });
+    await act(() => page().handleToggleConnect());
+    expect(ipc.prepareAndroidVpn).not.toHaveBeenCalled();
+    expect(ipc.coreStart).toHaveBeenCalledTimes(1);
+    expect(page().isConnected).toBe(true);
+
+    // Changing routing mode while connected must invoke coreRestart (preserving failover) rather than coreStart
+    await act(() => page().handleRoutingModeChange("global"));
+    expect(ipc.coreRestart).toHaveBeenCalledTimes(1);
+    expect(ipc.coreStart).toHaveBeenCalledTimes(1);
   });
 });

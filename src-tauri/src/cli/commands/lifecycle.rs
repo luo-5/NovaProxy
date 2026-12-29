@@ -427,7 +427,15 @@ pub async fn child(ctx: &Context, auto: bool, cmd: &[String]) -> Result<u8> {
     } else {
         child.status().await?
     };
-    Ok(status.code().unwrap_or(130) as u8)
+    Ok(normalize_child_exit_code(status.code()))
+}
+
+fn normalize_child_exit_code(code: Option<i32>) -> u8 {
+    match code {
+        Some(0) => 0,
+        Some(c) => u8::try_from(c).ok().filter(|&b| b != 0).unwrap_or(1),
+        None => 130,
+    }
 }
 
 #[cfg(test)]
@@ -446,6 +454,19 @@ mod tests {
             line("powershell", "X", "", true),
             "Remove-Item Env:X -ErrorAction SilentlyContinue"
         )
+    }
+
+    #[test]
+    fn child_exit_codes_never_truncate_nonzero_multiples_of_256_to_zero() {
+        assert_eq!(normalize_child_exit_code(Some(0)), 0);
+        assert_eq!(normalize_child_exit_code(Some(1)), 1);
+        assert_eq!(normalize_child_exit_code(Some(42)), 42);
+        assert_eq!(normalize_child_exit_code(Some(255)), 255);
+        assert_eq!(normalize_child_exit_code(Some(256)), 1);
+        assert_eq!(normalize_child_exit_code(Some(512)), 1);
+        assert_eq!(normalize_child_exit_code(Some(-256)), 1);
+        assert_eq!(normalize_child_exit_code(Some(-1)), 1);
+        assert_eq!(normalize_child_exit_code(None), 130);
     }
 }
 

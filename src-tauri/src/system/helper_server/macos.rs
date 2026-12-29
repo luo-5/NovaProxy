@@ -393,10 +393,13 @@ async fn handle_client(stream: UnixStream, state: Arc<ServerState>) {
             {
                 kill_process_group(pid, true);
                 let _ = child.wait().await;
-                restore_work_dir_cache_ownership(&validated_work_dir, state.cfg.policy.owner_uid);
-                scrub_runtime_dir(&state.cfg.runtime_dir);
                 let mut guard = state.active.lock().await;
                 if guard.as_ref().is_some_and(|s| s.id == session_id) {
+                    restore_work_dir_cache_ownership(
+                        &validated_work_dir,
+                        state.cfg.policy.owner_uid,
+                    );
+                    scrub_runtime_dir(&state.cfg.runtime_dir);
                     *guard = None;
                 }
                 return;
@@ -429,6 +432,9 @@ async fn handle_client(stream: UnixStream, state: Arc<ServerState>) {
             drop(log_tx);
 
             let mut logs_open = true;
+            let mut client_alive = true;
+            let mut stopped_by_request = false;
+            let mut exit_code: Option<i32> = None;
             let mut read_tmp = [0u8; 1024];
             let mut read_extra: Vec<u8> = Vec::new();
 
@@ -438,38 +444,45 @@ async fn handle_client(stream: UnixStream, state: Arc<ServerState>) {
                     _ = preempt.notified() => {
                         kill_process_group(pid, false);
                         let waited = tokio::time::timeout(Duration::from_millis(1200), child.wait()).await;
-                        if waited.is_err() {
-                            kill_process_group(pid, true);
-                            let _ = child.wait().await;
-                        }
-                        let _ = write_event(&mut write_half, &HelperEvent::Stopped).await;
+                        exit_code = match waited {
+                            Ok(res) => res.ok().and_then(|s| s.code()),
+                            Err(_) => {
+                                kill_process_group(pid, true);
+                                child.wait().await.ok().and_then(|s| s.code())
+                            }
+                        };
+                        stopped_by_request = true;
                         break;
                     }
                     _ = state.shutdown.notified() => {
                         kill_process_group(pid, true);
                         let _ = child.wait().await;
+                        client_alive = false;
                         break;
                     }
                     status = child.wait() => {
-                        let exit_code = status.ok().and_then(|s| s.code());
+                        exit_code = status.ok().and_then(|s| s.code());
                         let drain_deadline = tokio::time::Instant::now() + Duration::from_millis(200);
                         while logs_open && tokio::time::Instant::now() < drain_deadline {
                             match tokio::time::timeout(Duration::from_millis(50), log_rx.recv()).await {
                                 Ok(Some((stream, line))) => {
-                                    let _ = write_event(&mut write_half, &HelperEvent::Log { stream, line }).await;
+                                    if write_event(&mut write_half, &HelperEvent::Log { stream, line }).await.is_err() {
+                                        client_alive = false;
+                                        break;
+                                    }
                                 }
                                 _ => {
                                     logs_open = false;
                                 }
                             }
                         }
-                        let _ = write_event(&mut write_half, &HelperEvent::Exited { exit_code }).await;
                         break;
                     }
                     maybe_log = log_rx.recv(), if logs_open => {
                         match maybe_log {
                             Some((stream, line)) => {
                                 if write_event(&mut write_half, &HelperEvent::Log { stream, line }).await.is_err() {
+                                    client_alive = false;
                                     kill_process_group(pid, true);
                                     let _ = child.wait().await;
                                     break;
@@ -481,6 +494,7 @@ async fn handle_client(stream: UnixStream, state: Arc<ServerState>) {
                     read_res = reader.read(&mut read_tmp) => {
                         match read_res {
                             Ok(0) | Err(_) => {
+                                client_alive = false;
                                 kill_process_group(pid, true);
                                 let _ = child.wait().await;
                                 break;
@@ -504,11 +518,14 @@ async fn handle_client(stream: UnixStream, state: Arc<ServerState>) {
                                 if stop_requested {
                                     kill_process_group(pid, false);
                                     let waited = tokio::time::timeout(Duration::from_millis(1200), child.wait()).await;
-                                    if waited.is_err() {
-                                        kill_process_group(pid, true);
-                                        let _ = child.wait().await;
-                                    }
-                                    let _ = write_event(&mut write_half, &HelperEvent::Stopped).await;
+                                    exit_code = match waited {
+                                        Ok(res) => res.ok().and_then(|s| s.code()),
+                                        Err(_) => {
+                                            kill_process_group(pid, true);
+                                            child.wait().await.ok().and_then(|s| s.code())
+                                        }
+                                    };
+                                    stopped_by_request = true;
                                     break;
                                 }
                             }
@@ -517,11 +534,23 @@ async fn handle_client(stream: UnixStream, state: Arc<ServerState>) {
                 }
             }
 
-            restore_work_dir_cache_ownership(&validated_work_dir, state.cfg.policy.owner_uid);
-            scrub_runtime_dir(&state.cfg.runtime_dir);
-            let mut guard = state.active.lock().await;
-            if guard.as_ref().is_some_and(|s| s.id == session_id) {
-                *guard = None;
+            {
+                let mut guard = state.active.lock().await;
+                if guard.as_ref().is_some_and(|s| s.id == session_id) {
+                    restore_work_dir_cache_ownership(
+                        &validated_work_dir,
+                        state.cfg.policy.owner_uid,
+                    );
+                    scrub_runtime_dir(&state.cfg.runtime_dir);
+                    *guard = None;
+                }
+            }
+
+            if client_alive {
+                if stopped_by_request {
+                    let _ = write_event(&mut write_half, &HelperEvent::Stopped).await;
+                }
+                let _ = write_event(&mut write_half, &HelperEvent::Exited { exit_code }).await;
             }
         }
     }

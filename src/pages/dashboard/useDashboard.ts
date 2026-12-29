@@ -157,7 +157,7 @@ export function useDashboard() {
       return;
     }
 
-    if (isAndroid) {
+    if (isAndroid && tunMode) {
       await activateTunMode(true);
       return;
     }
@@ -201,18 +201,23 @@ export function useDashboard() {
       setErrorMsg(null);
       try {
         if (isAndroid) {
-          const granted = await prepareAndroidVpn();
-          const vpnRes = await getAndroidVpnStatus().catch(() => null);
-          if (vpnRes) setAndroidVpnStatus(vpnRes);
-          if (!granted) {
-            setErrorMsg(t("dashboard.androidVpnNeedsPermission"));
-            return;
+          const useRootMode = Boolean(appSettings?.android_root_mode);
+          if (!useRootMode) {
+            const granted = await prepareAndroidVpn();
+            const vpnRes = await getAndroidVpnStatus().catch(() => null);
+            if (vpnRes) setAndroidVpnStatus(vpnRes);
+            if (!granted) {
+              setErrorMsg(t("dashboard.androidVpnNeedsPermission"));
+              return;
+            }
           }
-          await patchSettings({ tun_mode: true, system_proxy: false });
+          if (!tunMode || systemProxy) {
+            await patchSettings({ tun_mode: true, system_proxy: false });
+          }
           setTunMode(true);
           setSystemProxy(false);
           if (isConnected || autoConnectAfter) {
-            await startCoreInner();
+            await startCoreInner(isConnected ? coreRestart : coreStart);
           }
           return;
         }
@@ -251,7 +256,7 @@ export function useDashboard() {
         setTunMode(true);
         setSystemProxy(false);
         if (isConnected || autoConnectAfter) {
-          await startCoreInner();
+          await startCoreInner(isConnected ? coreRestart : coreStart);
         }
       } catch (err) {
         setErrorMsg(String(err));
@@ -284,7 +289,7 @@ export function useDashboard() {
           setSystemProxy(false);
           setTunMode(false);
           if (isConnected && wasTun) {
-            await startCoreInner();
+            await startCoreInner(coreRestart);
           }
         } else if (mode === "sysproxy") {
           const wasTun = tunMode;
@@ -292,7 +297,7 @@ export function useDashboard() {
           setTunMode(false);
           if (isConnected) {
             if (wasTun) {
-              await startCoreInner();
+              await startCoreInner(coreRestart);
             } else {
               const snap = await setSysproxy(true);
               setSystemProxy(snap.enabled);
@@ -361,7 +366,7 @@ export function useDashboard() {
         setRoutingMode(mode);
         await patchSettings({ routing_mode: mode });
         if (isConnected) {
-          await startCoreInner();
+          await startCoreInner(coreRestart);
         }
       } catch (err) {
         setRoutingMode(prevMode);

@@ -136,6 +136,17 @@ pub fn merge_subscription_nodes(
         (!name.is_empty()).then_some(name)
     });
 
+    let raw_names: Vec<String> = merged.iter().map(|n| n.name.clone()).collect();
+    let existing_sub_ids: HashSet<&str> = existing_nodes.iter().map(|n| n.id.as_str()).collect();
+    let surviving_ids: HashSet<String> = merged
+        .iter()
+        .zip(&matches)
+        .map(|(inc, m)| {
+            m.map(|idx| existing_nodes[idx].id.clone())
+                .unwrap_or_else(|| inc.id.clone())
+        })
+        .collect();
+
     for (incoming, matched_idx) in merged.iter_mut().zip(matches) {
         incoming.subscription_id = Some(subscription_id.to_string());
         if let Some(idx) = matched_idx {
@@ -153,8 +164,14 @@ pub fn merge_subscription_nodes(
                 incoming.ipv4_only_egress = prev.ipv4_only_egress;
             }
             incoming.group_id = prev.group_id.clone();
-            if prev.dialer_proxy.is_some() {
-                incoming.dialer_proxy = prev.dialer_proxy.clone();
+            if let Some(ref prev_dp) = prev.dialer_proxy {
+                let prev_trimmed = prev_dp.trim();
+                let stale_removed_relay = incoming.dialer_proxy.is_some()
+                    && existing_sub_ids.contains(prev_trimmed)
+                    && !surviving_ids.contains(prev_trimmed);
+                if !stale_removed_relay {
+                    incoming.dialer_proxy = Some(prev_dp.clone());
+                }
             }
             if prev.preferred_core.is_some() {
                 incoming.preferred_core = prev.preferred_core;
@@ -165,8 +182,102 @@ pub fn merge_subscription_nodes(
         }
     }
 
+    pin_batch_dialer_proxies(&mut merged, Some(&raw_names));
     merged.sort_by_key(|n| n.sort_order);
     merged
+}
+
+/// Resolves unambiguous intra-subscription / intra-batch `dialer_proxy` display names to stable
+/// node IDs so importing multiple subscriptions with common relay names (e.g. `"Relay"` or
+/// `"香港 01"`) never cross-routes traffic or fails chain normalization due to name collisions.
+pub(crate) fn pin_batch_dialer_proxies(nodes: &mut [ProxyNode], raw_names: Option<&[String]>) {
+    if nodes.iter().all(|n| n.dialer_proxy.is_none()) {
+        return;
+    }
+    let ids: HashSet<String> = nodes.iter().map(|n| n.id.clone()).collect();
+    let mut raw_unique: HashMap<String, Option<String>> = HashMap::new();
+    if let Some(names) = raw_names {
+        for (node, raw_name) in nodes.iter().zip(names) {
+            let key = raw_name.trim();
+            if !key.is_empty() {
+                raw_unique
+                    .entry(key.to_string())
+                    .and_modify(|slot| {
+                        if slot.as_deref() != Some(node.id.as_str()) {
+                            *slot = None;
+                        }
+                    })
+                    .or_insert_with(|| Some(node.id.clone()));
+            }
+        }
+    }
+    let mut cur_unique: HashMap<String, Option<String>> = HashMap::new();
+    for node in nodes.iter() {
+        let key = node.name.trim();
+        if !key.is_empty() {
+            cur_unique
+                .entry(key.to_string())
+                .and_modify(|slot| {
+                    if slot.as_deref() != Some(node.id.as_str()) {
+                        *slot = None;
+                    }
+                })
+                .or_insert_with(|| Some(node.id.clone()));
+        }
+    }
+
+    let resolved: Vec<Option<String>> = nodes
+        .iter()
+        .map(|node| {
+            let raw = node.dialer_proxy.as_deref()?.trim();
+            if raw.is_empty() {
+                return None;
+            }
+            if ids.contains(raw) {
+                return Some(raw.to_string());
+            }
+            if raw.eq_ignore_ascii_case("direct")
+                && !raw_unique.contains_key(raw)
+                && !cur_unique.contains_key(raw)
+            {
+                return None;
+            }
+            if let Some(target_id) = raw_unique
+                .get(raw)
+                .and_then(|v| v.as_ref())
+                .or_else(|| cur_unique.get(raw).and_then(|v| v.as_ref()))
+            {
+                return Some(target_id.clone());
+            }
+            node.dialer_proxy.clone()
+        })
+        .collect();
+
+    let safe_flags: Vec<bool> = {
+        let graph: HashMap<&str, Option<&str>> = nodes
+            .iter()
+            .zip(&resolved)
+            .map(|(n, r)| (n.id.as_str(), r.as_deref()))
+            .collect();
+        let creates_cycle = |start_id: &str| -> bool {
+            let mut seen = HashSet::from([start_id]);
+            let mut cur = graph.get(start_id).copied().flatten();
+            while let Some(next) = cur {
+                if !seen.insert(next) {
+                    return true;
+                }
+                cur = graph.get(next).copied().flatten();
+            }
+            false
+        };
+        nodes.iter().map(|n| !creates_cycle(&n.id)).collect()
+    };
+
+    for ((node, candidate), safe) in nodes.iter_mut().zip(resolved).zip(safe_flags) {
+        if safe {
+            node.dialer_proxy = candidate;
+        }
+    }
 }
 
 /// Consume each old row at most once per pass, in its original order.

@@ -170,7 +170,13 @@ function TransferSheet({ close }: { close: () => void }) {
       // Never render backend exception text or the submitted input.
       clearPasswords();
       invalidate();
-      setMessage(error === "Stop the core before restoring a backup" ? t("backup.stop") : t("backup.error"));
+      setMessage(
+        error === "Stop the core before restoring a backup"
+          ? t("backup.stop")
+          : exporting
+          ? t("backup.exportError")
+          : t("backup.error")
+      );
     } finally {
       operation.finish();
     }

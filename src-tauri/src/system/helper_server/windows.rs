@@ -218,6 +218,17 @@ async fn preempt_active_session(state: &ServerState) -> bool {
     false
 }
 
+/// Scrubs the helper runtime config BEFORE releasing `state.active` ownership so a preempting
+/// `Start` session waiting in `preempt_active_session` can never write its new config first and
+/// have it wiped by the retiring session.
+async fn finalize_active_session(state: &ServerState, session_id: u64) {
+    let mut active = state.active.lock().await;
+    if active.as_ref().is_some_and(|s| s.id == session_id) {
+        scrub_runtime_dir(&state.cfg.runtime_dir);
+        *active = None;
+    }
+}
+
 fn spawn_pipe_forwarder<R: AsyncRead + Unpin + Send + 'static>(
     reader: R,
     stream: HelperLogStream,
@@ -462,12 +473,9 @@ async fn handle_client(pipe: NamedPipeServer, state: Arc<ServerState>) {
                 .is_err()
             {
                 let _ = child.kill().await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
                 job.terminate();
-                let mut active = state.active.lock().await;
-                if active.as_ref().is_some_and(|s| s.id == session_id) {
-                    *active = None;
-                }
-                scrub_runtime_dir(&state.cfg.runtime_dir);
+                finalize_active_session(&state, session_id).await;
                 return;
             }
             drop(_gate);
@@ -578,13 +586,7 @@ async fn handle_client(pipe: NamedPipeServer, state: Arc<ServerState>) {
                 }
             }
 
-            {
-                let mut active = state.active.lock().await;
-                if active.as_ref().is_some_and(|s| s.id == session_id) {
-                    *active = None;
-                }
-            }
-            scrub_runtime_dir(&state.cfg.runtime_dir);
+            finalize_active_session(&state, session_id).await;
 
             if client_alive {
                 if stop_requested {
@@ -640,4 +642,78 @@ pub async fn run_helper_pipe_server(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn preempt_waits_for_runtime_scrub_and_stale_finalize_preserves_new_config() {
+        let dir = crate::test_support::WorkDir::new();
+        let runtime_dir = dir.0.join("runtime");
+        std::fs::create_dir_all(&runtime_dir).unwrap();
+        let cfg_file = runtime_dir.join("runtime_sing-box.json");
+        std::fs::write(&cfg_file, br#"{"old":"secret"}"#).unwrap();
+
+        let preempt = Arc::new(Notify::new());
+        let state = Arc::new(ServerState {
+            cfg: HelperServerConfig {
+                pipe_name: r"\\.\pipe\novaproxy-helper-test".into(),
+                cores_dir: dir.0.clone(),
+                runtime_dir: runtime_dir.clone(),
+                policy: HelperPolicy {
+                    protocol_version: HELPER_PROTOCOL_VERSION,
+                    helper_version: "0.2.34".into(),
+                    owner_sid: "S-1-5-21-1-2-3-1001".into(),
+                    owner_uid: None,
+                    allowed_work_dir: dir.0.to_string_lossy().into_owned(),
+                    core_hashes: Default::default(),
+                },
+                apply_admin_acl: false,
+            },
+            installed_cores: Vec::new(),
+            active: AsyncMutex::new(Some(ActiveSession {
+                id: 1,
+                core: CoreType::SingBox,
+                pid: 4242,
+                preempt: preempt.clone(),
+            })),
+            lifecycle: AsyncMutex::new(()),
+            next_session_id: std::sync::atomic::AtomicU64::new(2),
+            shutdown: Arc::new(Notify::new()),
+        });
+
+        let retiring_state = state.clone();
+        let retiring = tokio::spawn(async move {
+            preempt.notified().await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            finalize_active_session(&retiring_state, 1).await;
+        });
+
+        assert!(preempt_active_session(&state).await);
+        assert!(
+            !cfg_file.exists(),
+            "old runtime config must already be scrubbed before preempt_active_session returns"
+        );
+
+        std::fs::write(&cfg_file, br#"{"new":"fresh-session"}"#).unwrap();
+        {
+            let mut active = state.active.lock().await;
+            *active = Some(ActiveSession {
+                id: 2,
+                core: CoreType::SingBox,
+                pid: 5252,
+                preempt: Arc::new(Notify::new()),
+            });
+        }
+        retiring.await.unwrap();
+
+        // A late/duplicate finalize from session 1 must never erase session 2's config.
+        finalize_active_session(&state, 1).await;
+        assert_eq!(
+            std::fs::read_to_string(&cfg_file).unwrap(),
+            r#"{"new":"fresh-session"}"#
+        );
+    }
 }

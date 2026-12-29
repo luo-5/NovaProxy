@@ -90,8 +90,7 @@ impl Database {
         // Pin legacy name-based chains before merging additional names. Record
         // changes in the same transaction, so a failed merge leaves no edits.
         let previous: Vec<_> = nodes.iter().map(|n| n.dialer_proxy.clone()).collect();
-        crate::service::nodes::normalize_chains(&mut nodes)
-            .map_err(|_| StorageError::NotFound("Invalid local chain".into()))?;
+        crate::service::nodes::sanitize_chains_best_effort(&mut nodes);
         for (node, old) in nodes.iter().zip(previous) {
             if node.dialer_proxy != old {
                 self.upsert_node_conn(tx, node)?;

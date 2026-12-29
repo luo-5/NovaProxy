@@ -21,6 +21,12 @@ pub fn normalize_subscription_for_save(sub: &mut Subscription) -> Result<(), Str
         .get(..crate::parser::LOCAL_CONFIG_URL_PREFIX.len())
         .is_some_and(|p| p.eq_ignore_ascii_case(crate::parser::LOCAL_CONFIG_URL_PREFIX))
     {
+        let suffix = sub.url[crate::parser::LOCAL_CONFIG_URL_PREFIX.len()..].trim();
+        if suffix.is_empty() || suffix.chars().any(char::is_control) || suffix.contains(['/', '\\'])
+        {
+            return Err("Invalid local subscription identifier".to_string());
+        }
+        sub.url = format!("{}{suffix}", crate::parser::LOCAL_CONFIG_URL_PREFIX);
         sub.allow_insecure_http = false;
         return Ok(());
     }

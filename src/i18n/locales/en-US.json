@@ -1147,6 +1147,7 @@
     "fileError": "Unable to read this file. Try pasting the encrypted contents.",
     "stop": "Stop the core before restoring a backup.",
     "error": "Check the passphrase, backup contents and local configuration.",
+    "exportError": "Unable to export backup. Check your local subscriptions and node configurations.",
     "counts": "Subscriptions {{subscriptions}} · Nodes {{nodes}} · Groups {{groups}} · Rules {{rules}}",
     "restored": "The following data was imported. Reload to refresh the interface.",
     "reload": "Reload",
