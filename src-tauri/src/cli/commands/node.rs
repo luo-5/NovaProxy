@@ -403,12 +403,6 @@ pub async fn subs(s: &AppState, cmd: Sub) -> Result<Value> {
                         v.allow_insecure_http = a
                     }
                     subscription::normalize_subscription_for_save(v)?;
-                    if !v.url.starts_with(parser::LOCAL_CONFIG_URL_PREFIX) {
-                        parser::validate_subscription_url_with_options(
-                            &v.url,
-                            v.allow_insecure_http,
-                        )?;
-                    }
                     Ok(())
                 })
                 .map_err(|_| invalid("订阅编辑失败，请检查地址与 HTTP 许可"))?;

@@ -84,6 +84,37 @@ describe("dashboard runtime", () => {
     expect(page().activeNode?.id).toBe("b");
   });
 
+  it("discards a stale stop result when a newer running session replaces it in flight", async () => {
+    const initial = { ...status, instance_id: 7 };
+    const replacement = { ...status, instance_id: 8, actual_mixed_port: 8112 };
+    const staleStopped = { ...initial, lifecycle: { state: "stopped" as const } };
+    useAppStore.setState({ coreStatus: initial, isConnected: true });
+    vi.mocked(ipc.coreStatus).mockResolvedValueOnce(initial);
+    const stopReply = deferred<ipc.CoreStatusInfo>();
+    vi.mocked(ipc.coreStop).mockReturnValueOnce(stopReply.promise);
+
+    const page = await mountHook(useDashboard);
+    const emit = vi.mocked(ipc.onCoreStatusChange).mock.calls[0][0];
+    let stopTask!: Promise<void>;
+    await act(async () => {
+      stopTask = page().handleToggleConnect();
+    });
+    expect(page().busy).toBe(true);
+
+    // Another tab, tray action, or auto-heal starts a newer session while stop is in flight.
+    await act(async () => emit(replacement));
+    await act(async () => {
+      stopReply.resolve(staleStopped);
+      await stopTask;
+    });
+
+    expect(page().status).toBe(replacement);
+    expect(useAppStore.getState().coreStatus).toBe(replacement);
+    expect(page().isConnected).toBe(true);
+    expect(page().connectionLabel).toBe("服务已启动");
+    expect(page().busy).toBe(false);
+  });
+
   it("uses actual proxy state when global startup and dashboard observe the same session", async () => {
     const slowList = deferred<ipc.ProxyNode[]>();
     useAppStore.setState({ coreStatus: null, appSettings: null, systemProxy: false });

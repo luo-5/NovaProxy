@@ -62,14 +62,18 @@ impl SubscriptionRefreshTickets {
     }
 
     fn take(&self, ticket: &str, revision: &str) -> Result<SubscriptionRefreshPlan, String> {
-        let pending = self.pending.lock().remove(ticket).ok_or(EXPIRED)?;
-        if pending.expires <= Instant::now() {
+        let mut map = self.pending.lock();
+        let Some(entry) = map.get(ticket) else {
+            return Err(EXPIRED.into());
+        };
+        if entry.expires <= Instant::now() {
+            map.remove(ticket);
             return Err(EXPIRED.into());
         }
-        if pending.plan.preview.source_revision != revision {
+        if entry.plan.preview.source_revision != revision {
             return Err(STALE_PREVIEW.into());
         }
-        Ok(pending.plan)
+        Ok(map.remove(ticket).expect("checked entry exists").plan)
     }
 }
 
@@ -136,6 +140,11 @@ mod tests {
             tickets.issue(plan, ttl).ticket
         };
         let expired = issue(Duration::ZERO);
+        // Expiry must be judged before revision mismatch and remove the expired entry.
+        assert_eq!(
+            tickets.take(&expired, "wrong").err().as_deref(),
+            Some(EXPIRED)
+        );
         assert_eq!(
             tickets.take(&expired, &revision).err().as_deref(),
             Some(EXPIRED)
@@ -146,10 +155,13 @@ mod tests {
             tickets.take(&first, &revision).err().as_deref(),
             Some(EXPIRED)
         );
+        // A wrong revision must not consume a still-valid ticket; retrying with the
+        // matching revision within TTL succeeds once and then becomes single-use.
         assert_eq!(
             tickets.take(&latest, "wrong").err().as_deref(),
             Some(STALE_PREVIEW)
         );
+        assert!(tickets.take(&latest, &revision).is_ok());
         assert_eq!(
             tickets.take(&latest, &revision).err().as_deref(),
             Some(EXPIRED)

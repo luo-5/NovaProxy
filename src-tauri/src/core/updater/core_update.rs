@@ -214,24 +214,7 @@ impl CoreUpdater {
             }
         })?;
 
-        let lock_map = self.read_lock_file();
-        let mut current_version = lock_map.get(core.as_str()).map(|e| e.version.clone());
-        if current_version.is_none() {
-            let user_bin = self.cores_dir.join(core.binary_name());
-            let fallback_bin = if user_bin.exists() {
-                Some(user_bin)
-            } else {
-                self.bundled_cores_dir
-                    .as_ref()
-                    .map(|d| d.join(core.binary_name()))
-                    .filter(|p| p.exists())
-            };
-            if let Some(bin) = fallback_bin {
-                if let Ok(output) = verify_core_binary_exec(core, &bin).await {
-                    current_version = extract_semver_token(&output);
-                }
-            }
-        }
+        let current_version = self.resolve_current_version(core).await;
 
         let has_update = match &current_version {
             Some(curr) => is_newer_version_tag(curr, &release.tag_name),
@@ -246,6 +229,42 @@ impl CoreUpdater {
             download_url: asset.browser_download_url.clone(),
             asset_name: asset.name.clone(),
         })
+    }
+
+    /// Resolves the active installed version of `core` by probing the binary that will
+    /// actually run (`cores_dir` first, then `bundled_cores_dir`), falling back to
+    /// `cores.lock.json` only when no binary exists on disk or version probing fails.
+    pub(crate) async fn resolve_current_version(&self, core: CoreType) -> Option<String> {
+        self.resolve_current_version_with(core, |c, bin| async move {
+            verify_core_binary_exec(c, &bin).await
+        })
+        .await
+    }
+
+    async fn resolve_current_version_with<F, Fut>(&self, core: CoreType, probe: F) -> Option<String>
+    where
+        F: FnOnce(CoreType, PathBuf) -> Fut,
+        Fut: std::future::Future<Output = Result<String, String>>,
+    {
+        let user_bin = self.cores_dir.join(core.binary_name());
+        let active_bin = if user_bin.exists() {
+            Some(user_bin)
+        } else {
+            self.bundled_cores_dir
+                .as_ref()
+                .map(|d| d.join(core.binary_name()))
+                .filter(|p| p.exists())
+        };
+        if let Some(bin) = active_bin {
+            if let Ok(output) = probe(core, bin).await {
+                if let Some(ver) = extract_semver_token(&output) {
+                    return Some(ver);
+                }
+            }
+        }
+        self.read_lock_file()
+            .get(core.as_str())
+            .map(|e| e.version.clone())
     }
 
     pub fn cores_dir(&self) -> &Path {
@@ -479,8 +498,7 @@ impl CoreUpdater {
             // Hand ownership of the candidate to the staging transaction.
             temp_guard.disarm();
 
-            let lock_map = self.read_lock_file();
-            let current_version = lock_map.get(core.as_str()).map(|e| e.version.clone());
+            let current_version = self.resolve_current_version(core).await;
             let has_update = match &current_version {
                 Some(curr) => is_newer_version_tag(curr, &release.tag_name),
                 None => true,
@@ -740,4 +758,116 @@ fn extract_binary_from_archive(
     Err(UpdaterError::BinaryMissingInArchive(
         core.binary_name().to_string(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestDir(PathBuf);
+    impl TestDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("novaproxy-updater-test-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&path).expect("create temp test dir");
+            Self(path)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_lock(dir: &Path, core: CoreType, version: &str) {
+        let mut map = CoresLockMap::new();
+        map.insert(
+            core.as_str().to_string(),
+            CoreLockEntry {
+                version: version.to_string(),
+                sha256: "0".repeat(64),
+                url: "https://example.invalid/core.zip".to_string(),
+            },
+        );
+        std::fs::write(
+            dir.join("cores.lock.json"),
+            serde_json::to_string_pretty(&map).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn resolve_current_version_prefers_installed_binary_over_stale_lock() {
+        let user_dir = TestDir::new();
+        let bundled_dir = TestDir::new();
+        let user_bin = user_dir.path().join(CoreType::SingBox.binary_name());
+        std::fs::write(&user_bin, b"placeholder").unwrap();
+        // Lock file claims v1.15.0, while the actual binary on disk is 1.14.0.
+        write_lock(user_dir.path(), CoreType::SingBox, "v1.15.0");
+
+        let updater = CoreUpdater::new(
+            user_dir.path().to_path_buf(),
+            user_dir.path().join("cores.lock.json"),
+        )
+        .with_bundled_dir(bundled_dir.path().to_path_buf());
+        let resolved = updater
+            .resolve_current_version_with(CoreType::SingBox, |_, path| async move {
+                assert_eq!(path, user_bin);
+                Ok("sing-box version 1.14.0".to_string())
+            })
+            .await;
+
+        assert_eq!(resolved.as_deref(), Some("1.14.0"));
+        assert!(is_newer_version_tag(
+            resolved.as_deref().unwrap(),
+            "v1.15.0"
+        ));
+    }
+
+    #[tokio::test]
+    async fn resolve_current_version_handles_missing_lock_bundled_binary_and_fallback() {
+        let user_dir = TestDir::new();
+        let bundled_dir = TestDir::new();
+        let bundled_bin = bundled_dir.path().join(CoreType::Mihomo.binary_name());
+        std::fs::write(&bundled_bin, b"placeholder").unwrap();
+
+        let updater = CoreUpdater::new(
+            user_dir.path().to_path_buf(),
+            user_dir.path().join("cores.lock.json"),
+        )
+        .with_bundled_dir(bundled_dir.path().to_path_buf());
+
+        // Lock file missing -> probes bundled binary.
+        let missing_lock = updater
+            .resolve_current_version_with(CoreType::Mihomo, |_, path| async move {
+                assert_eq!(path, bundled_bin);
+                Ok("Mihomo Meta v1.19.33 linux amd64".to_string())
+            })
+            .await;
+        assert_eq!(missing_lock.as_deref(), Some("v1.19.33"));
+
+        // Lock matches binary -> same effective result (no update against v1.19.33).
+        write_lock(user_dir.path(), CoreType::Mihomo, "v1.19.33");
+        let matching = updater
+            .resolve_current_version_with(CoreType::Mihomo, |_, _| async {
+                Ok("Mihomo Meta v1.19.33 linux amd64".to_string())
+            })
+            .await;
+        assert_eq!(matching.as_deref(), Some("v1.19.33"));
+        assert!(!is_newer_version_tag(
+            matching.as_deref().unwrap(),
+            "v1.19.33"
+        ));
+
+        // Probe fails -> falls back to lock file version.
+        let fallback = updater
+            .resolve_current_version_with(CoreType::Mihomo, |_, _| async {
+                Err("probe failed".to_string())
+            })
+            .await;
+        assert_eq!(fallback.as_deref(), Some("v1.19.33"));
+    }
 }

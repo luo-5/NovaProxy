@@ -322,22 +322,43 @@ impl CoreManager {
                     finished._job.terminate();
                 }
                 drop(holder);
-                {
-                    let guard = self.state.lock();
-                    if guard.active_instance_id != watched_instance_id
-                        || guard.stopping_intentionally
-                    {
-                        return;
-                    }
-                }
-                let reason = format!("Error waiting for core {} process: {}", core, e);
-                self.telemetry.record_crash(core, None, &reason);
-                let _ = self.update_lifecycle(CoreLifecycleState::Crashed {
-                    exit_code: None,
-                    reason: reason.clone(),
-                });
-                self.emit_log(Some(core), LogStream::System, LogLevel::Error, reason);
+                self.handle_wait_error(watched_instance_id, core, &e.to_string())
+                    .await;
             }
+        }
+    }
+
+    pub(super) async fn handle_wait_error(
+        &self,
+        watched_instance_id: u64,
+        core: CoreType,
+        err_detail: &str,
+    ) {
+        {
+            let guard = self.state.lock();
+            if guard.active_instance_id != watched_instance_id || guard.stopping_intentionally {
+                return;
+            }
+        }
+        let reason = format!("Error waiting for core {} process: {}", core, err_detail);
+        self.telemetry.record_crash(core, None, &reason);
+        let _ = self.update_lifecycle(CoreLifecycleState::Crashed {
+            exit_code: None,
+            reason: reason.clone(),
+        });
+        self.emit_log(Some(core), LogStream::System, LogLevel::Error, reason);
+        let _lifecycle = self.lifecycle_lock.lock().await;
+        let should_cleanup = {
+            let g = self.state.lock();
+            g.active_instance_id == watched_instance_id
+                && !g.stopping_intentionally
+                && matches!(
+                    g.status.lifecycle,
+                    CoreLifecycleState::Crashed { .. } | CoreLifecycleState::Stopped
+                )
+        };
+        if should_cleanup {
+            self.cleanup_runtime_configs();
         }
     }
 }
@@ -366,4 +387,95 @@ pub(super) fn record_crash_in_sliding_window(
     let recent_10m = timestamps.len();
     let allow = recent_1m <= AUTO_HEAL_MAX_CRASHES_1M && recent_10m <= AUTO_HEAL_MAX_CRASHES_10M;
     (recent_1m, recent_10m, allow)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestDir(PathBuf);
+    impl TestDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "novaproxy-supervisor-test-{}",
+                uuid::Uuid::new_v4()
+            ));
+            std::fs::create_dir_all(&path).expect("create temp test dir");
+            Self(path)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn wait_error_marks_crashed_and_cleans_runtime_configs() {
+        let dir = TestDir::new();
+        let mgr = CoreManager::new(dir.path().to_path_buf(), dir.path().to_path_buf());
+        let runtime_main = dir.path().join("runtime_sing-box.json");
+        let runtime_up = dir.path().join("runtime_upstream_xray.json");
+        let cache_file = dir.path().join("cache.db");
+        std::fs::write(&runtime_main, r#"{"password":"secret"}"#).unwrap();
+        std::fs::write(&runtime_up, r#"{"uuid":"secret"}"#).unwrap();
+        std::fs::write(&cache_file, b"keep").unwrap();
+
+        {
+            let mut g = mgr.state.lock();
+            g.active_instance_id = 7;
+            g.status.instance_id = Some(7);
+            g.status.lifecycle = CoreLifecycleState::Running;
+        }
+
+        mgr.handle_wait_error(7, CoreType::SingBox, "simulated wait error")
+            .await;
+
+        assert!(matches!(
+            mgr.status().lifecycle,
+            CoreLifecycleState::Crashed {
+                exit_code: None,
+                ..
+            }
+        ));
+        assert!(
+            !runtime_main.exists(),
+            "primary runtime config should be scrubbed"
+        );
+        assert!(
+            !runtime_up.exists(),
+            "upstream runtime config should be scrubbed"
+        );
+        assert!(
+            cache_file.exists(),
+            "non-runtime cache file must stay intact"
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_error_preserves_newer_session_runtime_configs() {
+        let dir = TestDir::new();
+        let mgr = CoreManager::new(dir.path().to_path_buf(), dir.path().to_path_buf());
+        let newer_runtime = dir.path().join("runtime_sing-box.json");
+        std::fs::write(&newer_runtime, r#"{"session":8}"#).unwrap();
+
+        {
+            let mut g = mgr.state.lock();
+            g.active_instance_id = 8;
+            g.status.instance_id = Some(8);
+            g.status.lifecycle = CoreLifecycleState::Running;
+        }
+
+        mgr.handle_wait_error(7, CoreType::SingBox, "stale wait error")
+            .await;
+
+        assert_eq!(mgr.status().lifecycle, CoreLifecycleState::Running);
+        assert!(
+            newer_runtime.exists(),
+            "newer session runtime config must not be deleted by a stale supervisor"
+        );
+    }
 }

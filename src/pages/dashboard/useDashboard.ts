@@ -8,7 +8,7 @@ import {
   checkWintunStatus, getHelperServiceInfo, selectActiveNode,
   getAndroidVpnStatus, prepareAndroidVpn, grantTunCapabilities,
   getComponentsHealth, installCoreUpdate, installWintunDriver, logFrontendEvent,
-  type ProxyNode,
+  type CoreStatusInfo, type ProxyNode,
 } from "../../lib/ipc";
 import { formatBytes, formatLatency, getProtocolBadge } from "../../lib/utils";
 import {
@@ -112,22 +112,44 @@ export function useDashboard() {
     });
   };
 
+  const isStaleStopStatus = (
+    current: CoreStatusInfo | null,
+    before: CoreStatusInfo | null,
+    stopped: CoreStatusInfo
+  ): boolean => {
+    if (current === before || !current) return false;
+    if (stopped.instance_id != null && current.instance_id != null) {
+      return current.instance_id > stopped.instance_id;
+    }
+    return current.lifecycle.state === "running" || current.lifecycle.state === "starting";
+  };
+
   // Handle hero connect toggle
   const handleToggleConnect = async () => {
     if (opLockRef.current || busy) return;
     if (isConnected) {
       await runSingleFlightOp("stopping", async () => {
         setErrorMsg(null);
+        const before = useAppStore.getState().coreStatus;
         try {
           const s = await coreStop();
+          if (!mountedRef.current) return;
+          if (isStaleStopStatus(useAppStore.getState().coreStatus, before, s)) {
+            return;
+          }
           setStatus(s);
           setCoreStatus(s);
           const freshSettings = await getAppSettings().catch(() => null);
+          if (!mountedRef.current) return;
+          if (isStaleStopStatus(useAppStore.getState().coreStatus, before, s)) {
+            return;
+          }
           if (freshSettings) {
             setAppSettings(freshSettings);
             setSystemProxy(freshSettings.system_proxy);
           }
         } catch (err) {
+          if (!mountedRef.current) return;
           setErrorMsg(String(err));
           void logFrontendEvent("error", "Dashboard.connect", String(err));
         }

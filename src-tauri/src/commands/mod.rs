@@ -568,6 +568,68 @@ mod wave2_tests {
     }
 
     #[test]
+    fn test_save_subscription_in_db_blocks_private_and_loopback_urls() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+        let make = |id: &str, url: &str, allow_http: bool| Subscription {
+            id: id.to_string(),
+            name: id.to_string(),
+            url: url.to_string(),
+            enabled: true,
+            user_agent: None,
+            update_interval_mins: None,
+            use_proxy: false,
+            updated_at: None,
+            upload: None,
+            download: None,
+            total: None,
+            expire: None,
+            home_url: None,
+            sort_order: 0,
+            allow_insecure_http: allow_http,
+        };
+
+        for (idx, (url, allow_http)) in [
+            ("https://127.0.0.1/sub", false),
+            ("https://192.168.1.1/sub", false),
+            ("https://localhost/sub", false),
+            ("https://service.local/sub", false),
+            ("https://169.254.169.254/latest/meta-data/", false),
+            ("http://127.0.0.1/sub", true),
+            ("http://example.com/sub", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut bad = make(&format!("bad-{idx}"), url, allow_http);
+            assert!(
+                super::subscription::save_subscription_in_db(&db, &mut bad).is_err(),
+                "expected rejection for {url} (allow_http={allow_http})"
+            );
+        }
+        assert!(
+            db.list_subscriptions().unwrap().is_empty(),
+            "rejected URLs must never be persisted into SQLite"
+        );
+
+        let mut ok_https = make("ok-https", "https://example.com/sub", true);
+        super::subscription::save_subscription_in_db(&db, &mut ok_https)
+            .expect("public https should save");
+        assert!(!ok_https.allow_insecure_http);
+
+        let mut ok_http = make("ok-http", "http://example.com/sub", true);
+        super::subscription::save_subscription_in_db(&db, &mut ok_http)
+            .expect("opted-in public http should save");
+        assert!(ok_http.allow_insecure_http);
+
+        let mut ok_local = make("ok-local", "local://config.yaml", true);
+        super::subscription::save_subscription_in_db(&db, &mut ok_local)
+            .expect("local:// exception should save");
+        assert!(!ok_local.allow_insecure_http);
+
+        assert_eq!(db.list_subscriptions().unwrap().len(), 3);
+    }
+
+    #[test]
     fn test_deep_link_ticket_lifecycle_one_time_ttl_and_cancel() {
         let db = Database::open_in_memory().expect("open in-memory db");
         let tickets = DeepLinkTicketStore::default();

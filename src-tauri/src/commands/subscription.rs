@@ -34,6 +34,16 @@ pub async fn list_subscriptions(state: State<'_, AppState>) -> Result<Vec<Subscr
     .await
 }
 
+pub(crate) fn save_subscription_in_db(
+    db: &Database,
+    subscription: &mut Subscription,
+) -> Result<(), String> {
+    normalize_subscription_for_save(subscription)?;
+    db.upsert_subscription(subscription)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn upsert_subscription(
     state: State<'_, AppState>,
@@ -41,11 +51,7 @@ pub async fn upsert_subscription(
 ) -> Result<Subscription, String> {
     let state = state.inner().clone();
     run_blocking(move || {
-        normalize_subscription_for_save(&mut subscription)?;
-        state
-            .db
-            .upsert_subscription(&subscription)
-            .map_err(|e| e.to_string())?;
+        save_subscription_in_db(&state.db, &mut subscription)?;
         state.core_manager.mark_config_dirty();
         Ok(subscription)
     })

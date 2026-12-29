@@ -25,25 +25,11 @@ pub fn normalize_subscription_for_save(sub: &mut Subscription) -> Result<(), Str
         return Ok(());
     }
     let parsed =
-        reqwest::Url::parse(&sub.url).map_err(|e| format!("Invalid subscription URL: {e}"))?;
-    match parsed.scheme() {
-        "https" => {
-            sub.allow_insecure_http = false;
-            Ok(())
-        }
-        "http" => {
-            if !sub.allow_insecure_http {
-                return Err(
-                    "Plaintext http:// subscription URLs require explicit opt-in ('Allow insecure HTTP subscription')."
-                        .to_string(),
-                );
-            }
-            Ok(())
-        }
-        other => Err(format!(
-            "Unsupported subscription URL scheme '{other}' (only https://, or explicitly allowed http://, is supported)"
-        )),
+        crate::parser::validate_subscription_url_with_options(&sub.url, sub.allow_insecure_http)?;
+    if parsed.scheme() == "https" {
+        sub.allow_insecure_http = false;
     }
+    Ok(())
 }
 
 fn subscription_refresh_lock_map(

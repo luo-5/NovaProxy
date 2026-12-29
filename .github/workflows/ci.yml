@@ -38,7 +38,7 @@ jobs:
       - name: Install isolated Chromium test tools
         run: |
           tools="$RUNNER_TEMP/novaproxy-browser"
-          npm install --prefix "$tools" --ignore-scripts --no-audit --no-fund --no-package-lock playwright-core@1.52.0
+          npm install --prefix "$tools" --ignore-scripts --no-audit --no-fund --no-package-lock playwright-core@1.66.1
           node "$tools/node_modules/playwright-core/cli.js" install --with-deps --only-shell chromium
           echo "NODE_PATH=$tools/node_modules" >> "$GITHUB_ENV"
 
