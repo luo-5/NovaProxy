@@ -7,6 +7,8 @@ use crate::system::{parse_deep_link, PendingDeepLink};
 use tauri::{AppHandle, State};
 #[cfg(target_os = "android")]
 use tauri_plugin_android_vpn::AndroidVpnExt;
+#[cfg(target_os = "ios")]
+use tauri_plugin_ios_vpn::IosVpnExt;
 
 use super::core::clear_stale_active_node;
 use super::{run_blocking, AppState};
@@ -220,7 +222,7 @@ pub fn take_pending_deep_links(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<PendingDeepLink>, String> {
-    #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(unused_mut))]
     let mut raw_uris = crate::drain_pending_deep_links();
     #[cfg(target_os = "android")]
     {
@@ -232,7 +234,17 @@ pub fn take_pending_deep_links(
             }
         }
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    {
+        if let Ok(ios_urls) = app.ios_vpn().take_pending_deep_links() {
+            for u in ios_urls {
+                if !raw_uris.contains(&u) {
+                    raw_uris.push(u);
+                }
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let _ = app;
     let mut pending = Vec::new();
     let mut seen = std::collections::HashSet::new();

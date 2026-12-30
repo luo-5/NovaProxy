@@ -1,12 +1,13 @@
 import { useAppStore } from "../stores/appStore";
 import { readNativeClipboardText, writeNativeClipboardText } from "./ipc";
 
-function isAndroidPlatform(): boolean {
-  return useAppStore.getState().platformInfo?.os === "android";
+function usesNativeMobileClipboard(): boolean {
+  const os = useAppStore.getState().platformInfo?.os;
+  return os === "android" || os === "ios";
 }
 
 export async function readClipboardText(): Promise<string> {
-  if (isAndroidPlatform()) {
+  if (usesNativeMobileClipboard()) {
     try {
       return await readNativeClipboardText();
     } catch (nativeErr) {
@@ -28,7 +29,7 @@ export async function readClipboardText(): Promise<string> {
 }
 
 export async function writeClipboardText(text: string): Promise<void> {
-  if (isAndroidPlatform()) {
+  if (usesNativeMobileClipboard()) {
     try {
       await writeNativeClipboardText(text);
       return;

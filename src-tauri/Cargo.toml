@@ -9,7 +9,7 @@ default-run = "novaproxy"
 
 [features]
 default = ["gui"]
-gui = ["dep:tauri-build", "dep:tauri", "dep:tauri-plugin-shell", "dep:tauri-plugin-android-vpn", "dep:rqrr", "dep:image"]
+gui = ["dep:tauri-build", "dep:tauri", "dep:tauri-plugin-shell", "dep:tauri-plugin-android-vpn", "dep:tauri-plugin-ios-vpn", "dep:rqrr", "dep:image"]
 cli = ["dep:clap", "dep:clap_complete", "dep:ratatui", "dep:crossterm", "dep:unicode-width", "dep:subtle"]
 
 [[bin]]
@@ -48,6 +48,7 @@ subtle = { version = "2", optional = true }
 tauri = { optional = true, version = "2.1", features = [] }
 tauri-plugin-shell = { optional = true, version = "2.0" }
 tauri-plugin-android-vpn = { optional = true, path = "plugins/tauri-plugin-android-vpn" }
+tauri-plugin-ios-vpn = { optional = true, path = "plugins/tauri-plugin-ios-vpn" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1.41", features = ["rt-multi-thread", "macros", "net", "process", "sync", "time", "io-util", "fs", "signal"] }

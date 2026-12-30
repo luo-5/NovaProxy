@@ -5,6 +5,7 @@ pub mod backup;
 mod groups;
 pub use groups::*;
 mod core;
+mod ios_core;
 mod logs;
 mod node;
 mod qr;

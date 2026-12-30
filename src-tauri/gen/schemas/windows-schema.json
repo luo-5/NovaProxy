@@ -2661,6 +2661,156 @@
           "markdownDescription": "Denies the unminimize command without any pre-configured scope."
         },
         {
+          "description": "Default permissions for NovaProxy iOS NetworkExtension VPN bridge\n#### This default permission set includes:\n\n- `allow-prepare-vpn`\n- `allow-start-vpn`\n- `allow-stop-vpn`\n- `allow-reload-vpn`\n- `allow-get-vpn-status`\n- `allow-get-app-group-dir`\n- `allow-get-or-create-master-key`\n- `allow-read-clipboard-text`\n- `allow-write-clipboard-text`\n- `allow-take-pending-deep-links`\n- `allow-register-listener`\n- `allow-remove-listener`",
+          "type": "string",
+          "const": "ios-vpn:default",
+          "markdownDescription": "Default permissions for NovaProxy iOS NetworkExtension VPN bridge\n#### This default permission set includes:\n\n- `allow-prepare-vpn`\n- `allow-start-vpn`\n- `allow-stop-vpn`\n- `allow-reload-vpn`\n- `allow-get-vpn-status`\n- `allow-get-app-group-dir`\n- `allow-get-or-create-master-key`\n- `allow-read-clipboard-text`\n- `allow-write-clipboard-text`\n- `allow-take-pending-deep-links`\n- `allow-register-listener`\n- `allow-remove-listener`"
+        },
+        {
+          "description": "Enables the get_app_group_dir command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:allow-get-app-group-dir",
+          "markdownDescription": "Enables the get_app_group_dir command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_or_create_master_key command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:allow-get-or-create-master-key",
+          "markdownDescription": "Enables the get_or_create_master_key command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_vpn_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:allow-get-vpn-status",
+          "markdownDescription": "Enables the get_vpn_status command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the prepare_vpn command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:allow-prepare-vpn",
+          "markdownDescription": "Enables the prepare_vpn command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the read_clipboard_text command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:allow-read-clipboard-text",
+          "markdownDescription": "Enables the read_clipboard_text command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the register_listener command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:allow-register-listener",
+          "markdownDescription": "Enables the register_listener command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the reload_vpn command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:allow-reload-vpn",
+          "markdownDescription": "Enables the reload_vpn command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the remove_listener command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:allow-remove-listener",
+          "markdownDescription": "Enables the remove_listener command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the start_vpn command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:allow-start-vpn",
+          "markdownDescription": "Enables the start_vpn command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the stop_vpn command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:allow-stop-vpn",
+          "markdownDescription": "Enables the stop_vpn command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the take_pending_deep_links command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:allow-take-pending-deep-links",
+          "markdownDescription": "Enables the take_pending_deep_links command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the write_clipboard_text command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:allow-write-clipboard-text",
+          "markdownDescription": "Enables the write_clipboard_text command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_app_group_dir command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:deny-get-app-group-dir",
+          "markdownDescription": "Denies the get_app_group_dir command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_or_create_master_key command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:deny-get-or-create-master-key",
+          "markdownDescription": "Denies the get_or_create_master_key command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_vpn_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:deny-get-vpn-status",
+          "markdownDescription": "Denies the get_vpn_status command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the prepare_vpn command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:deny-prepare-vpn",
+          "markdownDescription": "Denies the prepare_vpn command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the read_clipboard_text command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:deny-read-clipboard-text",
+          "markdownDescription": "Denies the read_clipboard_text command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the register_listener command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:deny-register-listener",
+          "markdownDescription": "Denies the register_listener command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the reload_vpn command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:deny-reload-vpn",
+          "markdownDescription": "Denies the reload_vpn command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the remove_listener command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:deny-remove-listener",
+          "markdownDescription": "Denies the remove_listener command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the start_vpn command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:deny-start-vpn",
+          "markdownDescription": "Denies the start_vpn command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the stop_vpn command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:deny-stop-vpn",
+          "markdownDescription": "Denies the stop_vpn command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the take_pending_deep_links command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:deny-take-pending-deep-links",
+          "markdownDescription": "Denies the take_pending_deep_links command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the write_clipboard_text command without any pre-configured scope.",
+          "type": "string",
+          "const": "ios-vpn:deny-write-clipboard-text",
+          "markdownDescription": "Denies the write_clipboard_text command without any pre-configured scope."
+        },
+        {
           "description": "This permission set configures which\nshell functionality is exposed by default.\n\n#### Granted Permissions\n\nIt allows to use the `open` functionality with a reasonable\nscope pre-configured. It will allow opening `http(s)://`,\n`tel:` and `mailto:` links.\n\n#### This default permission set includes:\n\n- `allow-open`",
           "type": "string",
           "const": "shell:default",

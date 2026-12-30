@@ -1,0 +1,18 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = "Default permissions for NovaProxy iOS NetworkExtension VPN bridge"
+permissions = [
+    "allow-prepare-vpn",
+    "allow-start-vpn",
+    "allow-stop-vpn",
+    "allow-reload-vpn",
+    "allow-get-vpn-status",
+    "allow-get-app-group-dir",
+    "allow-get-or-create-master-key",
+    "allow-read-clipboard-text",
+    "allow-write-clipboard-text",
+    "allow-take-pending-deep-links",
+    "allow-register-listener",
+    "allow-remove-listener",
+]

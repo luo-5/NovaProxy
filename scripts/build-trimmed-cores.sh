@@ -16,6 +16,9 @@ BUILD_ROOT="${BUILD_ROOT:-/tmp/novaproxy-core-builds}"
 ANDROID_SINGBOX_MODE="false"
 ANDROID_ARCHES="arm64,arm,amd64"
 JNI_DIR="${PROJECT_ROOT}/src-tauri/gen/android/app/src/main/jniLibs"
+IOS_LIBBOX_MODE="false"
+IOS_TARGETS="ios"
+IOS_OUT_DIR="${PROJECT_ROOT}/src-tauri/ios-extension/Frameworks"
 OUT_DIR="./trimmed-cores"
 
 while [[ $# -gt 0 ]]; do
@@ -23,6 +26,9 @@ while [[ $# -gt 0 ]]; do
     --android-singbox) ANDROID_SINGBOX_MODE="true"; shift ;;
     --arches) ANDROID_ARCHES="$2"; shift 2 ;;
     --jni-dir) JNI_DIR="$2"; shift 2 ;;
+    --ios-libbox) IOS_LIBBOX_MODE="true"; shift ;;
+    --ios-targets) IOS_TARGETS="$2"; shift 2 ;;
+    --ios-out) IOS_OUT_DIR="$2"; shift 2 ;;
     --out-dir) OUT_DIR="$2"; shift 2 ;;
     -*) echo "Unknown option: $1" >&2; exit 1 ;;
     *) OUT_DIR="$1"; shift ;;
@@ -185,7 +191,62 @@ build_xray() {
   )
 }
 
+build_libbox_ios() {
+  local targets="$1"
+  local out_dir="$2"
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    echo "ERROR: Building Libbox.xcframework for iOS requires macOS with Xcode" >&2
+    exit 1
+  fi
+  local gopath_bin
+  gopath_bin="$(go env GOPATH)/bin"
+  export PATH="${gopath_bin}:${PATH}"
+
+  local gomobile_ver
+  gomobile_ver="$(awk '$1 == "github.com/sagernet/gomobile" { print $2; exit }' "$BUILD_ROOT/sing-box/go.mod")"
+  gomobile_ver="${gomobile_ver:-v0.1.12}"
+
+  if [ ! -x "${gopath_bin}/gomobile" ] || [ ! -x "${gopath_bin}/gobind" ]; then
+    echo "Installing sagernet gomobile/gobind ${gomobile_ver}..."
+    go install "github.com/sagernet/gomobile/cmd/gomobile@${gomobile_ver}"
+    go install "github.com/sagernet/gomobile/cmd/gobind@${gomobile_ver}"
+  fi
+
+  local ios_tags="${SINGBOX_TAGS_TRIMMED},with_low_memory,grpcnotrace"
+  local xc_out="${out_dir}/Libbox.xcframework"
+  mkdir -p "$out_dir"
+  rm -rf "$xc_out"
+
+  echo "Building trimmed iOS Libbox.xcframework ${SINGBOX_VERSION} (targets=${targets}, tags=${ios_tags}) -> ${xc_out}"
+  (
+    cd "$BUILD_ROOT/sing-box"
+    "${gopath_bin}/gomobile" bind \
+      -v \
+      -o "$xc_out" \
+      -target "$targets" \
+      -libname=box \
+      -iosversion=15.0 \
+      -trimpath \
+      -buildvcs=false \
+      -ldflags "$SB_LD_BASE" \
+      -tags "$ios_tags" \
+      ./experimental/libbox
+  )
+
+  if [ ! -f "${xc_out}/Info.plist" ]; then
+    echo "ERROR: Expected Libbox.xcframework Info.plist missing at ${xc_out}" >&2
+    exit 1
+  fi
+  ls -lh "$xc_out"
+}
+
 ensure_repo_tag "$BUILD_ROOT/sing-box" "https://github.com/SagerNet/sing-box.git" "$SINGBOX_VERSION"
+
+if [[ "$IOS_LIBBOX_MODE" == "true" ]]; then
+  build_libbox_ios "$IOS_TARGETS" "$IOS_OUT_DIR"
+  echo "=== Completed trimmed iOS Libbox.xcframework build (${IOS_TARGETS}) ==="
+  exit 0
+fi
 
 if [[ "$ANDROID_SINGBOX_MODE" == "true" ]]; then
   LLVM_BIN="$(detect_ndk_llvm_bin)"

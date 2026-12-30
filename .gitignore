@@ -17,6 +17,12 @@ src-tauri/gen/android/
 src-tauri/plugins/**/android/.tauri/
 src-tauri/plugins/**/android/build/
 
+# iOS generated Xcode project, SwiftPM .tauri bridge & compiled Libbox.xcframework
+src-tauri/gen/apple/
+src-tauri/plugins/**/.tauri/
+src-tauri/plugins/**/ios/.build/
+src-tauri/ios-extension/Frameworks/
+
 # Environment & temporary
 .env
 .env.local

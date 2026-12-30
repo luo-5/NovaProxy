@@ -5,6 +5,8 @@ use crate::parser::qrcode::{
 };
 use tauri::AppHandle;
 use tauri_plugin_android_vpn::{AndroidQrScanResult, AndroidVpnExt};
+#[cfg(target_os = "ios")]
+use tauri_plugin_ios_vpn::IosVpnExt;
 
 use super::run_blocking;
 
@@ -37,12 +39,28 @@ pub async fn scan_screen_qr() -> Result<Vec<String>, String> {
 
 #[tauri::command]
 pub async fn read_clipboard_text(app: AppHandle) -> Result<String, String> {
-    run_blocking(move || app.android_vpn().read_clipboard_text()).await
+    run_blocking(move || {
+        #[cfg(target_os = "ios")]
+        {
+            return app.ios_vpn().read_clipboard_text();
+        }
+        #[cfg(not(target_os = "ios"))]
+        app.android_vpn().read_clipboard_text()
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn write_clipboard_text(app: AppHandle, text: String) -> Result<(), String> {
-    run_blocking(move || app.android_vpn().write_clipboard_text(&text)).await
+    run_blocking(move || {
+        #[cfg(target_os = "ios")]
+        {
+            return app.ios_vpn().write_clipboard_text(&text);
+        }
+        #[cfg(not(target_os = "ios"))]
+        app.android_vpn().write_clipboard_text(&text)
+    })
+    .await
 }
 
 #[tauri::command]

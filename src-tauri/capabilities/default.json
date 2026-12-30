@@ -13,6 +13,7 @@
         }
       ]
     },
-    "android-vpn:default"
+    "android-vpn:default",
+    "ios-vpn:default"
   ]
 }

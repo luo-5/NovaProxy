@@ -6,8 +6,10 @@ use tauri::AppHandle;
 use super::RuntimeHandles;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::system::{acquire_single_instance_with_retry, SingleInstanceOutcome};
+#[cfg(not(target_os = "android"))]
+use tauri::Emitter;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 pub(crate) fn release_single_instance_lock(app: &AppHandle) {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -81,8 +83,9 @@ pub(super) fn focus_main_window(app: &AppHandle) {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "android"))]
 pub(super) fn handle_incoming_deep_link(app: &AppHandle, uri: Option<String>) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     focus_main_window(app);
     if let Some(raw_uri) = uri {
         // A managed AppState does not mean the webview has subscribed. Keep

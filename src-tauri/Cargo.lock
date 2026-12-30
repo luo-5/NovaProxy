@@ -2499,6 +2499,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-android-vpn",
+ "tauri-plugin-ios-vpn",
  "tauri-plugin-shell",
  "thiserror 2.0.21",
  "tokio",
@@ -4306,6 +4307,17 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-android-vpn"
 version = "0.0.2"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tauri-plugin-ios-vpn"
+version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",

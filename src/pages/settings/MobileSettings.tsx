@@ -31,6 +31,7 @@ export function MobileSettings({ state }: { state: SettingsState }) {
     commitPortField, handleToggleAutostart, handleLanguageChange, handleVerifyDb,
     handleBackupDb, handleCopyDiagnostics, handleExportBundle, getCoreOptionLabel,
   } = state;
+  const isIos = platformInfo?.os === "ios";
   return (
     <>
       {/* Mobile Native Grouped List Layout */}
@@ -46,25 +47,31 @@ export function MobileSettings({ state }: { state: SettingsState }) {
               <label className="text-xs font-medium text-foreground shrink-0">
                 {t("settings.preferredCore")}
               </label>
-              <select
-                aria-label={t("settings.preferredCore")}
-                value={preferredCore}
-                onChange={(e) => {
-                  const raw = e.target.value;
-                  const core = raw === "" ? null : (raw as CoreType);
-                  setPreferredCore(raw === "" ? "" : (raw as CoreType));
-                  handleSaveSettings(
-                    { preferred_core: core },
-                    isConnected ? t("settings.restartNeededHint") : undefined
-                  );
-                }}
-                className="sketch-input min-h-[40px] min-w-0 max-w-[180px] px-2.5 pr-7 py-1.5 text-xs whitespace-nowrap"
-              >
-                <option value="">{t("settings.preferredCoreAuto")}</option>
-                <option value="sing-box">{getCoreOptionLabel("sing-box", "sing-box")}</option>
-                <option value="mihomo">{getCoreOptionLabel("mihomo", "Mihomo (Clash.Meta)")}</option>
-                <option value="xray">{getCoreOptionLabel("xray", "Xray-core")}</option>
-              </select>
+              {isIos ? (
+                <span className="sketch-badge sketch-badge-green text-[11px] font-mono">
+                  {t("settings.iosSingleCoreBadge")}
+                </span>
+              ) : (
+                <select
+                  aria-label={t("settings.preferredCore")}
+                  value={preferredCore}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    const core = raw === "" ? null : (raw as CoreType);
+                    setPreferredCore(raw === "" ? "" : (raw as CoreType));
+                    handleSaveSettings(
+                      { preferred_core: core },
+                      isConnected ? t("settings.restartNeededHint") : undefined
+                    );
+                  }}
+                  className="sketch-input min-h-[40px] min-w-0 max-w-[180px] px-2.5 pr-7 py-1.5 text-xs whitespace-nowrap"
+                >
+                  <option value="">{t("settings.preferredCoreAuto")}</option>
+                  <option value="sing-box">{getCoreOptionLabel("sing-box", "sing-box")}</option>
+                  <option value="mihomo">{getCoreOptionLabel("mihomo", "Mihomo (Clash.Meta)")}</option>
+                  <option value="xray">{getCoreOptionLabel("xray", "Xray-core")}</option>
+                </select>
+              )}
             </div>
 
             <div className="px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3">
@@ -133,26 +140,28 @@ export function MobileSettings({ state }: { state: SettingsState }) {
               </div>
             </div>
 
-            <div className="px-3.5 py-2.5 min-h-[48px] space-y-2">
-              <div className="flex items-center justify-between gap-3">
-                <label
-                  htmlFor="allow-lan-mobile"
-                  className="text-xs font-medium text-foreground cursor-pointer select-none"
-                >
-                  {t("settings.allowLan")}
-                </label>
-                <input
-                  id="allow-lan-mobile"
-                  type="checkbox"
-                  checked={allowLan}
-                  disabled={lanSaving}
-                  onChange={(e) => handleToggleAllowLan(e.target.checked)}
-                  className="w-4 h-4 rounded-[1px] border-border text-primary focus:ring-0"
-                />
+            {!isIos && (
+              <div className="px-3.5 py-2.5 min-h-[48px] space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                  <label
+                    htmlFor="allow-lan-mobile"
+                    className="text-xs font-medium text-foreground cursor-pointer select-none"
+                  >
+                    {t("settings.allowLan")}
+                  </label>
+                  <input
+                    id="allow-lan-mobile"
+                    type="checkbox"
+                    checked={allowLan}
+                    disabled={lanSaving}
+                    onChange={(e) => handleToggleAllowLan(e.target.checked)}
+                    className="w-4 h-4 rounded-[1px] border-border text-primary focus:ring-0"
+                  />
+                </div>
+                {/* WP-03: credentials stay editable while LAN sharing is on */}
+                {allowLan && <LanAuthFields state={state} />}
               </div>
-              {/* WP-03: credentials stay editable while LAN sharing is on */}
-              {allowLan && <LanAuthFields state={state} />}
-            </div>
+            )}
 
             <label className="px-3.5 py-2.5 min-h-[48px] flex items-center justify-between gap-3 cursor-pointer select-none">
               <span className="text-xs font-medium text-foreground">{t("settings.autoPortFallback")}</span>
@@ -238,11 +247,11 @@ export function MobileSettings({ state }: { state: SettingsState }) {
 
         <SkinDivider variant="diamond" className="h-5 -my-1" />
 
-        {/* 2. Platform Status (Android merged card vs narrow desktop) */}
+        {/* 2. Platform Status (Android / iOS merged card vs narrow desktop) */}
         {platformInfo?.is_mobile ? (
           <div data-settings-section="system">
             <h3 className="sketch-section-kicker px-1 mb-1.5">
-              {t("settings.mobilePlatformCardTitle")}
+              {isIos ? t("settings.iosPlatformCardTitle") : t("settings.mobilePlatformCardTitle")}
             </h3>
             <div className="sketch-card relative isolate divide-y divide-border/60">
               <SkinCornerOrnaments variant="ribbon" positions="diagonal" />
@@ -250,10 +259,10 @@ export function MobileSettings({ state }: { state: SettingsState }) {
                 <Shield className="w-4 h-4 text-primary shrink-0 mt-0.5" />
                 <div className="space-y-1 min-w-0">
                   <p className="text-xs font-medium text-foreground">
-                    {t("settings.mobileVpnEngineSummary")}
+                    {isIos ? t("settings.iosVpnEngineSummary") : t("settings.mobileVpnEngineSummary")}
                   </p>
                   <p className="text-[11px] text-muted-foreground">
-                    {t("settings.mobileSystemManagedHint")}
+                    {isIos ? t("settings.iosSystemManagedHint") : t("settings.mobileSystemManagedHint")}
                   </p>
                 </div>
               </div>

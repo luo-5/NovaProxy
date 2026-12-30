@@ -152,6 +152,7 @@ jobs:
           python3 scripts/test-release-contracts.py
           python3 scripts/test-multicore.py src-tauri/target/release/novaproxy-cli
           node scripts/test-configure-android.mjs
+          node scripts/test-configure-ios.mjs
 
       - name: Offline cold starts with loopback only
         if: matrix.os == 'ubuntu-22.04'
@@ -231,7 +232,7 @@ jobs:
 
   rust-ios-check:
     if: github.event_name != 'schedule'
-    name: iOS Backend Cross-Compile Check (arm64 + Simulator)
+    name: iOS Build & Unsigned IPA Verification (arm64 + Libbox)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -255,11 +256,84 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.x'
+          cache: false
+
+      - name: Cache Go Modules & Build Cache (iOS Libbox.xcframework)
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-libbox-${{ hashFiles('cores.lock.json', 'scripts/build-trimmed-cores.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-go-libbox-
+
       - name: iOS Rust Clippy & Simulator Check
         working-directory: src-tauri
         run: |
           cargo clippy --locked --target aarch64-apple-ios --lib -- -D warnings
           cargo check --locked --target aarch64-apple-ios-sim --lib
+
+      - name: Build Trimmed Libbox.xcframework (iOS arm64)
+        shell: bash
+        run: |
+          chmod +x scripts/build-trimmed-cores.sh
+          ./scripts/build-trimmed-cores.sh --ios-libbox --ios-targets ios
+
+      - name: Initialize & Configure iOS Xcode Project (PacketTunnel Extension)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          pnpm tauri ios init --ci --skip-targets-install
+          node scripts/configure-ios.mjs
+
+      - name: Build Unsigned iOS App & PacketTunnel.appex (arm64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          XCODEPROJ=$(find src-tauri/gen/apple -maxdepth 1 -name '*.xcodeproj' | head -n1)
+          if [ -z "$XCODEPROJ" ]; then
+            echo "::error::Generated .xcodeproj not found under src-tauri/gen/apple"
+            exit 1
+          fi
+          SCHEME="$(basename "$XCODEPROJ" .xcodeproj)_iOS"
+          echo "Building iOS project=${XCODEPROJ} scheme=${SCHEME}"
+          BUILD_DIR="${RUNNER_TEMP}/ios-build"
+          rm -rf "$BUILD_DIR"
+          xcodebuild \
+            -project "$XCODEPROJ" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$BUILD_DIR" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+          APP_BUNDLE=$(find "${BUILD_DIR}/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' | head -n1)
+          test -n "$APP_BUNDLE" && test -d "$APP_BUNDLE"
+          APP_BIN=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "${APP_BUNDLE}/Info.plist")
+          test -f "${APP_BUNDLE}/${APP_BIN}"
+          test -d "${APP_BUNDLE}/PlugIns/PacketTunnel.appex"
+          test -f "${APP_BUNDLE}/PlugIns/PacketTunnel.appex/PacketTunnel"
+          lipo -info "${APP_BUNDLE}/${APP_BIN}" | grep -Fq "arm64"
+          lipo -info "${APP_BUNDLE}/PlugIns/PacketTunnel.appex/PacketTunnel" | grep -Fq "arm64"
+
+          IPA_STAGE="${RUNNER_TEMP}/ipa-stage"
+          rm -rf "$IPA_STAGE"
+          mkdir -p "${IPA_STAGE}/Payload"
+          cp -R "$APP_BUNDLE" "${IPA_STAGE}/Payload/$(basename "$APP_BUNDLE")"
+          (cd "$IPA_STAGE" && zip -qry "${RUNNER_TEMP}/NovaProxy-ci-ios-arm64-unsigned.ipa" Payload)
+          ls -lh "${RUNNER_TEMP}/NovaProxy-ci-ios-arm64-unsigned.ipa"
 
   android-build:
     if: github.event_name != 'schedule'

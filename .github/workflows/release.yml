@@ -757,9 +757,102 @@ jobs:
           name: release-android
           path: artifacts/*
 
+  build-ios:
+    name: Build iOS (arm64 Unsigned IPA · Experimental)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Cache Go Modules & Build Cache (iOS Libbox.xcframework)
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-libbox-${{ hashFiles('cores.lock.json', 'scripts/build-trimmed-cores.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-go-libbox-
+      - name: Build Trimmed Libbox.xcframework (iOS arm64)
+        shell: bash
+        run: |
+          chmod +x scripts/build-trimmed-cores.sh
+          ./scripts/build-trimmed-cores.sh --ios-libbox --ios-targets ios
+      - name: Initialize & Configure iOS Xcode Project
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          pnpm tauri ios init --ci --skip-targets-install
+          node scripts/configure-ios.mjs
+      - name: Build Unsigned iOS IPA (TrollStore / Custom NE Re-sign)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="${{ github.ref_name }}"
+          ver="${ver#v}"
+          XCODEPROJ=$(find src-tauri/gen/apple -maxdepth 1 -name '*.xcodeproj' | head -n1)
+          if [ -z "$XCODEPROJ" ]; then
+            echo "::error::Generated .xcodeproj not found under src-tauri/gen/apple"
+            exit 1
+          fi
+          SCHEME="$(basename "$XCODEPROJ" .xcodeproj)_iOS"
+          BUILD_DIR="${RUNNER_TEMP}/ios-release-build"
+          rm -rf "$BUILD_DIR"
+          xcodebuild \
+            -project "$XCODEPROJ" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$BUILD_DIR" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+          APP_BUNDLE=$(find "${BUILD_DIR}/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' | head -n1)
+          test -n "$APP_BUNDLE" && test -d "$APP_BUNDLE"
+          APP_BIN=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "${APP_BUNDLE}/Info.plist")
+          test -f "${APP_BUNDLE}/${APP_BIN}"
+          test -f "${APP_BUNDLE}/PlugIns/PacketTunnel.appex/PacketTunnel"
+          lipo -info "${APP_BUNDLE}/${APP_BIN}" | grep -Fq "arm64"
+          lipo -info "${APP_BUNDLE}/PlugIns/PacketTunnel.appex/PacketTunnel" | grep -Fq "arm64"
+
+          mkdir -p artifacts
+          IPA_STAGE="${RUNNER_TEMP}/ipa-release-stage"
+          rm -rf "$IPA_STAGE"
+          mkdir -p "${IPA_STAGE}/Payload"
+          cp -R "$APP_BUNDLE" "${IPA_STAGE}/Payload/$(basename "$APP_BUNDLE")"
+          IPA_OUT="$(pwd)/artifacts/NovaProxy-${ver}-ios-arm64-unsigned.ipa"
+          (cd "$IPA_STAGE" && zip -qry "$IPA_OUT" Payload)
+          ls -lh "$IPA_OUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-ios
+          path: artifacts/*
+
   publish-release:
     name: Publish Multi-Platform GitHub Release
-    needs: [build-windows, build-macos, build-linux, build-linux-arm64, build-android]
+    needs: [build-windows, build-macos, build-linux, build-linux-arm64, build-android, build-ios]
     runs-on: ubuntu-latest
     permissions:
       contents: write

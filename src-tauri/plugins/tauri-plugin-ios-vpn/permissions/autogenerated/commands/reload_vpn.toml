@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-reload-vpn"
+description = "Enables the reload_vpn command without any pre-configured scope."
+commands.allow = ["reload_vpn"]
+
+[[permission]]
+identifier = "deny-reload-vpn"
+description = "Denies the reload_vpn command without any pre-configured scope."
+commands.deny = ["reload_vpn"]

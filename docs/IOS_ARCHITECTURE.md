@@ -32,11 +32,12 @@
 - [x] `generator/singbox/ios.rs` 与 `generator/routing/singbox.rs`：实现 `generate_singbox_ios_extension_config`（50 MiB 内存节点裁剪、日志收敛、gVisor TUN 与沙盒规则清理）并补齐 Rust 单元测试。
 - [x] `.github/workflows/ci.yml`：新增 `rust-ios-check`（`macos-latest` 上跑通 `aarch64-apple-ios` 严格 `clippy -D warnings` 与 `aarch64-apple-ios-sim` 编译检查）。
 
-### 阶段 2：原生 `tauri-plugin-ios-vpn` + `PacketTunnelExtension` + `Libbox.xcframework`
-- 扩展 `scripts/build-trimmed-cores.sh` 支持在 macOS 上基于 `cores.lock.json` 固定版本编译 `Libbox.xcframework`。
-- 新建 `src-tauri/plugins/tauri-plugin-ios-vpn`（Rust + Swift）：封装 iOS Keychain 密钥注入、`NETunnelProviderManager` 权限与启停、App Group 配置投递、运行态事件推送与剪贴板/二维码能力。
-- 配置 Xcode Extension Target (`PacketTunnelExtension`)、App Groups (`group.com.novaproxy.app`) 与 `com.apple.developer.networking.networkextension` Entitlements，并在 CI 跑通 Swift 编译与逻辑测试。
+### 阶段 2：原生 `tauri-plugin-ios-vpn` + `PacketTunnelExtension` + `Libbox.xcframework`（已完成代码落地，待云端编译实跑）
+- [x] `scripts/build-trimmed-cores.sh --ios-libbox`：在 macOS 上基于 `cores.lock.json` 固定版本使用 `sagernet/gomobile` 裁剪编译 `Libbox.xcframework`（启用 `with_low_memory,grpcnotrace`）。
+- [x] `src-tauri/plugins/tauri-plugin-ios-vpn`（Rust + Swift）：封装 iOS Keychain 密钥注入、`NETunnelProviderManager` 权限与启停、App Group 配置投递、热重载消息、运行态监听与原生剪贴板桥接。
+- [x] `src-tauri/src/commands/ios_core.rs` + `src-tauri/ios-extension/PacketTunnel/PacketTunnelProvider.swift`：打通主程序与 `NEPacketTunnelProvider`（内嵌 `LibboxCommandServer`、`openTun`、`NWPathMonitor`、OOM 保护与错误回传）。
+- [x] `scripts/configure-ios.mjs` + `scripts/test-configure-ios.mjs`：幂等修补 Tauri 生成的 `project.yml`，注入 App Group、NetworkExtension Entitlements、`novaproxy://`/`clash://` URL Scheme 与 `PacketTunnel` 扩展目标。
 
-### 阶段 3：iOS 前端交互适配与云端无签名 `.ipa` 自动发布
-- 前端识别 `platformInfo.os === "ios"` 自动隐藏多内核切换、Root 模式、分应用代理与桌面专属项，补齐刘海/灵动岛/底部安全区与手势返回适配。
-- 在 Release 流水线新增 `Build iOS (arm64 Unsigned IPA)`，默认产出**未签名 `.ipa`**（可供 TrollStore / 越狱设备 / 自备带 Network Extension 权限证书重签），并预留 Apple Developer 证书 Secrets 钩子支持一键切换正式签名或 TestFlight；在未完成实体 iPhone 真机验收前持续标注为 **iOS 实验预览版**。
+### 阶段 3：iOS 前端交互适配与云端无签名 `.ipa` 自动发布（已完成代码落地，待云端出包验收）
+- [x] 前端适配：`src/lib/clipboard.ts` 接入 iOS 原生剪贴板桥接，`src/pages/settings/MobileSettings.tsx` 在 iOS 端收敛为 `sing-box (Libbox 内嵌)` 单核展示、隐藏 LAN 共享开关并展示 iOS 托管说明。
+- [x] CI 与 Release 流水线：`.github/workflows/ci.yml` 与 `release.yml` 新增 `macos-latest` 全量编译 `Libbox.xcframework` + `NovaProxy.app` + `PacketTunnel.appex` 并打包校验 **`NovaProxy-<ver>-ios-arm64-unsigned.ipa`**（可供 TrollStore / 越狱设备 / 自备带 Network Extension 权限证书重签；未完成实体 iPhone 实测前标注为实验预览版）。

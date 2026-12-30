@@ -10,7 +10,7 @@ use crate::service::subscription::should_auto_refresh_subscription;
 use crate::{commands, monitor, storage, system};
 #[cfg(target_os = "macos")]
 use deep_links::focus_main_window;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "android"))]
 use deep_links::handle_incoming_deep_link;
 pub(crate) use deep_links::{
     drain_pending_deep_links, queue_pending_deep_link, reacquire_single_instance_lock,
@@ -40,6 +40,8 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
 #[cfg(target_os = "android")]
 use tauri_plugin_android_vpn::AndroidVpnExt;
+#[cfg(target_os = "ios")]
+use tauri_plugin_ios_vpn::IosVpnExt;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -225,6 +227,7 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_android_vpn::init())
+        .plugin(tauri_plugin_ios_vpn::init())
         .setup(move |app| {
             let app_data_dir = match app_data_setup_opt {
                 Some(dir) => dir,
@@ -252,6 +255,23 @@ pub fn run() {
                 storage::secrets::install_platform_key_base64(&key_b64).map_err(|e| {
                     std::io::Error::other(format!(
                         "Failed to install AndroidKeyStore master key: {e}"
+                    ))
+                })?;
+            }
+
+            #[cfg(target_os = "ios")]
+            {
+                let key_b64 = app
+                    .ios_vpn()
+                    .get_or_create_master_key()
+                    .map_err(|e| {
+                        std::io::Error::other(format!(
+                            "Failed to load iOS Keychain master key: {e}"
+                        ))
+                    })?;
+                storage::secrets::install_platform_key_base64(&key_b64).map_err(|e| {
+                    std::io::Error::other(format!(
+                        "Failed to install iOS Keychain master key: {e}"
                     ))
                 })?;
             }
@@ -564,6 +584,8 @@ pub fn run() {
             commands::export_diagnostic_bundle,
             commands::prepare_android_vpn,
             commands::get_android_vpn_status,
+            commands::prepare_ios_vpn,
+            commands::get_ios_vpn_status,
             commands::check_android_root_available,
             commands::cleanup_android_root_rules,
             commands::list_android_installed_apps,

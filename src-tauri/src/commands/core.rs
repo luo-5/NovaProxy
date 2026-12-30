@@ -9,6 +9,7 @@ use crate::monitor::{
 use std::time::Duration;
 use tauri::{AppHandle, State};
 use tauri_plugin_android_vpn::{AndroidVpnExt, AndroidVpnStatus};
+use tauri_plugin_ios_vpn::{IosVpnExt, IosVpnStatus};
 
 #[cfg(target_os = "android")]
 static ANDROID_TRAFFIC_NOTIFIER: parking_lot::Mutex<Option<tokio::sync::watch::Sender<()>>> =
@@ -398,6 +399,11 @@ pub async fn core_start(
     state: State<'_, AppState>,
     request: Option<CoreStartRequest>,
 ) -> Result<CoreStatusInfo, String> {
+    #[cfg(target_os = "ios")]
+    {
+        return super::ios_core::core_start(&app, &state, request).await;
+    }
+    #[cfg(not(target_os = "ios"))]
     crate::service::runtime::core_start(&app, &state, request).await
 }
 #[tauri::command]
@@ -405,6 +411,11 @@ pub async fn core_stop(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<CoreStatusInfo, String> {
+    #[cfg(target_os = "ios")]
+    {
+        return super::ios_core::core_stop(&app, &state).await;
+    }
+    #[cfg(not(target_os = "ios"))]
     crate::service::runtime::core_stop(&app, &state).await
 }
 #[tauri::command]
@@ -413,11 +424,25 @@ pub async fn core_restart(
     state: State<'_, AppState>,
     request: Option<CoreStartRequest>,
 ) -> Result<CoreStatusInfo, String> {
+    #[cfg(target_os = "ios")]
+    {
+        return super::ios_core::core_restart(&app, &state, request).await;
+    }
+    #[cfg(not(target_os = "ios"))]
     crate::service::runtime::core_restart(&app, &state, request).await
 }
 #[tauri::command]
-pub fn core_status(state: State<'_, AppState>) -> Result<CoreStatusInfo, String> {
-    Ok(state.core_manager.status())
+pub fn core_status(app: AppHandle, state: State<'_, AppState>) -> Result<CoreStatusInfo, String> {
+    #[cfg(target_os = "ios")]
+    {
+        let _ = state;
+        return super::ios_core::core_status(&app);
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = app;
+        Ok(state.core_manager.status())
+    }
 }
 
 #[tauri::command]
@@ -491,11 +516,23 @@ pub async fn select_active_node(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        return super::ios_core::select_active_node(&app, &state, id).await;
+    }
+    #[cfg(not(target_os = "ios"))]
     hot_switch_or_restart_node(&app, &state, id).await
 }
 #[tauri::command]
 pub async fn get_core_traffic(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let Some((port, secret)) = resolve_running_clash_api(&state) else {
+    #[cfg(target_os = "ios")]
+    let clash_creds = {
+        let _ = &state;
+        super::ios_core::resolve_clash_api_credentials()
+    };
+    #[cfg(not(target_os = "ios"))]
+    let clash_creds = resolve_running_clash_api(&state);
+    let Some((port, secret)) = clash_creds else {
         return Ok(serde_json::json!({ "up": 0, "down": 0 }));
     };
     let snap = fetch_clash_traffic(port, secret.as_deref()).await;
@@ -550,4 +587,14 @@ pub fn prepare_android_vpn(app: AppHandle) -> Result<bool, String> {
 #[tauri::command]
 pub fn get_android_vpn_status(app: AppHandle) -> Result<AndroidVpnStatus, String> {
     app.android_vpn().get_vpn_status()
+}
+
+#[tauri::command]
+pub fn prepare_ios_vpn(app: AppHandle) -> Result<bool, String> {
+    app.ios_vpn().prepare_vpn()
+}
+
+#[tauri::command]
+pub fn get_ios_vpn_status(app: AppHandle) -> Result<IosVpnStatus, String> {
+    app.ios_vpn().get_vpn_status()
 }
