@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master, main]
+    branches: [master, main, feat/ios-support]
   schedule:
     - cron: "37 3 * * 1"
   pull_request:
@@ -228,6 +228,38 @@ jobs:
       - name: Cross-Arch Cargo Check (aarch64-pc-windows-msvc)
         working-directory: src-tauri
         run: cargo check --target aarch64-pc-windows-msvc
+
+  rust-ios-check:
+    if: github.event_name != 'schedule'
+    name: iOS Backend Cross-Compile Check (arm64 + Simulator)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: "pnpm"
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: iOS Rust Clippy & Simulator Check
+        working-directory: src-tauri
+        run: |
+          cargo clippy --locked --target aarch64-apple-ios --lib -- -D warnings
+          cargo check --locked --target aarch64-apple-ios-sim --lib
 
   android-build:
     if: github.event_name != 'schedule'

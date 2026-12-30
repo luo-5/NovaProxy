@@ -634,6 +634,12 @@ pub fn generate_singbox_config_with_resolved_ips(
     Ok(formatted)
 }
 
+pub mod ios;
+pub use ios::{
+    clamp_ios_extension_log_level, generate_singbox_ios_extension_config,
+    IosExtensionConfigOptions, IosExtensionConfigPlan, DEFAULT_IOS_EXTENSION_MAX_OUTBOUNDS,
+    DEFAULT_IOS_TUN_MTU,
+};
 mod outbound;
 use outbound::{compile_singbox_outbound, map_singbox_ss_plugin};
 mod transport;

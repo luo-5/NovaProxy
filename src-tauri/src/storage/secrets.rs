@@ -7,6 +7,7 @@
 //! - Linux: Secret Service via `secret-tool` when `DBUS_SESSION_BUS_ADDRESS` is set;
 //!   fails closed when unavailable unless `NOVAPROXY_ALLOW_INSECURE_FILE_KEY=1` is set in debug/test builds
 //! - Android: `AndroidKeyStore`-wrapped key installed via [`install_platform_key_base64`] before opening DB
+//! - iOS: iOS Keychain key installed via [`install_platform_key_base64`] before opening DB
 
 use super::db::{StorageError, StorageResult};
 use aes_gcm::aead::{Aead, KeyInit};
@@ -198,11 +199,18 @@ pub fn init_or_load_master_key(app_data_dir: &Path) -> StorageResult<Arc<SecretB
             "AndroidKeyStore master key was not installed before opening database".to_string(),
         ))
     }
+    #[cfg(target_os = "ios")]
+    {
+        Err(StorageError::Crypto(
+            "iOS Keychain master key was not installed before opening database".to_string(),
+        ))
+    }
     #[cfg(not(any(
         target_os = "windows",
         target_os = "macos",
         target_os = "linux",
-        target_os = "android"
+        target_os = "android",
+        target_os = "ios"
     )))]
     {
         Err(StorageError::Crypto(

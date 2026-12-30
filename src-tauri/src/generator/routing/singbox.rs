@@ -142,9 +142,11 @@ fn render_singbox_route<E>(
         rules.push(dot_reject);
     }
 
-    if tun_mode && routing.mode != RoutingMode::Direct {
+    if tun_mode && routing.mode != RoutingMode::Direct && !cfg!(target_os = "ios") {
         // Scope self/core bypass strictly to packets arriving from the TUN adapter so
         // explicit probes or client traffic routed via `mixed-in` still enter the proxy.
+        // iOS NEPacketTunnelProvider does not expose cross-process lookup and inherently
+        // excludes its own outbound sockets from the packet tunnel.
         rules.push(json!({
             "inbound": ["tun-in"],
             "process_name": tun_bypass_processes(),
@@ -356,7 +358,7 @@ fn render_singbox_route<E>(
     let mut route_obj = json!({
         "default_domain_resolver": "dns-direct",
         "final": final_outbound,
-        "auto_detect_interface": !cfg!(target_os = "android")
+        "auto_detect_interface": !cfg!(any(target_os = "android", target_os = "ios"))
     });
 
     route_obj["rules"] = Value::Array(rules);

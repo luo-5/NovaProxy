@@ -52,7 +52,16 @@ pub fn default_tun_interface_name() -> String {
     {
         "tun0".to_string()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
+    #[cfg(target_os = "ios")]
+    {
+        "utun0".to_string()
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android",
+        target_os = "ios"
+    )))]
     {
         "NovaProxy-TUN".to_string()
     }
@@ -474,11 +483,28 @@ pub fn check_wintun_status_with_context(
         }
     }
 
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (bundled_cores_dir, override_cores_dir, work_dir, elevated);
+        WintunStatus {
+            elevated: true,
+            wintun_present: true,
+            wintun_path: Some("NetworkExtension.NEPacketTunnelProvider".to_string()),
+            service_state,
+            ready: true,
+            message:
+                "iOS NEPacketTunnelProvider (Libbox) ready (OS VPN consent prompted on connect)"
+                    .to_string(),
+            forwarding_interfaces: Vec::new(),
+        }
+    }
+
     #[cfg(not(any(
         target_os = "windows",
         target_os = "linux",
         target_os = "macos",
-        target_os = "android"
+        target_os = "android",
+        target_os = "ios"
     )))]
     {
         let _ = (bundled_cores_dir, override_cores_dir, work_dir);

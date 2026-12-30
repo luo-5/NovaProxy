@@ -79,7 +79,11 @@ fn distribution_channel() -> &'static str {
     {
         ANDROID_CHANNEL.get().copied().unwrap_or("unknown")
     }
-    #[cfg(not(all(target_os = "android", feature = "gui")))]
+    #[cfg(target_os = "ios")]
+    {
+        "ios"
+    }
+    #[cfg(not(any(all(target_os = "android", feature = "gui"), target_os = "ios")))]
     {
         "standard"
     }

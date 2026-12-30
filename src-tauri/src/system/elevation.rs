@@ -3,6 +3,7 @@
 //! - macOS: geteuid() == 0 + osascript administrator prompt
 //! - Linux: geteuid() == 0 or CAP_NET_ADMIN + pkexec GUI relaunch
 //! - Android: No root required (VpnService uses OS VPN consent dialog)
+//! - iOS: No root required (NEPacketTunnelProvider uses OS VPN consent dialog)
 
 use super::sysproxy::SystemError;
 #[cfg(target_os = "windows")]
@@ -257,11 +258,17 @@ pub fn is_elevated() -> bool {
         // On Android, VpnService grants user-consented TUN access without root
         true
     }
+    #[cfg(target_os = "ios")]
+    {
+        // On iOS, NEPacketTunnelProvider grants user-consented TUN access without root
+        true
+    }
     #[cfg(not(any(
         target_os = "windows",
         target_os = "macos",
         target_os = "linux",
-        target_os = "android"
+        target_os = "android",
+        target_os = "ios"
     )))]
     {
         false

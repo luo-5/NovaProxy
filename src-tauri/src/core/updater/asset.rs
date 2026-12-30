@@ -307,9 +307,10 @@ pub fn summarize_components_health(
 ) -> ComponentsHealth {
     let mut missing_components = Vec::new();
 
-    let singbox_installed = cores
-        .iter()
-        .any(|s| s.core == CoreType::SingBox && s.installed);
+    let singbox_installed = os == "ios"
+        || cores
+            .iter()
+            .any(|s| s.core == CoreType::SingBox && s.installed);
     if !singbox_installed {
         missing_components.push(CoreType::SingBox.as_str().to_string());
     }
@@ -457,6 +458,19 @@ pub(super) fn select_app_release_asset_for<'a>(
             (l.contains("x64") || l.contains("x86_64") || l.contains("amd64"))
                 && l.ends_with(".dmg")
         }),
+        ("ios", "aarch64") => candidates
+            .iter()
+            .copied()
+            .find(|a| {
+                let l = a.name.to_ascii_lowercase();
+                (l.contains("ios") || l.contains("arm64")) && l.ends_with(".ipa")
+            })
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .copied()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with(".ipa"))
+            }),
         ("linux", "x86_64") => {
             let find_ext = |ext: &str| {
                 candidates.iter().copied().find(|a| {

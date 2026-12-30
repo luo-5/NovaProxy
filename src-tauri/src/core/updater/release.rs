@@ -257,7 +257,8 @@ pub(super) fn build_app_release_check_result(
         )
     });
 
-    let can_auto_install = matched_asset.is_some() && expected_sha256.is_some();
+    let can_auto_install =
+        !cfg!(target_os = "ios") && matched_asset.is_some() && expected_sha256.is_some();
     AppReleaseCheckResult {
         current_version,
         latest_version: release.tag_name.clone(),

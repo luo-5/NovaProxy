@@ -142,10 +142,13 @@ pub async fn check_core_config(
 }
 
 /// Returns the default Go runtime memory tuning (`GOMEMLIMIT`, `GOGC`) for proxy cores.
-/// Tighter soft limits on mobile prevent Android LMK kills and trim steady-state RSS
-/// without throttling throughput (Go GC only runs more proactively as heap nears soft limit).
+/// Tighter soft limits on mobile prevent Android LMK / iOS 50 MiB Jetsam kills and trim
+/// steady-state RSS without throttling throughput (Go GC runs proactively near soft limit).
 pub fn default_go_memory_tuning(is_upstream: bool) -> (&'static str, &'static str) {
-    if cfg!(target_os = "android") {
+    if cfg!(target_os = "ios") {
+        // iOS NEPacketTunnelProvider enforces a hard 50 MiB physical memory ceiling.
+        ("28MiB", "40")
+    } else if cfg!(target_os = "android") {
         if is_upstream {
             ("32MiB", "40")
         } else {

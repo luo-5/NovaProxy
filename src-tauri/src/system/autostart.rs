@@ -3,6 +3,7 @@
 //! - macOS: ~/Library/LaunchAgents/com.novaproxy.app.plist
 //! - Linux: ~/.config/autostart/novaproxy.desktop
 //! - Android: Managed by OS (returns false / unsupported)
+//! - iOS: Managed by OS VPN On-Demand settings (returns false / unsupported)
 
 #[cfg(target_os = "windows")]
 use super::sysproxy::win32::{RegistryKey, KEY_READ, KEY_SET_VALUE};
@@ -55,7 +56,7 @@ pub fn is_autostart_enabled() -> Result<bool, SystemError> {
     {
         linux_entry_enabled(&linux_desktop_entry_path()?)
     }
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         Ok(false)
     }
@@ -63,7 +64,8 @@ pub fn is_autostart_enabled() -> Result<bool, SystemError> {
         target_os = "windows",
         target_os = "macos",
         target_os = "linux",
-        target_os = "android"
+        target_os = "android",
+        target_os = "ios"
     )))]
     {
         Ok(false)
@@ -94,11 +96,22 @@ pub fn set_autostart(enabled: bool) -> Result<bool, SystemError> {
             Ok(false)
         }
     }
+    #[cfg(target_os = "ios")]
+    {
+        if enabled {
+            Err(SystemError::General(
+                "Autostart on iOS is managed by system VPN On-Demand settings".into(),
+            ))
+        } else {
+            Ok(false)
+        }
+    }
     #[cfg(not(any(
         target_os = "windows",
         target_os = "macos",
         target_os = "linux",
-        target_os = "android"
+        target_os = "android",
+        target_os = "ios"
     )))]
     {
         Ok(enabled)
