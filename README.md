@@ -5,7 +5,7 @@
 **Next-Generation Cross-Platform Multi-Core VPN & Proxy Orchestrator**  
 下一代全平台多内核 VPN / 代理客户端（Windows · macOS · Linux · Android）
 
-[![Version](https://img.shields.io/badge/Version-v0.2.34-emerald.svg)](https://github.com/luo-5/NovaProxy/releases)
+[![Version](https://img.shields.io/badge/Version-v0.2.35-emerald.svg)](https://github.com/luo-5/NovaProxy/releases)
 [![Rust](https://img.shields.io/badge/Rust-stable-orange.svg?logo=rust)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2.1-24C8D8.svg?logo=tauri)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-18-61DAFB.svg?logo=react)](https://react.dev/)
@@ -217,7 +217,7 @@ NOVAPROXY_REQUIRE_CORES=1 cargo test --tests -- --test-threads=4
 
 ### 5. 打包桌面端与 Android APK
 ```powershell
-# Windows 构建 NSIS 安装包 (产物: src-tauri/target/release/bundle/nsis/NovaProxy_0.2.34_x64-setup.exe)
+# Windows 构建 NSIS 安装包 (产物: src-tauri/target/release/bundle/nsis/NovaProxy_0.2.35_x64-setup.exe)
 pnpm tauri build --bundles nsis
 
 # Android 脚本默认只构建 arm64。以下通用包覆盖 arm64-v8a、armeabi-v7a 和 x86_64

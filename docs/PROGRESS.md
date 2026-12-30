@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-当前版本为 `0.2.34`（在 `0.2.33` 基础上合入 7 项跨模块稳定性与体验修复：解耦节点热切与内核运行告警避免误触发手机隧道重建与系统代理串改、分离前台建连与崩溃自愈消除 Android 双次建连、修复 Windows/macOS 提权服务抢占重连时的配置擦除竞态、对齐 Android 首页 Root 透明代理与仅本地端口启动流程、同订阅链式代理优先固定节点 ID 防跨订阅同名串线、加密备份导出脏数据温和清洗与错误提示分流、macOS 热插拔网卡系统代理增量基线补配，以及 CLI `run` 子进程非零退出码防截断）。
+当前版本为 `0.2.35`（在 `0.2.34` 基础上合入 Windows 桌面 TUN 启动提速与 Android Root 模式 3 项稳定性防断网修复：收紧 Windows 回环监听探测单次超时避免 Winsock SYN 重传阻塞、将 `sing-box` TUN 启动后 Clash API 校验收敛为短探 + 带实例代次保护的后台异步对账并跳过直连模式冗余探测、放宽热重载 Clash API 单次超时与加速提权服务抢占清理；Android Root 模式收敛桥接日志等级杜绝 `tun-bridge.log` 暴涨并新增 2 MiB 自动截断/清理、补齐 `oomguard` 异常退出 2 秒自动拆网且防自杀保护，以及冷启动孤儿规则/残留进程/超大日志自动自愈）。
 
 - 终端支持订阅编辑、节点中继与独立测速、规则集缓存、自更新验签和场景仪表盘。Docker Compose 默认只向本机发布端口。
 - 桌面、安卓和 CLI 共用加密备份与策略组。场景分流、出口检测、规则模拟仍需主动开启。
@@ -371,3 +371,7 @@
 ### 阶段 P42：热切换无感保流、提权竞态、移动端接管分流与备份容错加固（随 `v0.2.34` 发布）- 【已完成】
 - **运行态广播解耦与提权服务抢占保护**：将节点手动热切、故障转移及内核日志告警切换至纯界面详情广播（`on_runtime_detail`），并将系统代理与 Android 隧道自动恢复收敛至专用后台自愈回调（`on_auto_recovered`），根治手机热切误拆隧道、正常启动双次建连及桌面未重启设置提前串改系统代理；Windows 与 macOS 提权服务收紧为在释放活跃槽位与回写 `Stopped`/`Exited` 前完成运行时目录擦除与归属还原。
 - **Android 首页模式对齐、多订阅链隔离与跨端边界加固**：Android 首页在 Root 透明代理下跳过 `VpnService` 授权、未开启全局接管时保留仅启动本地端口入口、已连接态切模式统一走 `coreRestart` 保留故障转移状态；订阅合并与批量导入优先在同批次内将唯一前置节点名绑定为稳定 ID；加密备份导出前自动清洗控制字符、规范化 `LOCAL://` 前缀、清理悬空前置引用并分流导出/导入错误文案；补齐 macOS 热插拔网卡系统代理增量基线扩展与 CLI `run` 子进程退出码防 8 位截断。
+
+### 阶段 P43：Windows TUN 启动提速与 Android Root 孤儿拆网及日志上限加固（随 `v0.2.35` 发布）- 【已完成】
+- **Windows 桌面 TUN 启动与热切换响应加速**：将 `listener_ready` 单次本地回环连接探测收紧至 `150 ms` 上限消除 Windows Winsock 未监听端口的 SYN 重传卡顿；`sing-box` TUN 启动时在 `mixed-in` 就绪后仅对 Clash API 作 `350 ms` 同步快探，慢 `PostStart` 路径直接发布 `Running` 并将 Selector Guard 与场景组对账移至绑定 `(instance_id, 初始活跃节点, stop_notify)` 的后台任务完成；直连模式跳过全部冗余 Clash API 同步/停机前查询，放宽 `reconcile_startup_selector` 单次请求超时至 `1000 ms`，并将 Windows 提权服务抢占轮询间隔降至 `15 ms` 及优化临时目录覆写刷盘；实测桌面冷启耗时由 11–22 秒降至 0.78–1.28 秒且零超时失败。
+- **Android Root 模式防断网与日志防爆盘（3 项 P0）**：将 Root TUN 桥接 `libsingbox.so` 日志等级收敛为 `error`/`fatal`，杜绝按连接输出 `info`/`debug` 导致 `tun-bridge.log` 暴涨至数 GB；补齐应用层目录级 `unlink` 清理及 Root 侧启动/30 秒巡检/停机三处 `> 2 MiB` 自动截断与删除；升级 `oomguard` 守护在规则就绪后挂载，检测到主应用或桥接进程异常退出后 2 秒内自动 `exec teardown-root-tun.sh` 拆除 `iptables`/`ip rule`/`novatun0`（并校验 `$OOM_PID != $$` 避免拆网时自杀），同时在 `AndroidVpnPlugin.load()` 增加冷启动孤儿残留自动自愈（已在三星 S10+ 真机面对真实 1.87 GB 孤儿残留实测清零），补充 `RootProxyManagerTest` 单元测试。

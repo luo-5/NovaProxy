@@ -124,7 +124,7 @@ function mock({ skin, theme, state, preview, narrow }) {
       supports_core_update: true,
     },
     get_app_settings: settings,
-    get_app_version: "0.2.34",
+    get_app_version: "0.2.35",
     list_nodes: nodes,
     list_subscriptions: subscriptions,
     core_status: {
