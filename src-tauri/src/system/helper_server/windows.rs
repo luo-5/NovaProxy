@@ -156,7 +156,7 @@ fn scrub_runtime_dir(runtime_dir: &Path) {
             if wipe_len > 0 {
                 if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&path) {
                     let _ = f.write_all(&vec![0u8; wipe_len]);
-                    let _ = f.sync_all();
+                    let _ = f.flush();
                 }
             }
         }
@@ -203,7 +203,7 @@ async fn preempt_active_session(state: &ServerState) -> bool {
     };
     notify.notify_waiters();
     notify.notify_one();
-    for _ in 0..40 {
+    for _ in 0..135 {
         let still_same = state
             .active
             .lock()
@@ -213,7 +213,7 @@ async fn preempt_active_session(state: &ServerState) -> bool {
         if !still_same {
             return true;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
     }
     false
 }

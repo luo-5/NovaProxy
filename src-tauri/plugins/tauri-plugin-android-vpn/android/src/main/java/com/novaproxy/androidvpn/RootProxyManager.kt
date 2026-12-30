@@ -49,13 +49,13 @@ object RootProxyManager {
         return bridgePidFile(context).exists() || oomGuardPidFile(context).exists()
     }
 
-    private fun normalizeLogLevel(raw: String?): String {
+    // The Root TUN bridge is only a local TUN-to-SOCKS5 forwarder; full connection/DNS logs
+    // are already emitted by the main sing-box core with 5 MB rolling rotation. Never allow
+    // info/debug per-connection logging on the bridge or tun-bridge.log can grow to gigabytes.
+    internal fun normalizeBridgeLogLevel(raw: String?): String {
         return when (raw?.trim()?.lowercase()) {
-            "trace", "debug" -> "debug"
-            "info" -> "info"
-            "warn", "warning" -> "warn"
-            "error" -> "error"
-            else -> "warn"
+            "fatal", "panic" -> "fatal"
+            else -> "error"
         }
     }
 
@@ -72,7 +72,7 @@ object RootProxyManager {
         }
 
         val logObj = JSONObject()
-            .put("level", normalizeLogLevel(logLevel))
+            .put("level", normalizeBridgeLogLevel(logLevel))
             .put("output", logFilePath)
             .put("timestamp", true)
 
@@ -155,10 +155,14 @@ object RootProxyManager {
         val oomGuardPid = oomGuardPidFile(context)
 
         try {
+            // tun-bridge.log is created by root-owned libsingbox.so (0644 root:root), so the app
+            // UID cannot truncate it via writeText(""); unlink via directory permission instead
+            // and let setup-root-tun.sh enforce the cap as root as well.
             if (logFile.exists() && logFile.length() > MAX_BRIDGE_LOG_BYTES) {
-                logFile.writeText("", Charsets.UTF_8)
+                runCatching { logFile.delete() }
             }
-            stdoutLog.writeText("", Charsets.UTF_8)
+            runCatching { stdoutLog.writeText("", Charsets.UTF_8) }
+                .onFailure { runCatching { stdoutLog.delete() } }
             val json = buildBridgeConfigJson(
                 mixedPort = mixedPort,
                 ipv6 = ipv6,
@@ -172,6 +176,11 @@ object RootProxyManager {
         }
 
         val corePid = Process.myPid()
+        val teardownFile = try {
+            RootShell.prepareScript(context, "teardown-root-tun.sh", buildTeardownScript(context))
+        } catch (ex: Exception) {
+            return Result.failure(TunnelFailure("无法写入 Root 清理脚本，请检查存储空间"))
+        }
         val targetAppSpecLines = targetApps.joinToString("\n") { "${it.packageName}:${it.uid}" }
         val qBin = RootShell.shellSingleQuote(singboxBin.canonicalPath)
         val qCfg = RootShell.shellSingleQuote(cfgFile.canonicalPath)
@@ -179,6 +188,7 @@ object RootProxyManager {
         val qStdout = RootShell.shellSingleQuote(stdoutLog.canonicalPath)
         val qBridgePid = RootShell.shellSingleQuote(bridgePid.canonicalPath)
         val qOomPid = RootShell.shellSingleQuote(oomGuardPid.canonicalPath)
+        val qTeardown = RootShell.shellSingleQuote(teardownFile.canonicalPath)
 
         val v4BypassRules = BYPASS_CIDRS_V4.joinToString("\n") { cidr ->
             "iptables -w -t mangle -A \"$CHAIN\" -d $cidr -j RETURN"
@@ -396,6 +406,16 @@ EOF_NOVAPROXY_TARGETS
               chmod 600 /dev/net/tun
             fi
 
+            if [ -f $qLog ]; then
+              LOG_BYTES=${'$'}(wc -c < $qLog 2>/dev/null || echo 0)
+              case "${'$'}LOG_BYTES" in
+                ''|*[!0-9]*) LOG_BYTES=0 ;;
+              esac
+              if [ "${'$'}LOG_BYTES" -gt $MAX_BRIDGE_LOG_BYTES ]; then
+                rm -f $qLog 2>/dev/null || : > $qLog 2>/dev/null || true
+              fi
+            fi
+
             if command -v nohup >/dev/null 2>&1; then
               nohup $qBin run -c $qCfg </dev/null >$qStdout 2>&1 &
             else
@@ -429,22 +449,6 @@ EOF_NOVAPROXY_TARGETS
               exit 1
             fi
 
-            (
-              trap 'exit 0' TERM INT
-              while [ -f $qBridgePid ] && [ "${'$'}(cat $qBridgePid 2>/dev/null || true)" = "${'$'}BRIDGE_PID" ] && [ -d "/proc/${'$'}CORE_PID" ] && [ -d "/proc/${'$'}BRIDGE_PID" ]; do
-                B_CMD=${'$'}(tr '\0' ' ' < "/proc/${'$'}BRIDGE_PID/cmdline" 2>/dev/null || true)
-                case "${'$'}B_CMD" in
-                  *libsingbox.so*root-tun-bridge.json*) ;;
-                  *) break ;;
-                esac
-                echo "${'$'}OOM_SCORE" > "/proc/${'$'}CORE_PID/oom_score_adj" 2>/dev/null || true
-                echo "${'$'}OOM_SCORE" > "/proc/${'$'}BRIDGE_PID/oom_score_adj" 2>/dev/null || true
-                sleep 2
-              done
-            ) </dev/null >/dev/null 2>&1 &
-            echo "${'$'}!" > $qOomPid
-            chmod 644 $qOomPid 2>/dev/null || true
-
             sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null 2>&1 || true
             sysctl -w "net.ipv4.conf.${'$'}TUN_IF.rp_filter=0" >/dev/null 2>&1 || true
             echo 0 > /proc/sys/net/ipv4/conf/all/rp_filter 2>/dev/null || true
@@ -464,6 +468,53 @@ EOF_NOVAPROXY_TARGETS
             iptables -w -t mangle -A OUTPUT -j "${'$'}CHAIN"
 
             $ipv6Section
+
+            # Keep oom_score_adj pinned, cap tun-bridge.log in place, and auto-teardown all
+            # iptables/ip rules + bridge if the app or bridge exits unexpectedly (crash, LMK,
+            # force-stop, or APK upgrade) so device connectivity can never be blackholed.
+            (
+              set +e
+              trap '' HUP
+              trap 'exit 0' TERM INT
+              LOG_TICK=0
+              while [ -f $qBridgePid ] && [ "${'$'}(cat $qBridgePid 2>/dev/null || true)" = "${'$'}BRIDGE_PID" ] && [ -d "/proc/${'$'}CORE_PID" ] && [ -d "/proc/${'$'}BRIDGE_PID" ]; do
+                if [ -n "${'$'}APP_PKG" ]; then
+                  C_CMD=${'$'}(tr '\0' ' ' < "/proc/${'$'}CORE_PID/cmdline" 2>/dev/null || true)
+                  case "${'$'}C_CMD" in
+                    *"${'$'}APP_PKG"*) ;;
+                    *) break ;;
+                  esac
+                fi
+                B_CMD=${'$'}(tr '\0' ' ' < "/proc/${'$'}BRIDGE_PID/cmdline" 2>/dev/null || true)
+                case "${'$'}B_CMD" in
+                  *libsingbox.so*root-tun-bridge.json*) ;;
+                  *) break ;;
+                esac
+                echo "${'$'}OOM_SCORE" > "/proc/${'$'}CORE_PID/oom_score_adj" 2>/dev/null || true
+                echo "${'$'}OOM_SCORE" > "/proc/${'$'}BRIDGE_PID/oom_score_adj" 2>/dev/null || true
+                LOG_TICK=${'$'}((LOG_TICK + 1))
+                if [ "${'$'}LOG_TICK" -ge 15 ]; then
+                  LOG_TICK=0
+                  if [ -f $qLog ]; then
+                    LOG_BYTES=${'$'}(wc -c < $qLog 2>/dev/null || echo 0)
+                    case "${'$'}LOG_BYTES" in
+                      ''|*[!0-9]*) LOG_BYTES=0 ;;
+                    esac
+                    if [ "${'$'}LOG_BYTES" -gt $MAX_BRIDGE_LOG_BYTES ]; then
+                      : > $qLog 2>/dev/null || true
+                    fi
+                  fi
+                fi
+                sleep 2
+              done
+              if [ -f $qBridgePid ] && [ "${'$'}(cat $qBridgePid 2>/dev/null || true)" = "${'$'}BRIDGE_PID" ]; then
+                if [ -r $qTeardown ]; then
+                  exec /system/bin/sh $qTeardown
+                fi
+              fi
+            ) </dev/null >/dev/null 2>&1 &
+            echo "${'$'}!" > $qOomPid
+            chmod 644 $qOomPid 2>/dev/null || true
             exit 0
         """.trimIndent() + "\n"
 
@@ -475,12 +526,17 @@ EOF_NOVAPROXY_TARGETS
         return Result.success(Unit)
     }
 
-    fun teardown(context: Context, timeoutSeconds: Long = 15L): RootShell.Result {
-        val corePid = Process.myPid()
-        val qBridgePid = RootShell.shellSingleQuote(bridgePidFile(context).canonicalPath)
-        val qOomPid = RootShell.shellSingleQuote(oomGuardPidFile(context).canonicalPath)
+    internal fun buildTeardownScriptBody(
+        corePid: Int,
+        bridgePidPath: String,
+        oomPidPath: String,
+        logFilePath: String
+    ): String {
+        val qBridgePid = RootShell.shellSingleQuote(bridgePidPath)
+        val qOomPid = RootShell.shellSingleQuote(oomPidPath)
+        val qLog = RootShell.shellSingleQuote(logFilePath)
 
-        val teardownScript = """
+        return """
             #!/system/bin/sh
             CHAIN='$CHAIN'
             V6_BLOCK_CHAIN='$V6_BLOCK_CHAIN'
@@ -512,7 +568,7 @@ EOF_NOVAPROXY_TARGETS
               case "${'$'}OOM_PID" in
                 ''|*[!0-9]*) ;;
                 *)
-                  if [ -r "/proc/${'$'}OOM_PID/cmdline" ]; then
+                  if [ "${'$'}OOM_PID" != "${'$'}${'$'}" ] && [ -r "/proc/${'$'}OOM_PID/cmdline" ]; then
                     OOM_CMD=${'$'}(tr '\0' ' ' < "/proc/${'$'}OOM_PID/cmdline" 2>/dev/null || true)
                     case "${'$'}OOM_CMD" in
                       *setup-root-tun.sh*) kill "${'$'}OOM_PID" 2>/dev/null || true ;;
@@ -554,11 +610,37 @@ EOF_NOVAPROXY_TARGETS
               rm -f $qBridgePid 2>/dev/null || true
             fi
 
+            if [ -f $qLog ]; then
+              LOG_BYTES=${'$'}(wc -c < $qLog 2>/dev/null || echo 0)
+              case "${'$'}LOG_BYTES" in
+                ''|*[!0-9]*) LOG_BYTES=0 ;;
+              esac
+              if [ "${'$'}LOG_BYTES" -gt $MAX_BRIDGE_LOG_BYTES ]; then
+                rm -f $qLog 2>/dev/null || true
+              fi
+            fi
+
             echo 0 > "/proc/${'$'}CORE_PID/oom_score_adj" 2>/dev/null || true
             exit 0
         """.trimIndent() + "\n"
+    }
 
-        return RootShell.runScript(context, "teardown-root-tun.sh", teardownScript, timeoutSeconds)
+    private fun buildTeardownScript(context: Context): String {
+        return buildTeardownScriptBody(
+            corePid = Process.myPid(),
+            bridgePidPath = bridgePidFile(context).canonicalPath,
+            oomPidPath = oomGuardPidFile(context).canonicalPath,
+            logFilePath = bridgeLogFile(context).canonicalPath
+        )
+    }
+
+    fun teardown(context: Context, timeoutSeconds: Long = 15L): RootShell.Result {
+        return RootShell.runScript(
+            context,
+            "teardown-root-tun.sh",
+            buildTeardownScript(context),
+            timeoutSeconds
+        )
     }
 
     fun isBridgeRunning(context: Context): Boolean {

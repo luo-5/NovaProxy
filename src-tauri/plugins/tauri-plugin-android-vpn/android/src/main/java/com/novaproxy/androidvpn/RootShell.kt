@@ -131,6 +131,28 @@ object RootShell {
         }
     }
 
+    internal fun prepareScript(
+        context: Context,
+        name: String,
+        script: String
+    ): File {
+        require(isSafeScriptName(name)) { "Rejected unsafe root script filename: $name" }
+        val rootDir = File(context.filesDir, "root")
+        if (!rootDir.exists()) {
+            rootDir.mkdirs()
+        }
+        val canonicalRoot = rootDir.canonicalFile
+        val candidate = File(canonicalRoot, name).canonicalFile
+        val prefix = canonicalRoot.path.trimEnd(File.separatorChar) + File.separator
+        require(candidate.path.startsWith(prefix)) {
+            "Root script path escaped root directory: $name"
+        }
+        candidate.writeText(script.replace("\r\n", "\n"), Charsets.UTF_8)
+        candidate.setReadable(true, true)
+        candidate.setExecutable(true, true)
+        return candidate
+    }
+
     fun runScript(
         context: Context,
         name: String,
@@ -141,20 +163,7 @@ object RootShell {
             return Result(-1, "Rejected unsafe root script filename: $name")
         }
         val scriptFile = try {
-            val rootDir = File(context.filesDir, "root")
-            if (!rootDir.exists()) {
-                rootDir.mkdirs()
-            }
-            val canonicalRoot = rootDir.canonicalFile
-            val candidate = File(canonicalRoot, name).canonicalFile
-            val prefix = canonicalRoot.path.trimEnd(File.separatorChar) + File.separator
-            if (!candidate.path.startsWith(prefix)) {
-                return Result(-1, "Root script path escaped root directory: $name")
-            }
-            candidate.writeText(script.replace("\r\n", "\n"), Charsets.UTF_8)
-            candidate.setReadable(true, true)
-            candidate.setExecutable(true, true)
-            candidate
+            prepareScript(context, name, script)
         } catch (ex: Exception) {
             return Result(-1, "Failed to prepare root script '$name': ${ex.message}")
         }

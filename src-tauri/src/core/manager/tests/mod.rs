@@ -285,12 +285,35 @@ fn test_android_root_disables_runtime_fake_ip() {
 
 #[tokio::test]
 async fn listener_readiness_distinguishes_closed_and_listening_sockets() {
-    use super::lifecycle::listener_ready;
+    use super::lifecycle::{listener_ready, listeners_ready};
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     assert!(listener_ready(port, Duration::from_secs(2)).await);
     // TCP port zero cannot be a listening port. No race with another test's bind.
     assert!(!listener_ready(0, Duration::from_millis(40)).await);
+
+    // Simulate sing-box binding mixed-in first and Clash API in PostStart after a delay.
+    let reserve = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let delayed_clash_port = reserve.local_addr().unwrap().port();
+    drop(reserve);
+    let done = Arc::new(Notify::new());
+    let done_bg = done.clone();
+    let bind_later = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        let _clash = std::net::TcpListener::bind(("127.0.0.1", delayed_clash_port)).unwrap();
+        done_bg.notified().await;
+    });
+    assert_eq!(
+        listeners_ready(port, Some(delayed_clash_port), Duration::from_secs(3)).await,
+        Ok(())
+    );
+    done.notify_one();
+    let _ = bind_later.await;
+
+    assert_eq!(
+        listeners_ready(port, Some(0), Duration::from_millis(40)).await,
+        Err(("Clash API port", 0))
+    );
 }
 
 #[tokio::test]

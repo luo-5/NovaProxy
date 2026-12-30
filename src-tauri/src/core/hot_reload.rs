@@ -180,11 +180,18 @@ pub async fn reconcile_startup_selector(
     let mut last_err = String::new();
 
     loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            if last_err.is_empty() {
+                last_err = "查询选择器超时".to_string();
+            }
+            break;
+        }
         match fetch_clash_group_selected_timeout(
             clash_api_port,
             clash_api_secret,
             primary_group,
-            Duration::from_millis(350).min(deadline.saturating_duration_since(Instant::now())),
+            Duration::from_millis(1000).min(remaining),
         )
         .await
         {
@@ -194,14 +201,11 @@ pub async fn reconcile_startup_selector(
             }
             Err(e) => {
                 last_err = e;
-                if Instant::now() >= deadline {
+                let after = deadline.saturating_duration_since(Instant::now());
+                if after.is_zero() {
                     break;
                 }
-                tokio::time::sleep(
-                    Duration::from_millis(25)
-                        .min(deadline.saturating_duration_since(Instant::now())),
-                )
-                .await;
+                tokio::time::sleep(Duration::from_millis(25).min(after)).await;
             }
         }
     }
@@ -223,11 +227,15 @@ pub async fn reconcile_startup_selector(
         let actual = if idx == 0 {
             primary_now.clone()
         } else {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                continue;
+            }
             match fetch_clash_group_selected_timeout(
                 clash_api_port,
                 clash_api_secret,
                 group,
-                Duration::from_millis(350).min(deadline.saturating_duration_since(Instant::now())),
+                Duration::from_millis(1000).min(remaining),
             )
             .await
             {

@@ -226,6 +226,24 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
         NovaProxyRootService.onRootStateLost = { reason ->
             selfRef.get()?.trigger("vpn-revoked", JSObject().put("reason", reason))
         }
+        // Self-heal any orphaned Root TUN bridge / iptables rules left behind by a prior crash,
+        // force-stop, or upgrade from an older build when no Root service is currently active.
+        if (!NovaProxyRootService.isRunningFlag.get() &&
+            NovaProxyRootService.activeInstance == null &&
+            !NovaProxyRootService.starts.hasPending() &&
+            RootProxyManager.hasStateFiles(activity)
+        ) {
+            val guard = NovaProxyRootService.starts.revision
+            if (NovaProxyRootService.starts.stop("清理残留的 Root 隧道规则", guard)) {
+                val appCtx = activity.applicationContext
+                Thread({
+                    NovaProxyRootService.cleanupAfterStop(appCtx, guard)
+                }, "novaproxy-root-orphan-cleanup").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }
         // Capture cold-start Quick Settings tile intent or companion slot.
         val intentTileAction = activity.intent?.getStringExtra(NovaProxyTileService.EXTRA_TILE_ACTION)
         if (intentTileAction != null) {

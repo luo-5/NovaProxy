@@ -8,18 +8,66 @@ use super::*;
 /// Bound the entire readiness probe, including a connect that stalls. The
 /// caller watches process exit concurrently to wake immediately on failure.
 pub(super) async fn listener_ready(port: u16, budget: Duration) -> bool {
-    tokio::time::timeout(budget, async {
-        let mut retry = Duration::from_millis(15);
-        while tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
-            .await
-            .is_err()
-        {
-            tokio::time::sleep(retry).await;
-            retry = (retry * 2).min(Duration::from_millis(160));
+    let deadline = Instant::now() + budget;
+    let mut retry = Duration::from_millis(15);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
         }
-    })
+        // On Windows, a TCP SYN to an unbound 127.0.0.1 port stalls in Winsock retransmission
+        // (~500ms -> 2000ms) instead of failing immediately. Bounding each loopback probe keeps
+        // readiness detection responsive within ~150ms of bind() on every OS.
+        let attempt_budget = Duration::from_millis(150).min(remaining);
+        if matches!(
+            tokio::time::timeout(
+                attempt_budget,
+                tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)),
+            )
+            .await,
+            Ok(Ok(_))
+        ) {
+            return true;
+        }
+        let after = deadline.saturating_duration_since(Instant::now());
+        if after.is_zero() {
+            return false;
+        }
+        tokio::time::sleep(retry.min(after)).await;
+        retry = (retry * 2).min(Duration::from_millis(120));
+    }
+}
+
+/// Waits for both the local mixed proxy listener and (when configured) the local Clash API
+/// controller listener within one shared startup deadline. `sing-box` starts `mixed-in` during
+/// `Start` and only binds `experimental.clash_api` at the end of `PostStart` (after gateway
+/// probing, ruleset loading, and initial `urltest` group checks), which on Windows TUN + verbose
+/// logging can trail `mixed-in` by >2 seconds.
+pub(super) async fn listeners_ready(
+    mixed_port: u16,
+    clash_api_port: Option<u16>,
+    budget: Duration,
+) -> Result<(), (&'static str, u16)> {
+    let deadline = Instant::now() + budget;
+    if !listener_ready(
+        mixed_port,
+        deadline.saturating_duration_since(Instant::now()),
+    )
     .await
-    .is_ok()
+    {
+        return Err(("mixed port", mixed_port));
+    }
+    if let Some(clash_port) = clash_api_port.filter(|&p| p != mixed_port) {
+        if !listener_ready(
+            clash_port,
+            deadline.saturating_duration_since(Instant::now()),
+        )
+        .await
+        {
+            return Err(("Clash API port", clash_port));
+        }
+    }
+    Ok(())
 }
 
 // Dropping an IPC task skips the code after its current await. The caller
@@ -344,11 +392,27 @@ impl CoreManager {
         };
 
         let pid = child.id().unwrap_or(0);
+        let effective_mode = req.routing_mode.unwrap_or(RoutingMode::Rule);
+        let needs_selector_guard = actual_clash_api_port.is_some()
+            && core != CoreType::Xray
+            && ((effective_mode != RoutingMode::Direct && !expected_proxy_tags.is_empty())
+                || !req.scene_reconcile_targets.is_empty());
+        // On sing-box TUN mode, `tun-in` + `mixed-in` already route traffic cleanly via pre-start
+        // `cache_id` isolation, while Windows `PostStart` (WFP/strict_route/urltest) can delay
+        // `clash_api` binding by 2–5s. Give `clash_api` a short synchronous fast-path wait and,
+        // if still binding, publish `Running` immediately and finish verification asynchronously.
+        let defer_clash_api_for_singbox_tun =
+            core == CoreType::SingBox && req.tun_mode == Some(true) && needs_selector_guard;
+        let sync_clash_port = if needs_selector_guard && !defer_clash_api_for_singbox_tun {
+            actual_clash_api_port
+        } else {
+            None
+        };
 
         // 5.5 Verify primary core does not exit immediately (e.g. missing TUN privilege / bind failure)
-        // and wait until its local mixed inbound starts accepting connections (fail closed on timeout).
-        // Keep headroom for initial remote rule-set fetches on cold start; ready polling returns immediately.
-        let startup_failure = tokio::select! {
+        // and wait until its local mixed inbound (and Clash API when synchronously required) starts
+        // accepting connections (fail closed on timeout).
+        let mut startup_failure = tokio::select! {
             biased;
             result = child.wait() => match result {
                 Ok(code) => {
@@ -388,13 +452,58 @@ impl CoreManager {
                 }
                 Err(e) => Some((upstream_core_out, None, format!("Cannot wait for upstream core: {e}"))),
             },
-            ready = listener_ready(port_res.actual_port, Duration::from_secs(15)) => {
-                (!ready).then(|| (Some(core), None, format!(
-                    "Core {} failed to open local mixed port {} within startup deadline",
-                    core, port_res.actual_port
+            ready = listeners_ready(
+                port_res.actual_port,
+                sync_clash_port,
+                Duration::from_secs(20),
+            ) => {
+                ready.err().map(|(label, failed_port)| (Some(core), None, format!(
+                    "Core {} failed to open local {} {} within startup deadline",
+                    core, label, failed_port
                 )))
             }
         };
+
+        let mut clash_api_ready_sync = !defer_clash_api_for_singbox_tun;
+        if startup_failure.is_none() && defer_clash_api_for_singbox_tun {
+            if let Some(clash_port) = actual_clash_api_port {
+                tokio::select! {
+                    biased;
+                    result = child.wait() => {
+                        job.remove_pid(pid);
+                        let code = result.as_ref().ok().copied().flatten();
+                        let base = match result {
+                            Ok(c) => format!("Core {} exited prematurely during startup (exit code: {:?})", core, c),
+                            Err(e) => format!("Cannot wait for core {core}: {e}"),
+                        };
+                        child.drain_startup_logs().await;
+                        let entries = self.logs.list(Some(primary_log_seq), Some(64));
+                        let detail = extract_startup_failure_detail(&entries, core);
+                        startup_failure = Some((Some(core), code, format_startup_exit_reason(base, detail)));
+                    }
+                    result = async {
+                        match upstream_child.as_mut() {
+                            Some(up) => up.wait().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        let code = result.as_ref().ok().and_then(|s| s.code());
+                        if let Some(up_pid) = upstream_pid {
+                            job.remove_pid(up_pid);
+                        }
+                        let base = match result {
+                            Ok(s) => format!("Upstream core {:?} exited while primary {} was starting (exit code: {:?})", upstream_core_out, core, s.code()),
+                            Err(e) => format!("Cannot wait for upstream core: {e}"),
+                        };
+                        startup_failure = Some((upstream_core_out, code, base));
+                    }
+                    ready = listener_ready(clash_port, Duration::from_millis(350)) => {
+                        clash_api_ready_sync = ready;
+                    }
+                }
+            }
+        }
+
         if let Some((failed_core, code, reason)) = startup_failure {
             job.terminate();
             child.kill_and_wait().await;
@@ -408,94 +517,103 @@ impl CoreManager {
         }
 
         // 5.6 Post-start Clash API strong verification & self-healing (double insurance):
-        // Runs BEFORE transitioning to Running and BEFORE system proxy / Android VPN route
-        // traffic into the core, guaranteeing zero silent outbound drift on sing-box & Mihomo.
-        if let Some(clash_port) = actual_clash_api_port {
-            if !expected_proxy_tags.is_empty() {
-                let effective_mode = req.routing_mode.unwrap_or(RoutingMode::Rule);
-                let expected_refs: Vec<&str> =
-                    expected_proxy_tags.iter().map(String::as_str).collect();
-                match reconcile_startup_selector(
-                    core,
-                    effective_mode,
-                    clash_port,
-                    req.clash_api_secret.as_deref(),
-                    &expected_refs,
-                    Duration::from_millis(2000),
-                )
-                .await
-                {
-                    Ok(Some(outcome)) if outcome.reconciled => {
+        // Runs synchronously whenever Clash API is already bound (always true for non-TUN &
+        // Mihomo, and fast-path TUN starts); for slow Windows TUN PostStart it runs in the
+        // background right after `Running` is published so the UI never freezes for 4–5s after
+        // `tun-in` + `mixed-in` are already forwarding traffic.
+        let deferred_guard_port = if needs_selector_guard && !clash_api_ready_sync {
+            actual_clash_api_port
+        } else {
+            None
+        };
+        if needs_selector_guard && clash_api_ready_sync {
+            if let Some(clash_port) = actual_clash_api_port {
+                if effective_mode != RoutingMode::Direct && !expected_proxy_tags.is_empty() {
+                    let expected_refs: Vec<&str> =
+                        expected_proxy_tags.iter().map(String::as_str).collect();
+                    match reconcile_startup_selector(
+                        core,
+                        effective_mode,
+                        clash_port,
+                        req.clash_api_secret.as_deref(),
+                        &expected_refs,
+                        Duration::from_millis(5000),
+                    )
+                    .await
+                    {
+                        Ok(Some(outcome)) if outcome.reconciled => {
+                            self.emit_log(
+                                Some(core),
+                                LogStream::System,
+                                LogLevel::Warn,
+                                format!(
+                                    "[Selector Guard] Startup selector '{}' drifted (was {:?}, expected {:?}); reconciled to '{}'",
+                                    outcome.verified_group,
+                                    outcome.previous,
+                                    expected_refs,
+                                    outcome.selected
+                                ),
+                            );
+                            if core == CoreType::SingBox {
+                                record_singbox_selector_state(
+                                    &self.work_dir,
+                                    Some(outcome.selected),
+                                    false,
+                                );
+                            }
+                        }
+                        Ok(Some(outcome)) => {
+                            tracing::info!(
+                                "[Selector Guard] Startup selector '{}' verified on {} -> '{}'",
+                                outcome.verified_group,
+                                core,
+                                outcome.selected
+                            );
+                            if core == CoreType::SingBox {
+                                record_singbox_selector_state(
+                                    &self.work_dir,
+                                    Some(outcome.selected),
+                                    false,
+                                );
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            child.kill_and_wait().await;
+                            if let Some(mut up) = upstream_child {
+                                let _ = up.kill().await;
+                                let _ =
+                                    tokio::time::timeout(Duration::from_secs(1), up.wait()).await;
+                            }
+                            job.terminate();
+                            let reason = format!(
+                                "[Selector Guard] Startup selector verification failed on {}: {}",
+                                core, err
+                            );
+                            self.mark_crashed(Some(core), None, &reason);
+                            return Err(ManagerError::Process(ProcessError::SpawnFailed(
+                                std::io::Error::other(reason),
+                            )));
+                        }
+                    }
+                }
+                if !req.scene_reconcile_targets.is_empty() {
+                    let healed = reconcile_scene_group_selectors(
+                        core,
+                        clash_port,
+                        req.clash_api_secret.as_deref(),
+                        &req.scene_reconcile_targets,
+                        Duration::from_millis(800),
+                    )
+                    .await;
+                    if !healed.is_empty() {
                         self.emit_log(
                             Some(core),
                             LogStream::System,
                             LogLevel::Warn,
-                            format!(
-                                "[Selector Guard] Startup selector '{}' drifted (was {:?}, expected {:?}); reconciled to '{}'",
-                                outcome.verified_group,
-                                outcome.previous,
-                                expected_refs,
-                                outcome.selected
-                            ),
+                            format!("[Scene Guard] Reconciled {} scene selectors", healed.len()),
                         );
-                        if core == CoreType::SingBox {
-                            record_singbox_selector_state(
-                                &self.work_dir,
-                                Some(outcome.selected),
-                                false,
-                            );
-                        }
                     }
-                    Ok(Some(outcome)) => {
-                        tracing::info!(
-                            "[Selector Guard] Startup selector '{}' verified on {} -> '{}'",
-                            outcome.verified_group,
-                            core,
-                            outcome.selected
-                        );
-                        if core == CoreType::SingBox {
-                            record_singbox_selector_state(
-                                &self.work_dir,
-                                Some(outcome.selected),
-                                false,
-                            );
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(err) => {
-                        child.kill_and_wait().await;
-                        if let Some(mut up) = upstream_child {
-                            let _ = up.kill().await;
-                            let _ = tokio::time::timeout(Duration::from_secs(1), up.wait()).await;
-                        }
-                        job.terminate();
-                        let reason = format!(
-                            "[Selector Guard] Startup selector verification failed on {}: {}",
-                            core, err
-                        );
-                        self.mark_crashed(Some(core), None, &reason);
-                        return Err(ManagerError::Process(ProcessError::SpawnFailed(
-                            std::io::Error::other(reason),
-                        )));
-                    }
-                }
-            }
-            if !req.scene_reconcile_targets.is_empty() {
-                let healed = reconcile_scene_group_selectors(
-                    core,
-                    clash_port,
-                    req.clash_api_secret.as_deref(),
-                    &req.scene_reconcile_targets,
-                    Duration::from_millis(400),
-                )
-                .await;
-                if !healed.is_empty() {
-                    self.emit_log(
-                        Some(core),
-                        LogStream::System,
-                        LogLevel::Warn,
-                        format!("[Scene Guard] Reconciled {} scene selectors", healed.len()),
-                    );
                 }
             }
         }
@@ -580,6 +698,123 @@ impl CoreManager {
             self.emit_log(Some(core), LogStream::System, LogLevel::Warn, message);
         }
 
+        // 6.5 Deferred Clash API selector verification for slow Windows sing-box TUN PostStart.
+        // Bound strictly to (instance_id, initial runtime_active_node_id) so a stop, restart, or
+        // newer user node switch immediately cancels verification and can never be reverted.
+        if let Some(clash_port) = deferred_guard_port {
+            let mgr_bg = self.clone();
+            let secret_bg = req.clash_api_secret.clone();
+            let expected_bg = expected_proxy_tags.clone();
+            let scene_bg = req.scene_reconcile_targets.clone();
+            let initial_node_bg = req.runtime_active_node_id.clone();
+            tokio::spawn(async move {
+                let ready = tokio::select! {
+                    biased;
+                    _ = mgr_bg.stop_notify.notified() => return,
+                    r = listener_ready(clash_port, Duration::from_secs(20)) => r,
+                };
+                let still_same_session = || {
+                    let state = mgr_bg.state.lock();
+                    state.active_instance_id == instance_id
+                        && state.status.lifecycle == CoreLifecycleState::Running
+                        && state.status.runtime_active_node_id == initial_node_bg
+                };
+                if !still_same_session() {
+                    return;
+                }
+                if !ready {
+                    mgr_bg.emit_log(
+                        Some(core),
+                        LogStream::System,
+                        LogLevel::Warn,
+                        format!(
+                            "[Selector Guard] Deferred Clash API port {} did not become ready within 20s on {}",
+                            clash_port, core
+                        ),
+                    );
+                    return;
+                }
+                if effective_mode != RoutingMode::Direct && !expected_bg.is_empty() {
+                    let expected_refs: Vec<&str> = expected_bg.iter().map(String::as_str).collect();
+                    match reconcile_startup_selector(
+                        core,
+                        effective_mode,
+                        clash_port,
+                        secret_bg.as_deref(),
+                        &expected_refs,
+                        Duration::from_millis(5000),
+                    )
+                    .await
+                    {
+                        Ok(Some(outcome)) if still_same_session() => {
+                            if outcome.reconciled {
+                                mgr_bg.emit_log(
+                                    Some(core),
+                                    LogStream::System,
+                                    LogLevel::Warn,
+                                    format!(
+                                        "[Selector Guard] Background selector '{}' drifted (was {:?}, expected {:?}); reconciled to '{}'",
+                                        outcome.verified_group,
+                                        outcome.previous,
+                                        expected_refs,
+                                        outcome.selected
+                                    ),
+                                );
+                            } else {
+                                tracing::info!(
+                                    "[Selector Guard] Background startup selector '{}' verified on {} -> '{}'",
+                                    outcome.verified_group,
+                                    core,
+                                    outcome.selected
+                                );
+                            }
+                            if core == CoreType::SingBox {
+                                record_singbox_selector_state(
+                                    &mgr_bg.work_dir,
+                                    Some(outcome.selected),
+                                    false,
+                                );
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(err) if still_same_session() => {
+                            mgr_bg.emit_log(
+                                Some(core),
+                                LogStream::System,
+                                LogLevel::Warn,
+                                format!(
+                                    "[Selector Guard] Background selector check on {} failed: {}",
+                                    core, err
+                                ),
+                            );
+                        }
+                        Err(_) => return,
+                    }
+                }
+                if !scene_bg.is_empty() && still_same_session() {
+                    let healed = reconcile_scene_group_selectors(
+                        core,
+                        clash_port,
+                        secret_bg.as_deref(),
+                        &scene_bg,
+                        Duration::from_millis(800),
+                    )
+                    .await;
+                    if !healed.is_empty() && still_same_session() {
+                        mgr_bg.emit_log(
+                            Some(core),
+                            LogStream::System,
+                            LogLevel::Warn,
+                            format!(
+                                "[Scene Guard] Background reconciled {} scene selectors",
+                                healed.len()
+                            ),
+                        );
+                    }
+                }
+            });
+        }
+
         // 7. Spawn background process exit monitor for unexpected crashes
         let mgr = self.clone();
         tokio::spawn(async move {
@@ -616,10 +851,14 @@ impl CoreManager {
                         .lifecycle
                         .transition_to(CoreLifecycleState::Stopping)?;
                     let active_core = guard.status.active_core;
-                    let clash_info = guard
-                        .status
-                        .actual_clash_api_port
-                        .map(|p| (p, guard.active_clash_api_secret.clone()));
+                    let clash_info = if guard.active_routing_mode == Some(RoutingMode::Direct) {
+                        None
+                    } else {
+                        guard
+                            .status
+                            .actual_clash_api_port
+                            .map(|p| (p, guard.active_clash_api_secret.clone()))
+                    };
                     guard.status.clear_session();
                     let snap = guard.status.clone();
                     drop(guard);
