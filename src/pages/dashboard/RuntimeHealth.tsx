@@ -1,13 +1,46 @@
+import { useEffect, useState } from "react";
 import { AlertTriangle, Cpu, Sparkles, CheckCircle2, Copy, Check } from "../../components/icons/SketchIcons";
 import { SkinDivider } from "../../components/SkinDecor";
 import { supportsInAppUpdate } from "../../lib/appUpdater";
+import { formatUptime } from "../../lib/listHelpers";
+import { usePageVisibility, visibleInterval } from "../../hooks/usePageVisibility";
 import { CoreSelectionHint } from "./CoreSelectionHint";
 import type { DashboardState } from "./useDashboard";
 
+function UptimeBadge({
+  isConnected,
+  startedAt,
+  label,
+}: {
+  isConnected: boolean;
+  startedAt: number | null | undefined;
+  label: string;
+}) {
+  const isPageVisible = usePageVisibility();
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    if (!isConnected || !isPageVisible || !startedAt) return;
+    setNowMs(Date.now());
+    return visibleInterval(() => setNowMs(Date.now()), 1000);
+  }, [isConnected, isPageVisible, startedAt]);
+
+  const uptimeText = isConnected ? formatUptime(startedAt ?? null, nowMs) : null;
+  if (!uptimeText) return null;
+  return (
+    <span
+      title={label}
+      aria-label={`${label} ${uptimeText}`}
+      className="sketch-badge font-mono text-[10px] tabular-nums whitespace-nowrap md:text-[11px]"
+    >
+      {uptimeText}
+    </span>
+  );
+}
+
 export function RuntimeHealth({ state }: { state: DashboardState }) {
   const {
-    t, isMoonlit, appSettings, setCurrentTab, platformInfo, appUpdateInfo, status, health,
-    portCopied, copyProxyPort, proxyUrl, uptimeText, handleCopyProxyUrl, busy, applyRulesets,
+    t, isMoonlit, isConnected, appSettings, setCurrentTab, platformInfo, appUpdateInfo, status, health,
+    portCopied, copyProxyPort, proxyUrl, handleCopyProxyUrl, busy, applyRulesets,
   } = state;
   const phase = status?.lifecycle.state === "running" ? status.ruleset_phase : null;
   return (
@@ -39,15 +72,11 @@ export function RuntimeHealth({ state }: { state: DashboardState }) {
             <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] md:gap-3">
               {status && (
                 <>
-                  {uptimeText && (
-                    <span
-                      title={t("dashboard.uptime")}
-                      aria-label={`${t("dashboard.uptime")} ${uptimeText}`}
-                      className="sketch-badge font-mono text-[10px] tabular-nums whitespace-nowrap md:text-[11px]"
-                    >
-                      {uptimeText}
-                    </span>
-                  )}
+                  <UptimeBadge
+                    isConnected={isConnected}
+                    startedAt={status.started_at}
+                    label={t("dashboard.uptime")}
+                  />
                   <button
                     type="button"
                     onClick={handleCopyProxyUrl}

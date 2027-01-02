@@ -7,7 +7,7 @@ export function LogConsole({ state }: { state: LogsState }) {
   const {
     t, logs, verboseDiagnostics, viewMode, autoScroll, setAutoScroll, telemetry,
     diskFileContent, setShowAllLogs, logContainerRef, filteredLogs, handleCopySingleLog,
-    MOBILE_LOG_CAP, isLogsCapped, displayedLogs, levelBadgeClass, hasLogFilters,
+    INITIAL_LOG_CAP, formatLogTime, isLogsCapped, displayedLogs, levelBadgeClass, hasLogFilters,
     resetLogFilters, levelLabels,
   } = state;
   return (
@@ -46,7 +46,7 @@ export function LogConsole({ state }: { state: LogsState }) {
               <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 sketch-card-flat font-sans text-[11px] text-muted-foreground bg-[color:var(--paper-muted)]">
                 <span>
                   {t("logs.showingRecentLogs", {
-                    shown: MOBILE_LOG_CAP,
+                    shown: INITIAL_LOG_CAP,
                     total: filteredLogs.length,
                   })}
                 </span>
@@ -104,7 +104,7 @@ export function LogConsole({ state }: { state: LogsState }) {
                   >
                     <div className="flex items-center flex-wrap gap-1.5 md:contents">
                       <span className="text-muted-foreground shrink-0 font-mono tabular-nums text-[10px] md:text-[11px]">
-                        {new Date(entry.timestamp).toLocaleTimeString()}
+                        {formatLogTime(entry.timestamp)}
                       </span>
                       <span className={levelBadgeClass(entry.level)}>
                         {levelLabels.get(lv) ?? entry.level}

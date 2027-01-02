@@ -40,6 +40,7 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 #[cfg(test)]
 use ts_rs::TS;
 
+mod check_cache;
 mod connections;
 mod lifecycle;
 mod planning;
@@ -195,6 +196,12 @@ pub struct CoreStatusInfo {
     #[serde(default)]
     #[cfg_attr(test, ts(optional, type = "number | null"))]
     pub instance_id: Option<u64>,
+    /// Monotonically increasing sequence number stamped on every status snapshot transition
+    /// across the lifetime of `CoreManager` (never cleared by `clear_session()`), so UI
+    /// consumers can discard out-of-order events/IPC replies without heuristic checks.
+    #[serde(default)]
+    #[cfg_attr(test, ts(type = "number"))]
+    pub status_seq: u64,
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     pub startup_timing: Option<StartupTiming>,
@@ -438,6 +445,7 @@ impl Drop for RunningChild {
 
 struct StateInner {
     status: CoreStatusInfo,
+    status_seq: u64,
     stopping_intentionally: bool,
     using_tun_helper: bool,
     active_instance_id: u64,
@@ -454,6 +462,15 @@ struct StateInner {
     active_routing_mode: Option<crate::model::RoutingMode>,
     active_tun_excluded_ips: Option<Vec<std::net::IpAddr>>,
     ipv6_egress_error_count: u32,
+}
+
+impl StateInner {
+    /// Advances the monotonic status sequence and returns a freshly stamped status snapshot.
+    pub(super) fn stamp_status(&mut self) -> CoreStatusInfo {
+        self.status_seq = self.status_seq.saturating_add(1);
+        self.status.status_seq = self.status_seq;
+        self.status.clone()
+    }
 }
 
 /// Central manager for proxy core processes, logs, telemetry, and capabilities
@@ -475,6 +492,7 @@ pub struct CoreManager {
     telemetry: TelemetryTracker,
     capabilities: CoreCapabilitiesRegistry,
     event_sink: Arc<Mutex<Arc<dyn CoreEventSink>>>,
+    check_cache: Arc<check_cache::ConfigCheckCache>,
 }
 
 impl CoreManager {
@@ -486,6 +504,7 @@ impl CoreManager {
 
         let telemetry = TelemetryTracker::new();
         telemetry.attach_storage_file(work_dir.join("telemetry.json"));
+        let check_cache = Arc::new(check_cache::ConfigCheckCache::new(&work_dir));
 
         let manager = Self {
             cores_dir: Arc::new(RwLock::new(cores_dir)),
@@ -493,6 +512,7 @@ impl CoreManager {
             work_dir,
             state: Arc::new(Mutex::new(StateInner {
                 status: CoreStatusInfo::default(),
+                status_seq: 0,
                 stopping_intentionally: false,
                 using_tun_helper: false,
                 active_instance_id: 0,
@@ -519,6 +539,7 @@ impl CoreManager {
             telemetry,
             capabilities: CoreCapabilitiesRegistry::new(),
             event_sink: Arc::new(Mutex::new(Arc::new(NoopEventSink))),
+            check_cache,
         };
         // Scrub any credential-bearing runtime configs orphaned by a previous abrupt exit.
         manager.cleanup_runtime_configs();
@@ -541,6 +562,9 @@ impl CoreManager {
     pub(crate) fn record_global_mode(&self, mut recovery: CoreStartRequest) {
         let mut guard = self.state.lock();
         guard.active_routing_mode = Some(RoutingMode::Global);
+        if recovery.planned_generation == Some(guard.config_generation) {
+            guard.started_generation = Some(guard.config_generation);
+        }
         guard.status.begin_rulesets(Vec::new());
         recovery
             .preferred_node_id
@@ -550,9 +574,35 @@ impl CoreManager {
             .failover_reason
             .clone_from(&guard.status.failover_reason);
         guard.last_start_request = Some(recovery);
-        let status = guard.status.clone();
+        let status = guard.stamp_status();
         drop(guard);
         self.emit_runtime_detail(&status);
+    }
+
+    pub(super) async fn helper_binary_cache_identity(
+        &self,
+        req: &CoreStartRequest,
+        core: CoreType,
+    ) -> Option<String> {
+        let use_tun_helper = cfg!(any(target_os = "windows", target_os = "macos"))
+            && req.tun_mode == Some(true)
+            && !crate::system::is_elevated()
+            && matches!(core, CoreType::SingBox | CoreType::Mihomo);
+        if !use_tun_helper {
+            return Some("local".to_string());
+        }
+        // In Helper TUN mode, bind the check cache to the Helper's actual installed core SHA-256
+        // if reachable via cached/fast async ping; otherwise return None (fail-closed: run real check).
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        {
+            crate::system::helper_client::helper_core_digest(core)
+                .await
+                .map(|sha| format!("helper:{sha}"))
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            Some("local".to_string())
+        }
     }
 
     pub fn ruleset_warning(&self) -> Option<String> {
@@ -619,7 +669,7 @@ impl CoreManager {
             guard.status.failover_reason = None;
             guard.status.ipv6_egress_warning = None;
             guard.ipv6_egress_error_count = 0;
-            guard.status.clone()
+            guard.stamp_status()
         };
         if core == CoreType::SingBox && !switched_tag.trim().is_empty() {
             record_singbox_selector_state(&self.work_dir, Some(switched_tag.to_string()), false);
@@ -650,7 +700,7 @@ impl CoreManager {
             guard.status.failover_reason = Some(reason.to_string());
             guard.status.ipv6_egress_warning = None;
             guard.ipv6_egress_error_count = 0;
-            guard.status.clone()
+            guard.stamp_status()
         };
         if core == CoreType::SingBox && !runtime_id.trim().is_empty() {
             record_singbox_selector_state(&self.work_dir, Some(runtime_id.to_string()), false);
@@ -682,7 +732,7 @@ impl CoreManager {
                 last_req.is_failover_active = false;
                 last_req.failover_reason = None;
             }
-            guard.status.clone()
+            guard.stamp_status()
         };
         self.emit_runtime_detail(&snap);
     }
@@ -901,7 +951,7 @@ impl CoreManager {
                 guard.status.pid = None;
                 guard.status.upstream_pid = None;
             }
-            guard.status.clone()
+            guard.stamp_status()
         };
         self.emit_status(&snapshot);
         Ok(snapshot)

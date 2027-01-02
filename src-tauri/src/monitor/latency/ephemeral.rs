@@ -371,6 +371,7 @@ pub(super) fn build_ephemeral_probe_settings(
     dns.fake_ip = false;
     let routing = RoutingSettings {
         mode: RoutingMode::Global,
+        private_direct: false,
         ..Default::default()
     };
     (settings, dns, routing)

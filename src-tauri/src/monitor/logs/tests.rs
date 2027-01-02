@@ -727,6 +727,8 @@ fn passive_health_hints_exclude_app_logs_and_coalesce_core_warnings() {
     let core = Some(CoreType::Mihomo);
     ring.push_with_level(core, LogStream::App, LogLevel::Error, "health result");
     ring.push_with_level(core, LogStream::Stdout, LogLevel::Info, "ready");
+    // Benign untagged stderr line (which infer_log_level defaults to Warn) must not wake probes.
+    ring.push(core, LogStream::Stderr, "using cache.db from runtime dir");
     assert!(!hints.has_changed().unwrap());
     ring.push_with_level(core, LogStream::Stderr, LogLevel::Warn, "connection failed");
     assert!(hints.has_changed().unwrap());

@@ -34,7 +34,7 @@ export function MobileSettings({ state }: { state: SettingsState }) {
   return (
     <>
       {/* Mobile Native Grouped List Layout */}
-      <div className="md:hidden space-y-4">
+      <div className="space-y-4">
         {/* 1. Core & Network */}
         <div data-settings-section="core">
           <h3 className="sketch-section-kicker px-1 mb-1.5">

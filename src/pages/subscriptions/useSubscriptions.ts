@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { usePageVisibility } from "../../hooks/usePageVisibility";
 import { useTranslation } from "react-i18next";
 import { toast } from "../../lib/toastStore";
@@ -18,7 +19,13 @@ export function useSubscriptions() {
   const { t } = useTranslation();
   const isPageVisible = usePageVisibility();
   const { review, refresh, importPayload } = useSubscriptionRefresh();
-  const { setActiveNode, setAppSettings, platformInfo } = useAppStore();
+  const { setActiveNode, setAppSettings, platformInfo } = useAppStore(
+    useShallow((s) => ({
+      setActiveNode: s.setActiveNode,
+      setAppSettings: s.setAppSettings,
+      platformInfo: s.platformInfo,
+    }))
+  );
   const isMoonlit = useIsMoonlitSketch();
   const isV10Clean = useIsV10Clean();
 

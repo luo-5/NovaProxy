@@ -379,6 +379,9 @@ pub fn generate_multi_core_relay_with_resolved_ips(
     }
     let mut upstream_routing = routing.clone();
     upstream_routing.mode = RoutingMode::Global;
+    // The primary engine already evaluates private_direct and custom rules before forwarding to
+    // the local relay port; keep the upstream relay a pure forwarder.
+    upstream_routing.private_direct = false;
     upstream_routing.custom_rules.clear();
     // Only the primary owns selectors. A scene referencing a user policy
     // cannot be generated on the upstream, which receives no groups.

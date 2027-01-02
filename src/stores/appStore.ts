@@ -22,8 +22,10 @@ import {
   type AppUpdateUiState,
 } from "../lib/appUpdater";
 import {
-  DEFAULT_UI_THEME,
+  detectBootMobilePlatform,
+  getDefaultUiTheme,
   normalizeUiTheme,
+  resolveMobileUiPlatform,
   type UiThemeId,
 } from "../lib/themes";
 
@@ -74,9 +76,6 @@ interface AppState {
   setAppSettings: (settings: AppSettings) => void;
   patchSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
 
-  trafficHistory: TrafficPoint[];
-  addTrafficPoint: (up: number, down: number) => void;
-
   totalTraffic: { up: number; down: number };
   setTotalTraffic: (total: { up: number; down: number }) => void;
 
@@ -112,14 +111,15 @@ function getInitialTheme(): "dark" | "light" {
 }
 
 function getInitialUiTheme(): UiThemeId {
+  const isMobile = detectBootMobilePlatform();
   try {
     if (typeof localStorage !== "undefined") {
-      return normalizeUiTheme(localStorage.getItem("novaproxy-ui-theme"));
+      return normalizeUiTheme(localStorage.getItem("novaproxy-ui-theme"), isMobile);
     }
   } catch {
     // ignore
   }
-  return DEFAULT_UI_THEME;
+  return getDefaultUiTheme(isMobile);
 }
 
 function applyUiThemeToDocument(uiTheme: UiThemeId) {
@@ -166,16 +166,39 @@ export const useAppStore = create<AppState>((set, get) => ({
   coreStatus: null,
   setCoreStatus: (status) =>
     set((state) => {
-      // Settings and Logs can resolve a restart after the supervisor has already
-      // reported the result. A completed refill never starts again in-place.
-      const current = state.coreStatus;
-      if (status?.instance_id != null && current?.instance_id != null &&
-          (status.instance_id < current.instance_id ||
-           (status.instance_id === current.instance_id && status.ruleset_phase === "fallback_refilling" &&
-            (current.ruleset_phase === "refilled_pending_restart" || current.ruleset_phase === "fallback_failed")))) {
-        return state;
+      if (!status) {
+        return { coreStatus: null, isConnected: false };
       }
-      return { coreStatus: status, isConnected: status?.lifecycle.state === "running" };
+      // Reject stale status snapshots using the backend's monotonic `status_seq`
+      // (which is never reset on stop/crash). Fall back to `instance_id` /
+      // `ruleset_phase` checks only for synthetic test payloads omitting `status_seq`.
+      const current = state.coreStatus;
+      if (current) {
+        if (status.status_seq != null && current.status_seq != null) {
+          if (status.status_seq < current.status_seq) {
+            return state;
+          }
+          if (
+            status.status_seq === current.status_seq &&
+            status.ruleset_phase === "fallback_refilling" &&
+            (current.ruleset_phase === "refilled_pending_restart" ||
+              current.ruleset_phase === "fallback_failed")
+          ) {
+            return state;
+          }
+        } else if (
+          status.instance_id != null &&
+          current.instance_id != null &&
+          (status.instance_id < current.instance_id ||
+            (status.instance_id === current.instance_id &&
+              status.ruleset_phase === "fallback_refilling" &&
+              (current.ruleset_phase === "refilled_pending_restart" ||
+                current.ruleset_phase === "fallback_failed")))
+        ) {
+          return state;
+        }
+      }
+      return { coreStatus: status, isConnected: status.lifecycle.state === "running" };
     }),
 
   systemProxy: false,
@@ -199,7 +222,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     return initial;
   })(),
   setUiTheme: (uiTheme) => {
-    const normalized = normalizeUiTheme(uiTheme);
+    const isMobile = resolveMobileUiPlatform(get().platformInfo);
+    const normalized = normalizeUiTheme(uiTheme, isMobile);
     applyUiThemeToDocument(normalized);
     set({ uiTheme: normalized });
   },
@@ -211,47 +235,39 @@ export const useAppStore = create<AppState>((set, get) => ({
   setAppSettings: (settings) => set({ appSettings: settings }),
   patchSettings: async (patch) => {
     const saved = await ipcPatchAppSettings(patch);
+    const isMobile = resolveMobileUiPlatform(get().platformInfo);
+    const nextUiTheme = saved.ui_theme ? normalizeUiTheme(saved.ui_theme, isMobile) : null;
     set((state) => ({
       appSettings: saved,
       systemProxy: saved.system_proxy,
       tunMode: saved.tun_mode,
       routingMode: saved.routing_mode,
       theme: saved.theme === "light" ? "light" : saved.theme === "dark" ? "dark" : state.theme,
-      uiTheme: saved.ui_theme ? normalizeUiTheme(saved.ui_theme) : state.uiTheme,
+      uiTheme: nextUiTheme ?? state.uiTheme,
     }));
     if (saved.theme === "light" || saved.theme === "dark") {
       applyThemeToDocument(saved.theme);
     }
-    if (saved.ui_theme) {
-      applyUiThemeToDocument(normalizeUiTheme(saved.ui_theme));
+    if (nextUiTheme) {
+      applyUiThemeToDocument(nextUiTheme);
     }
     return saved;
   },
-
-  trafficHistory: Array.from({ length: 30 }, (_, i) => ({
-    time: `${i}s`,
-    up: 0,
-    down: 0,
-  })),
-  addTrafficPoint: (up, down) =>
-    set((state) => {
-      const now = new Date();
-      const timeStr = `${now.getMinutes().toString().padStart(2, "0")}:${now
-        .getSeconds()
-        .toString()
-        .padStart(2, "0")}`;
-      const newHistory = [
-        ...state.trafficHistory.slice(1),
-        { time: timeStr, up, down },
-      ];
-      return { trafficHistory: newHistory };
-    }),
 
   totalTraffic: { up: 0, down: 0 },
   setTotalTraffic: (total) => set({ totalTraffic: total }),
 
   platformInfo: null,
-  setPlatformInfo: (info) => set({ platformInfo: info }),
+  setPlatformInfo: (info) => {
+    const isMobile = resolveMobileUiPlatform(info);
+    const current = get();
+    const candidate = current.appSettings?.ui_theme ?? current.uiTheme;
+    const reconciled = normalizeUiTheme(candidate, isMobile);
+    if (reconciled !== current.uiTheme) {
+      applyUiThemeToDocument(reconciled);
+    }
+    set({ platformInfo: info, uiTheme: reconciled });
+  },
 
   appUpdateInfo: null,
   setAppUpdateInfo: (info) => set({ appUpdateInfo: info }),

@@ -4,7 +4,7 @@
 mod windows;
 
 #[cfg(target_os = "windows")]
-pub use windows::{run_helper_pipe_server, HelperServerConfig};
+pub use windows::{run_helper_pipe_server, run_helper_pipe_server_with_ready, HelperServerConfig};
 
 #[cfg(target_os = "macos")]
 mod macos;

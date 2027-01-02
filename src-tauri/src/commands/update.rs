@@ -21,7 +21,7 @@ use super::core::{
     sync_android_vpn_after_start, sync_sysproxy_after_start,
 };
 use super::system::current_wintun_status;
-use super::AppState;
+use super::{run_blocking, AppState};
 
 #[cfg(test)]
 use crate::service::runtime::build_updater_proxy_url;
@@ -29,8 +29,12 @@ use crate::service::runtime::{build_core_updater, resolve_updater_proxy_url};
 #[tauri::command]
 pub async fn get_components_health(state: State<'_, AppState>) -> Result<ComponentsHealth, String> {
     let updater = build_core_updater(&state);
-    let cores = updater.get_installed_statuses().await;
-    let wintun = current_wintun_status(&state);
+    let state_clone = state.inner().clone();
+    let (cores, wintun) = tokio::join!(
+        updater.get_installed_statuses(),
+        run_blocking(move || Ok(current_wintun_status(&state_clone)))
+    );
+    let wintun = wintun?;
     Ok(summarize_components_health(
         cores,
         wintun,
@@ -94,7 +98,8 @@ pub async fn install_wintun_driver(
     }
 
     dl_res?;
-    Ok(current_wintun_status(&state))
+    let state_clone = state.inner().clone();
+    run_blocking(move || Ok(current_wintun_status(&state_clone))).await
 }
 
 async fn wait_for_starting_core_briefly(state: &AppState) {

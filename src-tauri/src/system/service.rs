@@ -111,6 +111,9 @@ fn launchctl_job_state(stdout: &str, exit_code: Option<i32>) -> Option<ServiceSt
 pub fn query_service_state() -> Result<ServiceState, SystemError> {
     #[cfg(target_os = "windows")]
     {
+        if let Some(state) = query_windows_service_state_ffi(SERVICE_NAME) {
+            return Ok(state);
+        }
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -169,6 +172,101 @@ pub fn query_service_state() -> Result<ServiceState, SystemError> {
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         Ok(ServiceState::NotInstalled)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn query_windows_service_state_ffi(service_name: &str) -> Option<ServiceState> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    const SC_MANAGER_CONNECT: u32 = 0x0001;
+    const SERVICE_QUERY_STATUS: u32 = 0x0004;
+    const SERVICE_RUNNING: u32 = 0x0000_0004;
+    const SERVICE_PAUSED: u32 = 0x0000_0007;
+    const ERROR_SERVICE_DOES_NOT_EXIST: u32 = 1060;
+
+    #[repr(C)]
+    struct ServiceStatus {
+        dw_service_type: u32,
+        dw_current_state: u32,
+        dw_controls_accepted: u32,
+        dw_win32_exit_code: u32,
+        dw_service_specific_exit_code: u32,
+        dw_check_point: u32,
+        dw_wait_hint: u32,
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenSCManagerW(
+            lp_machine_name: *const u16,
+            lp_database_name: *const u16,
+            dw_desired_access: u32,
+        ) -> *mut c_void;
+        fn OpenServiceW(
+            h_sc_manager: *mut c_void,
+            lp_service_name: *const u16,
+            dw_desired_access: u32,
+        ) -> *mut c_void;
+        fn QueryServiceStatus(h_service: *mut c_void, lp_service_status: *mut ServiceStatus)
+            -> i32;
+        fn CloseServiceHandle(h_sc_object: *mut c_void) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLastError() -> u32;
+    }
+
+    struct ScHandleGuard(*mut c_void);
+    impl Drop for ScHandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: non-null handle returned by OpenSCManagerW / OpenServiceW, closed once.
+                unsafe {
+                    CloseServiceHandle(self.0);
+                }
+            }
+        }
+    }
+
+    let wide_name: Vec<u16> = std::ffi::OsStr::new(service_name)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    // SAFETY: wide_name is NUL-terminated UTF-16; handles are guarded and closed once;
+    // ServiceStatus is zero-initialized and writable by QueryServiceStatus.
+    unsafe {
+        let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+        if scm.is_null() {
+            return None;
+        }
+        let _scm_guard = ScHandleGuard(scm);
+        let svc = OpenServiceW(scm, wide_name.as_ptr(), SERVICE_QUERY_STATUS);
+        if svc.is_null() {
+            return (GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST)
+                .then_some(ServiceState::NotInstalled);
+        }
+        let _svc_guard = ScHandleGuard(svc);
+        let mut status = ServiceStatus {
+            dw_service_type: 0,
+            dw_current_state: 0,
+            dw_controls_accepted: 0,
+            dw_win32_exit_code: 0,
+            dw_service_specific_exit_code: 0,
+            dw_check_point: 0,
+            dw_wait_hint: 0,
+        };
+        if QueryServiceStatus(svc, &mut status) == 0 {
+            return None;
+        }
+        Some(match status.dw_current_state {
+            SERVICE_RUNNING => ServiceState::Running,
+            SERVICE_PAUSED => ServiceState::Paused,
+            _ => ServiceState::Stopped,
+        })
     }
 }
 

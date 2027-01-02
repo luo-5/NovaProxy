@@ -25,7 +25,7 @@ class NovaProxyWidgetProvider : AppWidgetProvider() {
         const val ACTION_WIDGET_TOGGLE = "com.novaproxy.androidvpn.ACTION_WIDGET_TOGGLE"
 
         private const val TAG = "NovaProxyWidget"
-        private const val MIN_UPDATE_INTERVAL_MS = 1500L
+        private const val MIN_UPDATE_INTERVAL_MS = 10_000L
 
         private val lastUpdateMs = AtomicLong(0L)
         @Volatile
@@ -161,7 +161,7 @@ class NovaProxyWidgetProvider : AppWidgetProvider() {
                 try {
                     if (dispatched) {
                         try {
-                            Thread.sleep(3500L)
+                            Thread.sleep(1200L)
                         } catch (_: InterruptedException) {
                             return@Thread
                         }

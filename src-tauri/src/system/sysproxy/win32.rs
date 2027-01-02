@@ -12,6 +12,7 @@ pub const HKEY_CURRENT_USER: Hkey = -2_147_483_647_isize as Hkey;
 pub const KEY_READ: Dword = 0x20019;
 pub const KEY_SET_VALUE: Dword = 0x0002;
 pub const REG_SZ: Dword = 1;
+pub const REG_EXPAND_SZ: Dword = 2;
 pub const REG_DWORD: Dword = 4;
 
 pub const INTERNET_OPTION_REFRESH: Dword = 37;
@@ -180,7 +181,7 @@ impl RegistryKey {
         check_status("RegDeleteValueW", rc)
     }
 
-    fn read(&self, key: &str, expected: Dword) -> Result<Option<Vec<u8>>, SystemError> {
+    fn read(&self, key: &str, allowed_types: &[Dword]) -> Result<Option<Vec<u8>>, SystemError> {
         let name = to_wide(key)?;
         let mut kind = 0;
         let mut size = 0;
@@ -200,7 +201,7 @@ impl RegistryKey {
             return Ok(None);
         }
         check_status("RegQueryValueExW", rc)?;
-        if kind != expected || size as usize > MAX_VALUE_BYTES {
+        if !allowed_types.contains(&kind) || size as usize > MAX_VALUE_BYTES {
             return Err(invalid());
         }
         let mut buf = vec![0u8; (size as usize).max(1)];
@@ -218,7 +219,7 @@ impl RegistryKey {
             )
         };
         check_status("RegQueryValueExW", rc)?;
-        if kind != expected || size as usize > buf.len() {
+        if !allowed_types.contains(&kind) || size as usize > buf.len() {
             return Err(invalid());
         }
         buf.truncate(size as usize);
@@ -226,13 +227,15 @@ impl RegistryKey {
     }
 
     pub(crate) fn dword(&self, key: &str) -> Result<Option<u32>, SystemError> {
-        self.read(key, REG_DWORD)?
+        self.read(key, &[REG_DWORD])?
             .map(|buf| Ok(u32::from_le_bytes(buf.try_into().map_err(|_| invalid())?)))
             .transpose()
     }
 
     pub(crate) fn string(&self, key: &str) -> Result<Option<String>, SystemError> {
-        self.read(key, REG_SZ)?
+        // Windows Internet Settings (e.g., ProxyServer / ProxyOverride) may be stored as
+        // REG_EXPAND_SZ by enterprise GPOs or third-party proxy managers; accept both.
+        self.read(key, &[REG_SZ, REG_EXPAND_SZ])?
             .map(|buf| decode_string(&buf))
             .transpose()
     }

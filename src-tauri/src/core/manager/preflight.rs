@@ -31,17 +31,51 @@ impl StartMetrics {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn check(
         &mut self,
+        cache: &check_cache::ConfigCheckCache,
         core: CoreType,
         bin: &Path,
         config: &Path,
+        config_bytes: &[u8],
         work: &Path,
-    ) -> Result<(), ProcessError> {
+        extra_identity: Option<String>,
+    ) -> Result<(Option<String>, bool), ProcessError> {
+        // Fail-closed: when caller cannot establish a trustworthy execution identity
+        // (e.g. Helper TUN mode where the running helper binary digest is unknown),
+        // bypass the cache and run the real pre-flight check.
+        let fingerprint = if let Some(identity) = extra_identity {
+            let bin_owned = bin.to_path_buf();
+            let work_owned = work.to_path_buf();
+            let bytes_owned = config_bytes.to_vec();
+            tokio::task::spawn_blocking(move || {
+                check_cache::ConfigCheckCache::fingerprint(
+                    core,
+                    &bin_owned,
+                    &work_owned,
+                    &bytes_owned,
+                    Some(identity.as_str()),
+                )
+            })
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+        if let Some(ref fp) = fingerprint {
+            if cache.contains(fp) {
+                return Ok((Some(fp.clone()), true));
+            }
+        }
         let started = Instant::now();
-        let result = check_core_config(core, bin, config, work).await;
+        check_core_config(core, bin, config, work).await?;
         self.checks += started.elapsed();
-        result
+        if let Some(ref fp) = fingerprint {
+            cache.record(fp.clone());
+        }
+        Ok((fingerprint, false))
     }
 }
 
@@ -54,6 +88,8 @@ pub(super) struct PreparedStart {
     pub(super) expected_proxy_tags: Vec<String>,
     pub(super) binary_path: PathBuf,
     pub(super) config_path: PathBuf,
+    pub(super) primary_check_fingerprint: Option<String>,
+    pub(super) upstream_check_fingerprint: Option<String>,
     pub(super) rulesets: crate::core::rulesets::StartupRulesets,
 }
 
@@ -118,7 +154,7 @@ impl CoreManager {
             guard.active_routing_mode = req.routing_mode;
             guard.active_tun_excluded_ips = req.tun_excluded_ips.clone();
             guard.last_start_request = Some(req.clone());
-            let snap = guard.status.clone();
+            let snap = guard.stamp_status();
             drop(guard);
             self.emit_status(&snap);
         }
@@ -156,6 +192,7 @@ impl CoreManager {
         // Optional Stage 0: Prepare, check, and resolve ports for upstream cooperative relay core
         let mut rulesets = crate::core::rulesets::StartupRulesets::new();
         let mut prepared_upstream: Option<(CoreType, PathBuf, PathBuf, u16)> = None;
+        let mut upstream_check_fingerprint: Option<String> = None;
         let mut reserved_primary_ports: Vec<u16> = Vec::new();
         if let (Some(up_core), Some(up_raw)) = (
             req.upstream_core_type,
@@ -229,20 +266,36 @@ impl CoreManager {
                 return Err(ManagerError::Io(e));
             }
             let up_bin = self.binary_path(up_core);
-            if let Err(e) = metrics
-                .check(up_core, &up_bin, &up_cfg_path, &self.work_dir)
+            let up_cached = match metrics
+                .check(
+                    &self.check_cache,
+                    up_core,
+                    &up_bin,
+                    &up_cfg_path,
+                    up_port_res.config_content.as_bytes(),
+                    &self.work_dir,
+                    Some("local".to_string()),
+                )
                 .await
             {
-                self.mark_crashed(Some(up_core), None, &e.to_string());
-                return Err(ManagerError::Process(e));
-            }
+                Ok((fp, cached)) => {
+                    upstream_check_fingerprint = fp;
+                    cached
+                }
+                Err(e) => {
+                    self.mark_crashed(Some(up_core), None, &e.to_string());
+                    return Err(ManagerError::Process(e));
+                }
+            };
             self.emit_log(
                 Some(up_core),
                 LogStream::System,
                 LogLevel::Info,
                 format!(
-                    "Upstream cooperative relay check passed for {} (port {})",
-                    up_core, up_port_res.actual_port
+                    "Upstream cooperative relay check {} for {} (port {})",
+                    if up_cached { "cached" } else { "passed" },
+                    up_core,
+                    up_port_res.actual_port
                 ),
             );
             prepared_upstream = Some((up_core, up_bin, up_cfg_path, up_port_res.actual_port));
@@ -337,22 +390,39 @@ impl CoreManager {
             return Err(ManagerError::Io(e));
         }
 
-        // 3. Run pre-flight `check` command (`sing-box check`, `mihomo -t`, `xray run -test`)
+        // 3. Run pre-flight `check` command (`sing-box check`, `mihomo -t`, `xray run -test`),
+        // skipping redundant re-validation when the binary + config + rulesets fingerprint is cached.
         metrics.legacy_spawn = Some(Instant::now());
         let binary_path = self.binary_path(core);
-        if let Err(e) = metrics
-            .check(core, &binary_path, &config_path, &self.work_dir)
+        let helper_identity = self.helper_binary_cache_identity(req, core).await;
+        let (primary_check_fingerprint, check_cached) = match metrics
+            .check(
+                &self.check_cache,
+                core,
+                &binary_path,
+                &config_path,
+                port_res.config_content.as_bytes(),
+                &self.work_dir,
+                helper_identity,
+            )
             .await
         {
-            self.mark_crashed(Some(core), None, &e.to_string());
-            return Err(ManagerError::Process(e));
-        }
+            Ok(res) => res,
+            Err(e) => {
+                self.mark_crashed(Some(core), None, &e.to_string());
+                return Err(ManagerError::Process(e));
+            }
+        };
 
         self.emit_log(
             Some(core),
             LogStream::System,
             LogLevel::Info,
-            format!("Configuration check passed for {}", core),
+            if check_cached {
+                format!("Configuration check cached for {}", core)
+            } else {
+                format!("Configuration check passed for {}", core)
+            },
         );
         Ok(PreparedStart {
             prepared_upstream,
@@ -362,6 +432,8 @@ impl CoreManager {
             expected_proxy_tags,
             binary_path,
             config_path,
+            primary_check_fingerprint,
+            upstream_check_fingerprint,
             rulesets,
         })
     }

@@ -1,10 +1,11 @@
 import { ArrowLeftRight, Power, Server, Sparkles, RefreshCw } from "../../components/icons/SketchIcons";
-import { SkinCornerOrnaments, SkinIcon, SkinPowerArtwork, useStageIllustration } from "../../components/SkinDecor";
+import { SkinCornerOrnaments, SkinIcon, SkinPowerArtwork, useIsTranslucentMist, useStageIllustration } from "../../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../../lib/skinAssets";
 import type { DashboardState } from "./useDashboard";
 
 export function ActiveNodeCard({ state }: { state: DashboardState }) {
   const illustration = useStageIllustration();
+  const isMist = useIsTranslucentMist();
   const {
     t, isMoonlit, isConnected, activeNode, setCurrentTab, busy, androidVpnStatus, allNodes,
     setNodeSheetOpen, testingNodeIds, testingAllNodes, isAndroid, isAndroidRootTun, handleToggleConnect,
@@ -14,7 +15,7 @@ export function ActiveNodeCard({ state }: { state: DashboardState }) {
   return (
     <>
       {/* Mobile floating Power + Active Node fusion capsule */}
-      {!isMoonlit && (
+      {!isMoonlit && !isMist && (
         <section
           aria-label={t("dashboard.currentProxy")}
           className="editorial-fusion-card relative z-10 -mt-12 flex items-center gap-3 px-3.5 py-3 lg:hidden"
@@ -80,16 +81,69 @@ export function ActiveNodeCard({ state }: { state: DashboardState }) {
         </section>
       )}
 
-      {/* Active node card (desktop for all themes; mobile fusion card for Moonlit Sketch) */}
+      {/* Active node card (desktop for all themes; mobile fusion card for Moonlit Sketch; ultra-minimal mobile node pill for Translucent Mist) */}
       <section
         aria-label={t("dashboard.currentProxy")}
-        className={`relative z-10 min-w-0 p-3 lg:p-4 ${
+        className={`relative z-10 min-w-0 ${
           isMoonlit
-            ? "moonlit-fusion-card -mt-10 lg:mt-0"
-            : "draft-card isolate hidden lg:block"
+            ? "moonlit-fusion-card -mt-10 p-3 lg:mt-0 lg:p-4"
+            : isMist
+            ? "draft-card dashboard-fg-card isolate px-3 py-2"
+            : "draft-card isolate hidden p-3 lg:block lg:p-4"
         }`}
       >
         {!isMoonlit && <SkinCornerOrnaments />}
+        {isMist ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setNodeSheetOpen(true)}
+              className="flex min-w-0 flex-1 flex-col items-start rounded-lg text-left"
+              aria-label={t("dashboard.selectProxy")}
+            >
+              <span className="flex w-full min-w-0 items-center gap-1.5">
+                <span className="truncate text-[13.5px] font-semibold leading-tight text-foreground">
+                  {activeNode?.name ?? t("dashboard.noProxySelected")}
+                </span>
+                {protocolBadge && (
+                  <span
+                    className={`shrink-0 whitespace-nowrap rounded-[6px] px-1.5 py-0.5 text-[9px] font-medium ${protocolBadge.bg} ${protocolBadge.text}`}
+                  >
+                    {protocolBadge.label}
+                  </span>
+                )}
+              </span>
+            </button>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              {activeNode && latencyBadge && (
+                <button
+                  type="button"
+                  onClick={() => void handleQuickTestLatency(activeNode.id)}
+                  disabled={testingAllNodes || testingNodeIds.has(activeNode.id)}
+                  aria-label={t("proxies.testNodeLatency", { name: activeNode.name, value: latencyBadge.text })}
+                  title={latencyBadge.text}
+                  className={`icon-hit-expand inline-flex min-h-8 items-center justify-center gap-1 rounded-lg border px-2 font-mono text-[10px] tabular-nums transition-opacity hover:opacity-80 disabled:opacity-60 ${latencyBadge.badgeClass}`}
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${testingNodeIds.has(activeNode.id) ? "animate-spin" : ""}`}
+                    aria-hidden="true"
+                  />
+                  <span>{latencyBadge.text}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setNodeSheetOpen(true)}
+                className="icon-hit-expand inline-flex min-h-8 min-w-8 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-[color:var(--control-line)] bg-secondary/70 px-2 text-[11px] font-medium transition-colors hover:bg-secondary"
+                aria-label={t("dashboard.switchNode")}
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                <span className="hidden sm:inline">{t("dashboard.switchNode")}</span>
+              </button>
+            </div>
+          </div>
+        ) : (
         <div className="flex min-w-0 items-center gap-2.5 lg:gap-3">
           {isMoonlit && (
             <button
@@ -158,7 +212,7 @@ export function ActiveNodeCard({ state }: { state: DashboardState }) {
                     className={`shrink-0 whitespace-nowrap px-1.5 py-0.5 text-[9px] ${
                       isMoonlit
                         ? "moonlit-protocol-badge"
-                        : `rounded-[1px] font-medium ${protocolBadge.bg} ${protocolBadge.text}`
+                        : `${isMist ? "rounded-[6px]" : "rounded-[1px]"} font-medium ${protocolBadge.bg} ${protocolBadge.text}`
                     }`}
                   >
                     {protocolBadge.label}
@@ -230,6 +284,7 @@ export function ActiveNodeCard({ state }: { state: DashboardState }) {
             </button>
           </div>
         </div>
+        )}
       </section>
 
       {/* First-run / zero-node onboarding banner */}

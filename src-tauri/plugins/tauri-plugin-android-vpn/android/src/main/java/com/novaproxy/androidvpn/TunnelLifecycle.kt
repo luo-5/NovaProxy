@@ -34,7 +34,9 @@ internal class TunnelLifecycle private constructor(val notificationReason: Strin
     ): Boolean {
         val guard = starts.revision
         if (!dispatch()) return false
-        schedule(3500L) {
+        // 1200ms gives an awake WebView plenty of headroom to invoke coreStop() (~100-300ms),
+        // while tearing down 3x faster when Android Doze has frozen the WebView.
+        schedule(1200L) {
             // Same lock order as stopActiveInstanceAndAwait. Only enqueue under lock:
             // a restart must not queue its setup before this teardown.
             synchronized(stateLock) {

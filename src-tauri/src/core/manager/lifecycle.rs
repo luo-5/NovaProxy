@@ -9,16 +9,16 @@ use super::*;
 /// caller watches process exit concurrently to wake immediately on failure.
 pub(super) async fn listener_ready(port: u16, budget: Duration) -> bool {
     let deadline = Instant::now() + budget;
-    let mut retry = Duration::from_millis(15);
+    let mut retry = Duration::from_millis(10);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return false;
         }
         // On Windows, a TCP SYN to an unbound 127.0.0.1 port stalls in Winsock retransmission
-        // (~500ms -> 2000ms) instead of failing immediately. Bounding each loopback probe keeps
-        // readiness detection responsive within ~150ms of bind() on every OS.
-        let attempt_budget = Duration::from_millis(150).min(remaining);
+        // (~500ms -> 2000ms) instead of failing immediately. A bound loopback port accepts in
+        // <1ms, so capping each attempt at 60ms and backoff at 25ms detects bind() within ~50ms.
+        let attempt_budget = Duration::from_millis(60).min(remaining);
         if matches!(
             tokio::time::timeout(
                 attempt_budget,
@@ -34,7 +34,7 @@ pub(super) async fn listener_ready(port: u16, budget: Duration) -> bool {
             return false;
         }
         tokio::time::sleep(retry.min(after)).await;
-        retry = (retry * 2).min(Duration::from_millis(120));
+        retry = (retry * 2).min(Duration::from_millis(25));
     }
 }
 
@@ -199,6 +199,8 @@ impl CoreManager {
             expected_proxy_tags,
             binary_path,
             config_path,
+            primary_check_fingerprint,
+            upstream_check_fingerprint,
         } = self.prepare_start(&req, core, metrics).await?;
         metrics.spawning = Some(Instant::now());
 
@@ -263,6 +265,9 @@ impl CoreManager {
                 }
             };
             if let Some((code, reason)) = failure {
+                if let Some(ref fp) = upstream_check_fingerprint {
+                    self.check_cache.invalidate(fp);
+                }
                 job.terminate();
                 let _ = up_proc.kill().await;
                 self.mark_crashed(Some(up_core), code, &reason);
@@ -319,6 +324,9 @@ impl CoreManager {
                 {
                     Ok(h) => h,
                     Err(reason) => {
+                        if let Some(ref fp) = primary_check_fingerprint {
+                            self.check_cache.invalidate(fp);
+                        }
                         if let Some(mut up) = upstream_child {
                             let _ = up.kill().await;
                         }
@@ -360,6 +368,9 @@ impl CoreManager {
             let mut local_child = match cmd.spawn() {
                 Ok(c) => c,
                 Err(e) => {
+                    if let Some(ref fp) = primary_check_fingerprint {
+                        self.check_cache.invalidate(fp);
+                    }
                     if let Some(mut up) = upstream_child {
                         let _ = up.kill().await;
                     }
@@ -497,7 +508,7 @@ impl CoreManager {
                         };
                         startup_failure = Some((upstream_core_out, code, base));
                     }
-                    ready = listener_ready(clash_port, Duration::from_millis(350)) => {
+                    ready = listener_ready(clash_port, Duration::from_millis(180)) => {
                         clash_api_ready_sync = ready;
                     }
                 }
@@ -505,6 +516,12 @@ impl CoreManager {
         }
 
         if let Some((failed_core, code, reason)) = startup_failure {
+            if let Some(ref fp) = primary_check_fingerprint {
+                self.check_cache.invalidate(fp);
+            }
+            if let Some(ref fp) = upstream_check_fingerprint {
+                self.check_cache.invalidate(fp);
+            }
             job.terminate();
             child.kill_and_wait().await;
             if let Some(mut up) = upstream_child {
@@ -579,6 +596,9 @@ impl CoreManager {
                         }
                         Ok(None) => {}
                         Err(err) => {
+                            if let Some(ref fp) = primary_check_fingerprint {
+                                self.check_cache.invalidate(fp);
+                            }
                             child.kill_and_wait().await;
                             if let Some(mut up) = upstream_child {
                                 let _ = up.kill().await;
@@ -664,7 +684,7 @@ impl CoreManager {
                         rulesets.degraded_items()
                     };
                     guard.status.begin_rulesets(items);
-                    guard.status.clone()
+                    guard.stamp_status()
                 })
         };
         let running_status = match transition_res {
@@ -708,16 +728,22 @@ impl CoreManager {
             let scene_bg = req.scene_reconcile_targets.clone();
             let initial_node_bg = req.runtime_active_node_id.clone();
             tokio::spawn(async move {
-                let ready = tokio::select! {
-                    biased;
-                    _ = mgr_bg.stop_notify.notified() => return,
-                    r = listener_ready(clash_port, Duration::from_secs(20)) => r,
-                };
+                let stopping = mgr_bg.stop_notify.notified();
+                tokio::pin!(stopping);
+                stopping.as_mut().enable();
                 let still_same_session = || {
                     let state = mgr_bg.state.lock();
                     state.active_instance_id == instance_id
                         && state.status.lifecycle == CoreLifecycleState::Running
                         && state.status.runtime_active_node_id == initial_node_bg
+                };
+                if !still_same_session() {
+                    return;
+                }
+                let ready = tokio::select! {
+                    biased;
+                    _ = &mut stopping => return,
+                    r = listener_ready(clash_port, Duration::from_secs(20)) => r,
                 };
                 if !still_same_session() {
                     return;
@@ -732,6 +758,12 @@ impl CoreManager {
                             clash_port, core
                         ),
                     );
+                    return;
+                }
+                // Serialize deferred selector reconciliation with manual/failover hot-switches
+                // so a background PUT can never overwrite a newer user node switch.
+                let _switch_guard = mgr_bg.hot_switch_lock.lock().await;
+                if !still_same_session() {
                     return;
                 }
                 if effective_mode != RoutingMode::Direct && !expected_bg.is_empty() {
@@ -860,7 +892,7 @@ impl CoreManager {
                             .map(|p| (p, guard.active_clash_api_secret.clone()))
                     };
                     guard.status.clear_session();
-                    let snap = guard.status.clone();
+                    let snap = guard.stamp_status();
                     drop(guard);
                     self.emit_status(&snap);
                     (active_core, clash_info)
@@ -944,7 +976,7 @@ impl CoreManager {
             guard.started_generation = None;
             guard.stopping_intentionally = false;
             guard.using_tun_helper = false;
-            guard.status.clone()
+            guard.stamp_status()
         };
 
         self.emit_log(

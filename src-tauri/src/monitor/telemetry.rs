@@ -5,6 +5,7 @@ use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 #[cfg(test)]
 use ts_rs::TS;
@@ -177,6 +178,8 @@ pub struct TelemetryTracker {
     // Serialize snapshot capture and publication across cloned trackers.
     // Never hold the counters lock while performing filesystem I/O.
     storage_path: Arc<Mutex<Option<std::path::PathBuf>>>,
+    dirty: Arc<AtomicBool>,
+    persist_scheduled: Arc<AtomicBool>,
 }
 
 impl TelemetryTracker {
@@ -251,6 +254,7 @@ impl TelemetryTracker {
 
     /// Persists current telemetry counters atomically to the attached storage file (if configured).
     pub fn persist_snapshot(&self) {
+        self.dirty.store(false, Ordering::SeqCst);
         let storage = self.storage_path.lock();
         let Some(path) = storage.as_ref() else {
             return;
@@ -261,6 +265,50 @@ impl TelemetryTracker {
         };
         if let Err(error) = crate::storage::atomic::atomic_write_file(path, &bytes) {
             tracing::warn!(kind = ?error.kind(), "Could not persist the telemetry snapshot");
+        }
+    }
+
+    /// Schedules a debounced background flush on Tokio's blocking pool so recording telemetry
+    /// (e.g. `log_frontend_event` or `record_core_start`) never stalls IPC or async workers on fsync.
+    /// Falls back to synchronous persistence when called outside a Tokio runtime (e.g. sync tests).
+    fn persist_snapshot_async(&self) {
+        self.dirty.store(true, Ordering::SeqCst);
+        if self.storage_path.lock().is_none() {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            self.persist_snapshot();
+            return;
+        };
+        if self
+            .persist_scheduled
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let tracker = self.clone();
+        handle.spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            tracker.persist_scheduled.store(false, Ordering::SeqCst);
+            if tracker.dirty.swap(false, Ordering::SeqCst) {
+                let flush_tracker = tracker.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    flush_tracker.persist_snapshot();
+                })
+                .await;
+            }
+            // If another update landed while flushing, schedule one more pass.
+            if tracker.dirty.load(Ordering::SeqCst) {
+                tracker.persist_snapshot_async();
+            }
+        });
+    }
+
+    /// Flushes any pending telemetry snapshot immediately (called during graceful app shutdown).
+    pub fn flush_now(&self) {
+        if self.dirty.load(Ordering::SeqCst) {
+            self.persist_snapshot();
         }
     }
 
@@ -277,7 +325,7 @@ impl TelemetryTracker {
             }
             g.starts.push_back(sample);
         }
-        self.persist_snapshot();
+        self.persist_snapshot_async();
     }
 
     pub fn record_latency_probe(
@@ -311,7 +359,7 @@ impl TelemetryTracker {
             let mut g = self.inner.write();
             g.failover_count = g.failover_count.saturating_add(1);
         }
-        self.persist_snapshot();
+        self.persist_snapshot_async();
     }
 
     pub fn record_crash(&self, core: CoreType, exit_code: Option<i32>, reason: &str) {
@@ -328,7 +376,7 @@ impl TelemetryTracker {
                 reason: sanitize_record(reason.into()),
             });
         }
-        self.persist_snapshot();
+        self.persist_snapshot_async();
     }
 
     pub fn record_network_change(&self) {
@@ -336,7 +384,7 @@ impl TelemetryTracker {
             let mut g = self.inner.write();
             g.network_change_count = g.network_change_count.saturating_add(1);
         }
-        self.persist_snapshot();
+        self.persist_snapshot_async();
     }
 
     pub fn record_subscription_refresh(&self, success: bool) {
@@ -347,7 +395,7 @@ impl TelemetryTracker {
                 g.subscription_fail_count = g.subscription_fail_count.saturating_add(1);
             }
         }
-        self.persist_snapshot();
+        self.persist_snapshot_async();
     }
 
     pub fn record_frontend_error(
@@ -368,7 +416,7 @@ impl TelemetryTracker {
                 message: sanitize_record(message.into()),
             });
         }
-        self.persist_snapshot();
+        self.persist_snapshot_async();
     }
 
     pub fn summarize(&self, log_dir: Option<&Path>) -> TelemetrySummary {

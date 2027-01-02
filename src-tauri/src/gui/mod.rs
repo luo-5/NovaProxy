@@ -113,6 +113,7 @@ fn shutdown_managed_runtime(state: &AppState) {
     }
     // The writer runs on a separate thread. Process exit can otherwise lose
     // its buffered tail, including errors from stopping or restoring above.
+    state.core_manager.telemetry().flush_now();
     state.core_manager.logs_buffer().flush_file_writer();
 }
 
@@ -221,6 +222,11 @@ pub fn run() {
     let deep_link_slot = deferred_app_handle;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let mut guard_slot = single_instance_guard;
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let last_window_visible = Arc::new(AtomicBool::new(!start_minimized_flag));
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let last_window_visible_setup = last_window_visible.clone();
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
@@ -438,8 +444,10 @@ pub fn run() {
                 }) {
                     tray_builder = tray_builder.icon(icon);
                 }
+                let tray_vis_menu = last_window_visible_setup.clone();
+                let tray_vis_click = last_window_visible_setup.clone();
                 let _tray = tray_builder
-                    .on_menu_event(|app, event| match event.id().as_ref() {
+                    .on_menu_event(move |app, event| match event.id().as_ref() {
                         "quit" => {
                             perform_graceful_shutdown(app);
                             app.exit(0);
@@ -449,17 +457,23 @@ pub fn run() {
                                 let visible_and_unminimized = win.is_visible().unwrap_or(false)
                                     && !win.is_minimized().unwrap_or(false);
                                 if visible_and_unminimized {
-                                    if win.hide().is_ok() { let _ = win.emit("app://window-visible", false); }
+                                    if win.hide().is_ok() {
+                                        tray_vis_menu.store(false, Ordering::Relaxed);
+                                        let _ = win.emit("app://window-visible", false);
+                                    }
                                 } else {
                                     let _ = win.unminimize();
-                                    if win.show().is_ok() { let _ = win.emit("app://window-visible", true); }
+                                    if win.show().is_ok() {
+                                        tray_vis_menu.store(true, Ordering::Relaxed);
+                                        let _ = win.emit("app://window-visible", true);
+                                    }
                                     let _ = win.set_focus();
                                 }
                             }
                         }
                         _ => {}
                     })
-                    .on_tray_icon_event(|tray, event| {
+                    .on_tray_icon_event(move |tray, event| {
                         if let TrayIconEvent::Click {
                             button: MouseButton::Left,
                             button_state: MouseButtonState::Up,
@@ -471,10 +485,16 @@ pub fn run() {
                                 let visible_and_unminimized = win.is_visible().unwrap_or(false)
                                     && !win.is_minimized().unwrap_or(false);
                                 if visible_and_unminimized {
-                                    if win.hide().is_ok() { let _ = win.emit("app://window-visible", false); }
+                                    if win.hide().is_ok() {
+                                        tray_vis_click.store(false, Ordering::Relaxed);
+                                        let _ = win.emit("app://window-visible", false);
+                                    }
                                 } else {
                                     let _ = win.unminimize();
-                                    if win.show().is_ok() { let _ = win.emit("app://window-visible", true); }
+                                    if win.show().is_ok() {
+                                        tray_vis_click.store(true, Ordering::Relaxed);
+                                        let _ = win.emit("app://window-visible", true);
+                                    }
                                     let _ = win.set_focus();
                                 }
                             }
@@ -486,7 +506,10 @@ pub fn run() {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if start_minimized_flag {
                 if let Some(win) = app.get_webview_window("main") {
-                    if win.hide().is_ok() { let _ = win.emit("app://window-visible", false); }
+                    if win.hide().is_ok() {
+                        last_window_visible_setup.store(false, Ordering::Relaxed);
+                        let _ = win.emit("app://window-visible", false);
+                    }
                 }
             }
 
@@ -555,6 +578,7 @@ pub fn run() {
             commands::core_status,
             commands::core_logs,
             commands::core_clear_logs,
+            commands::set_live_log_stream_enabled,
             commands::get_telemetry_summary,
             commands::get_log_files,
             commands::read_log_file,
@@ -660,6 +684,23 @@ pub fn run() {
             commands::backup_database,
             commands::export_diagnostics_report,
         ]);
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = {
+        let win_vis = last_window_visible.clone();
+        builder.on_window_event(move |window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            if matches!(event, tauri::WindowEvent::Resized(_)) {
+                let visible_now =
+                    window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false);
+                if win_vis.swap(visible_now, Ordering::Relaxed) != visible_now {
+                    let _ = window.emit("app://window-visible", visible_now);
+                }
+            }
+        })
+    };
 
     match builder.build(tauri::generate_context!()) {
         Ok(app) => {

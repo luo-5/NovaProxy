@@ -196,14 +196,21 @@ pub fn generate_mihomo_config_with_verified_rulesets(
         out.push_str("  - \"127.0.0.1/8\"\n");
         out.push_str("  - \"::1/128\"\n");
     }
-    out.push_str(&format!(
-        "mode: {}\n",
-        match routing.mode {
-            crate::model::settings::RoutingMode::Direct => "direct",
-            crate::model::settings::RoutingMode::Global => "global",
-            crate::model::settings::RoutingMode::Rule => "rule",
+    // Mihomo's native `mode: global` skips the `rules:` section completely.
+    // Whenever Global mode needs `private_direct`, `ipv4_only_egress`, or TUN self-process
+    // bypass rules to actually execute, emit `mode: rule` with `MATCH,GLOBAL` so the `GLOBAL`
+    // selector still owns hot-switching while those guard rules remain enforced.
+    let mihomo_mode = match routing.mode {
+        crate::model::settings::RoutingMode::Direct => "direct",
+        crate::model::settings::RoutingMode::Global
+            if routing.private_direct || ipv4_only_egress || settings.tun_mode =>
+        {
+            "rule"
         }
-    ));
+        crate::model::settings::RoutingMode::Global => "global",
+        crate::model::settings::RoutingMode::Rule => "rule",
+    };
+    out.push_str(&format!("mode: {mihomo_mode}\n"));
     let mihomo_log_level = match settings.effective_log_level() {
         crate::model::settings::LogLevel::Trace | crate::model::settings::LogLevel::Debug => {
             "debug"
@@ -620,9 +627,14 @@ pub fn generate_mihomo_config_with_verified_rulesets(
             valid_rule_targets.insert(s_name);
         }
     }
+    let rules_proxy_tag = if routing.mode == RoutingMode::Global {
+        "GLOBAL"
+    } else {
+        "PROXY"
+    };
     let rules_yaml = generate_mihomo_rules_yaml_with_verified_rulesets(
         routing,
-        "PROXY",
+        rules_proxy_tag,
         settings.tun_mode,
         Some(&valid_id_to_name),
         Some(&valid_rule_targets),

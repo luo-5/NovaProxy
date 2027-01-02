@@ -14,10 +14,14 @@ const { mkdir, readFile } = require("node:fs/promises");
 const path = require("node:path");
 const dist = path.resolve(process.env.DIST || path.join(__dirname, "../dist"));
 const skins = [
-  "architectural-sketch", "soft-sketch", "classic-modern", "moonlit-sketch", "v10-clean", "celestial-atlas",
-  "jade-landscape",
+  "translucent-mist", "architectural-sketch", "soft-sketch", "classic-modern", "moonlit-sketch", "v10-clean",
+  "celestial-atlas", "jade-landscape",
+];
+const mobileOnlySkins = [
+  "translucent-mist",
 ];
 const covers = [
+  "translucent-mist/heroes/cover.webp",
   "architectural-sketch/cover.webp",
   "moonlit-sketch/heroes/A08.webp",
   "celestial-atlas/heroes/cover.webp",
@@ -32,7 +36,10 @@ const widths = [
 ];
 const cases = ["empty", "loaded", "long", "failure"];
 
-function mock({ skin, theme, state, preview, narrow }) {
+function mock({ skin, theme, state, preview, narrow, mobileOs }) {
+  if (mobileOs) {
+    window.NovaAndroidTheme = { setLightTheme() {} };
+  }
   localStorage.setItem("novaproxy-ui-theme", skin);
   localStorage.setItem("novaproxy-theme", theme);
   const empty = state === "empty",
@@ -115,14 +122,28 @@ function mock({ skin, theme, state, preview, narrow }) {
   const totals = { proxy_up: 0, proxy_down: 0, direct_up: 0, direct_down: 0 };
   const fixtures = {
     "plugin:window|is_visible": true,
-    get_platform_info: {
-      os: "linux",
-      arch: "x86_64",
-      supports_autostart: true,
-      supports_system_proxy: true,
-      supports_tun: true,
-      supports_core_update: true,
-    },
+    get_platform_info: mobileOs
+      ? {
+          os: "android",
+          arch: "aarch64",
+          is_mobile: true,
+          supports_autostart: false,
+          supports_system_proxy: false,
+          supports_tun: true,
+          supports_core_update: false,
+        }
+      : {
+          os: "linux",
+          arch: "x86_64",
+          is_mobile: false,
+          supports_autostart: true,
+          supports_system_proxy: true,
+          supports_tun: true,
+          supports_core_update: true,
+        },
+    get_android_vpn_status: mobileOs
+      ? { prepared: true, running: !empty, root_mode: false }
+      : null,
     get_app_settings: settings,
     get_app_version: "0.2.35",
     list_nodes: nodes,
@@ -507,12 +528,16 @@ async function textContrast() {
 }
 async function expectations(browser) {
   const summary = { contexts: 0, checks: 0, labels: 0, lowestContrast: Infinity };
-  for (const skin of [skins[0], "jade-landscape"])
+  for (const [skin, sizes, mobileOs] of [
+    ["architectural-sketch", [[320, 700], [1440, 900]], false],
+    ["jade-landscape", [[320, 700], [1440, 900]], false],
+    ["translucent-mist", [[320, 700]], true],
+  ])
     for (const theme of ["light", "dark"])
-      for (const [width, height] of [[320, 700], [1440, 900]])
+      for (const [width, height] of sizes)
         for (const enabled of [false, true]) {
           const errors = [], state = enabled ? "expectations" : "simulator-off";
-          const page = await open(browser, { width, height, skin, theme, state, errors });
+          const page = await open(browser, { width, height, skin, theme, state, mobileOs, errors });
           page.setDefaultTimeout(10000);
           const main = page.locator("main");
           const button = (name) => main.getByRole("button", { name, exact: true });
@@ -661,11 +686,15 @@ async function subscriptions(browser) {
 
 async function runtime(browser) {
   const summary = { contexts: 0, checks: 0, labels: 0, lowestContrast: Infinity };
-  for (const skin of [skins[0], "jade-landscape"])
+  for (const [skin, sizes, mobileOs] of [
+    ["architectural-sketch", [[320, 700], [1440, 900]], false],
+    ["jade-landscape", [[320, 700], [1440, 900]], false],
+    ["translucent-mist", [[320, 700]], true],
+  ])
     for (const theme of ["light", "dark"])
-      for (const [width, height] of [[320, 700], [1440, 900]]) {
+      for (const [width, height] of sizes) {
         const errors = [];
-        const page = await open(browser, { width, height, skin, theme, state: "runtime", errors });
+        const page = await open(browser, { width, height, skin, theme, state: "runtime", mobileOs, errors });
         page.setDefaultTimeout(10000);
         const main = page.locator("main");
         const assert = (ok, message) => { if (!ok) throw Error(message); };
@@ -781,13 +810,17 @@ async function runtime(browser) {
   console.log("Runtime", browser.version(), summary);
 }
 async function bench(browser) {
-  for (const [width, height] of [widths[1], widths[4]]) {
+  for (const [width, height, skin, mobileOs] of [
+    [widths[1][0], widths[1][1], "translucent-mist", true],
+    [widths[4][0], widths[4][1], "architectural-sketch", false],
+  ]) {
     const page = await open(browser, {
       width,
       height,
-      skin: skins[0],
+      skin,
       theme: "light",
       state: "loaded",
+      mobileOs,
       errors: [],
     });
     const samples = [];
@@ -837,10 +870,12 @@ async function previews(browser, directory, filter = ".") {
   const files = new RegExp(filter);
   let saved = 0;
   for (const [prefix, skin] of [
-    ["arch", "architectural-sketch"], ["celestial", "celestial-atlas"], ["jade", "jade-landscape"],
+    ["mist", "translucent-mist"], ["arch", "architectural-sketch"], ["celestial", "celestial-atlas"], ["jade", "jade-landscape"],
   ]) {
+    const mobileOnly = mobileOnlySkins.includes(skin);
+    const previewWidths = mobileOnly ? [widths[1]] : [widths[4], widths[1]];
     for (const theme of ["light", "dark"]) {
-      for (const [width, height] of [widths[4], widths[1]]) {
+      for (const [width, height] of previewWidths) {
         const mobile = width < 768;
         const idleDefault = mobile || prefix === "jade";
         const base = [prefix, theme, mobile ? "mobile" : "desktop"].join("-");
@@ -859,7 +894,7 @@ async function previews(browser, directory, filter = ".") {
           const name = base + "-" + scene + ".png";
           if (!files.test(name)) continue;
           const errors = [];
-          const page = await open(browser, { skin, theme, width, height, state, preview: true, errors });
+          const page = await open(browser, { skin, theme, width, height, state, preview: true, mobileOs: mobileOnly, errors });
           try {
             await page.waitForFunction(() => window.calls.get_components_health);
             if (tab !== 1) await page.keyboard.press("Control+" + tab);
@@ -889,7 +924,7 @@ async function previews(browser, directory, filter = ".") {
                   throw Error("Missing dashboard art: " + file);
               }
             }
-            if (prefix === "jade") {
+            if (prefix === "jade" || prefix === "mist") {
               const { checked, failures } = await page.evaluate(textContrast);
               if (!checked || failures.length) throw Error("Label contrast: " + JSON.stringify(failures));
             }
@@ -912,10 +947,14 @@ const counts = { pages: 0, sheets: 0, drawers: 0, toasts: 0, labels: 0 };
 let lowestContrast = Infinity;
 const jade = { labels: 0, lowestContrast: Infinity };
 async function audit(browser, options) {
-  const { skin, theme, width, state } = options;
+  const { skin, theme, width, state, mobileOs } = options;
   const label = [skin, theme, width, state].join(" ") + (options.narrow ? " narrow" : "");
   const errors = [];
   const page = await open(browser, { ...options, errors });
+  const expectedSkins = mobileOs ? skins : skins.filter((id) => !mobileOnlySkins.includes(id));
+  const expectedCovers = mobileOs
+    ? covers
+    : covers.filter((file) => !mobileOnlySkins.some((id) => file.startsWith(id + "/")));
   const check = (cond, detail) => {
     if (!cond) errors.push(detail);
   };
@@ -940,7 +979,7 @@ async function audit(browser, options) {
         "list_routing_rules",
         "get_core_connections",
         "core_logs",
-        "get_autostart_status",
+        mobileOs ? "get_app_settings" : "get_autostart_status",
       ][tab];
       if (tab === 3) await page.getByRole("button", { name: "添加订阅", exact: true }).first().waitFor();
       if (tab !== 5 || state !== "empty") await page.waitForFunction((key) => window.calls[key], command);
@@ -956,7 +995,10 @@ async function audit(browser, options) {
         else
           await page.locator('main button[aria-label="断开"]').nth(state === "loaded" ? 79 : 2).waitFor();
       }
-      if (tab === 7) await page.getByRole("switch", { name: "开机自动启动" }).first().waitFor();
+      if (tab === 7) {
+        if (mobileOs) await page.locator("main [role=switch]").first().waitFor();
+        else await page.getByRole("switch", { name: "开机自动启动" }).first().waitFor();
+      }
       await page.evaluate(ready);
       if (tab === 4 && state === "failure") {
         // The notebook hover background used to hide the retry button text.
@@ -1017,11 +1059,19 @@ async function audit(browser, options) {
           (await page.locator("main [role=status]").filter({ hasText: "连接列表刷新失败" }).count()) === 1,
           [tab, "missing failed read"],
         );
-      if (tab === 7)
-        check((await page.getByRole("switch", { name: "开机自动启动" }).count()) === 1, [
-          tab,
-          "duplicate settings",
-        ]);
+      if (tab === 7) {
+        if (mobileOs) {
+          check((await page.getByRole("switch", { name: "开机自动启动" }).count()) === 0, [
+            tab,
+            "desktop autostart shown on mobile",
+          ]);
+        } else {
+          check((await page.getByRole("switch", { name: "开机自动启动" }).count()) === 1, [
+            tab,
+            "duplicate settings",
+          ]);
+        }
+      }
       if (tab === 1) {
         if (width < 768) {
           const unused = await page.evaluate(() => performance.getEntriesByType("resource")
@@ -1092,8 +1142,8 @@ async function audit(browser, options) {
         await checkLabels("dialog " + tab);
         if (tab === 1) {
           const cards = dialog.locator("button[aria-pressed]");
-          check((await cards.count()) === skins.length, [tab, "skin count"]);
-          for (const file of covers) {
+          check((await cards.count()) === expectedSkins.length, [tab, "skin count"]);
+          for (const file of expectedCovers) {
             // Moonlit's selected card also has a pencil bow with its own dark filter.
             const cover = cards.locator(`img[src="/themes/${file}"]`);
             check(await cover.evaluateAll((images) =>
@@ -1104,6 +1154,14 @@ async function audit(browser, options) {
               const paper = await cover.evaluate((img) => getComputedStyle(img).backgroundColor);
               check(/^rgb\(/.test(paper) && paper.match(/\d+/g).every((v) => Number(v) > 165),
                 [tab, "moonlit cover paper", paper]);
+            }
+          }
+          if (!mobileOs) {
+            for (const mobileId of mobileOnlySkins) {
+              check(
+                (await cards.locator(`img[src^="/themes/${mobileId}/"]`).count()) === 0,
+                [tab, "mobile-only skin leaked to desktop picker", mobileId]
+              );
             }
           }
         }
@@ -1159,19 +1217,57 @@ async function audit(browser, options) {
     if (process.argv[2] === "runtime") return await runtime(b);
     if (process.argv[2] === "bench") return await bench(b);
     if (process.argv[2] === "previews") return await previews(b, process.argv[3], process.argv[4]);
+    if (process.argv[2] === "desktop-guard") {
+      const errors = [];
+      const page = await open(b, {
+        width: 1440,
+        height: 900,
+        theme: "light",
+        skin: "translucent-mist",
+        state: "loaded",
+        mobileOs: false,
+        errors,
+      });
+      try {
+        await page.waitForFunction(() => window.calls.get_components_health);
+        await page.evaluate(ready);
+        const applied = await page.evaluate(() => document.documentElement.dataset.uiTheme);
+        if (applied !== "architectural-sketch") throw Error("Desktop did not fall back: " + applied);
+        const mistImgs = await page.evaluate(() =>
+          [...document.images].filter((img) => (img.getAttribute("src") || "").includes("/translucent-mist/")).length
+        );
+        if (mistImgs !== 0) throw Error("Desktop mounted mist images: " + mistImgs);
+        await page.getByRole("button", { name: "界面主题风格", exact: true }).first().click();
+        const dialog = page.locator("dialog.nova-modal-dialog[open]").last();
+        await dialog.locator("button[aria-pressed]").first().waitFor();
+        const cardCount = await dialog.locator("button[aria-pressed]").count();
+        const hasMistText = await dialog.evaluate((d) => d.innerText.includes("琉璃微光"));
+        if (cardCount !== skins.length - mobileOnlySkins.length || hasMistText) {
+          throw Error(`Desktop picker leaked mobile-only skin (cards=${cardCount}, hasMist=${hasMistText})`);
+        }
+        if (errors.length) throw Error(errors.join(", "));
+        console.log("desktop-guard ok:", { applied, cardCount, mistImgs });
+      } finally {
+        await page.close();
+      }
+      return;
+    }
     const items = [], filter = process.argv[2] ? new RegExp(process.argv[2]) : null;
-    for (const skin of skins)
+    for (const skin of skins) {
+      const mobileOnly = mobileOnlySkins.includes(skin);
+      const skinWidths = mobileOnly ? widths.filter(([w]) => w < 768) : widths;
       for (const theme of ["light", "dark"]) {
-        for (const [width, height] of widths)
+        for (const [width, height] of skinWidths)
           for (const state of cases) {
             if (filter && !filter.test([skin, theme, width, state].join(" "))) continue;
-            items.push({ width, height, theme, skin, state });
+            items.push({ width, height, theme, skin, state, mobileOs: mobileOnly });
           }
         for (const [width, height] of [[320, 700], [360, 800]]) {
           if (filter && !filter.test([skin, theme, width, "long narrow"].join(" "))) continue;
-          items.push({ width, height, theme, skin, state: "long", narrow: true });
+          items.push({ width, height, theme, skin, state: "long", narrow: true, mobileOs: mobileOnly });
         }
       }
+    }
     const narrow = items.filter((item) => item.narrow).length;
     let failed = 0,
       cursor = 0,

@@ -5,7 +5,7 @@ import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { ALL_PROTOCOLS } from "../lib/protocols";
-import { UI_THEMES } from "../lib/themes";
+import { DESKTOP_UI_THEMES, UI_THEMES } from "../lib/themes";
 import { useAppStore } from "../stores/appStore";
 import { SkinPickerModal } from "../components/SkinPickerModal";
 import { Sidebar } from "../components/Sidebar";
@@ -49,7 +49,11 @@ describe("Chinese UI", () => {
           expect(html).toContain('aria-label="导航菜单"');
           expect(html).toContain('aria-label="界面主题风格"');
           expect(html).toContain("dashboard-fg-layer");
-          if (uiTheme === "celestial-atlas" || uiTheme === "jade-landscape") {
+          if (
+            uiTheme === "translucent-mist" ||
+            uiTheme === "celestial-atlas" ||
+            uiTheme === "jade-landscape"
+          ) {
             expect(html).toContain(`/themes/${uiTheme}/`);
           } else {
             expect(html).toContain(uiTheme === "moonlit-sketch" ? "moonlit-stage" : "structural-study-art");
@@ -68,10 +72,61 @@ describe("Chinese UI", () => {
     }
   });
 
-  it("shows each illustrated cover in the picker regardless of the current skin", () => {
+  it("shows only desktop skins on desktop and includes mobile-only skins on mobile", () => {
+    const desktopPlatform = {
+      os: "windows",
+      arch: "x86_64",
+      is_mobile: false,
+      supports_system_proxy: true,
+      supports_autostart: true,
+      supports_tray: true,
+      supports_screen_qr: true,
+      supports_core_update: true,
+      supports_tun: true,
+      distro: null,
+      supports_linux_setcap: false,
+      is_debug_build: false,
+      build_channel: "release",
+      distribution_channel: "direct",
+      supports_in_app_update: true,
+    };
+    const mobilePlatform = {
+      os: "android",
+      arch: "aarch64",
+      is_mobile: true,
+      supports_system_proxy: false,
+      supports_autostart: false,
+      supports_tray: false,
+      supports_screen_qr: false,
+      supports_core_update: false,
+      supports_tun: true,
+      distro: null,
+      supports_linux_setcap: false,
+      is_debug_build: false,
+      build_channel: "release",
+      distribution_channel: "direct",
+      supports_in_app_update: true,
+    };
+
+    for (const { id: uiTheme } of DESKTOP_UI_THEMES) {
+      for (const theme of ["light", "dark"] as const) {
+        useAppStore.setState({ uiTheme, theme, platformInfo: desktopPlatform });
+        const html = renderToStaticMarkup(<SkinPickerModal isOpen onClose={vi.fn()} />);
+        expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
+        expect(html.match(/aria-pressed="false"/g)).toHaveLength(DESKTOP_UI_THEMES.length - 1);
+        expect(html).not.toContain("/themes/translucent-mist/");
+        expect(html).not.toContain(i18n.t("settings.uiThemes.translucentMist.name"));
+        for (const item of DESKTOP_UI_THEMES) {
+          expect(html).toContain(i18n.t(item.nameKey));
+          if (item.coverImage) expect(html).toContain(`src="${item.coverImage}"`);
+        }
+        expect(renderToStaticMarkup(<SkinPickerModal isOpen={false} onClose={vi.fn()} />)).toBe("");
+      }
+    }
+
     for (const { id: uiTheme } of UI_THEMES) {
       for (const theme of ["light", "dark"] as const) {
-        useAppStore.setState({ uiTheme, theme });
+        useAppStore.setState({ uiTheme, theme, platformInfo: mobilePlatform });
         const html = renderToStaticMarkup(<SkinPickerModal isOpen onClose={vi.fn()} />);
         expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
         expect(html.match(/aria-pressed="false"/g)).toHaveLength(UI_THEMES.length - 1);
@@ -79,7 +134,6 @@ describe("Chinese UI", () => {
           expect(html).toContain(i18n.t(item.nameKey));
           if (item.coverImage) expect(html).toContain(`src="${item.coverImage}"`);
         }
-        expect(renderToStaticMarkup(<SkinPickerModal isOpen={false} onClose={vi.fn()} />)).toBe("");
       }
     }
   });
@@ -114,10 +168,16 @@ describe("Chinese UI", () => {
         mobileVisibleNodes: nodes, selectedIds: new Set(["n1"]),
       }} />;
     }
-    const html = renderToStaticMarkup(<LoadedGrid />);
-    expect(html).toMatch(/<button [^>]*aria-label="批量选择节点“示例”" aria-pressed="true"/);
-    expect(html.match(/aria-label="测试“示例”的延迟（连接超时）"/g)).toHaveLength(2);
-    expect(html).not.toContain("Timeout");
+    vi.stubGlobal("window", { innerWidth: 1440 });
+    const desktopHtml = renderToStaticMarkup(<LoadedGrid />);
+    expect(desktopHtml).toMatch(/<button [^>]*aria-label="批量选择节点“示例”" aria-pressed="true"/);
+    expect(desktopHtml.match(/aria-label="测试“示例”的延迟（连接超时）"/g)).toHaveLength(1);
+    expect(desktopHtml).not.toContain("Timeout");
+
+    vi.stubGlobal("window", { innerWidth: 390 });
+    const mobileHtml = renderToStaticMarkup(<LoadedGrid />);
+    expect(mobileHtml.match(/aria-label="测试“示例”的延迟（连接超时）"/g)).toHaveLength(1);
+    expect(mobileHtml).not.toContain("Timeout");
   });
 
   it("localizes protocol form hints while retaining transport values", () => {

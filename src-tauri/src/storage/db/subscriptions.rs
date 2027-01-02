@@ -136,7 +136,7 @@ impl Database {
     }
 
     pub fn get_subscription(&self, id: &str) -> StorageResult<Option<Subscription>> {
-        self.subscription_conn(&self.conn.lock(), id)
+        self.subscription_conn(&self.read_conn.lock(), id)
     }
 
     pub(super) fn subscription_conn(
@@ -300,7 +300,7 @@ impl Database {
     }
 
     pub fn list_subscriptions(&self) -> StorageResult<Vec<Subscription>> {
-        self.list_subscriptions_conn(&self.conn.lock())
+        self.list_subscriptions_conn(&self.read_conn.lock())
     }
 
     pub(super) fn list_subscriptions_conn(

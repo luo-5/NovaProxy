@@ -1,7 +1,48 @@
 use super::AppState;
-use crate::model::settings::{normalize_android_per_app_packages, validate_allow_lan_settings};
-use crate::model::{AppSettings, LogLevel};
+use crate::model::settings::{
+    normalize_android_per_app_packages, normalize_ui_theme_for_platform,
+    validate_allow_lan_settings,
+};
+use crate::model::{AppSettings, CoreType, LogLevel};
 use crate::monitor::{format_verbose_env_banner, set_verbose_logging, LogStream};
+
+/// Returns `true` when changing from `prev` to `next` modifies any setting that alters the
+/// generated core configuration.
+///
+/// When `active_core` is `SingBox` or `Mihomo` and LAN sharing is off on both sides, toggling
+/// `system_proxy` alone (Local Port <-> System Proxy without changing `tun_mode`) does not alter
+/// the generated core config, avoiding unnecessary core restarts on the next node switch.
+pub fn app_settings_core_config_changed(
+    prev: &AppSettings,
+    next: &AppSettings,
+    active_core: Option<CoreType>,
+) -> bool {
+    let sysproxy_only_noop = prev.tun_mode == next.tun_mode
+        && !prev.allow_lan
+        && !next.allow_lan
+        && matches!(active_core, Some(CoreType::SingBox | CoreType::Mihomo));
+    let system_proxy_affects = prev.system_proxy != next.system_proxy && !sysproxy_only_noop;
+
+    system_proxy_affects
+        || prev.tun_mode != next.tun_mode
+        || prev.mixed_port != next.mixed_port
+        || prev.socks_port != next.socks_port
+        || prev.http_port != next.http_port
+        || prev.clash_api_port != next.clash_api_port
+        || prev.clash_api_secret != next.clash_api_secret
+        || prev.allow_lan != next.allow_lan
+        || prev.allow_lan_username != next.allow_lan_username
+        || prev.allow_lan_password != next.allow_lan_password
+        || prev.auto_port_fallback != next.auto_port_fallback
+        || prev.ipv6 != next.ipv6
+        || prev.routing_mode != next.routing_mode
+        || prev.preferred_core != next.preferred_core
+        || prev.log_level != next.log_level
+        || prev.verbose_diagnostics != next.verbose_diagnostics
+        || prev.android_root_mode != next.android_root_mode
+        || prev.android_per_app_mode != next.android_per_app_mode
+        || prev.android_per_app_packages != next.android_per_app_packages
+}
 pub fn emit_verbose_env_banner(state: &AppState, settings: &AppSettings) {
     let status = state.core_manager.status();
     let active_core = status.active_core;
@@ -75,9 +116,7 @@ pub fn merge_app_settings_patch(
     if updated.failover_failure_threshold == 0 {
         updated.failover_failure_threshold = 1;
     }
-    if updated.ui_theme.trim().is_empty() {
-        updated.ui_theme = "architectural-sketch".to_string();
-    }
+    updated.ui_theme = normalize_ui_theme_for_platform(&updated.ui_theme);
     updated.android_per_app_packages =
         normalize_android_per_app_packages(&updated.android_per_app_packages);
     validate_allow_lan_settings(&updated)?;
@@ -111,12 +150,15 @@ pub fn apply_app_settings_patch(
         .is_some_and(|m| m.contains_key("routing_mode"));
     let sync_ipv6 = patch.as_object().is_some_and(|m| m.contains_key("ipv6"));
 
+    let active_core = state.core_manager.status().active_core;
     let (updated, affects_core_config, prev_verbose) =
         state
             .db
             .modify_app_settings_atomic(sync_routing, sync_ipv6, |current| {
                 let was_verbose = current.verbose_diagnostics;
-                let (merged, affects_core) = merge_app_settings_patch(current, &patch)?;
+                let prev = current.clone();
+                let (merged, _) = merge_app_settings_patch(current, &patch)?;
+                let affects_core = app_settings_core_config_changed(&prev, &merged, active_core);
                 *current = merged.clone();
                 Ok((true, (merged, affects_core, was_verbose)))
             })?;

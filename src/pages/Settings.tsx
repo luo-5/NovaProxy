@@ -1,5 +1,6 @@
 import React from "react";
 import { ShieldAlert } from "../components/icons/SketchIcons";
+import { useIsDesktopViewport } from "../hooks/useIsDesktopViewport";
 import { LanAuthConfirmModal } from "../components/LanAuthConfirmModal";
 import { AndroidPerAppModal } from "../components/AndroidPerAppModal";
 import { MobileSettings } from "./settings/MobileSettings";
@@ -10,6 +11,7 @@ import { PreferencesAndRecovery } from "./settings/PreferencesAndRecovery";
 import { useSettings } from "./settings/useSettings";
 
 export const Settings: React.FC = () => {
+  const isDesktop = useIsDesktopViewport();
   const state = useSettings();
   const {
     t, appSettings, lanUsername, setLanUsername, lanPassword, setLanPassword,
@@ -79,16 +81,17 @@ export const Settings: React.FC = () => {
         </div>
       )}
 
-      <MobileSettings state={state} />
-
-      {/* Desktop Layout (100% intact) */}
-      <div className="settings-page-grid hidden md:block space-y-6">
-
-      <NetworkSettings state={state} />
-      <SystemSettings state={state} />
-      <CoreUpdates state={state} />
-      <PreferencesAndRecovery state={state} />
-      </div>
+      {isDesktop ? (
+        /* Desktop Layout (100% intact, single-viewport mount) */
+        <div className="settings-page-grid space-y-6">
+          <NetworkSettings state={state} />
+          <SystemSettings state={state} />
+          <CoreUpdates state={state} />
+          <PreferencesAndRecovery state={state} />
+        </div>
+      ) : (
+        <MobileSettings state={state} />
+      )}
 
       {/* WP-03: risk confirmation with mandatory credentials before enabling LAN sharing */}
       <LanAuthConfirmModal

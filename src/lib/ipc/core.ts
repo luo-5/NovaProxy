@@ -5,7 +5,7 @@ import type {
   LogFileInfo, LogLevel, TelemetrySummary, TrafficStatsSummary,
 } from "../../types/bindings";
 import { sanitizeFrontendDiagnosticText } from "../diagnosticText";
-import { trackedInvoke } from "./transport";
+import { dedupeInflight, trackedInvoke } from "./transport";
 
 export async function getCoreDefaultConfig(mixedPort?: number): Promise<string> {
   return await trackedInvoke<string>("core_default_config", { mixedPort });
@@ -28,7 +28,9 @@ export async function coreRestart(
 }
 
 export async function coreStatus(): Promise<CoreStatusInfo> {
-  return await trackedInvoke<CoreStatusInfo>("core_status");
+  return await dedupeInflight("core_status", () =>
+    trackedInvoke<CoreStatusInfo>("core_status")
+  );
 }
 
 export async function coreLogs(
@@ -40,6 +42,10 @@ export async function coreLogs(
 
 export async function coreClearLogs(): Promise<void> {
   return await trackedInvoke<void>("core_clear_logs");
+}
+
+export async function setLiveLogStreamEnabled(enabled: boolean): Promise<void> {
+  await invoke<void>("set_live_log_stream_enabled", { enabled }).catch(() => {});
 }
 
 export async function onCoreLog(

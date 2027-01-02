@@ -68,7 +68,7 @@ pub(crate) fn simulate_for_core(
     let mut trace = Vec::new();
     let mut caveats = Vec::new();
 
-    // 1. Direct / Global mode short-circuits
+    // 1. Direct mode short-circuit
     if routing.mode == RoutingMode::Direct {
         trace.push(RuleEvaluationStep {
             stage: "mode".to_string(),
@@ -89,6 +89,43 @@ pub(crate) fn simulate_for_core(
         });
     }
 
+    // 2. Private network bypass (honored in both Rule and Global modes)
+    if routing.private_direct {
+        if let Some(ip) = ip_opt {
+            let is_priv = if xray {
+                XRAY_PRIVATE
+                    .iter()
+                    .any(|cidr| matching::ip_matches_cidr(ip, cidr))
+            } else {
+                is_non_public_ip(ip)
+            };
+            trace.push(RuleEvaluationStep {
+                stage: "private_direct".to_string(),
+                matched: is_priv,
+                detail: if is_priv {
+                    format!("{ip} is private/non-public -> DIRECT")
+                } else {
+                    format!("{ip} is public")
+                },
+            });
+            if is_priv {
+                return Ok(RuleSimulationResult {
+                    normalized_host: host,
+                    detected_kind,
+                    resolved_port,
+                    final_action: "direct".to_string(),
+                    resolved_target_label: "DIRECT".to_string(),
+                    matched_rule_source: "private_direct".to_string(),
+                    matched_rule_summary: "Private/LAN IP -> DIRECT".to_string(),
+                    matched_rule_id: None,
+                    ruleset_caveats: caveats,
+                    trace,
+                });
+            }
+        }
+    }
+
+    // 3. Global mode short-circuit (for all non-private traffic)
     if routing.mode == RoutingMode::Global {
         if ipv4_only_egress && matches!(ip_opt, Some(IpAddr::V6(_))) {
             trace.push(RuleEvaluationStep {
@@ -127,42 +164,6 @@ pub(crate) fn simulate_for_core(
             ruleset_caveats: caveats,
             trace,
         });
-    }
-
-    // 2. Private network bypass
-    if routing.private_direct {
-        if let Some(ip) = ip_opt {
-            let is_priv = if xray {
-                XRAY_PRIVATE
-                    .iter()
-                    .any(|cidr| matching::ip_matches_cidr(ip, cidr))
-            } else {
-                is_non_public_ip(ip)
-            };
-            trace.push(RuleEvaluationStep {
-                stage: "private_direct".to_string(),
-                matched: is_priv,
-                detail: if is_priv {
-                    format!("{ip} is private/non-public -> DIRECT")
-                } else {
-                    format!("{ip} is public")
-                },
-            });
-            if is_priv {
-                return Ok(RuleSimulationResult {
-                    normalized_host: host,
-                    detected_kind,
-                    resolved_port,
-                    final_action: "direct".to_string(),
-                    resolved_target_label: "DIRECT".to_string(),
-                    matched_rule_source: "private_direct".to_string(),
-                    matched_rule_summary: "Private/LAN IP -> DIRECT".to_string(),
-                    matched_rule_id: None,
-                    ruleset_caveats: caveats,
-                    trace,
-                });
-            }
-        }
     }
 
     // Only validate tags if the matched action actually names a target.

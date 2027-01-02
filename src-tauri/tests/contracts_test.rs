@@ -36,6 +36,7 @@ fn runtime_events_preserve_nullability_and_discriminators() {
         expected[field] = json!(null);
     }
     expected["ruleset_requires_restart"] = json!(false);
+    expected["status_seq"] = json!(0);
     assert_eq!(json!(status), expected);
     assert_eq!(
         serde_json::from_value::<CoreStatusInfo>(expected).unwrap(),

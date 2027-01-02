@@ -1,0 +1,971 @@
+/* Translucent Mist (琉璃微光) · default minimalist frosted-glass skin.
+ * Airy glacial-blue light mode & deep obsidian-sapphire dark mode, adaptive aurora stage,
+ * tactile physics-based spring feedback, and subtle compositor-only breathing motion.
+ */
+
+:root[data-ui-theme="translucent-mist"] {
+  --canvas: #EAF3F8;
+  --paper: #FFFFFF;
+  --paper-muted: #F0F6FA;
+  --sidebar: #F6FAFD;
+  --ink-6b: #0D1B2A;
+  --ink-4b: #17283D;
+  --ink-2b: #31465E;
+  --ink-hb: #4D627A;
+  --ink-2h: #8399B0;
+  --ink-rgb: 23 40 61;
+  --line: #C8D9E6;
+  --key-line: #C2D5E4;
+  --control-line: #9BB4C8;
+  --line-soft: rgba(45, 78, 112, 0.13);
+  --graphite-shadow: rgba(15, 39, 68, 0.08);
+  --accent-blue: #1355C4;
+  --status: #076859;
+  --mist-glow-blue: #2B7BF6;
+  --mist-glow-mint: #35D0BA;
+  --mist-wave-a: #B7CCE0;
+  --mist-wave-b: #CBDCE9;
+  --mist-wave-c: #DDE9F2;
+  --mist-wave-sheen: #FFFFFF;
+  --mist-wave-rim: rgba(255, 255, 255, 0.88);
+  --sketch-amber: #8E4E07;
+  --sketch-red: #B8242D;
+  --sketch-grid: #7D95AC;
+  --sketch-backdrop: rgba(10, 22, 40, 0.42);
+  --hatch-opacity: 0.06;
+
+  /* Crisp modern sans-serif typography across headings and metrics. */
+  --serif: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --paper-texture: none;
+  --paper-texture-size: auto;
+
+  /* Tailwind HSL triplets (all pairs >= 4.5:1 WCAG AA). */
+  --background: 202 48% 95%;
+  --foreground: 213 46% 16%;
+  --paper-hsl: 0 0% 100%;
+  --primary: 218 82% 42%;
+  --primary-foreground: 0 0% 100%;
+  --muted: 204 42% 95%;
+  --secondary-foreground: 213 33% 24%;
+  --muted-foreground: 212 23% 38%;
+  --destructive: 356 67% 43%;
+  --destructive-foreground: 0 0% 100%;
+  --input: 206 27% 62%;
+  --sketch-green-hsl: 171 87% 22%;
+  --sketch-amber-hsl: 32 91% 29%;
+  --sketch-red-hsl: 356 67% 43%;
+
+  /* Frosted surface variables */
+  --mist-surface: color-mix(in oklab, var(--paper) 84%, transparent);
+  --mist-surface-strong: color-mix(in oklab, var(--paper) 92%, transparent);
+  --mist-surface-edge: rgba(255, 255, 255, 0.78);
+  --mist-ambient-canvas:
+    radial-gradient(ellipse 68% 54% at 14% 8%, rgba(164, 214, 248, 0.42), transparent 64%),
+    radial-gradient(ellipse 62% 52% at 88% 92%, rgba(139, 232, 222, 0.28), transparent 62%),
+    linear-gradient(155deg, #E8F2F8 0%, #EEF6FA 52%, #E6F2F6 100%);
+
+  --sketch-organic-radius: 14px;
+  --sketch-control-radius: 10px;
+  --radius: 12px;
+}
+
+:root.dark[data-ui-theme="translucent-mist"] {
+  --canvas: #0A111F;
+  --paper: #111B2E;
+  --paper-muted: #17243C;
+  --sidebar: #0D1627;
+  --ink-6b: #F4F8FD;
+  --ink-4b: #E6EFFA;
+  --ink-2b: #C5D6EC;
+  --ink-hb: #9AB2CE;
+  --ink-2h: #566D8B;
+  --ink-rgb: 230 239 250;
+  --line: #253754;
+  --key-line: #2D4263;
+  --control-line: #435E86;
+  --line-soft: rgba(148, 184, 224, 0.16);
+  --graphite-shadow: rgba(2, 6, 16, 0.44);
+  --accent-blue: #64A9FF;
+  --status: #3ED6BE;
+  --mist-glow-blue: #529BFF;
+  --mist-glow-mint: #3ED6BE;
+  --mist-wave-a: #384F72;
+  --mist-wave-b: #2A4362;
+  --mist-wave-c: #32506E;
+  --mist-wave-sheen: #8CB6E8;
+  --mist-wave-rim: rgba(186, 224, 255, 0.56);
+  --sketch-amber: #F2B857;
+  --sketch-red: #FF8589;
+  --sketch-grid: #566D8B;
+  --sketch-backdrop: rgba(3, 7, 16, 0.72);
+  --hatch-opacity: 0.08;
+
+  --background: 220 51% 8%;
+  --foreground: 213 67% 94%;
+  --paper-hsl: 219 46% 12%;
+  --primary: 213 100% 70%;
+  --primary-foreground: 220 51% 8%;
+  --muted: 219 45% 16%;
+  --secondary-foreground: 213 52% 87%;
+  --muted-foreground: 212 36% 71%;
+  --destructive: 358 100% 76%;
+  --destructive-foreground: 220 51% 8%;
+  --input: 216 33% 40%;
+  --sketch-green-hsl: 171 65% 54%;
+  --sketch-amber-hsl: 38 86% 65%;
+  --sketch-red-hsl: 358 100% 76%;
+
+  --mist-surface: color-mix(in oklab, var(--paper) 82%, transparent);
+  --mist-surface-strong: color-mix(in oklab, var(--paper) 91%, transparent);
+  --mist-surface-edge: rgba(164, 206, 255, 0.12);
+  --mist-ambient-canvas:
+    radial-gradient(ellipse 68% 54% at 14% 10%, rgba(46, 118, 224, 0.17), transparent 62%),
+    radial-gradient(ellipse 60% 52% at 88% 90%, rgba(42, 186, 168, 0.12), transparent 60%),
+    linear-gradient(155deg, #09101D 0%, #0C1526 52%, #091321 100%);
+}
+
+/* Derived semantic tokens shared cleanly across Light & Dark. */
+:root[data-ui-theme="translucent-mist"] {
+  --ink: var(--ink-4b);
+  --ink-hsl: var(--foreground);
+  --card: var(--paper-hsl);
+  --card-foreground: var(--foreground);
+  --popover: var(--paper-hsl);
+  --popover-foreground: var(--foreground);
+  --secondary: var(--muted);
+  --accent: var(--primary);
+  --accent-foreground: var(--primary-foreground);
+  --border: var(--input);
+  --ring: var(--primary);
+  --down: var(--accent-blue);
+  --up: var(--status);
+  --active-wash: color-mix(in oklab, var(--accent-blue) 7%, transparent);
+  --accent-blue-wash: color-mix(in oklab, var(--accent-blue) 9%, transparent);
+  --status-edge: color-mix(in oklab, var(--status) 68%, transparent);
+  --latency-good: var(--status);
+  --latency-mid: var(--sketch-amber);
+  --latency-bad: var(--sketch-red);
+  --sketch-charcoal: var(--ink);
+  --sketch-blue: var(--accent-blue);
+  --sketch-blue-hsl: var(--primary);
+  --sketch-green: var(--status);
+  --sketch-blue-ink: var(--accent-blue);
+  --sketch-green-ink: var(--status);
+  --sketch-amber-ink: var(--sketch-amber);
+  --sketch-red-ink: var(--sketch-red);
+  --sketch-blue-soft: color-mix(in oklab, var(--accent-blue) 9%, transparent);
+  --sketch-green-soft: color-mix(in oklab, var(--status) 9%, transparent);
+  --sketch-amber-soft: color-mix(in oklab, var(--sketch-amber) 9%, transparent);
+  --sketch-red-soft: color-mix(in oklab, var(--sketch-red) 9%, transparent);
+  --sketch-hatch-line: transparent;
+  --sketch-hatch-line-soft: transparent;
+}
+
+/* ==========================================================================
+ * Ambient Glass Canvas, Rail & Frosted Surfaces
+ * ========================================================================== */
+
+:root[data-ui-theme="translucent-mist"] body,
+:root[data-ui-theme="translucent-mist"] main {
+  background-color: var(--canvas);
+  background-image: var(--mist-ambient-canvas);
+}
+
+:root[data-ui-theme="translucent-mist"] aside {
+  background: color-mix(in oklab, var(--sidebar) 86%, transparent);
+  border-color: var(--line-soft);
+  -webkit-backdrop-filter: blur(18px) saturate(1.18);
+  backdrop-filter: blur(18px) saturate(1.18);
+}
+
+:root[data-ui-theme="translucent-mist"] header {
+  background: color-mix(in oklab, var(--sidebar) 90%, transparent);
+  border-color: var(--line-soft);
+  -webkit-backdrop-filter: blur(16px) saturate(1.15);
+  backdrop-filter: blur(16px) saturate(1.15);
+}
+
+/* Minimalist mobile bottom frosted-glass icon bar */
+.mist-bottom-nav {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: center;
+  padding: 6px 10px calc(6px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--line-soft);
+  background: color-mix(in oklab, var(--sidebar) 88%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(1.22);
+  backdrop-filter: blur(20px) saturate(1.22);
+  box-shadow: 0 -6px 24px var(--graphite-shadow);
+}
+
+@media (min-width: 768px) {
+  .mist-bottom-nav {
+    display: none;
+  }
+}
+
+.mist-bottom-nav-btn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 44px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  cursor: pointer;
+  transition-property: background-color, transform;
+  transition-duration: 240ms;
+  transition-timing-function: ease-out;
+  transition-timing-function: linear(0, 0.28 8%, 0.72 22%, 0.94 38%, 1.01 56%, 1 100%);
+}
+
+.mist-bottom-nav-btn:active {
+  transform: scale(0.9);
+  transition-duration: 100ms;
+}
+
+.mist-bottom-nav-icon {
+  width: 23px;
+  height: 23px;
+  object-fit: contain;
+  transition: transform 240ms ease-out, filter 220ms ease;
+}
+
+.mist-bottom-nav-btn[data-active="true"] .mist-bottom-nav-icon {
+  transform: translateY(-1px) scale(1.08);
+  filter: drop-shadow(0 3px 8px color-mix(in oklab, var(--mist-glow-blue) 36%, transparent));
+}
+
+.mist-bottom-nav-dot {
+  width: 14px;
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--mist-glow-blue), var(--mist-glow-mint));
+  opacity: 0;
+  transform: scaleX(0.35);
+  transition: opacity 220ms ease, transform 260ms ease-out;
+}
+
+.mist-bottom-nav-btn[data-active="true"] .mist-bottom-nav-dot {
+  opacity: 1;
+  transform: scaleX(1);
+}
+
+:root[data-ui-theme="translucent-mist"] .sidebar-brand-icon {
+  border-radius: 8px;
+}
+
+:root.dark[data-ui-theme="translucent-mist"] .sidebar-brand-icon {
+  filter: invert(0.92) hue-rotate(190deg) brightness(0.94) contrast(1.06);
+  border-radius: 8px;
+}
+
+:root[data-ui-theme="translucent-mist"] .draft-registration {
+  display: none;
+}
+
+/* Scrolling cards use crisp translucent glass fill without per-card live backdrop blur
+ * to avoid full-screen GPU blur compositing jank on mobile WebViews. */
+:root[data-ui-theme="translucent-mist"] :is(
+  .draft-card,
+  .sketch-card,
+  .sketch-node-card,
+  .editorial-fusion-card
+) {
+  border-radius: var(--sketch-organic-radius);
+  border-color: var(--key-line);
+  background: var(--mist-surface-strong);
+  box-shadow:
+    inset 0 1px 0 var(--mist-surface-edge),
+    0 2px 6px var(--graphite-shadow),
+    0 10px 24px var(--graphite-shadow);
+}
+
+/* Reserve real frosted backdrop-filter for fixed chrome, sheets, modals & toasts. */
+:root[data-ui-theme="translucent-mist"] :is(
+  .sketch-modal-panel,
+  dialog.nova-modal-dialog > div
+) {
+  border-radius: var(--sketch-organic-radius);
+  border-color: var(--key-line);
+  background: var(--mist-surface-strong);
+  -webkit-backdrop-filter: blur(16px) saturate(1.18);
+  backdrop-filter: blur(16px) saturate(1.18);
+  box-shadow:
+    inset 0 1px 0 var(--mist-surface-edge),
+    0 2px 6px var(--graphite-shadow),
+    0 12px 30px var(--graphite-shadow);
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-card-flat {
+  border-radius: 12px;
+  border-color: var(--line);
+  background: color-mix(in oklab, var(--paper-muted) 86%, transparent);
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-card-flat[role="button"]::after {
+  content: none;
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-card-flat[role="button"][aria-pressed="true"] {
+  border-left-width: 1px;
+  border-color: var(--accent-blue);
+  background: color-mix(in oklab, var(--accent-blue) 6%, var(--paper));
+  box-shadow: inset 0 1px 0 var(--mist-surface-edge), 0 0 0 1px color-mix(in oklab, var(--accent-blue) 55%, transparent);
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-hatch,
+:root[data-ui-theme="translucent-mist"] .sketch-hatch-soft {
+  background-image: none;
+  background-color: var(--mist-surface);
+  border-radius: var(--sketch-organic-radius);
+  border-color: var(--key-line);
+}
+
+/* ==========================================================================
+ * Controls, Navigation, Metrics & Tactile Physics-Based Easing
+ * ========================================================================== */
+
+:root[data-ui-theme="translucent-mist"] :is(
+  .sketch-btn,
+  .sketch-input,
+  .sketch-hero-btn,
+  .sketch-banner-warn,
+  .sketch-banner-danger,
+  .sketch-banner-info
+) {
+  border-radius: var(--sketch-control-radius);
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-btn {
+  transition-property: background-color, border-color, color, box-shadow, transform;
+  transition-duration: 240ms;
+  transition-timing-function: ease-out;
+  transition-timing-function: linear(0, 0.28 8%, 0.72 22%, 0.94 38%, 1.01 56%, 1 100%);
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-btn:not(.sketch-btn-primary):not(.sketch-btn-success):not(.sketch-btn-danger):not(.sketch-btn-ghost) {
+  border-color: var(--line);
+  background: var(--mist-surface-strong);
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-btn:not(.sketch-btn-primary):not(.sketch-btn-success):not(.sketch-btn-danger):not(.sketch-btn-ghost):hover:not(:disabled):not([aria-disabled="true"]) {
+  border-color: var(--control-line);
+  background: var(--paper);
+  transform: translateY(-1px);
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-btn:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: translateY(0) scale(0.975);
+  transition-duration: 100ms;
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-btn-primary {
+  border-color: var(--accent-blue);
+  background: var(--accent-blue);
+  color: hsl(var(--primary-foreground));
+  box-shadow: 0 3px 12px color-mix(in oklab, var(--accent-blue) 28%, transparent);
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-btn-primary:hover:not(:disabled):not([aria-disabled="true"]) {
+  border-color: var(--accent-blue);
+  background: color-mix(in oklab, var(--accent-blue) 92%, black);
+  color: hsl(var(--primary-foreground));
+  box-shadow: 0 6px 18px color-mix(in oklab, var(--accent-blue) 34%, transparent);
+  transform: translateY(-1px);
+}
+
+:root.dark[data-ui-theme="translucent-mist"] .sketch-btn-primary:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: color-mix(in oklab, var(--accent-blue) 90%, white);
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-btn-danger:hover:not(:disabled):not([aria-disabled="true"]),
+:root[data-ui-theme="translucent-mist"] .sketch-btn-success:hover:not(:disabled):not([aria-disabled="true"]) {
+  transform: translateY(-1px);
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-badge,
+:root[data-ui-theme="translucent-mist"] .sketch-pill {
+  border-radius: 999px;
+}
+
+:root[data-ui-theme="translucent-mist"] .dashboard-fg-layer {
+  gap: 10px;
+}
+
+:root[data-ui-theme="translucent-mist"] .mist-minimal-switch {
+  border-radius: 12px;
+  border: 1px solid var(--key-line);
+  background: var(--mist-surface-strong);
+  box-shadow:
+    inset 0 1px 0 var(--mist-surface-edge),
+    0 2px 6px var(--graphite-shadow),
+    0 8px 20px var(--graphite-shadow);
+  padding: 3px;
+}
+
+:root[data-ui-theme="translucent-mist"] .mist-minimal-switch .sketch-mode-btn {
+  min-height: 31px;
+  padding: 5px 6px;
+  font-size: 11.5px;
+}
+
+:root[data-ui-theme="translucent-mist"] :is(.sketch-segment, .sketch-mode-switch) {
+  border-radius: 11px;
+  padding: 3px;
+  border-color: var(--line);
+  background: color-mix(in oklab, var(--paper-muted) 88%, transparent);
+  gap: 2px;
+}
+
+:root[data-ui-theme="translucent-mist"] :is(.sketch-segment-item, .sketch-mode-btn) {
+  border-radius: 8px;
+  border-left: 0;
+  transition-property: background-color, color, box-shadow, transform;
+  transition-duration: 240ms;
+  transition-timing-function: ease-out;
+  transition-timing-function: linear(0, 0.34 10%, 0.8 28%, 0.98 48%, 1.01 66%, 1 100%);
+}
+
+:root[data-ui-theme="translucent-mist"] :is(.sketch-segment-item + .sketch-segment-item, .sketch-mode-btn + .sketch-mode-btn) {
+  border-left: 0;
+}
+
+:root[data-ui-theme="translucent-mist"] :is(
+  .sketch-segment-active,
+  .sketch-segment-item[aria-pressed="true"],
+  .sketch-mode-btn-active,
+  .sketch-mode-btn[aria-pressed="true"]
+) {
+  background: var(--paper);
+  color: var(--accent-blue);
+  box-shadow:
+    inset 0 1px 0 var(--mist-surface-edge),
+    0 2px 8px var(--graphite-shadow);
+  font-weight: 600;
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-nav-item {
+  border-radius: 10px;
+  transition-property: background-color, color, box-shadow, transform;
+  transition-duration: 200ms;
+  transition-timing-function: ease-out;
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-nav-item::before {
+  top: 9px;
+  bottom: 9px;
+  left: 2px;
+  width: 3px;
+  border-radius: 999px;
+  transition: background-color 200ms ease, transform 220ms ease;
+  transform: scaleY(0.4);
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-nav-active,
+:root[data-ui-theme="translucent-mist"] .sketch-nav-item[aria-current="page"] {
+  background: color-mix(in oklab, var(--accent-blue) 12%, var(--paper));
+  color: var(--accent-blue);
+  box-shadow: inset 0 1px 0 var(--mist-surface-edge), 0 2px 10px var(--graphite-shadow);
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-nav-active::before,
+:root[data-ui-theme="translucent-mist"] .sketch-nav-item[aria-current="page"]::before {
+  background: var(--accent-blue);
+  transform: scaleY(1);
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-metric-cell {
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: color-mix(in oklab, var(--paper-muted) 72%, var(--paper));
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-metric-cell::before,
+:root[data-ui-theme="translucent-mist"] .sketch-metric-cell::after {
+  display: none;
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-metric-value {
+  font-weight: 650;
+  letter-spacing: -0.025em;
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-node-card {
+  transition-property: border-color, background-color, box-shadow, transform;
+  transition-duration: 240ms;
+  transition-timing-function: ease-out;
+  transition-timing-function: linear(0, 0.3 9%, 0.76 25%, 0.96 44%, 1.01 62%, 1 100%);
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-node-card::before,
+:root[data-ui-theme="translucent-mist"] .sketch-node-card-selected::before,
+:root[data-ui-theme="translucent-mist"] .sketch-node-card-selected::after,
+:root[data-ui-theme="translucent-mist"] .sketch-node-card[aria-pressed="true"]::before,
+:root[data-ui-theme="translucent-mist"] .sketch-node-card[aria-pressed="true"]::after {
+  display: none;
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-node-card-selected,
+:root[data-ui-theme="translucent-mist"] .sketch-node-card[aria-pressed="true"] {
+  border-left-width: 1px;
+  border-color: var(--accent-blue);
+  background: color-mix(in oklab, var(--accent-blue) 6%, var(--paper));
+  box-shadow:
+    inset 0 1px 0 var(--mist-surface-edge),
+    0 0 0 1px color-mix(in oklab, var(--accent-blue) 65%, transparent),
+    0 10px 24px var(--graphite-shadow);
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-toggle {
+  border-radius: 999px;
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-toggle::after {
+  border-radius: 50%;
+  transition-property: transform, border-color;
+  transition-duration: 260ms;
+  transition-timing-function: ease-out;
+  transition-timing-function: linear(0, 0.36 9%, 0.85 25%, 1.04 42%, 1.01 60%, 1 100%);
+}
+
+:root[data-ui-theme="translucent-mist"] select.sketch-input {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%2331465E' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
+}
+
+:root.dark[data-ui-theme="translucent-mist"] select.sketch-input {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%23C5D6EC' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
+}
+
+:root[data-ui-theme="translucent-mist"] .sketch-input:is(:disabled, [aria-disabled="true"]) {
+  color: var(--ink-hb);
+  border-color: var(--line);
+  background: var(--paper-muted);
+  opacity: 1;
+}
+
+:root[data-ui-theme="translucent-mist"] .nova-toast {
+  border-radius: 12px;
+  background-color: var(--mist-surface-strong);
+  -webkit-backdrop-filter: blur(16px) saturate(1.18);
+  backdrop-filter: blur(16px) saturate(1.18);
+}
+
+/* ==========================================================================
+ * Mist Hero Stage · Adaptive Light/Dark Aurora + Centerpiece Glass Power Orb
+ * ========================================================================== */
+
+.mist-stage {
+  isolation: isolate;
+}
+
+:root[data-ui-theme="translucent-mist"] .font-serif {
+  font-family: var(--sans);
+}
+
+:root[data-ui-theme="translucent-mist"] .rounded-sketch-control,
+:root[data-ui-theme="translucent-mist"] .rounded-md {
+  border-radius: 8px;
+}
+
+:root[data-ui-theme="translucent-mist"] .rounded-sm {
+  border-radius: 6px;
+}
+
+:root[data-ui-theme="translucent-mist"] .rounded-sketch {
+  border-radius: var(--sketch-organic-radius);
+}
+
+.mist-backdrop-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  pointer-events: none;
+  user-select: none;
+}
+
+.mist-stage-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 42%, transparent 32%, color-mix(in oklab, var(--canvas) 22%, transparent) 100%);
+}
+
+@property --mist-wave-a {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #B7CCE0;
+}
+
+@property --mist-wave-b {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #CBDCE9;
+}
+
+@property --mist-wave-c {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #DDE9F2;
+}
+
+/* Flowing multi-layer translucent silk-glass waves behind the centerpiece power orb */
+.mist-wave-stage {
+  contain: layout paint;
+  mask-image: linear-gradient(to bottom, transparent 4%, black 22%, black 76%, transparent 98%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 4%, black 22%, black 76%, transparent 98%);
+  opacity: 0.72;
+  transition: opacity 850ms ease-out, --mist-wave-a 850ms ease-out, --mist-wave-b 850ms ease-out, --mist-wave-c 850ms ease-out;
+}
+
+.mist-wave-stage[data-connected="true"] {
+  --mist-wave-a: #7FB7FF;
+  --mist-wave-b: #74E1D1;
+  --mist-wave-c: #A7DCFF;
+  --mist-wave-sheen: #FFFFFF;
+  opacity: 0.96;
+}
+
+:root.dark .mist-wave-stage[data-connected="true"] {
+  --mist-wave-a: #3C82F6;
+  --mist-wave-b: #2CC8B4;
+  --mist-wave-c: #4DA4FF;
+  --mist-wave-sheen: #B8E1FF;
+  opacity: 0.92;
+}
+
+.mist-wave-stage[data-busy="true"] {
+  --mist-wave-a: #6CA8FA;
+  --mist-wave-b: #9AC6FF;
+  --mist-wave-c: #B8DCFF;
+  opacity: 0.86;
+}
+
+:root.dark .mist-wave-stage[data-busy="true"] {
+  --mist-wave-a: #3A7CF0;
+  --mist-wave-b: #4B92FA;
+  --mist-wave-c: #6BB0FF;
+  opacity: 0.84;
+}
+
+.mist-wave-band {
+  position: absolute;
+  left: 0;
+  right: 0;
+  overflow: hidden;
+}
+
+.mist-wave-band-back {
+  top: 8%;
+  height: 54%;
+}
+
+.mist-wave-band-mid {
+  top: 13%;
+  height: 56%;
+}
+
+.mist-wave-band-front {
+  top: 18%;
+  height: 50%;
+}
+
+@media (max-width: 1023px) {
+  .mist-wave-band-back { top: 14%; height: 60%; }
+  .mist-wave-band-mid { top: 18%; height: 62%; }
+  .mist-wave-band-front { top: 23%; height: 56%; }
+
+  :root[data-ui-theme="translucent-mist"] .dashboard-fg-layer {
+    padding-bottom: 0.25rem;
+  }
+}
+
+.mist-wave-sway {
+  width: 100%;
+  height: 100%;
+}
+
+.mist-wave-track {
+  display: block;
+  width: 200%;
+  height: 100%;
+  transform: translate3d(0, 0, 0);
+}
+
+:root[data-ui-theme="translucent-mist"] .editorial-mobile-fade {
+  background: linear-gradient(to bottom, transparent 0%, var(--canvas) 95%);
+}
+
+/* Centerpiece translucent power orb */
+.mist-power-orb {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-4b);
+  cursor: pointer;
+  isolation: isolate;
+  transition-property: transform, color;
+  transition-duration: 320ms;
+  transition-timing-function: ease-out;
+  transition-timing-function: linear(0, 0.27 8%, 0.72 22%, 0.96 39%, 1.03 55%, 1 78%, 1 100%);
+}
+
+/* Inner frosted glass disc inside the translucent power ring */
+.mist-power-orb::before {
+  content: "";
+  position: absolute;
+  inset: 17%;
+  z-index: 0;
+  border-radius: 999px;
+  background: radial-gradient(
+    circle at 34% 28%,
+    rgba(255, 255, 255, 0.92) 0%,
+    rgba(241, 248, 253, 0.74) 55%,
+    rgba(222, 237, 248, 0.62) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    inset 0 2px 6px rgba(255, 255, 255, 0.9),
+    0 10px 26px rgba(22, 54, 96, 0.11);
+  transition: background 360ms ease, box-shadow 360ms ease, border-color 360ms ease;
+}
+
+:root.dark .mist-power-orb::before {
+  background: radial-gradient(
+    circle at 34% 28%,
+    rgba(35, 55, 86, 0.88) 0%,
+    rgba(18, 30, 50, 0.84) 58%,
+    rgba(11, 19, 34, 0.92) 100%
+  );
+  border-color: rgba(146, 192, 245, 0.2);
+  box-shadow:
+    inset 0 1px 4px rgba(176, 214, 255, 0.18),
+    0 12px 30px rgba(2, 6, 18, 0.52);
+}
+
+/* Soft ambient glow halo behind the orb (pure opacity/transform animation only) */
+.mist-power-orb::after {
+  content: "";
+  position: absolute;
+  inset: -14%;
+  z-index: -1;
+  border-radius: 999px;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(0.92);
+  background:
+    radial-gradient(circle at 38% 50%, color-mix(in oklab, var(--mist-glow-blue) 28%, transparent) 18%, transparent 62%),
+    radial-gradient(circle at 62% 50%, color-mix(in oklab, var(--mist-glow-mint) 26%, transparent) 18%, transparent 62%);
+  transition: opacity 520ms ease-out, transform 520ms ease-out;
+}
+
+.mist-power-orb[aria-pressed="true"] {
+  color: var(--status);
+}
+
+.mist-power-orb[aria-pressed="true"]::after {
+  opacity: 0.72;
+  transform: scale(1);
+}
+
+.mist-power-orb[aria-pressed="true"]::before {
+  border-color: color-mix(in oklab, var(--mist-glow-mint) 36%, rgba(255, 255, 255, 0.85));
+}
+
+:root.dark .mist-power-orb[aria-pressed="true"]::before {
+  border-color: color-mix(in oklab, var(--mist-glow-mint) 38%, rgba(164, 206, 255, 0.2));
+}
+
+.mist-power-orb:hover:not(:disabled) {
+  transform: scale(1.032);
+}
+
+.mist-power-orb:hover:not(:disabled)::after {
+  opacity: 0.45;
+  transform: scale(1.02);
+}
+
+.mist-power-orb[aria-pressed="true"]:hover:not(:disabled)::after {
+  opacity: 0.9;
+  transform: scale(1.05);
+}
+
+.mist-power-orb:active:not(:disabled) {
+  transform: scale(0.955);
+  transition-duration: 110ms;
+}
+
+.mist-power-orb:disabled {
+  cursor: wait;
+}
+
+.mist-power-orb > svg {
+  position: relative;
+  z-index: 2;
+  transition: transform 280ms ease-out, opacity 240ms ease;
+}
+
+.mist-power-orb[data-busy="true"] > svg {
+  color: var(--accent-blue);
+}
+
+.mist-power-rim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Empty-state frosted 3D glass sculpture shadow */
+:root[data-ui-theme="translucent-mist"] .skin-empty-art {
+  max-height: 176px;
+  filter: drop-shadow(0 14px 18px rgba(24, 58, 96, 0.14));
+}
+
+:root.dark[data-ui-theme="translucent-mist"] .skin-empty-art {
+  filter: drop-shadow(0 14px 22px rgba(2, 8, 22, 0.56));
+}
+
+/* ==========================================================================
+ * Organic Compositor-Only Motion (strictly gated on reduced-motion)
+ * ========================================================================== */
+
+@media (prefers-reduced-motion: no-preference) {
+  .mist-turning {
+    animation: mist-orbit 1.35s linear infinite;
+    will-change: transform;
+  }
+
+  .mist-breathing {
+    animation: mist-ring-breathe 5.2s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .mist-power-orb[aria-pressed="true"]::after {
+    animation: mist-aura-breathe 5.2s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .mist-power-orb[data-busy="true"] > svg {
+    animation: mist-glyph-pulse 1.35s ease-in-out infinite;
+    will-change: opacity;
+  }
+
+  /* Fluid, natural parallax silk-wave glide (compositor-only, paused when hidden or idle) */
+  .mist-wave-track-1 {
+    animation: mist-wave-glide 22s linear infinite;
+  }
+
+  .mist-wave-track-2 {
+    animation: mist-wave-glide 15s linear infinite;
+    animation-delay: -5.5s;
+  }
+
+  .mist-wave-track-3 {
+    animation: mist-wave-glide 10.5s linear infinite;
+    animation-delay: -3s;
+  }
+
+  .mist-wave-sway-1 {
+    animation: mist-wave-swell 10s ease-in-out infinite;
+  }
+
+  .mist-wave-sway-2 {
+    animation: mist-wave-swell 8s ease-in-out infinite reverse;
+  }
+
+  .mist-wave-sway-3 {
+    animation: mist-wave-swell 6.5s ease-in-out infinite;
+    animation-delay: -2.2s;
+  }
+
+  .mist-wave-stage[data-paused="true"] :is(
+    .mist-wave-track-1,
+    .mist-wave-track-2,
+    .mist-wave-track-3,
+    .mist-wave-sway-1,
+    .mist-wave-sway-2,
+    .mist-wave-sway-3
+  ) {
+    animation-play-state: paused;
+  }
+
+  :root[data-ui-theme="translucent-mist"] .skin-empty-art {
+    animation: mist-glass-float 6.4s ease-in-out infinite;
+    will-change: transform;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mist-power-orb,
+  .mist-power-orb::after {
+    transition-duration: 120ms;
+  }
+
+  .mist-power-orb:hover:not(:disabled),
+  .mist-power-orb:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+@keyframes mist-orbit {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes mist-ring-breathe {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.96;
+  }
+  50% {
+    transform: scale(1.024);
+    opacity: 1;
+  }
+}
+
+@keyframes mist-aura-breathe {
+  0%, 100% {
+    transform: scale(0.97);
+    opacity: 0.56;
+  }
+  50% {
+    transform: scale(1.07);
+    opacity: 0.86;
+  }
+}
+
+@keyframes mist-glyph-pulse {
+  0%, 100% { opacity: 0.62; }
+  50% { opacity: 1; }
+}
+
+@keyframes mist-glass-float {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(0, -5px, 0); }
+}
+
+@keyframes mist-wave-glide {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-50%, 0, 0); }
+}
+
+@keyframes mist-wave-swell {
+  0%, 100% { transform: translate3d(0, 4px, 0) scaleY(0.98); }
+  50% { transform: translate3d(0, -6px, 0) scaleY(1.04); }
+}

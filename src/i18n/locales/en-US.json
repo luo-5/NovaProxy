@@ -755,10 +755,15 @@
     "skinPickerHint": "Pair any skin with light or dark mode",
     "uiThemeActive": "Active",
     "uiThemes": {
+      "translucentMist": {
+        "name": "Translucent Mist",
+        "desc": "Airy glacial glass surfaces with adaptive light and dark ambient glow.",
+        "badge": "Default"
+      },
       "architecturalSketch": {
         "name": "Architectural Sketch",
         "desc": "Ivory drafting paper, blueprint lines and watercolor elevations.",
-        "badge": "Default"
+        "badge": "Sketch"
       },
       "softSketch": {
         "name": "Soft Still-Life",

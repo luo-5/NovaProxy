@@ -260,36 +260,46 @@ pub fn check_wintun_status_with_context(
     #[cfg(target_os = "windows")]
     {
         let helper_ready_detail = if !elevated && service_state == ServiceState::Running {
-            match crate::system::helper_client::ping_helper_blocking(
-                std::time::Duration::from_millis(350),
-            ) {
-                Ok(pong) => {
-                    let has_tun_core = pong.installed_cores.iter().any(|c| {
-                        matches!(
-                            c.core,
-                            crate::model::CoreType::SingBox | crate::model::CoreType::Mihomo
-                        )
-                    });
-                    let dir_matches = work_dir.is_none_or(|expected| {
-                        let expected_canon = std::fs::canonicalize(expected)
-                            .unwrap_or_else(|_| expected.to_path_buf());
-                        crate::system::helper_protocol::normalize_windows_path_for_compare(
-                            &expected_canon,
-                        ) == crate::system::helper_protocol::normalize_windows_path_for_compare(
-                            Path::new(&pong.allowed_work_dir),
-                        )
-                    });
-                    if has_tun_core && dir_matches {
-                        Ok(pong.helper_version)
-                    } else if !has_tun_core {
-                        Err("NovaProxyHelper service is running but missing sing-box/mihomo; click Sync/Upgrade.".to_string())
-                    } else {
-                        Err("NovaProxyHelper authorized runtime directory does not match this app instance; click Sync/Upgrade.".to_string())
-                    }
+            if let Some(expected_work_dir) = work_dir {
+                let info = crate::system::helper_client::inspect_helper_service(
+                    bundled_cores_dir,
+                    override_cores_dir,
+                    expected_work_dir,
+                );
+                let has_tun_core = info.installed_cores.iter().any(|c| {
+                    matches!(
+                        c,
+                        crate::model::CoreType::SingBox | crate::model::CoreType::Mihomo
+                    )
+                });
+                if info.reachable && has_tun_core && !info.needs_sync {
+                    Ok(info.helper_version.unwrap_or_default())
+                } else if info.reachable && !has_tun_core {
+                    Err("NovaProxyHelper service is running but missing sing-box/mihomo; click Sync/Upgrade.".to_string())
+                } else {
+                    Err(info.detail)
                 }
-                Err(err) => Err(format!(
-                    "NovaProxyHelper service is running but pipe is unreachable: {err}"
-                )),
+            } else {
+                match crate::system::helper_client::ping_helper_blocking(
+                    std::time::Duration::from_millis(350),
+                ) {
+                    Ok(pong) => {
+                        let has_tun_core = pong.installed_cores.iter().any(|c| {
+                            matches!(
+                                c.core,
+                                crate::model::CoreType::SingBox | crate::model::CoreType::Mihomo
+                            )
+                        });
+                        if has_tun_core {
+                            Ok(pong.helper_version)
+                        } else {
+                            Err("NovaProxyHelper service is running but missing sing-box/mihomo; click Sync/Upgrade.".to_string())
+                        }
+                    }
+                    Err(err) => Err(format!(
+                        "NovaProxyHelper service is running but pipe is unreachable: {err}"
+                    )),
+                }
             }
         } else {
             Err(String::new())
@@ -395,39 +405,53 @@ pub fn check_wintun_status_with_context(
 
     #[cfg(target_os = "macos")]
     {
-        let _ = (bundled_cores_dir, override_cores_dir);
         let mut effective_service_state = service_state;
         let helper_ready_detail = if !elevated && service_state != ServiceState::NotInstalled {
-            match crate::system::helper_client::ping_helper_blocking(
-                std::time::Duration::from_millis(350),
-            ) {
-                Ok(pong) => {
-                    effective_service_state = ServiceState::Running;
-                    let has_tun_core = pong.installed_cores.iter().any(|c| {
-                        matches!(
-                            c.core,
-                            crate::model::CoreType::SingBox | crate::model::CoreType::Mihomo
-                        )
-                    });
-                    let dir_matches = work_dir.is_none_or(|expected| {
-                        let expected_canon = std::fs::canonicalize(expected)
-                            .unwrap_or_else(|_| expected.to_path_buf());
-                        let allowed_canon = std::fs::canonicalize(&pong.allowed_work_dir)
-                            .unwrap_or_else(|_| std::path::PathBuf::from(&pong.allowed_work_dir));
-                        expected_canon == allowed_canon
-                    });
-                    if has_tun_core && dir_matches {
-                        Ok(pong.helper_version)
-                    } else if !has_tun_core {
-                        Err("com.novaproxy.helper is running but missing sing-box/mihomo; click Sync/Upgrade.".to_string())
-                    } else {
-                        Err("com.novaproxy.helper authorized runtime directory does not match this app instance; click Sync/Upgrade.".to_string())
-                    }
+            if let Some(expected_work_dir) = work_dir {
+                let info = crate::system::helper_client::inspect_helper_service(
+                    bundled_cores_dir,
+                    override_cores_dir,
+                    expected_work_dir,
+                );
+                effective_service_state = info.service_state;
+                let has_tun_core = info.installed_cores.iter().any(|c| {
+                    matches!(
+                        c,
+                        crate::model::CoreType::SingBox | crate::model::CoreType::Mihomo
+                    )
+                });
+                if info.reachable && has_tun_core && !info.needs_sync {
+                    Ok(info.helper_version.unwrap_or_default())
+                } else if !info.reachable && service_state != ServiceState::Running {
+                    Err(String::new())
+                } else if info.reachable && !has_tun_core {
+                    Err("com.novaproxy.helper is running but missing sing-box/mihomo; click Sync/Upgrade.".to_string())
+                } else {
+                    Err(info.detail)
                 }
-                Err(err) if service_state == ServiceState::Running => Err(format!(
-                    "com.novaproxy.helper is running but socket is unreachable: {err}"
-                )),
-                Err(_) => Err(String::new()),
+            } else {
+                match crate::system::helper_client::ping_helper_blocking(
+                    std::time::Duration::from_millis(350),
+                ) {
+                    Ok(pong) => {
+                        effective_service_state = ServiceState::Running;
+                        let has_tun_core = pong.installed_cores.iter().any(|c| {
+                            matches!(
+                                c.core,
+                                crate::model::CoreType::SingBox | crate::model::CoreType::Mihomo
+                            )
+                        });
+                        if has_tun_core {
+                            Ok(pong.helper_version)
+                        } else {
+                            Err("com.novaproxy.helper is running but missing sing-box/mihomo; click Sync/Upgrade.".to_string())
+                        }
+                    }
+                    Err(err) if service_state == ServiceState::Running => Err(format!(
+                        "com.novaproxy.helper is running but socket is unreachable: {err}"
+                    )),
+                    Err(_) => Err(String::new()),
+                }
             }
         } else {
             Err(String::new())

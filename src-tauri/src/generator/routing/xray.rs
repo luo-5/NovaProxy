@@ -116,6 +116,13 @@ pub fn generate_xray_routing_with_targets(
             }));
         }
         RoutingMode::Global => {
+            if routing.private_direct {
+                rules.push(json!({
+                    "type": "field",
+                    "ip": XRAY_PRIVATE,
+                    "outboundTag": "direct"
+                }));
+            }
             rules.push(json!({
                 "type": "field",
                 "network": "tcp,udp",

@@ -132,6 +132,43 @@ pub(super) fn normalize_dedup_key(msg: &str) -> String {
     out
 }
 
+/// Filters out untagged benign stderr lines (which `infer_log_level` defaults to `Warn`)
+/// so only genuine error/warning/connection-failure lines wake passive health checks.
+fn is_health_warning_signal(level: LogLevel, message: &str) -> bool {
+    if level == LogLevel::Error {
+        return true;
+    }
+    if level != LogLevel::Warn {
+        return false;
+    }
+    let lower = message.to_ascii_lowercase();
+    [
+        "fail",
+        "error",
+        "err",
+        "timeout",
+        "timed out",
+        "refused",
+        "reset",
+        "eof",
+        "unreachable",
+        "closed",
+        "dial",
+        "handshake",
+        "broken pipe",
+        "no route",
+        "warn",
+        "wrn",
+        "reject",
+        "disconnect",
+        "unable",
+        "denied",
+        "invalid",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
 struct RingInner {
     capacity: usize,
     next_seq: u64,
@@ -276,9 +313,10 @@ impl LogRingBuffer {
             if is_core_stream {
                 let now = Instant::now();
                 // A diagnostic hint only. The health monitor still confirms with
-                // its own probes. Exclude app logs and coalesce warning bursts.
+                // its own probes. Exclude app logs, benign untagged stderr lines,
+                // and coalesce warning bursts.
                 if core.is_some()
-                    && matches!(level, LogLevel::Warn | LogLevel::Error)
+                    && is_health_warning_signal(level, &sanitized)
                     && self.core_warnings.receiver_count() > 0
                     && guard
                         .throttle

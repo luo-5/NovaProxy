@@ -1,6 +1,7 @@
 import { ruleTypeLabel } from "../../lib/rulePresentation";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
 import {
   getRoutingSettings, saveRoutingSettings, listRoutingRules, upsertRoutingRule,
   deleteRoutingRule, reorderRoutingRules, getDnsSettings, saveDnsSettings,
@@ -16,7 +17,13 @@ import { useIsMoonlitSketch } from "../../components/SkinDecor";
 
 export function useRules() {
   const { t } = useTranslation();
-  const { isConnected, coreStatus, appSettings } = useAppStore();
+  const { isConnected, coreStatus, appSettings } = useAppStore(
+    useShallow((s) => ({
+      isConnected: s.isConnected,
+      coreStatus: s.coreStatus,
+      appSettings: s.appSettings,
+    }))
+  );
   const ruleSimulatorEnabled = Boolean(appSettings?.rule_simulator_enabled);
   const supportsClashApi = !isConnected || (coreStatus?.supports_clash_api ?? true);
   const isMoonlit = useIsMoonlitSketch();

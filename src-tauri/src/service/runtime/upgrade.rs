@@ -230,6 +230,8 @@ async fn install_candidate(
         let replaced = published.is_ok();
         let result = async {
             published?;
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            crate::system::helper_client::invalidate_helper_cache();
             if live {
                 resume().await?;
             }
@@ -251,6 +253,8 @@ async fn install_candidate(
                 }
                 return Err(UpgradeError::RestoreFailed);
             }
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            crate::system::helper_client::invalidate_helper_cache();
         }
         if live {
             if resume().await.is_err() {

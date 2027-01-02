@@ -660,3 +660,58 @@ fn mixed_case_geo_prefixes_match_canonical_rules_and_providers() {
     assert_eq!(singbox, generate_singbox_route(&routing, "proxy"));
     assert_eq!(mihomo, generate_mihomo_rules_yaml(&routing, "PROXY"));
 }
+
+#[test]
+fn global_mode_honors_private_direct_across_all_three_cores() {
+    for private_direct in [true, false] {
+        let routing = RoutingSettings {
+            mode: RoutingMode::Global,
+            private_direct,
+            ..Default::default()
+        };
+
+        let sb = generate_singbox_route(&routing, "proxy");
+        let sb_rules = sb["rules"].as_array().unwrap();
+        let sb_has_private = sb_rules
+            .iter()
+            .any(|r| r.get("ip_is_private") == Some(&json!(true)) && r["outbound"] == "direct");
+        assert_eq!(sb_has_private, private_direct, "sing-box Global mode");
+
+        let mh_rules = generate_mihomo_rules_yaml(&routing, "GLOBAL");
+        assert_eq!(
+            mh_rules.contains("IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"),
+            private_direct,
+            "mihomo Global mode rules"
+        );
+        assert!(mh_rules.contains("MATCH,GLOBAL"));
+
+        let mh_full = crate::generator::mihomo::generate_mihomo_config(
+            &[],
+            &[],
+            &crate::model::AppSettings::default(),
+            &crate::model::DnsSettings::default(),
+            &routing,
+            None,
+        )
+        .unwrap();
+        assert!(
+            mh_full.contains(if private_direct {
+                "mode: rule\n"
+            } else {
+                "mode: global\n"
+            }),
+            "mihomo top-level mode must allow rule evaluation when private_direct={private_direct}"
+        );
+        assert!(mh_full.contains("MATCH,GLOBAL"));
+
+        let xr = generate_xray_routing(&routing, "proxy-out");
+        let xr_rules = xr["rules"].as_array().unwrap();
+        let xr_has_private = xr_rules.iter().any(|r| {
+            r["outboundTag"] == "direct"
+                && r["ip"]
+                    .as_array()
+                    .is_some_and(|ips| ips.contains(&json!("192.168.0.0/16")))
+        });
+        assert_eq!(xr_has_private, private_direct, "xray Global mode");
+    }
+}

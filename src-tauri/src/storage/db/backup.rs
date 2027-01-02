@@ -42,6 +42,10 @@ impl Database {
                     DELETE FROM groups; DELETE FROM subscriptions; DELETE FROM routing_rules;
                     DELETE FROM settings WHERE key GLOB 'subscription_refresh:*';",
                 )?;
+                data.app_settings.ui_theme =
+                    crate::model::settings::normalize_ui_theme_for_platform(
+                        &data.app_settings.ui_theme,
+                    );
                 let settings = encrypt_app_settings_for_storage(&self.secrets, &data.app_settings)?;
                 write_json_setting_tx(&tx, APP_SETTINGS_KEY, &settings)?;
                 write_json_setting_tx(&tx, DNS_SETTINGS_KEY, &data.dns_settings)?;

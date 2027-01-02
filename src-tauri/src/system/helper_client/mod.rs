@@ -1,16 +1,111 @@
 //! Client for the privileged TUN service on Windows and macOS.
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 use crate::model::CoreType;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use crate::system::helper_protocol::compute_file_sha256_sync;
+use crate::system::helper_protocol::HelperPongData;
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-use crate::system::helper_protocol::{HelperPongData, HelperServiceInfo};
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+use crate::system::helper_protocol::HelperServiceInfo;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use parking_lot::Mutex;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use std::sync::LazyLock;
 use std::time::Duration;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use std::time::{Instant, UNIX_EPOCH};
 
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
 mod transport;
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+type FileHashCacheEntry = (u64, u128, String);
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+static FILE_SHA256_CACHE: LazyLock<Mutex<HashMap<PathBuf, FileHashCacheEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+static HELPER_PONG_CACHE: LazyLock<Mutex<Option<(Instant, HelperPongData)>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(super) const HELPER_PONG_CACHE_TTL: Duration = Duration::from_secs(3);
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+const HELPER_DIGEST_CACHE_TTL: Duration = Duration::from_secs(15);
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(super) fn compute_file_sha256_cached(path: &Path) -> std::io::Result<String> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Refusing to hash symlink or non-regular file",
+        ));
+    }
+    let len = meta.len();
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    if mtime_ns != 0 {
+        let cache = FILE_SHA256_CACHE.lock();
+        if let Some((cached_len, cached_mtime, sha)) = cache.get(path) {
+            if *cached_len == len && *cached_mtime == mtime_ns {
+                return Ok(sha.clone());
+            }
+        }
+    }
+    let sha = compute_file_sha256_sync(path)?;
+    if mtime_ns != 0 {
+        let mut cache = FILE_SHA256_CACHE.lock();
+        if cache.len() >= 32 {
+            cache.clear();
+        }
+        cache.insert(path.to_path_buf(), (len, mtime_ns, sha.clone()));
+    }
+    Ok(sha)
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(super) fn record_pong_cache(pong: &HelperPongData) {
+    *HELPER_PONG_CACHE.lock() = Some((Instant::now(), pong.clone()));
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(super) fn get_cached_pong(max_age: Duration) -> Option<HelperPongData> {
+    let guard = HELPER_PONG_CACHE.lock();
+    let (at, pong) = guard.as_ref()?;
+    (at.elapsed() <= max_age).then(|| pong.clone())
+}
+
+/// Clears cached helper ping and core hash state after helper install/sync/uninstall/core update.
+pub fn invalidate_helper_cache() {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        *HELPER_PONG_CACHE.lock() = None;
+        FILE_SHA256_CACHE.lock().clear();
+    }
+}
+
+/// Returns the SHA-256 digest of `core` installed inside the running privileged helper,
+/// using a short-lived cache or a fast async ping if needed.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub async fn helper_core_digest(core: CoreType) -> Option<String> {
+    let pong = match get_cached_pong(HELPER_DIGEST_CACHE_TTL) {
+        Some(cached) => cached,
+        None => ping_helper(Duration::from_millis(250)).await.ok()?,
+    };
+    pong.installed_cores
+        .into_iter()
+        .find(|item| item.core == core)
+        .map(|item| item.sha256)
+}
 
 #[cfg(target_os = "windows")]
 mod windows;

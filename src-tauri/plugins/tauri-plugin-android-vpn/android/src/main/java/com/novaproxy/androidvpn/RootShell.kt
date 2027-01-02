@@ -65,22 +65,36 @@ object RootShell {
             } catch (_: Throwable) {
             }
 
-            val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds.coerceAtLeast(1L))
+            val waitSeconds = timeoutSeconds.coerceAtLeast(1L)
             var exited: Int? = null
-            while (exited == null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 try {
-                    exited = process.exitValue()
-                } catch (_: IllegalThreadStateException) {
-                    if (System.nanoTime() >= deadlineNs) {
+                    if (process.waitFor(waitSeconds, TimeUnit.SECONDS)) {
+                        exited = process.exitValue()
+                    } else {
                         timedOut = true
-                        break
                     }
+                } catch (_: InterruptedException) {
+                    timedOut = true
+                    Thread.currentThread().interrupt()
+                }
+            } else {
+                val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(waitSeconds)
+                while (exited == null) {
                     try {
-                        Thread.sleep(50L)
-                    } catch (_: InterruptedException) {
-                        timedOut = true
-                        Thread.currentThread().interrupt()
-                        break
+                        exited = process.exitValue()
+                    } catch (_: IllegalThreadStateException) {
+                        if (System.nanoTime() >= deadlineNs) {
+                            timedOut = true
+                            break
+                        }
+                        try {
+                            Thread.sleep(50L)
+                        } catch (_: InterruptedException) {
+                            timedOut = true
+                            Thread.currentThread().interrupt()
+                            break
+                        }
                     }
                 }
             }

@@ -1,11 +1,15 @@
 use super::transport::{
     finish_reader, read_ping_reply, read_start_reply, read_stop_reply, write_request,
 };
+use super::{
+    compute_file_sha256_cached, get_cached_pong, invalidate_helper_cache, record_pong_cache,
+    HELPER_PONG_CACHE_TTL,
+};
 use crate::model::CoreType;
 use crate::storage::atomic::current_windows_user_sid;
 use crate::system::helper_protocol::{
-    compute_file_sha256_sync, helper_install_root, helper_needs_sync, HelperEvent, HelperLogStream,
-    HelperPongData, HelperRequest, HelperServiceInfo, HELPER_PIPE_NAME,
+    helper_install_root, helper_needs_sync, HelperEvent, HelperLogStream, HelperPongData,
+    HelperRequest, HelperServiceInfo, HELPER_PIPE_NAME,
 };
 use crate::system::service::{query_service_state, ServiceState};
 use parking_lot::Mutex;
@@ -234,7 +238,7 @@ fn collect_local_core_hashes(
         (CoreType::Mihomo, "mihomo.exe"),
     ] {
         if let Some(path) = resolve_effective_file(bin_name, cores_dir, override_cores_dir) {
-            if let Ok(sha) = compute_file_sha256_sync(&path) {
+            if let Ok(sha) = compute_file_sha256_cached(&path) {
                 hashes.insert(core, sha);
             }
         }
@@ -277,7 +281,9 @@ pub async fn ping_helper_on(pipe_name: &str, timeout: Duration) -> Result<Helper
 }
 
 pub async fn ping_helper(timeout: Duration) -> Result<HelperPongData, String> {
-    ping_helper_on(HELPER_PIPE_NAME, timeout).await
+    let pong = ping_helper_on(HELPER_PIPE_NAME, timeout).await?;
+    record_pong_cache(&pong);
+    Ok(pong)
 }
 
 pub fn ping_helper_blocking(timeout: Duration) -> Result<HelperPongData, String> {
@@ -304,6 +310,7 @@ pub async fn stop_helper_core_on(pipe_name: &str, timeout: Duration) -> Result<(
 }
 
 pub fn stop_helper_core_blocking(timeout: Duration) -> Result<(), String> {
+    invalidate_helper_cache();
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         tokio::task::block_in_place(|| {
             handle.block_on(stop_helper_core_on(HELPER_PIPE_NAME, timeout))
@@ -435,7 +442,11 @@ impl HelperProcessHandle {
     where
         F: FnMut(HelperLogStream, String) + Send + 'static,
     {
-        Self::spawn_on(HELPER_PIPE_NAME, core, config_content, work_dir, on_log).await
+        let res = Self::spawn_on(HELPER_PIPE_NAME, core, config_content, work_dir, on_log).await;
+        if res.is_err() {
+            invalidate_helper_cache();
+        }
+        res
     }
 
     pub fn pid(&self) -> u32 {
@@ -514,7 +525,6 @@ pub fn inspect_helper_service(
     let bundled_helper_present =
         resolve_bundled_helper_exe(cores_dir, override_cores_dir).is_some();
     let service_state = query_service_state().unwrap_or(ServiceState::NotInstalled);
-    let local_hashes = collect_local_core_hashes(cores_dir, override_cores_dir);
 
     let inactive_detail = match service_state {
         ServiceState::Running => None,
@@ -540,8 +550,13 @@ pub fn inspect_helper_service(
         };
     }
 
-    match ping_helper_blocking(Duration::from_millis(350)) {
+    let pong_res = match get_cached_pong(HELPER_PONG_CACHE_TTL) {
+        Some(cached) => Ok(cached),
+        None => ping_helper_blocking(Duration::from_millis(350)),
+    };
+    match pong_res {
         Ok(pong) => {
+            let local_hashes = collect_local_core_hashes(cores_dir, override_cores_dir);
             let needs_sync = helper_needs_sync(&app_version, work_dir, &local_hashes, &pong);
             let installed_cores = pong.installed_cores.iter().map(|c| c.core).collect();
             let detail = if needs_sync {
@@ -623,6 +638,7 @@ pub fn install_or_sync_helper_service(
     }
 
     let code = run_elevated_and_wait(&bundled, &args, Duration::from_secs(90))?;
+    invalidate_helper_cache();
     if code != 0 {
         return Err(format!(
             "NovaProxyHelper installation failed (exit code {code})"
@@ -657,6 +673,7 @@ pub fn uninstall_helper_service(
 
     let args = vec!["uninstall".to_string()];
     let code = run_elevated_and_wait(&runner, &args, Duration::from_secs(60))?;
+    invalidate_helper_cache();
     if code != 0 {
         return Err(format!(
             "NovaProxyHelper uninstallation failed (exit code {code})"

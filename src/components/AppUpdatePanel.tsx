@@ -1,5 +1,6 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
 import { open as openExternalUrl } from "@tauri-apps/plugin-shell";
 import {
   AlertCircle,
@@ -36,7 +37,13 @@ export const AppUpdatePanel: React.FC<AppUpdatePanelProps> = ({
   onMessage,
 }) => {
   const { t } = useTranslation();
-  const { appUpdateUi, startAppUpdate, cancelAppUpdate } = useAppStore();
+  const { appUpdateUi, startAppUpdate, cancelAppUpdate } = useAppStore(
+    useShallow((s) => ({
+      appUpdateUi: s.appUpdateUi,
+      startAppUpdate: s.startAppUpdate,
+      cancelAppUpdate: s.cancelAppUpdate,
+    }))
+  );
 
   const latestLabel = normalizeVersionDisplay(release.latest_version);
   const currentLabel = normalizeVersionDisplay(release.current_version);

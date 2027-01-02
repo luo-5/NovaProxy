@@ -225,6 +225,18 @@ async fn activate_mihomo_global(s: &AppState) -> bool {
     {
         return false;
     }
+    // Native Mihomo `mode: global` skips `rules:` completely, which would drop `private_direct`,
+    // TUN self-process bypass, and IPv4-only IPv6 rejection. Only hot-patch `mode: global` when
+    // none of those guard rules are needed; otherwise let `core_restart` apply the rule-guarded config.
+    let Ok(settings) = s.db.get_app_settings() else {
+        return false;
+    };
+    let Ok(routing) = s.db.get_routing_settings() else {
+        return false;
+    };
+    if routing.private_direct || settings.tun_mode || !settings.ipv6 {
+        return false;
+    }
     // Crash recovery replays the last rendered request. Plan Global now so a
     // subsequent recovery cannot restore Rule and contact its mirrors.
     let Ok(recovery) = runtime::plan_core_request_with_auto_download(
@@ -244,6 +256,7 @@ async fn activate_mihomo_global(s: &AppState) -> bool {
     };
     if recovery.core_type != Some(CoreType::Mihomo)
         || recovery.routing_mode != Some(RoutingMode::Global)
+        || recovery.effective_ipv6 == Some(false)
         || recovery.upstream_core_type != snapshot.status.upstream_core
         || !s.core_manager.switch_is_current(&snapshot, false)
     {

@@ -22,6 +22,26 @@ fn successful_latency(ms: Option<i64>, error: Option<&str>) -> Option<i64> {
     ms.filter(|value| *value >= 0 && error.is_none_or(str::is_empty))
 }
 
+fn prune_latency_history_conn(
+    conn: &rusqlite::Connection,
+    cutoff_ms: i64,
+    max_rows: usize,
+) -> rusqlite::Result<()> {
+    // Two separate index-backed deletes avoid an unindexed full scan from `OR id NOT IN (...)`.
+    conn.prepare_cached("DELETE FROM latency_history WHERE tested_at < ?1")?
+        .execute(params![cutoff_ms])?;
+    if max_rows == 0 {
+        conn.prepare_cached("DELETE FROM latency_history")?
+            .execute([])?;
+    } else {
+        conn.prepare_cached(
+            "DELETE FROM latency_history WHERE id < (SELECT id FROM latency_history ORDER BY id DESC LIMIT 1 OFFSET ?1)",
+        )?
+        .execute(params![(max_rows - 1) as i64])?;
+    }
+    Ok(())
+}
+
 impl Database {
     // ==================== Latency History & Updates ====================
 
@@ -52,10 +72,7 @@ impl Database {
         // Periodically prune old latency_history rows (every 100 inserts) to bound DB growth
         if id % 100 == 0 {
             let cutoff_ms = now - 30 * 24 * 3600 * 1000;
-            if let Err(err) = tx.execute(
-                "DELETE FROM latency_history WHERE tested_at < ?1 OR id NOT IN (SELECT id FROM latency_history ORDER BY id DESC LIMIT 5000)",
-                params![cutoff_ms],
-            ) {
+            if let Err(err) = prune_latency_history_conn(&tx, cutoff_ms, 5000) {
                 tracing::warn!(
                     target: "novaproxy::storage",
                     error = %err,
@@ -145,10 +162,7 @@ impl Database {
             return Ok(accepted);
         }
         let cutoff_ms = now - 30 * 24 * 3600 * 1000;
-        if let Err(err) = tx.execute(
-            "DELETE FROM latency_history WHERE tested_at < ?1 OR id NOT IN (SELECT id FROM latency_history ORDER BY id DESC LIMIT 5000)",
-            params![cutoff_ms],
-        ) {
+        if let Err(err) = prune_latency_history_conn(&tx, cutoff_ms, 5000) {
             tracing::warn!(
                 target: "novaproxy::storage",
                 error = %err,
@@ -162,10 +176,14 @@ impl Database {
     /// Explicitly prunes `latency_history` to retain at most `max_rows` recent records.
     pub fn prune_latency_history(&self, max_rows: usize) -> StorageResult<usize> {
         let conn = self.conn.lock();
-        let deleted = conn.execute(
-            "DELETE FROM latency_history WHERE id NOT IN (SELECT id FROM latency_history ORDER BY id DESC LIMIT ?1)",
-            params![max_rows as i64],
-        )?;
+        let deleted = if max_rows == 0 {
+            conn.execute("DELETE FROM latency_history", [])?
+        } else {
+            conn.execute(
+                "DELETE FROM latency_history WHERE id < (SELECT id FROM latency_history ORDER BY id DESC LIMIT 1 OFFSET ?1)",
+                params![(max_rows - 1) as i64],
+            )?
+        };
         Ok(deleted)
     }
 
@@ -174,7 +192,7 @@ impl Database {
         node_id: &str,
         limit: usize,
     ) -> StorageResult<Vec<LatencyRecord>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn.lock();
         let mut stmt = conn.prepare_cached(
             "SELECT id, node_id, tested_at, latency_ms, test_type, error_msg
              FROM latency_history

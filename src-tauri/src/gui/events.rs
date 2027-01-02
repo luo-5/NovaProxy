@@ -16,11 +16,15 @@ pub(super) struct TauriEventSink {
 
 impl CoreEventSink for TauriEventSink {
     fn on_log(&self, entry: &CoreLogEntry) {
-        // Avoid waking up a tray-hidden desktop WebView with live log events;
-        // logs remain safely buffered in LogRingBuffer and disk files.
+        // Gate live `core://log` IPC events so WebView is never flooded while the user
+        // is on other pages (Dashboard / Proxies / Settings) or when the window is hidden;
+        // logs remain safely buffered in LogRingBuffer and persistent rolling log files.
+        if !crate::monitor::is_live_log_stream_enabled() {
+            return;
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Some(win) = self.app_handle.get_webview_window("main") {
-            if matches!(win.is_visible(), Ok(false)) {
+            if matches!(win.is_visible(), Ok(false)) || matches!(win.is_minimized(), Ok(true)) {
                 return;
             }
         }

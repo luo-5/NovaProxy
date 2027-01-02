@@ -1,4 +1,5 @@
 import { Power, Copy, Check } from "../../components/icons/SketchIcons";
+import { MistWaveBackdrop } from "../../components/MistWaveBackdrop";
 import { StructuralStudyArt } from "../../components/StructuralStudyArt";
 import { SkinCornerOrnaments, SkinDivider, SkinPowerArtwork, useArtwork } from "../../components/SkinDecor";
 import { MOONLIT_ASSETS } from "../../lib/skinAssets";
@@ -7,6 +8,7 @@ import type { DashboardState } from "./useDashboard";
 export function ConnectionStage({ state }: { state: DashboardState }) {
   const stage = useArtwork()?.stage;
   const isMoonlit = stage?.kind === "portrait";
+  const mist = stage?.kind === "mist" ? stage : null;
   const illustration = stage?.kind === "plate" ? stage : null;
   const architectural = stage?.kind === "study";
   const {
@@ -14,6 +16,7 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
     isAndroid, isAndroidRootTun, handleToggleConnect, activePort, copyProxyPort, proxyUrl,
     handleCopyProxyUrl, isTransitioning, connectionLabel, isTesting,
   } = state;
+  const mistPalette = mist ? (theme === "dark" ? mist.dark : mist.light) : null;
   return (
     <>
       <section
@@ -21,10 +24,83 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
         className={
           isMoonlit
             ? "moonlit-stage sticky top-0 z-0 pointer-events-none -mx-3.5 h-[clamp(350px,54vh,460px)] w-[calc(100%+1.75rem)] overflow-hidden sm:h-[min(460px,64vh)] md:-mx-8 md:w-[calc(100%+4rem)] lg:sticky lg:top-5 lg:pointer-events-auto lg:m-0 lg:flex lg:h-auto lg:min-h-[min(480px,calc(100dvh-3.5rem))] lg:max-h-[calc(100dvh-3.5rem)] lg:w-auto lg:flex-col lg:justify-between lg:rounded-[10px] lg:border lg:border-[color:var(--key-line)]"
+            : mist
+            ? "hero-stage mist-stage relative z-0 -mx-3.5 flex min-h-[300px] w-[calc(100%+1.75rem)] flex-1 flex-col items-center justify-center overflow-hidden px-4 py-6 sm:min-h-[340px] md:-mx-8 md:w-[calc(100%+4rem)]"
             : "hero-stage sticky top-0 z-0 pointer-events-none overflow-hidden -mx-1 px-1 pt-3 pb-8 lg:sticky lg:top-5 lg:pointer-events-auto lg:draft-card lg:m-0 lg:flex lg:min-h-[min(480px,calc(100dvh-3.5rem))] lg:max-h-[calc(100dvh-3.5rem)] lg:flex-col lg:justify-between lg:p-0"
         }
       >
-        {isMoonlit ? (
+        {mist && mistPalette ? (
+          <>
+            <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+              <img
+                src={mistPalette.mobileHero}
+                alt=""
+                aria-hidden="true"
+                decoding="async"
+                draggable={false}
+                className="mist-backdrop-layer"
+              />
+              <MistWaveBackdrop connected={isConnected} busy={isTransitioning} />
+              <div className="mist-stage-vignette" />
+            </div>
+
+            <div
+              className="editorial-mobile-fade pointer-events-none absolute inset-x-0 bottom-0 h-16"
+              aria-hidden="true"
+            />
+
+            <div className="relative z-20 flex flex-col items-center justify-center text-center">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleToggleConnect}
+                aria-pressed={isConnected}
+                data-busy={isTransitioning ? "true" : "false"}
+                aria-label={
+                  isConnected
+                    ? t("dashboard.clickToDisconnect")
+                    : t("dashboard.clickToConnect")
+                }
+                className="mist-power-orb pointer-events-auto h-[156px] w-[156px] sm:h-[168px] sm:w-[168px]"
+              >
+                <SkinPowerArtwork connected={isConnected} busy={isTransitioning} />
+                <Power className="h-9 w-9" aria-hidden="true" />
+              </button>
+
+              <div className="mt-3.5 flex flex-col items-center gap-1">
+                <div
+                  className={`text-[17px] font-semibold tracking-tight leading-tight ${
+                    isConnected ? "text-[color:var(--status)]" : "text-foreground"
+                  }`}
+                >
+                  {connectionLabel}
+                </div>
+                {!isTransitioning && (
+                  <span className="text-[11px] font-medium text-muted-foreground">
+                    {isConnected
+                      ? t("dashboard.clickToDisconnect")
+                      : t("dashboard.clickToConnect")}
+                  </span>
+                )}
+                {isAndroid && (isAndroidRootTun || androidVpnStatus) && (
+                  <span
+                    className={`sketch-badge mt-1 text-[10px] ${
+                      isAndroidRootTun || androidVpnStatus?.prepared
+                        ? "sketch-badge-green"
+                        : "sketch-badge-amber"
+                    }`}
+                  >
+                    {isAndroidRootTun
+                      ? t("dashboard.androidRootShort")
+                      : androidVpnStatus?.prepared
+                      ? t("dashboard.androidVpnShort")
+                      : t("dashboard.grantVpnConsent")}
+                  </span>
+                )}
+              </div>
+            </div>
+          </>
+        ) : isMoonlit ? (
           <>
             <div className="absolute inset-0" aria-hidden="true">
               {theme === "dark" ? (
@@ -242,7 +318,7 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
         ) : (
           <>
             {architectural && (
-              <img src={stage.backdrop} alt="" aria-hidden="true"
+              <img src={stage.backdrop} alt="" aria-hidden="true" decoding="async"
                 className="study-elevation pointer-events-none absolute select-none" />
             )}
             {architectural || illustration ? (
@@ -261,7 +337,7 @@ export function ConnectionStage({ state }: { state: DashboardState }) {
                 <picture className={illustration.picture} aria-hidden="true">
                   <source media="(max-width: 1023px)" srcSet={illustration.heroes.mobileHero} />
                   <img
-                    alt="" draggable={false}
+                    alt="" draggable={false} decoding="async"
                     src={isConnected ? illustration.heroes.desktopConnected : illustration.heroes.desktopIdle}
                   />
                 </picture>

@@ -37,6 +37,7 @@ struct ServerState {
     cfg: HelperServerConfig,
     installed_cores: Vec<HelperCoreDigest>,
     active: AsyncMutex<Option<ActiveSession>>,
+    session_cleared: Notify,
     lifecycle: AsyncMutex<()>,
     next_session_id: std::sync::atomic::AtomicU64,
     shutdown: Arc<Notify>,
@@ -203,7 +204,11 @@ async fn preempt_active_session(state: &ServerState) -> bool {
     };
     notify.notify_waiters();
     notify.notify_one();
-    for _ in 0..135 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let cleared = state.session_cleared.notified();
+        tokio::pin!(cleared);
+        cleared.as_mut().enable();
         let still_same = state
             .active
             .lock()
@@ -213,9 +218,15 @@ async fn preempt_active_session(state: &ServerState) -> bool {
         if !still_same {
             return true;
         }
-        tokio::time::sleep(Duration::from_millis(15)).await;
+        if tokio::time::timeout_at(deadline, cleared).await.is_err() {
+            return !state
+                .active
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|s| s.id == old_id);
+        }
     }
-    false
 }
 
 /// Scrubs the helper runtime config BEFORE releasing `state.active` ownership so a preempting
@@ -226,6 +237,8 @@ async fn finalize_active_session(state: &ServerState, session_id: u64) {
     if active.as_ref().is_some_and(|s| s.id == session_id) {
         scrub_runtime_dir(&state.cfg.runtime_dir);
         *active = None;
+        drop(active);
+        state.session_cleared.notify_waiters();
     }
 }
 
@@ -492,6 +505,7 @@ async fn handle_client(pipe: NamedPipeServer, state: Arc<ServerState>) {
             let mut client_alive = true;
             let mut exit_code: Option<i32> = None;
             let mut stop_requested = false;
+            let mut preempted = false;
             let mut logs_open = true;
             let mut read_extra = Vec::new();
             let mut read_tmp = [0u8; 4096];
@@ -501,10 +515,12 @@ async fn handle_client(pipe: NamedPipeServer, state: Arc<ServerState>) {
                     biased;
                     _ = state.shutdown.notified() => {
                         stop_requested = true;
+                        preempted = true;
                         break false;
                     }
                     _ = preempt.notified() => {
                         stop_requested = true;
+                        preempted = true;
                         break false;
                     }
                     read_res = reader.read(&mut read_tmp) => {
@@ -567,8 +583,9 @@ async fn handle_client(pipe: NamedPipeServer, state: Arc<ServerState>) {
             }
             job.terminate();
 
-            // Drain remaining buffered log lines briefly before sending Exited.
-            if client_alive {
+            // Drain remaining buffered log lines briefly before sending Exited (skip on
+            // preemption/shutdown so the incoming session isn't delayed by 200ms).
+            if client_alive && !preempted {
                 let drain_deadline = tokio::time::Instant::now() + Duration::from_millis(200);
                 while tokio::time::Instant::now() < drain_deadline {
                     match tokio::time::timeout(Duration::from_millis(40), log_rx.recv()).await {
@@ -603,6 +620,16 @@ pub async fn run_helper_pipe_server(
     cfg: HelperServerConfig,
     shutdown: Arc<Notify>,
 ) -> std::io::Result<()> {
+    run_helper_pipe_server_with_ready(cfg, shutdown, || {}).await
+}
+
+/// Runs the Named Pipe server loop, invoking `on_ready` only AFTER installed cores have been
+/// scanned and the first Named Pipe instance is bound and accepting connections.
+pub async fn run_helper_pipe_server_with_ready(
+    cfg: HelperServerConfig,
+    shutdown: Arc<Notify>,
+    on_ready: impl FnOnce(),
+) -> std::io::Result<()> {
     let _ = std::fs::create_dir_all(&cfg.runtime_dir);
     scrub_runtime_dir(&cfg.runtime_dir);
     let installed_cores = scan_installed_cores(&cfg.cores_dir);
@@ -610,12 +637,14 @@ pub async fn run_helper_pipe_server(
         cfg,
         installed_cores,
         active: AsyncMutex::new(None),
+        session_cleared: Notify::new(),
         lifecycle: AsyncMutex::new(()),
         next_session_id: std::sync::atomic::AtomicU64::new(1),
         shutdown: shutdown.clone(),
     });
 
     let mut server = create_pipe_instance(&state.cfg.pipe_name, &state.cfg.policy.owner_sid, true)?;
+    on_ready();
 
     loop {
         tokio::select! {
@@ -679,6 +708,7 @@ mod tests {
                 pid: 4242,
                 preempt: preempt.clone(),
             })),
+            session_cleared: Notify::new(),
             lifecycle: AsyncMutex::new(()),
             next_session_id: std::sync::atomic::AtomicU64::new(2),
             shutdown: Arc::new(Notify::new()),

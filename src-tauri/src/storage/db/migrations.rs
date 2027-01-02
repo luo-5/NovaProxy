@@ -92,10 +92,24 @@ pub(super) fn run_migrations(conn: &mut Connection) -> StorageResult<()> {
         }
     }
 
-    // Composite covering index accelerates ordered node listing on large subscriptions
+    // Composite covering index accelerates ordered node listing on large subscriptions,
+    // and tested_at index accelerates periodic latency_history age pruning.
     tx.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_nodes_sort_created ON nodes(sort_order ASC, created_at ASC);",
     )?;
+    let has_latency_history = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'latency_history')",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        != 0;
+    if has_latency_history {
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_latency_history_tested_at ON latency_history(tested_at);",
+        )?;
+    }
 
     // WP-08: Idempotent column addition so existing DBs gain explicit HTTP opt-in tracking
     // without consuming migration version 3 (reserved for WP-05 encryption).

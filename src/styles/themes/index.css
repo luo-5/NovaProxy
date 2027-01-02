@@ -1,7 +1,8 @@
 /* NovaProxy UI theme stylesheet registry.
- * Default theme (`architectural-sketch`) lives in `src/index.css`.
+ * Architectural base tokens live in `src/index.css`; `translucent-mist` is the default skin.
  * Add new theme stylesheets below to make them available app-wide.
  */
+@import "./translucent-mist.css";
 @import "./soft-sketch.css";
 @import "./classic-modern.css";
 @import "./moonlit-sketch.css";

@@ -76,7 +76,7 @@ impl CoreManager {
             } else {
                 RulesetPhase::FallbackFailed
             });
-            state.status.clone()
+            state.stamp_status()
         };
         self.emit_runtime_detail(&snapshot);
         self.emit_log(
@@ -97,9 +97,12 @@ impl CoreManager {
         core: CoreType,
         rulesets: crate::core::rulesets::StartupRulesets,
     ) {
-        // Only this task and stop_locked own the child handles after startup. Register
-        // before checking the flag, so a concurrent stop always releases the holder.
+        // Only this task and stop_locked own the child handles after startup. Pin and
+        // enable the waiter BEFORE locking child_holder or reading stopping_intentionally,
+        // so a concurrent stop()'s notify_waiters() can never be lost (preventing deadlock).
         let stopping = self.stop_notify.notified();
+        tokio::pin!(stopping);
+        stopping.as_mut().enable();
         let mut holder = self.child_holder.lock().await;
         let Some(running) = holder.as_mut() else {
             return;
@@ -120,7 +123,7 @@ impl CoreManager {
         let crashed_info = {
             let refill = self.refill_rulesets(watched_instance_id, core, rulesets);
             let primary = running.child.wait();
-            tokio::pin!(stopping, primary, upstream, refill);
+            tokio::pin!(primary, upstream, refill);
             let mut finished = false;
             loop {
                 tokio::select! {
@@ -178,7 +181,7 @@ impl CoreManager {
                         guard.status.clear_session();
                         guard.status.pid = None;
                         guard.status.upstream_pid = None;
-                        let snap = guard.status.clone();
+                        let snap = guard.stamp_status();
                         drop(guard);
                         self.emit_log(
                             Some(exited_core),
@@ -479,5 +482,31 @@ mod tests {
             newer_runtime.exists(),
             "newer session runtime config must not be deleted by a stale supervisor"
         );
+    }
+
+    #[tokio::test]
+    async fn stop_notify_fired_while_supervisor_waits_for_child_holder_never_deadlocks() {
+        let dir = TestDir::new();
+        let mgr = CoreManager::new(dir.path().to_path_buf(), dir.path().to_path_buf());
+        // Hold child_holder so monitor_child_exit blocks acquiring it, then fire stop_notify
+        // BEFORE releasing child_holder (the exact lost-wakeup race from v0.2.31).
+        let holder_guard = mgr.child_holder.lock().await;
+        let mgr_task = mgr.clone();
+        let supervisor = tokio::spawn(async move {
+            mgr_task
+                .monitor_child_exit(
+                    1,
+                    CoreType::SingBox,
+                    crate::core::rulesets::StartupRulesets::new(),
+                )
+                .await;
+        });
+        tokio::task::yield_now().await;
+        mgr.stop_notify.notify_waiters();
+        drop(holder_guard);
+        tokio::time::timeout(Duration::from_secs(2), supervisor)
+            .await
+            .expect("supervisor must not deadlock when stop_notify fires before child_holder lock")
+            .expect("supervisor task should exit cleanly");
     }
 }

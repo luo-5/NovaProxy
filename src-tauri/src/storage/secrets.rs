@@ -53,9 +53,12 @@ fn zeroize_bytes(bytes: &mut [u8]) {
 }
 
 /// Holds a 256-bit AES-GCM master key in memory and wipes it on drop.
+/// Caches the expanded AES-256-GCM cipher schedule so bulk node decryption skips
+/// repeating key expansion on every row.
 #[derive(Clone)]
 pub struct SecretBox {
     key: [u8; KEY_LEN],
+    cipher: Arc<Aes256Gcm>,
 }
 
 impl std::fmt::Debug for SecretBox {
@@ -73,7 +76,11 @@ impl Drop for SecretBox {
 impl SecretBox {
     /// Constructs a `SecretBox` from a 32-byte key.
     pub fn from_bytes(key: [u8; KEY_LEN]) -> Self {
-        Self { key }
+        let cipher = Arc::new(
+            Aes256Gcm::new_from_slice(&key)
+                .expect("32-byte AES-256-GCM key length is guaranteed at compile time"),
+        );
+        Self { key, cipher }
     }
 
     /// Generates a fresh cryptographically random 256-bit key using the OS CSPRNG.
@@ -81,7 +88,9 @@ impl SecretBox {
         let mut key = [0u8; KEY_LEN];
         getrandom::getrandom(&mut key)
             .map_err(|e| StorageError::Crypto(format!("OS CSPRNG failed: {e}")))?;
-        Ok(Self { key })
+        let sb = Self::from_bytes(key);
+        zeroize_bytes(&mut key);
+        Ok(sb)
     }
 
     /// Convenience constructor for deterministic unit tests.
@@ -97,10 +106,9 @@ impl SecretBox {
         getrandom::getrandom(&mut nonce_bytes)
             .map_err(|e| StorageError::Crypto(format!("OS CSPRNG nonce failed: {e}")))?;
 
-        let cipher = Aes256Gcm::new_from_slice(&self.key)
-            .map_err(|e| StorageError::Crypto(format!("Invalid AES-256-GCM key: {e}")))?;
         let nonce = Nonce::from_slice(&nonce_bytes);
-        let ciphertext = cipher
+        let ciphertext = self
+            .cipher
             .encrypt(nonce, plaintext.as_bytes())
             .map_err(|_| StorageError::Crypto("AES-256-GCM encryption failed".to_string()))?;
 
@@ -131,10 +139,8 @@ impl SecretBox {
         }
 
         let (nonce_bytes, ciphertext) = raw.split_at(NONCE_LEN);
-        let cipher = Aes256Gcm::new_from_slice(&self.key)
-            .map_err(|e| StorageError::Crypto(format!("Invalid AES-256-GCM key: {e}")))?;
         let nonce = Nonce::from_slice(nonce_bytes);
-        let plaintext = cipher.decrypt(nonce, ciphertext).map_err(|_| {
+        let plaintext = self.cipher.decrypt(nonce, ciphertext).map_err(|_| {
             StorageError::Crypto(
                 "Failed to decrypt secret (wrong master key or tampered ciphertext)".to_string(),
             )

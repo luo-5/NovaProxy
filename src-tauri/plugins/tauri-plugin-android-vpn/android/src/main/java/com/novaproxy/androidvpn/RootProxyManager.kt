@@ -140,9 +140,6 @@ object RootProxyManager {
             return Result.failure(ex)
         }
 
-        // Wipe any stale iptables/ip rules or leftover bridge processes before starting.
-        teardown(context)
-
         val dir = rootDir(context)
         if (!dir.exists()) {
             dir.mkdirs()
@@ -190,14 +187,23 @@ object RootProxyManager {
         val qOomPid = RootShell.shellSingleQuote(oomGuardPid.canonicalPath)
         val qTeardown = RootShell.shellSingleQuote(teardownFile.canonicalPath)
 
+        val v4BypassRestoreLines = BYPASS_CIDRS_V4.joinToString("\n") { cidr ->
+            "echo \"-A ${'$'}CHAIN -d $cidr -j RETURN\""
+        }
+        val v6BypassMangleRestoreLines = BYPASS_CIDRS_V6.joinToString("\n") { cidr ->
+            "echo \"-A ${'$'}CHAIN -d $cidr -j RETURN\""
+        }
+        val v6BypassBlockRestoreLines = BYPASS_CIDRS_V6.joinToString("\n") { cidr ->
+            "echo \"-A ${'$'}V6_BLOCK_CHAIN -d $cidr -j RETURN\""
+        }
         val v4BypassRules = BYPASS_CIDRS_V4.joinToString("\n") { cidr ->
-            "iptables -w -t mangle -A \"$CHAIN\" -d $cidr -j RETURN"
+            "iptables -w -t mangle -A \"${'$'}CHAIN\" -d $cidr -j RETURN"
         }
         val v6BypassMangleRules = BYPASS_CIDRS_V6.joinToString("\n") { cidr ->
-            "ip6tables -w -t mangle -A \"$CHAIN\" -d $cidr -j RETURN 2>/dev/null || true"
+            "ip6tables -w -t mangle -A \"${'$'}CHAIN\" -d $cidr -j RETURN 2>/dev/null || true"
         }
         val v6BypassBlockRules = BYPASS_CIDRS_V6.joinToString("\n") { cidr ->
-            "ip6tables -w -t filter -A \"$V6_BLOCK_CHAIN\" -d $cidr -j RETURN 2>/dev/null || true"
+            "ip6tables -w -t filter -A \"${'$'}V6_BLOCK_CHAIN\" -d $cidr -j RETURN 2>/dev/null || true"
         }
 
         // Order matters for DNS leak prevention in `only` mode:
@@ -207,6 +213,37 @@ object RootProxyManager {
         //    (`-o lo` and `$SELF_UIDS` already returned above, so root-tun-bridge and main core never loop.)
         // 2) Private/LAN CIDR bypass rules follow so non-DNS local LAN traffic stays direct.
         // 3) Remaining selected-app public traffic is marked/rejected afterwards.
+        val v4RestorePerApp = if (normalizedPerAppMode == "only") {
+            """
+              for duid in ${'$'}DNS_SYSTEM_UIDS ${'$'}TARGET_UIDS; do
+                echo "-A ${'$'}CHAIN -m owner --uid-owner ${'$'}duid -p udp --dport 53 -j MARK --set-xmark ${'$'}MARK"
+                echo "-A ${'$'}CHAIN -m owner --uid-owner ${'$'}duid -p udp --dport 53 -j RETURN"
+                echo "-A ${'$'}CHAIN -m owner --uid-owner ${'$'}duid -p tcp --dport 53 -j MARK --set-xmark ${'$'}MARK"
+                echo "-A ${'$'}CHAIN -m owner --uid-owner ${'$'}duid -p tcp --dport 53 -j RETURN"
+                echo "-A ${'$'}CHAIN -m owner --uid-owner ${'$'}duid -p tcp --dport 853 -j MARK --set-xmark ${'$'}MARK"
+                echo "-A ${'$'}CHAIN -m owner --uid-owner ${'$'}duid -p tcp --dport 853 -j RETURN"
+              done
+              $v4BypassRestoreLines
+              for uid in ${'$'}TARGET_UIDS; do
+                echo "-A ${'$'}CHAIN -m owner --uid-owner ${'$'}uid -j MARK --set-xmark ${'$'}MARK"
+              done
+            """.trimIndent()
+        } else {
+            """
+              for uid in ${'$'}TARGET_UIDS; do
+                echo "-A ${'$'}CHAIN -m owner --uid-owner ${'$'}uid -j RETURN"
+              done
+              echo "-A ${'$'}CHAIN -p udp --dport 53 -j MARK --set-xmark ${'$'}MARK"
+              echo "-A ${'$'}CHAIN -p udp --dport 53 -j RETURN"
+              echo "-A ${'$'}CHAIN -p tcp --dport 53 -j MARK --set-xmark ${'$'}MARK"
+              echo "-A ${'$'}CHAIN -p tcp --dport 53 -j RETURN"
+              echo "-A ${'$'}CHAIN -p tcp --dport 853 -j MARK --set-xmark ${'$'}MARK"
+              echo "-A ${'$'}CHAIN -p tcp --dport 853 -j RETURN"
+              $v4BypassRestoreLines
+              echo "-A ${'$'}CHAIN -j MARK --set-xmark ${'$'}MARK"
+            """.trimIndent()
+        }
+
         val v4PerAppBody = if (normalizedPerAppMode == "only") {
             """
             for duid in ${'$'}DNS_SYSTEM_UIDS ${'$'}TARGET_UIDS; do
@@ -239,6 +276,36 @@ object RootProxyManager {
         }
 
         val ipv6Section = if (ipv6) {
+            val v6RestorePerApp = if (normalizedPerAppMode == "only") {
+                """
+                  for duid in ${'$'}DNS_SYSTEM_UIDS ${'$'}TARGET_UIDS; do
+                    echo "-A ${'$'}CHAIN -m owner --uid-owner ${'$'}duid -p udp --dport 53 -j MARK --set-xmark ${'$'}MARK"
+                    echo "-A ${'$'}CHAIN -m owner --uid-owner ${'$'}duid -p udp --dport 53 -j RETURN"
+                    echo "-A ${'$'}CHAIN -m owner --uid-owner ${'$'}duid -p tcp --dport 53 -j MARK --set-xmark ${'$'}MARK"
+                    echo "-A ${'$'}CHAIN -m owner --uid-owner ${'$'}duid -p tcp --dport 53 -j RETURN"
+                    echo "-A ${'$'}CHAIN -m owner --uid-owner ${'$'}duid -p tcp --dport 853 -j MARK --set-xmark ${'$'}MARK"
+                    echo "-A ${'$'}CHAIN -m owner --uid-owner ${'$'}duid -p tcp --dport 853 -j RETURN"
+                  done
+                  $v6BypassMangleRestoreLines
+                  for uid in ${'$'}TARGET_UIDS; do
+                    echo "-A ${'$'}CHAIN -m owner --uid-owner ${'$'}uid -j MARK --set-xmark ${'$'}MARK"
+                  done
+                """.trimIndent()
+            } else {
+                """
+                  for uid in ${'$'}TARGET_UIDS; do
+                    echo "-A ${'$'}CHAIN -m owner --uid-owner ${'$'}uid -j RETURN"
+                  done
+                  echo "-A ${'$'}CHAIN -p udp --dport 53 -j MARK --set-xmark ${'$'}MARK"
+                  echo "-A ${'$'}CHAIN -p udp --dport 53 -j RETURN"
+                  echo "-A ${'$'}CHAIN -p tcp --dport 53 -j MARK --set-xmark ${'$'}MARK"
+                  echo "-A ${'$'}CHAIN -p tcp --dport 53 -j RETURN"
+                  echo "-A ${'$'}CHAIN -p tcp --dport 853 -j MARK --set-xmark ${'$'}MARK"
+                  echo "-A ${'$'}CHAIN -p tcp --dport 853 -j RETURN"
+                  $v6BypassMangleRestoreLines
+                  echo "-A ${'$'}CHAIN -j MARK --set-xmark ${'$'}MARK"
+                """.trimIndent()
+            }
             val v6PerAppBody = if (normalizedPerAppMode == "only") {
                 """
                 for duid in ${'$'}DNS_SYSTEM_UIDS ${'$'}TARGET_UIDS; do
@@ -272,18 +339,62 @@ object RootProxyManager {
             """
             set +e
             ${RootTunnelRoutes.V6.install}
-            ip6tables -w -t mangle -N "${'$'}CHAIN" 2>/dev/null || true
-            ip6tables -w -t mangle -F "${'$'}CHAIN" 2>/dev/null || true
-            ip6tables -w -t mangle -A "${'$'}CHAIN" -m mark --mark "${'$'}EXEMPT_MARK" -j RETURN 2>/dev/null || true
-            for self_u in ${'$'}SELF_UIDS; do
-              ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}self_u" -j RETURN 2>/dev/null || true
-            done
-            ip6tables -w -t mangle -A "${'$'}CHAIN" -o lo -j RETURN 2>/dev/null || true
-            $v6PerAppBody
             while ip6tables -w -t mangle -D OUTPUT -j "${'$'}CHAIN" 2>/dev/null; do :; done
-            ip6tables -w -t mangle -A OUTPUT -j "${'$'}CHAIN" 2>/dev/null || true
+            V6_RESTORED=0
+            if command -v ip6tables-restore >/dev/null 2>&1; then
+              if {
+                echo "*mangle"
+                echo ":${'$'}CHAIN - [0:0]"
+                echo "-F ${'$'}CHAIN"
+                echo "-A ${'$'}CHAIN -m mark --mark ${'$'}EXEMPT_MARK -j RETURN"
+                for self_u in ${'$'}SELF_UIDS; do
+                  echo "-A ${'$'}CHAIN -m owner --uid-owner ${'$'}self_u -j RETURN"
+                done
+                echo "-A ${'$'}CHAIN -o lo -j RETURN"
+                $v6RestorePerApp
+                echo "-A OUTPUT -j ${'$'}CHAIN"
+                echo "COMMIT"
+              } | ip6tables-restore --noflush -w 2>/dev/null; then
+                V6_RESTORED=1
+              fi
+            fi
+            if [ "${'$'}V6_RESTORED" -ne 1 ]; then
+              ip6tables -w -t mangle -N "${'$'}CHAIN" 2>/dev/null || true
+              ip6tables -w -t mangle -F "${'$'}CHAIN" 2>/dev/null || true
+              ip6tables -w -t mangle -A "${'$'}CHAIN" -m mark --mark "${'$'}EXEMPT_MARK" -j RETURN 2>/dev/null || true
+              for self_u in ${'$'}SELF_UIDS; do
+                ip6tables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}self_u" -j RETURN 2>/dev/null || true
+              done
+              ip6tables -w -t mangle -A "${'$'}CHAIN" -o lo -j RETURN 2>/dev/null || true
+              $v6PerAppBody
+              ip6tables -w -t mangle -A OUTPUT -j "${'$'}CHAIN" 2>/dev/null || true
+            fi
             """.trimIndent()
         } else {
+            val v6BlockRestoreBody = if (normalizedPerAppMode == "only") {
+                """
+                  for duid in ${'$'}DNS_SYSTEM_UIDS ${'$'}TARGET_UIDS; do
+                    echo "-A ${'$'}V6_BLOCK_CHAIN -m owner --uid-owner ${'$'}duid -p udp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited"
+                    echo "-A ${'$'}V6_BLOCK_CHAIN -m owner --uid-owner ${'$'}duid -p tcp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited"
+                    echo "-A ${'$'}V6_BLOCK_CHAIN -m owner --uid-owner ${'$'}duid -p tcp --dport 853 -j REJECT --reject-with icmp6-adm-prohibited"
+                  done
+                  $v6BypassBlockRestoreLines
+                  for uid in ${'$'}TARGET_UIDS; do
+                    echo "-A ${'$'}V6_BLOCK_CHAIN -m owner --uid-owner ${'$'}uid -j REJECT --reject-with icmp6-adm-prohibited"
+                  done
+                """.trimIndent()
+            } else {
+                """
+                  for uid in ${'$'}TARGET_UIDS; do
+                    echo "-A ${'$'}V6_BLOCK_CHAIN -m owner --uid-owner ${'$'}uid -j RETURN"
+                  done
+                  echo "-A ${'$'}V6_BLOCK_CHAIN -p udp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited"
+                  echo "-A ${'$'}V6_BLOCK_CHAIN -p tcp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited"
+                  echo "-A ${'$'}V6_BLOCK_CHAIN -p tcp --dport 853 -j REJECT --reject-with icmp6-adm-prohibited"
+                  $v6BypassBlockRestoreLines
+                  echo "-A ${'$'}V6_BLOCK_CHAIN -j REJECT --reject-with icmp6-adm-prohibited"
+                """.trimIndent()
+            }
             val v6BlockBody = if (normalizedPerAppMode == "only") {
                 """
                 for duid in ${'$'}DNS_SYSTEM_UIDS ${'$'}TARGET_UIDS; do
@@ -310,22 +421,48 @@ object RootProxyManager {
             }
             """
             set +e
-            ip6tables -w -t filter -N "${'$'}V6_BLOCK_CHAIN" 2>/dev/null || true
-            ip6tables -w -t filter -F "${'$'}V6_BLOCK_CHAIN" 2>/dev/null || true
-            ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m mark --mark "${'$'}EXEMPT_MARK" -j RETURN 2>/dev/null || true
-            for self_u in ${'$'}SELF_UIDS; do
-              ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m owner --uid-owner "${'$'}self_u" -j RETURN 2>/dev/null || true
-            done
-            ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -o lo -j RETURN 2>/dev/null || true
-            $v6BlockBody
             while ip6tables -w -t filter -D OUTPUT -j "${'$'}V6_BLOCK_CHAIN" 2>/dev/null; do :; done
-            ip6tables -w -t filter -A OUTPUT -j "${'$'}V6_BLOCK_CHAIN" 2>/dev/null || true
+            V6_BLOCK_RESTORED=0
+            if command -v ip6tables-restore >/dev/null 2>&1; then
+              if {
+                echo "*filter"
+                echo ":${'$'}V6_BLOCK_CHAIN - [0:0]"
+                echo "-F ${'$'}V6_BLOCK_CHAIN"
+                echo "-A ${'$'}V6_BLOCK_CHAIN -m mark --mark ${'$'}EXEMPT_MARK -j RETURN"
+                for self_u in ${'$'}SELF_UIDS; do
+                  echo "-A ${'$'}V6_BLOCK_CHAIN -m owner --uid-owner ${'$'}self_u -j RETURN"
+                done
+                echo "-A ${'$'}V6_BLOCK_CHAIN -o lo -j RETURN"
+                $v6BlockRestoreBody
+                echo "-A OUTPUT -j ${'$'}V6_BLOCK_CHAIN"
+                echo "COMMIT"
+              } | ip6tables-restore --noflush -w 2>/dev/null; then
+                V6_BLOCK_RESTORED=1
+              fi
+            fi
+            if [ "${'$'}V6_BLOCK_RESTORED" -ne 1 ]; then
+              ip6tables -w -t filter -N "${'$'}V6_BLOCK_CHAIN" 2>/dev/null || true
+              ip6tables -w -t filter -F "${'$'}V6_BLOCK_CHAIN" 2>/dev/null || true
+              ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m mark --mark "${'$'}EXEMPT_MARK" -j RETURN 2>/dev/null || true
+              for self_u in ${'$'}SELF_UIDS; do
+                ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -m owner --uid-owner "${'$'}self_u" -j RETURN 2>/dev/null || true
+              done
+              ip6tables -w -t filter -A "${'$'}V6_BLOCK_CHAIN" -o lo -j RETURN 2>/dev/null || true
+              $v6BlockBody
+              ip6tables -w -t filter -A OUTPUT -j "${'$'}V6_BLOCK_CHAIN" 2>/dev/null || true
+            fi
             """.trimIndent()
         }
 
         val setupScript = """
             #!/system/bin/sh
             set -e
+
+            # Wipe any stale iptables/ip rules or leftover bridge processes inside the same
+            # single `su` session so startup avoids a separate `su` invocation.
+            if [ -r $qTeardown ]; then
+              /system/bin/sh $qTeardown || true
+            fi
 
             CHAIN='$CHAIN'
             V6_BLOCK_CHAIN='$V6_BLOCK_CHAIN'
@@ -456,16 +593,36 @@ EOF_NOVAPROXY_TARGETS
             ip link set dev "${'$'}TUN_IF" up
             ${RootTunnelRoutes.V4.install}
 
-            iptables -w -t mangle -N "${'$'}CHAIN" 2>/dev/null || true
-            iptables -w -t mangle -F "${'$'}CHAIN"
-            iptables -w -t mangle -A "${'$'}CHAIN" -m mark --mark "${'$'}EXEMPT_MARK" -j RETURN
-            for self_u in ${'$'}SELF_UIDS; do
-              iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}self_u" -j RETURN
-            done
-            iptables -w -t mangle -A "${'$'}CHAIN" -o lo -j RETURN
-            $v4PerAppBody
             while iptables -w -t mangle -D OUTPUT -j "${'$'}CHAIN" 2>/dev/null; do :; done
-            iptables -w -t mangle -A OUTPUT -j "${'$'}CHAIN"
+            V4_RESTORED=0
+            if command -v iptables-restore >/dev/null 2>&1; then
+              if {
+                echo "*mangle"
+                echo ":${'$'}CHAIN - [0:0]"
+                echo "-F ${'$'}CHAIN"
+                echo "-A ${'$'}CHAIN -m mark --mark ${'$'}EXEMPT_MARK -j RETURN"
+                for self_u in ${'$'}SELF_UIDS; do
+                  echo "-A ${'$'}CHAIN -m owner --uid-owner ${'$'}self_u -j RETURN"
+                done
+                echo "-A ${'$'}CHAIN -o lo -j RETURN"
+                $v4RestorePerApp
+                echo "-A OUTPUT -j ${'$'}CHAIN"
+                echo "COMMIT"
+              } | iptables-restore --noflush -w 2>/dev/null; then
+                V4_RESTORED=1
+              fi
+            fi
+            if [ "${'$'}V4_RESTORED" -ne 1 ]; then
+              iptables -w -t mangle -N "${'$'}CHAIN" 2>/dev/null || true
+              iptables -w -t mangle -F "${'$'}CHAIN"
+              iptables -w -t mangle -A "${'$'}CHAIN" -m mark --mark "${'$'}EXEMPT_MARK" -j RETURN
+              for self_u in ${'$'}SELF_UIDS; do
+                iptables -w -t mangle -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}self_u" -j RETURN
+              done
+              iptables -w -t mangle -A "${'$'}CHAIN" -o lo -j RETURN
+              $v4PerAppBody
+              iptables -w -t mangle -A OUTPUT -j "${'$'}CHAIN"
+            fi
 
             $ipv6Section
 
@@ -477,7 +634,10 @@ EOF_NOVAPROXY_TARGETS
               trap '' HUP
               trap 'exit 0' TERM INT
               LOG_TICK=0
-              while [ -f $qBridgePid ] && [ "${'$'}(cat $qBridgePid 2>/dev/null || true)" = "${'$'}BRIDGE_PID" ] && [ -d "/proc/${'$'}CORE_PID" ] && [ -d "/proc/${'$'}BRIDGE_PID" ]; do
+              while [ -f $qBridgePid ] && [ -d "/proc/${'$'}CORE_PID" ] && [ -d "/proc/${'$'}BRIDGE_PID" ]; do
+                CUR_BPID=""
+                read -r CUR_BPID < $qBridgePid 2>/dev/null || true
+                [ "${'$'}CUR_BPID" = "${'$'}BRIDGE_PID" ] || break
                 if [ -n "${'$'}APP_PKG" ]; then
                   C_CMD=${'$'}(tr '\0' ' ' < "/proc/${'$'}CORE_PID/cmdline" 2>/dev/null || true)
                   case "${'$'}C_CMD" in
@@ -493,7 +653,7 @@ EOF_NOVAPROXY_TARGETS
                 echo "${'$'}OOM_SCORE" > "/proc/${'$'}CORE_PID/oom_score_adj" 2>/dev/null || true
                 echo "${'$'}OOM_SCORE" > "/proc/${'$'}BRIDGE_PID/oom_score_adj" 2>/dev/null || true
                 LOG_TICK=${'$'}((LOG_TICK + 1))
-                if [ "${'$'}LOG_TICK" -ge 15 ]; then
+                if [ "${'$'}LOG_TICK" -ge 4 ]; then
                   LOG_TICK=0
                   if [ -f $qLog ]; then
                     LOG_BYTES=${'$'}(wc -c < $qLog 2>/dev/null || echo 0)
@@ -505,9 +665,11 @@ EOF_NOVAPROXY_TARGETS
                     fi
                   fi
                 fi
-                sleep 2
+                sleep 8
               done
-              if [ -f $qBridgePid ] && [ "${'$'}(cat $qBridgePid 2>/dev/null || true)" = "${'$'}BRIDGE_PID" ]; then
+              CUR_BPID=""
+              read -r CUR_BPID < $qBridgePid 2>/dev/null || true
+              if [ -f $qBridgePid ] && [ "${'$'}CUR_BPID" = "${'$'}BRIDGE_PID" ]; then
                 if [ -r $qTeardown ]; then
                   exec /system/bin/sh $qTeardown
                 fi

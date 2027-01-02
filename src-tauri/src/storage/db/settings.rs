@@ -203,8 +203,23 @@ impl Database {
     where
         T: DeserializeOwned + Default,
     {
-        let conn = self.conn.lock();
-        read_json_setting_conn(&conn, key, false)
+        let raw: Option<String> = {
+            let conn = self.read_conn.lock();
+            conn.query_row(
+                "SELECT value_json FROM settings WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?
+        };
+        match raw {
+            Some(json_str) => match serde_json::from_str::<T>(&json_str) {
+                Ok(parsed) => Ok(parsed),
+                // Only acquire the writer connection when a corrupted JSON row needs quarantine.
+                Err(_) => read_json_setting_conn(&self.conn.lock(), key, false),
+            },
+            None => Ok(T::default()),
+        }
     }
 
     fn save_json_setting<T>(&self, key: &str, value: &T) -> StorageResult<()>
@@ -221,9 +236,10 @@ impl Database {
     /// Reads `AppSettings`, decrypts encrypted secret fields, and quarantines any corrupted JSON
     /// row (with secrets redacted) while falling back to defaults so startup stays recoverable.
     pub fn get_app_settings(&self) -> StorageResult<AppSettings> {
-        let conn = self.conn.lock();
-        let mut settings: AppSettings = read_json_setting_conn(&conn, APP_SETTINGS_KEY, false)?;
+        let mut settings: AppSettings = self.get_json_setting(APP_SETTINGS_KEY)?;
         decrypt_app_settings_from_storage(&self.secrets, &mut settings)?;
+        settings.ui_theme =
+            crate::model::settings::normalize_ui_theme_for_platform(&settings.ui_theme);
         Ok(settings)
     }
 

@@ -31,7 +31,7 @@ class TunnelLifecycleTest {
                 },
                 onStopped = { published.add(it) },
                 schedule = { delay, action ->
-                    check(delay == 3500L && watchdog == null)
+                    check(delay == 1200L && watchdog == null)
                     watchdog = action
                 }
             )

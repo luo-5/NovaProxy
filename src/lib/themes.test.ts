@@ -7,8 +7,14 @@ import enUS from "../i18n/locales/en-US.json";
 import { SKIN_ARTWORK } from "./skinAssets";
 import {
   DEFAULT_UI_THEME,
+  DESKTOP_DEFAULT_UI_THEME,
+  DESKTOP_UI_THEMES,
+  MOBILE_DEFAULT_UI_THEME,
   UI_THEMES,
+  getAvailableUiThemes,
+  getDefaultUiTheme,
   getUiThemeById,
+  isUiThemeAvailable,
   isValidUiTheme,
   normalizeUiTheme,
 } from "./themes";
@@ -32,11 +38,16 @@ describe("UI theme registry", () => {
       return JSON.parse(match[1].replace(/,\s*([}\]])/g, "$1"));
     }
     const ids = UI_THEMES.map(({ id }) => id);
+    const mobileOnlyIds = UI_THEMES.filter((t) => t.mobileOnly).map(({ id }) => id);
     expect(Object.keys(SKIN_ARTWORK)).toEqual(ids);
     expect(literal("public/theme-init.js", "validUiThemes")).toEqual(
       Object.fromEntries(ids.map((id) => [id, true]))
     );
+    expect(literal("public/theme-init.js", "mobileOnlyUiThemes")).toEqual(
+      Object.fromEntries(mobileOnlyIds.map((id) => [id, true]))
+    );
     expect(literal("scripts/test-browser.cjs", "skins")).toEqual(ids);
+    expect(literal("scripts/test-browser.cjs", "mobileOnlySkins")).toEqual(mobileOnlyIds);
     expect(literal("scripts/test-browser.cjs", "covers")).toEqual(
       UI_THEMES.flatMap(({ coverImage }) => coverImage ? [coverImage.replace(/^\/themes\//, "")] : [])
     );
@@ -58,11 +69,17 @@ describe("UI theme registry", () => {
     expect(declared.sort()).toEqual(installed.sort());
   });
 
-  it("contains unique theme ids and includes the default theme", () => {
+  it("contains unique theme ids and scopes mobile-only skins cleanly", () => {
     const ids = UI_THEMES.map((t) => t.id);
+    const desktopIds = DESKTOP_UI_THEMES.map((t) => t.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids).toContain(DEFAULT_UI_THEME);
+    expect(DEFAULT_UI_THEME).toBe("architectural-sketch");
+    expect(DESKTOP_DEFAULT_UI_THEME).toBe("architectural-sketch");
+    expect(MOBILE_DEFAULT_UI_THEME).toBe("translucent-mist");
+    expect(getDefaultUiTheme(false)).toBe("architectural-sketch");
+    expect(getDefaultUiTheme(true)).toBe("translucent-mist");
     expect(ids).toEqual([
+      "translucent-mist",
       "architectural-sketch",
       "soft-sketch",
       "classic-modern",
@@ -71,22 +88,50 @@ describe("UI theme registry", () => {
       "celestial-atlas",
       "jade-landscape",
     ]);
+    expect(desktopIds).toEqual([
+      "architectural-sketch",
+      "soft-sketch",
+      "classic-modern",
+      "moonlit-sketch",
+      "v10-clean",
+      "celestial-atlas",
+      "jade-landscape",
+    ]);
+    expect(getAvailableUiThemes(false).map((t) => t.id)).toEqual(desktopIds);
+    expect(getAvailableUiThemes(true).map((t) => t.id)).toEqual(ids);
   });
 
-  it("uses the same theme before React starts, including unknown stored values", () => {
+  it("uses the right platform theme before React starts, including desktop fallback from mobile-only values", () => {
     const script = readFileSync(resolve(__dirname, "../../public/theme-init.js"), "utf8");
-    for (const saved of [...UI_THEMES.map(({ id }) => id), "constructor", "__proto__", null]) {
+    const samples = [...UI_THEMES.map(({ id }) => id), "constructor", "__proto__", null];
+
+    // Desktop boot: must never allow mobile-only skins and defaults to architectural-sketch.
+    for (const saved of samples) {
       const dataset: { uiTheme?: string } = {};
       runInNewContext(script, {
         document: { documentElement: { dataset, style: {}, classList: { toggle() {} } } },
         localStorage: { getItem: (key: string) => key === "novaproxy-ui-theme" ? saved : "dark" },
+        navigator: { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32", maxTouchPoints: 0 },
         window: {},
       });
-      expect(dataset.uiTheme).toBe(normalizeUiTheme(saved));
+      expect(dataset.uiTheme).toBe(normalizeUiTheme(saved, false));
+    }
+
+    // Mobile boot (Android WebView bridge or iOS UA): allows translucent-mist and defaults to it.
+    for (const saved of samples) {
+      const dataset: { uiTheme?: string } = {};
+      runInNewContext(script, {
+        document: { documentElement: { dataset, style: {}, classList: { toggle() {} } } },
+        localStorage: { getItem: (key: string) => key === "novaproxy-ui-theme" ? saved : "dark" },
+        navigator: { userAgent: "Mozilla/5.0 (Linux; Android 15)", platform: "Linux aarch64", maxTouchPoints: 5 },
+        window: { NovaAndroidTheme: { setLightTheme() {} } },
+      });
+      expect(dataset.uiTheme).toBe(normalizeUiTheme(saved, true));
     }
   });
 
-  it("validates and normalizes known and unknown theme values", () => {
+  it("validates and normalizes known, unknown, and mobile-only theme values per platform", () => {
+    expect(isValidUiTheme("translucent-mist")).toBe(true);
     expect(isValidUiTheme("architectural-sketch")).toBe(true);
     expect(isValidUiTheme("soft-sketch")).toBe(true);
     expect(isValidUiTheme("classic-modern")).toBe(true);
@@ -98,22 +143,30 @@ describe("UI theme registry", () => {
     expect(isValidUiTheme("")).toBe(false);
     expect(isValidUiTheme(null)).toBe(false);
 
-    expect(normalizeUiTheme("architectural-sketch")).toBe("architectural-sketch");
-    expect(normalizeUiTheme("soft-sketch")).toBe("soft-sketch");
-    expect(normalizeUiTheme("classic-modern")).toBe("classic-modern");
-    expect(normalizeUiTheme("moonlit-sketch")).toBe("moonlit-sketch");
-    expect(normalizeUiTheme("v10-clean")).toBe("v10-clean");
-    expect(normalizeUiTheme("celestial-atlas")).toBe("celestial-atlas");
-    expect(normalizeUiTheme("jade-landscape")).toBe("jade-landscape");
-    expect(normalizeUiTheme("non-existent")).toBe(DEFAULT_UI_THEME);
-    expect(normalizeUiTheme(undefined)).toBe(DEFAULT_UI_THEME);
+    // Desktop denies translucent-mist and gracefully falls back to architectural-sketch.
+    expect(isUiThemeAvailable("translucent-mist", false)).toBe(false);
+    expect(isUiThemeAvailable("translucent-mist", true)).toBe(true);
+    expect(normalizeUiTheme("translucent-mist", false)).toBe("architectural-sketch");
+    expect(normalizeUiTheme("translucent-mist", true)).toBe("translucent-mist");
+    expect(normalizeUiTheme("non-existent", false)).toBe("architectural-sketch");
+    expect(normalizeUiTheme("non-existent", true)).toBe("translucent-mist");
+    expect(normalizeUiTheme(undefined, false)).toBe("architectural-sketch");
+    expect(normalizeUiTheme(undefined, true)).toBe("translucent-mist");
 
+    for (const id of DESKTOP_UI_THEMES.map((t) => t.id)) {
+      expect(normalizeUiTheme(id, false)).toBe(id);
+      expect(normalizeUiTheme(id, true)).toBe(id);
+    }
+
+    expect(getUiThemeById("translucent-mist", true).previewShape).toBe("mist");
+    expect(getUiThemeById("translucent-mist", false).id).toBe("architectural-sketch");
     expect(getUiThemeById("architectural-sketch").previewShape).toBe("architectural");
     expect(getUiThemeById("soft-sketch").previewShape).toBe("soft");
     expect(getUiThemeById("classic-modern").previewShape).toBe("modern");
     expect(getUiThemeById("moonlit-sketch").previewShape).toBe("moonlit");
     expect(getUiThemeById("v10-clean").previewShape).toBe("clean");
-    expect(getUiThemeById("missing").id).toBe(DEFAULT_UI_THEME);
+    expect(getUiThemeById("missing", false).id).toBe("architectural-sketch");
+    expect(getUiThemeById("missing", true).id).toBe("translucent-mist");
   });
 
   it("defines Moonlit Sketch metadata, swatches, and optional cover images", () => {
@@ -140,10 +193,24 @@ describe("UI theme registry", () => {
       },
     });
 
-    expect(getUiThemeById(DEFAULT_UI_THEME).coverImage).toBe("/themes/architectural-sketch/cover.webp");
+    expect(getUiThemeById(DESKTOP_DEFAULT_UI_THEME).coverImage).toBe("/themes/architectural-sketch/cover.webp");
+    expect(getUiThemeById(MOBILE_DEFAULT_UI_THEME, true).coverImage).toBe("/themes/translucent-mist/heroes/cover.webp");
     expect(getUiThemeById("soft-sketch").coverImage).toBeUndefined();
     expect(getUiThemeById("classic-modern").coverImage).toBeUndefined();
     expect(getUiThemeById("v10-clean").coverImage).toBeUndefined();
+  });
+
+  it("keeps Translucent Mist as the mobile-only default skin with light/dark palettes and cover", () => {
+    const mist = getUiThemeById("translucent-mist", true);
+    expect(mist.mobileOnly).toBe(true);
+    expect(mist.previewShape).toBe("mist");
+    expect(mist.coverImage).toBe("/themes/translucent-mist/heroes/cover.webp");
+    expect(readNestedKey(zhCN, mist.nameKey)).toBe("琉璃微光");
+    expect(readNestedKey(enUS, mist.nameKey)).toBe("Translucent Mist");
+    expect(mist.swatches).toEqual({
+      light: { canvas: "#EAF3F8", paper: "#FFFFFF", primary: "#1355C4", status: "#076859" },
+      dark: { canvas: "#0A111F", paper: "#111B2E", primary: "#64A9FF", status: "#3ED6BE" },
+    });
   });
 
   it("keeps both Celestial Atlas color palettes and cover in the registry", () => {

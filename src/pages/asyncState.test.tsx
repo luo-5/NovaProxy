@@ -19,6 +19,7 @@ vi.mock("../lib/ipc", () => ({
   getLogFiles: async () => [],
   getTelemetrySummary: async () => null,
   coreLogs: async () => [],
+  setLiveLogStreamEnabled: async () => undefined,
   onCoreLog: async () => vi.fn(),
   onCoreStatusChange: vi.fn(async () => vi.fn()),
   getRoutingSettings: async () => ({ scene_groups: [] }),

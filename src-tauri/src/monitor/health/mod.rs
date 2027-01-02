@@ -290,15 +290,22 @@ impl HealthMonitor {
         );
 
         while active() {
-            let monitoring = (self.core_manager.status().lifecycle == CoreLifecycleState::Running)
-                .then(|| self.db.get_app_settings().ok())
-                .flatten()
-                .filter(|s| {
-                    self.core_manager
-                        .active_routing_mode()
-                        .unwrap_or(s.routing_mode)
-                        != RoutingMode::Direct
-                });
+            let monitoring = if self.core_manager.status().lifecycle == CoreLifecycleState::Running
+            {
+                let db = self.db.clone();
+                tokio::task::spawn_blocking(move || db.get_app_settings().ok())
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|s| {
+                        self.core_manager
+                            .active_routing_mode()
+                            .unwrap_or(s.routing_mode)
+                            != RoutingMode::Direct
+                    })
+            } else {
+                None
+            };
             let periodic = monitoring.as_ref().is_some_and(|s| s.auto_failover_enabled);
             // Without automatic switching, preserve the GUI alert path only in
             // response to an engine warning. Never arm a timer or count a log
@@ -322,7 +329,7 @@ impl HealthMonitor {
                 _ = core_changed.changed() => continue,
                 _ = settings_changed.changed() => continue,
                 _ = tokio::time::sleep(self.check_interval), if arm_timer => {},
-                _ = async { let _ = self.core_manager.logs_buffer().core_warnings().changed().await; }, if passive => {}
+                _ = async { let _ = self.core_manager.logs_buffer().core_warnings().changed().await; }, if passive && !confirming_alert => {}
             }
             if !active() {
                 break;

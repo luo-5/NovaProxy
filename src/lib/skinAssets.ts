@@ -161,6 +161,43 @@ export const JADE_ASSETS = {
   },
 } as const;
 
+export const TRANSLUCENT_MIST_ASSETS = {
+  heroes: {
+    cover: "/themes/translucent-mist/heroes/cover.webp",
+    mobileHero: "/themes/translucent-mist/heroes/mobile-hero.webp",
+    mobileHeroDark: "/themes/translucent-mist/heroes/mobile-hero-dark.webp",
+  },
+  buttons: {
+    powerRingIdle: "/themes/translucent-mist/buttons/power-ring-idle.webp",
+    powerRingBusy: "/themes/translucent-mist/buttons/power-ring-busy.webp",
+    powerRingConnected: "/themes/translucent-mist/buttons/power-ring-connected.webp",
+  },
+  misc: {
+    emptyConnections: "/themes/translucent-mist/misc/empty-connections.webp",
+    emptyLogs: "/themes/translucent-mist/misc/empty-logs.webp",
+  },
+  nav: {
+    dashboard: "/themes/translucent-mist/nav/dashboard.webp",
+    proxies: "/themes/translucent-mist/nav/proxies.webp",
+    subscriptions: "/themes/translucent-mist/nav/subscriptions.webp",
+    rules: "/themes/translucent-mist/nav/rules.webp",
+    connections: "/themes/translucent-mist/nav/connections.webp",
+    logs: "/themes/translucent-mist/nav/logs.webp",
+    settings: "/themes/translucent-mist/nav/settings.webp",
+    more: "/themes/translucent-mist/nav/more.webp",
+  },
+  navActive: {
+    dashboard: "/themes/translucent-mist/nav/dashboard-active.webp",
+    proxies: "/themes/translucent-mist/nav/proxies-active.webp",
+    subscriptions: "/themes/translucent-mist/nav/subscriptions-active.webp",
+    rules: "/themes/translucent-mist/nav/rules-active.webp",
+    connections: "/themes/translucent-mist/nav/connections-active.webp",
+    logs: "/themes/translucent-mist/nav/logs-active.webp",
+    settings: "/themes/translucent-mist/nav/settings-active.webp",
+    more: "/themes/translucent-mist/nav/more-active.webp",
+  },
+} as const;
+
 export const ARCHITECTURAL_ASSETS = {
   backdropElevation: "/themes/architectural-sketch/backdrop-elevation.webp",
   cornerDrafting: "/themes/architectural-sketch/corner-drafting.webp",
@@ -174,6 +211,7 @@ export const ARCHITECTURAL_ASSETS = {
 
 export type CelestialAssetPath = AssetValues<typeof CELESTIAL_ASSETS>;
 export type JadeAssetPath = AssetValues<typeof JADE_ASSETS>;
+export type TranslucentMistAssetPath = AssetValues<typeof TRANSLUCENT_MIST_ASSETS>;
 export type ArchitecturalAssetPath = AssetValues<typeof ARCHITECTURAL_ASSETS>;
 
 type SkinImage = `/themes/${string}/${string}.webp`;
@@ -191,6 +229,22 @@ interface IllustratedStage {
   corners?: "all" | "start";
 }
 
+interface MistStage {
+  kind: "mist";
+  light: { mobileHero: SkinImage };
+  dark: { mobileHero: SkinImage };
+}
+
+export type MistNavIconKey =
+  | "dashboard"
+  | "proxies"
+  | "subscriptions"
+  | "rules"
+  | "connections"
+  | "logs"
+  | "settings"
+  | "more";
+
 export interface SkinArtwork {
   /** Full source inventory, including CSS tiles and theme-specific sprites. */
   assets: AssetTree;
@@ -198,10 +252,13 @@ export interface SkinArtwork {
   cover?: SkinImage;
   brand?: SkinImage;
   stage?:
+    | MistStage
     | { kind: "study"; backdrop: SkinImage }
     | { kind: "portrait"; heroes: typeof MOONLIT_ASSETS.heroes; dark: SkinImage }
     | IllustratedStage;
   power?: Record<"idle" | "busy" | "connected", SkinImage>;
+  nav?: Record<MistNavIconKey, SkinImage>;
+  navActive?: Record<MistNavIconKey, SkinImage>;
   ornaments?: {
     corner: SkinImage | Record<CornerVariant, SkinImage>;
     front?: SkinImage;
@@ -233,6 +290,30 @@ function illustratedPlate(
 
 /** A null entry intentionally uses the standard controls and CSS-only picker thumbnail. */
 export const SKIN_ARTWORK = {
+  "translucent-mist": {
+    assets: TRANSLUCENT_MIST_ASSETS,
+    cover: TRANSLUCENT_MIST_ASSETS.heroes.cover,
+    stage: {
+      kind: "mist",
+      light: {
+        mobileHero: TRANSLUCENT_MIST_ASSETS.heroes.mobileHero,
+      },
+      dark: {
+        mobileHero: TRANSLUCENT_MIST_ASSETS.heroes.mobileHeroDark,
+      },
+    },
+    power: {
+      idle: TRANSLUCENT_MIST_ASSETS.buttons.powerRingIdle,
+      busy: TRANSLUCENT_MIST_ASSETS.buttons.powerRingBusy,
+      connected: TRANSLUCENT_MIST_ASSETS.buttons.powerRingConnected,
+    },
+    empty: {
+      emptyConnections: TRANSLUCENT_MIST_ASSETS.misc.emptyConnections,
+      emptyLogs: TRANSLUCENT_MIST_ASSETS.misc.emptyLogs,
+    },
+    nav: TRANSLUCENT_MIST_ASSETS.nav,
+    navActive: TRANSLUCENT_MIST_ASSETS.navActive,
+  },
   "architectural-sketch": {
     assets: ARCHITECTURAL_ASSETS,
     cover: ARCHITECTURAL_ASSETS.cover,

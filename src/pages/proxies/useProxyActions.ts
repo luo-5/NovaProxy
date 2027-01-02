@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useNodeLatency } from "../../hooks/useNodeLatency";
 import { usePageVisibility } from "../../hooks/usePageVisibility";
 import { useTranslation } from "react-i18next";
@@ -20,7 +21,17 @@ export function useProxyActions() {
   const { t } = useTranslation();
   const isPageVisible = usePageVisibility();
   const { review, importPayload } = useSubscriptionRefresh();
-  const { activeNode, setActiveNode, isConnected, coreStatus, platformInfo, setCurrentTab, appSettings } = useAppStore();
+  const { activeNode, setActiveNode, isConnected, coreStatus, platformInfo, setCurrentTab, appSettings } = useAppStore(
+    useShallow((s) => ({
+      activeNode: s.activeNode,
+      setActiveNode: s.setActiveNode,
+      isConnected: s.isConnected,
+      coreStatus: s.coreStatus,
+      platformInfo: s.platformInfo,
+      setCurrentTab: s.setCurrentTab,
+      appSettings: s.appSettings,
+    }))
+  );
   const exitCheckEnabled = Boolean(appSettings?.exit_check_enabled);
   const isNoClashApi = isConnected && coreStatus !== null && !coreStatus.supports_clash_api;
   const isMoonlit = useIsMoonlitSketch();
@@ -124,9 +135,17 @@ export function useProxyActions() {
     coreStatus?.lifecycle.state, coreStatus?.runtime_active_node_id, setActiveNode,
   ]);
 
+  // Decouple real component mount lifetime from window visibility so in-flight user actions
+  // (delete/import/switch) never drop their UI state if the user briefly alt-tabs away.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   useEffect(() => {
     if (!isPageVisible) return;
-    mountedRef.current = true;
     void fetchAll();
     const onUpdated = () => {
       fetchSeqRef.current += 1;
@@ -139,7 +158,6 @@ export function useProxyActions() {
     window.addEventListener("novaproxy:subscriptions-updated", onUpdated);
     window.addEventListener("novaproxy:nodes-updated", onUpdated);
     return () => {
-      mountedRef.current = false;
       fetchSeqRef.current += 1;
       cancelQueuedRefresh();
       window.removeEventListener("novaproxy:subscriptions-updated", onUpdated);

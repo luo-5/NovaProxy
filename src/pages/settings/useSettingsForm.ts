@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
 import { open as openExternalUrl } from "@tauri-apps/plugin-shell";
 import { useAppStore } from "../../stores/appStore";
 import { writeClipboardText } from "../../lib/clipboard";
@@ -33,14 +34,39 @@ export function useSettingsForm() {
     setCoreStatus,
     appUpdateInfo,
     setAppUpdateInfo,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      appSettings: s.appSettings,
+      setAppSettings: s.setAppSettings,
+      patchSettings: s.patchSettings,
+      platformInfo: s.platformInfo,
+      isConnected: s.isConnected,
+      coreStatus: s.coreStatus,
+      setCoreStatus: s.setCoreStatus,
+      appUpdateInfo: s.appUpdateInfo,
+      setAppUpdateInfo: s.setAppUpdateInfo,
+    }))
+  );
   const mountedRef = useRef<boolean>(true);
   const readinessSeqRef = useRef<number>(0);
   const settingsMutationSeqRef = useRef<number>(0);
+  const pendingFieldsRef = useRef<Map<keyof AppSettings, number>>(new Map());
   const lastCoreStartedAtRef = useRef<number | null>(coreStatus?.started_at ?? null);
-  const patchSettings = (partial: Partial<AppSettings>) => {
+  const patchSettings = async (partial: Partial<AppSettings>) => {
     settingsMutationSeqRef.current += 1;
-    return patchSettingsRaw(partial);
+    const keys = Object.keys(partial) as Array<keyof AppSettings>;
+    for (const key of keys) {
+      pendingFieldsRef.current.set(key, (pendingFieldsRef.current.get(key) ?? 0) + 1);
+    }
+    try {
+      return await patchSettingsRaw(partial);
+    } finally {
+      for (const key of keys) {
+        const nextCount = (pendingFieldsRef.current.get(key) ?? 1) - 1;
+        if (nextCount <= 0) pendingFieldsRef.current.delete(key);
+        else pendingFieldsRef.current.set(key, nextCount);
+      }
+    }
   };
   const isMoonlit = useIsMoonlitSketch();
 
@@ -252,22 +278,19 @@ export function useSettingsForm() {
   );
 
   const syncFormFromSettings = (s: AppSettings) => {
-    setPreferredCore(s.preferred_core ?? "");
-    setAutoPortFallback(s.auto_port_fallback);
-    setVerboseDiagnostics(Boolean(s.verbose_diagnostics));
-    setAutoFailoverEnabled(Boolean(s.auto_failover_enabled));
-    setFailoverThreshold(s.failover_failure_threshold || 4);
-    setIpv6Enabled(Boolean(s.ipv6));
-    setAndroidRootMode(Boolean(s.android_root_mode));
+    const pending = pendingFieldsRef.current;
+    if (!pending.has("preferred_core")) setPreferredCore(s.preferred_core ?? "");
+    if (!pending.has("auto_port_fallback")) setAutoPortFallback(s.auto_port_fallback);
+    if (!pending.has("verbose_diagnostics")) setVerboseDiagnostics(Boolean(s.verbose_diagnostics));
+    if (!pending.has("auto_failover_enabled")) setAutoFailoverEnabled(Boolean(s.auto_failover_enabled));
+    if (!pending.has("failover_failure_threshold")) setFailoverThreshold(s.failover_failure_threshold || 4);
+    if (!pending.has("ipv6")) setIpv6Enabled(Boolean(s.ipv6));
+    if (!pending.has("android_root_mode")) setAndroidRootMode(Boolean(s.android_root_mode));
   };
 
   useEffect(() => {
     if (appSettings) {
-      setVerboseDiagnostics(Boolean(appSettings.verbose_diagnostics));
-      setAutoFailoverEnabled(Boolean(appSettings.auto_failover_enabled));
-      setFailoverThreshold(appSettings.failover_failure_threshold || 4);
-      setIpv6Enabled(Boolean(appSettings.ipv6));
-      setAndroidRootMode(Boolean(appSettings.android_root_mode));
+      syncFormFromSettings(appSettings);
     }
   }, [appSettings]);
 

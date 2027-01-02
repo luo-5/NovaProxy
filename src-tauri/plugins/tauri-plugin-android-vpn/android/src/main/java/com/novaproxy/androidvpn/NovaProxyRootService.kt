@@ -44,7 +44,7 @@ class NovaProxyRootService : Service() {
         private const val CHANNEL_ID = "novaproxy_root_channel"
         private const val NOTIFICATION_ID = 1002
         private const val DUPLICATE_START_DEBOUNCE_MS = 2500L
-        private const val MIN_NOTIFY_INTERVAL_MS = 1000L
+        private const val MIN_NOTIFY_INTERVAL_MS = 3500L
 
         private val lifecycle = TunnelLifecycle.root()
         val isRunningFlag = lifecycle.running
@@ -160,6 +160,25 @@ class NovaProxyRootService : Service() {
     private var activeConfig: RootStartConfig? = null
     private var startedAtElapsedMs = 0L
     private var watchdogThread: Thread? = null
+    @Volatile private var notificationChannelCreated = false
+    private val cachedAppLabel: String by lazy {
+        applicationInfo.loadLabel(packageManager).toString().ifBlank { "NovaProxy" }
+    }
+    private val cachedContentIntent: PendingIntent? by lazy {
+        val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        packageManager.getLaunchIntentForPackage(packageName)?.let {
+            PendingIntent.getActivity(this, 0, it, pendingFlags)
+        }
+    }
+    private val cachedStopIntent: PendingIntent by lazy {
+        val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        val stopIntent = Intent(this, NovaProxyRootService::class.java).apply {
+            action = ACTION_STOP
+        }
+        PendingIntent.getService(this, 1006, stopIntent, pendingFlags)
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -230,8 +249,7 @@ class NovaProxyRootService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun resolveAppLabel(): String =
-        applicationInfo.loadLabel(packageManager).toString().ifBlank { "NovaProxy" }
+    private fun resolveAppLabel(): String = cachedAppLabel
 
     private fun isZhLocale(): Boolean {
         val lang = resources.configuration.locales.get(0)?.language ?: ""
@@ -257,7 +275,7 @@ class NovaProxyRootService : Service() {
 
     private fun buildForegroundNotification(title: String, body: String): Notification {
         val appLabel = resolveAppLabel()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !notificationChannelCreated) {
             val nm = getSystemService(NotificationManager::class.java)
             val channel = NotificationChannel(
                 CHANNEL_ID,
@@ -265,18 +283,11 @@ class NovaProxyRootService : Service() {
                 NotificationManager.IMPORTANCE_LOW
             )
             nm?.createNotificationChannel(channel)
+            notificationChannelCreated = true
         }
 
-        val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
-        val contentIntent = launchIntent?.let {
-            PendingIntent.getActivity(this, 0, it, pendingFlags)
-        }
-        val stopIntent = Intent(this, NovaProxyRootService::class.java).apply {
-            action = ACTION_STOP
-        }
-        val stopPi = PendingIntent.getService(this, 1006, stopIntent, pendingFlags)
+        val contentIntent = cachedContentIntent
+        val stopPi = cachedStopIntent
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)

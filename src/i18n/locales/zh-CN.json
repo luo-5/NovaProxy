@@ -755,10 +755,15 @@
     "skinPickerHint": "每款皮肤都支持浅色和深色模式",
     "uiThemeActive": "当前使用",
     "uiThemes": {
+      "translucentMist": {
+        "name": "琉璃微光",
+        "desc": "冰蓝极简雾感玻璃与自适应浅深光晕，清爽通透、自然灵动",
+        "badge": "默认"
+      },
       "architecturalSketch": {
         "name": "建筑彩铅素描",
         "desc": "象牙图纸上的蓝色制图线与建筑淡彩速写",
-        "badge": "默认"
+        "badge": "素描"
       },
       "softSketch": {
         "name": "柔和静物素描",

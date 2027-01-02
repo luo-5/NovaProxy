@@ -113,6 +113,11 @@ pub async fn open_log_directory(state: State<'_, AppState>) -> Result<String, St
 }
 
 #[tauri::command]
+pub fn set_live_log_stream_enabled(enabled: bool) {
+    crate::monitor::set_live_log_stream_enabled(enabled);
+}
+
+#[tauri::command]
 pub fn log_frontend_event(
     state: State<'_, AppState>,
     level: LogLevel,

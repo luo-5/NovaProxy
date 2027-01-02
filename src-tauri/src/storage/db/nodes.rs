@@ -73,7 +73,7 @@ impl Database {
         id: Option<&str>,
         allow_legacy: bool,
     ) -> StorageResult<Option<String>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn.lock();
         if let Some(key) = id {
             if let Some(name) = conn
                 .prepare_cached("SELECT name FROM nodes WHERE id=?1")?
@@ -111,7 +111,7 @@ impl Database {
     }
 
     pub fn get_node(&self, id: &str) -> StorageResult<Option<ProxyNode>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn.lock();
         let mut stmt = conn.prepare_cached(
             "SELECT node_json, latency_ms, sort_order, group_id FROM nodes WHERE id = ?1",
         )?;
@@ -140,7 +140,7 @@ impl Database {
     }
 
     pub fn list_nodes(&self) -> StorageResult<Vec<ProxyNode>> {
-        self.list_nodes_conn(&self.conn.lock(), false)
+        self.list_nodes_conn(&self.read_conn.lock(), false)
     }
 
     pub(super) fn list_nodes_conn(
@@ -155,7 +155,7 @@ impl Database {
         &self,
         subscription_id: &str,
     ) -> StorageResult<Vec<ProxyNode>> {
-        self.read_nodes(&self.conn.lock(), Some(subscription_id), false)
+        self.read_nodes(&self.read_conn.lock(), Some(subscription_id), false)
     }
 
     fn read_nodes(
@@ -189,49 +189,8 @@ impl Database {
     pub fn delete_node(&self, id: &str) -> StorageResult<bool> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
-        let deleted_name: Option<String> = tx
-            .query_row("SELECT name FROM nodes WHERE id = ?1", params![id], |r| {
-                r.get(0)
-            })
-            .optional()?;
         let affected = tx.execute("DELETE FROM nodes WHERE id = ?1", params![id])?;
         if affected > 0 {
-            // Warn if any remaining node references this deleted node as its `dialer_proxy`
-            let mut dep_stmt = tx.prepare_cached("SELECT id, name, node_json FROM nodes")?;
-            let dep_rows = dep_stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?;
-            for row in dep_rows.flatten() {
-                let (dep_id, dep_name, stored_json) = row;
-                let Ok(node_json) = self.decrypt_secret(&stored_json) else {
-                    continue;
-                };
-                let node_json = Zeroizing::new(node_json);
-                if let Ok(parsed) = serde_json::from_str::<ProxyNode>(&node_json) {
-                    if let Some(dp) = parsed
-                        .dialer_proxy
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        if dp == id || deleted_name.as_deref().is_some_and(|n| n.trim() == dp) {
-                            tracing::warn!(
-                                target: "novaproxy::storage",
-                                dependent_node_id = %dep_id,
-                                dependent_node_name = %dep_name,
-                                deleted_dialer_id = %id,
-                                "Deleted node was referenced as dialer_proxy; affected chain will fail closed until updated"
-                            );
-                        }
-                    }
-                }
-            }
-            drop(dep_stmt);
-
             let group_rows: Vec<(String, String)> = {
                 // User policies keep explicit IDs as a constraint. Removing the
                 // last one could broaden a filtered policy to every matching node.
@@ -448,7 +407,7 @@ impl Database {
     pub(crate) fn subscription_node_counts(
         &self,
     ) -> StorageResult<std::collections::HashMap<String, usize>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn.lock();
         let mut stmt=conn.prepare_cached("SELECT subscription_id, COUNT(*) FROM nodes WHERE subscription_id IS NOT NULL GROUP BY subscription_id")?;
         let counts = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(counts.collect::<Result<_, _>>()?)

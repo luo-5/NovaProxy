@@ -29,6 +29,10 @@ export function useIsV10Clean(): boolean {
   return useAppStore((state) => state.uiTheme) === "v10-clean";
 }
 
+export function useIsTranslucentMist(): boolean {
+  return useAppStore((state) => state.uiTheme) === "translucent-mist";
+}
+
 export type MoonlitFrameVariant = "stamp" | "ticket" | "ribbon" | "oval";
 
 const PROTOCOL_FRAME_BY_PROTOCOL: Record<ProtocolType, MoonlitFrameVariant> = {
@@ -150,6 +154,24 @@ export function SkinPowerArtwork({
   const art = useArtwork();
   if (!art?.power) return null;
   const asset = busy ? art.power.busy : connected ? art.power.connected : art.power.idle;
+  if (art.stage?.kind === "mist") {
+    return (
+      <img
+        alt=""
+        aria-hidden="true"
+        decoding="async"
+        draggable={false}
+        src={asset}
+        className={joinClassNames(
+          "mist-power-rim pointer-events-none",
+          busy && "mist-turning",
+          connected && !busy && "mist-breathing",
+          className
+        )}
+      />
+    );
+  }
+
   if (art.stage?.kind === "plate") {
     const { prefix } = art.stage;
     return (

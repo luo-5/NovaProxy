@@ -129,6 +129,10 @@ fn open_integrity_connection(path: &Path) -> StorageResult<Connection> {
 #[derive(Clone)]
 pub struct Database {
     pub(super) conn: Arc<Mutex<Connection>>,
+    /// Dedicated read-only WAL connection for persistent databases so foreground reads
+    /// (`list_nodes`, `get_app_settings`, `get_traffic_stats_summary`, etc.) never stall
+    /// behind background write transactions. Shares `conn` for in-memory test databases.
+    pub(super) read_conn: Arc<Mutex<Connection>>,
     settings_tx: tokio::sync::watch::Sender<()>,
     subscriptions_tx: tokio::sync::watch::Sender<()>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -151,7 +155,7 @@ impl Database {
         self.node_edits_tx.subscribe()
     }
     pub fn inventory_counts(&self) -> StorageResult<(usize, usize)> {
-        Ok(self.conn.lock().query_row(
+        Ok(self.read_conn.lock().query_row(
             "SELECT (SELECT COUNT(*) FROM nodes), (SELECT COUNT(*) FROM subscriptions)",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -184,9 +188,10 @@ impl Database {
                 crate::storage::atomic::set_owner_only_dir_perms(parent);
             }
         }
-        let conn = Connection::open(path_ref)?;
-        let db = Self {
-            conn: Arc::new(Mutex::new(conn)),
+        let conn = Arc::new(Mutex::new(Connection::open(path_ref)?));
+        let mut db = Self {
+            read_conn: conn.clone(),
+            conn,
             settings_tx: tokio::sync::watch::channel(()).0,
             subscriptions_tx: tokio::sync::watch::channel(()).0,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -196,6 +201,14 @@ impl Database {
             secrets,
         };
         db.initialize(true)?;
+        if let Some(ro_conn) = db.open_readonly_connection() {
+            let _ = ro_conn.execute_batch(
+                "PRAGMA query_only = ON;
+                 PRAGMA temp_store = MEMORY;
+                 PRAGMA cache_size = -2000;",
+            );
+            db.read_conn = Arc::new(Mutex::new(ro_conn));
+        }
         crate::storage::atomic::set_owner_only_file_perms(path_ref);
         for suffix in ["-wal", "-shm"] {
             let sidecar = PathBuf::from(format!("{}{}", path_ref.display(), suffix));
@@ -214,9 +227,10 @@ impl Database {
 
     /// Opens an in-memory SQLite database with an explicitly supplied [`SecretBox`].
     pub fn open_in_memory_with_secrets(secrets: Arc<SecretBox>) -> StorageResult<Self> {
-        let conn = Connection::open_in_memory()?;
+        let conn = Arc::new(Mutex::new(Connection::open_in_memory()?));
         let db = Self {
-            conn: Arc::new(Mutex::new(conn)),
+            read_conn: conn.clone(),
+            conn,
             settings_tx: tokio::sync::watch::channel(()).0,
             subscriptions_tx: tokio::sync::watch::channel(()).0,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]

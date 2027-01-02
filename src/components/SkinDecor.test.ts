@@ -3,7 +3,13 @@ import { join, sep } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ARCHITECTURAL_ASSETS, CELESTIAL_ASSETS, JADE_ASSETS, MOONLIT_ASSETS } from "../lib/skinAssets";
+import {
+  ARCHITECTURAL_ASSETS,
+  CELESTIAL_ASSETS,
+  JADE_ASSETS,
+  MOONLIT_ASSETS,
+  TRANSLUCENT_MIST_ASSETS,
+} from "../lib/skinAssets";
 import { UI_THEMES, type UiThemeId } from "../lib/themes";
 import {
   getProtocolFrameVariant,
@@ -57,6 +63,7 @@ describe("Illustration delivery", () => {
   });
 
   it.each([
+    ["translucent-mist", Object.values(TRANSLUCENT_MIST_ASSETS).flatMap(Object.values), 24, 600_000],
     ["jade-landscape", Object.values(JADE_ASSETS).flatMap(Object.values), 18, 1_800_000],
     ["architectural-sketch", Object.values(ARCHITECTURAL_ASSETS), 8, 900_000],
     ["celestial-atlas", Object.values(CELESTIAL_ASSETS).flatMap(Object.values), 18, 2_500_000],
@@ -96,7 +103,8 @@ describe("Illustration delivery", () => {
       expect(html).toBe("");
     } else {
       const images = [...html.matchAll(/<img [^>]*src="([^"]+)"[^>]*>/g)];
-      expect(images.length).toBeGreaterThanOrEqual(10);
+      // Translucent Mist intentionally mounts only its 2 frosted empty-state sculptures (no corner/divider/banner ornaments).
+      expect(images.length).toBeGreaterThanOrEqual(id === "translucent-mist" ? 2 : 10);
       for (const [tag, path] of images) {
         expect(path.startsWith("/themes/" + id + "/")).toBe(true);
         expect(tag).toContain('alt=""');
@@ -106,6 +114,7 @@ describe("Illustration delivery", () => {
   });
 
   it.each([
+    ["translucent-mist", TRANSLUCENT_MIST_ASSETS.buttons, "mist-turning"],
     ["celestial-atlas", CELESTIAL_ASSETS.buttons, "atlas-turning"],
     ["jade-landscape", JADE_ASSETS.buttons, "jade-turning"],
   ] as const)("shows one %s ring and gives transitions precedence over connection state", (id, buttons, animation) => {

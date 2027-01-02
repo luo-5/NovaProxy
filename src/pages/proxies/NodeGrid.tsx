@@ -1,4 +1,5 @@
 import { isRowActivation } from "../../lib/shortcuts";
+import { useIsDesktopViewport } from "../../hooks/useIsDesktopViewport";
 import {
   Server, Plus, Search, Check, QrCode, Copy, Trash2, RefreshCw, CheckSquare, Square,
   Pencil, Clipboard, MoreVertical, Crosshair,
@@ -12,6 +13,7 @@ import { MOONLIT_ASSETS } from "../../lib/skinAssets";
 import type { ProxiesState } from "./useProxies";
 
 export function NodeGrid({ state }: { state: ProxiesState }) {
+  const isDesktop = useIsDesktopViewport();
   const {
     t, activeNode, isConnected, setCurrentTab, exitCheckEnabled, isMoonlit, nodes, loading,
     loadError, testingIds, testingAll, selectedIds, mobileBatchMode, setIsAddOpen,
@@ -87,13 +89,12 @@ export function NodeGrid({ state }: { state: ProxiesState }) {
             {t("common.resetFilters")}
           </button>
         </div>
-      ) : (
-        <>
-          {/* Mobile High-Density Virtualized Card List (NP-P2-02) */}
+      ) : !isDesktop ? (
+          /* Mobile High-Density Virtualized Card List (NP-P2-02, single-viewport mount) */
           <div
             ref={mobileScrollRef}
             onScroll={(e) => setMobileScrollTop(e.currentTarget.scrollTop)}
-            className="md:hidden max-h-[calc(100dvh-210px)] overflow-y-auto pr-0.5"
+            className="max-h-[calc(100dvh-210px)] overflow-y-auto pr-0.5"
           >
             <div
               className="space-y-1.5"
@@ -247,12 +248,12 @@ export function NodeGrid({ state }: { state: ProxiesState }) {
             })}
             </div>
           </div>
-
-          {/* Desktop Virtualized 2-Column Grid (100% preserved) */}
+      ) : (
+          /* Desktop Virtualized 2-Column Grid (100% preserved, single-viewport mount) */
           <div
             ref={scrollContainerRef}
             onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-            className="hidden md:block h-[calc(100vh-340px)] min-h-[340px] overflow-y-auto pr-1"
+            className="h-[calc(100vh-340px)] min-h-[340px] overflow-y-auto pr-1"
           >
             <div style={{ paddingTop: virtualWindow.paddingTop, paddingBottom: virtualWindow.paddingBottom }}>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -462,7 +463,6 @@ export function NodeGrid({ state }: { state: ProxiesState }) {
               </div>
             </div>
           </div>
-        </>
       )}
     </>
   );

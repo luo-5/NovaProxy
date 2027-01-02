@@ -52,7 +52,7 @@ impl Database {
     }
 
     pub fn get_group(&self, id: &str) -> StorageResult<Option<NodeGroup>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn.lock();
         conn.query_row(
             "SELECT id, name, group_type, node_ids_json, test_url, interval_secs, sort_order, filter_regex, exclude_regex, subscription_id, tolerance_ms, is_user_defined
              FROM groups WHERE id = ?1",
@@ -64,7 +64,7 @@ impl Database {
     }
 
     pub fn list_groups(&self) -> StorageResult<Vec<NodeGroup>> {
-        Self::list_groups_conn(&self.conn.lock())
+        Self::list_groups_conn(&self.read_conn.lock())
     }
 
     pub(super) fn list_groups_conn(conn: &rusqlite::Connection) -> StorageResult<Vec<NodeGroup>> {

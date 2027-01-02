@@ -6,7 +6,7 @@ import type {
   HelperServiceInfo, PlatformInfo, ServiceState, SysProxySnapshot, UrlSchemeStatus,
   WintunStatus,
 } from "../../types/bindings";
-import { trackedInvoke } from "./transport";
+import { dedupeInflight, trackedInvoke } from "./transport";
 
 export interface AndroidVpnStatus {
   running: boolean;
@@ -25,7 +25,9 @@ export async function getAppVersion(): Promise<string> {
 }
 
 export async function getPlatformInfo(): Promise<PlatformInfo> {
-  return await trackedInvoke<PlatformInfo>("get_platform_info");
+  return await dedupeInflight("get_platform_info", () =>
+    trackedInvoke<PlatformInfo>("get_platform_info")
+  );
 }
 
 export async function onAndroidVpnPluginEvent<T>(
@@ -39,7 +41,9 @@ export async function onAndroidVpnPluginEvent<T>(
 }
 
 export async function getSysproxyStatus(): Promise<SysProxySnapshot> {
-  return await trackedInvoke<SysProxySnapshot>("get_sysproxy_status");
+  return await dedupeInflight("get_sysproxy_status", () =>
+    trackedInvoke<SysProxySnapshot>("get_sysproxy_status")
+  );
 }
 
 export async function setSysproxy(
@@ -49,7 +53,9 @@ export async function setSysproxy(
 }
 
 export async function isProcessElevated(): Promise<boolean> {
-  return await trackedInvoke<boolean>("is_process_elevated");
+  return await dedupeInflight("is_process_elevated", () =>
+    trackedInvoke<boolean>("is_process_elevated")
+  );
 }
 
 export async function requestAdminRelaunch(
@@ -75,7 +81,9 @@ export async function prepareAndroidVpn(): Promise<boolean> {
 }
 
 export async function getAndroidVpnStatus(): Promise<AndroidVpnStatus> {
-  return await trackedInvoke<AndroidVpnStatus>("get_android_vpn_status");
+  return await dedupeInflight("get_android_vpn_status", () =>
+    trackedInvoke<AndroidVpnStatus>("get_android_vpn_status")
+  );
 }
 
 export async function checkAndroidRootAvailable(
@@ -103,7 +111,9 @@ export async function getServiceStatus(): Promise<ServiceState> {
 }
 
 export async function getHelperServiceInfo(): Promise<HelperServiceInfo> {
-  return await trackedInvoke<HelperServiceInfo>("get_helper_service_info");
+  return await dedupeInflight("get_helper_service_info", () =>
+    trackedInvoke<HelperServiceInfo>("get_helper_service_info")
+  );
 }
 
 export async function installTunService(): Promise<WintunStatus> {
@@ -115,7 +125,9 @@ export async function uninstallTunService(): Promise<WintunStatus> {
 }
 
 export async function checkWintunStatus(): Promise<WintunStatus> {
-  return await trackedInvoke<WintunStatus>("check_wintun_status");
+  return await dedupeInflight("check_wintun_status", () =>
+    trackedInvoke<WintunStatus>("check_wintun_status")
+  );
 }
 
 export async function grantTunCapabilities(): Promise<WintunStatus> {
@@ -155,7 +167,9 @@ export async function installCoreUpdate(
 }
 
 export async function getComponentsHealth(): Promise<ComponentsHealth> {
-  return await trackedInvoke<ComponentsHealth>("get_components_health");
+  return await dedupeInflight("get_components_health", () =>
+    trackedInvoke<ComponentsHealth>("get_components_health")
+  );
 }
 
 export async function installWintunDriver(

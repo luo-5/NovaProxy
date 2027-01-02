@@ -94,12 +94,45 @@ impl CoreManager {
                         }
                     }
                 };
+                let attempt_hot_switch = async {
+                    if crate::core::try_hot_switch_for_core(
+                        core,
+                        mode,
+                        port,
+                        secret.as_deref(),
+                        candidates,
+                    )
+                    .await
+                    .is_ok()
+                    {
+                        return Some(core);
+                    }
+                    // Right after sing-box TUN startup, the Clash API port may still be
+                    // finishing its bind; wait briefly and retry once before falling back
+                    // to a full core restart.
+                    let recently_started = expected.status.started_at.is_some_and(|started_ms| {
+                        Utc::now().timestamp_millis().saturating_sub(started_ms) < 6_000
+                    });
+                    if recently_started
+                        && super::lifecycle::listener_ready(port, Duration::from_millis(1200)).await
+                        && crate::core::try_hot_switch_for_core(
+                            core,
+                            mode,
+                            port,
+                            secret.as_deref(),
+                            candidates,
+                        )
+                        .await
+                        .is_ok()
+                    {
+                        return Some(core);
+                    }
+                    None
+                };
                 tokio::select! {
                     biased;
                     _ = session_ended => return None,
-                    result = crate::core::try_hot_switch_for_core(
-                        core, mode, port, secret.as_deref(), candidates
-                    ) => result.ok().map(|()| core),
+                    result = attempt_hot_switch => result,
                 }
             }
             _ => None,

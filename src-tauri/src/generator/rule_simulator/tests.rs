@@ -413,3 +413,61 @@ fn xray_only_resolves_supported_named_rule_and_scene_targets() {
     routing.scene_groups[0].target_node_id = Some("missing".into());
     assert!(evaluate(&routing).ends_with(" -> US-West"));
 }
+
+#[test]
+fn global_mode_simulator_respects_private_direct_toggle() {
+    let nodes = sample_nodes();
+    let lan_query = RuleSimulationInput {
+        query: "192.168.42.36:7680".to_string(),
+        process_name: None,
+        port: None,
+    };
+    let pub_query = RuleSimulationInput {
+        query: "www.gstatic.com".to_string(),
+        process_name: None,
+        port: Some(443),
+    };
+
+    let global_private_on = RoutingSettings {
+        mode: RoutingMode::Global,
+        private_direct: true,
+        ..Default::default()
+    };
+    let lan_on = simulate_routing_rule(
+        &lan_query,
+        &global_private_on,
+        &nodes,
+        Some("node-us"),
+        false,
+    )
+    .unwrap();
+    assert_eq!(lan_on.final_action, "direct");
+    assert_eq!(lan_on.matched_rule_source, "private_direct");
+
+    let pub_on = simulate_routing_rule(
+        &pub_query,
+        &global_private_on,
+        &nodes,
+        Some("node-us"),
+        false,
+    )
+    .unwrap();
+    assert_eq!(pub_on.final_action, "proxy");
+    assert_eq!(pub_on.matched_rule_source, "mode");
+
+    let global_private_off = RoutingSettings {
+        mode: RoutingMode::Global,
+        private_direct: false,
+        ..Default::default()
+    };
+    let lan_off = simulate_routing_rule(
+        &lan_query,
+        &global_private_off,
+        &nodes,
+        Some("node-us"),
+        false,
+    )
+    .unwrap();
+    assert_eq!(lan_off.final_action, "proxy");
+    assert_eq!(lan_off.matched_rule_source, "mode");
+}

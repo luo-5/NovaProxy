@@ -1,4 +1,7 @@
-use crate::model::settings::{normalize_android_per_app_packages, validate_allow_lan_settings};
+use crate::model::settings::{
+    normalize_android_per_app_packages, normalize_ui_theme_for_platform,
+    validate_allow_lan_settings,
+};
 use crate::model::AppSettings;
 use crate::monitor::set_verbose_logging;
 use tauri::State;
@@ -20,14 +23,14 @@ pub async fn save_app_settings(
 ) -> Result<AppSettings, String> {
     let state = state.inner().clone();
     run_blocking(move || {
+        settings.ui_theme = normalize_ui_theme_for_platform(&settings.ui_theme);
         settings.android_per_app_packages =
             normalize_android_per_app_packages(&settings.android_per_app_packages);
         validate_allow_lan_settings(&settings)?;
-        let prev_verbose = state
-            .db
-            .get_app_settings()
-            .map(|s| s.verbose_diagnostics)
-            .unwrap_or(false);
+        let prev_settings = state.db.get_app_settings().ok();
+        let prev_verbose = prev_settings
+            .as_ref()
+            .is_some_and(|s| s.verbose_diagnostics);
         state
             .db
             .save_app_settings_with_sync(&settings)
@@ -36,7 +39,13 @@ pub async fn save_app_settings(
         if !prev_verbose && settings.verbose_diagnostics {
             emit_verbose_env_banner(&state, &settings);
         }
-        state.core_manager.mark_config_dirty();
+        let active_core = state.core_manager.status().active_core;
+        let affects_core = prev_settings
+            .as_ref()
+            .is_none_or(|prev| app_settings_core_config_changed(prev, &settings, active_core));
+        if affects_core {
+            state.core_manager.mark_config_dirty();
+        }
         Ok(settings)
     })
     .await
@@ -60,7 +69,8 @@ mod tests {
     #[test]
     fn test_patch_ui_theme_does_not_mark_core_dirty_and_normalizes_empty() {
         let base = AppSettings::default();
-        assert_eq!(base.ui_theme, "architectural-sketch");
+        let expected_default = crate::model::settings::default_ui_theme();
+        assert_eq!(base.ui_theme, expected_default);
 
         let (updated, affects_core) =
             merge_app_settings_patch(&base, &serde_json::json!({ "ui_theme": "soft-sketch" }))
@@ -72,7 +82,18 @@ mod tests {
             merge_app_settings_patch(&updated, &serde_json::json!({ "ui_theme": "   " }))
                 .expect("patch empty ui_theme");
         assert!(!affects_core_empty);
-        assert_eq!(fallback.ui_theme, "architectural-sketch");
+        assert_eq!(fallback.ui_theme, expected_default);
+
+        let (mist_result, affects_core_mist) = merge_app_settings_patch(
+            &updated,
+            &serde_json::json!({ "ui_theme": "translucent-mist" }),
+        )
+        .expect("patch mobile-only ui_theme");
+        assert!(!affects_core_mist);
+        assert_eq!(
+            mist_result.ui_theme,
+            normalize_ui_theme_for_platform("translucent-mist")
+        );
     }
 
     #[test]
@@ -163,5 +184,51 @@ mod tests {
             &serde_json::json!({ "allow_lan_password": "line1\nline2" })
         )
         .is_err());
+    }
+
+    #[test]
+    fn test_system_proxy_toggle_dirty_only_when_core_config_actually_changes() {
+        let prev = AppSettings {
+            system_proxy: false,
+            tun_mode: false,
+            allow_lan: false,
+            ..Default::default()
+        };
+        let mut next = prev.clone();
+        next.system_proxy = true;
+
+        assert!(!app_settings_core_config_changed(
+            &prev,
+            &next,
+            Some(crate::model::CoreType::SingBox)
+        ));
+        assert!(!app_settings_core_config_changed(
+            &prev,
+            &next,
+            Some(crate::model::CoreType::Mihomo)
+        ));
+        assert!(app_settings_core_config_changed(
+            &prev,
+            &next,
+            Some(crate::model::CoreType::Xray)
+        ));
+
+        let mut lan_prev = prev.clone();
+        lan_prev.allow_lan = true;
+        let mut lan_next = next.clone();
+        lan_next.allow_lan = true;
+        assert!(app_settings_core_config_changed(
+            &lan_prev,
+            &lan_next,
+            Some(crate::model::CoreType::SingBox)
+        ));
+
+        let mut tun_next = prev.clone();
+        tun_next.tun_mode = true;
+        assert!(app_settings_core_config_changed(
+            &prev,
+            &tun_next,
+            Some(crate::model::CoreType::SingBox)
+        ));
     }
 }

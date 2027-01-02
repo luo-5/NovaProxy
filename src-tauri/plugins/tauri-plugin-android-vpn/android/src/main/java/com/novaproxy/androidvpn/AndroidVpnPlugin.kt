@@ -987,11 +987,16 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
     fun updateTrafficNotification(invoke: Invoke) {
         try {
             val args = invoke.parseArgs(UpdateTrafficNotificationArgs::class.java)
+            val tunnelRunning = NovaProxyTileService.isProxyRunning()
             val sample = NovaProxyTileService.traffic.update(
                 args.upBps, args.downBps, args.supportsSpeed, args.preserveRates
             )
             if (sample == null) {
-                invoke.resolve(JSObject().put("updated", false))
+                invoke.resolve(
+                    JSObject()
+                        .put("updated", false)
+                        .put("tunnelRunning", tunnelRunning)
+                )
                 return
             }
             val (upBps, downBps, supportsSpeed) = sample
@@ -1020,7 +1025,11 @@ class AndroidVpnPlugin(private val activity: Activity) : Plugin(activity) {
             } else {
                 NovaProxyWidgetProvider.requestUpdate(activity, force = forceRefresh)
             }
-            invoke.resolve(JSObject().put("updated", true))
+            invoke.resolve(
+                JSObject()
+                    .put("updated", true)
+                    .put("tunnelRunning", NovaProxyTileService.isProxyRunning())
+            )
         } catch (ex: Exception) {
             invoke.reject(TunnelFailure.describe(ex, "流量通知更新失败"))
         }

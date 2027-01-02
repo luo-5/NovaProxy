@@ -146,8 +146,32 @@ pub struct AppSettings {
     pub rule_simulator_enabled: bool,
 }
 
-fn default_ui_theme() -> String {
-    "architectural-sketch".to_string()
+pub const DESKTOP_DEFAULT_UI_THEME: &str = "architectural-sketch";
+pub const MOBILE_DEFAULT_UI_THEME: &str = "translucent-mist";
+const MOBILE_ONLY_UI_THEMES: &[&str] = &["translucent-mist"];
+
+pub fn default_ui_theme() -> String {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        MOBILE_DEFAULT_UI_THEME.to_string()
+    } else {
+        DESKTOP_DEFAULT_UI_THEME.to_string()
+    }
+}
+
+/// Normalizes a stored or patched `ui_theme` for the current target platform.
+/// Mobile-only themes (such as `translucent-mist`) gracefully fall back to the
+/// desktop default when loaded, patched, or restored from a mobile backup on desktop.
+pub fn normalize_ui_theme_for_platform(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return default_ui_theme();
+    }
+    if !cfg!(any(target_os = "android", target_os = "ios"))
+        && MOBILE_ONLY_UI_THEMES.contains(&trimmed)
+    {
+        return DESKTOP_DEFAULT_UI_THEME.to_string();
+    }
+    trimmed.to_string()
 }
 
 fn default_failover_failure_threshold() -> u32 {
@@ -282,9 +306,31 @@ mod tests {
         assert!(!parsed.android_root_mode);
         assert_eq!(parsed.android_per_app_mode, AndroidProxyAppMode::All);
         assert!(parsed.android_per_app_packages.is_empty());
-        assert_eq!(parsed.ui_theme, "architectural-sketch");
+        assert_eq!(parsed.ui_theme, default_ui_theme());
         assert_eq!(parsed.allow_lan_username, "");
         assert_eq!(parsed.allow_lan_password, "");
+    }
+
+    #[test]
+    fn test_normalize_ui_theme_for_platform_guards_mobile_only_themes() {
+        assert_eq!(normalize_ui_theme_for_platform("   "), default_ui_theme());
+        assert_eq!(
+            normalize_ui_theme_for_platform("  soft-sketch "),
+            "soft-sketch"
+        );
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            assert_eq!(default_ui_theme(), "translucent-mist");
+            assert_eq!(
+                normalize_ui_theme_for_platform("translucent-mist"),
+                "translucent-mist"
+            );
+        } else {
+            assert_eq!(default_ui_theme(), "architectural-sketch");
+            assert_eq!(
+                normalize_ui_theme_for_platform("translucent-mist"),
+                "architectural-sketch"
+            );
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import { isImeComposing } from "../lib/shortcuts";
 import React, { useEffect, useState, useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
 import {
   Activity,
   Search,
@@ -49,7 +50,13 @@ function formatConnDuration(startIso?: string): string {
 
 export const Connections: React.FC = () => {
   const { t } = useTranslation();
-  const { isConnected, coreStatus, activeNode } = useAppStore();
+  const { isConnected, coreStatus, activeNode } = useAppStore(
+    useShallow((s) => ({
+      isConnected: s.isConnected,
+      coreStatus: s.coreStatus,
+      activeNode: s.activeNode,
+    }))
+  );
   const showTable = useConnectionTable();
   const isPageVisible = usePageVisibility();
   const isStandaloneXray = isConnected && coreStatus !== null && !coreStatus.supports_clash_api;

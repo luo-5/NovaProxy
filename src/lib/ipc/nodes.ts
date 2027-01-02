@@ -1,7 +1,7 @@
 import type {
   LatencyTestMode, NodeExitCheckReport, NodeGroup, ProxyNode, SubscriptionParseReport,
 } from "../../types/bindings";
-import { trackedInvoke } from "./transport";
+import { dedupeInflight, trackedInvoke } from "./transport";
 
 export async function parseLink(uri: string): Promise<ProxyNode> {
   return await trackedInvoke<ProxyNode>("parse_link", { uri });
@@ -20,6 +20,11 @@ export async function importClipboardNodes(
 }
 
 export async function listNodes(subscriptionId?: string): Promise<ProxyNode[]> {
+  if (subscriptionId === undefined) {
+    return await dedupeInflight("list_nodes", () =>
+      trackedInvoke<ProxyNode[]>("list_nodes", { subscriptionId })
+    );
+  }
   return await trackedInvoke<ProxyNode[]>("list_nodes", { subscriptionId });
 }
 

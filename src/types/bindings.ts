@@ -120,7 +120,13 @@ export type CoreStatusInfo = { lifecycle: CoreLifecycleState, active_core: CoreT
  * connection monitoring and hot node switching are unavailable under it (`false`);
  * sing-box and mihomo report `true`. Re-derived whenever `active_core` is assigned.
  */
-supports_clash_api: boolean, pid: number | null, started_at: number | null, requested_port: number | null, actual_mixed_port: number | null, local_sysproxy_port: number | null, port_reassigned: boolean, config_path: string | null, upstream_core: CoreType | null, upstream_pid: number | null, relay_port: number | null, actual_clash_api_port: number | null, tun_routing_warning: string | null, preferred_node_id: string | null, runtime_active_node_id: string | null, is_failover_active: boolean, failover_reason: string | null, ipv6_egress_warning: string | null, instance_id?: number | null, startup_timing?: StartupTiming | null, selection_reason?: SelectionReason | null, ruleset_phase?: RulesetPhase | null, ruleset_requires_restart: boolean, ruleset_degraded_items?: Array<string> | null, ruleset_warning?: string | null, };
+supports_clash_api: boolean, pid: number | null, started_at: number | null, requested_port: number | null, actual_mixed_port: number | null, local_sysproxy_port: number | null, port_reassigned: boolean, config_path: string | null, upstream_core: CoreType | null, upstream_pid: number | null, relay_port: number | null, actual_clash_api_port: number | null, tun_routing_warning: string | null, preferred_node_id: string | null, runtime_active_node_id: string | null, is_failover_active: boolean, failover_reason: string | null, ipv6_egress_warning: string | null, instance_id?: number | null, 
+/**
+ * Monotonically increasing sequence number stamped on every status snapshot transition
+ * across the lifetime of `CoreManager` (never cleared by `clear_session()`), so UI
+ * consumers can discard out-of-order events/IPC replies without heuristic checks.
+ */
+status_seq: number, startup_timing?: StartupTiming | null, selection_reason?: SelectionReason | null, ruleset_phase?: RulesetPhase | null, ruleset_requires_restart: boolean, ruleset_degraded_items?: Array<string> | null, ruleset_warning?: string | null, };
 
 export type CoreStartRequest = { core_type: CoreType | null, config_json: string | null, mixed_port: number | null, allow_lan: boolean | null, auto_port_fallback: boolean | null, upstream_core_type: CoreType | null, upstream_config_json: string | null, relay_port: number | null, };
 

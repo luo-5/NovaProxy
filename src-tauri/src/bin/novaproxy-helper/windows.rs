@@ -4,7 +4,7 @@ use novaproxy_lib::system::helper_protocol::{
     HELPER_ADMIN_ONLY_DIR_SDDL, HELPER_ADMIN_ONLY_FILE_SDDL, HELPER_PIPE_NAME,
     HELPER_PROTOCOL_VERSION,
 };
-use novaproxy_lib::system::helper_server::{run_helper_pipe_server, HelperServerConfig};
+use novaproxy_lib::system::helper_server::{run_helper_pipe_server_with_ready, HelperServerConfig};
 use novaproxy_lib::system::is_elevated;
 use novaproxy_lib::system::service::SERVICE_NAME;
 use std::collections::BTreeMap;
@@ -303,8 +303,9 @@ unsafe extern "system" fn service_main(_argc: Dword, _argv: *mut *mut u16) {
         }
     };
 
-    report_service_status(SERVICE_RUNNING, NO_ERROR, 0);
-    let res = rt.block_on(run_helper_pipe_server(cfg, shutdown));
+    let res = rt.block_on(run_helper_pipe_server_with_ready(cfg, shutdown, || {
+        report_service_status(SERVICE_RUNNING, NO_ERROR, 0);
+    }));
     let exit_code = if res.is_ok() { NO_ERROR } else { 1 };
     report_service_status(SERVICE_STOPPED, exit_code, 0);
 }

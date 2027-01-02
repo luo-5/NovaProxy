@@ -229,14 +229,18 @@ impl TrafficStatsRecorder {
                     status.lifecycle == CoreLifecycleState::Running && status.supports_clash_api
                 });
                 let Some(port) = port else {
-                    {
+                    let should_break = {
                         let _slot = recorder.stop_sender.lock();
-                        if stopped.try_recv().is_ok() {
-                            break;
-                        }
-                        if let Err(err) = recorder.flush_and_reset() {
-                            tracing::warn!("Traffic flush failed: {err}");
-                        }
+                        stopped.try_recv().is_ok()
+                    };
+                    if should_break {
+                        break;
+                    }
+                    let flush_rec = recorder.clone();
+                    if let Ok(Err(err)) =
+                        tokio::task::spawn_blocking(move || flush_rec.flush_and_reset()).await
+                    {
+                        tracing::warn!("Traffic flush failed: {err}");
                     }
                     // No timer, API request or periodic database read in idle sessions.
                     tokio::select! {
@@ -274,7 +278,10 @@ impl TrafficStatsRecorder {
                     !guard.pending.is_empty() && guard.last_flush.elapsed() >= Self::FLUSH_INTERVAL
                 };
                 if should_flush {
-                    if let Err(err) = recorder.flush() {
+                    let flush_rec = recorder.clone();
+                    if let Ok(Err(err)) =
+                        tokio::task::spawn_blocking(move || flush_rec.flush()).await
+                    {
                         tracing::warn!("Traffic flush failed: {err}");
                     }
                 }

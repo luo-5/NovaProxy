@@ -30,6 +30,24 @@ function recordIpcDiagnostic(level: LogLevel, message: string): void {
     });
 }
 
+const inflightRequests = new Map<string, Promise<unknown>>();
+
+/**
+ * Coalesces overlapping identical read-only IPC calls into a single in-flight Promise.
+ * Clears immediately upon settlement (zero stale TTL) so sequential calls always hit fresh state.
+ */
+export function dedupeInflight<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const existing = inflightRequests.get(key) as Promise<T> | undefined;
+  if (existing) return existing;
+  const promise = fn().finally(() => {
+    if (inflightRequests.get(key) === promise) {
+      inflightRequests.delete(key);
+    }
+  });
+  inflightRequests.set(key, promise);
+  return promise;
+}
+
 export async function trackedInvoke<T>(
   command: string,
   args?: Record<string, unknown>

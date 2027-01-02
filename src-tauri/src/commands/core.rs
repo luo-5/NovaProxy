@@ -34,6 +34,7 @@ pub(crate) fn start_android_traffic_notifier(
     *ANDROID_TRAFFIC_NOTIFIER.lock() = Some(owner);
     let app_handle = app.clone();
     let core_manager = state.core_manager.clone();
+    let stop_core_manager = state.core_manager.clone();
     let db = state.db.clone();
     let port = status
         .actual_clash_api_port
@@ -48,7 +49,29 @@ pub(crate) fn start_android_traffic_notifier(
         port,
         secret,
         move |update| {
-            let _ = app_handle.android_vpn().update_traffic_notification(update);
+            let app_for_jni = app_handle.clone();
+            let stop_mgr = stop_core_manager.clone();
+            tauri::async_runtime::spawn(async move {
+                let tunnel_running = tokio::task::spawn_blocking(move || {
+                    app_for_jni
+                        .android_vpn()
+                        .update_traffic_notification(update)
+                })
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or(true);
+                // Native stop bridge: if the user disconnected via notification/tile/widget
+                // while WebView was Doze-frozen, stop CoreManager directly in Rust.
+                if !tunnel_running
+                    && matches!(stop_mgr.status().lifecycle, CoreLifecycleState::Running)
+                {
+                    tracing::info!(
+                        "Android VPN/Root tunnel stopped natively while WebView was inactive; stopping core"
+                    );
+                    let _ = stop_mgr.stop().await;
+                }
+            });
         },
     ));
 }
@@ -100,7 +123,7 @@ async fn android_notification_loop(
                 preserve_rates: !sample,
             });
             if sample {
-                next_sample = tokio::time::Instant::now() + Duration::from_secs(2);
+                next_sample = tokio::time::Instant::now() + Duration::from_secs(4);
             }
         }
         sample = false;
@@ -543,11 +566,11 @@ pub async fn close_core_connection(
 }
 
 #[tauri::command]
-pub fn prepare_android_vpn(app: AppHandle) -> Result<bool, String> {
-    app.android_vpn().prepare_vpn()
+pub async fn prepare_android_vpn(app: AppHandle) -> Result<bool, String> {
+    run_blocking(move || app.android_vpn().prepare_vpn()).await
 }
 
 #[tauri::command]
-pub fn get_android_vpn_status(app: AppHandle) -> Result<AndroidVpnStatus, String> {
-    app.android_vpn().get_vpn_status()
+pub async fn get_android_vpn_status(app: AppHandle) -> Result<AndroidVpnStatus, String> {
+    run_blocking(move || app.android_vpn().get_vpn_status()).await
 }

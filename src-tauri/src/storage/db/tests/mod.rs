@@ -460,13 +460,15 @@ fn test_subscription_allow_insecure_http_roundtrip_and_idempotent_upgrade() {
     migrations::run_migrations(&mut conn).unwrap();
     assert!(conn.prepare("SELECT group_id FROM nodes").is_ok());
     let secrets = Arc::new(SecretBox::generate().unwrap());
+    let conn = Arc::new(Mutex::new(conn));
     let db = Database {
         settings_tx: tokio::sync::watch::channel(()).0,
         subscriptions_tx: tokio::sync::watch::channel(()).0,
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         subscription_daemon: Default::default(),
         node_edits_tx: tokio::sync::watch::channel(()).0,
-        conn: Arc::new(Mutex::new(conn)),
+        read_conn: conn.clone(),
+        conn,
         db_path: None,
         secrets,
     };

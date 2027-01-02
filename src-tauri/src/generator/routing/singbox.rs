@@ -163,6 +163,12 @@ fn render_singbox_route<E>(
             rules.push(json!({ "outbound": "direct" }));
         }
         RoutingMode::Global => {
+            if routing.private_direct {
+                rules.push(json!({
+                    "ip_is_private": true,
+                    "outbound": "direct"
+                }));
+            }
             if ipv4_only_egress {
                 rules.push(json!({ "ip_version": 6, "action": "reject" }));
             }

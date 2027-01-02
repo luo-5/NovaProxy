@@ -7,11 +7,12 @@ use std::collections::{BTreeMap, HashMap};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::asset::{
     extract_semver_token, github_repo_for_core, is_newer_version_tag, select_platform_asset,
@@ -32,9 +33,23 @@ use super::{
 /// repeatedly spawning 3 Go binaries on every Dashboard mount.
 type VersionCacheMap = HashMap<PathBuf, (u64, u128, String)>;
 static VERSION_PROBE_CACHE: OnceLock<Mutex<VersionCacheMap>> = OnceLock::new();
+static VERSION_PROBE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>> =
+    OnceLock::new();
 
 fn version_cache() -> &'static Mutex<VersionCacheMap> {
     VERSION_PROBE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn version_probe_lock(path: &Path) -> Arc<AsyncMutex<()>> {
+    let locks = VERSION_PROBE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = locks.lock();
+    if guard.len() >= 32 && !guard.contains_key(path) {
+        guard.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    guard
+        .entry(path.to_path_buf())
+        .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+        .clone()
 }
 
 pub(super) fn invalidate_version_cache(path: &Path) {
@@ -53,6 +68,8 @@ fn binary_cache_key(path: &Path) -> Option<(u64, u128)> {
 }
 
 /// Cached variant of `verify_core_binary_exec` for fast status/health probes.
+/// Serializes concurrent probes for the same binary path so overlapping `get_components_health`
+/// / `get_core_versions` calls spawn at most one Go version subprocess.
 pub async fn verify_core_binary_exec_cached(
     core: CoreType,
     binary_path: &Path,
@@ -63,11 +80,22 @@ pub async fn verify_core_binary_exec_cached(
                 return Ok(c_ver.clone());
             }
         }
-        let ver = verify_core_binary_exec(core, binary_path).await?;
-        version_cache()
-            .lock()
-            .insert(binary_path.to_path_buf(), (len, mtime, ver.clone()));
-        return Ok(ver);
+        let lock = version_probe_lock(binary_path);
+        let _guard = lock.lock().await;
+        // Re-check cache after acquiring single-flight lock: another caller may have filled it.
+        if let Some((fresh_len, fresh_mtime)) = binary_cache_key(binary_path) {
+            if let Some((c_len, c_mtime, c_ver)) = version_cache().lock().get(binary_path) {
+                if *c_len == fresh_len && *c_mtime == fresh_mtime {
+                    return Ok(c_ver.clone());
+                }
+            }
+            let ver = verify_core_binary_exec(core, binary_path).await?;
+            version_cache().lock().insert(
+                binary_path.to_path_buf(),
+                (fresh_len, fresh_mtime, ver.clone()),
+            );
+            return Ok(ver);
+        }
     }
     verify_core_binary_exec(core, binary_path).await
 }

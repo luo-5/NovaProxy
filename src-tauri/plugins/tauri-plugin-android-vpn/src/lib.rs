@@ -120,6 +120,16 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+struct TrafficNotificationResponse {
+    #[serde(default)]
+    updated: bool,
+    #[serde(default = "default_true")]
+    tunnel_running: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 struct PendingTileActionResponse {
     action: Option<String>,
 }
@@ -503,22 +513,26 @@ impl<R: Runtime> AndroidVpn<R> {
         }
     }
 
+    /// Pushes live traffic/node metadata to the Android foreground notification & widget.
+    /// Returns `Ok(true)` if the Android VPN/Root tunnel is still active, or `Ok(false)` when
+    /// the native tunnel was torn down (e.g. via notification/tile/widget stop while WebView slept).
     pub fn update_traffic_notification(
         &self,
         update: TrafficNotificationUpdate,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         #[cfg(target_os = "android")]
         {
-            let _: serde_json::Value = self
+            let res: TrafficNotificationResponse = self
                 .handle
                 .run_mobile_plugin("updateTrafficNotification", update)
                 .map_err(|e| e.to_string())?;
-            Ok(())
+            let _ = res.updated;
+            Ok(res.tunnel_running)
         }
         #[cfg(not(target_os = "android"))]
         {
             let _ = update;
-            Ok(())
+            Ok(true)
         }
     }
 }
@@ -629,7 +643,8 @@ fn update_traffic_notification<R: Runtime>(
     app: AppHandle<R>,
     update: TrafficNotificationUpdate,
 ) -> Result<(), String> {
-    app.android_vpn().update_traffic_notification(update)
+    app.android_vpn().update_traffic_notification(update)?;
+    Ok(())
 }
 
 pub fn init<R: Runtime>() -> TauriPlugin<R> {

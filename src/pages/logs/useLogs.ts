@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, useMemo, useCallback } from "react";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
 import {
   coreClearLogs, coreLogs, coreRestart, coreStart, coreStatus, coreStop,
   exportDiagnosticBundle, getAppSettings, getAppVersion, getCoreDefaultConfig,
   getEffectiveRuntimeConfig, getLogFiles, getSysproxyStatus, getTelemetrySummary, logFrontendEvent, onCoreLog,
   onCoreStatusChange, openLogDirectory, readLogFile, sanitizeFrontendDiagnosticText,
+  setLiveLogStreamEnabled,
   type AppSettings, type CoreLogEntry, type CoreStatusInfo, type CoreType,
   type LogFileInfo, type LogLevel, type TelemetrySummary,
 } from "../../lib/ipc";
@@ -13,13 +15,41 @@ import { writeClipboardText } from "../../lib/clipboard";
 import { toast } from "../../lib/toastStore";
 import { deriveVerboseDiagnosticsUiSummary } from "../../lib/appUpdater";
 import { RecentLogs } from "../../lib/recentLogs";
+import { useIsDesktopViewport } from "../../hooks/useIsDesktopViewport";
 import { usePageVisibility } from "../../hooks/usePageVisibility";
 import { useIsMoonlitSketch } from "../../components/SkinDecor";
 import { DEFAULT_MINIMAL_SINGBOX_CONFIG } from "./defaultConfig";
 
+const logTimeCache = new Map<number, string>();
+let logTimeCacheLocale = "";
+
+function formatCachedLogTime(timestampMs: number, locale: string): string {
+  if (logTimeCacheLocale !== locale) {
+    logTimeCache.clear();
+    logTimeCacheLocale = locale;
+  }
+  const sec = Math.floor(timestampMs / 1000);
+  let label = logTimeCache.get(sec);
+  if (label === undefined) {
+    if (logTimeCache.size >= 2000) logTimeCache.clear();
+    label = new Date(timestampMs).toLocaleTimeString();
+    logTimeCache.set(sec, label);
+  }
+  return label;
+}
+
 export function useLogs() {
   const { t, i18n } = useTranslation();
-  const { coreStatus: status, setCoreStatus, appSettings, setAppSettings, patchSettings, platformInfo } = useAppStore();
+  const { coreStatus: status, setCoreStatus, appSettings, setAppSettings, patchSettings, platformInfo } = useAppStore(
+    useShallow((s) => ({
+      coreStatus: s.coreStatus,
+      setCoreStatus: s.setCoreStatus,
+      appSettings: s.appSettings,
+      setAppSettings: s.setAppSettings,
+      patchSettings: s.patchSettings,
+      platformInfo: s.platformInfo,
+    }))
+  );
 
   const [appVersion, setAppVersion] = useState<string>("");
   const [logs, setLogs] = useState<CoreLogEntry[]>([]);
@@ -85,17 +115,7 @@ export function useLogs() {
   const [loadingDiagnostics, setLoadingDiagnostics] = useState<boolean>(false);
   const [exportingBundle, setExportingBundle] = useState<boolean>(false);
   const [showAllLogs, setShowAllLogs] = useState<boolean>(false);
-  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
-    typeof window !== "undefined" ? window.innerWidth < 768 : false
-  );
-
-  useEffect(() => {
-    const handleResize = () => {
-      setIsMobileViewport(window.innerWidth < 768);
-    };
-    window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
-  }, []);
+  const isMobileViewport = !useIsDesktopViewport();
 
   const isPageVisible = usePageVisibility();
   const isPageVisibleRef = useRef<boolean>(isPageVisible);
@@ -115,19 +135,25 @@ export function useLogs() {
     if (snapshot) setLogs(snapshot);
   }, []);
 
-  // Subscribe before the first snapshot. On resume fetch the latest window directly:
-  // a long tray session can produce more lines than a bounded cursor walk would reach.
+  // Subscribe before the first snapshot. Gate backend `core://log` IPC emission so
+  // WebView is never flooded while the Logs tab is unmounted or hidden.
   useEffect(() => {
     if (!isPageVisible || !logListenerReady) {
+      void setLiveLogStreamEnabled(false);
       if (flushTimerRef.current !== null) {
         window.clearTimeout(flushTimerRef.current);
         flushTimerRef.current = null;
       }
       return;
     }
+    void setLiveLogStreamEnabled(true);
     flushPendingLogs();
     const buffer = bufferRef.current;
-    if (!buffer) return;
+    if (!buffer) {
+      return () => {
+        void setLiveLogStreamEnabled(false);
+      };
+    }
     let cancelled = false;
     void coreLogs(undefined, buffer.cursor === undefined ? 500 : 1000)
       .then((entries) => {
@@ -138,6 +164,7 @@ export function useLogs() {
       .catch(() => {});
     return () => {
       cancelled = true;
+      void setLiveLogStreamEnabled(false);
     };
   }, [isPageVisible, logListenerReady, flushPendingLogs]);
 
@@ -488,11 +515,16 @@ export function useLogs() {
     });
   }, [logs, levelFilter, sourceFilter, searchQuery]);
 
+  const formatLogTime = useCallback(
+    (timestampMs: number) => formatCachedLogTime(timestampMs, i18n.language),
+    [i18n.language]
+  );
+
   const formatLogLine = (l: CoreLogEntry): string => {
     const tag = l.source ?? l.core ?? l.stream;
     const dur = l.duration_ms != null ? ` (${l.duration_ms}ms)` : "";
     const seq = verboseDiagnostics ? ` #${l.seq}` : "";
-    return `[${new Date(l.timestamp).toLocaleTimeString()}] [${l.level.toUpperCase()}] [${tag}]${dur}${seq} ${l.message}`;
+    return `[${formatLogTime(l.timestamp)}] [${l.level.toUpperCase()}] [${tag}]${dur}${seq} ${l.message}`;
   };
 
   const handleCopyBugReport = () => {
@@ -586,10 +618,10 @@ export function useLogs() {
   };
 
   const isMobile = isMobileViewport || Boolean(platformInfo?.is_mobile);
-  const MOBILE_LOG_CAP = 300;
-  const isLogsCapped = isMobile && !showAllLogs && filteredLogs.length > MOBILE_LOG_CAP;
+  const INITIAL_LOG_CAP = isMobile ? 200 : 250;
+  const isLogsCapped = !showAllLogs && filteredLogs.length > INITIAL_LOG_CAP;
   const displayedLogs = isLogsCapped
-    ? filteredLogs.slice(filteredLogs.length - MOBILE_LOG_CAP)
+    ? filteredLogs.slice(filteredLogs.length - INITIAL_LOG_CAP)
     : filteredLogs;
 
   const lifecycleState = status?.lifecycle.state ?? "stopped";
@@ -704,7 +736,7 @@ export function useLogs() {
     refreshDiagnostics, handleStart, handleStop, handleRestart, handleClearLogs,
     handleExportBundle, handlePersistLogSettings, handleOpenLogDirectory,
     handleToggleEffectiveConfig, filteredLogs, handleCopyBugReport, handleCopyLogs,
-    handleCopySingleLog, MOBILE_LOG_CAP, isLogsCapped, displayedLogs, lifecycleState,
+    handleCopySingleLog, INITIAL_LOG_CAP, formatLogTime, isLogsCapped, displayedLogs, lifecycleState,
     lifecycleLabel, isRunning, isZh, isMoonlit, levelBadgeClass,
     insightSeverityClass, warnErrorCount, levelLabels, mobileLevelChips, mobileSourceChips,
     hasLogFilters, resetLogFilters,

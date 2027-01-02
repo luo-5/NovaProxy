@@ -314,4 +314,49 @@ describe("dashboard runtime", () => {
     expect(ipc.coreRestart).toHaveBeenCalledTimes(1);
     expect(ipc.coreStart).toHaveBeenCalledTimes(1);
   });
+
+  it("uses monotonic status_seq so mid-stop running events never snap UI back and stale stops never clobber restarts", async () => {
+    const initial = { ...status, instance_id: 7, status_seq: 10 };
+    const midStopWarning = { ...initial, status_seq: 11, tun_routing_warning: "warn" };
+    const stopped = { ...status, lifecycle: { state: "stopped" as const }, instance_id: null, status_seq: 12 };
+    useAppStore.setState({ coreStatus: initial, isConnected: true });
+    vi.mocked(ipc.coreStatus).mockResolvedValueOnce(initial);
+    const stopReply = deferred<ipc.CoreStatusInfo>();
+    vi.mocked(ipc.coreStop).mockReturnValueOnce(stopReply.promise);
+
+    const page = await mountHook(useDashboard);
+    const emit = vi.mocked(ipc.onCoreStatusChange).mock.calls[0][0];
+    let stopTask!: Promise<void>;
+    await act(async () => {
+      stopTask = page().handleToggleConnect();
+    });
+    // A warning/refill running event arrives while stop is in flight.
+    await act(async () => emit(midStopWarning));
+    await act(async () => {
+      stopReply.resolve(stopped);
+      await stopTask;
+    });
+    // Stopped has higher status_seq (12 > 11) even with instance_id: null -> must settle as stopped!
+    expect(page().status).toBe(stopped);
+    expect(page().isConnected).toBe(false);
+
+    // Conversely, a late lower-seq stopped snapshot cannot overwrite a newer running session.
+    const newerRunning = { ...status, instance_id: 8, status_seq: 13 };
+    await act(async () => emit(newerRunning));
+    await act(async () => emit(stopped));
+    expect(page().status).toBe(newerRunning);
+    expect(page().isConnected).toBe(true);
+  });
+
+  it("rolls back routing mode in UI and persisted settings when live coreRestart fails", async () => {
+    vi.mocked(ipc.coreRestart).mockRejectedValueOnce(new Error("restart failed"));
+    const page = await mountHook(useDashboard);
+    expect(page().routingMode).toBe("rule");
+
+    await act(() => page().handleRoutingModeChange("global"));
+    expect(page().routingMode).toBe("rule");
+    expect(page().errorMsg).toContain("restart failed");
+    expect(ipc.patchAppSettings).toHaveBeenCalledWith({ routing_mode: "global" });
+    expect(ipc.patchAppSettings).toHaveBeenLastCalledWith({ routing_mode: "rule" });
+  });
 });

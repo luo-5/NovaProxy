@@ -39,6 +39,7 @@ struct ServerState {
     cfg: HelperServerConfig,
     installed_cores: Vec<HelperCoreDigest>,
     active: AsyncMutex<Option<ActiveSession>>,
+    session_cleared: Notify,
     lifecycle: AsyncMutex<()>,
     next_session_id: std::sync::atomic::AtomicU64,
     shutdown: Arc<Notify>,
@@ -144,8 +145,11 @@ async fn preempt_active_session(state: &Arc<ServerState>) -> bool {
     };
     notify.notify_waiters();
     notify.notify_one();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    while tokio::time::Instant::now() < deadline {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let cleared = state.session_cleared.notified();
+        tokio::pin!(cleared);
+        cleared.as_mut().enable();
         let still_same = state
             .active
             .lock()
@@ -155,9 +159,15 @@ async fn preempt_active_session(state: &Arc<ServerState>) -> bool {
         if !still_same {
             return true;
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        if tokio::time::timeout_at(deadline, cleared).await.is_err() {
+            return !state
+                .active
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|s| s.id == old_id);
+        }
     }
-    false
 }
 
 struct UmaskGuard(libc::mode_t);
@@ -392,7 +402,7 @@ async fn handle_client(stream: UnixStream, state: Arc<ServerState>) {
                 .is_err()
             {
                 kill_process_group(pid, true);
-                let _ = child.wait().await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
                 let mut guard = state.active.lock().await;
                 if guard.as_ref().is_some_and(|s| s.id == session_id) {
                     restore_work_dir_cache_ownership(
@@ -401,6 +411,8 @@ async fn handle_client(stream: UnixStream, state: Arc<ServerState>) {
                     );
                     scrub_runtime_dir(&state.cfg.runtime_dir);
                     *guard = None;
+                    drop(guard);
+                    state.session_cleared.notify_waiters();
                 }
                 return;
             }
@@ -448,7 +460,11 @@ async fn handle_client(stream: UnixStream, state: Arc<ServerState>) {
                             Ok(res) => res.ok().and_then(|s| s.code()),
                             Err(_) => {
                                 kill_process_group(pid, true);
-                                child.wait().await.ok().and_then(|s| s.code())
+                                tokio::time::timeout(Duration::from_secs(2), child.wait())
+                                    .await
+                                    .ok()
+                                    .and_then(Result::ok)
+                                    .and_then(|s| s.code())
                             }
                         };
                         stopped_by_request = true;
@@ -456,7 +472,7 @@ async fn handle_client(stream: UnixStream, state: Arc<ServerState>) {
                     }
                     _ = state.shutdown.notified() => {
                         kill_process_group(pid, true);
-                        let _ = child.wait().await;
+                        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
                         client_alive = false;
                         break;
                     }
@@ -484,7 +500,7 @@ async fn handle_client(stream: UnixStream, state: Arc<ServerState>) {
                                 if write_event(&mut write_half, &HelperEvent::Log { stream, line }).await.is_err() {
                                     client_alive = false;
                                     kill_process_group(pid, true);
-                                    let _ = child.wait().await;
+                                    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
                                     break;
                                 }
                             }
@@ -496,7 +512,7 @@ async fn handle_client(stream: UnixStream, state: Arc<ServerState>) {
                             Ok(0) | Err(_) => {
                                 client_alive = false;
                                 kill_process_group(pid, true);
-                                let _ = child.wait().await;
+                                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
                                 break;
                             }
                             Ok(n) => {
@@ -522,7 +538,11 @@ async fn handle_client(stream: UnixStream, state: Arc<ServerState>) {
                                         Ok(res) => res.ok().and_then(|s| s.code()),
                                         Err(_) => {
                                             kill_process_group(pid, true);
-                                            child.wait().await.ok().and_then(|s| s.code())
+                                            tokio::time::timeout(Duration::from_secs(2), child.wait())
+                                                .await
+                                                .ok()
+                                                .and_then(Result::ok)
+                                                .and_then(|s| s.code())
                                         }
                                     };
                                     stopped_by_request = true;
@@ -543,6 +563,8 @@ async fn handle_client(stream: UnixStream, state: Arc<ServerState>) {
                     );
                     scrub_runtime_dir(&state.cfg.runtime_dir);
                     *guard = None;
+                    drop(guard);
+                    state.session_cleared.notify_waiters();
                 }
             }
 
@@ -579,6 +601,7 @@ pub async fn run_helper_pipe_server(
         cfg,
         installed_cores,
         active: AsyncMutex::new(None),
+        session_cleared: Notify::new(),
         lifecycle: AsyncMutex::new(()),
         next_session_id: std::sync::atomic::AtomicU64::new(1),
         shutdown: shutdown.clone(),

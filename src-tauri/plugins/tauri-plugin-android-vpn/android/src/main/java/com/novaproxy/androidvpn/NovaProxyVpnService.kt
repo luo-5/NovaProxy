@@ -50,7 +50,7 @@ class NovaProxyVpnService : VpnService() {
         private const val TAG = "NovaProxyVpnService"
         private const val CHANNEL_ID = "novaproxy_vpn_channel"
         private const val NOTIFICATION_ID = 1001
-        private const val MIN_NOTIFY_INTERVAL_MS = 1000L
+        private const val MIN_NOTIFY_INTERVAL_MS = 3500L
 
         private val lifecycle = TunnelLifecycle.vpn()
         val isRunningFlag = lifecycle.running
@@ -163,6 +163,25 @@ class NovaProxyVpnService : VpnService() {
     private var startedAtElapsedMs = 0L
     private var activeSessionId = 0L
     private var watchdogThread: Thread? = null
+    @Volatile private var notificationChannelCreated = false
+    private val cachedAppLabel: String by lazy {
+        applicationInfo.loadLabel(packageManager).toString().ifBlank { "NovaProxy" }
+    }
+    private val cachedContentIntent: PendingIntent? by lazy {
+        val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        packageManager.getLaunchIntentForPackage(packageName)?.let {
+            PendingIntent.getActivity(this, 0, it, pendingFlags)
+        }
+    }
+    private val cachedStopIntent: PendingIntent by lazy {
+        val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        val stopIntent = Intent(this, NovaProxyVpnService::class.java).apply {
+            action = ACTION_STOP
+        }
+        PendingIntent.getService(this, 1005, stopIntent, pendingFlags)
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         latestStartId = startId
@@ -262,8 +281,7 @@ class NovaProxyVpnService : VpnService() {
         }
     }
 
-    private fun resolveAppLabel(): String =
-        applicationInfo.loadLabel(packageManager).toString().ifBlank { "NovaProxy" }
+    private fun resolveAppLabel(): String = cachedAppLabel
 
     private fun rotateHevLogIfOversized(logFilePath: String) {
         try {
@@ -310,7 +328,7 @@ class NovaProxyVpnService : VpnService() {
 
     private fun buildForegroundNotification(title: String, body: String): Notification {
         val appLabel = resolveAppLabel()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !notificationChannelCreated) {
             val nm = getSystemService(NotificationManager::class.java)
             val channel = NotificationChannel(
                 CHANNEL_ID,
@@ -318,18 +336,11 @@ class NovaProxyVpnService : VpnService() {
                 NotificationManager.IMPORTANCE_LOW
             )
             nm?.createNotificationChannel(channel)
+            notificationChannelCreated = true
         }
 
-        val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
-        val contentIntent = launchIntent?.let {
-            PendingIntent.getActivity(this, 0, it, pendingFlags)
-        }
-        val stopIntent = Intent(this, NovaProxyVpnService::class.java).apply {
-            action = ACTION_STOP
-        }
-        val stopPi = PendingIntent.getService(this, 1005, stopIntent, pendingFlags)
+        val contentIntent = cachedContentIntent
+        val stopPi = cachedStopIntent
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)

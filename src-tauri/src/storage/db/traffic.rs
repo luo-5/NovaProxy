@@ -112,7 +112,7 @@ impl Database {
 
         let mut all_rows: BTreeMap<String, TrafficDelta> = BTreeMap::new();
         {
-            let conn = self.conn.lock();
+            let conn = self.read_conn.lock();
             let mut stmt = conn.prepare_cached(
                 "SELECT date, proxy_up, proxy_down, direct_up, direct_down
                  FROM traffic_daily_stats

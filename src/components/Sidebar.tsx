@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
 import {
   LayoutDashboard,
   Server,
@@ -34,12 +35,26 @@ export const Sidebar: React.FC = () => {
     platformInfo,
     theme,
     setTheme,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      currentTab: s.currentTab,
+      setCurrentTab: s.setCurrentTab,
+      isConnected: s.isConnected,
+      coreStatus: s.coreStatus,
+      appSettings: s.appSettings,
+      patchSettings: s.patchSettings,
+      platformInfo: s.platformInfo,
+      theme: s.theme,
+      setTheme: s.setTheme,
+    }))
+  );
   const [appVersion, setAppVersion] = useState<string>("0.2.35");
   const [drawerExpanded, setDrawerExpanded] = useState<boolean>(false);
   const [skinPickerOpen, setSkinPickerOpen] = useState<boolean>(false);
-  const stage = useArtwork()?.stage;
+  const artwork = useArtwork();
+  const stage = artwork?.stage;
   const isMoonlit = stage?.kind === "portrait";
+  const isMist = stage?.kind === "mist";
   const illustration = stage?.kind === "plate" ? stage : null;
 
   const drawerRef = useRef<HTMLDialogElement | null>(null);
@@ -169,85 +184,45 @@ export const Sidebar: React.FC = () => {
     });
   };
 
-  const navItems: { id: NavTab; label: string; icon: React.ReactNode }[] = [
-    {
-      id: "dashboard",
-      label: t("nav.dashboard"),
-      icon: (
-        <SkinIcon
-          asset={MOONLIT_ASSETS.nav.dashboard}
-          fallback={<LayoutDashboard className="w-4 h-4 shrink-0" />}
-          className="h-[18px] w-[18px]"
+  const renderNavIcon = (id: NavTab, active: boolean, fallback: React.ReactNode) => {
+    if (artwork?.nav && artwork?.navActive) {
+      return (
+        <img
+          src={active ? artwork.navActive[id] : artwork.nav[id]}
+          alt=""
+          aria-hidden="true"
+          decoding="async"
+          draggable={false}
+          className="h-[19px] w-[19px] shrink-0 object-contain transition-transform duration-200"
         />
-      ),
-    },
-    {
-      id: "proxies",
-      label: t("nav.proxies"),
-      icon: (
-        <SkinIcon
-          asset={MOONLIT_ASSETS.nav.proxies}
-          fallback={<Server className="w-4 h-4 shrink-0" />}
-          className="h-[18px] w-[18px]"
-        />
-      ),
-    },
-    {
-      id: "subscriptions",
-      label: t("nav.subscriptions"),
-      icon: (
-        <SkinIcon
-          asset={MOONLIT_ASSETS.nav.subscriptions}
-          fallback={<Rss className="w-4 h-4 shrink-0" />}
-          className="h-[18px] w-[18px]"
-        />
-      ),
-    },
-    {
-      id: "rules",
-      label: t("nav.rules"),
-      icon: (
-        <SkinIcon
-          asset={MOONLIT_ASSETS.nav.rules}
-          fallback={<Split className="w-4 h-4 shrink-0" />}
-          className="h-[18px] w-[18px]"
-        />
-      ),
-    },
-    {
-      id: "connections",
-      label: t("nav.connections"),
-      icon: (
-        <SkinIcon
-          asset={MOONLIT_ASSETS.nav.connections}
-          fallback={<Activity className="w-4 h-4 shrink-0" />}
-          className="h-[18px] w-[18px]"
-        />
-      ),
-    },
-    {
-      id: "logs",
-      label: t("nav.logs"),
-      icon: (
-        <SkinIcon
-          asset={MOONLIT_ASSETS.nav.logs}
-          fallback={<Terminal className="w-4 h-4 shrink-0" />}
-          className="h-[18px] w-[18px]"
-        />
-      ),
-    },
-    {
-      id: "settings",
-      label: t("nav.settings"),
-      icon: (
-        <SkinIcon
-          asset={MOONLIT_ASSETS.nav.settings}
-          fallback={<SettingsIcon className="w-4 h-4 shrink-0" />}
-          className="h-[18px] w-[18px]"
-        />
-      ),
-    },
+      );
+    }
+    return (
+      <SkinIcon
+        asset={MOONLIT_ASSETS.nav[id]}
+        fallback={fallback}
+        className="h-[18px] w-[18px]"
+      />
+    );
+  };
+
+  const navItems: { id: NavTab; label: string; fallbackIcon: React.ReactNode }[] = [
+    { id: "dashboard", label: t("nav.dashboard"), fallbackIcon: <LayoutDashboard className="w-4 h-4 shrink-0" /> },
+    { id: "proxies", label: t("nav.proxies"), fallbackIcon: <Server className="w-4 h-4 shrink-0" /> },
+    { id: "subscriptions", label: t("nav.subscriptions"), fallbackIcon: <Rss className="w-4 h-4 shrink-0" /> },
+    { id: "rules", label: t("nav.rules"), fallbackIcon: <Split className="w-4 h-4 shrink-0" /> },
+    { id: "connections", label: t("nav.connections"), fallbackIcon: <Activity className="w-4 h-4 shrink-0" /> },
+    { id: "logs", label: t("nav.logs"), fallbackIcon: <Terminal className="w-4 h-4 shrink-0" /> },
+    { id: "settings", label: t("nav.settings"), fallbackIcon: <SettingsIcon className="w-4 h-4 shrink-0" /> },
   ];
+
+  const mistMobileBottomTabs: { id: NavTab; label: string }[] = [
+    { id: "dashboard", label: t("nav.dashboard") },
+    { id: "proxies", label: t("nav.proxies") },
+    { id: "rules", label: t("nav.rules") },
+    { id: "connections", label: t("nav.connections") },
+  ];
+  const isMoreTabActive = currentTab === "subscriptions" || currentTab === "logs" || currentTab === "settings";
 
   const currentLabel = navItems.find((item) => item.id === currentTab)?.label ?? "NovaProxy";
 
@@ -312,7 +287,7 @@ export const Sidebar: React.FC = () => {
                     active ? "sketch-nav-active" : ""
                   }`}
                 >
-                  {item.icon}
+                  {renderNavIcon(item.id, active, item.fallbackIcon)}
                   <span className="flex-1 min-w-0 truncate">{item.label}</span>
                   <span
                     aria-hidden="true"
@@ -572,7 +547,7 @@ export const Sidebar: React.FC = () => {
                         active ? "sketch-nav-active" : ""
                       }`}
                     >
-                      {item.icon}
+                      {renderNavIcon(item.id, active, item.fallbackIcon)}
                       <span className="flex-1 min-w-0 truncate">{item.label}</span>
                       <span
                         aria-hidden="true"
@@ -631,6 +606,60 @@ export const Sidebar: React.FC = () => {
             </div>
         </aside>
       </dialog>
+
+      {/* Minimalist frosted-glass mobile bottom icon dock for Translucent Mist */}
+      {isMist && artwork?.nav && artwork?.navActive && (
+        <nav
+          aria-label={t("nav.menu")}
+          className="mist-bottom-nav md:hidden order-last shrink-0 z-30 select-none"
+        >
+          {mistMobileBottomTabs.map((item) => {
+            const active = currentTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-current={active ? "page" : undefined}
+                aria-label={item.label}
+                title={item.label}
+                onClick={() => setCurrentTab(item.id)}
+                className="mist-bottom-nav-btn"
+                data-active={active ? "true" : "false"}
+              >
+                <img
+                  src={active ? artwork.navActive![item.id] : artwork.nav![item.id]}
+                  alt=""
+                  aria-hidden="true"
+                  decoding="async"
+                  draggable={false}
+                  className="mist-bottom-nav-icon"
+                />
+                <span className="mist-bottom-nav-dot" aria-hidden="true" />
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            aria-label={t("nav.menu")}
+            aria-expanded={drawerExpanded}
+            aria-controls="nova-mobile-drawer"
+            title={t("nav.menu")}
+            onClick={openDrawer}
+            className="mist-bottom-nav-btn"
+            data-active={isMoreTabActive ? "true" : "false"}
+          >
+            <img
+              src={isMoreTabActive ? artwork.navActive.more : artwork.nav.more}
+              alt=""
+              aria-hidden="true"
+              decoding="async"
+              draggable={false}
+              className="mist-bottom-nav-icon"
+            />
+            <span className="mist-bottom-nav-dot" aria-hidden="true" />
+          </button>
+        </nav>
+      )}
 
       <SkinPickerModal
         isOpen={skinPickerOpen}

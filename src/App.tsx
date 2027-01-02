@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { FileUp, Loader2 } from "./components/icons/SketchIcons";
@@ -21,7 +22,7 @@ const Connections = lazy(() =>
 const Logs = lazy(() => import("./pages/Logs").then((m) => ({ default: m.Logs })));
 const Settings = lazy(() => import("./pages/Settings").then((m) => ({ default: m.Settings })));
 import { useAppStore } from "./stores/appStore";
-import { normalizeUiTheme } from "./lib/themes";
+import { normalizeUiTheme, resolveMobileUiPlatform } from "./lib/themes";
 import {
   cancelDeepLinkSubscription,
   confirmDeepLinkSubscription,
@@ -70,8 +71,9 @@ interface DropToastState {
 
 export const App: React.FC = () => {
   const { t, i18n } = useTranslation();
+  const currentTab = useAppStore((s) => s.currentTab);
+  const platformOs = useAppStore((s) => s.platformInfo?.os ?? null);
   const {
-    currentTab,
     setCurrentTab,
     setPlatformInfo,
     setAppSettings,
@@ -83,7 +85,24 @@ export const App: React.FC = () => {
     setCoreStatus,
     setActiveNode,
     applyAppUpdateProgress,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      setCurrentTab: s.setCurrentTab,
+      setPlatformInfo: s.setPlatformInfo,
+      setAppSettings: s.setAppSettings,
+      setTheme: s.setTheme,
+      setUiTheme: s.setUiTheme,
+      setSystemProxy: s.setSystemProxy,
+      setTunMode: s.setTunMode,
+      setRoutingMode: s.setRoutingMode,
+      setCoreStatus: s.setCoreStatus,
+      setActiveNode: s.setActiveNode,
+      applyAppUpdateProgress: s.applyAppUpdateProgress,
+    }))
+  );
+  const isAndroidRuntime =
+    platformOs === "android" ||
+    (platformOs === null && typeof window !== "undefined" && Boolean(window.NovaAndroidTheme));
   const [pendingDeepLinks, setPendingDeepLinks] = useState<PendingDeepLink[]>([]);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
@@ -293,7 +312,12 @@ export const App: React.FC = () => {
         const s = useAppStore.getState().appSettings ?? settings;
         setAppSettings(s);
         setTheme(s.theme === "light" ? "light" : "dark");
-        setUiTheme(normalizeUiTheme(s.ui_theme));
+        setUiTheme(
+          normalizeUiTheme(
+            s.ui_theme,
+            resolveMobileUiPlatform(useAppStore.getState().platformInfo)
+          )
+        );
         setSystemProxy(s.system_proxy);
         setTunMode(s.tun_mode);
         setRoutingMode(s.routing_mode);
@@ -413,6 +437,18 @@ export const App: React.FC = () => {
       })
       .catch(() => undefined);
 
+    return () => {
+      disposed = true;
+      for (const fn of unlisteners) fn();
+    };
+  }, [setCoreStatus, setAppSettings, setActiveNode, showDropToast, applyAppUpdateProgress]);
+
+  // Android-only native plugin listeners (gated so desktop never registers bogus Android listeners)
+  useEffect(() => {
+    if (!isAndroidRuntime) return;
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+
     // C-04: Stop local proxy core when Android OS or another VPN app revokes VpnService
     onAndroidVpnPluginEvent<{ reason?: string }>("vpn-revoked", (payload) => {
       if (disposed) return;
@@ -460,6 +496,16 @@ export const App: React.FC = () => {
       }
     };
 
+    const drainPendingTileAction = () => {
+      void takeAndroidPendingTileAction()
+        .then((action) => {
+          if (!disposed && action) {
+            void runTileToggle(action);
+          }
+        })
+        .catch(() => undefined);
+    };
+
     onAndroidVpnPluginEvent<{ action?: string }>("tile-toggle", (payload) => {
       if (disposed) return;
       void runTileToggle(payload?.action);
@@ -470,19 +516,25 @@ export const App: React.FC = () => {
       })
       .catch(() => undefined);
 
-    void takeAndroidPendingTileAction()
-      .then((action) => {
-        if (!disposed && action) {
-          void runTileToggle(action);
-        }
-      })
-      .catch(() => undefined);
+    drainPendingTileAction();
+
+    const onResumeVisibility = () => {
+      if (disposed || document.visibilityState === "hidden") return;
+      drainPendingTileAction();
+      void coreStatus()
+        .then((st) => {
+          if (!disposed) setCoreStatus(st);
+        })
+        .catch(() => undefined);
+    };
+    document.addEventListener("visibilitychange", onResumeVisibility);
 
     return () => {
       disposed = true;
+      document.removeEventListener("visibilitychange", onResumeVisibility);
       for (const fn of unlisteners) fn();
     };
-  }, [setCoreStatus, setAppSettings, setActiveNode, showDropToast]);
+  }, [isAndroidRuntime, setCoreStatus]);
 
   useEffect(() => {
     let disposed = false;
@@ -635,29 +687,31 @@ export const App: React.FC = () => {
       .finally(requestDrain);
 
     // C-05 + WP-02: Connect Android plugin warm deep-link events to unified confirmation queue
-    onAndroidVpnPluginEvent<{ url?: string }>("deep-link", (payload) => {
-      const url = payload?.url?.trim();
-      if (disposed || !url) return;
-      void handleDeepLinkUrl(url)
-        .then((pending) => {
-          if (!disposed && pending) enqueuePendingDeepLink(pending);
-        })
-        .catch(() => {
-          void logFrontendEvent("warn", "deep-link", "无法解析 Android 订阅链接");
-        });
-    })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlisteners.push(fn);
+    if (isAndroidRuntime) {
+      onAndroidVpnPluginEvent<{ url?: string }>("deep-link", (payload) => {
+        const url = payload?.url?.trim();
+        if (disposed || !url) return;
+        void handleDeepLinkUrl(url)
+          .then((pending) => {
+            if (!disposed && pending) enqueuePendingDeepLink(pending);
+          })
+          .catch(() => {
+            void logFrontendEvent("warn", "deep-link", "无法解析 Android 订阅链接");
+          });
       })
-      .catch(() => undefined);
+        .then((fn) => {
+          if (disposed) fn();
+          else unlisteners.push(fn);
+        })
+        .catch(() => undefined);
+    }
 
     return () => {
       disposed = true;
       window.removeEventListener("novaproxy:pending-deep-link", onPendingEvent);
       for (const fn of unlisteners) fn();
     };
-  }, [enqueuePendingDeepLink]);
+  }, [enqueuePendingDeepLink, isAndroidRuntime]);
 
   return (
     <ErrorBoundary>

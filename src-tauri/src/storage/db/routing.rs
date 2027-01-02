@@ -70,7 +70,7 @@ impl Database {
     }
 
     pub fn list_routing_rules(&self) -> StorageResult<Vec<RuleItem>> {
-        Self::read_routing_rules(&self.conn.lock(), false)
+        Self::read_routing_rules(&self.read_conn.lock(), false)
     }
 
     pub(super) fn list_routing_rules_conn(

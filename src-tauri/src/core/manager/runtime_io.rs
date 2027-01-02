@@ -91,7 +91,7 @@ impl CoreManager {
                 {
                     guard.status.tun_routing_warning =
                         Some(crate::monitor::sanitize_log_message(line.trim()));
-                    Some(guard.status.clone())
+                    Some(guard.stamp_status())
                 } else {
                     None
                 }
@@ -115,7 +115,7 @@ impl CoreManager {
                             "Active node has no IPv6 egress (remote error: no IPv4 address available)"
                                 .to_string(),
                         );
-                        Some(guard.status.clone())
+                        Some(guard.stamp_status())
                     } else {
                         None
                     }

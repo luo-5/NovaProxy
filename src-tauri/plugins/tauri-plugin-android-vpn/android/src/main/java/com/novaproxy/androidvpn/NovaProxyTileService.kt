@@ -39,20 +39,26 @@ class NovaProxyTileService : TileService() {
             val normalized = TunnelTraffic.nodeLabel(activeNodeName)
             val previous = prefs.getString(KEY_ACTIVE_NODE_NAME, null)?.takeIf { it.isNotBlank() }
             var nameChanged = false
+            var dirty = false
             val editor = prefs.edit()
             if (normalized != null) {
                 if (normalized != previous) {
                     editor.putString(KEY_ACTIVE_NODE_NAME, normalized)
                     nameChanged = true
+                    dirty = true
                 }
             } else if (clearBlankNodeName && previous != null) {
                 editor.remove(KEY_ACTIVE_NODE_NAME)
                 nameChanged = true
+                dirty = true
             }
-            if (rootMode != null) {
+            if (rootMode != null && prefs.getBoolean(KEY_LAST_ROOT_MODE, !rootMode) != rootMode) {
                 editor.putBoolean(KEY_LAST_ROOT_MODE, rootMode)
+                dirty = true
             }
-            editor.apply()
+            if (dirty) {
+                editor.apply()
+            }
             return nameChanged
         }
 
@@ -177,11 +183,11 @@ class NovaProxyTileService : TileService() {
             val dispatched = AndroidVpnPlugin.dispatchTileToggle(TILE_ACTION_STOP)
             val appCtx = applicationContext
             if (dispatched) {
-                // Watchdog fallback: if WebView is frozen/killed, tear down tunnel directly after 3.5s
+                // Watchdog fallback: if WebView is frozen/killed, tear down tunnel directly after 1.2s
                 // only if no newer start/stop transition superseded this request.
                 Thread({
                     try {
-                        Thread.sleep(3500L)
+                        Thread.sleep(1200L)
                     } catch (_: InterruptedException) {
                         return@Thread
                     }

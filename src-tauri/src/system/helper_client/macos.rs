@@ -1,12 +1,15 @@
 use super::transport::{
     finish_reader, read_ping_reply, read_start_reply, read_stop_reply, write_request,
 };
+use super::{
+    compute_file_sha256_cached, get_cached_pong, invalidate_helper_cache, record_pong_cache,
+    HELPER_PONG_CACHE_TTL,
+};
 use crate::model::CoreType;
 use crate::system::helper_protocol::{
-    build_macos_osascript_admin_shell, compute_file_sha256_sync,
-    helper_core_binary_name_for_platform, helper_needs_sync, macos_bundled_helper_candidates,
-    HelperEvent, HelperLogStream, HelperPongData, HelperRequest, HelperServiceInfo,
-    MACOS_HELPER_BIN_PATH, MACOS_HELPER_SOCKET_PATH,
+    build_macos_osascript_admin_shell, helper_core_binary_name_for_platform, helper_needs_sync,
+    macos_bundled_helper_candidates, HelperEvent, HelperLogStream, HelperPongData, HelperRequest,
+    HelperServiceInfo, MACOS_HELPER_BIN_PATH, MACOS_HELPER_SOCKET_PATH,
 };
 use crate::system::service::{query_service_state, ServiceState};
 use parking_lot::Mutex;
@@ -35,7 +38,7 @@ fn collect_local_core_hashes(
                 p.is_file().then_some(p)
             });
         if let Some(p) = found {
-            if let Ok(hash) = compute_file_sha256_sync(&p) {
+            if let Ok(hash) = compute_file_sha256_cached(&p) {
                 map.insert(core, hash);
             }
         }
@@ -72,7 +75,9 @@ pub async fn ping_helper_on(sock_path: &str, timeout: Duration) -> Result<Helper
 }
 
 pub async fn ping_helper(timeout: Duration) -> Result<HelperPongData, String> {
-    ping_helper_on(MACOS_HELPER_SOCKET_PATH, timeout).await
+    let pong = ping_helper_on(MACOS_HELPER_SOCKET_PATH, timeout).await?;
+    record_pong_cache(&pong);
+    Ok(pong)
 }
 
 pub fn ping_helper_blocking(timeout: Duration) -> Result<HelperPongData, String> {
@@ -99,6 +104,7 @@ pub async fn stop_helper_core_on(sock_path: &str, timeout: Duration) -> Result<(
 }
 
 pub fn stop_helper_core_blocking(timeout: Duration) -> Result<(), String> {
+    invalidate_helper_cache();
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         tokio::task::block_in_place(|| {
             handle.block_on(stop_helper_core_on(MACOS_HELPER_SOCKET_PATH, timeout))
@@ -306,7 +312,6 @@ pub fn inspect_helper_service(
     let bundled_helper_present =
         resolve_bundled_helper_exe(cores_dir, override_cores_dir).is_some();
     let service_state = query_service_state().unwrap_or(ServiceState::NotInstalled);
-    let local_hashes = collect_local_core_hashes(cores_dir, override_cores_dir);
 
     if service_state == ServiceState::NotInstalled {
         let detail = if bundled_helper_present {
@@ -332,8 +337,13 @@ pub fn inspect_helper_service(
 
     // Probe the Unix socket even if `launchctl` reported `Stopped`, because non-root GUI
     // contexts may still reach an active LaunchDaemon socket cleanly.
-    match ping_helper_blocking(Duration::from_millis(350)) {
+    let pong_res = match get_cached_pong(HELPER_PONG_CACHE_TTL) {
+        Some(cached) => Ok(cached),
+        None => ping_helper_blocking(Duration::from_millis(350)),
+    };
+    match pong_res {
         Ok(pong) => {
+            let local_hashes = collect_local_core_hashes(cores_dir, override_cores_dir);
             let needs_sync = helper_needs_sync(&app_version, work_dir, &local_hashes, &pong);
             let installed_cores = pong.installed_cores.iter().map(|c| c.core).collect();
             let detail = if needs_sync {
@@ -453,6 +463,7 @@ pub fn install_or_sync_helper_service(
         );
     }
     run_osascript_admin(&helper_exe, &args)?;
+    invalidate_helper_cache();
     let deadline = Instant::now() + Duration::from_secs(6);
     let mut delay = Duration::from_millis(150);
     while Instant::now() < deadline {
@@ -479,6 +490,7 @@ pub fn uninstall_helper_service(
         .or_else(|| installed_bin.is_file().then_some(installed_bin))
         .ok_or_else(|| "novaproxy-helper not found to uninstall LaunchDaemon".to_string())?;
     run_osascript_admin(&runner, &["uninstall".to_string()])?;
+    invalidate_helper_cache();
     Ok(inspect_helper_service(
         cores_dir,
         override_cores_dir,

@@ -1,8 +1,10 @@
 import type { AppSettings } from "../../types/bindings";
-import { trackedInvoke } from "./transport";
+import { dedupeInflight, trackedInvoke } from "./transport";
 
 export async function getAppSettings(): Promise<AppSettings> {
-  return await trackedInvoke<AppSettings>("get_app_settings");
+  return await dedupeInflight("get_app_settings", () =>
+    trackedInvoke<AppSettings>("get_app_settings")
+  );
 }
 
 export async function saveAppSettings(

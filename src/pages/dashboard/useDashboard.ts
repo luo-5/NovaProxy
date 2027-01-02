@@ -3,16 +3,17 @@ import { useNodeLatency } from "../../hooks/useNodeLatency";
 import { redactSensitiveText } from "../../lib/diagnosticText";
 import { useMemo } from "react";
 import { useAppStore } from "../../stores/appStore";
+import { useTrafficStore } from "../../stores/trafficStore";
 import {
   coreRestart, coreStart, coreStatus, coreStop, getAppSettings, getSysproxyStatus, setSysproxy,
   checkWintunStatus, getHelperServiceInfo, selectActiveNode,
   getAndroidVpnStatus, prepareAndroidVpn, grantTunCapabilities,
   getComponentsHealth, installCoreUpdate, installWintunDriver, logFrontendEvent,
-  type CoreStatusInfo, type ProxyNode,
+  type ProxyNode, type WintunStatus,
 } from "../../lib/ipc";
-import { formatBytes, formatLatency, getProtocolBadge } from "../../lib/utils";
+import { formatLatency, getProtocolBadge } from "../../lib/utils";
 import {
-  formatUptime, resolveDashboardConnectionPhase, type DashboardPendingOp,
+  resolveDashboardConnectionPhase, type DashboardPendingOp,
 } from "../../lib/listHelpers";
 import { writeClipboardText } from "../../lib/clipboard";
 import { toast } from "../../lib/toastStore";
@@ -24,13 +25,13 @@ export function useDashboard() {
   const {
     t, isConnected, setCoreStatus, systemProxy, setSystemProxy, tunMode, setTunMode,
     routingMode, setRoutingMode, activeNode, setActiveNode, appSettings, setAppSettings,
-    patchSettings, platformInfo, status, setStatus, pendingOp, setPendingOp, busy,
+    patchSettings, platformInfo, status, pendingOp, setPendingOp, busy,
     isElevated, setIsElevated, tunReady, setTunReady, setAndroidVpnStatus, setErrorMsg,
     health, setHealth, downloadingComponents, setDownloadingComponents,
-    setStartWarningOpen, setElevationPrompt, helperInfo, setHelperInfo, currentSpeed,
+    setStartWarningOpen, setElevationPrompt, helperInfo, setHelperInfo,
     allNodes, setAllNodes, setNodeSheetOpen, setSwitchingNodeId,
     setPortCopied,
-    nowMs, portCopyTimerRef, opLockRef, mountedRef, syncSeqRef,
+    portCopyTimerRef, opLockRef, mountedRef, syncSeqRef,
   } = base;
 
   const isAndroid = platformInfo?.os === "android";
@@ -56,19 +57,18 @@ export function useDashboard() {
     }
   };
 
-  const startCoreInner = async (start = coreStart) => {
+  const startCoreInner = async (start = coreStart): Promise<boolean> => {
     setErrorMsg(null);
-    const before = useAppStore.getState().coreStatus;
     try {
       const s = await start();
-      if (!mountedRef.current) return;
-      // Refill can finish and publish a newer status before the start IPC resolves.
+      if (!mountedRef.current) return false;
+      setCoreStatus(s);
       const current = useAppStore.getState().coreStatus;
-      if (current === before || current?.lifecycle.state === "starting") {
-        setStatus(s);
-        setCoreStatus(s);
-      } else if (current?.instance_id !== s.instance_id || current?.lifecycle.state !== "running") {
-        return;
+      if (
+        current !== s &&
+        (current?.instance_id !== s.instance_id || current?.lifecycle.state !== "running")
+      ) {
+        return current?.lifecycle.state === "running";
       }
       const running = s.lifecycle.state === "running";
       if (running) {
@@ -79,9 +79,11 @@ export function useDashboard() {
           setAppSettings(latestSettings);
         }
       }
+      return running;
     } catch (err) {
       setErrorMsg(String(err));
       void logFrontendEvent("error", "Dashboard.connect", String(err));
+      return false;
     }
   };
 
@@ -90,11 +92,15 @@ export function useDashboard() {
     if (busy || !mountedRef.current || !status?.instance_id || current?.instance_id !== status.instance_id ||
         current.lifecycle.state !== "running" || current.ruleset_phase !== "refilled_pending_restart" ||
         !current.ruleset_requires_restart) return;
-    await runSingleFlightOp("starting", () => startCoreInner(coreRestart));
+    await runSingleFlightOp("starting", async () => {
+      await startCoreInner(coreRestart);
+    });
   };
 
   const startCoreNow = async () => {
-    await runSingleFlightOp("starting", startCoreInner);
+    await runSingleFlightOp("starting", async () => {
+      await startCoreInner();
+    });
   };
 
   // F-07: Persist sysproxy mode first and let backend apply OS proxy ONLY after core starts
@@ -112,36 +118,21 @@ export function useDashboard() {
     });
   };
 
-  const isStaleStopStatus = (
-    current: CoreStatusInfo | null,
-    before: CoreStatusInfo | null,
-    stopped: CoreStatusInfo
-  ): boolean => {
-    if (current === before || !current) return false;
-    if (stopped.instance_id != null && current.instance_id != null) {
-      return current.instance_id > stopped.instance_id;
-    }
-    return current.lifecycle.state === "running" || current.lifecycle.state === "starting";
-  };
-
   // Handle hero connect toggle
   const handleToggleConnect = async () => {
     if (opLockRef.current || busy) return;
     if (isConnected) {
       await runSingleFlightOp("stopping", async () => {
         setErrorMsg(null);
-        const before = useAppStore.getState().coreStatus;
         try {
           const s = await coreStop();
           if (!mountedRef.current) return;
-          if (isStaleStopStatus(useAppStore.getState().coreStatus, before, s)) {
+          setCoreStatus(s);
+          if (useAppStore.getState().coreStatus !== s) {
             return;
           }
-          setStatus(s);
-          setCoreStatus(s);
           const freshSettings = await getAppSettings().catch(() => null);
-          if (!mountedRef.current) return;
-          if (isStaleStopStatus(useAppStore.getState().coreStatus, before, s)) {
+          if (!mountedRef.current || useAppStore.getState().coreStatus !== s) {
             return;
           }
           if (freshSettings) {
@@ -163,24 +154,26 @@ export function useDashboard() {
     }
 
     if (tunMode) {
-      // M-32: Guard async readiness probe inside single-flight lock to prevent double-click TOCTOU
+      // M-32: Guard async readiness probe inside single-flight lock with immediate busy feedback
       let readyNow = tunReady;
+      let probedWintun: WintunStatus | null = null;
       if (!readyNow) {
         opLockRef.current = true;
+        setPendingOp("updating");
         try {
-          readyNow = await checkWintunStatus()
-            .then((w) => {
-              setTunReady(w.ready);
-              setIsElevated(w.elevated);
-              return w.ready;
-            })
-            .catch(() => false);
+          probedWintun = await checkWintunStatus().catch(() => null);
+          if (probedWintun) {
+            setTunReady(probedWintun.ready);
+            setIsElevated(probedWintun.elevated);
+            readyNow = probedWintun.ready;
+          }
         } finally {
           opLockRef.current = false;
+          setPendingOp(null);
         }
       }
       if (!readyNow) {
-        await activateTunMode(true);
+        await activateTunMode(true, probedWintun);
         return;
       }
     }
@@ -194,7 +187,10 @@ export function useDashboard() {
     await startCoreNow();
   };
 
-  const activateTunMode = async (autoConnectAfter = false) => {
+  const activateTunMode = async (
+    autoConnectAfter = false,
+    prefetchedWintun: WintunStatus | null = null
+  ) => {
     await runSingleFlightOp(
       isConnected || autoConnectAfter ? "starting" : "updating",
       async () => {
@@ -222,7 +218,7 @@ export function useDashboard() {
           return;
         }
 
-        const wintun = await checkWintunStatus().catch(() => null);
+        const wintun = prefetchedWintun ?? (await checkWintunStatus().catch(() => null));
         const readyNow = wintun ? wintun.ready : tunReady || isElevated;
         if (wintun) {
           setTunReady(wintun.ready);
@@ -356,7 +352,7 @@ export function useDashboard() {
     }
   };
 
-  // Change routing mode (serialized with single-flight lock + patchSettings, rolls back UI on failure)
+  // Change routing mode (serialized with single-flight lock + patchSettings, rolls back UI & DB on failure)
   const handleRoutingModeChange = async (mode: "rule" | "global" | "direct") => {
     if (mode === routingMode || opLockRef.current || busy) return;
     const prevMode = routingMode;
@@ -366,10 +362,15 @@ export function useDashboard() {
         setRoutingMode(mode);
         await patchSettings({ routing_mode: mode });
         if (isConnected) {
-          await startCoreInner(coreRestart);
+          const restarted = await startCoreInner(coreRestart);
+          if (!restarted) {
+            setRoutingMode(prevMode);
+            await patchSettings({ routing_mode: prevMode }).catch(() => {});
+          }
         }
       } catch (err) {
         setRoutingMode(prevMode);
+        await patchSettings({ routing_mode: prevMode }).catch(() => {});
         setErrorMsg(String(err));
       }
     });
@@ -398,7 +399,6 @@ export function useDashboard() {
       const current = useAppStore.getState();
       if (latestSettings && current.appSettings === previous.appSettings) setAppSettings(latestSettings);
       if (latestStatus && seq === syncSeqRef.current && current.coreStatus === previous.coreStatus) {
-        setStatus(latestStatus);
         setCoreStatus(latestStatus);
       }
       setNodeSheetOpen(false);
@@ -451,7 +451,6 @@ export function useDashboard() {
   const socksOnly = status?.active_core === "xray" && !status.local_sysproxy_port &&
     (isAndroid || !appSettings?.system_proxy || appSettings.http_port != null);
   const proxyUrl = `${socksOnly ? "socks5h" : "http"}://127.0.0.1:${copyProxyPort}`;
-  const uptimeText = isConnected ? formatUptime(status?.started_at ?? null, nowMs) : null;
 
   const handleCopyProxyUrl = () => {
     void writeClipboardText(proxyUrl)
@@ -472,13 +471,6 @@ export function useDashboard() {
       });
   };
 
-  // Split formatted speeds into big serif value + small mono unit for the metric cells.
-  const downSpeedParts = formatBytes(currentSpeed.down, 1).split(" ");
-  const upSpeedParts = formatBytes(currentSpeed.up, 1).split(" ");
-  const downSpeedValue = downSpeedParts[0] ?? "0";
-  const downSpeedUnit = `${downSpeedParts[1] ?? "B"}/s`;
-  const upSpeedValue = upSpeedParts[0] ?? "0";
-  const upSpeedUnit = `${upSpeedParts[1] ?? "B"}/s`;
   const connectionPhase = resolveDashboardConnectionPhase({
     lifecycleState: status?.lifecycle.state,
     isConnected,
@@ -505,8 +497,14 @@ export function useDashboard() {
     handleDownloadMissingComponents, handleRoutingModeChange, handleQuickSelectNode,
     handleQuickTestLatency, handleQuickTestAllLatencies, testingNodeIds, testingAllNodes,
     protocolBadge, latencyBadge,
-    activePort, copyProxyPort, proxyUrl, uptimeText, handleCopyProxyUrl, downSpeedValue, downSpeedUnit,
-    upSpeedValue, upSpeedUnit, isTransitioning, connectionLabel, protocolFrame, isTesting,
+    activePort, copyProxyPort, proxyUrl, handleCopyProxyUrl,
+    isTransitioning, connectionLabel, protocolFrame, isTesting,
+    get currentSpeed() {
+      return useTrafficStore.getState().currentSpeed;
+    },
+    get trafficHistory() {
+      return useTrafficStore.getState().trafficHistory;
+    },
   } as const;
 }
 

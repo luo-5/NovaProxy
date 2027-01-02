@@ -15,6 +15,7 @@ import { SKIN_ARTWORK } from "./skinAssets";
 export type UiThemeId = keyof typeof SKIN_ARTWORK;
 
 export type UiThemePreviewShape =
+  | "mist"
   | "architectural"
   | "soft"
   | "modern"
@@ -37,15 +38,71 @@ export interface UiThemeDefinition {
   badgeKey: string;
   previewShape: UiThemePreviewShape;
   coverImage?: string;
+  mobileOnly?: true;
   swatches: {
     light: UiThemeSwatches;
     dark: UiThemeSwatches;
   };
 }
 
-export const DEFAULT_UI_THEME: UiThemeId = "architectural-sketch";
+export const DESKTOP_DEFAULT_UI_THEME: UiThemeId = "architectural-sketch";
+export const MOBILE_DEFAULT_UI_THEME: UiThemeId = "translucent-mist";
+export const DEFAULT_UI_THEME: UiThemeId = DESKTOP_DEFAULT_UI_THEME;
+
+export function isMobilePlatformOs(os?: string | null): boolean {
+  return os === "android" || os === "ios";
+}
+
+export function detectBootMobilePlatform(): boolean {
+  if (typeof window !== "undefined" && (window as { NovaAndroidTheme?: unknown }).NovaAndroidTheme) {
+    return true;
+  }
+  if (typeof navigator !== "undefined") {
+    const ua = navigator.userAgent || "";
+    if (/Android|iPhone|iPad|iPod/i.test(ua)) return true;
+    if (navigator.platform === "MacIntel" && (navigator.maxTouchPoints ?? 0) > 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveMobileUiPlatform(
+  platform?: { os?: string | null; is_mobile?: boolean } | null
+): boolean {
+  if (platform) {
+    return Boolean(platform.is_mobile) || isMobilePlatformOs(platform.os);
+  }
+  return detectBootMobilePlatform();
+}
+
+export function getDefaultUiTheme(isMobile = false): UiThemeId {
+  return isMobile ? MOBILE_DEFAULT_UI_THEME : DESKTOP_DEFAULT_UI_THEME;
+}
 
 const THEME_METADATA: readonly Omit<UiThemeDefinition, "coverImage">[] = [
+  {
+    id: "translucent-mist",
+    nameKey: "settings.uiThemes.translucentMist.name",
+    descKey: "settings.uiThemes.translucentMist.desc",
+    badgeKey: "settings.uiThemes.translucentMist.badge",
+    previewShape: "mist",
+    mobileOnly: true,
+    swatches: {
+      light: {
+        canvas: "#EAF3F8",
+        paper: "#FFFFFF",
+        primary: "#1355C4",
+        status: "#076859",
+      },
+      dark: {
+        canvas: "#0A111F",
+        paper: "#111B2E",
+        primary: "#64A9FF",
+        status: "#3ED6BE",
+      },
+    },
+  },
   {
     id: "architectural-sketch",
     nameKey: "settings.uiThemes.architecturalSketch.name",
@@ -200,17 +257,35 @@ export const UI_THEMES: readonly UiThemeDefinition[] = THEME_METADATA.map((theme
   return coverImage ? { ...theme, coverImage } : theme;
 });
 
-const UI_THEME_ID_SET = new Set<string>(UI_THEMES.map((item) => item.id));
+export const DESKTOP_UI_THEMES: readonly UiThemeDefinition[] = UI_THEMES.filter(
+  (theme) => !theme.mobileOnly
+);
+
+const UI_THEME_BY_ID = new Map<string, UiThemeDefinition>(
+  UI_THEMES.map((item) => [item.id, item])
+);
+
+export function getAvailableUiThemes(isMobile: boolean): readonly UiThemeDefinition[] {
+  return isMobile ? UI_THEMES : DESKTOP_UI_THEMES;
+}
 
 export function isValidUiTheme(value: unknown): value is UiThemeId {
-  return typeof value === "string" && UI_THEME_ID_SET.has(value);
+  return typeof value === "string" && UI_THEME_BY_ID.has(value);
 }
 
-export function normalizeUiTheme(value: unknown): UiThemeId {
-  return isValidUiTheme(value) ? value : DEFAULT_UI_THEME;
+export function isUiThemeAvailable(value: unknown, isMobile = false): value is UiThemeId {
+  if (!isValidUiTheme(value)) return false;
+  return isMobile || !UI_THEME_BY_ID.get(value)?.mobileOnly;
 }
 
-export function getUiThemeById(id: string | null | undefined): UiThemeDefinition {
-  const normalized = normalizeUiTheme(id);
-  return UI_THEMES.find((item) => item.id === normalized) ?? UI_THEMES[0];
+export function normalizeUiTheme(value: unknown, isMobile = false): UiThemeId {
+  return isUiThemeAvailable(value, isMobile) ? value : getDefaultUiTheme(isMobile);
+}
+
+export function getUiThemeById(
+  id: string | null | undefined,
+  isMobile = true
+): UiThemeDefinition {
+  const normalized = normalizeUiTheme(id, isMobile);
+  return UI_THEME_BY_ID.get(normalized) ?? UI_THEMES[0];
 }

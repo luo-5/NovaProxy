@@ -321,15 +321,11 @@ pub fn collect_tun_route_exclude_addresses(
     dns: &DnsSettings,
 ) -> Vec<String> {
     let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
     let mut push_ip = |ip: IpAddr| {
         if is_non_public_ip(ip) {
             return;
         }
-        let cidr = format_host_cidr(ip);
-        if seen.insert(cidr.clone()) {
-            out.push(cidr);
-        }
+        seen.insert(format_host_cidr(ip));
     };
 
     for &ip in resolved_node_ips {
@@ -358,7 +354,8 @@ pub fn collect_tun_route_exclude_addresses(
         }
     }
 
-    out
+    // Return deterministically sorted CIDRs so DNS round-robin order never churns configs.
+    seen.into_iter().collect()
 }
 
 mod singbox;

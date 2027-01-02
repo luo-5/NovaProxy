@@ -57,6 +57,7 @@ pub(super) const LOG_RATE_LIMIT_PER_SEC: u32 = 250;
 pub const VERBOSE_LOG_RATE_LIMIT_PER_SEC: u32 = 800;
 
 static VERBOSE_LOGGING: AtomicBool = AtomicBool::new(false);
+static LIVE_LOG_STREAM_ENABLED: AtomicBool = AtomicBool::new(false);
 
 pub fn set_verbose_logging(enabled: bool) {
     VERBOSE_LOGGING.store(enabled, Ordering::Relaxed);
@@ -64,6 +65,14 @@ pub fn set_verbose_logging(enabled: bool) {
 
 pub fn is_verbose_logging() -> bool {
     VERBOSE_LOGGING.load(Ordering::Relaxed)
+}
+
+pub fn set_live_log_stream_enabled(enabled: bool) {
+    LIVE_LOG_STREAM_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+pub fn is_live_log_stream_enabled() -> bool {
+    LIVE_LOG_STREAM_ENABLED.load(Ordering::Relaxed)
 }
 
 pub fn current_max_log_file_bytes() -> u64 {

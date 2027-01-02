@@ -1,9 +1,11 @@
 import React, { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
 import { Check, Sparkles } from "./icons/SketchIcons";
 import { MobileSheet } from "./MobileSheet";
 import {
-  UI_THEMES,
+  getAvailableUiThemes,
+  resolveMobileUiPlatform,
   type UiThemeId,
   type UiThemeDefinition,
 } from "../lib/themes";
@@ -68,7 +70,16 @@ export const SkinPickerModal: React.FC<SkinPickerModalProps> = ({
   onClose,
 }) => {
   const { t } = useTranslation();
-  const { theme, uiTheme, setUiTheme, patchSettings } = useAppStore();
+  const { theme, uiTheme, platformInfo, setUiTheme, patchSettings } = useAppStore(
+    useShallow((s) => ({
+      theme: s.theme,
+      uiTheme: s.uiTheme,
+      platformInfo: s.platformInfo,
+      setUiTheme: s.setUiTheme,
+      patchSettings: s.patchSettings,
+    }))
+  );
+  const availableThemes = getAvailableUiThemes(resolveMobileUiPlatform(platformInfo));
   const isMoonlit = useIsMoonlitSketch();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -119,9 +130,9 @@ export const SkinPickerModal: React.FC<SkinPickerModalProps> = ({
         )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          {UI_THEMES.map((item, index) => {
+          {availableThemes.map((item, index) => {
             // Let an unpaired final cover use both columns, with the caption beside it.
-            const wide = index % 2 === 0 && index === UI_THEMES.length - 1;
+            const wide = index % 2 === 0 && index === availableThemes.length - 1;
             const selected = uiTheme === item.id;
             return (
               <button

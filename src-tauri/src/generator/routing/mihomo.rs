@@ -139,6 +139,16 @@ pub fn generate_mihomo_rules_yaml_with_verified_rulesets(
     )
 }
 
+fn append_mihomo_private_direct_rules(out: &mut String) {
+    out.push_str("  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve\n");
+    out.push_str("  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve\n");
+    out.push_str("  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve\n");
+    out.push_str("  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve\n");
+    out.push_str("  - IP-CIDR,::1/128,DIRECT,no-resolve\n");
+    out.push_str("  - IP-CIDR,fc00::/7,DIRECT,no-resolve\n");
+    out.push_str("  - IP-CIDR,fe80::/10,DIRECT,no-resolve\n");
+}
+
 fn render_mihomo_rules<E>(
     routing: &RoutingSettings,
     proxy_tag: &str,
@@ -317,6 +327,9 @@ fn render_mihomo_rules<E>(
             out.push_str("  - MATCH,DIRECT\n");
         }
         RoutingMode::Global => {
+            if routing.private_direct {
+                append_mihomo_private_direct_rules(&mut out);
+            }
             if ipv4_only_egress {
                 out.push_str("  - IP-CIDR6,::/0,REJECT,no-resolve\n");
             }
@@ -324,13 +337,7 @@ fn render_mihomo_rules<E>(
         }
         RoutingMode::Rule => {
             if routing.private_direct {
-                out.push_str("  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve\n");
-                out.push_str("  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve\n");
-                out.push_str("  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve\n");
-                out.push_str("  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve\n");
-                out.push_str("  - IP-CIDR,::1/128,DIRECT,no-resolve\n");
-                out.push_str("  - IP-CIDR,fc00::/7,DIRECT,no-resolve\n");
-                out.push_str("  - IP-CIDR,fe80::/10,DIRECT,no-resolve\n");
+                append_mihomo_private_direct_rules(&mut out);
             }
 
             for item in &ordered_custom_rules {
