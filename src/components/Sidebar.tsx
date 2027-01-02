@@ -48,7 +48,7 @@ export const Sidebar: React.FC = () => {
       setTheme: s.setTheme,
     }))
   );
-  const [appVersion, setAppVersion] = useState<string>("0.2.35");
+  const [appVersion, setAppVersion] = useState<string>("0.2.36");
   const [drawerExpanded, setDrawerExpanded] = useState<boolean>(false);
   const [skinPickerOpen, setSkinPickerOpen] = useState<boolean>(false);
   const artwork = useArtwork();

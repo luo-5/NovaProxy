@@ -145,7 +145,7 @@ function mock({ skin, theme, state, preview, narrow, mobileOs }) {
       ? { prepared: true, running: !empty, root_mode: false }
       : null,
     get_app_settings: settings,
-    get_app_version: "0.2.35",
+    get_app_version: "0.2.36",
     list_nodes: nodes,
     list_subscriptions: subscriptions,
     core_status: {

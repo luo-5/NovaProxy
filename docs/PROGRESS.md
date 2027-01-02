@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-当前版本为 `0.2.35`（在 `0.2.34` 基础上合入 Windows 桌面 TUN 启动提速与 Android Root 模式 3 项稳定性防断网修复：收紧 Windows 回环监听探测单次超时避免 Winsock SYN 重传阻塞、将 `sing-box` TUN 启动后 Clash API 校验收敛为短探 + 带实例代次保护的后台异步对账并跳过直连模式冗余探测、放宽热重载 Clash API 单次超时与加速提权服务抢占清理；Android Root 模式收敛桥接日志等级杜绝 `tun-bridge.log` 暴涨并新增 2 MiB 自动截断/清理、补齐 `oomguard` 异常退出 2 秒自动拆网且防自杀保护，以及冷启动孤儿规则/残留进程/超大日志自动自愈）。
+当前版本为 `0.2.36`（在 `0.2.35` 基础上收口移动端专属默认皮肤「琉璃微光（`translucent-mist`）」，并全量落地跨版本回归取证后的 P0/P1 响应速度与稳定性治理：修复 `RoutingMode::Global` 配置生成与内核监督器停止唤醒竞态、为内核预检缓存绑定规则集与提权服务二进制指纹；引入单调状态序号 `status_seq` 并统一前端状态源消除按钮状态回弹；将 Windows 服务状态查询切换至原生 Win32 SCM API、为并发只读 IPC 去重并拆分实时网速/运行时长独立订阅彻底消除每秒整树重绘；SQLite 引入常驻只读 WAL 连接并缓存 AES-GCM 密钥与异步遥测落盘；常态桌面 TUN 域名节点切换改为 Clash API 毫秒热切、提权服务先绑定命名管道再宣告就绪且抢占预算升级为事件唤醒；移动端精简滚动毛玻璃渲染预算、压缩冻结看门狗至 1.2 秒、通知栏停服直接桥接 Rust 回收内核，并将 Android Root 分应用规则升级为 `iptables-restore` 原子导入）。
 
 - 终端支持订阅编辑、节点中继与独立测速、规则集缓存、自更新验签和场景仪表盘。Docker Compose 默认只向本机发布端口。
 - 桌面、安卓和 CLI 共用加密备份与策略组。场景分流、出口检测、规则模拟仍需主动开启。
@@ -375,3 +375,8 @@
 ### 阶段 P43：Windows TUN 启动提速与 Android Root 孤儿拆网及日志上限加固（随 `v0.2.35` 发布）- 【已完成】
 - **Windows 桌面 TUN 启动与热切换响应加速**：将 `listener_ready` 单次本地回环连接探测收紧至 `150 ms` 上限消除 Windows Winsock 未监听端口的 SYN 重传卡顿；`sing-box` TUN 启动时在 `mixed-in` 就绪后仅对 Clash API 作 `350 ms` 同步快探，慢 `PostStart` 路径直接发布 `Running` 并将 Selector Guard 与场景组对账移至绑定 `(instance_id, 初始活跃节点, stop_notify)` 的后台任务完成；直连模式跳过全部冗余 Clash API 同步/停机前查询，放宽 `reconcile_startup_selector` 单次请求超时至 `1000 ms`，并将 Windows 提权服务抢占轮询间隔降至 `15 ms` 及优化临时目录覆写刷盘；实测桌面冷启耗时由 11–22 秒降至 0.78–1.28 秒且零超时失败。
 - **Android Root 模式防断网与日志防爆盘（3 项 P0）**：将 Root TUN 桥接 `libsingbox.so` 日志等级收敛为 `error`/`fatal`，杜绝按连接输出 `info`/`debug` 导致 `tun-bridge.log` 暴涨至数 GB；补齐应用层目录级 `unlink` 清理及 Root 侧启动/30 秒巡检/停机三处 `> 2 MiB` 自动截断与删除；升级 `oomguard` 守护在规则就绪后挂载，检测到主应用或桥接进程异常退出后 2 秒内自动 `exec teardown-root-tun.sh` 拆除 `iptables`/`ip rule`/`novatun0`（并校验 `$OOM_PID != $$` 避免拆网时自杀），同时在 `AndroidVpnPlugin.load()` 增加冷启动孤儿残留自动自愈（已在三星 S10+ 真机面对真实 1.87 GB 孤儿残留实测清零），补充 `RootProxyManagerTest` 单元测试。
+
+### 阶段 P44：移动端专属琉璃微光皮肤与全栈 P0/P1 响应速度及稳定性治理（随 `v0.2.36` 发布）- 【已完成】
+- **移动端专属皮肤收口与渲染预算优化**：将「琉璃微光（`translucent-mist`）」严格限定为移动端（Android / iOS）专属与默认皮肤，桌面端恢复默认建筑手绘皮肤并对旧配置静默降级、清理桌面冗余资源；保留固定顶栏/底栏/弹窗真实毛玻璃，将滚动卡片收敛为高透拟玻璃纯底并移除固定背景附件与待机波浪重绘，确保中低端机滚动满帧。
+- **核心生命周期、预检缓存与状态一致性加固**：修复监督器停止唤醒锁竞争死锁与 `sing-box` TUN 延迟 Clash API 守卫竞态，升级内核配置预检缓存至 v2（绑定规则集变更、Mihomo 密钥归一化与提权服务核心摘要并在失败时回退实时校验）；新增跨会话单调递增 `status_seq` 并统一仪表盘状态源，根治连点启停/热切换状态回弹与路由模式切换失败后未回滚问题。
+- **冷启动、IPC 并发、桌面 TUN 热切与 Android 后台链路全面提速**：Windows 服务状态查询改为原生 Win32 SCM API、短时缓存提权服务心跳与核心哈希并按需失效；前端并发只读 IPC 去重、按端隔离跨端监听与检测、拆分实时网速/时长叶子组件、改为按视口单树挂载并按需门控 `core://log` 推送；SQLite 启用独立只读 WAL 连接并缓存加密器、异步化遥测与流量落盘；常态无热点桌面 TUN 切换域名节点走 Clash API 毫秒热切，非 LAN 开关系统代理不再误脏配置，Windows 系统代理兼容 `REG_EXPAND_SZ`；Android 通知栏/小组件降频并缓存系统对象、停服桥接 Rust 直接停核且冻结看门狗缩至 `1.2 s`，Root 分应用规则改为单次 `su` + `iptables-restore --noflush -w` 原子导入。
